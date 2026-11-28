@@ -349,7 +349,9 @@ export const ChangedFileRow = React.memo(function ChangedFileRow({
                 </div>
               )}
               {diffState.viewScopeKey === viewScopeKey && diffState.status === "loaded" && diffState.data && (
-                diffState.data.binary ? (
+                diffState.data.snapshotUnavailable ? (
+                  <div className="changed-file-diff-message">{t("历史快照不可用")}</div>
+                ) : diffState.data.binary ? (
                   <div className="changed-file-diff-message">{t("二进制文件")}</div>
                 ) : diffState.data.lines.length === 0 ? (
                   <div className="changed-file-diff-message">

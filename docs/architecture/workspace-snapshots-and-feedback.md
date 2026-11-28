@@ -346,8 +346,9 @@ with pathspec exclusions for:
 
 The collector does not query ignore status: additions, modifications and deletions enter source/node snapshot commits even under ignored directories. `.gitignore` is an ordinary tracked project file, not a collection boundary.
 
-Regular-file scans keep the existing parallel threshold (256 files) and cap of
-four workers per scan, limited by available parallelism. Workers claim the next
+Regular-file scans use parallel workers from 256 files, limited by available
+parallelism. On Windows and macOS, project-view scans that collect hardlink identities
+use up to eight workers per scan. Other regular-file scans use up to four. Workers claim the next
 file on demand rather than owning fixed file-count partitions, so neighboring
 large files do not all serialize on one worker. Directories, links and special
 entries remain on the walking thread. Every scan still reads file contents and
@@ -465,36 +466,32 @@ For an ordinary folder (no `.git`), detection, initial planning, approval and
 pre-dispatch Planner revisions remain pure filesystem operations. Its database
 is materialized lazily by the first private node worker, which force-collects
 the current source files and records `SourceSnapshotted` plus cleanup ownership.
-Serial does not create this database. Standard Git databases retain internal
-history for continuation and conversation-owned cleanup; the ordinary-folder
-reclamation rules below do not remove them. When a Run completes and no other
-incomplete Run needs the retained shadow database, Runtime still prunes
-unreferenced cache refs (`refs/pi-n/heads/*`, `refs/pi-n/inputs/*`),
-dead `agent-views/` and unreachable Git objects while preserving all live Run
-refs and protected commits.
+A completed Graph Run can release its shadow after publication, for both Git
+projects and ordinary folders. Incomplete Graph Runs, undelivered private work
+and a current managed result keep the source database available for recovery
+or launch. Serial Runs place no hold on it.
 
-Materialization runs without holding the Runtime lock, so the UI keeps
-reporting a `source_materialize` activity while Git walks the project. A
-completed Run releases the shadow repository as soon as no other incomplete Run
-still needs the shared snapshot, so a snapshot is reclaimed at completion and
-not only at publication. The release is re-checked when the Run's driver drains
-and after a successful publication, and Run deletion applies the same "no
-incomplete Run still needs it" predicate instead of pinning the snapshot to
-every Run that still records the target. A completed Graph Run that never
-published keeps the snapshot, because publication is the only copy of its merged
-result; failed, interrupted and paused Runs keep it for `retry_publication` and
-evidence. The offline `--cleanup-workspaces --apply` GC reclaims it under the
-same predicate. `""` is the only encoding of "no Git snapshot", and every
-consumer must handle it explicitly.
+After writing files to the source, the driver saves the publication change
+summary before recording `PublicationCompleted`. A failed summary read or save
+leaves the Run in `publication_failed` with its shadow and delivery journal.
+Retrying publication recognizes the installed result and finishes saving the
+summary, preserving source edits made after delivery.
 
-After a successful publication, a conversation with a completed node edits the
-source directory directly: no shadow repository is rebuilt, no new worktree is
-allocated, no commit is created, and downstream results are not invalidated or
-republished. Only a Planner revision that dispatches new nodes materializes a
-fresh snapshot from the current source files. The same applies to a
-publication-merger follow-up once the successful publication has reclaimed an
-ordinary folder's snapshot; a follow-up on a retained failed-publication
-snapshot keeps its Git-backed merge behavior.
+The driver checks eligibility after publication and again when it drains. Run
+deletion, periodic cleanup and offline `--cleanup-workspaces --apply` use the
+same retention rules. The background sweep can reclaim a shadow left by an
+earlier release after at least ten minutes of shadow inactivity, even if the
+Run already has a workspace cleanup receipt. It defers while Graph execution
+or planning is active. Reclaiming the shadow preserves delivered files, Run
+history and saved file-change summaries. Historical checkouts and line diffs
+that depend on reclaimed Git objects become unavailable. The Changes panel
+reports a missing historical snapshot when a publication diff cannot be read.
+
+A shared-source follow-up edits the source directly. With parallel isolation
+enabled, a new batch of up to three ready workers shares the source. A larger
+isolated batch lazily snapshots the current files, including edits made since
+publication. Materialization runs outside the Runtime lock and reports
+`source_materialize` activity.
 
 A revised graph that reuses already-completed nodes dispatches new nodes from
 the fresh snapshot. Recorded parent commits that only existed in the reclaimed
@@ -763,7 +760,7 @@ Managed environment scopes/caches are excluded from project Git collection and s
 
 ## Cleanup and reproducibility
 
-Git commits and refs provide project-file reconstruction after snapshotting, independent of physical slot identity. Deleting a Graph conversation removes its run-scoped refs and orphaned internal heads, then prunes unreachable objects while retaining refs and protected heads of other live Runs; the shared source database is removed with its last conversation. This does not reproduce model output, requirement interpretation or code quality, and is not a [filesystem access boundary](filesystem-isolation.md).
+Git commits and refs provide project-file reconstruction after snapshotting, independent of physical slot identity. Deleting a Graph conversation removes its run-scoped refs and orphaned internal heads, then prunes unreachable objects while retaining refs and protected heads of other live Runs. The shadow repository lifecycle above governs release after successful publication. This does not reproduce model output, requirement interpretation or code quality, and is not a [filesystem access boundary](filesystem-isolation.md).
 
 Slots may be reclaimed only after ownership/recovery requirements end. Data/cache deletion belongs to [Storage and cleanup](storage.md); managed evidence retention belongs to [Native environments](native-environments.md#current-state-historical-evidence-and-ownership).
 

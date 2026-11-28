@@ -502,7 +502,7 @@ pub(crate) fn shadow_retention_for_repository(
                 continue;
             }
         }
-        let keep_all_views = state.phase != "completed";
+        let keep_all_views = state.phase != "completed" || has_undelivered_private_results(&state);
         let mut add = |head: &str| {
             if !head.is_empty() {
                 protected.insert(head.to_string());
@@ -631,6 +631,23 @@ pub(crate) fn retains_managed_environment_workspaces(root: &Path, state: &Snapsh
         .any(|result| store.requires_fixed_layout(&result.launch_ref).unwrap_or(true))
 }
 
+pub(crate) fn has_undelivered_private_results(state: &Snapshot) -> bool {
+    state.executions.iter().any(|execution| {
+        execution.status == "completed"
+            && state.nodes.contains_key(&execution.node)
+            && !state.superseded_execution_ids.contains(&execution.id)
+            && execution.after.as_ref().is_some_and(|head| {
+                !head.is_empty() && !state.published_heads.contains(head)
+            })
+    }) || state.result_execution.as_ref().is_some_and(|execution| {
+        execution.status == "completed" && execution.result.as_ref().is_some_and(|result| {
+            !result.code_ref.is_empty()
+                && state.published_head.as_ref() != Some(&result.code_ref)
+                && !state.published_heads.contains(&result.code_ref)
+        })
+    })
+}
+
 /// Lifetime checks shared by normal completion and durable cleanup retries.
 /// A matching event sequence proves freshness, not that recovery/result files
 /// are disposable. Retrying an older queued task must honor today's policy.
@@ -642,14 +659,7 @@ pub(crate) fn retains_workspaces(root: &Path, state: &Snapshot) -> bool {
     !serial
         && (!state.pending_feedback.is_empty()
             || state.nodes.values().any(|node| node.status != "completed")
-            || state.executions.iter().any(|execution| {
-                execution.status == "completed"
-                    && state.nodes.contains_key(&execution.node)
-                    && !state.superseded_execution_ids.contains(&execution.id)
-                    && execution.after.as_ref().is_some_and(|head| {
-                        !head.is_empty() && !state.published_heads.contains(head)
-                    })
-            }))
+            || has_undelivered_private_results(state))
 }
 
 /// Caller must hold the Run's runtime mutex for workspace-only tasks. The
@@ -735,6 +745,15 @@ fn execute_inner(root: &Path, store: &Store, task: &Task, detach: bool) -> Resul
     validate(root, &task.run_id, &manifest)?;
     manifest.protected_sources.extend(store.cleanup_sources()?);
     let deleting = task.manifest.sequence.is_none();
+    // Wait out a historical reader saving its first verified Bash rows before
+    // resolving cleanup paths. Later readers see the committed tombstone.
+    let sidecar_lock = deleting
+        .then(|| crate::file_changes::sidecar_write_lock(root, &task.run_id))
+        .transpose()?;
+    let sidecar_guard = sidecar_lock
+        .as_ref()
+        .map(|lock| lock.lock().map_err(|e| e.to_string()))
+        .transpose()?;
     let mut paths = Vec::new();
     let mut shadow_targets = Vec::new();
     let mut detached_targets = Vec::new();
@@ -790,6 +809,7 @@ fn execute_inner(root: &Path, store: &Store, task: &Task, detach: bool) -> Resul
         }
     } else {
         crate::workspace_cleanup::remove_paths(paths)?;
+        drop(sidecar_guard);
         for (target, source, path) in shadow_targets {
             remove_or_prune_shadow_target(store, &task.run_id, target, source, &path, deleting)?;
         }

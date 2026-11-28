@@ -1045,7 +1045,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       if (bottomPinnedNow && parent) {
         pendingResizeDeltasRef.current.clear();
         if (before !== offsets) {
-          parent.scrollTop = parent.scrollHeight;
+          parent.scrollTop = Math.max(0, parent.scrollHeight - parent.clientHeight);
           syncLiveTop(parent);
           rebaseGestureAnchor(parent);
           // A follower's own pin is not the reader scrolling back down. Report it

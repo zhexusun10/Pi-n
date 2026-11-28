@@ -6,8 +6,8 @@ import { PLANNER_TURN_EVENTS } from "../lib/plannerOutput";
  * A Pi session file is resumed by later turns: Planner follow-ups, node
  * follow-ups and retries append to the same session instead of starting over.
  * The session details panel therefore reports the first turn's start, the
- * accumulated active time, and the session's token usage, all grouped by the
- * same session identity. */
+ * sum of attempt durations (excluding gaps between turns), and the session's
+ * token usage, all grouped by the same session identity. */
 export interface SessionTiming {
   /** Wall clock of the first attempt that belongs to this session. */
   startedAt?: number;
@@ -23,14 +23,16 @@ const positiveMs = (value?: string | number | null): number | undefined => {
   return ms != null && Number.isFinite(ms) && ms > 0 ? ms : undefined;
 };
 
-/** Active seconds of one Execution; a running attempt reports 0 here so the
- * caller's live clock can add its elapsed time without double counting. */
-export function executionDurationSeconds(execution?: Execution | null): number {
-  if (!execution?.startedAt || execution.completedAt == null) return 0;
-  if (execution.metrics?.durationSeconds != null && execution.metrics.durationSeconds > 0) {
-    return execution.metrics.durationSeconds;
-  }
-  return Math.max(0, (execution.completedAt - execution.startedAt) / 1000);
+/** Wall time of one attempt, including workspace preparation and result sealing.
+ * The Agent's process duration uses different boundaries and is not this clock. */
+export function calculateExecutionDurationMs(execution?: Execution | null, now = Date.now()): number | null {
+  if (!execution?.startedAt) return null;
+  return Math.max(0, (execution.completedAt ?? now) - execution.startedAt);
+}
+
+function executionDurationSeconds(execution: Execution): number {
+  // Other in-flight attempts must not add live time to the displayed clock.
+  return execution.completedAt == null ? 0 : (calculateExecutionDurationMs(execution) ?? 0) / 1000;
 }
 
 /** Attempts of the displayed Execution's Pi session, oldest first. */

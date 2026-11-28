@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { backendBuildUpToDate, devBackendExecutable, devPort, loadDevEnvironment, recordDevBuildStamp, runDev } from './dev.mjs';
+import { devPort, loadDevEnvironment, prepareDevBackend, runDev } from './dev.mjs';
+import { runDesktopDev } from './desktop-dev.mjs';
+
+const binaryName = process.platform === 'win32' ? 'pi-n.exe' : 'pi-n';
 
 async function freePort() {
   const server = createServer();
@@ -20,14 +23,28 @@ async function fixture(t, behavior = {}) {
   const root = mkdtempSync(join(tmpdir(), 'pi-n-dev-启动 # %-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const script = join(root, 'child.mjs');
+  const defaultBinary = join(root, 'backend/target/debug', binaryName);
+  const binary = behavior.customTarget ? join(root, 'target-other/debug', binaryName) : defaultBinary;
+  if (behavior.customTarget) {
+    mkdirSync(dirname(defaultBinary), { recursive: true });
+    writeFileSync(defaultBinary, 'old default binary');
+  }
   writeFileSync(script, `
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 const phase = process.argv[2];
 const behavior = JSON.parse(process.env.BEHAVIOR);
 if (phase === 'setup' || phase === 'build') {
   await delay(behavior[phase + 'Delay'] ?? 0);
-  process.exit(behavior[phase + 'Exit'] ?? 0);
+  if (phase === 'build' && !behavior.buildExit && !behavior.noArtifact) {
+    const executable = process.argv[3];
+    mkdirSync(dirname(executable), { recursive: true });
+    writeFileSync(executable, 'stub-binary');
+    process.stdout.write(JSON.stringify({ reason: 'compiler-artifact', target: { name: 'pi-n', kind: ['bin'] }, executable, fresh: false }) + '\\n');
+  }
+  process.exitCode = behavior[phase + 'Exit'] ?? 0;
 } else if (behavior[phase + 'Exit'] !== undefined) {
   process.exit(behavior[phase + 'Exit']);
 } else if (behavior.noListen) {
@@ -43,16 +60,14 @@ if (phase === 'setup' || phase === 'build') {
   const signals = new EventEmitter();
   const env = { ...process.env, CARGO_TARGET_DIR: join(root, 'backend', 'target'), PI_N_PORT: String(await freePort()), PI_N_FRONTEND_PORT: String(await freePort()), BEHAVIOR: JSON.stringify(behavior) };
   const spawnProcess = (command, args, options) => {
-    const phase = args[0] === 'build' || args[0] === 'run' || args[0] === 'setup' ? args[0] : 'frontend';
+    const phase = command === binary ? 'backend' : ['build', 'setup'].includes(args[0]) ? args[0] : 'frontend';
     phases.push(phase);
     assert.equal(options.cwd, root);
     assert.equal(options.env.PI_N_PORT, env.PI_N_PORT);
-    if (phase === 'build' || phase === 'run') {
-      assert.ok(args.includes('--quiet'), 'Cargo progress must not show an internal crate version');
-      assert.equal(options.stdio, 'inherit', 'Cargo warnings and errors must remain visible');
-    }
+    if (phase === 'build') assert.equal(options.stdio[2], 'inherit', 'Cargo diagnostics must remain visible');
     if (phase === 'frontend') assert.equal(args.at(-1), env.PI_N_FRONTEND_PORT);
-    const child = spawn(process.execPath, [script, phase], { ...options, stdio: 'ignore' });
+    const child = spawn(process.execPath, [script, phase === 'backend' ? 'run' : phase, binary],
+      { ...options, stdio: ['ignore', phase === 'build' ? 'pipe' : 'ignore', 'ignore'] });
     children.push(child);
     return child;
   };
@@ -60,14 +75,14 @@ if (phase === 'setup' || phase === 'build') {
     startupTimeoutMs: 1000, log: text => logs.push(text), logError: text => logs.push(text) };
   let dev;
   t.after(async () => { signals.emit('SIGTERM'); if (dev) await dev.stop(); });
-  return { root, env, signals, phases, logs, children, options,
+  return { root, env, signals, phases, logs, children, options, binary,
     start: async overrides => { dev = await runDev({ ...options, ...overrides }); return dev; } };
 }
 
 test('cold compilation is outside the server readiness timeout; frontend starts only after readiness', { timeout: 10000 }, async t => {
-  const f = await fixture(t, { buildDelay: 1300 });
+  const f = await fixture(t, { buildDelay: 1300, customTarget: true });
   const dev = await f.start();
-  assert.deepEqual(f.phases, ['build', 'run', 'frontend']);
+  assert.deepEqual(f.phases, ['build', 'backend', 'frontend']);
   assert.ok(f.logs.some(text => text.includes('Backend ready')));
   await dev.stop();
   assert.equal(await dev.completed, 0);
@@ -86,20 +101,25 @@ test('setup and build errors fail closed without starting backend/frontend', asy
   assert.equal(await second.completed, 1);
   assert.deepEqual(failed.phases, ['build']);
   assert.ok(failed.logs.some(text => text.includes('failed (7)')));
+  const missingArtifact = await fixture(t, { noArtifact: true });
+  mkdirSync(dirname(missingArtifact.binary), { recursive: true });
+  writeFileSync(missingArtifact.binary, 'old-binary');
+  assert.equal(await (await missingArtifact.start()).completed, 1);
+  assert.deepEqual(missingArtifact.phases, ['build'], 'do not launch an old binary after Cargo reports no artifact');
 });
 
 test('a backend exit aborts readiness immediately instead of waiting for the timeout', { timeout: 5000 }, async t => {
   const f = await fixture(t, { runExit: 2 });
   const dev = await f.start({ startupTimeoutMs: 60000 });
   assert.equal(await dev.completed, 2);
-  assert.deepEqual(f.phases, ['build', 'run']);
+  assert.deepEqual(f.phases, ['build', 'backend']);
 });
 
 test('an unresponsive backend times out only after compilation and is cleaned up', async t => {
   const f = await fixture(t, { noListen: true });
   const dev = await f.start({ startupTimeoutMs: 200 });
   assert.equal(await dev.completed, 1);
-  assert.deepEqual(f.phases, ['build', 'run']);
+  assert.deepEqual(f.phases, ['build', 'backend']);
   assert.ok(f.logs.some(text => text.includes('after compilation finished')));
   assert.ok(f.children.every(child => child.exitCode !== null || child.signalCode !== null));
 });
@@ -114,7 +134,7 @@ test('unexpected frontend exit stops the owned backend', async t => {
 test('closing the terminal stops owned backend and frontend', { skip: process.platform === 'win32', timeout: 10000 }, async t => {
   const f = await fixture(t);
   const dev = await f.start();
-  assert.deepEqual(f.phases, ['build', 'run', 'frontend']);
+  assert.deepEqual(f.phases, ['build', 'backend', 'frontend']);
   f.signals.emit('SIGHUP');
   assert.equal(await dev.completed, 129);
   assert.ok(f.children.every(child => child.exitCode !== null || child.signalCode !== null));
@@ -226,103 +246,190 @@ test('invalid and conflicting ports fail before installation', async t => {
   assert.deepEqual(f.phases, []);
 });
 
-test('built dev backend launches directly without a second cargo run and defers stale cleanup', { timeout: 10000 }, async t => {
-  const f = await fixture(t);
-  const debugDir = join(f.root, 'backend', 'target', 'debug');
-  const binary = join(debugDir, process.platform === 'win32' ? 'pi-n.exe' : 'pi-n');
-  mkdirSync(debugDir, { recursive: true });
-  writeFileSync(binary, 'stub-binary');
-  assert.equal(devBackendExecutable(f.root, f.env), binary);
-
-  const spawnedCommands = [];
-  let cleanupStartedBeforeFrontend = false;
-  const spawnProcess = (command, args, options) => {
-    spawnedCommands.push([command, args]);
-    if (command === binary) {
-      f.phases.push('binary');
-      const child = spawn(process.execPath, [join(f.root, 'child.mjs'), 'run'], { ...options, stdio: 'ignore' });
-      f.children.push(child);
-      return child;
-    }
-    return f.options.spawnProcess(command, args, options);
-  };
-  const dev = await f.start({
-    spawnProcess,
-    cleanStale: async () => {
-      if (!f.phases.includes('frontend')) cleanupStartedBeforeFrontend = true;
-    },
+function cargoFixture(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dev-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, 'repo');
+  const gitConfig = join(dir, 'gitconfig');
+  writeFileSync(gitConfig, '');
+  const env = loadDevEnvironment(root, {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CARGO(?:_|$)|RUSTFLAGS$|RUSTC(?:_|$)|GIT_|PI_N_FORCE_BUILD$)/i.test(key))),
+    CARGO_HOME: join(dir, 'cargo-home'), CARGO_NET_OFFLINE: 'true',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: gitConfig,
+    GIT_AUTHOR_NAME: 'Dev', GIT_AUTHOR_EMAIL: 'dev@example.invalid',
+    GIT_COMMITTER_NAME: 'Dev', GIT_COMMITTER_EMAIL: 'dev@example.invalid',
   });
-  assert.deepEqual(f.phases, ['build', 'binary', 'frontend']);
-  assert.equal(cleanupStartedBeforeFrontend, false, 'stale artifact cleanup must not block startup');
-  assert.equal(spawnedCommands.some(([, args]) => args[0] === 'run'), false);
-  await dev.stop();
-  assert.equal(await dev.completed, 0);
+  function run(cwd, command, ...args) {
+    const result = spawnSync(command, args, { cwd, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, `${command} ${args.join(' ')}: ${result.error ?? result.stderr}`);
+    return result.stdout.trim();
+  }
+  mkdirSync(join(root, 'backend/src'), { recursive: true });
+  mkdirSync(join(root, 'backend/resources'));
+  writeFileSync(join(root, 'backend/Cargo.toml'), '[package]\nname = "pi-n"\nversion = "0.0.0"\nedition = "2021"\n[profile.dev]\ndebug = 0\n');
+  copyFileSync(new URL('../backend/build.rs', import.meta.url), join(root, 'backend/build.rs'));
+  writeFileSync(join(root, 'backend/src/main.rs'), `
+fn main() {
+    println!("{} {}", env!("PI_N_BUILD_COMMIT"), option_env!("DEV_TEST_CONFIG").unwrap_or("default"));
+}`);
+  writeFileSync(join(root, 'backend/resources/keep'), '');
+  run(root, 'cargo', 'generate-lockfile', '--offline', '--manifest-path', 'backend/Cargo.toml');
+  run(root, 'git', 'init', '-b', 'main');
+  run(root, 'git', 'add', 'backend');
+  const commit = cwd => run(cwd, 'git', 'commit', '--allow-empty', '-qm', 'test commit');
+  commit(root);
+  async function launch(cwd, buildExpected, overrides = {}) {
+    let builds = 0;
+    const buildEnv = { ...env, ...overrides };
+    const { binary } = await prepareDevBackend(cwd, buildEnv, (command, args, options) => {
+      builds++;
+      return spawn(command, args, { cwd, env: buildEnv, ...options });
+    });
+    assert.equal(builds, Number(buildExpected));
+    return { binary, output: run(cwd, binary) };
+  }
+  return { dir, root, env, run, commit, launch, head: cwd => run(cwd, 'git', 'rev-parse', 'HEAD') };
+}
+
+test('dev refreshes the embedded commit on ordinary and packed worktree branch advances', async t => {
+  const { dir, root, run, commit, launch, head } = cargoFixture(t);
+  await launch(root, true);
+  await launch(root, false);
+  const headFile = readFileSync(join(root, '.git/HEAD'), 'utf8');
+  commit(root);
+  assert.equal(readFileSync(join(root, '.git/HEAD'), 'utf8'), headFile);
+  assert.equal((await launch(root, true)).output, `${head(root)} default`);
+  await launch(root, false);
+
+  const linked = join(dir, 'linked');
+  run(root, 'git', 'worktree', 'add', '-qb', 'linked', linked);
+  const loose = join(root, '.git/refs/heads/linked');
+  run(root, 'git', 'pack-refs', '--all');
+  assert.equal(existsSync(loose), false);
+  assert.equal((await launch(linked, true)).output, `${head(linked)} default`);
+  await launch(linked, false);
+  commit(linked);
+  run(root, 'git', 'pack-refs', '--all');
+  assert.equal(existsSync(loose), false);
+  assert.equal((await launch(linked, true)).output, `${head(linked)} default`);
+  commit(linked);
+  assert.equal(existsSync(loose), true);
+  assert.equal((await launch(linked, true)).output, `${head(linked)} default`);
 });
 
-test('up-to-date backend binary skips cargo build until Rust inputs or HEAD change', { timeout: 10000 }, async t => {
-  const f = await fixture(t);
-  const oldTime = new Date(Date.now() - 60_000);
-  const newerTime = new Date(Date.now() + 5_000);
-  const writeOld = (rel, content) => {
-    const full = join(f.root, rel);
-    mkdirSync(join(full, '..'), { recursive: true });
-    writeFileSync(full, content);
-    utimesSync(full, oldTime, oldTime);
-  };
-  writeOld('backend/Cargo.toml', '[package]\nname = "pi-n"\n');
-  writeOld('backend/Cargo.lock', '');
-  writeOld('backend/build.rs', 'fn main() {}\n');
-  writeOld('backend/src/main.rs', 'fn main() {}\n');
-  writeOld('backend/resources/planner.ts', 'export {};\n');
-  writeOld('.git/HEAD', 'ref: refs/heads/main\n');
-  writeOld('.git/refs/heads/main', '0'.repeat(40) + '\n');
-  for (const dir of ['backend/src', 'backend/resources']) {
-    utimesSync(join(f.root, dir), oldTime, oldTime);
+test('dev defers to Cargo after config changes/deletion and does not trust a replaced artifact', async t => {
+  const { dir, root, launch, head } = cargoFixture(t);
+  const { binary } = await launch(root, true);
+  const time = new Date(Date.now() - 60_000);
+  // A new binary can have the same size and mtime as the saved one.
+  const replacement = `${binary}.replacement`;
+  const { size, mtimeMs } = statSync(binary);
+  writeFileSync(replacement, Buffer.alloc(size, 42));
+  const sameMillisecond = (Math.trunc(mtimeMs) + 0.5) / 1000;
+  utimesSync(replacement, sameMillisecond, sameMillisecond);
+  assert.equal(Math.trunc(statSync(replacement).mtimeMs), Math.trunc(mtimeMs));
+  renameSync(replacement, binary);
+  assert.equal((await launch(root, true)).output, `${head(root)} default`);
+
+  // Cargo searches ancestors of the invocation cwd, including the legacy
+  // config filename. Old/restored timestamps must not hide config changes.
+  const config = join(dir, '.cargo/config');
+  mkdirSync(dirname(config));
+  for (const value of ['first', 'second']) {
+    writeFileSync(config, `[env]\nDEV_TEST_CONFIG = "${value}"\n`);
+    utimesSync(config, time, time);
+    assert.equal((await launch(root, true)).output, `${head(root)} ${value}`);
   }
-  const debugDir = join(f.root, 'backend', 'target', 'debug');
-  mkdirSync(join(debugDir, '.fingerprint'), { recursive: true });
-  const binary = join(debugDir, process.platform === 'win32' ? 'pi-n.exe' : 'pi-n');
-  writeFileSync(binary, 'compiled-binary');
+  rmSync(config);
+  assert.equal((await launch(root, true)).output, `${head(root)} default`);
+  await launch(root, false);
+  await launch(root, true, { CARGO_ENCODED_RUSTFLAGS: '' });
+  await launch(root, true);
+  await launch(root, true, { PI_N_FORCE_BUILD: '1' });
+  // Cargo can validate an unused resource without changing executable mtime.
+  rmSync(join(root, 'backend/resources/keep'));
+  await launch(root, true);
+  await launch(root, false);
+});
 
-  // Unstamped binary (e.g. built externally with `--features fixture`) must rebuild.
-  assert.equal(backendBuildUpToDate(f.root, f.env), false);
-  recordDevBuildStamp(f.root, f.env);
-  assert.equal(backendBuildUpToDate(f.root, f.env), true);
-  assert.equal(backendBuildUpToDate(f.root, { ...f.env, PI_N_FORCE_BUILD: '1' }), false);
-
-  const spawnProcess = (command, args, options) => {
-    if (command === binary) {
-      f.phases.push('binary');
-      const child = spawn(process.execPath, [join(f.root, 'child.mjs'), 'run'], { ...options, stdio: 'ignore' });
-      f.children.push(child);
-      return child;
-    }
-    return f.options.spawnProcess(command, args, options);
+test('release identity follows untracked file creation and removal', t => {
+  const { root, dir, run, commit } = cargoFixture(t);
+  writeFileSync(join(root, 'backend/src/main.rs'), 'fn main() { println!("{}", env!("PI_N_BUILD_DIRTY")); }');
+  run(root, 'git', 'add', 'backend/src/main.rs');
+  commit(root);
+  const target = join(dir, 'release-target');
+  const build = () => {
+    run(root, 'cargo', 'build', '--release', '--manifest-path', 'backend/Cargo.toml', '--target-dir', target);
+    return run(root, join(target, 'release', binaryName));
   };
-  const dev = await f.start({ spawnProcess });
-  assert.deepEqual(f.phases, ['binary', 'frontend']);
-  await dev.stop();
-  assert.equal(await dev.completed, 0);
+  const untracked = join(root, 'backend/resources/untracked');
+  assert.equal(build(), '0');
+  writeFileSync(untracked, 'local');
+  assert.equal(build(), '1');
+  rmSync(untracked);
+  assert.equal(build(), '0');
+});
 
-  // Replacing the binary (e.g. fixture build) invalidates the dev build stamp.
-  writeFileSync(binary, 'different-feature-binary');
-  assert.equal(backendBuildUpToDate(f.root, f.env), false);
-  recordDevBuildStamp(f.root, f.env);
-  assert.equal(backendBuildUpToDate(f.root, f.env), true);
-
-  const otherCheckout = join(f.root, 'worktree');
-  recordDevBuildStamp(otherCheckout, f.env);
-  assert.equal(backendBuildUpToDate(f.root, f.env), false, 'shared target was last built in another checkout');
-  for (const key of ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_PROFILE_DEV_OPT_LEVEL']) {
-    recordDevBuildStamp(f.root, f.env);
-    const custom = loadDevEnvironment(f.root, { ...f.env, [process.platform === 'win32' ? key.toLowerCase() : key]: '1' });
-    assert.equal(backendBuildUpToDate(f.root, custom), false, key);
-    recordDevBuildStamp(f.root, custom);
-    assert.equal(backendBuildUpToDate(f.root, f.env), false, `clearing ${key} requires a default build`);
+test('dev rechecks libgit2 selection when set, changed or cleared', async t => {
+  const { root, launch } = cargoFixture(t);
+  const flag = process.platform === 'win32' ? 'Libgit2_No_Vendor' : 'LIBGIT2_NO_VENDOR';
+  writeFileSync(join(root, 'backend/src/main.rs'), 'fn main() { println!("{}", option_env!("LIBGIT2_NO_VENDOR").unwrap_or("default")); }');
+  await launch(root, true);
+  await launch(root, false);
+  for (const value of ['1', '0']) {
+    assert.equal((await launch(root, true, { [flag]: value })).output, value);
   }
-  recordDevBuildStamp(f.root, f.env);
+  assert.equal((await launch(root, true)).output, 'default');
+});
 
-  // Touching a Rust source or resource invalidates the fast path.
-  utimesSync(join(f.root, 'backend/resources/planner.ts'), newerTime, newerTime);
-  assert.equal(backendBuildUpToDate(f.root, f.env), false);
+test('dev rechecks SQLite flags when set, changed or cleared', async t => {
+  const { root, launch } = cargoFixture(t);
+  writeFileSync(join(root, 'backend/src/main.rs'), 'fn main() { println!("{}", option_env!("LIBSQLITE3_FLAGS").unwrap_or("default")); }');
+  assert.equal((await launch(root, true)).output, 'default');
+  await launch(root, false);
+  for (const flags of ['-DSQLITE_MAX_ATTACHED=20', '-DSQLITE_MAX_ATTACHED=25']) {
+    assert.equal((await launch(root, true, { LIBSQLITE3_FLAGS: flags })).output, flags);
+  }
+  assert.equal((await launch(root, true)).output, 'default');
+  await launch(root, false);
+});
+
+test('Windows native compiler flags bypass a fresh dev stamp regardless of case', { skip: process.platform !== 'win32' }, async t => {
+  const { root, launch } = cargoFixture(t);
+  for (const key of ['Cflags', 'CFLAGS']) {
+    await launch(root, true);
+    await launch(root, false);
+    await launch(root, true, { [key]: '/Od' });
+  }
+});
+
+test('desktop dev passes Cargo’s actual backend artifact to Tauri with target options', async t => {
+  const { root, env, run, launch } = cargoFixture(t);
+  const { binary: defaultBinary } = await launch(root, true);
+  const host = run(root, 'rustc', '--print', 'host-tuple');
+  const tauri = join(root, 'node_modules/@tauri-apps/cli/tauri.js');
+  mkdirSync(dirname(tauri), { recursive: true });
+  writeFileSync(tauri, `
+const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
+process.chdir('backend');
+const path = process.env.PI_N_BACKEND_BIN;
+execFileSync(path);
+fs.writeFileSync('../selected', path);
+`);
+  const key = name => process.platform === 'win32' ? name.toLowerCase() : name;
+  const config = join(root, '.cargo/config.toml');
+  mkdirSync(dirname(config));
+  writeFileSync(config, '[build]\ntarget-dir = "from-config"\n');
+  for (const [options, expected] of [
+    [{}, join(root, 'from-config', 'debug', binaryName)],
+    [{ [key('CARGO_BUILD_TARGET_DIR')]: 'custom', [key('CARGO_BUILD_TARGET')]: host },
+      join(root, 'custom', host, 'debug', binaryName)],
+    [{ [key('CARGO_TARGET_DIR')]: 'explicit', [key('CARGO_BUILD_TARGET')]: host },
+      join(root, 'explicit', host, 'debug', binaryName)],
+  ]) {
+    assert.equal(await runDesktopDev([], { installationRoot: root, env: { ...env, ...options }, ensureReady: async () => {} }), 0);
+    assert.equal(readFileSync(join(root, 'selected'), 'utf8'), expected);
+  }
+  assert.ok(existsSync(defaultBinary), 'a competing default-layout executable is still present');
 });

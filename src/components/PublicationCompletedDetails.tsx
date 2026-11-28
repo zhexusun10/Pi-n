@@ -4,6 +4,7 @@ import { FolderGit2, Clock, Copy, Check, GitMerge } from "lucide-react";
 import type { Snapshot, Execution } from "../types";
 import { ExecutionTranscript } from "./ExecutionTranscript";
 import { copyTextToClipboard } from "../services/externalLink";
+import { formatTimeTookDuration } from "./ExecutionTimeTook";
 import "./PublicationCompletedDetails.css";
 
 interface PublicationCompletedDetailsProps {
@@ -33,6 +34,10 @@ export const PublicationCompletedDetails: React.FC<PublicationCompletedDetailsPr
   const publication = state.publication;
   const targetRepo = publication?.repository || repository || state.config?.repository || "";
   const completedAt = publication?.completedAt || (state.executions.find(e => e.completedAt)?.completedAt) || null;
+  const publicationDuration = publication?.status === "completed" && publication.startedAt > 0
+    && publication.completedAt != null && publication.completedAt >= publication.startedAt
+    ? formatTimeTookDuration(publication.completedAt - publication.startedAt)
+    : null;
 
   const mergers: Execution[] = useMemo(() => {
     return (state.mergers ?? []).filter((m) => m.node === "merger");
@@ -84,6 +89,15 @@ export const PublicationCompletedDetails: React.FC<PublicationCompletedDetailsPr
                 <span>{t("完成时间")}</span>
               </span>
               <span className="pub-card-time">{completedAtStr}</span>
+            </div>
+          )}
+          {publicationDuration && (
+            <div className="pub-card-row">
+              <span className="pub-card-label">
+                <Clock size={13} />
+                <span>{t("发布耗时")}</span>
+              </span>
+              <span className="pub-card-time">{publicationDuration}</span>
             </div>
           )}
         </div>

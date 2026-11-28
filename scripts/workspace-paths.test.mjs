@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, symlinkSync, linkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { createWorkspacePaths, VISIBLE_ROOT, visibleWindowsRoots } from '../engine/workspace-paths.mjs';
@@ -360,6 +360,147 @@ test('case/Unicode command mapping preserves suffix case and separates source vs
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('commands map nested source paths once and preserve active workspace paths', () => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-nested-path-')));
+  try {
+    const workspace = join(project, 'worktrees', 'Active');
+    mkdirSync(workspace, { recursive: true });
+    const paths = createWorkspacePaths(workspace, project);
+    const slash = value => value.split('\\').join('/');
+    const source = slash(project);
+    const active = slash(workspace);
+    assert.equal(paths.command(`cat "${active}/sample.txt"`), `cat "${active}/sample.txt"`);
+    assert.equal(paths.command(`cat "${source}/sample.txt"`), `cat '${active}/sample.txt'`);
+    assert.equal(paths.command(`cat "${active}/a file.txt" ${active}/sam*`),
+      `cat "${active}/a file.txt" ${active}/sam*`);
+    assert.equal(paths.command(`cat "${source}/a file.txt" ${source}/sam*`),
+      `cat '${active}/a file.txt' '${active}'/sam*`);
+    assert.equal(paths.command(`cat ${active}-other/sam*`),
+      `cat '${active}'/worktrees/Active-other/sam*`);
+    assert.equal(paths.command(`scp '${source}/sample.txt' 'host:${source}/sample.txt'`),
+      `scp '${active}/sample.txt' 'host:${source}/sample.txt'`);
+    const url = pathToFileURL(join(project, 'sample.txt')).href;
+    const sibling = pathToFileURL(`${workspace}-other`).href;
+    const mappedSibling = pathToFileURL(join(workspace, 'worktrees', 'Active-other')).href;
+    assert.equal(paths.command(`cat '${sibling}/sam*'`), `cat '${mappedSibling}/sam*'`);
+    for (const remote of [`https://example.invalid/${source}/sam*`,
+      `https://example.invalid/?next=${url}`, `host:${url}`]) {
+      assert.equal(paths.command(`cat '${remote}'`), `cat '${remote}'`);
+    }
+    if (process.platform === 'win32') {
+      const gitExecPath = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
+      const bash = join(gitExecPath, '../../../bin/bash.exe');
+      const marker = join(workspace, 'sample.txt');
+      writeFileSync(marker, 'active workspace');
+      const direct = createWorkspacePaths(workspace, workspace);
+      const operand = /\s/.test(marker) ? `"${workspace}"\\sample.txt` : marker;
+      for (const adapter of [paths, direct]) {
+        const mappedCommand = adapter.command(`cat ${operand}`);
+        assert.equal(execFileSync(bash, ['-c', mappedCommand], { encoding: 'utf8', cwd: workspace }), 'active workspace');
+      }
+      const mixedWorkspace = join(project, 'worktrees', 'ACTIVE');
+      assert.equal(paths.command(`cat '${mixedWorkspace}\\sample.txt' "${slash(mixedWorkspace)}/sam*"`),
+        `cat '${mixedWorkspace}\\sample.txt' "${slash(mixedWorkspace)}/sam*"`);
+      assert.equal(paths.physical(join(mixedWorkspace, 'sample.txt')), join(workspace, 'sample.txt'));
+      const split = createWorkspacePaths(workspace, project, project, [], { sourceCaseInsensitive: false });
+      assert.equal(split.command(`cat ${slash(mixedWorkspace)}/sam*`),
+        `cat ${slash(mixedWorkspace)}/sam*`);
+      const mixedUrl = pathToFileURL(join(mixedWorkspace, 'sample.txt')).href;
+      assert.equal(split.command(`cat ${mixedUrl}`), `cat ${mixedUrl}`);
+      const alias = createWorkspacePaths(workspace, project, join(project, 'Alias'));
+      assert.equal(alias.command(`cat ${source}/ALIAS/sam*`), `cat '${active}'/sam*`);
+    }
+  } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
+test('Git Bash expands native Windows globs in the active workspace', { skip: process.platform !== 'win32' }, t => {
+  const parent = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-glob-')));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const source = join(parent, 'source');
+  const workspace = join(parent, 'workspace');
+  mkdirSync(source);
+  mkdirSync(workspace);
+  for (const name of ['first.ts', 'second.ts', '[x].js', 'x.js']) writeFileSync(join(workspace, name), name + '\n');
+  const paths = createWorkspacePaths(workspace, source);
+  const gitExec = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
+  const bash = join(gitExec, '../../../bin/bash.exe');
+  const run = command => execFileSync(bash, ['-c', paths.command(command)], { encoding: 'utf8', cwd: workspace });
+  for (const base of [source, workspace]) {
+    const operand = /[^\p{L}\p{N}:\\._-]/u.test(base) ? `"${base}"` : base;
+    assert.equal(run(`cat ${operand}\\*.ts`), 'first.ts\nsecond.ts\n');
+    assert.equal(run(`cat ${operand}\\'[x]'*.js`), '[x].js\n');
+  }
+});
+
+test('drive-root source mappings keep separators in glob paths and file URLs', { skip: process.platform !== 'win32' }, () => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-drive-root-')));
+  try {
+    const workspace = join(project, 'workspace');
+    mkdirSync(workspace);
+    const driveRoot = parse(project).root;
+    const paths = createWorkspacePaths(workspace, driveRoot);
+    const active = workspace.replaceAll('\\', '/');
+    const suffix = project.slice(driveRoot.length);
+    const glob = `${suffix.replaceAll('\\', '/')}/sam*`;
+    const msysDrive = `/${driveRoot[0].toLowerCase()}`;
+    assert.equal(paths.command(`cat ${msysDrive}`), `cat '${active}'`);
+    assert.equal(paths.command(`cat ${msysDrive}/${glob}`), `cat '${active}/'${glob}`);
+    const target = join(workspace, suffix, 'sample.txt');
+    assert.equal(paths.command(`cat ${pathToFileURL(join(project, 'sample.txt')).href}`),
+      `cat ${pathToFileURL(target).href}`);
+  } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
+test('command mapping leaves heredoc data untouched, including file URLs', () => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-heredoc-path-')));
+  try {
+    const workspace = join(project, 'active workspace');
+    mkdirSync(workspace);
+    const paths = createWorkspacePaths(workspace, project);
+    const url = pathToFileURL(join(project, 'sample.txt')).href;
+    const mapped = pathToFileURL(join(workspace, 'sample.txt')).href;
+    assert.equal(paths.command(`cat <<'EOF'\n${url}\nEOF`), `cat <<'EOF'\n${url}\nEOF`);
+    for (const [delimiter, terminator] of [["$'EOF'", 'EOF'], [String.raw`E$'\x4f'F`, 'EOF'],
+      [String.raw`$'\303\251'`, 'é'], [String.raw`$'E\'F'`, "E'F"]]) {
+      const block = `cat <<${delimiter}\n${url}\n${terminator}`;
+      assert.equal(paths.command(`${block}\ncat ${url}`), `${block}\ncat ${mapped}`);
+    }
+    for (const shift of ['arr[1<<2]=ok', 'arr[other[1] << 2]+=ok']) {
+      assert.equal(paths.command(`${shift}\ncat ${url}`), `${shift}\ncat ${mapped}`);
+    }
+    for (const command of ['echo', 'ec[h]o']) {
+      const redirect = `${command} arr[1<<2]=ok\n${url}\n2]=ok`;
+      assert.equal(paths.command(`${redirect}\ncat ${url}`), `${redirect}\ncat ${mapped}`);
+    }
+    // Exercise the mapped script in the same shell that interprets the quotes.
+    const bash = process.platform === 'win32'
+      ? join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe') : 'bash';
+    const script = [String.raw`echo $'it\'s ready'`, `cat <<'EOF'`, url, 'EOF', `echo '${url}'`,
+      'cat <<EOF', url, 'E\\', 'OF', `echo '${url}'`,
+      // Quoting any part of the word disables backslash-newline joining.
+      'cat <<E"O"F', 'E\\', 'OF', url, 'EOF', `echo '${url}'`,
+      // Two trailing backslashes leave the following EOF on its own line.
+      'cat <<EOF', 'two\\\\', 'EOF', `echo '${url}'`,
+    ].join('\n');
+    const output = execFileSync(bash, ['-s'], { input: paths.command(script) + '\n', encoding: 'utf8' });
+    assert.equal(output, ["it's ready", url, mapped, url, mapped, 'E\\', 'OF', url, mapped, 'two\\', mapped, ''].join('\n'));
+    const multiple = `cat<<'FIRST-END' <<-SEC"OND"\n${url}\nFIRST-END\n\t${url}\n\tSECOND`;
+    assert.equal(paths.command(`${multiple}\ncat ${url}`), `${multiple}\ncat ${mapped}`);
+    assert.equal(paths.command(`echo "$((1<<2))"; cat <<'${url}'\nbody ${url}\n${url}\ncat ${url}`),
+      `echo "$((1<<2))"; cat <<'${url}'\nbody ${url}\n${url}\ncat ${mapped}`);
+    const body = `${url}\n'\nbash -c "cat ${url}"\n${project}/sample.txt`;
+    const command = `cat '${url}'; cat <<'EOF'\n${body}\nEOF\ncat '${url}' '${project}/sample.txt'`;
+    const activePath = join(workspace, 'sample.txt').replaceAll('\\', '/');
+    assert.equal(paths.command(command), `cat '${mapped}'; cat <<'EOF'\n${body}\nEOF\ncat '${mapped}' '${activePath}'`);
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    const child = `cat ${url}; cat <<'EOF'\n${url}\nEOF`;
+    assert.equal(paths.command(`sh -c ${quote(child)}`),
+      `sh -c ${quote(`cat ${mapped}; cat <<'EOF'\n${url}\nEOF`)}`);
+    assert.equal(paths.command(`cat <<-"EOF"\r\n\t${url}\r\n\tEOF\r\ncat ${url}`),
+      `cat <<-"EOF"\r\n\t${url}\r\n\tEOF\r\ncat ${mapped}`);
+  } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
 test('pathStartsWith handles root/trailing-separator prefixes and view preserves non-plain/cyclic values', () => {

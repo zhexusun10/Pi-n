@@ -3709,6 +3709,39 @@ fn stat_reused_capture_caches_old_files_and_still_detects_content_or_metadata_ch
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_snapshot_detects_same_size_rewrite_with_preserved_mtime() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = source(&temp);
+    let old_file = repo.join("old.txt");
+    fs::write(&old_file, "same-size-1\n").unwrap();
+
+    let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    let set_old_time = || {
+        fs::File::options()
+            .write(true)
+            .open(&old_file)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+    };
+    set_old_time();
+    let inspected = inspect_source_scoped_with_stats(&repo, &[]).unwrap();
+    let identity = view_identity(&inspected.view).unwrap();
+
+    fs::write(&old_file, "same-size-2\n").unwrap();
+    set_old_time();
+    let head = "4444444444444444444444444444444444444444";
+    let error = capture_source_with_inspection(&repo, head, &identity, &[], inspected).unwrap_err();
+    assert!(!has_record(&repo, head));
+    assert!(
+        error.contains("Source changed while copying project Git")
+            && error.contains("old.txt modified"),
+        "{error}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn materialized_publication_conflict_preserves_parent_directory_metadata_and_succeeds() {

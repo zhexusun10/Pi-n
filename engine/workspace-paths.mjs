@@ -111,43 +111,88 @@ function msysPath(value) {
   return result;
 }
 
-function shellWords(text) {
+const ansiQuotedPattern = /\$'((?:[^'\\]|\\[\s\S])*)'/y;
+function ansiQuotedPart(text, start) {
+  ansiQuotedPattern.lastIndex = start;
+  return ansiQuotedPattern.exec(text);
+}
+
+function shellWords(text, heredocs) {
   const words = [];
+  let nextHeredoc = 0;
   for (let i = 0; i < text.length;) {
+    const heredoc = heredocs[nextHeredoc];
+    if (heredoc?.start <= i) {
+      i = Math.max(i, heredoc.end);
+      nextHeredoc++;
+      continue;
+    }
     if (/\s/.test(text[i]) || ';&|()<>'.includes(text[i])) { i++; continue; }
     const start = i;
-    let value = '', quote = null, literal = true, windowsPath = false;
+    let value = '', quote = null, literal = true, windowsPath = false, unquotedWindowsSeparator = false;
+    let quoteStart = 0, protectedRanges;
+    const protect = (from, to) => {
+      if (process.platform === 'win32' && from < to) (protectedRanges ??= []).push([from, to]);
+    };
     for (; i < text.length; i++) {
       const c = text[i];
       if (!quote && (/\s/.test(c) || ';&|()<>'.includes(c))) break;
+      if (!quote && text.startsWith("$'", i)) {
+        const part = ansiQuotedPart(text, i);
+        if (part) {
+          const from = value.length;
+          value += ansiDelimiterValue(part[1]);
+          protect(from, value.length);
+          i += part[0].length - 1;
+          continue;
+        }
+      }
       if (c === '\\' && quote !== "'") {
         const next = text[i + 1];
         // Windows accepts native backslash paths in command spellings. Keep
         // them literal after a drive/UNC prefix instead of applying POSIX
         // escape removal, which would make the token look like a relative name.
         if (process.platform === 'win32'
-            && (windowsPath || /[A-Za-z]:$/.test(value)
+            && (windowsPath || /[A-Za-z]:$/.test(value) || /^(?:[A-Za-z]:\\|\\\\)/.test(value)
               || (value === '' && next === '\\' && text[i + 2] !== undefined))) {
           windowsPath = true;
+          unquotedWindowsSeparator ||= quote === null;
           value += c;
           continue;
         }
         // POSIX double quotes only treat backslash as an escape before these.
         if (quote === '"' && next !== undefined && !/[$`"\\\n]/.test(next)) { value += c; continue; }
-        if (next !== undefined) { value += text[++i]; continue; }
+        if (next !== undefined) {
+          if (!quote) protect(value.length, value.length + 1);
+          value += text[++i];
+          continue;
+        }
       }
       if (c === "'" || c === '"') {
-        if (!quote) { quote = c; continue; }
-        if (quote === c) { quote = null; continue; }
+        if (!quote) { quoteStart = value.length; quote = c; continue; }
+        if (quote === c) { protect(quoteStart, value.length); quote = null; continue; }
       }
       if (quote !== "'" && (c === '$' || c === '`')) literal = false;
       value += c;
     }
-    words.push({ start, end: i, value, literal: literal && !quote });
+    words.push({ start, end: i, value, literal: literal && !quote, unquotedWindowsSeparator, protectedRanges });
   }
   return words;
 }
 const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+// Quote the mapped root and preserve the shell's original quote boundaries
+// in the suffix, so a quoted bracket or wildcard stays literal beside a glob.
+function windowsGlobSuffix(word, start) {
+  const slash = word.value.replaceAll('\\', '/');
+  let result = '', cursor = start;
+  for (const [from, to] of word.protectedRanges ?? []) {
+    if (to <= start) continue;
+    result += slash.slice(cursor, from) + shellQuote(slash.slice(Math.max(start, from), to));
+    cursor = to;
+  }
+  return result + slash.slice(cursor);
+}
+
 const regexEscape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const VISIBLE_ROOT = '\u0000PI_N_PATH_ROOT\u0000';
 
@@ -184,43 +229,186 @@ export function visibleWindowsRoots(text) {
 
 function remoteOrFileUrlBefore(text, at) {
   // Do not split a URL host/path because it happens to contain a local source
-  // path spelling. Known file URLs are translated before the scanner starts.
+  // path spelling. Local file URLs are matched separately from plain paths.
   const before = text.slice(Math.max(0, at - 4096), at);
   return /[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>]*$/i.test(before)
     // ssh/scp/rsync style host:/path is remote even without a URL scheme.
-    || /(?:^|[\s"'`(])(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9_.-]+:$/.test(before);
+    || /(?:^|[\s"'`(=])(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9_.-]+:$/.test(before);
 }
 
 function heredocRanges(text) {
   const ranges = [];
-  let offset = 0;
-  const lines = text.split('\n');
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-    const match = /(?:^|[\s;&|()])<<-?\s*(['"]?)([A-Za-z0-9_]+)\1/.exec(clean);
-    if (!match || clean.includes('<<<')) { offset += line.length + 1; continue; }
-    const delimiter = match[2];
-    const stripTabs = /<<-/.test(match[0]);
-    let endLine = index + 1;
-    for (; endLine < lines.length; endLine++) {
-      const raw = stripTabs ? lines[endLine].replace(/^\t+/, '') : lines[endLine];
-      const candidate = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-      if (candidate === delimiter) break;
+  if (!text.includes('<<')) return ranges;
+  const pending = [];
+  const parents = [];
+  const assignmentHead = /[A-Za-z_]\w*(\[|\+?=)/y;
+  const commandKeyword = /(?:if|then|elif|else|while|until|do|!|\{)(?=\s)/y;
+  let quote = null, subscriptDepth = 0;
+  let wordStart = true, assignmentPosition = true;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (!quote && !subscriptDepth && assignmentPosition && wordStart && !/[\s;&|()<>#]/.test(c)) {
+      assignmentHead.lastIndex = commandKeyword.lastIndex = i;
+      const head = assignmentHead.exec(text);
+      if (head) {
+        if (head[1] === '[') subscriptDepth = 1;
+        i = assignmentHead.lastIndex - 1;
+        wordStart = false;
+        continue;
+      }
+      assignmentPosition = commandKeyword.test(text);
     }
-    if (endLine >= lines.length) { offset += line.length + 1; continue; }
-    const start = offset + line.length + 1;
+    if (!quote && text.startsWith("$'", i)) {
+      const part = ansiQuotedPart(text, i);
+      if (part) {
+        i += part[0].length - 1;
+        wordStart = false;
+        continue;
+      }
+    }
+    if (c === '\\' && quote !== "'") { i++; wordStart = false; continue; }
+    if ((c === '"' || c === "'") && (!quote || quote === c)) {
+      quote = quote ? null : c;
+      wordStart = false;
+      continue;
+    }
+    if ((quote !== "'" && text.startsWith('$((', i)) || (!quote && wordStart && text.startsWith('((', i))) {
+      // A shift inside an arithmetic expression is not a redirection.
+      let depth = 2;
+      i += c === '$' ? 3 : 2;
+      for (; i < text.length && depth; i++) {
+        if (text[i] === '(') depth++;
+        if (text[i] === ')') depth--;
+      }
+      i--;
+      wordStart = false;
+      continue;
+    }
+    if (c === '$' && text[i + 1] === '(' && quote !== "'") {
+      parents.push({ quote, subscriptDepth, assignmentPosition });
+      quote = null;
+      subscriptDepth = 0;
+      assignmentPosition = wordStart = true;
+      i++;
+      continue;
+    }
+    if (quote) continue;
+    // Bash parses brackets on an assignment name as an arithmetic subscript.
+    // An ordinary argument such as `echo arr[1<<END` can open a real heredoc.
+    if (subscriptDepth) {
+      if (c === '[') subscriptDepth++;
+      if (c === ']' && --subscriptDepth === 0) {
+        assignmentPosition = text[i + 1] === '=' || text.startsWith('+=', i + 1);
+      }
+      continue;
+    }
+    if (c === '(') parents.push({ quote, subscriptDepth, assignmentPosition });
+    if (c === ')' && parents.length) {
+      ({ quote, subscriptDepth, assignmentPosition } = parents.pop());
+      wordStart = false;
+      continue;
+    }
+    if (/[\n;&|(]/.test(c)) assignmentPosition = true;
+    if (c === '#' && wordStart) {
+      const end = text.indexOf('\n', i);
+      if (end < 0) break;
+      i = end - 1;
+      continue;
+    }
+    wordStart = /[\s;&|()<>]/.test(c);
+    if (text.startsWith('<<<', i)) { i += 2; continue; }
+    if (text.startsWith('<<', i)) {
+      const stripTabs = text[i + 2] === '-';
+      const delimiter = heredocDelimiter(text, i + (stripTabs ? 3 : 2));
+      if (delimiter) {
+        pending.push({ value: delimiter.value, quoted: delimiter.quoted, stripTabs });
+        ranges.push({ start: delimiter.start, end: delimiter.end });
+        i = delimiter.end - 1;
+        wordStart = false;
+      }
+      continue;
+    }
+    if (c !== '\n' || !pending.length) continue;
+    const start = i + 1;
     let end = start;
-    for (let cursor = index + 1; cursor < endLine; cursor++) end += lines[cursor].length + 1;
+    for (const delimiter of pending) end = heredocBodyEnd(text, end, delimiter);
     ranges.push({ start, end });
-    offset = end + lines[endLine].length + 1;
-    index = endLine;
+    pending.length = 0;
+    i = end - 1;
   }
   return ranges;
 }
 
-function insideRanges(ranges, at) {
-  return ranges.find(range => at >= range.start && at < range.end);
+// With an unquoted delimiter Bash joins escaped newlines before comparing
+// the logical line to the delimiter. Keep offsets in the original script.
+function heredocBodyEnd(text, start, { value, quoted, stripTabs }) {
+  let logicalLine = '', end = start;
+  while (end < text.length) {
+    const newline = text.indexOf('\n', end);
+    const line = text.slice(end, newline < 0 ? text.length : newline).replace(/\r$/, '');
+    end = newline < 0 ? text.length : newline + 1;
+    if (!quoted && newline >= 0 && line.endsWith('\\')) {
+      let last = line.length;
+      while (line[last - 1] === '\\') last--;
+      if ((line.length - last) % 2 === 1) {
+        logicalLine += line.slice(0, -1);
+        continue;
+      }
+    }
+    logicalLine += line;
+    if (logicalLine === value || (stripTabs && logicalLine.replace(/^\t+/, '') === value)) break;
+    logicalLine = '';
+  }
+  return end;
+}
+
+// Bash evaluates ANSI-C quotes in the delimiter word before matching lines.
+// Octal and hex escapes produce bytes, including individual bytes of UTF-8.
+function ansiDelimiterValue(raw) {
+  if (!raw.includes('\\')) return raw;
+  const controls = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+  const bytes = Buffer.from(raw).toString('latin1').replace(
+    /\\(x[\da-fA-F]{1,2}|[0-7]{1,3}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|c[\s\S]|[\s\S])/g,
+    (escape, code) => {
+      if (Object.hasOwn(controls, code)) return controls[code];
+      if (['\\', "'", '"', '?'].includes(code)) return code;
+      if (/^[0-7]/.test(code)) return String.fromCharCode(parseInt(code, 8) & 255);
+      if (code.length === 1) return escape;
+      if (code[0] === 'c') return String.fromCharCode(code[1] === '?' ? 127 : code.charCodeAt(1) & 31);
+      const n = parseInt(code.slice(1), 16);
+      if (code[0] === 'x') return String.fromCharCode(n);
+      return n <= 0x10ffff ? Buffer.from(String.fromCodePoint(n)).toString('latin1') : '\xff';
+    },
+  );
+  return Buffer.from(bytes.split('\0', 1)[0], 'latin1').toString('utf8');
+}
+
+function heredocDelimiter(text, start) {
+  while (text[start] === ' ' || text[start] === '\t') start++;
+  let value = '', quote = null, end = start, quoted = false;
+  for (; end < text.length; end++) {
+    const c = text[end];
+    if (!quote && /[\s;&|()<>]/.test(c)) break;
+    if (!quote && text.startsWith("$'", end)) {
+      const part = ansiQuotedPart(text, end);
+      if (!part) return undefined;
+      quoted = true;
+      value += ansiDelimiterValue(part[1]);
+      end += part[0].length - 1;
+      continue;
+    }
+    if ((c === '"' || c === "'") && (!quote || quote === c)) {
+      quoted = true;
+      quote = quote ? null : c;
+    } else if (c === '\\' && (quote === null || (quote === '"' && /[$`"\\\n]/.test(text[end + 1] ?? '')))) {
+      const escaped = text[++end];
+      if (escaped === undefined) return undefined;
+      if (escaped !== '\n') { quoted = true; value += escaped; }
+    } else {
+      value += c;
+    }
+  }
+  if (end > start && !quote) return { value, quoted, start, end };
 }
 
 export function createWorkspacePaths(
@@ -257,10 +445,8 @@ export function createWorkspacePaths(
         doubled, doubledSlash, msysPath(slash)];
     });
   };
-  const allWorkspaces = [...new Set([
-    resolve(directory), root,
-    ...extraWorkspaces.map(workspace => resolve(workspace)),
-  ])];
+  const activeRoots = [...new Set([resolve(directory), root])];
+  const allWorkspaces = [...new Set([...activeRoots, ...extraWorkspaces.map(workspace => resolve(workspace))])];
   const projectRoots = [...new Set([base, resolve(sourceAlias)])].sort((a, b) => b.length - a.length);
   const tempHostSlash = process.platform === 'win32' ? hostPath(tmpdir()).replaceAll('\\', '/') : '';
   const msysRoots = process.platform === 'win32'
@@ -316,22 +502,30 @@ export function createWorkspacePaths(
   const encodeAliases = list => [...new Map(list.flatMap(alias => spellings.map(spelling => [
     spelling.encode(alias), spelling.plain ? (process.platform === 'win32' ? VISIBLE_ROOT : '.') : spelling.encode(base),
   ])).reverse()).entries()].sort(([a], [b]) => b.length - a.length);
+  const activePrefixes = [...new Set(activeRoots.flatMap(variants))].sort((a, b) => b.length - a.length);
   const workspaceReplacements = encodeAliases(
-    [...new Set(allWorkspaces.flatMap(variants))].sort((a, b) => b.length - a.length),
+    [...new Set([...activePrefixes, ...allWorkspaces.slice(activeRoots.length).flatMap(variants)])]
+      .sort((a, b) => b.length - a.length),
   );
+  const anyCaseInsensitive = workspaceCaseInsensitive || sourceCaseInsensitive;
   const sourceReplacements = encodeAliases(projects);
   const replacements = [...new Map([...workspaceReplacements, ...sourceReplacements].reverse()).entries()]
     .sort(([a], [b]) => b.length - a.length);
   const pathPrefix = (value, prefix) => pathStartsWith(value, prefix, sourceCaseInsensitive);
-  const commandPrefixes = projects;
   const commandRoot = process.platform === 'win32' ? root.replaceAll('\\', '/') : root;
   const commandIndex = new Map();
-  for (const prefix of commandPrefixes) {
-    const matcher = { prefix, length: prefix.length, folded: foldPath(prefix, sourceCaseInsensitive) };
-    const first = foldPath(prefix.slice(0, 1), sourceCaseInsensitive);
-    const matches = commandIndex.get(first) ?? [];
-    matches.push(matcher);
-    commandIndex.set(first, matches);
+  // Active workspaces win over source roots. Within each set, try the longest
+  // spelling first, even when it matches only after case folding.
+  for (const [prefixes, insensitive, active] of [
+    [activePrefixes, workspaceCaseInsensitive, true], [projects, sourceCaseInsensitive, false],
+  ]) {
+    for (const prefix of prefixes) {
+      const folded = foldPath(prefix, insensitive);
+      const first = foldPath(prefix[0], anyCaseInsensitive);
+      const matches = commandIndex.get(first) ?? [];
+      matches.push({ prefix, folded, insensitive, active, trailingSep: /[\\/]$/.test(folded) });
+      commandIndex.set(first, matches);
+    }
   }
   // Replace original input only, longest spelling first. Reprocessing a newly
   // normalized URI can corrupt it (especially when source cwd == workspace),
@@ -341,7 +535,6 @@ export function createWorkspacePaths(
     [foldPath(alias, workspaceCaseInsensitive), replacement]));
   const sourceLookup = new Map(sourceReplacements.map(([alias, replacement]) =>
     [foldPath(alias, sourceCaseInsensitive), replacement]));
-  const anyCaseInsensitive = workspaceCaseInsensitive || sourceCaseInsensitive;
   const visiblePattern = new RegExp(replacements.map(([alias]) => regexEscape(alias)).join('|'),
     anyCaseInsensitive ? 'gi' : 'g');
   const visible = text => {
@@ -375,95 +568,83 @@ export function createWorkspacePaths(
     }
     return mapped;
   };
+  const atPathStart = (text, at) => {
+    const before = text[at - 1];
+    return before === '=' || (before !== '/' && before !== '\\' && boundary(before));
+  };
   function findPrefixAt(text, at) {
-    const character = text[at];
-    // ASCII fast path: avoid normalizing/casefolding every scanned character.
-    const first = character !== undefined && character.charCodeAt(0) < 128
-      ? process.platform === 'win32'
-        ? character.replace('/', '\\').toLowerCase()
-        : sourceCaseInsensitive ? character.toLowerCase() : character
-      : foldPath(character ?? '', sourceCaseInsensitive);
-    const matches = commandIndex.get(first);
+    const matches = commandIndex.get(foldPath(text[at], anyCaseInsensitive));
     if (!matches) return undefined;
-    // Exact spelling is the common case; folded comparison is the fallback.
     for (const matcher of matches) {
-      if (text.startsWith(matcher.prefix, at)) return matcher;
-    }
-    for (const matcher of matches) {
-      if (foldPath(text.slice(at, at + matcher.length), sourceCaseInsensitive) === matcher.folded) {
-        return matcher;
-      }
+      const end = at + matcher.prefix.length;
+      if ((matcher.trailingSep || boundary(text[end])) && (text.startsWith(matcher.prefix, at)
+          || foldPath(text.slice(at, end), matcher.insensitive) === matcher.folded)) return matcher;
     }
     return undefined;
   }
 
-  // Match the longest original URL once. A nested alias or the workspace
-  // itself can share the source URL prefix.
+  // File URL boundaries differ from path boundaries (e.g. query and fragment
+  // suffixes). Keep matching on the original text, including nested aliases.
   const workspaceUrl = pathToFileURL(commandRoot).href;
-  const urlPrefix = path => pathToFileURL(path).href.replace(/\/$/, '');
-  const workspacePrefix = urlPrefix(commandRoot);
-  const sourcePrefixes = projectRoots.flatMap(project => unicodeVariants(hostPath(project)).map(urlPrefix));
-  const urlPrefixes = [...new Set([workspacePrefix, ...sourcePrefixes])].sort((a, b) => b.length - a.length);
-  const urlBoundary = '(?=$|[/\\\\?#"\'`\\s<>),;])';
-  const urlPattern = urlPrefixes.length > 1 && new RegExp(
-    `(?:${urlPrefixes.map(regexEscape).join('|')})${urlBoundary}`, sourceCaseInsensitive ? 'gi' : 'g',
-  );
-  const foldUrl = url => sourceCaseInsensitive ? url.toLowerCase() : url;
-  const foldedWorkspacePrefix = foldUrl(workspacePrefix);
-  function mapFileUrls(text) {
-    if (!urlPattern) return text;
-    return text.replace(urlPattern, (match, offset) => {
-      if (foldUrl(match) === foldedWorkspacePrefix) return match;
-      return text[offset + match.length] === '/' ? workspacePrefix : workspaceUrl;
-    });
+  const workspacePrefix = workspaceUrl.replace(/\/$/, '');
+  const fileUrlPrefixes = roots => [...new Set(roots.flatMap(root =>
+    unicodeVariants(hostPath(root)).map(path => pathToFileURL(path).href.replace(/\/$/, ''))))]
+    .sort((a, b) => b.length - a.length);
+  const activeUrlPrefixes = fileUrlPrefixes(activeRoots);
+  const sourceUrlPrefixes = fileUrlPrefixes(projectRoots);
+  function matchesUrlPrefix(text, at, prefix, insensitive) {
+    const end = at + prefix.length;
+    const next = text[end];
+    return (next === undefined || /[/\\?#"'`\s<>),;]/.test(next))
+      && (text.startsWith(prefix, at) || (insensitive && text.slice(at, end).toLowerCase() === prefix.toLowerCase()));
   }
-  const foldedPrefixes = commandPrefixes.map(prefix => foldPath(prefix, sourceCaseInsensitive));
-  function mapCommand(text, mapUrls = false) {
-    // A quoted sh -c argument is parsed again by the child shell. Translate at
-    // that level first, then quote the entire script for the outer shell.
-    if (mapUrls) text = mapFileUrls(text);
-    const words = shellWords(text);
-    const replacements = [];
-    for (let i = 0; i < words.length; i++) {
-      if (!words[i].literal || !/^(?:.*[\\/])?(?:sh|bash|zsh|dash)(?:\.exe)?$/.test(words[i].value)) continue;
-      for (let j = i + 1; j < words.length && /^-[a-zA-Z]+$/.test(words[j].value); j++) {
-        if (!words[j].value.includes('c')) continue;
-        const script = words[j + 1];
-        const foldedScript = script ? foldPath(script.value, sourceCaseInsensitive) : '';
-        if (script?.literal && foldedPrefixes.some(prefix => foldedScript.includes(prefix))) {
-          replacements.push({ ...script, replacement: shellQuote(mapCommand(script.value, true)) });
-          i = j + 1;
-        }
-        break;
-      }
-    }
-    for (const item of replacements.reverse()) text = text.slice(0, item.start) + item.replacement + text.slice(item.end);
-    // Recompute after nested-script replacements changed the text length.
-    const heredocs = heredocRanges(text);
+  function sourceFileUrlAt(text, at) {
+    if (text.slice(at, at + 7).toLowerCase() !== 'file://'
+        || activeUrlPrefixes.some(prefix => matchesUrlPrefix(text, at, prefix, workspaceCaseInsensitive))) return undefined;
+    return sourceUrlPrefixes.find(prefix => matchesUrlPrefix(text, at, prefix, sourceCaseInsensitive));
+  }
+  const dotSegments = /(^|[\\/])\.{1,2}([\\/]|$)/;
+  function scanCommand(text, edits) {
     // Preserve shell quoting when the actual checkout contains spaces, quotes or
     // expansion characters. Only translate literal workspace paths, not names
     // such as /workspace-other.
     let result = '', quote = null;
     const parentheses = [];
+    let nextEdit = 0;
     for (let i = 0; i < text.length; i++) {
-      const heredoc = insideRanges(heredocs, i);
-      if (heredoc) {
-        result += text.slice(i, heredoc.end);
-        i = heredoc.end - 1;
+      while (edits[nextEdit]?.start < i) nextEdit++;
+      const edit = edits[nextEdit];
+      if (edit?.start === i) {
+        result += edit.replacement ?? text.slice(i, edit.end);
+        i = edit.end - 1;
+        nextEdit++;
         continue;
       }
       const c = text[i];
-      const source = findPrefixAt(text, i);
-      if (source && (i === 0 || boundary(text[i - 1]) || text[i - 1] === '=')
-          && boundary(text[i + source.length]) && !remoteOrFileUrlBefore(text, i)) {
+      const pathStart = atPathStart(text, i);
+      const url = pathStart && (c === 'f' || c === 'F') ? sourceFileUrlAt(text, i) : undefined;
+      if (url && !remoteOrFileUrlBefore(text, i)) {
+        const end = i + url.length;
+        result += text[end] === '/' ? workspacePrefix : workspaceUrl;
+        i = end - 1;
+        continue;
+      }
+      const match = pathStart ? findPrefixAt(text, i) : undefined;
+      if (match && !remoteOrFileUrlBefore(text, i)) {
+        const end = i + match.prefix.length;
+        if (match.active) {
+          result += text.slice(i, end);
+          i = end - 1;
+          continue;
+        }
         // Do not rewrite a token that contains . or .. segments in the scanner.
-        // Literal path words are handled by command() above; globs with dot
+        // Literal path words are handled by command(); globs with dot
         // segments are safer left untouched than rewritten relative to a
         // possibly different workspace-relative external directory.
         let tokenEnd = i;
         while (tokenEnd < text.length && !/[\s"'`<>|;&()]/.test(text[tokenEnd])) tokenEnd++;
         const token = text.slice(i, tokenEnd);
-        if (/(^|[\\/])\.{1,2}([\\/]|$)/.test(token)) {
+        if (dotSegments.test(token)) {
           // Do not guess a workspace-relative spelling for a dotted token that
           // the word mapper could not resolve. Surface the residual inference
           // instead of leaving a source path silently unadapted.
@@ -474,12 +655,21 @@ export function createWorkspacePaths(
           i = tokenEnd - 1;
           continue;
         }
-        const shellPath = commandRoot;
-        result += quote === "'" ? shellPath.replaceAll("'", "'\\''") : quote === '"' ? shellPath.replace(/[\\$`"]/g, '\\$&') : shellQuote(shellPath);
-        i += source.length - 1;
+        const shellPath = match.trailingSep && !commandRoot.endsWith('/') ? commandRoot + '/' : commandRoot;
+        if (quote === 'ansi') result += shellPath.replace(/['\\]/g, '\\$&');
+        else result += quote === "'" ? shellPath.replaceAll("'", "'\\''") : quote === '"' ? shellPath.replace(/[\\$`"]/g, '\\$&') : shellQuote(shellPath);
+        i = end - 1;
         continue;
       }
       if (c === '\\' && quote !== "'") { result += text.slice(i, i + 2); i++; continue; }
+      if (quote === 'ansi') {
+        if (c === "'") quote = null;
+        result += c;
+        continue;
+      }
+      if (!quote && text.startsWith("$'", i)) {
+        quote = 'ansi'; result += "$'"; i++; continue;
+      }
       // $(...) has its own shell quoting context even inside double quotes.
       if (quote !== "'" && c === '$' && text[i + 1] === '(') {
         parentheses.push(quote); quote = null; result += '$('; i++; continue;
@@ -494,28 +684,68 @@ export function createWorkspacePaths(
     return result;
   }
   function command(text) {
-    text = mapFileUrls(text);
-    // Preserve literal shell arguments with escaped spaces/quotes in the source
-    // prefix. Only re-quote complete literal path/assignment tokens; never eval.
+    // All edits refer to the original text. Heredoc bodies and complete word
+    // edits are opaque to the scanner, so neither data nor mapped output is
+    // processed by a later pass.
     const heredocs = heredocRanges(text);
-    const edits = [];
-    for (const word of shellWords(text)) {
-      if (!word.literal || insideRanges(heredocs, word.start)
-          || text.slice(word.start, word.end).includes('\n')) continue;
+    const edits = heredocs.filter(range => range.start < range.end);
+    const words = shellWords(text, heredocs);
+    const childScripts = new Set();
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i];
+      if (!word.literal || childScripts.has(i)) continue;
+      if (/^(?:.*[\\/])?(?:sh|bash|zsh|dash)(?:\.exe)?$/.test(word.value)) {
+        // A literal sh -c argument is parsed by the child shell. Map it there
+        // and leave the original word opaque to the outer scanner even if
+        // the child mapper found nothing to change.
+        for (let j = i + 1; j < words.length && /^-[a-zA-Z]+$/.test(words[j].value); j++) {
+          if (!words[j].value.includes('c')) continue;
+          const script = words[j + 1];
+          if (script?.literal) {
+            const mapped = command(script.value);
+            edits.push({ ...script, replacement: mapped === script.value ? undefined : shellQuote(mapped) });
+            childScripts.add(j + 1);
+          }
+          break;
+        }
+      }
+      // Preserve escaped spaces/quotes by re-quoting only complete literal
+      // path or assignment words. Globs and expansions go to the scanner.
+      if (text.slice(word.start, word.end).includes('\n')) continue;
       const assignment = word.value.match(/^([A-Za-z_][A-Za-z_0-9]*=|--[A-Za-z_][A-Za-z_0-9-]*=)(.*)$/s);
       const attached = assignment ? undefined : word.value.match(/^(-[A-Za-z])(.*)$/s);
       const prefix = (assignment?.[1] ?? attached?.[1]) ?? '';
       const value = (assignment?.[2] ?? attached?.[2]) ?? word.value;
       if (/^file:/i.test(value)) continue;
       const project = projects.find(project => pathPrefix(value, project));
+      const active = activePrefixes.find(prefix => pathStartsWith(value, prefix, workspaceCaseInsensitive));
       const host = toHostInput(msysHostInput(value));
-      if (!project && (process.platform !== 'win32' || !sourceCaseInsensitive || !isAbsolute(host))) continue;
-      // Unquoted globs must retain glob semantics; the scanner below handles them.
-      if (/[*?\[\]{}]/.test(value)) continue;
+      if (!project && !active && (process.platform !== 'win32' || !sourceCaseInsensitive || !isAbsolute(host))) continue;
+      const hasGlob = /[*?\[\]{}]/.test(value.replace(/^(?:\\\\\?\\|\/\/\?\/)/, ''));
+      if (active && !word.unquotedWindowsSeparator && !dotSegments.test(value)) {
+        edits.push(word);
+        continue;
+      }
+      if (hasGlob) {
+        const matched = active ?? project;
+        if (word.unquotedWindowsSeparator && matched && !dotSegments.test(value)) {
+          const base = /[\\/]$/.test(matched) && !commandRoot.endsWith('/') ? commandRoot + '/' : commandRoot;
+          const suffix = windowsGlobSuffix(word, prefix.length + matched.length);
+          edits.push({ ...word, replacement: prefix + shellQuote(base) + suffix });
+        }
+        continue;
+      }
       let resolved = value;
       let mappedRoot;
       if (isAbsolute(host)) {
         resolved = process.platform === 'win32' && sourceCaseInsensitive ? actualPath(host) : resolve(host);
+        if (pathStartsWith(resolved, root, workspaceCaseInsensitive)) {
+          const replacement = word.unquotedWindowsSeparator
+            ? prefix + shellQuote(hostPath(resolved).replaceAll('\\', '/'))
+            : undefined;
+          edits.push({ ...word, replacement });
+          continue;
+        }
         mappedRoot = resolvedProjectRoots.find(candidate => pathPrefix(resolved, candidate));
       }
       if (!project && !mappedRoot) continue;
@@ -529,10 +759,11 @@ export function createWorkspacePaths(
       const suffix = preserved === undefined
         ? foldPath(targetValue, sourceCaseInsensitive).slice(foldPath(targetRoot, sourceCaseInsensitive).length).replaceAll('\\', '/')
         : preserved ? `/${preserved.replaceAll('\\', '/')}` : '';
-      edits.push({ ...word, replacement: prefix + shellQuote(commandRoot + suffix) });
+      const target = commandRoot.endsWith('/') && suffix.startsWith('/') ? commandRoot + suffix.slice(1) : commandRoot + suffix;
+      edits.push({ ...word, replacement: prefix + shellQuote(target) });
     }
-    for (const edit of edits.reverse()) text = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
-    return mapCommand(text);
+    edits.sort((a, b) => a.start - b.start);
+    return scanCommand(text, edits);
   }
   // A private execution reports denied paths as a permission error instead of
   // the platform's raw errno: macOS returns EPERM, while Linux masked reads

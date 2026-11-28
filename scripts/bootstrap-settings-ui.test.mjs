@@ -704,19 +704,35 @@ test("paused sidebar cards stop pulsing after writers drain even with dirty desc
   } finally { await context.close(); }
 });
 
-test("sidebar preserves unavailable cached cards but removes confirmed stale cards", { timeout: 30_000 }, async () => {
-  const { context, page, errors } = await app(async (route, command) => {
-    if (command !== "bootstrap") return false;
-    await route.fulfill({ json: { result: { ...bootstrap, snapshot: empty,
-      conversations: [{ runId: "healthy", repository, title: "Healthy", phase: "completed", hasActiveExecutions: false }],
-      unavailableConversationIds: ["damaged"],
+test("an unavailable card stays dormant until opened and then reports live publication phases", { timeout: 30_000 }, async () => {
+  const restored = { ...fast, runId: "damaged", planType: "graph", phase: "publishing", approved: true,
+    graph: { originalGoal: "Publish", nodes: [{ id: "task", task: "Publish" }], edges: [] },
+    nodes: { task: { status: "completed", revision: 1 } },
+    publication: { repository, heads: ["task"], status: "publishing", startedAt: 1 } };
+  let phase = "capture";
+  const { context, page, errors, calls } = await app(async (route, command, body) => {
+    if (command === "bootstrap") await route.fulfill({ json: { result: { ...bootstrap, snapshot: empty,
+      conversations: [summary(fast)], unavailableConversationIds: ["damaged"],
     } } });
+    else if (command === "snapshot" && body.runId === "damaged") await route.fulfill({ json: { result: restored } });
+    else if (command === "snapshot_if_changed" && body.runId === "damaged") await route.fulfill({ json: { result: {
+      version: phase, snapshot: null, activity: [{ kind: "publication", nodes: [], phase }],
+    } } });
+    else return false;
     return true;
   }, undefined, { [repository]: ["damaged", "deleted"] });
   try {
-    await page.locator('[data-run-id="healthy"]').waitFor();
-    assert.equal(await page.locator('[data-run-id="damaged"]').count(), 1);
+    const card = page.locator('[data-run-id="damaged"]');
+    await card.waitFor();
     assert.equal(await page.locator('[data-run-id="deleted"]').count(), 0);
+    await page.clock.runFor(4500);
+    assert.equal(calls.some(call => call.command === "snapshot_if_changed" && call.body.runId === "damaged"), false);
+    await card.click();
+    const footer = page.locator(".graph-bottom");
+    await footer.getByText("Preparing the source snapshot for publication").waitFor();
+    phase = "verify_result";
+    await page.clock.runFor(2500);
+    await footer.getByText("Verifying published files").waitFor();
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

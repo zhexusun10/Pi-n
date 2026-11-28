@@ -94,6 +94,9 @@ fn cleanup_retries_keep_undelivered_private_results() {
         let (temp, source, mut runtime) = setup();
         runtime.set_route("graph").unwrap();
         runtime
+            .emit(EventKind::PublicationCompleted { head: "prior-delivery".into() })
+            .unwrap();
+        runtime
             .emit(EventKind::WorkspaceIsolationSelected { isolated: true })
             .unwrap();
         let id = Uuid::new_v4().to_string();
@@ -113,6 +116,13 @@ fn cleanup_retries_keep_undelivered_private_results() {
                 metrics: None,
             })
             .unwrap();
+        // A settled projection can carry an older publication receipt.
+        runtime.emit(EventKind::Settled).unwrap();
+        assert_eq!(runtime.state.phase, "completed");
+        let shadow = crate::workspace::shadow_repo_dir(&source).unwrap();
+        assert!(runtime.store.is_shadow_repo_referenced(&shadow).unwrap());
+        let (_, views) = cleanup::shadow_retention_for_repository(&runtime.store, "", Some(&source)).unwrap();
+        assert!(views.contains("undelivered-result"));
         let workspace = temp
             .path()
             .join(".pi-n-worktrees")
@@ -332,7 +342,7 @@ fn deletion_removes_sessions_mergers_planning_and_planner_sessions_only_for_its_
 
 #[cfg(feature = "fixture")]
 #[test]
-fn completed_git_graphs_keep_shared_private_history_until_the_last_conversation_is_deleted() {
+fn completed_git_graphs_release_the_shadow_while_conversations_still_exist() {
     let (_temp, source, mut runtime) = setup();
     crate::workspace::git(&source, &["add", "-A"]).unwrap();
     crate::workspace::git(&source, &["commit", "-q", "-m", "base"]).unwrap();
@@ -364,11 +374,8 @@ fn completed_git_graphs_keep_shared_private_history_until_the_last_conversation_
         name: shadow.file_name().unwrap().to_string_lossy().into(),
         source: None,
     };
-    assert!(
-        runtime.store.shadow_repo_in_use(&shadow).unwrap(),
-        "offline GC must retain completed Git Graph history"
-    );
-    assert!(runtime
+    assert!(!runtime.store.shadow_repo_in_use(&shadow).unwrap());
+    assert!(!runtime
         .store
         .cleanup_target_is_shared(&ids[1], &target)
         .unwrap());
@@ -380,10 +387,8 @@ fn completed_git_graphs_keep_shared_private_history_until_the_last_conversation_
     );
     fs::rename(moved, &source).unwrap();
     runtime.delete_run(&ids[0]).unwrap();
-    assert!(
-        shadow.is_dir(),
-        "deleting one completed conversation must not delete another's source history"
-    );
+    assert!(!shadow.exists());
+    assert!(runtime.store.load(&ids[1]).is_ok());
     runtime.delete_run(&ids[1]).unwrap();
     assert!(!shadow.exists());
     assert!(source.join("user.txt").exists());

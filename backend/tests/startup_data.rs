@@ -1,4 +1,4 @@
-//! Exercise the actual startup entry point with a disposable incompatible store.
+//! Exercise backend startup against disposable data directories.
 use pi_n::{
     model::{Config, EventKind, Graph, Snapshot},
     store::Store,
@@ -30,6 +30,8 @@ fn start(root: &Path, stderr: &Path) -> (Backend, u16) {
     drop(listener);
     let child = Command::new(env!("CARGO_BIN_EXE_pi-n"))
         .env("PI_N_DATA_DIR", root)
+        .env("PI_N_CACHE_DIR", root.join("cache"))
+        .env("PI_N_WORKSPACE_PARENT", root.join("workspaces"))
         .env("PI_N_PORT", port.to_string())
         .env("PI_N_DEV_LAZY_PRIMARY", "1")
         .stdout(Stdio::null())
@@ -72,6 +74,98 @@ fn bootstrap(backend: &mut Backend, port: u16, stderr: &Path) -> Value {
         );
         thread::sleep(Duration::from_millis(25));
     }
+}
+
+#[test]
+fn startup_reclaims_idle_published_git_shadow_after_workspace_cleanup() {
+    use pi_n::cleanup::{Manifest, Target};
+    use pi_n::workspace;
+
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("data");
+    let source = temp.path().join("source");
+    fs::create_dir(&source).unwrap();
+    workspace::git(&source, &["init", "-q"]).unwrap();
+    let name = workspace::shadow_repo_dir(&source).unwrap();
+    let name = name.file_name().unwrap().to_str().unwrap();
+    let shadow = root.join("shadow_repos").join(name);
+    fs::create_dir_all(&shadow).unwrap();
+    // Give the leftover directory the age required by the startup sweep.
+    assert!(Command::new("node")
+        .args(["-e", "require('node:fs').utimesSync(process.argv[1], 1, 1)"])
+        .arg(&shadow)
+        .status()
+        .unwrap()
+        .success());
+
+    let run = uuid::Uuid::new_v4().to_string();
+    let db = root.join("events.sqlite");
+    let store = Store::open(&db).unwrap();
+    let mut state = Snapshot {
+        run_id: run.clone(),
+        ..Default::default()
+    };
+    let config =
+        serde_json::from_value(serde_json::json!({"repository":source,"model":"test"})).unwrap();
+    for kind in [
+        EventKind::Created {
+            graph: Graph::default(),
+            config,
+            planning_id: None,
+            planning: None,
+        },
+        EventKind::Routed {
+            plan_type: "graph".into(),
+            images: None,
+        },
+        EventKind::PublicationCompleted {
+            head: "delivered".into(),
+        },
+    ] {
+        store.append(&mut state, kind).unwrap();
+    }
+    store
+        .remember_cleanup_targets(
+            &run,
+            &[Target::Shadow {
+                root: root.clone(),
+                name: name.into(),
+                source: Some(source.clone()),
+            }]
+            .into(),
+        )
+        .unwrap();
+    store
+        .enqueue_cleanup(
+            &run,
+            &Manifest {
+                sequence: Some(state.events.last().unwrap().sequence),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store.finish_cleanup(&run).unwrap();
+    assert!(store.completed_workspace_runs().unwrap().is_empty());
+    drop(store);
+
+    let stderr = temp.path().join("backend.log");
+    let (mut backend, port) = start(&root, &stderr);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while shadow.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "{}",
+            fs::read_to_string(&stderr).unwrap()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let data = bootstrap(&mut backend, port, &stderr);
+    assert!(data["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["runId"] == run));
+    assert!(source.join(".git/HEAD").is_file());
 }
 
 #[test]

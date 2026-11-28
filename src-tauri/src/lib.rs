@@ -1400,6 +1400,33 @@ fn handle_macos_close_requested(window: &tauri::Window, api: &tauri::CloseReques
 }
 
 #[cfg(target_os = "windows")]
+fn disable_windows_browser_accelerators(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows_core::Interface;
+
+    let result = window.with_webview(|webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            eprintln!("[Pi^n-desktop] Warning: failed to access WebView2 for browser accelerator configuration");
+            return;
+        };
+        let Ok(settings) = core.Settings() else {
+            eprintln!("[Pi^n-desktop] Warning: failed to access WebView2 settings for browser accelerator configuration");
+            return;
+        };
+        let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() else {
+            eprintln!("[Pi^n-desktop] Warning: WebView2 does not support browser accelerator configuration");
+            return;
+        };
+        if let Err(error) = settings3.SetAreBrowserAcceleratorKeysEnabled(false) {
+            eprintln!("[Pi^n-desktop] Warning: failed to disable WebView2 browser accelerators: {error}");
+        }
+    });
+    if let Err(error) = result {
+        eprintln!("[Pi^n-desktop] Warning: failed to configure WebView2 browser accelerators: {error}");
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn set_windows_webview_hidden_state(window: &tauri::WebviewWindow, hidden: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
@@ -1898,6 +1925,7 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             {
                 if let Some(window) = app.get_webview_window("main") {
+                    disable_windows_browser_accelerators(&window);
                     set_windows_corner_preference(&window);
                     windows_dialog::install_webview_dialog_centering(&window);
                 }

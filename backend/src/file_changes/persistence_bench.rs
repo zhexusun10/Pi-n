@@ -57,8 +57,8 @@ fn seed(run: &str, executions: usize, files: usize) -> PersistedRunChanges {
     previous
 }
 
-/// Reference: the former implementation merged the whole sidecar while holding
-/// the process-wide cache mutex. Keep it only in this opt-in probe.
+/// Reference: model the former full scan and merge under the cache mutex.
+/// The reference uses the current nested maps, not the former flat storage.
 fn sample(root: &Path, run: &str, optimized: bool) -> (Timing, Vec<u8>) {
     let started = Instant::now();
     let writer = optimized.then(|| persistence::write_lock(root, run).unwrap());
@@ -86,7 +86,10 @@ fn sample(root: &Path, run: &str, optimized: bool) -> (Timing, Vec<u8>) {
             Some(snapshot)
         } else {
             let mut parts: BTreeMap<String, Vec<FileChangeSummary>> = BTreeMap::new();
-            for ((owner, execution), summary) in guard.log_changes.iter().chain(&guard.git_changes)
+            for (owner, execution, summary) in [&guard.log_changes, &guard.git_changes]
+                .into_iter()
+                .flat_map(|changes| &changes.0)
+                .flat_map(|(owner, entries)| entries.iter().map(move |(id, s)| (owner, id, s)))
             {
                 if owner == run {
                     parts
@@ -97,9 +100,11 @@ fn sample(root: &Path, run: &str, optimized: bool) -> (Timing, Vec<u8>) {
             }
             capture_time = held.elapsed();
             persisted = merge_persisted_executions(std::mem::take(&mut persisted), parts);
-            for ((owner, planning), summary) in &guard.planning_changes {
-                if owner == run {
-                    persisted.planning.insert(planning.clone(), summary.clone());
+            for (owner, entries) in &guard.planning_changes.0 {
+                for (planning, summary) in entries {
+                    if owner == run {
+                        persisted.planning.insert(planning.clone(), summary.clone());
+                    }
                 }
             }
             if let Some(publication) = guard.publication_changes.get(run) {

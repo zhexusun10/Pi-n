@@ -114,29 +114,79 @@ pub(crate) struct WarmFence {
     planning: Option<(String, CacheToken)>,
 }
 
+type RunEntryKey = (String, String);
+
+/// Group entries by Run so capture and eviction never traverse another Run's rows.
+struct RunEntries<V>(HashMap<String, HashMap<String, V>>);
+
+impl<V> Default for RunEntries<V> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<V> RunEntries<V> {
+    fn for_run(&self, run: &str) -> Option<&HashMap<String, V>> {
+        self.0.get(run)
+    }
+
+    fn get(&self, (run, id): &RunEntryKey) -> Option<&V> {
+        self.for_run(run)?.get(id)
+    }
+
+    fn get_mut(&mut self, (run, id): &RunEntryKey) -> Option<&mut V> {
+        self.0.get_mut(run)?.get_mut(id)
+    }
+
+    fn contains_key(&self, key: &RunEntryKey) -> bool {
+        self.get(key).is_some()
+    }
+
+    fn entry(&mut self, (run, id): RunEntryKey) -> std::collections::hash_map::Entry<'_, String, V> {
+        self.0.entry(run).or_default().entry(id)
+    }
+
+    fn insert(&mut self, (run, id): RunEntryKey, value: V) {
+        self.0.entry(run).or_default().insert(id, value);
+    }
+
+    fn remove(&mut self, (run, id): &RunEntryKey) -> Option<V> {
+        let entries = self.0.get_mut(run)?;
+        let removed = entries.remove(id);
+        if entries.is_empty() {
+            self.remove_run(run);
+        }
+        removed
+    }
+
+    fn remove_run(&mut self, run: &str) {
+        self.0.remove(run);
+    }
+}
+
 #[derive(Default)]
 struct FileChangesCache {
     /// Invalidation fences cold readers that are parsing outside the Run lock.
     epoch: u64,
     run_epochs: HashMap<String, u64>,
-    planning_revisions: HashMap<(String, String), u64>,
-    log_state: HashMap<(String, String), LogCacheState>,
+    planning_revisions: RunEntries<u64>,
+    log_state: RunEntries<LogCacheState>,
     /// Keyed by `(run_id, execution_id)` -> log-derived summary
-    log_changes: HashMap<(String, String), FileChangeSummary>,
+    log_changes: RunEntries<FileChangeSummary>,
     /// Keyed by `(run_id, execution_id)` -> git-derived summary
-    git_changes: HashMap<(String, String), FileChangeSummary>,
+    git_changes: RunEntries<FileChangeSummary>,
     /// Keyed by `run_id` -> publication git diff summary (`base..publication.head`)
     publication_changes: HashMap<String, FileChangeSummary>,
     /// Keyed by `(run_id, planning_id)` -> planner log-derived summary
-    planning_changes: HashMap<(String, String), FileChangeSummary>,
+    planning_changes: RunEntries<FileChangeSummary>,
     /// Verified bash rows of settled executions, applied over their log rows on
     /// every read and save. A settled execution's bash claims are checked once;
     /// later commits or unrelated edits must not change its recorded history.
-    frozen: HashMap<(String, String), Vec<FileChangeItem>>,
+    frozen: RunEntries<Vec<FileChangeItem>>,
     /// Live incremental parse state for streaming execution logs.
-    live: HashMap<(String, String), ChangeAccumulator>,
+    live: RunEntries<ChangeAccumulator>,
     /// Same, for streaming Planner turns (writes before any node runs).
-    planning_live: HashMap<(String, String), ChangeAccumulator>,
+    planning_live: RunEntries<ChangeAccumulator>,
     /// Runs whose durable sidecar is already loaded into this cache. The
     /// sidecar can be tens of MiB, so it is parsed once per process rather
     /// than on every warm call, and bounded by LRU eviction of clean runs.
@@ -144,26 +194,33 @@ struct FileChangesCache {
     /// Executions whose sidecar summary already merged their log and Git parts.
     /// Without this the warm path would re-run an expensive Git diff for every
     /// settled execution on each cold access.
-    hydrated_executions: std::collections::HashSet<(String, String)>,
+    hydrated_executions: RunEntries<()>,
     access_clock: u64,
     last_accessed: HashMap<String, u64>,
     mutation_seq: HashMap<String, u64>,
-    clean_persisted_seq: HashMap<String, u64>,
+    /// Writer updates wait for a successful save; a display warm cannot make
+    /// them evictable after a failed save or while a save is in flight.
+    dirty_runs: HashSet<String>,
+    /// First-read Bash verification depends on the live source. Retry its save on warm reads.
+    pending_frozen_saves: HashSet<String>,
+    /// Saved or read-derived Runs, subject to the live-accumulator check.
+    evictable_runs: HashSet<String>,
 }
 
 const MAX_CLEAN_HYDRATED_RUNS: usize = 16;
 
 impl FileChangesCache {
-    fn log_token(&self, key: &(String, String)) -> CacheToken {
+    fn log_token(&self, key: &RunEntryKey) -> CacheToken {
+        let (epoch, run_epoch) = self.run_generation(&key.0);
         (
-            self.epoch,
-            self.run_epochs.get(&key.0).copied().unwrap_or(0),
+            epoch,
+            run_epoch,
             self.log_state.get(key).map_or(0, |state| state.revision),
         )
     }
 
     /// An execution's log rows with its frozen bash verification applied.
-    fn execution_log_view(&self, key: &(String, String)) -> Option<FileChangeSummary> {
+    fn execution_log_view(&self, key: &RunEntryKey) -> Option<FileChangeSummary> {
         let log = self.log_changes.get(key)?;
         Some(match self.frozen.get(key) {
             Some(rows) => bash_verify::apply_frozen(log, rows),
@@ -171,10 +228,11 @@ impl FileChangesCache {
         })
     }
 
-    fn planning_token(&self, key: &(String, String)) -> CacheToken {
+    fn planning_token(&self, key: &RunEntryKey) -> CacheToken {
+        let (epoch, run_epoch) = self.run_generation(&key.0);
         (
-            self.epoch,
-            self.run_epochs.get(&key.0).copied().unwrap_or(0),
+            epoch,
+            run_epoch,
             self.planning_revisions.get(key).copied().unwrap_or(0),
         )
     }
@@ -188,104 +246,110 @@ impl FileChangesCache {
             .insert(run_id.to_string(), self.access_clock);
     }
 
-    fn note_mutation(&mut self, run_id: &str) {
+    // Rebuilt rows also fence a save in flight, but never clear writer dirtiness.
+    fn note_rebuild(&mut self, run_id: &str) {
         if run_id.is_empty() {
             return;
         }
         let seq = self.mutation_seq.entry(run_id.to_string()).or_default();
         *seq = seq.wrapping_add(1);
+        self.evictable_runs.remove(run_id);
         self.touch_run(run_id);
     }
 
+    fn note_mutation(&mut self, run_id: &str) {
+        self.note_rebuild(run_id);
+        if !self.dirty_runs.contains(run_id) {
+            self.dirty_runs.insert(run_id.to_string());
+        }
+    }
+
     fn has_live_entries(&self, run_id: &str) -> bool {
-        self.live.keys().any(|(r, _)| r == run_id)
-            || self.planning_live.keys().any(|(r, _)| r == run_id)
+        self.live.for_run(run_id).is_some() || self.planning_live.for_run(run_id).is_some()
     }
 
-    fn is_evictable_clean_run(&self, run_id: &str, keep_run: &str) -> bool {
-        run_id != keep_run
-            && self.clean_persisted_seq.get(run_id)
-                == Some(&self.mutation_seq.get(run_id).copied().unwrap_or(0))
-            && !self.has_live_entries(run_id)
+    fn run_generation(&self, run_id: &str) -> (u64, u64) {
+        (self.epoch, self.run_epochs.get(run_id).copied().unwrap_or(0))
     }
 
-    pub(super) fn evict_run(&mut self, run_id: &str) {
+    fn evict_run(&mut self, run_id: &str) {
         let epoch = self.run_epochs.entry(run_id.to_string()).or_default();
         *epoch = epoch.wrapping_add(1);
-        self.planning_revisions.retain(|(r, _), _| r != run_id);
-        self.log_state.retain(|(r, _), _| r != run_id);
-        self.log_changes.retain(|(r, _), _| r != run_id);
-        self.frozen.retain(|(r, _), _| r != run_id);
-        self.git_changes.retain(|(r, _), _| r != run_id);
+        self.planning_revisions.remove_run(run_id);
+        self.log_state.remove_run(run_id);
+        self.log_changes.remove_run(run_id);
+        self.frozen.remove_run(run_id);
+        self.git_changes.remove_run(run_id);
         self.publication_changes.remove(run_id);
-        self.planning_changes.retain(|(r, _), _| r != run_id);
-        self.live.retain(|(r, _), _| r != run_id);
-        self.planning_live.retain(|(r, _), _| r != run_id);
+        self.planning_changes.remove_run(run_id);
+        self.live.remove_run(run_id);
+        self.planning_live.remove_run(run_id);
         self.hydrated_runs.remove(run_id);
-        self.hydrated_executions.retain(|(r, _)| r != run_id);
+        self.hydrated_executions.remove_run(run_id);
         self.last_accessed.remove(run_id);
         self.mutation_seq.remove(run_id);
-        self.clean_persisted_seq.remove(run_id);
+        self.dirty_runs.remove(run_id);
+        self.pending_frozen_saves.remove(run_id);
+        self.evictable_runs.remove(run_id);
     }
 
-    pub(super) fn mark_persisted_if_unchanged(
+    fn mark_persisted_if_unchanged(
         &mut self,
         run_id: &str,
         captured_seq: u64,
-        captured_epoch: u64,
-        previous_had_entries: bool,
+        captured_generation: (u64, u64),
+        created_sidecar: bool,
     ) {
-        if self.run_epochs.get(run_id).copied().unwrap_or(0) == captured_epoch
+        if self.run_generation(run_id) == captured_generation
             && self.mutation_seq.get(run_id).copied().unwrap_or(0) == captured_seq
-            && !self.has_live_entries(run_id)
         {
-            if !previous_had_entries {
+            self.pending_frozen_saves.remove(run_id);
+            if self.has_live_entries(run_id) {
+                return;
+            }
+            if created_sidecar {
                 self.hydrated_runs.insert(run_id.to_string());
             }
-            self.clean_persisted_seq
-                .insert(run_id.to_string(), captured_seq);
-            self.touch_run(run_id);
-            self.evict_clean_runs_if_needed(run_id);
+            self.dirty_runs.remove(run_id);
+            self.allow_eviction_if_clean(run_id);
         }
     }
 
-    fn evict_clean_runs_if_needed(&mut self, keep_run: &str) {
-        let keep_is_clean = !keep_run.is_empty()
-            && self.clean_persisted_seq.get(keep_run)
-                == Some(&self.mutation_seq.get(keep_run).copied().unwrap_or(0))
-            && !self.has_live_entries(keep_run);
-        let budget_for_others = MAX_CLEAN_HYDRATED_RUNS.saturating_sub(usize::from(keep_is_clean));
-        let mut candidates: Vec<(u64, String)> = self
-            .clean_persisted_seq
-            .keys()
-            .filter(|run_id| self.is_evictable_clean_run(run_id, keep_run))
-            .map(|run_id| {
-                (
-                    self.last_accessed.get(run_id).copied().unwrap_or(0),
-                    run_id.clone(),
-                )
-            })
-            .collect();
-        if candidates.len() <= budget_for_others {
+    fn allow_eviction_if_clean(&mut self, run_id: &str) {
+        self.touch_run(run_id);
+        if self.dirty_runs.contains(run_id) || self.has_live_entries(run_id) {
             return;
         }
-        candidates.sort_unstable_by_key(|(used, _)| *used);
-        let remove_count = candidates.len() - budget_for_others;
-        for (_, run_id) in candidates.into_iter().take(remove_count) {
-            self.evict_run(&run_id);
+        // Only one Run becomes evictable at a time. Mutations (including
+        // installing a live accumulator) remove it from this set first.
+        self.evictable_runs.insert(run_id.to_string());
+        if self.evictable_runs.len() > MAX_CLEAN_HYDRATED_RUNS {
+            let oldest = self
+                .evictable_runs
+                .iter()
+                .filter(|id| id.as_str() != run_id)
+                .min_by_key(|id| self.last_accessed.get(*id).copied().unwrap_or(0))
+                .cloned();
+            if let Some(oldest) = oldest {
+                self.evict_run(&oldest);
+            }
         }
     }
 
-    fn planning_changed(&mut self, key: &(String, String)) {
+    fn planning_changed(&mut self, key: &RunEntryKey) {
         let revision = self.planning_revisions.entry(key.clone()).or_default();
         *revision = revision.wrapping_add(1);
         self.note_mutation(&key.0);
     }
 
-    fn log_changed(&mut self, key: &(String, String)) {
+    fn log_revised(&mut self, key: &RunEntryKey) -> &mut LogCacheState {
         let state = self.log_state.entry(key.clone()).or_default();
         state.revision = state.revision.wrapping_add(1);
-        state.scanned = None;
+        state
+    }
+
+    fn log_changed(&mut self, key: &RunEntryKey) {
+        self.log_revised(key).scanned = None;
         self.note_mutation(&key.0);
     }
 }
@@ -304,23 +368,10 @@ pub fn invalidate_run(run_id: &str) {
 
 pub fn clear_all() {
     if let Ok(mut guard) = cache().lock() {
-        guard.epoch = guard.epoch.wrapping_add(1);
-        guard.run_epochs.clear();
-        guard.planning_revisions.clear();
-        guard.log_state.clear();
-        guard.log_changes.clear();
-        guard.frozen.clear();
-        guard.git_changes.clear();
-        guard.publication_changes.clear();
-        guard.planning_changes.clear();
-        guard.live.clear();
-        guard.planning_live.clear();
-        guard.hydrated_runs.clear();
-        guard.hydrated_executions.clear();
-        guard.access_clock = 0;
-        guard.last_accessed.clear();
-        guard.mutation_seq.clear();
-        guard.clean_persisted_seq.clear();
+        *guard = FileChangesCache {
+            epoch: guard.epoch.wrapping_add(1),
+            ..Default::default()
+        };
     }
 }
 
@@ -1167,22 +1218,250 @@ fn merge_file_item_into(map: &mut BTreeMap<String, FileChangeItem>, incoming: Fi
     }
 }
 
-/// Extract file changes from an execution or planning JSONL transcript.
+/// Keep live command probes bounded. Large commands fall back to the existing
+/// path-baseline verifier instead of retaining unbounded file contents.
+const MAX_OPERATION_SNAPSHOT_PATHS: usize = 64;
+const MAX_OPERATION_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_OPERATION_SNAPSHOT_FILE_BYTES: u64 = 512 * 1024;
+
+#[derive(Clone, Debug)]
+struct OperationFileSnapshot {
+    exists: bool,
+    is_file: bool,
+    fingerprint: Option<String>,
+    bytes: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingTool {
+    items: Vec<FileChangeItem>,
+    before: Option<HashMap<String, OperationFileSnapshot>>,
+}
+
 #[derive(Default, Clone)]
 struct ChangeAccumulator {
     known_existing: HashSet<String>,
     settled_ids: HashSet<String>,
-    pending: HashMap<String, Vec<FileChangeItem>>,
+    pending: HashMap<String, PendingTool>,
     pending_reads: HashMap<String, String>,
     committed: BTreeMap<String, FileChangeItem>,
     process_alive: bool,
+    /// Live output has tool start/end boundaries. Cold transcript parsing does
+    /// not, so it must retain the baseline-verification fallback instead.
+    track_operation_snapshots: bool,
 }
 
 impl ChangeAccumulator {
-    fn settled(&mut self) {
-        self.process_alive = false;
-        self.pending.clear();
+    fn into_settled_summary(self) -> FileChangeSummary {
+        FileChangeSummary::from_files(self.committed.into_values().collect(), false, None)
     }
+}
+
+fn operation_snapshot_root(worktree: &str, repository: &str) -> Option<PathBuf> {
+    if !worktree.is_empty() && Path::new(worktree).exists() {
+        Some(PathBuf::from(worktree))
+    } else if !repository.is_empty() {
+        Some(PathBuf::from(repository))
+    } else {
+        None
+    }
+}
+
+fn should_track_operation_snapshots(worktree: &str, repository: &str) -> bool {
+    !worktree.is_empty()
+        && !repository.is_empty()
+        && Path::new(worktree).is_dir()
+        && Path::new(repository).is_dir()
+        && crate::path_identity::same_path(Path::new(worktree), Path::new(repository))
+}
+
+fn capture_operation_snapshot(root: &Path, path: &str, budget: &mut usize) -> OperationFileSnapshot {
+    let full_path = root.join(path);
+    let Ok(metadata) = fs::symlink_metadata(&full_path) else {
+        return OperationFileSnapshot {
+            exists: false,
+            is_file: false,
+            fingerprint: None,
+            bytes: Some(Vec::new()),
+        };
+    };
+    if !metadata.is_file() || crate::workspace_symlinks::is_link(&metadata) {
+        return OperationFileSnapshot {
+            exists: true,
+            is_file: false,
+            fingerprint: None,
+            bytes: None,
+        };
+    }
+    if metadata.len() <= MAX_OPERATION_SNAPSHOT_FILE_BYTES
+        && metadata.len() as usize <= *budget
+    {
+        if let Ok(bytes) = fs::read(&full_path) {
+            if bytes.len() <= *budget {
+                *budget -= bytes.len();
+                return OperationFileSnapshot {
+                    exists: true,
+                    is_file: true,
+                    fingerprint: Some(git_blob_oid_hex(&bytes)),
+                    bytes: Some(bytes),
+                };
+            }
+        }
+    }
+    OperationFileSnapshot {
+        exists: true,
+        is_file: true,
+        fingerprint: file_content_fingerprint(&full_path),
+        bytes: None,
+    }
+}
+
+fn capture_pending_snapshots(
+    items: &[FileChangeItem],
+    worktree: &str,
+    repository: &str,
+) -> HashMap<String, OperationFileSnapshot> {
+    let Some(root) = operation_snapshot_root(worktree, repository) else {
+        return HashMap::new();
+    };
+    let mut snapshots = HashMap::new();
+    let mut budget = MAX_OPERATION_SNAPSHOT_BYTES;
+    for item in items
+        .iter()
+        .filter(|item| operation_snapshot_item(item))
+        .take(MAX_OPERATION_SNAPSHOT_PATHS)
+    {
+        if snapshots.contains_key(&item.path) {
+            continue;
+        }
+        snapshots.insert(
+            item.path.clone(),
+            capture_operation_snapshot(&root, &item.path, &mut budget),
+        );
+    }
+    snapshots
+}
+
+fn operation_snapshot_changed(
+    before: &OperationFileSnapshot,
+    after: &OperationFileSnapshot,
+) -> bool {
+    if before.exists != after.exists || before.is_file != after.is_file {
+        return true;
+    }
+    before.is_file && before.fingerprint != after.fingerprint
+}
+
+fn operation_line_counts(before: &[u8], after: &[u8]) -> (usize, usize) {
+    let is_binary = |bytes: &[u8]| bytes.iter().take(8000).any(|byte| *byte == 0);
+    if is_binary(before) || is_binary(after) {
+        return (0, 0);
+    }
+    count_line_changes(
+        &String::from_utf8_lossy(before),
+        &String::from_utf8_lossy(after),
+    )
+}
+
+fn materialize_operation_item(
+    mut item: FileChangeItem,
+    before: &OperationFileSnapshot,
+    after: &OperationFileSnapshot,
+) -> FileChangeItem {
+    item.status = match (before.exists, after.exists) {
+        (false, true) => "added",
+        (true, false) => "deleted",
+        _ => "modified",
+    }
+    .into();
+    item.old_path = None;
+    if let (Some(before_bytes), Some(after_bytes)) = (&before.bytes, &after.bytes) {
+        (item.additions, item.deletions) = operation_line_counts(before_bytes, after_bytes);
+        if item.source.as_deref() == Some("write") {
+            // Transcript-only writes describe the whole document. Measured
+            // writes carry a delta through both live and persisted merges.
+            item.source = Some("write-delta".into());
+        }
+    }
+    if is_candidate(&item) {
+        // Command-local counts accumulate. VERIFIED_SOURCE is reserved for
+        // Git baseline totals, which replace previous counts during a merge.
+        item.source = Some("bash".into());
+    }
+    item.content_version = after
+        .fingerprint
+        .as_ref()
+        .map(|fingerprint| format!("operation:{fingerprint}"));
+    item.is_running = false;
+    item
+}
+
+fn materialize_pending_tool(
+    pending: PendingTool,
+    worktree: &str,
+    repository: &str,
+    track_operation_snapshots: bool,
+    failed: bool,
+) -> Vec<FileChangeItem> {
+    let Some(snapshots) = pending.before.filter(|s| !s.is_empty()) else {
+        return pending.items;
+    };
+    if failed || !track_operation_snapshots {
+        return pending.items;
+    }
+    let Some(root) = operation_snapshot_root(worktree, repository) else {
+        return pending.items;
+    };
+    let mut budget = MAX_OPERATION_SNAPSHOT_BYTES;
+    let mut measured = HashSet::new();
+    let mut result = Vec::new();
+    for item in pending.items {
+        let Some(before) = snapshots.get(&item.path) else {
+            result.push(item);
+            continue;
+        };
+        if !operation_snapshot_item(&item) {
+            result.push(item);
+            continue;
+        }
+        // Multiple redirects or a formatter and a redirect can name the same
+        // file. Both snapshots cover the whole call, so count its delta once.
+        if !measured.insert(item.path.clone()) {
+            continue;
+        }
+        let after = capture_operation_snapshot(&root, &item.path, &mut budget);
+        // Let baseline verification expand directory leads to their files,
+        // including newly created or removed directories.
+        if (before.exists && !before.is_file) || (after.exists && !after.is_file) {
+            result.push(item);
+        } else if operation_snapshot_changed(before, &after) {
+            result.push(materialize_operation_item(item, before, &after));
+        } else if is_candidate(&item)
+            || matches!(item.source.as_deref(), Some("write" | "edit"))
+            || (item.status == "deleted" && !after.exists)
+            || (before.is_file && before.bytes.is_none() && after.bytes.is_none())
+        {
+            // Both samples can arrive after a write or removal. Keep Bash claims for
+            // baseline verification and direct tools' transcript evidence.
+            result.push(item);
+        }
+    }
+    result
+}
+
+fn remember_pending_tool(
+    acc: &mut ChangeAccumulator,
+    id: String,
+    items: Vec<FileChangeItem>,
+) {
+    if id.is_empty() || items.is_empty() {
+        return;
+    }
+    if let Some(pending) = acc.pending.get_mut(&id) {
+        pending.items = items;
+        return;
+    }
+    acc.pending.insert(id, PendingTool { items, before: None });
 }
 
 /// Source of a path that a bash command *may* have written (`sed -i`,
@@ -1194,6 +1473,14 @@ pub(crate) const CANDIDATE_SOURCE: &str = "bash-candidate";
 
 fn is_candidate(item: &FileChangeItem) -> bool {
     item.source.as_deref() == Some(CANDIDATE_SOURCE)
+}
+
+fn operation_snapshot_item(item: &FileChangeItem) -> bool {
+    is_candidate(item)
+        || matches!(item.source.as_deref(), Some("write" | "edit"))
+        || (item.source.as_deref() == Some("bash")
+            && item.status == "deleted"
+            && item.old_path.is_none())
 }
 
 /// Commit a settled tool call. A failed call contributes nothing except
@@ -1238,6 +1525,9 @@ fn apply_jsonl(
         match event_type {
             "tool_execution_start" | "tool_execution_update" => {
                 let id = event["toolCallId"].as_str().unwrap_or_default().to_string();
+                if !id.is_empty() && acc.settled_ids.contains(&id) {
+                    continue;
+                }
                 let tool_name = event["toolName"].as_str().unwrap_or_default();
                 let args = &event["args"];
                 if tool_name == "read" {
@@ -1259,15 +1549,16 @@ fn apply_jsonl(
                     node,
                     execution_id,
                 );
-                if !items.is_empty() && !id.is_empty() {
-                    acc.pending.insert(id, items);
-                }
+                remember_pending_tool(acc, id, items);
             }
             "message_update" => {
                 let sub = &event["assistantMessageEvent"];
                 if sub["type"] == "toolcall_end" {
                     let tc = &sub["toolCall"];
                     let id = tc["id"].as_str().unwrap_or_default().to_string();
+                    if !id.is_empty() && acc.settled_ids.contains(&id) {
+                        continue;
+                    }
                     let tool_name = tc["name"].as_str().unwrap_or_default();
                     let args = &tc["arguments"];
                     if tool_name == "read" {
@@ -1291,13 +1582,14 @@ fn apply_jsonl(
                         node,
                         execution_id,
                     );
-                    if !items.is_empty() && !id.is_empty() {
-                        acc.pending.insert(id, items);
-                    }
+                    remember_pending_tool(acc, id, items);
                 }
             }
             "tool_execution_end" => {
                 let id = event["toolCallId"].as_str().unwrap_or_default();
+                if !id.is_empty() && acc.settled_ids.contains(id) {
+                    continue;
+                }
                 if !id.is_empty() {
                     acc.settled_ids.insert(id.to_string());
                 }
@@ -1310,7 +1602,14 @@ fn apply_jsonl(
                         acc.known_existing.insert(read_path);
                     }
                 }
-                if let Some(items) = acc.pending.remove(id) {
+                if let Some(pending) = acc.pending.remove(id) {
+                    let items = materialize_pending_tool(
+                        pending,
+                        worktree,
+                        repository,
+                        acc.track_operation_snapshots,
+                        is_error,
+                    );
                     commit_items(acc, items, is_error);
                 } else {
                     let tool_name = event["toolName"].as_str().unwrap_or_default();
@@ -1359,14 +1658,15 @@ fn apply_jsonl(
                                     node,
                                     execution_id,
                                 );
-                                if !items.is_empty() && !id.is_empty() {
-                                    acc.pending.insert(id, items);
-                                }
+                                remember_pending_tool(acc, id, items);
                             }
                         }
                     }
                 } else if msg["role"] == "toolResult" {
                     let id = msg["toolCallId"].as_str().unwrap_or_default();
+                    if !id.is_empty() && acc.settled_ids.contains(id) {
+                        continue;
+                    }
                     if !id.is_empty() {
                         acc.settled_ids.insert(id.to_string());
                     }
@@ -1378,7 +1678,14 @@ fn apply_jsonl(
                             acc.known_existing.insert(read_path);
                         }
                     }
-                    if let Some(items) = acc.pending.remove(id) {
+                    if let Some(pending) = acc.pending.remove(id) {
+                        let items = materialize_pending_tool(
+                            pending,
+                            worktree,
+                            repository,
+                            acc.track_operation_snapshots,
+                            is_error,
+                        );
                         commit_items(acc, items, is_error);
                     }
                 }
@@ -1393,6 +1700,15 @@ fn apply_jsonl(
             _ => {}
         }
     }
+    // The writer can flush start and completion together. Only outstanding
+    // calls can still supply a useful before-sample at this batch boundary.
+    if acc.track_operation_snapshots {
+        for pending in acc.pending.values_mut() {
+            pending.before.get_or_insert_with(|| {
+                capture_pending_snapshots(&pending.items, worktree, repository)
+            });
+        }
+    }
 }
 
 fn accumulator_summary(acc: &ChangeAccumulator) -> FileChangeSummary {
@@ -1402,7 +1718,7 @@ fn accumulator_summary(acc: &ChangeAccumulator) -> FileChangeSummary {
     let mut active_file_path = None;
     if acc.process_alive {
         for items in acc.pending.values() {
-            for mut item in items.clone() {
+            for mut item in items.items.clone() {
                 item.is_running = true;
                 active_file_path = Some(item.path.clone());
                 merge_file_item_into(&mut files, item);
@@ -1908,7 +2224,11 @@ pub fn update_from_log_text(
         if let Ok(mut guard) = cache().lock() {
             guard.log_changed(&key);
             if replace {
-                guard.live.insert(key.clone(), acc);
+                if is_running {
+                    guard.live.insert(key.clone(), acc);
+                } else {
+                    guard.live.remove(&key);
+                }
                 guard.log_changes.insert(key, summary);
             } else if let Some(existing) = guard.log_changes.get(&key).cloned() {
                 let merged = merge_summaries([existing, summary], is_running);
@@ -1950,21 +2270,26 @@ pub fn update_from_log_chunk(
     chunk: &str,
     is_running: bool,
 ) {
-    if run_id.is_empty() || execution_id.is_empty() || chunk.is_empty() {
-        return;
-    }
     let key = (run_id.to_string(), execution_id.to_string());
+    let track_operation_snapshots = should_track_operation_snapshots(worktree, repository);
     let Ok(mut guard) = cache().lock() else {
         return;
     };
+    // Trailing process output after terminal settlement must preserve the
+    // confirmed summary, including when it has already been evicted to disk.
+    if !is_running && !guard.live.contains_key(&key) {
+        return;
+    }
     guard.log_changed(&key);
     let acc = guard
         .live
         .entry(key.clone())
         .or_insert_with(|| ChangeAccumulator {
             process_alive: is_running,
+            track_operation_snapshots,
             ..Default::default()
         });
+    acc.track_operation_snapshots |= track_operation_snapshots;
     apply_jsonl(
         acc,
         chunk,
@@ -2011,15 +2336,9 @@ pub fn settle(run_id: &str, execution_id: &str) {
         return;
     };
     guard.log_changed(&key);
-    let Some(acc) = guard.live.get_mut(&key) else {
-        return;
-    };
-    acc.settled();
-    let summary = accumulator_summary(acc);
-    if summary.is_empty() {
-        guard.live.remove(&key);
+    if let Some(acc) = guard.live.remove(&key) {
+        guard.log_changes.insert(key, acc.into_settled_summary());
     }
-    guard.log_changes.insert(key, summary);
 }
 
 pub fn reset_planning(run_id: &str, planning_id: &str) {
@@ -2044,13 +2363,8 @@ pub fn update_planning_from_log_chunk(
     repository: &str,
     chunk: &str,
 ) {
-    if run_id.is_empty() || planning_id.is_empty() || chunk.is_empty() {
-        return;
-    }
-    if !chunk.contains("\"tool") && !chunk.contains("\"pi_n_process") {
-        return;
-    }
     let key = (run_id.to_string(), planning_id.to_string());
+    let track_operation_snapshots = should_track_operation_snapshots(worktree, repository);
     let Ok(mut guard) = cache().lock() else {
         return;
     };
@@ -2060,8 +2374,10 @@ pub fn update_planning_from_log_chunk(
         .entry(key.clone())
         .or_insert_with(|| ChangeAccumulator {
             process_alive: true,
+            track_operation_snapshots,
             ..Default::default()
         });
+    acc.track_operation_snapshots |= track_operation_snapshots;
     apply_jsonl(
         acc,
         chunk,
@@ -2084,15 +2400,9 @@ pub fn settle_planning(run_id: &str, planning_id: &str) {
         return;
     };
     guard.planning_changed(&key);
-    let Some(acc) = guard.planning_live.get_mut(&key) else {
-        return;
-    };
-    acc.settled();
-    let summary = accumulator_summary(acc);
-    if summary.is_empty() {
-        guard.planning_live.remove(&key);
+    if let Some(acc) = guard.planning_live.remove(&key) {
+        guard.planning_changes.insert(key, acc.into_settled_summary());
     }
-    guard.planning_changes.insert(key, summary);
 }
 
 pub fn record_git_commit_changes(
@@ -2104,41 +2414,12 @@ pub fn record_git_commit_changes(
     before: &str,
     after: &str,
 ) {
-    record_git_commit_changes_inner(
-        run_id,
-        execution_id,
-        node,
-        worktree,
-        repository,
-        before,
-        after,
-        false,
-    );
-}
-
-fn record_git_commit_changes_inner(
-    run_id: &str,
-    execution_id: &str,
-    node: &str,
-    worktree: &Path,
-    repository: &Path,
-    before: &str,
-    after: &str,
-    merger_commit: bool,
-) {
-    if run_id.is_empty() || execution_id.is_empty() || before.is_empty() || after.is_empty() {
+    if run_id.is_empty() {
         return;
     }
-    let target = if worktree.exists() {
-        worktree
-    } else {
-        repository
-    };
     if let Some(summary) =
-        compute_git_changes_inner(target, before, Some(after), node, execution_id, merger_commit)
+        commit_change_summary(execution_id, node, worktree, repository, before, after, false)
     {
-        // An empty diff is a successful result too, not a reason to rerun Git
-        // on every live poll. Failed reads remain uncached and retryable.
         if let Ok(mut guard) = cache().lock() {
             guard.note_mutation(run_id);
             guard
@@ -2148,13 +2429,52 @@ fn record_git_commit_changes_inner(
     }
 }
 
+fn commit_change_summary(
+    execution_id: &str,
+    node: &str,
+    worktree: &Path,
+    repository: &Path,
+    before: &str,
+    after: &str,
+    merger_commit: bool,
+) -> Option<FileChangeSummary> {
+    if execution_id.is_empty() || before.is_empty() || after.is_empty() {
+        return None;
+    }
+    let target = if worktree.exists() {
+        worktree
+    } else {
+        repository
+    };
+    // An empty diff is a successful result too, not a reason to rerun Git
+    // on every live poll. Failed reads remain uncached and retryable.
+    compute_git_changes_inner(target, before, Some(after), node, execution_id, merger_commit)
+}
+
+pub(crate) fn persist_publication_changes(
+    root: &Path,
+    run_id: &str,
+    summary: FileChangeSummary,
+) -> Result<(), String> {
+    {
+        let mut guard = cache().lock().map_err(|error| error.to_string())?;
+        guard.note_mutation(run_id);
+        guard.publication_changes.insert(run_id.to_owned(), summary);
+    }
+    persist_run(root, run_id)
+}
+
 pub fn record_publication_git_changes(run_id: &str, repository: &Path, base: &str, head: &str) {
     if run_id.is_empty() || base.is_empty() || head.is_empty() {
         return;
     }
     if let Some(summary) = compute_git_changes(repository, base, Some(head), "", "") {
         if let Ok(mut guard) = cache().lock() {
-            guard.note_mutation(run_id);
+            // A slow display read can race a newer publication's authoritative save.
+            if guard.publication_changes.contains_key(run_id) {
+                return;
+            }
+            guard.note_rebuild(run_id);
             guard
                 .publication_changes
                 .insert(run_id.to_string(), summary);
@@ -2197,14 +2517,11 @@ pub fn get_cached_run_changes(state: &Snapshot) -> Option<FileChangeSummary> {
     let guard = cache().lock().ok()?;
     let mut parts = Vec::new();
 
-    if let Some(planning_id) = &state.planning_id {
-        if let Some(p) = guard
-            .planning_changes
-            .get(&(state.run_id.clone(), planning_id.clone()))
-        {
-            parts.push(p.clone());
-        }
-    }
+    let planner = state.planning_id.as_ref().and_then(|id| {
+        guard.planning_changes.get(&(state.run_id.clone(), id.clone()))
+    });
+    let planner_tool_running = planner.is_some_and(|summary| summary.is_running);
+    parts.extend(planner.cloned());
 
     for exec in state.executions.iter().chain(state.mergers.iter()) {
         if state.superseded_execution_ids.contains(&exec.id) {
@@ -2229,7 +2546,7 @@ pub fn get_cached_run_changes(state: &Snapshot) -> Option<FileChangeSummary> {
     if parts.is_empty() {
         return None;
     }
-    let any_running = state
+    let any_running = planner_tool_running || state
         .executions
         .iter()
         .chain(state.mergers.iter())
@@ -2305,6 +2622,7 @@ fn merge_persisted_executions(
 }
 
 mod persistence;
+pub(crate) use persistence::write_lock as sidecar_write_lock;
 
 /// Persist the per-Run sidecar without holding the global display cache over
 /// merging or I/O. Callers still retain their Run lifecycle lock: this remains
@@ -2319,12 +2637,12 @@ pub fn hydrate_run(root: &Path, run_id: &str) {
     let Some(path) = persisted_path(root, run_id) else {
         return;
     };
-    let Some(epoch_before) = cache().lock().ok().and_then(|mut guard| {
+    let Some(generation_before) = cache().lock().ok().and_then(|mut guard| {
         if guard.hydrated_runs.contains(run_id) {
             guard.touch_run(run_id);
             return None;
         }
-        Some(guard.run_epochs.get(run_id).copied().unwrap_or(0))
+        Some(guard.run_generation(run_id))
     }) else {
         return;
     };
@@ -2334,17 +2652,14 @@ pub fn hydrate_run(root: &Path, run_id: &str) {
     let Ok(mut guard) = cache().lock() else {
         return;
     };
-    if guard.run_epochs.get(run_id).copied().unwrap_or(0) != epoch_before
-        || guard.hydrated_runs.contains(run_id)
-    {
+    if guard.run_generation(run_id) != generation_before || guard.hydrated_runs.contains(run_id) {
         return;
     }
-    let seq_before = guard.mutation_seq.get(run_id).copied().unwrap_or(0);
     let key_run = run_id.to_string();
     for (execution_id, summary) in saved.executions {
         guard
             .hydrated_executions
-            .insert((key_run.clone(), execution_id.clone()));
+            .insert((key_run.clone(), execution_id.clone()), ());
         guard
             .log_changes
             .entry((key_run.clone(), execution_id))
@@ -2363,11 +2678,7 @@ pub fn hydrate_run(root: &Path, run_id: &str) {
             .or_insert(publication);
     }
     guard.hydrated_runs.insert(run_id.to_string());
-    if seq_before == 0 && !guard.has_live_entries(run_id) {
-        guard.clean_persisted_seq.insert(run_id.to_string(), 0);
-    }
-    guard.touch_run(run_id);
-    guard.evict_clean_runs_if_needed(run_id);
+    guard.allow_eviction_if_clean(run_id);
 }
 
 /// The caller holds the selected Run mutex, so these tokens and its Snapshot
@@ -2473,8 +2784,8 @@ fn warm_execution_log(
     {
         return;
     }
-    guard.log_changed(&key);
-    guard.log_state.get_mut(&key).unwrap().scanned = Some(fingerprint);
+    guard.note_rebuild(run);
+    guard.log_revised(&key).scanned = Some(fingerprint);
     if !summary.is_empty() {
         guard.log_changes.insert(key.clone(), summary);
     }
@@ -2556,7 +2867,7 @@ pub(crate) fn warm_scoped_changes(
                     {
                         // Retain empty Planner results as well. This immutable
                         // planning ID's live parser supersedes them on writes.
-                        guard.note_mutation(&key.0);
+                        guard.note_rebuild(&key.0);
                         guard.planning_changes.insert(key, summary);
                     }
                 }
@@ -2588,22 +2899,31 @@ pub(crate) fn warm_scoped_changes(
         // confirmed; later commits cannot rewrite that history.
         bash_verify::freeze_execution(&state.run_id, exec, repo_str);
 
-        if let Some(after) = &exec.after {
-            if !exec.before.is_empty() && !after.is_empty() {
-                let has_git = cache().lock().ok().is_some_and(|g| {
-                    g.git_changes.contains_key(&key) || g.hydrated_executions.contains(&key)
-                });
-                if !has_git && !repo_str.is_empty() {
-                    record_git_commit_changes_inner(
-                        &state.run_id,
-                        &exec.id,
-                        &exec.node,
-                        Path::new(&exec.worktree),
-                        repo_path,
-                        &exec.before,
-                        after,
-                        is_merger,
-                    );
+        let Some(after) = &exec.after else {
+            continue;
+        };
+        if exec.before.is_empty() || after.is_empty() || repo_str.is_empty() {
+            continue;
+        }
+        let has_git = |guard: &FileChangesCache| {
+            guard.git_changes.contains_key(&key) || guard.hydrated_executions.contains_key(&key)
+        };
+        if cache().lock().ok().is_some_and(|guard| has_git(&guard)) {
+            continue;
+        }
+        if let Some(summary) = commit_change_summary(
+            &exec.id,
+            &exec.node,
+            Path::new(&exec.worktree),
+            repo_path,
+            &exec.before,
+            after,
+            is_merger,
+        ) {
+            if let Ok(mut guard) = cache().lock() {
+                if !has_git(&guard) {
+                    guard.note_rebuild(&state.run_id);
+                    guard.git_changes.insert(key, summary);
                 }
             }
         }
@@ -2629,17 +2949,16 @@ pub(crate) fn warm_scoped_changes(
         }
     }
 
-    // Historical/settled runs warmed on demand must be eligible for clean LRU
-    // eviction so browsing many past conversations does not grow memory forever.
-    if let Ok(mut guard) = cache().lock() {
-        if !guard.has_live_entries(&state.run_id) {
-            let seq = guard.mutation_seq.get(&state.run_id).copied().unwrap_or(0);
-            guard
-                .clean_persisted_seq
-                .insert(state.run_id.clone(), seq);
-            guard.touch_run(&state.run_id);
-            guard.evict_clean_runs_if_needed(&state.run_id);
+    if let Some(root) = root {
+        if let Err(error) = persistence::save_pending_freeze(root, &state.run_id, store) {
+            eprintln!("Cannot save verified Bash history for {}: {error}", state.run_id);
         }
+    }
+
+    // Browsing historical Runs stays bounded, but warming one cannot clear
+    // pending writer updates that have not made it to the sidecar.
+    if let Ok(mut guard) = cache().lock() {
+        guard.allow_eviction_if_clean(&state.run_id);
     }
 }
 
@@ -2882,6 +3201,97 @@ mod tests {
     }
 
     #[test]
+    fn live_bash_counts_only_the_delta_inside_each_command() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = root.join("shared.txt");
+        fs::write(&path, "base\n").unwrap();
+        let worktree = root.to_string_lossy().to_string();
+        let run_a = uuid::Uuid::new_v4().to_string();
+        let run_b = uuid::Uuid::new_v4().to_string();
+        let run_c = uuid::Uuid::new_v4().to_string();
+
+        let feed = |run: &str, execution: &str, event: serde_json::Value, running: bool| {
+            update_from_log_chunk(
+                run,
+                execution,
+                "task",
+                &worktree,
+                &worktree,
+                &(event.to_string() + "\n"),
+                running,
+            );
+        };
+        let start = |id: &str, command: &str| {
+            serde_json::json!({
+                "type": "tool_execution_start",
+                "toolCallId": id,
+                "toolName": "bash",
+                "args": { "command": command }
+            })
+        };
+        let end = |id: &str| {
+            serde_json::json!({
+                "type": "tool_execution_end",
+                "toolCallId": id,
+                "toolName": "bash",
+                "isError": false,
+                "result": { "details": { "exitCode": 0 } }
+            })
+        };
+        let write_start = |id: &str, content: &str| {
+            serde_json::json!({
+                "type": "tool_execution_start",
+                "toolCallId": id,
+                "toolName": "write",
+                "args": { "path": "shared.txt", "content": content }
+            })
+        };
+
+        feed(&run_a, "exec-a", start("a", "cat > shared.txt"), true);
+        fs::write(&path, "base\nfirst\n").unwrap();
+        feed(&run_a, "exec-a", end("a"), false);
+        settle(&run_a, "exec-a");
+
+        feed(&run_b, "exec-b", start("b", "echo second >> shared.txt"), true);
+        fs::write(&path, "base\nfirst\nsecond\n").unwrap();
+        feed(&run_b, "exec-b", end("b"), true);
+        feed(&run_b, "exec-b", start("b2", "touch shared.txt && echo third >> shared.txt"), true);
+        fs::write(&path, "base\nfirst\nsecond\nthird\n").unwrap();
+        feed(&run_b, "exec-b", end("b2"), false);
+        settle(&run_b, "exec-b");
+
+        feed(&run_c, "exec-c", write_start("c", "replacement\n"), true);
+        fs::write(&path, "replacement\n").unwrap();
+        feed(&run_c, "exec-c", end("c"), true);
+        let appended = "replacement\nextra\n";
+        feed(&run_c, "exec-c", write_start("c2", appended), true);
+        fs::write(&path, appended).unwrap();
+        feed(&run_c, "exec-c", end("c2"), false);
+        settle(&run_c, "exec-c");
+        persist_run(root, &run_c).unwrap();
+
+        let read = |run: &str, execution: &str| {
+            cache()
+                .lock()
+                .unwrap()
+                .execution_log_view(&(run.to_string(), execution.to_string()))
+                .unwrap()
+        };
+        let first = read(&run_a, "exec-a");
+        let second = read(&run_b, "exec-b");
+        let saved = read_persisted(&persisted_path(root, &run_c).unwrap()).unwrap().unwrap();
+        let third = &saved.executions["exec-c"];
+        assert_eq!((first.total_additions, first.total_deletions), (1, 0));
+        assert_eq!((second.total_additions, second.total_deletions), (2, 0));
+        assert_eq!((third.total_additions, third.total_deletions), (2, 4));
+
+        invalidate_run(&run_a);
+        invalidate_run(&run_b);
+        invalidate_run(&run_c);
+    }
+
+    #[test]
     fn bash_deletions_outside_the_workspace_are_not_reported() {
         let jsonl = [
             r#"{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{"command":"cd /tmp && rm -rf pkgcheck && mkdir pkgcheck && cd pkgcheck && curl -fsSL https://example.invalid/continuity.tgz -o continuity.tgz"}}"#,
@@ -2973,8 +3383,7 @@ mod tests {
         };
         apply_jsonl(&mut acc, start, "worker", "exec-1", "/repo", "/repo", true);
         assert!(accumulator_summary(&acc).files[0].is_running);
-        acc.settled();
-        let done = accumulator_summary(&acc);
+        let done = acc.into_settled_summary();
         assert!(!done.is_running);
         assert!(done.files.is_empty());
     }
@@ -2986,16 +3395,24 @@ mod tests {
         let start = r##"{"type":"tool_execution_start","toolCallId":"p1","toolName":"write","args":{"path":"docs/plan.md","content":"# Plan"}}"##;
         let end =
             r#"{"type":"tool_execution_end","toolCallId":"p1","toolName":"write","isError":false}"#;
-        update_planning_from_log_chunk("planning-run", "planning-1", "/repo", "/repo", start);
-        update_planning_from_log_chunk("planning-run", "planning-1", "/repo", "/repo", end);
-        settle_planning("planning-run", "planning-1");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_str().unwrap();
+        fs::create_dir(temp.path().join("docs")).unwrap();
+        fs::write(temp.path().join("docs/plan.md"), "# Plan").unwrap();
+        update_planning_from_log_chunk("planning-run", "planning-1", root, root, start);
         let state = Snapshot {
             run_id: "planning-run".into(),
             planning_id: Some("planning-1".into()),
             ..Snapshot::default()
         };
-        let summary =
-            get_cached_run_changes(&state).expect("planner writes are part of the run summary");
+        let live = get_cached_run_changes(&state).unwrap();
+        assert!(live.is_running && live.files[0].is_running);
+        assert_eq!(live.active_file_path.as_deref(), Some("docs/plan.md"));
+        update_planning_from_log_chunk("planning-run", "planning-1", root, root, end);
+        settle_planning("planning-run", "planning-1");
+        let summary = get_cached_run_changes(&state).unwrap();
+        assert!(!summary.is_running && !summary.files[0].is_running);
+        assert_eq!(summary.active_file_path, None);
         assert_eq!(summary.files[0].path, "docs/plan.md");
         assert_eq!(summary.files[0].nodes, vec!["planner".to_string()]);
         invalidate_run("planning-run");

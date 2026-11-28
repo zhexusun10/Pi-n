@@ -70,7 +70,7 @@ export interface FileChangeItem {
   isRunning?: boolean;
   nodes?: string[];
   executionIds?: string[];
-  source?: "git" | "write" | "edit" | "bash";
+  source?: "git" | "write" | "write-delta" | "edit" | "bash" | "bash-candidate" | "bash-verified";
   contentVersion?: string;
 }
 
@@ -105,6 +105,7 @@ export interface FileDiffLine {
 }
 
 export interface FileDiffResult {
+  snapshotUnavailable?: boolean;
   runId: string;
   path: string;
   oldPath?: string | null;

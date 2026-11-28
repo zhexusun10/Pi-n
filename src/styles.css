@@ -186,7 +186,7 @@ h3 {
 }
 
 .desktop-titlebar.is-windows {
-  background: var(--bg-surface);
+  background: #FFFFFF;
   border-bottom: 1px solid var(--border-default);
 }
 
@@ -2997,8 +2997,7 @@ h3 {
   flex-shrink: 0;
 }
 
-/* Pause infinite decorative animations when the window is hidden or unfocused
-   in desktop mode so WKWebView stops burning GPU/WindowServer frames off-focus. */
+/* Pause decorative animations while the document is hidden. */
 :root.window-inactive .run-dot.running-pulse,
 :root.window-inactive .run-dot.run-pin-dot.is-working,
 :root.window-inactive .thinking-icon-box.pulse,

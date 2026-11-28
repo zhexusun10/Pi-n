@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateExecutionDurationMs, calculatePlannerDurationMs, formatSessionStartTime, formatTimeTookDuration } from "../src/components/ExecutionTimeTook.tsx";
+import { calculatePlannerDurationMs, formatSessionStartTime, formatTimeTookDuration } from "../src/components/ExecutionTimeTook.tsx";
+import { calculateExecutionDurationMs, executionSessionTiming } from "../src/services/sessionMetrics.ts";
 import { formatToolDuration } from "../src/utils/toolTiming.ts";
 import type { Execution } from "../src/types.ts";
 
@@ -50,24 +51,23 @@ test("returns null when execution is missing or has no startedAt", () => {
   assert.equal(calculateExecutionDurationMs(createMockExecution({ startedAt: 0 })), null);
 });
 
-test("prefers metrics.durationSeconds when available", () => {
+test("finishing an execution does not drop preparation and snapshot time", () => {
   const exec = createMockExecution({
     startedAt: 1000,
-    completedAt: 5000, // 4s difference
+    completedAt: 5000,
     metrics: {
-      durationSeconds: 3.5, // 3.5s precise metric
+      durationSeconds: 3.5, // Process-only time is shorter than the attempt.
       assistantMessages: 1,
       tools: 2,
       toolErrors: 0,
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
     },
   });
-  const ms = calculateExecutionDurationMs(exec);
-  assert.equal(ms, 3500);
-  assert.equal(formatToolDuration(ms!), "3.5s");
+  assert.equal(calculateExecutionDurationMs({ ...exec, completedAt: null, status: "running" }, 4900), 3900);
+  assert.equal(calculateExecutionDurationMs(exec, 5200), 4000);
 });
 
-test("falls back to completedAt - startedAt when metrics is absent", () => {
+test("settled time uses completedAt - startedAt without metrics", () => {
   const exec = createMockExecution({
     startedAt: 10000,
     completedAt: 25000,
@@ -175,8 +175,7 @@ test("calculatePlannerDurationMs returns 0 when isPlanning is true without start
 });
 
 
-test("session time accumulates across a resumed execution session", async () => {
-  const { executionSessionTiming } = await import("../src/services/sessionMetrics.ts");
+test("session time accumulates across a resumed execution session", () => {
   const first = createMockExecution({ id: "first", sessionId: "session-a", startedAt: 1_000, completedAt: 5_000,
     metrics: { durationSeconds: 3.5, assistantMessages: 1, tools: 0, toolErrors: 0,
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 } } });
@@ -186,7 +185,7 @@ test("session time accumulates across a resumed execution session", async () => 
   const timing = executionSessionTiming([first, followUp, forked], followUp);
   // The follow-up resumes the first attempt's session, not a fresh clock.
   assert.equal(timing.startedAt, 1_000);
-  assert.equal(timing.priorDurationSeconds, 3.5);
+  assert.equal(timing.priorDurationSeconds, 4);
   // A forked session only carries its own attempts.
   const forkTiming = executionSessionTiming([first, followUp, forked], forked);
   assert.equal(forkTiming.startedAt, 20_000);

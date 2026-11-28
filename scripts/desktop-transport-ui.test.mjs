@@ -477,6 +477,34 @@ for (const platformOverride of [
   });
 }
 
+test("visible desktop animations keep running after blur and resume when shown", async () => {
+  const { context, page } = await setupContext({
+    tauriMode: true, initialBackendResult: { kind: "pending" }, reducedMotion: "no-preference",
+  });
+  try {
+    await page.goto(origin);
+    await page.waitForFunction(() => window.__TEST_TAURI__.invokedCommands.includes("backend_url"));
+    const skeleton = page.locator(".sidebar-skeleton-item").first();
+    const playState = () => skeleton.evaluate(el => getComputedStyle(el, "::after").animationPlayState);
+    const setHidden = hidden => page.evaluate(hidden => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+
+    await page.evaluate(() => {
+      document.hasFocus = () => false;
+      window.dispatchEvent(new Event("blur"));
+    });
+    assert.equal(await playState(), "running");
+    await setHidden(true);
+    assert.equal(await playState(), "paused");
+    await setHidden(false);
+    assert.equal(await playState(), "running");
+  } finally {
+    await context.close();
+  }
+});
+
 test("Windows startup retries transient window IPC failures with animations enabled while backend IPC remains pending", async () => {
   const { context, page, requests, pageErrors } = await setupContext({
     tauriMode: true,
@@ -868,7 +896,6 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
         viewportHeight: window.innerHeight,
         barHeight: barCs?.height,
         barBackgroundColor: barCs?.backgroundColor,
-        sidebarBackgroundColor: sidebarCs?.backgroundColor,
         bgStageTop: document.querySelector(".app-background-root > .relative")?.getBoundingClientRect().top,
         gridCenterY,
         sidebarTop: sidebar?.getBoundingClientRect().top,
@@ -877,8 +904,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
       };
     });
     assert.equal(winLayout.barHeight, "32px");
-    assert.equal(winLayout.barBackgroundColor, winLayout.sidebarBackgroundColor, "Windows titlebar matches the sidebar surface color");
-    assert.equal(winLayout.barBackgroundColor, "rgb(250, 250, 250)");
+    assert.equal(winLayout.barBackgroundColor, "rgb(255, 255, 255)", "Windows titlebar has a pure white background");
     assert.equal(winLayout.bgStageTop, 32);
     assert.equal(winLayout.gridCenterY, 32 + (winLayout.viewportHeight - 32) / 2, "Windows grid centers vertically on the content area below its bordered titlebar");
     assert.equal(winLayout.sidebarTop, 44, "Windows keeps the 12px sidebar top margin below its bordered titlebar");

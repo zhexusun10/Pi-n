@@ -80,6 +80,19 @@ test("stored conversation indexes reject invalid shapes and retain only renderab
   assert.deepEqual(readStorageJson(STORAGE_KEYS.runLabels), { run: "New title" });
 }));
 
+test("browser hint and custom order keys canonicalize at the same storage boundary", () => withStorage(() => {
+  for (const key of [STORAGE_KEYS.workspaceRuns, STORAGE_KEYS.workspaceRunOrder] as const) {
+    writeStorageJson(key, {
+      "\\\\?\\UNC\\Server\\Share": ["a", "b"], "//SERVER/share/": ["b", "c"], "c:": ["root", "pending-1"],
+    });
+    const expected = { "//server/share": ["a", "b", "c"], "c:/": ["root"] };
+    const decoded = readStorageJson(key);
+    assert.deepEqual(decoded, expected);
+    writeStorageJson(key, decoded);
+    assert.deepEqual(readStorageJson(key), expected);
+  }
+}));
+
 test("unavailable browser storage does not break startup or writes", () => withStorage(() => {
   Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("Blocked"); } });
   assert.equal(readStorageString(STORAGE_KEYS.projects), null);

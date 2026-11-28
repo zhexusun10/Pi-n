@@ -11,6 +11,24 @@ fn wait_for_idle(service: &Arc<Service>) -> Snapshot {
     service.runtime.lock().unwrap().state.clone()
 }
 
+fn reopen_service(service: Arc<Service>, run_id: &str) -> Arc<Service> {
+    let root = service.runtime.lock().unwrap().root.clone();
+    let extension = service.extension.clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Arc::strong_count(&service) != 1 {
+        assert!(Instant::now() < deadline, "driver did not release its runtime");
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(service);
+    Arc::new(Service {
+        runtime: Mutex::new(Runtime::open(&root).unwrap().open_run(run_id).unwrap()),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension,
+    })
+}
+
 fn compiled_launch_adapter(root: &Path) -> PathBuf {
     // This fixture replaces Pi with Node, but its launch adapter must still
     // match the Rust binary rather than an independently edited live checkout.
@@ -878,6 +896,39 @@ fn assert_driver_resumes_private_node(pause_run: bool, followup: bool) {
 }
 
 #[test]
+fn publication_summary_save_failure_retries_after_reopening() {
+    let (temp, repo, service) = setup(false, true, true);
+    fs::remove_file(temp.path().join("fail-a")).unwrap();
+    let (root, run) = {
+        let runtime = service.runtime.lock().unwrap();
+        (runtime.root.clone(), runtime.state.run_id.clone())
+    };
+    let changes = root.join("file-changes").join(&run);
+    let obstruction = changes.join("changes.json.tmp");
+    fs::create_dir_all(&obstruction).unwrap();
+    drive(service.clone());
+    let failed = wait_for_idle(&service);
+    assert_eq!(failed.phase, "publication_failed");
+    assert!(failed.publication.as_ref().unwrap().error.as_deref().unwrap().contains("save the publication change summary"));
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "a");
+    let shadow = crate::workspace::shadow_repo_dir(&repo).unwrap();
+    assert!(shadow.is_dir());
+
+    fs::write(repo.join("a.txt"), "user edit after delivery").unwrap();
+    fs::remove_dir(&obstruction).unwrap();
+    crate::file_changes::invalidate_run(&run);
+    let service = reopen_service(service, &run);
+    service.runtime.lock().unwrap().retry_publication().unwrap();
+    drive(service.clone());
+    let completed = wait_for_idle(&service);
+    assert_eq!(completed.phase, "completed", "{:?}", completed.publication);
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "user edit after delivery");
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(changes.join("changes.json")).unwrap()).unwrap();
+    assert!(saved["publication"]["files"].as_array().unwrap().iter().any(|item| item["path"] == "a.txt"));
+    assert!(!shadow.exists());
+}
+
+#[test]
 fn publication_merger_follows_saved_node_models_and_retry_after_restart() {
     let (temp, repo, service) = setup(false, true, true);
     fs::remove_file(temp.path().join("fail-a")).unwrap();
@@ -938,27 +989,7 @@ fn publication_merger_follows_saved_node_models_and_retry_after_restart() {
         selections(),
         vec![("replacement/merger".into(), "high".into())]
     );
-    let root = service.runtime.lock().unwrap().root.clone();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Arc::strong_count(&service) != 1 {
-        assert!(
-            Instant::now() < deadline,
-            "publication driver did not release its runtime"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
-    drop(service);
-    let recovered = Runtime::open(&root)
-        .unwrap()
-        .open_run(&failed.run_id)
-        .unwrap();
-    let service = Arc::new(Service {
-        runtime: Mutex::new(recovered),
-        driving: AtomicBool::new(false),
-        drive_signal: (Mutex::new(0), Condvar::new()),
-        planning: AtomicBool::new(false),
-        extension: temp.path().join("unused.ts"),
-    });
+    let service = reopen_service(service, &failed.run_id);
     fs::remove_file(temp.path().join("fail-merger")).unwrap();
     control(
         "retry_publication".into(),

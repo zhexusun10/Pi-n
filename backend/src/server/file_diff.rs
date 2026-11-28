@@ -1,7 +1,7 @@
 use super::{argument, open_file_context, open_file_roots, OpenFileContext, Service};
 use crate::{
     file_changes::file_diff::{
-        compute_git_file_diff, compute_head_file_diff, has_working_tree_git,
+        commit_file_diff, compute_git_file_diff, compute_head_file_diff, has_working_tree_git,
         path_exists_in_working_tree_head, read_added_file_diff, validate_relative_diff_path,
         FileDiffResult, ParsedFileDiff, TranscriptDiffAccumulator, MAX_DIFF_LINES_PER_FILE,
     },
@@ -51,6 +51,15 @@ fn build_diff_context(state: &Snapshot, store_root: PathBuf) -> FileDiffContext 
         .unwrap_or_default();
     let publication = state.publication.as_ref().and_then(|pub_state| {
         let head = pub_state.head.as_ref().filter(|head| !head.is_empty())?;
+        // A source-direct follow-up can retain the previous publication receipt
+        // while its Changes panel describes a newer batch.
+        if state.events.iter().rev().find_map(|event| match &event.kind {
+            crate::model::EventKind::ExecutionBatchStarted { .. } => Some(false),
+            crate::model::EventKind::PublicationCompleted { .. } => Some(true),
+            _ => None,
+        }) == Some(false) {
+            return None;
+        }
         let repo = if pub_state.repository.is_empty() {
             repository.clone()
         } else {
@@ -319,6 +328,7 @@ fn resolve_file_diff(
     old_path: Option<&str>,
     status: Option<&str>,
 ) -> Result<ParsedFileDiff, String> {
+    let unavailable = || ParsedFileDiff { snapshot_unavailable: true, ..Default::default() };
     if let Some(ids) = scope {
         let mut selected: Vec<&DiffExecution> = context
             .executions
@@ -348,17 +358,27 @@ fn resolve_file_diff(
                 .find(|exec| exec.worktree.exists())
                 .map(|exec| exec.worktree.as_path())
                 .unwrap_or(context.repository.as_path());
-            if let Some(diff) =
-                compute_git_file_diff(preferred_root, before, Some(after), path, old_path)
-            {
+            let immutable = selected.iter().all(|exec| {
+                exec.status == "completed" && !exec.before.is_empty()
+                    && exec.after.as_deref().is_some_and(|head| !head.is_empty())
+            });
+            let compare = |root: &Path| {
+                if immutable {
+                    commit_file_diff(root, before, after, path, old_path)
+                } else {
+                    compute_git_file_diff(root, before, Some(after), path, old_path)
+                }
+            };
+            if let Some(diff) = compare(preferred_root) {
                 return Ok(diff);
             }
-            if preferred_root != context.repository.as_path() && context.repository.exists() {
-                if let Some(diff) =
-                    compute_git_file_diff(&context.repository, before, Some(after), path, old_path)
-                {
+            if preferred_root != context.repository {
+                if let Some(diff) = compare(&context.repository) {
                     return Ok(diff);
                 }
+            }
+            if immutable {
+                return Ok(unavailable());
             }
         }
         for exec in selected.iter().rev() {
@@ -387,12 +407,8 @@ fn resolve_file_diff(
                     .or_else(|| active.iter().find(|exec| !exec.before.is_empty()))
                     .map(|exec| exec.before.as_str())
             };
-            if let Some(base) = pub_base {
-                if let Some(diff) = compute_git_file_diff(pub_repo, base, Some(head), path, old_path)
-                {
-                    return Ok(diff);
-                }
-            }
+            return Ok(pub_base.and_then(|base| commit_file_diff(pub_repo, base, head, path, old_path))
+                .unwrap_or_else(unavailable));
         }
 
         // Try executions belonging to the file's owning nodes first, then any active execution.
@@ -522,6 +538,7 @@ pub(super) fn get_file_diff(
     )?;
 
     let result = FileDiffResult {
+        snapshot_unavailable: parsed.snapshot_unavailable,
         run_id: context.run_id,
         path,
         old_path: parsed.old_path.or(old_path),

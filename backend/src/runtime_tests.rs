@@ -2042,8 +2042,11 @@ fn editing_a_node_turn_retires_the_runs_parked_serial_shell() {
         serde_json::json!({"type":"message", "id":"opening", "parentId":null, "message":{"role":"user", "content":first.task, "timestamp":first.execution.started_at}}),
         serde_json::json!({"type":"message", "id":"answer", "parentId":"opening", "message":{"role":"assistant", "content":[]}}),
     ].iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
-    crate::engine::park_test_shell(&runtime.state.run_id, &first.execution.session_id);
-    assert_eq!(crate::engine::parked_shell_count(), 1);
+    runtime
+        .finish(&first.execution, Ok((String::new(), "answer".into())))
+        .unwrap();
+    let tree = crate::engine::park_test_shell(&runtime.state.run_id, &first.execution.session_id);
+    assert!(tree.has_live_members());
     runtime
         .edit_node_message(
             "task",
@@ -2055,11 +2058,11 @@ fn editing_a_node_turn_retires_the_runs_parked_serial_shell() {
         .unwrap();
     // A parked shell holds the pre-edit conversation in memory, so the next turn
     // must cold-launch and re-read the branched Pi session file.
-    assert_eq!(
-        crate::engine::parked_shell_count(),
-        0,
-        "a history edit must retire the parked shell"
+    assert!(
+        !tree.has_live_members(),
+        "a history edit must drain the parked shell"
     );
+    crate::engine::stop_lingering_for_run(&runtime.state.run_id);
 }
 
 #[test]
@@ -2159,20 +2162,51 @@ fn editing_a_running_node_stops_its_execution_and_branches_from_the_start() {
         serde_json::json!({"type":"message", "id":"answer1", "parentId":"one", "message":{"role":"assistant", "content":[]}}),
         serde_json::json!({"type":"message", "id":"two", "parentId":"answer1", "message":{"role":"user", "content":"second", "timestamp":second.execution.started_at}}),
     ];
-    fs::write(
-        &file,
-        entries.iter().map(|e| format!("{e}\n")).collect::<String>(),
-    )
-    .unwrap();
-    runtime
-        .edit_node_message(
+    let original = entries.iter().map(|e| format!("{e}\n")).collect::<String>();
+    fs::write(&file, &original).unwrap();
+    let edit = |runtime: &mut Runtime| {
+        runtime.edit_node_message(
             "task",
             &first.execution.id,
             "self-contained task",
             "new goal",
             None,
         )
-        .unwrap();
+    };
+    use crate::process_control as processes;
+    let session = &first.execution.session_id;
+    let access = processes::session_access(session).unwrap();
+    let gate = access.lock().unwrap();
+    // Setup can be between spawn and registration. An edit must refuse
+    // without blocking on the setup guard or changing history or stop intent.
+    assert!(edit(&mut runtime).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    assert!(runtime.state.execution_stop_requests.is_empty());
+    let spawn = |owner: &str, session: &str| {
+        let mut command = std::process::Command::new(crate::native::trusted_node().unwrap());
+        command.args(["-e", "setTimeout(()=>{}, 30000)"]);
+        processes::configure_command(&mut command);
+        processes::with_owner(owner, || {
+            processes::spawn_tracked(&mut command, Some(session)).unwrap()
+        })
+    };
+    let owner = processes::execution_owner(&runtime.state.run_id, "task", &second.execution.id);
+    let (mut child, tree) = spawn(&owner, session);
+    processes::reassign_owner(&tree, &format!("linger:{session}")).unwrap();
+    drop(gate);
+    let other_session = Uuid::new_v4().to_string();
+    let (mut unrelated, other_tree) = spawn(&other_session, &other_session);
+    let edited = edit(&mut runtime);
+    let writer_stopped = !tree.has_live_members();
+    #[cfg(windows)]
+    let writer_stopped = writer_stopped && child.try_wait().unwrap().is_some();
+    let unrelated_running = unrelated.try_wait().unwrap().is_none();
+    tree.terminate();
+    other_tree.terminate();
+    child.wait().unwrap();
+    unrelated.wait().unwrap();
+    edited.unwrap();
+    assert!(writer_stopped && unrelated_running);
     // The live execution is stopped (recorded request) and superseded, and the
     // node waits to rerun from the branched opening turn.
     assert!(runtime
@@ -2188,15 +2222,13 @@ fn editing_a_running_node_stops_its_execution_and_branches_from_the_start() {
     let marker: serde_json::Value =
         serde_json::from_str(fs::read_to_string(&file).unwrap().lines().last().unwrap()).unwrap();
     assert_eq!(marker["parentId"], "root");
-    // The stopped writer's observed failure must not flip the node back to failed.
+    assert!(
+        runtime.jobs().unwrap().is_empty(),
+        "wait for the backend worker too"
+    );
+    // The persisted stop must defeat a result already queued by the old worker.
     runtime
-        .emit(EventKind::Failed {
-            node: "task".into(),
-            execution_id: Some(second.execution.id.clone()),
-            error: "killed".into(),
-            output_bytes: 0,
-            metrics: None,
-        })
+        .finish(&second.execution, Ok((String::new(), "old response".into())))
         .unwrap();
     assert_eq!(runtime.state.nodes["task"].status, "dirty");
     let edited = runtime.jobs().unwrap().remove(0);
@@ -4663,11 +4695,10 @@ fn publish_single_node_in(git: bool) -> (TempDir, PathBuf, Runtime, String) {
 #[test]
 fn resume_after_stopped_post_task_review_settles_instead_of_republishing() {
     let (_temp, source, mut runtime, task_head) = publish_single_node();
-    // Standard Git retains host-only history, never node commits in source.
-    // Unchanged terminal results still settle without publishing twice.
+    // Delivered heads can settle after the host-only snapshot has been reclaimed.
     runtime.cleanup_worktrees().unwrap();
     runtime.reclaim_shadow(&source).unwrap();
-    assert!(workspace::shadow_repo_if_exists(&source).unwrap().is_some());
+    assert!(workspace::shadow_repo_if_exists(&source).unwrap().is_none());
     assert!(workspace::git(
         &source,
         &["cat-file", "-e", &format!("{task_head}^{{commit}}")]
@@ -5097,7 +5128,13 @@ fn serial_run_never_materializes_a_plain_directory() {
 
 #[test]
 fn publication_reclaims_shadow_and_failure_retains_it() {
-    let (_temp, source, mut runtime) = setup(false, single());
+    for git in [false, true] {
+        check_publication_reclaims_shadow(git);
+    }
+}
+
+fn check_publication_reclaims_shadow(git: bool) {
+    let (_temp, source, mut runtime) = setup(git, single());
     workspace::remove_shadow_repo(&source).unwrap();
     runtime.approve().unwrap();
     let mut job = runtime.jobs().unwrap().remove(0);
@@ -5118,7 +5155,9 @@ fn publication_reclaims_shadow_and_failure_retains_it() {
             error: "conflict".into(),
         })
         .unwrap();
-    assert!(workspace::shadow_repo_if_exists(&source).unwrap().is_some());
+    runtime.reclaim_shadow(&source).unwrap();
+    let shadow = workspace::shadow_repo_if_exists(&source).unwrap().unwrap();
+    assert!(runtime.store.shadow_repo_in_use(&shadow).unwrap());
     // Retry succeeds: the merged result is written back and the snapshot freed.
     let publication = runtime.state.publication.clone().unwrap();
     let published =
@@ -5132,6 +5171,8 @@ fn publication_reclaims_shadow_and_failure_retains_it() {
     runtime.reclaim_shadow(&source).unwrap();
     assert!(workspace::shadow_repo_if_exists(&source).unwrap().is_none());
     assert!(source.join("result.txt").is_file());
+    assert!(!runtime.store.shadow_repo_in_use(&shadow).unwrap());
+    assert!(!runtime.store.referenced_shadow_repos().unwrap().contains(&crate::path_identity::path_key(&shadow)));
 }
 
 #[test]

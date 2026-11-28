@@ -13,6 +13,25 @@ interface InternalRunIndicator extends RunIndicator {
   durableWorking: boolean;
 }
 
+export function mergeSummaryIndicators(
+  previous: Record<string, InternalRunIndicator>,
+  summaries: Iterable<Pick<ConversationSummary, "runId" | "phase" | "hasActiveExecutions">>,
+  localWork: ReadonlySet<string>,
+) {
+  let next = previous;
+  for (const { runId, phase, hasActiveExecutions } of summaries) {
+    if (!runId || !phase) continue;
+    // A standalone Merger can keep a completed Run working.
+    const durableWorking = runHasLiveWork(phase) || Boolean(hasActiveExecutions);
+    const working = durableWorking || localWork.has(runId);
+    const current = next[runId];
+    if (current?.phase === phase && current.durableWorking === durableWorking && current.working === working) continue;
+    if (next === previous) next = { ...previous };
+    next[runId] = { unread: current?.unread ?? false, phase, durableWorking, working };
+  }
+  return next;
+}
+
 function executionActivityVersion(executions: Execution[] = []): string {
   return executions.map((execution) =>
     `${execution.id}:${execution.status}:${execution.outputBytes ?? 0}`
@@ -140,19 +159,10 @@ export function useRunIndicators(viewedSnapshot: Snapshot) {
 
   // Seed display status without manufacturing a snapshot activity version or
   // marking old activity unread when the first actual snapshot arrives.
-  const observeRunSummary = useCallback((summary: ConversationSummary) => {
-    if (!summary.runId || !summary.phase) return;
-    const phase = summary.phase;
-    // The summary index reports writers the phase alone cannot: a standalone
-    // Merger runs while the Run stays `completed`.
-    const durableWorking = runHasLiveWork(phase) || Boolean(summary.hasActiveExecutions);
-    const working = durableWorking || hasLocalWork(summary.runId);
-    setRunIndicators(previous => {
-      const current = previous[summary.runId];
-      if (current?.phase === phase && current.durableWorking === durableWorking && current.working === working) return previous;
-      return { ...previous, [summary.runId]: { unread: current?.unread ?? false, phase, durableWorking, working } };
-    });
-  }, [hasLocalWork]);
+  const observeRunSummaries = useCallback((summaries: ReadonlyMap<string, ConversationSummary>) => {
+    const localWork = new Set(localWorkTokensRef.current.values());
+    setRunIndicators(previous => mergeSummaryIndicators(previous, summaries.values(), localWork));
+  }, []);
 
   const observeRunSnapshot = useCallback((snapshot: Snapshot) => {
     if (!snapshot.runId) return;
@@ -182,7 +192,7 @@ export function useRunIndicators(viewedSnapshot: Snapshot) {
     markSnapshotRead,
     clearRunUnread,
     observeRunSnapshot,
-    observeRunSummary,
+    observeRunSummaries,
     beginLocalWork,
     endLocalWork,
     transferLocalWork,

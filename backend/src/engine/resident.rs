@@ -116,7 +116,8 @@ pub(super) struct ParkedSerial {
 #[cfg(not(feature = "fixture"))]
 impl Worker for ParkedSerial {
     fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        let running = matches!(self.child.try_wait(), Ok(None));
+        running && !self.tree.is_stopping()
     }
     fn retire(mut self) {
         self.tree.terminate();
@@ -257,8 +258,9 @@ pub(crate) fn park_test_shell(run_id: &str, session_id: &str) -> process_control
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = command.spawn().unwrap();
-    let tree = process_control::with_owner(run_id, || process_control::track(&child).unwrap());
+    let (child, tree) = process_control::with_owner(run_id, || {
+        process_control::spawn_tracked(&mut command, Some(session_id)).unwrap()
+    });
     let (_line_tx, receiver) = mpsc::channel::<(bool, String)>();
     let (_input_tx, input_receiver) = mpsc::channel::<Result<(), std::io::Error>>();
     let (rpc_tx, _rpc_rx) = mpsc::channel::<String>();
@@ -286,11 +288,6 @@ pub(crate) fn park_test_shell(run_id: &str, session_id: &str) -> process_control
         },
     );
     tree
-}
-
-#[cfg(all(test, not(feature = "fixture")))]
-pub(crate) fn parked_shell_count() -> usize {
-    lingering_pool().len()
 }
 
 /// Stop every parked shell and held background service.

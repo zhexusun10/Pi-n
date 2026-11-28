@@ -57,6 +57,13 @@ for (const mode of ["serial", "graph"]) {
     let withdrawals = 0;
     let fail = false;
     let events = [];
+    const windowsDesktop = mode === "graph";
+    if (windowsDesktop) {
+      await context.addInitScript(() => {
+        Object.defineProperty(navigator, "userAgentData", { value: { platform: "Windows" } });
+        window.__TAURI_INTERNALS__ = { invoke: async () => location.origin };
+      });
+    }
     const withdrawn = { type: "steers_withdrawn", sequence: 3, timestamp: 3, execution_id: "exec", message_sequences: [2] };
     await context.route("**/api/*", async route => {
       const body = route.request().postDataJSON();
@@ -85,12 +92,18 @@ for (const mode of ["serial", "graph"]) {
       await expect(bubbles).toHaveCount(2);
       events = await page.evaluate(() => window.steerAudit.events);
       assert.equal(new Set(events.map(event => event.request_id)).size, 2);
-      const expectedModifier = process.platform === "darwin" ? "Option" : "Alt";
+      const expectedModifier = !windowsDesktop && process.platform === "darwin" ? "Option" : "Alt";
       await expect(page.getByText(`${expectedModifier} + Q to restore queued messages · ${expectedModifier} + S to interrupt tools and send`).first()).toBeVisible();
       await page.evaluate(() => window.steerAudit.consume("SAME"));
       await page.getByText("OUTPUT AFTER STEER", { exact: true }).waitFor();
       await input.fill("EXISTING DRAFT");
-      await input.press("Alt+q");
+      await input.evaluate(element => element.blur());
+      await page.keyboard.press("Alt+q");
+      if (!windowsDesktop) {
+        await expect(input).not.toBeFocused();
+        await expect(input).toHaveValue("EXISTING DRAFT");
+        await input.press("Alt+q");
+      }
       await expect(input).toHaveValue("EXISTING DRAFT\n\nSAME");
       await expect(input).toBeFocused();
       await expect(bubbles).toHaveCount(1);

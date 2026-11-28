@@ -169,7 +169,7 @@ function syncTransitionAnchorScroll(emitEvent = true) {
   if (pinToBottom) {
     const target = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     if (Math.abs(scroller.scrollTop - target) >= 0.5) {
-      scroller.scrollTop = scroller.scrollHeight;
+      scroller.scrollTop = target;
       if (emitEvent) scroller.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
     }
     return;

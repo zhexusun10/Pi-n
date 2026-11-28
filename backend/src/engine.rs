@@ -52,7 +52,7 @@ pub use resident::{
     ParkedAgentStatus, ResidentProcessStatus, ResidentReleaseResult, ResidentReleaseScope,
 };
 #[cfg(all(test, not(feature = "fixture")))]
-pub(crate) use resident::{park_test_shell, parked_shell_count, planner_service_count_for_run};
+pub(crate) use resident::{park_test_shell, planner_service_count_for_run};
 #[cfg(not(feature = "fixture"))]
 use resident::{
     claim_matching_serial, lingering_pool, reclaim_agent_preserving_services,
@@ -74,7 +74,8 @@ struct WarmNode {
 #[cfg(not(feature = "fixture"))]
 impl Worker for WarmNode {
     fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        let running = matches!(self.child.try_wait(), Ok(None));
+        running && !self.tree.is_stopping()
     }
     fn ready_ms(&self) -> u128 {
         self.ready_ms
@@ -320,10 +321,6 @@ fn prepare_warm_node(
     }
     crate::workspace::validate_binding(Path::new(&config.repository))?;
     let session_file = node_session_file(&key.1, &key.2)?;
-    let before = fs::read(&session_file).map_err(|e| e.to_string())?;
-    if session_hash(&before) != initial_hash {
-        return Err("Node session changed before prewarm".into());
-    }
     let mut command = crate::native::command(PiRole::NodeAgent, &key.0, &key.0)?;
     command.args([
         "--mode",
@@ -370,7 +367,28 @@ fn prepare_warm_node(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let process = ReadyProcess::start(&mut command, ticket, Duration::from_secs(30))?;
+    let session = key.2.as_str();
+    let access = process_control::session_access(session)?;
+    let gate = access.lock().map_err(|error| error.to_string())?;
+    process_control::check_session_prewarm_start(session)?;
+    let before = fs::read(&session_file).map_err(|e| e.to_string())?;
+    if ticket.cancelled() || session_hash(&before) != initial_hash {
+        return Err("Node session changed before prewarm".into());
+    }
+    let process = ReadyProcess::start_with_spawn(
+        ticket,
+        Duration::from_secs(30),
+        serde_json::json!({"type":"get_state"}),
+        move || {
+            process_control::configure_command(&mut command);
+            let spawned =
+                process_control::with_owner(process_control::SESSION_PREWARM_OWNER, || {
+                    process_control::spawn_tracked(&mut command, Some(session))
+                });
+            drop(gate);
+            spawned
+        },
+    )?;
     let after = fs::read(&session_file).map_err(|error| error.to_string())?;
     let hash = startup_session_hash(&before, &after, &key.3, &key.4)?;
     if PREWARM_SHUTTING_DOWN.load(Ordering::SeqCst) || ticket.cancelled() {
@@ -974,11 +992,34 @@ fn run_pi_with_timeout(
             request.session_id.ok_or("Missing Pi session identity")?,
         )?;
     }
+    let writer_session = if request.role == PiRole::NodeAgent {
+        request.session_id
+    } else {
+        None
+    };
+    let access = writer_session.map(process_control::session_access).transpose()?;
+    let gate = access
+        .as_ref()
+        .map(|gate| gate.lock().map_err(|error| error.to_string()))
+        .transpose()?;
+    process_control::check_current_owner_stop()?;
+    if let Some(session) = writer_session {
+        process_control::check_session_writer_stop(session)?;
+    }
     // Source-native conversations stay resident: reuse a parked shell for this
     // session before any cold launch. Graph node agents are never parked, so
     // this is a miss for them.
     #[cfg(not(feature = "fixture"))]
     if let Some(host) = claim_matching_serial(&request) {
+        if let Some(session) = writer_session {
+            if let Err(error) =
+                process_control::drain_session_prewarm(session, Duration::from_secs(2))
+            {
+                host.retire();
+                return Err(error);
+            }
+        }
+        drop(gate); // This host remains registered to the session across both owners.
         return run_resumed(host, &request, on_output, timeout, launch_started);
     }
     // Production always runs the pinned, Pi^n-owned entrypoint. Persisted
@@ -1373,7 +1414,10 @@ fn run_pi_with_timeout(
     })
     .flatten();
     #[cfg(not(feature = "fixture"))]
-    if request.role == PiRole::NodeAgent {
+    if let Some(session) = writer_session {
+        // A claimed host has already moved to this execution's owner. On a
+        // miss, terminate and confirm even a prewarm still inside its probe.
+        process_control::drain_session_prewarm(session, Duration::from_secs(2))?;
         invalidate_warm_node();
     }
     #[cfg(not(feature = "fixture"))]
@@ -1400,6 +1444,9 @@ fn run_pi_with_timeout(
     let launch_preparation_ms = launch_started.elapsed().as_millis();
     #[cfg(not(feature = "fixture"))]
     let (prepared, task_binding_ms) = if let Some(process) = prepared {
+        if let Some(session) = writer_session {
+            process.bind_session_writer(session)?;
+        }
         match process_prewarm::bind(process, request.role, &command) {
             Ok((process, elapsed)) => (Some(process), Some(elapsed)),
             Err(error) => {
@@ -1445,28 +1492,20 @@ fn run_pi_with_timeout(
         let (child, stdout, stderr, tree, _, _) = process.commit();
         (child, stdout, stderr, tree)
     } else {
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("Cannot start Execution Instance Engine: {error}"))?;
-        let tree = process_control::track(&child).inspect_err(|_| {
-            let _ = child.kill();
-            let _ = child.wait();
-        })?;
+        if let Some(session) = writer_session {
+            process_control::check_session_writer_stop(session)?;
+        }
+        let (mut child, tree) = process_control::spawn_tracked(&mut command, writer_session)?;
         let stdout = BufReader::new(child.stdout.take().ok_or("Pi stdout unavailable")?);
         (child, stdout, None, tree)
     };
     #[cfg(feature = "fixture")]
     let (child, stdout, prewarmed_stderr, process_tree) = {
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("Cannot start Execution Instance Engine: {error}"))?;
-        let tree = process_control::track(&child).inspect_err(|_error| {
-            let _ = child.kill();
-            let _ = child.wait();
-        })?;
+        let (mut child, tree) = process_control::spawn_tracked(&mut command, writer_session)?;
         let stdout = BufReader::new(child.stdout.take().ok_or("Pi stdout unavailable")?);
         (child, stdout, None::<()>, tree)
     };
+    drop(gate);
     let _guard = ProcessGuard(process_tree.clone());
     let mut child = ChildReaper::new(child, process_tree.clone());
     #[cfg(feature = "fixture")]
@@ -2188,13 +2227,20 @@ fn finish_turn(
         && process_control::check_current_owner_stop().is_ok()
         && matches!(child.try_wait(), Ok(None))
     {
-        if let Some(key) = serial_linger_key(request) {
+        let stale_resources = resource_generation != current_resource_generation();
+        if let Some(key) = serial_linger_key(request).filter(|key| {
+            if stale_resources {
+                return true;
+            }
+            let linger_owner = format!("linger:{}:{}", config.repository, key.session_id);
+            process_control::reassign_owner(&process_tree, &linger_owner).is_ok()
+        }) {
             let owner = process_control::current_owner().unwrap_or_default();
             let run_id = owner.split(":node:").next().unwrap_or(&owner).to_string();
             // If extensions or auth changed while this turn was running, do not
             // park the stale agent shell: close only the agent while preserving
             // any background services it started.
-            if resource_generation != current_resource_generation() {
+            if stale_resources {
                 on_output(format!(
                     "{}\n",
                     serde_json::json!({"type":"pi_n_process_exited", "pid":child.id(), "code":null, "success":true, "timedOut":false, "parked":false, "phase":phase, "elapsedMs":started.elapsed().as_millis(), "firstOutputMs":outcome.first_output_ms, "timestamp":crate::model::now()})
@@ -2203,8 +2249,6 @@ fn finish_turn(
                 reclaim_agent_preserving_services(child, process_tree, channels, &run_id);
                 return Ok(outcome.final_text);
             }
-            let linger_owner = format!("linger:{}:{}", config.repository, key.session_id);
-            let _ = process_control::reassign_owner(&process_tree, &linger_owner);
             // Drain stdout/stderr directly into the void while parked so long-
             // lived background dev servers cannot grow the channel unboundedly.
             channels.parked.store(true, Ordering::Release);
@@ -2562,16 +2606,26 @@ pub fn execute(
     // pause preceded the first launch and no saved conversation exists. Missing
     // sessions from actual interrupted turns must still fail validation.
     if resume_execution_id.is_some() && !initial_recovery && !cfg!(feature = "fixture") {
+        let access = process_control::session_access(&execution.session_id)?;
+        let _gate = access.lock().map_err(|error| error.to_string())?;
+        process_control::check_current_owner_stop()?;
+        process_control::check_session_writer_stop(&execution.session_id)?;
         crate::session_branch::validate_session(
             &session_dir,
             &execution.session_id,
             Path::new(&execution.worktree),
         )
         .map_err(|error| format!("Cannot resume node session: {error}"))?;
-        crate::session_branch::rebind_session_cwd(
+        crate::session_branch::rebind_session_cwd_after(
             &session_dir,
             &execution.session_id,
             Path::new(&execution.worktree),
+            || {
+                process_control::drain_session_prewarm(
+                    &execution.session_id,
+                    Duration::from_secs(2),
+                )
+            },
         )
         .map_err(|error| format!("Cannot resume node session: {error}"))?;
     }

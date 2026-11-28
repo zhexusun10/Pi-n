@@ -325,7 +325,7 @@ fn compose_graph_scoped(
             continue;
         }
         let mut resolved = false;
-        if let Err(error) = git(repository, &["merge", "--no-edit", "--no-ff", head]) {
+        if let Err(error) = workspace::merge_graph_head(repository, head) {
             if pending(repository).as_deref() != Some(head.as_str())
                 || git(repository, &["diff", "--name-only", "--diff-filter=U"])?.is_empty()
             {

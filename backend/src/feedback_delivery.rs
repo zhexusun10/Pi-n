@@ -55,6 +55,15 @@ pub(in crate::runtime) fn record_feedback_input(root: &Path, job: &Job) -> Resul
                 .into(),
         );
     }
+    let access = crate::process_control::session_access(&job.execution.session_id)?;
+    let _gate = access.lock().map_err(|error| error.to_string())?;
+    crate::process_control::check_current_owner_stop()?;
+    #[cfg(not(feature = "fixture"))]
+    crate::process_control::drain_session_prewarm(
+        &job.execution.session_id,
+        std::time::Duration::from_secs(2),
+    )?;
+    crate::process_control::check_session_writer_stop(&job.execution.session_id)?;
     let origin = job
         .resume_execution_id
         .as_deref()

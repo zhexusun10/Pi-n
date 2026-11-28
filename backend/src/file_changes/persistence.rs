@@ -13,35 +13,34 @@ pub(super) struct CacheSnapshot {
 impl CacheSnapshot {
     pub(super) fn capture(cache: &FileChangesCache, run: &str) -> Self {
         let mut captured = Self::default();
-        for (changes, live) in [
-            (&cache.log_changes, Some(&cache.live)),
-            (&cache.git_changes, None),
-        ] {
-            for (key, summary) in changes {
-                if key.0 == run {
-                    let durable =
-                        Self::durable_summary(summary, live.and_then(|live| live.get(key)));
-                    // Frozen bash rows describe the log part only; they replace
-                    // its unverified claims so a restart keeps the verified history.
-                    let durable = match (live.is_some(), cache.frozen.get(key)) {
-                        (true, Some(rows)) => super::bash_verify::apply_frozen(&durable, rows),
-                        _ => durable,
-                    };
-                    captured
-                        .executions
-                        .entry(key.1.clone())
-                        .or_default()
-                        .push(durable);
-                }
-            }
+        let live = cache.live.for_run(run);
+        let frozen = cache.frozen.for_run(run);
+        for (execution, summary) in cache.log_changes.for_run(run).into_iter().flatten() {
+            let durable = Self::durable_summary(summary, live.and_then(|live| live.get(execution)));
+            // Frozen bash rows describe the log part only; they replace its
+            // unverified claims so a restart keeps the verified history.
+            let durable = match frozen.and_then(|frozen| frozen.get(execution)) {
+                Some(rows) => super::bash_verify::apply_frozen(&durable, rows),
+                None => durable,
+            };
+            captured
+                .executions
+                .insert(execution.clone(), vec![durable]);
         }
-        for (key, summary) in &cache.planning_changes {
-            if key.0 == run {
-                captured.planning.insert(
-                    key.1.clone(),
-                    Self::durable_summary(summary, cache.planning_live.get(key)),
-                );
-            }
+        // Preserve log-then-Git order so Git keeps precedence on merge.
+        for (execution, summary) in cache.git_changes.for_run(run).into_iter().flatten() {
+            captured
+                .executions
+                .entry(execution.clone())
+                .or_default()
+                .push(summary.clone());
+        }
+        let planning_live = cache.planning_live.for_run(run);
+        for (id, summary) in cache.planning_changes.for_run(run).into_iter().flatten() {
+            captured.planning.insert(
+                id.clone(),
+                Self::durable_summary(summary, planning_live.and_then(|live| live.get(id))),
+            );
         }
         captured.publication = cache.publication_changes.get(run).cloned();
         captured
@@ -80,7 +79,7 @@ impl CacheSnapshot {
 type Writes = HashMap<String, Weak<Mutex<()>>>;
 static WRITES: OnceLock<Mutex<Writes>> = OnceLock::new();
 
-pub(super) fn write_lock(root: &Path, run: &str) -> Result<Arc<Mutex<()>>, String> {
+pub(crate) fn write_lock(root: &Path, run: &str) -> Result<Arc<Mutex<()>>, String> {
     // Runtime roots already exist. Canonicalize before keying the gate so two
     // aliases of one data directory cannot race the same sidecar/temp file.
     let root = root.canonicalize().map_err(|e| e.to_string())?;
@@ -111,53 +110,85 @@ pub(super) fn persist(root: &Path, run: &str) -> Result<(), String> {
     persist_with(root, run, || {})
 }
 
+pub(super) fn save_pending_freeze(
+    root: &Path,
+    run: &str,
+    store: &crate::store::Store,
+) -> Result<(), String> {
+    let pending = || -> Result<bool, String> {
+        let guard = cache().lock().map_err(|e| e.to_string())?;
+        Ok(guard.pending_frozen_saves.contains(run))
+    };
+    if !pending()? {
+        return Ok(());
+    }
+    let gate = write_lock(root, run)?;
+    let _writer = gate.lock().map_err(|e| e.to_string())?;
+    // A terminal writer may already have saved the rows. A deletion owns this
+    // same gate during cleanup, so a stale reader cannot recreate its sidecar.
+    if !pending()? || store.run_was_deleted(run)? {
+        return Ok(());
+    }
+    persist_locked(root, run, || {})
+}
+
 fn persist_with(root: &Path, run: &str, after_capture: impl FnOnce()) -> Result<(), String> {
+    let lock = write_lock(root, run)?;
+    let _writer = lock.lock().map_err(|e| e.to_string())?;
+    persist_locked(root, run, after_capture)
+}
+
+fn persist_locked(root: &Path, run: &str, after_capture: impl FnOnce()) -> Result<(), String> {
     let Some(path) = persisted_path(root, run) else {
         return Ok(());
     };
-    // Serialize the whole read-modify-write, not merely rename: a later save
-    // must read the preceding save's history and capture the latest cache.
-    // Never acquire this gate while holding the global cache mutex.
-    let lock = write_lock(root, run)?;
-    let _writer = lock.lock().map_err(|e| e.to_string())?;
-    // Only a missing or obsolete sidecar can be rebuilt from the current cache.
-    // A read error could hide saved executions that are no longer in memory.
+    // Missing, incompatible, or corrupt cache files can be rebuilt. An I/O
+    // error could hide valid executions that are no longer in memory.
     let previous = read_persisted(&path)
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
     let previous_had_entries = !previous.executions.is_empty()
         || !previous.planning.is_empty()
         || previous.publication.is_some();
-    let (captured, captured_seq, captured_epoch) = {
+    let (captured, captured_seq, captured_generation) = {
         let guard = cache().lock().map_err(|e| e.to_string())?;
         let seq = guard.mutation_seq.get(run).copied().unwrap_or(0);
-        let epoch = guard.run_epochs.get(run).copied().unwrap_or(0);
-        (CacheSnapshot::capture(&guard, run), seq, epoch)
+        (
+            CacheSnapshot::capture(&guard, run),
+            seq,
+            guard.run_generation(run),
+        )
     };
     after_capture();
     let persisted = captured.merge_into(previous);
-    if persisted.executions.is_empty()
-        && persisted.planning.is_empty()
-        && persisted.publication.is_none()
-    {
-        return Ok(());
-    }
-    // Keep the existing sidecar schema and save boundary. Large merges, JSON
-    // serialization and filesystem I/O do not serialize unrelated Runs now.
-    let bytes = serde_json::to_vec(&persisted).map_err(|e| e.to_string())?;
-    let directory = path.parent().ok_or("Invalid file-change path")?;
-    fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-    let temporary = path.with_file_name("changes.json.tmp");
-    if let Err(error) = fs::write(&temporary, bytes) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
-    }
-    if let Err(error) = fs::rename(&temporary, &path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
+    let has_entries = !persisted.executions.is_empty()
+        || !persisted.planning.is_empty()
+        || persisted.publication.is_some();
+    if has_entries {
+        // Keep the existing sidecar schema and save boundary. Large merges,
+        // JSON serialization and I/O do not hold the shared cache mutex.
+        let bytes = serde_json::to_vec(&persisted).map_err(|e| e.to_string())?;
+        let directory = path.parent().ok_or("Invalid file-change path")?;
+        fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+        let temporary = path.with_file_name("changes.json.tmp");
+        if let Err(error) = fs::write(&temporary, bytes) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error.to_string());
+        }
+        if let Err(error) = fs::rename(&temporary, &path) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error.to_string());
+        }
     }
     if let Ok(mut guard) = cache().lock() {
-        guard.mark_persisted_if_unchanged(run, captured_seq, captured_epoch, previous_had_entries);
+        // A Run with nothing to write can also be evicted, but it did not
+        // create a sidecar and must not be marked hydrated.
+        guard.mark_persisted_if_unchanged(
+            run,
+            captured_seq,
+            captured_generation,
+            has_entries && !previous_had_entries,
+        );
     }
     Ok(())
 }

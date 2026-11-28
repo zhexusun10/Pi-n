@@ -13,6 +13,7 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
         .output()
         .ok()?;
     output
@@ -20,6 +21,46 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8(output.stdout).ok())
         .flatten()
+}
+
+fn watch(path: &Path) {
+    println!("cargo:rerun-if-changed={}", path.display());
+}
+
+fn watch_git(root: &Path) {
+    let dotgit = root.join(".git");
+    if !dotgit.is_dir() {
+        watch(&dotgit); // A worktree's pointer to its Git directory, not HEAD itself.
+    }
+    let head_ref = git(root, &["symbolic-ref", "--quiet", "HEAD"]);
+    let head_ref = head_ref.as_deref().map(str::trim);
+    let mut names = vec!["HEAD", "commondir"];
+    if let Some(head_ref) = head_ref {
+        names.extend([head_ref, "packed-refs"]);
+    }
+    // Ask Git which files are per-worktree and which live in the common dir.
+    let mut args = vec!["rev-parse"];
+    for name in &names {
+        args.extend(["--git-path", name]);
+    }
+    if let Some(paths) = git(root, &args) {
+        for (name, path) in names.into_iter().zip(paths.lines()) {
+            let path = root.join(path);
+            if matches!(name, "commondir" | "packed-refs") && !path.exists() {
+                continue;
+            }
+            if Some(name) == head_ref && name.starts_with("refs/") && !path.exists() {
+                // Advancing a packed branch can create a loose ref without
+                // touching HEAD or packed-refs. Watch the containing ref dir
+                // where available; a missing path would always be dirty.
+                watch(path.parent().filter(|dir| dir.is_dir()).unwrap_or(&path));
+            } else {
+                watch(&path);
+            }
+        }
+    } else if dotgit.is_dir() {
+        watch(&dotgit.join("HEAD"));
+    }
 }
 
 fn main() {
@@ -49,25 +90,12 @@ fn main() {
     );
 
     println!("cargo:rerun-if-changed=build.rs");
-    let dotgit = root.join(".git");
-    if dotgit.is_dir() {
-        println!("cargo:rerun-if-changed={}", dotgit.join("HEAD").display());
-        if release {
-            println!("cargo:rerun-if-changed={}", dotgit.join("index").display());
-        }
-    } else {
-        println!("cargo:rerun-if-changed={}", dotgit.display());
-    }
     if release {
-        if let Some(paths) = git(&root, &["ls-files", "-z", "--cached"]) {
-            for path in paths.split('\0').filter(|path| !path.is_empty()) {
-                let file = root.join(path);
-                // Pi is a pinned submodule: Git index and pi-lock.json track its
-                // revision. Do not watch the 300MB+ dependency tree recursively.
-                if file.is_file() {
-                    println!("cargo:rerun-if-changed={}", file.display());
-                }
-            }
-        }
+        // A newly untracked file can appear anywhere between builds. A deliberately
+        // absent input asks Cargo to refresh release provenance on every invocation.
+        watch(&PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output dir"))
+            .join("always-refresh-release-identity"));
+    } else {
+        watch_git(&root);
     }
 }

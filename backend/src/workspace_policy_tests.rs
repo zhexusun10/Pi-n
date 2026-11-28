@@ -118,6 +118,91 @@ pub(super) fn deliver_batch(runtime: &mut Runtime) {
     );
 }
 
+#[cfg(feature = "fixture")]
+#[test]
+fn reclaimed_git_shadow_follows_revised_batch_size() {
+    let (_temp, source, mut runtime, delivered) = publish_single_node();
+    runtime.cleanup_worktrees().unwrap();
+    runtime.reclaim_shadow(&source).unwrap();
+    let shadow = workspace::shadow_repo_dir(&source).unwrap();
+    let config = runtime.state.config.as_mut().unwrap();
+    config.max_parallel = 4;
+    config.isolate_parallel_nodes = true;
+
+    for count in [3, 4] {
+        let mut graph = runtime.state.graph.clone();
+        for index in 0..count {
+            let id = format!("next-{count}-{index}");
+            graph.nodes.push(Node {
+                id: id.clone(),
+                task: id.clone(),
+            });
+            graph.edges.push(Edge {
+                from: "task".into(),
+                to: id,
+                feedback: false,
+            });
+        }
+        runtime.revise_graph(graph, Default::default()).unwrap();
+        assert!(!shadow.exists());
+        let mut jobs = runtime.jobs().unwrap();
+        assert_eq!(jobs.len(), count);
+        assert!(!shadow.exists());
+        if count == 3 {
+            for job in jobs {
+                assert_eq!(Path::new(&job.execution.worktree), source);
+                finish_shared(&mut runtime, &job, "done");
+            }
+            assert!(runtime.jobs().unwrap().is_empty());
+            fs::write(source.join("tracked.txt"), "committed between graphs").unwrap();
+            workspace::project_git(&source, &["add", "task.txt"]).unwrap();
+            workspace::project_git(&source, &["commit", "-qam", "user change"]).unwrap();
+            fs::write(source.join("task.txt"), "edited after delivery").unwrap();
+            fs::write(source.join("user.txt"), "untracked").unwrap();
+        } else {
+            let user_head = workspace::project_git(&source, &["rev-parse", "HEAD"]).unwrap();
+            let mut bases = BTreeSet::new();
+            for job in &mut jobs {
+                assert!(job.materialize_source);
+                assert!(!job.parent_heads.contains(&delivered));
+                prepare_private(&mut runtime, job);
+                bases.insert(job.expected_source_head.clone());
+                let path = Path::new(&job.execution.worktree);
+                assert_ne!(path, source);
+                for (file, contents) in [
+                    ("tracked.txt", "committed between graphs"),
+                    ("task.txt", "edited after delivery"),
+                    ("user.txt", "untracked"),
+                ] {
+                    assert_eq!(fs::read_to_string(path.join(file)).unwrap(), contents);
+                }
+                let file = format!("{}.txt", job.execution.node);
+                finish_private(&mut runtime, job, &file, "done");
+            }
+            assert_eq!(bases.len(), 1);
+            assert!(runtime.jobs().unwrap().is_empty());
+            deliver_batch(&mut runtime);
+            assert!(runtime.jobs().unwrap().is_empty());
+            assert_eq!(runtime.state.phase, "completed");
+            for job in jobs {
+                assert!(source.join(format!("{}.txt", job.execution.node)).is_file());
+            }
+            assert_eq!(
+                workspace::project_git(&source, &["rev-parse", "HEAD"]).unwrap(),
+                user_head
+            );
+            assert_eq!(
+                fs::read_to_string(source.join("task.txt")).unwrap(),
+                "edited after delivery"
+            );
+            assert_eq!(
+                fs::read_to_string(source.join("user.txt")).unwrap(),
+                "untracked"
+            );
+        }
+    }
+}
+
 #[test]
 fn capped_dispatch_prioritizes_waiting_peers_without_blocking_ready_descendants() {
     // Deliberately put the child first: planner insertion order is not priority.

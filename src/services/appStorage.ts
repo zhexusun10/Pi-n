@@ -1,5 +1,5 @@
 import { isPinDotColor, type Config, type PinDotColor, type PlanMode, type ProjectItem, type RoleModelConfig, type ThinkingLevel } from "../types";
-import { normalizeWorkspacePath } from "./workspaceConversations";
+import { normalizeWorkspacePath, normalizeWorkspaceRuns } from "./workspaceConversations";
 
 export const STORAGE_KEYS = {
   projects: "pi_n_projects",
@@ -83,12 +83,8 @@ const decoders: { [K in keyof StoredJson]: (value: unknown) => StoredJson[K] | n
     ? [...new Set(value.filter((key): key is string => typeof key === "string" && key.length > 0))]
     : null,
   pi_n_config: config,
-  pi_n_workspace_runs: value => record(value) ? Object.fromEntries(Object.entries(value)
-    .filter(([, ids]) => Array.isArray(ids))
-    .map(([path, ids]) => [path, (ids as unknown[]).filter((id): id is string => typeof id === "string")])) : null,
-  pi_n_workspace_run_order: value => record(value) ? Object.fromEntries(Object.entries(value)
-    .filter(([, ids]) => Array.isArray(ids))
-    .map(([path, ids]) => [path, [...new Set((ids as unknown[]).filter((id): id is string => typeof id === "string" && id.length > 0 && !id.startsWith("pending-")))]])) : null,
+  pi_n_workspace_runs: value => record(value) ? normalizeWorkspaceRuns(value) : null,
+  pi_n_workspace_run_order: value => record(value) ? normalizeWorkspaceRuns(value) : null,
   pi_n_archived_runs: value => Array.isArray(value)
     ? [...new Set(value.filter((id): id is string => typeof id === "string" && id.length > 0 && !id.startsWith("pending-")))]
     : null,

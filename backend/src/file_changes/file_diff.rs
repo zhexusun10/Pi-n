@@ -39,6 +39,8 @@ pub struct FileDiffLine {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiffResult {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snapshot_unavailable: bool,
     pub run_id: String,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,6 +53,7 @@ pub struct FileDiffResult {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedFileDiff {
+    pub snapshot_unavailable: bool,
     pub old_path: Option<String>,
     pub binary: bool,
     pub truncated: bool,
@@ -235,13 +238,14 @@ fn compute_git_file_diff_with(
     after: Option<&str>,
     path: &str,
     old_path: Option<&str>,
+    keep_empty: bool,
     runner: impl FnOnce(&Path, &[&str]) -> Result<String, String>,
 ) -> Option<ParsedFileDiff> {
     if before.is_empty() || !repo_or_worktree.exists() {
         return None;
     }
     let after = after.filter(|sha| !sha.is_empty());
-    if after == Some(before) {
+    if !keep_empty && after == Some(before) {
         return None;
     }
 
@@ -267,10 +271,10 @@ fn compute_git_file_diff_with(
 
     let output = runner(repo_or_worktree, &args).ok()?;
     if output.trim().is_empty() {
-        return None;
+        return keep_empty.then(ParsedFileDiff::default);
     }
     let parsed = parse_unified_diff(&output, MAX_DIFF_LINES_PER_FILE);
-    if parsed.binary || !parsed.lines.is_empty() || output.contains("rename from ") {
+    if keep_empty || parsed.binary || !parsed.lines.is_empty() || output.contains("rename from ") {
         Some(parsed)
     } else {
         None
@@ -292,8 +296,23 @@ pub fn compute_git_file_diff(
         after,
         path,
         old_path,
+        false,
         run_snapshot_git,
     )
+}
+
+/// A successful empty comparison is still an authoritative historical answer.
+pub(crate) fn commit_file_diff(
+    repo: &Path,
+    before: &str,
+    after: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> Option<ParsedFileDiff> {
+    if after.is_empty() {
+        return None;
+    }
+    compute_git_file_diff_with(repo, before, Some(after), path, old_path, true, run_snapshot_git)
 }
 
 /// Whether `repo_or_worktree` has a physical working-tree Git repository
@@ -485,7 +504,7 @@ pub fn compute_head_file_diff(
         return None;
     }
     let base = head_base(mode, repo_or_worktree)?;
-    compute_git_file_diff_with(repo_or_worktree, &base, None, path, old_path, |dir, args| {
+    compute_git_file_diff_with(repo_or_worktree, &base, None, path, old_path, false, |dir, args| {
         run_working_tree_git_mode(mode, dir, args)
     })
 }

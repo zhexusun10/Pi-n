@@ -2051,10 +2051,14 @@ pub fn materialize_shadow_repo(target: &Path, exclusions: &[String]) -> Result<S
 }
 
 pub fn remove_shadow_repo(target: &Path) -> Result<(), String> {
+    remove_shadow_repo_if(target, |_| Ok(true))
+}
+
+pub(crate) fn remove_shadow_repo_if(
+    target: &Path,
+    reclaimable: impl FnOnce(&Path) -> Result<bool, String>,
+) -> Result<(), String> {
     let canonical = canonical_workspace_path(target)?;
-    if is_standard_git(&canonical) {
-        return Ok(());
-    }
     let shadow = shadow_repo_dir(&canonical)?;
     // Acquire locks in the strict hierarchy: shadow_use_lock (write) ->
     // host_index_lock -> host_ref_lock so removal can never race a reader or
@@ -2065,21 +2069,13 @@ pub fn remove_shadow_repo(target: &Path) -> Result<(), String> {
     let _index_guard = index_lock.lock().map_err(|e| e.to_string())?;
     let ref_lock = host_ref_lock(&canonical)?;
     let _ref_guard = ref_lock.lock().map_err(|e| e.to_string())?;
-    if !checked_shadow_directory(&shadow)? {
+    if !checked_shadow_directory(&data_root().join("shadow_repos"))?
+        || !checked_shadow_directory(&shadow)?
+        || !reclaimable(&shadow)?
+    {
         return Ok(());
     }
-    if let Ok(metadata) = fs::symlink_metadata(&shadow) {
-        if metadata.file_type().is_symlink() {
-            return Err(format!(
-                "Refusing to remove shadow repository symlink {}",
-                shadow.display()
-            ));
-        }
-    }
-    if shadow.is_dir() {
-        crate::workspace_cleanup::remove_tree(&shadow).map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    crate::workspace_cleanup::remove_tree(&shadow).map_err(|error| error.to_string())
 }
 
 pub fn pick_folder() -> Result<Option<PathBuf>, String> {
@@ -2663,6 +2659,19 @@ pub fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     } else {
         Ok(String::from_utf8_lossy(&bytes).trim().into())
     }
+}
+
+/// Merge in a materialized Graph workspace, not in the user's repository.
+pub(crate) fn merge_graph_head(cwd: &Path, head: &str) -> Result<String, String> {
+    // On Git for Windows, cached and parallel stat checks can disagree about
+    // a clean worktree. Merge's internal `stash create` then exits 1 even
+    // though its refreshed index found nothing to save (`fatal: stash failed`).
+    // Use one consistent stat path for this merge and its Git subprocesses.
+    let mut args = Vec::new();
+    #[cfg(windows)]
+    args.extend(["-c", "core.fscache=false", "-c", "core.preloadIndex=false"]);
+    args.extend(["merge", "--no-edit", "--no-ff", head]);
+    git(cwd, &args)
 }
 
 pub(crate) fn project_git(cwd: &Path, args: &[&str]) -> Result<String, String> {
@@ -3500,7 +3509,7 @@ pub(crate) fn prepare_with_merger_expected_for_run_scoped(
         if git(path, &["merge-base", "--is-ancestor", &incoming, "HEAD"]).is_ok() {
             continue;
         }
-        if let Err(error) = git(path, &["merge", "--no-edit", "--no-ff", &incoming]) {
+        if let Err(error) = merge_graph_head(path, &incoming) {
             let pending = git(path, &["rev-parse", "--verify", "MERGE_HEAD"]).ok();
             if pending.is_none()
                 || git(path, &["diff", "--name-only", "--diff-filter=U"])?.is_empty()

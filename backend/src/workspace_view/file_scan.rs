@@ -62,7 +62,7 @@ fn resolve_files<T: Send + Sync>(
     resolve: impl Fn(&PendingFile) -> Result<T, String> + Sync,
 ) -> Result<Vec<(String, T)>, String> {
     assert!(threads > 0, "Project scan requires a worker");
-    // The caller retains the existing threshold and at-most-four worker cap.
+    // The caller chooses the worker count and when to use the parallel path.
     // These slots live only for this scan. Every claimed file runs the same
     // byte read, hashing and metadata capture as the sequential path.
     let resolved: Vec<OnceLock<Result<T, String>>> =

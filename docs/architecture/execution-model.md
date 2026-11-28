@@ -201,6 +201,8 @@ running -> publishing -> completed
 
 Only a real Git conflict invokes a dedicated Merger in the private publication workspace. A missing/inaccessible repository or permission error is a publication failure, not a request for the model to improvise a workaround. Node preparation never inspects the live source working tree; source changes are incorporated at publication.
 
+While publishing, transient activity shows input capture, composition, source verification, file write-back, or result verification. The backend diagnostic log records each executed step's elapsed milliseconds and outcome, including automatic retry passes. A retry may skip composition or writes if it reuses durable evidence. Progress and timing do not change publication recovery or the persisted event format. The completed write-back details show the elapsed time between the publication's start and completion events.
+
 Merger context follows the purpose of the merge, independently of whether its
 files are being written back to source. An intermediate private-batch handoff
 uses the tasks of unfinished downstream nodes connected to the pinned delivery

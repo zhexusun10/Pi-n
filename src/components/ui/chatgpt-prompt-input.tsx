@@ -17,6 +17,7 @@ import {
   TerminalSquare,
 } from "lucide-react";
 import { useWorkspaceTerminalControl } from "../../hooks/useWorkspaceTerminals";
+import { isWindowsTauriDesktop } from "../../services/apiBase";
 import { runtimeService } from "../../services/runtime";
 import { startVisibilityPolling } from "../../services/visibilityPolling";
 import { ComposerDrafts, type RecalledMessage } from "../../services/composerDrafts";
@@ -1639,6 +1640,27 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         }
       }
     };
+
+    useEffect(() => {
+      if (!isWindowsTauriDesktop() || !onWithdraw || !isPresent) return;
+      const handleWindowKeyDown = (event: KeyboardEvent) => {
+        if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+            event.ctrlKey || event.metaKey || event.shiftKey || !event.altKey) return;
+        const key = event.code || `Key${event.key.toUpperCase()}`;
+        if (key !== "KeyQ") return;
+        if (event.target instanceof Element && event.target.closest(
+          'input, textarea, [contenteditable="true"], [role="dialog"], [role="menu"]',
+        )) return;
+        // WebView2 can deliver Alt+Q outside the textarea's React event path
+        // when the composer has just lost focus. Capture it at the window so
+        // Windows desktop uses the same withdrawal action as the focused input.
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        void handleWithdraw();
+      };
+      window.addEventListener("keydown", handleWindowKeyDown, true);
+      return () => window.removeEventListener("keydown", handleWindowKeyDown, true);
+    }, [handleWithdraw, isPresent, onWithdraw]);
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(e.key)) {

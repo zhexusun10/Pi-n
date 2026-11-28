@@ -310,9 +310,9 @@ export function pathWithin(value, root, caseInsensitive = isCaseInsensitive(root
 }
 
 /**
- * Map a source-project path to the current workspace. Exact spelling wins;
- * on case/normalization-insensitive volumes a folded comparison is used as a
- * fallback. Internal paths use host spelling; non-project paths are returned
+ * Map a source-project path to the current workspace. The active workspace
+ * takes precedence; among source roots exact spelling wins over a folded
+ * match. Internal paths use host spelling; non-project paths are returned
  * unchanged in the caller's spelling (external host paths).
  */
 export function mapPhysicalPath(
@@ -328,12 +328,14 @@ export function mapPhysicalPath(
   // keeps file-tool calls on already-mapped paths cheap on Windows.
   const workspacePath = resolve(workspace);
   if (relativePreservingCase(workspacePath, path, false) !== undefined) return path;
+  if (workspaceCaseInsensitive) {
+    const suffix = relativePreservingCase(workspacePath, path, true);
+    if (suffix !== undefined) return resolve(workspacePath, suffix);
+  }
   for (const root of roots) {
     const suffix = relativePreservingCase(root, path, false);
     if (suffix !== undefined) return resolve(workspace, suffix);
   }
-  const wsSuffix = relativePreservingCase(workspacePath, path, workspaceCaseInsensitive);
-  if (wsSuffix !== undefined) return resolve(workspacePath, wsSuffix);
   for (const root of roots) {
     const suffix = relativePreservingCase(root, path, sourceCaseInsensitive);
     if (suffix !== undefined) return resolve(workspace, suffix);

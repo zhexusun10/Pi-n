@@ -304,9 +304,9 @@ impl Store {
         excluded: &str,
         target: &Target,
     ) -> Result<bool, String> {
-        // Both deletion and offline GC use the same lifetime predicate. A
-        // completed Git Graph still needs its private ancestry for continuation;
-        // only an ordinary folder can release it after successful delivery.
+        // Deletion and offline GC use the same lifetime predicate. A completed
+        // Graph releases its source snapshot after successful publication when
+        // no other non-Serial Run needs the same source.
         if let Target::Shadow { root, name, .. } = target {
             return self.shadow_repo_referenced_by(excluded, &root.join("shadow_repos").join(name));
         }
@@ -342,9 +342,9 @@ impl Store {
         Ok(false)
     }
 
-    /// Whether another Graph/unrouted Run needs this source database. Standard
-    /// Git retains private ancestry until its last conversation is deleted;
-    /// plain folders can release it after publication. Serial never consumes it.
+    /// Whether another incomplete or undelivered Graph Run needs this source
+    /// database. Serial Runs never consume it. A later Graph dispatch rebuilds
+    /// a released snapshot from the current source files.
     pub fn shadow_repo_needed_by_other_run(
         &self,
         excluded: &str,
@@ -383,9 +383,36 @@ impl Store {
         Ok((max_seq, owned_count, owned_max_rowid))
     }
 
-    /// Single-pass set of canonical path keys for all shadow repositories
-    /// currently referenced by any live/incomplete/standard-git Graph or
-    /// unrouted Run, using indexed `run_metadata` instead of full event replays.
+    // Metadata covers active runs and completed private work awaiting delivery.
+    // For settled runs also check durable events: a current managed result
+    // needs its immutable code and view when launched. A later execution batch
+    // supersedes that result. Use events so existing databases need no backfill.
+    fn run_needs_shadow(&self, entry: &super::RunMetadataRow) -> Result<bool, String> {
+        if entry.phase != "completed" || entry.undelivered_result {
+            return Ok(true);
+        }
+        let (retained, later_output): (bool, bool) = self.connection.query_row(
+            "WITH delivery AS (SELECT COALESCE(MAX(sequence), 0) AS seq FROM events
+                 WHERE run_id=?1 AND kind='publication_completed')
+             SELECT COALESCE((SELECT kind='result_published' FROM events WHERE run_id=?1
+                 AND kind IN ('execution_batch_started','result_published') ORDER BY sequence DESC LIMIT 1), 0)
+                 OR (seq=0 AND EXISTS(SELECT 1 FROM events WHERE run_id=?1 AND kind='source_snapshotted')),
+                 EXISTS(SELECT 1 FROM events WHERE run_id=?1 AND sequence>seq
+                    AND (kind='result_execution_finished' OR (kind IN ('finished','planner_workspace_snapshotted')
+                        AND json_extract(payload,'$.head')<>'')))
+             FROM delivery",
+            [&entry.run_id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(|error| error.to_string())?;
+        // The indexed undelivered flag describes work before the first publication.
+        // Replay later private outputs to distinguish pending results from superseded attempts.
+        if retained || !later_output {
+            return Ok(retained);
+        }
+        let state = self.load(&entry.run_id)?;
+        Ok(crate::cleanup::has_undelivered_private_results(&state))
+    }
+
+    /// Single-pass set of shadow repository paths needed by current Runs.
     pub(crate) fn referenced_shadow_repos(
         &self,
     ) -> Result<std::collections::BTreeSet<String>, String> {
@@ -406,10 +433,7 @@ impl Store {
                 }
                 continue;
             };
-            if entry.phase != "completed"
-                || crate::workspace::is_standard_git(source)
-                || entry.undelivered_result
-            {
+            if self.run_needs_shadow(&entry)? {
                 referenced.insert(crate::path_identity::path_key(&resolved));
             }
         }
@@ -440,10 +464,7 @@ impl Store {
                 }) { return Ok(true); }
                 continue;
             }
-            if entry.phase != "completed"
-                || crate::workspace::is_standard_git(source)
-                || entry.undelivered_result
-            {
+            if self.run_needs_shadow(&entry)? {
                 return Ok(true);
             }
         }

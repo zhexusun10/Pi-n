@@ -170,9 +170,19 @@ pub(super) fn publish_batch(
             return Err("Unsupported batch recovery handoff format".into());
         }
     }
-    let preflight = {
+    let (preflight, base_commit) = {
         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
-        runtime.publication_environment_input()
+        let base = if !runtime.state.base.is_empty() {
+            runtime.state.base.as_str()
+        } else {
+            let latest = runtime.latest_source_head();
+            if latest.is_empty() {
+                runtime.state.publication_base()
+            } else {
+                latest
+            }
+        };
+        (runtime.publication_environment_input(), base.to_owned())
     };
     {
         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
@@ -241,6 +251,9 @@ pub(super) fn publish_batch(
         };
         Ok::<_, String>((head, descriptor))
     })?;
+    // Read immutable objects outside the Run mutex while publication still owns them.
+    let summary = crate::file_changes::compute_git_changes(&repository, &base_commit, Some(&head), "", "")
+        .ok_or("Files delivered. Could not read the publication diff. Retry publication to finish saving the change summary.")?;
     let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
     if runtime.state.run_id != run_id
         || !matches!(runtime.state.phase.as_str(), "publishing" | "merging")
@@ -251,17 +264,10 @@ pub(super) fn publish_batch(
         return Err("Stale publication worker cannot commit to this Run".into());
     }
     eprintln!("[Pi^n] [Publication] Files delivered; internal result: {head}");
-    let base_commit = if !runtime.state.base.is_empty() {
-        runtime.state.base.clone()
-    } else {
-        let latest = runtime.latest_source_head();
-        if !latest.is_empty() {
-            latest.to_string()
-        } else {
-            runtime.state.publication_base().to_string()
-        }
-    };
-    let published_commit = head.clone();
+    // PublicationCompleted makes the shadow eligible for every GC path. On a
+    // save error the retained journal can finish an already installed delivery.
+    crate::file_changes::persist_publication_changes(root, run_id, summary)
+        .map_err(|error| format!("Files delivered. Could not save the publication change summary. Retry publication after resolving the storage error: {error}"))?;
     let mut events = Vec::new();
     if let Some(descriptor) = descriptor {
         events.push(EventKind::ResultPublished { descriptor });
@@ -289,12 +295,6 @@ pub(super) fn publish_batch(
             eprintln!("Cannot prune stale environment snapshots: {error}");
         }
     }
-    crate::file_changes::record_publication_git_changes(
-        run_id,
-        &repository,
-        &base_commit,
-        &published_commit,
-    );
     reclaim_source_snapshot(service, &repository);
     Ok(())
 }

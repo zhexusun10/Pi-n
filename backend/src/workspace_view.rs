@@ -187,6 +187,11 @@ fn git_ignored_entry(path: &Path) -> bool {
     git_lock(path) || workspace::is_host_metadata_path(path)
 }
 
+#[cfg(unix)]
+type StatCutoff = (i64, i64);
+#[cfg(not(unix))]
+type StatCutoff = ();
+
 /// Ephemeral per-file stat signature used only during the two-pass source
 /// verification inside a single snapshot capture. Never persisted to `view.json`.
 #[cfg(unix)]
@@ -214,7 +219,7 @@ impl FileStatKey {
     /// filesystem timestamp tick always re-hash and re-capture metadata.
     const SAFE_STAT_AGE: std::time::Duration = std::time::Duration::from_secs(2);
 
-    fn safe_cutoff(scan_started: std::time::SystemTime) -> Option<(i64, i64)> {
+    fn safe_cutoff(scan_started: std::time::SystemTime) -> Option<StatCutoff> {
         let cutoff = scan_started.checked_sub(Self::SAFE_STAT_AGE)?;
         let elapsed = cutoff.duration_since(std::time::UNIX_EPOCH).ok()?;
         Some((
@@ -245,7 +250,7 @@ impl FileStatKey {
         }
     }
 
-    fn cacheable(metadata: &fs::Metadata, cutoff: (i64, i64)) -> Option<Self> {
+    fn cacheable(metadata: &fs::Metadata, cutoff: StatCutoff) -> Option<Self> {
         let key = Self::from_metadata(metadata);
         if (key.mtime, key.mtime_nsec) < cutoff && (key.ctime, key.ctime_nsec) < cutoff {
             Some(key)
@@ -255,13 +260,15 @@ impl FileStatKey {
     }
 }
 
+// Windows creation/write times can survive an equal-length rewrite, and file
+// attributes do not cover ACLs or named streams. Re-read the complete entry.
 #[cfg(not(unix))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileStatKey;
 
 #[cfg(not(unix))]
 impl FileStatKey {
-    fn safe_cutoff(_scan_started: std::time::SystemTime) -> Option<(i64, i64)> {
+    fn safe_cutoff(_scan_started: std::time::SystemTime) -> Option<StatCutoff> {
         None
     }
 
@@ -269,7 +276,7 @@ impl FileStatKey {
         Self
     }
 
-    fn cacheable(_metadata: &fs::Metadata, _cutoff: (i64, i64)) -> Option<Self> {
+    fn cacheable(_metadata: &fs::Metadata, _cutoff: StatCutoff) -> Option<Self> {
         None
     }
 }
@@ -346,7 +353,7 @@ fn scan_with_stats(
     entries: &mut BTreeMap<String, Entry>,
     git: bool,
     reuse: Option<(&BTreeMap<String, Entry>, &BTreeMap<String, FileStatKey>)>,
-    record_cutoff: Option<(i64, i64)>,
+    record_cutoff: Option<StatCutoff>,
     out_stats: Option<&mut BTreeMap<String, FileStatKey>>,
 ) -> Result<(), String> {
     scan_with_stats_and_git_exclusions(
@@ -369,7 +376,7 @@ fn scan_with_stats_and_git_exclusions(
     git: bool,
     git_exclusions: &[String],
     reuse: Option<(&BTreeMap<String, Entry>, &BTreeMap<String, FileStatKey>)>,
-    record_cutoff: Option<(i64, i64)>,
+    record_cutoff: Option<StatCutoff>,
     out_stats: Option<&mut BTreeMap<String, FileStatKey>>,
 ) -> Result<(), String> {
     // Git metadata is scanned verbatim (apart from volatile lock files,
@@ -428,7 +435,7 @@ fn scan_scoped_with_stats(
     exclusions: &[String],
     tracked: &std::collections::BTreeSet<String>,
     reuse: Option<(&BTreeMap<String, Entry>, &BTreeMap<String, FileStatKey>)>,
-    record_cutoff: Option<(i64, i64)>,
+    record_cutoff: Option<StatCutoff>,
     out_stats: Option<&mut BTreeMap<String, FileStatKey>>,
 ) -> Result<(), String> {
     let mut files = Vec::new();
@@ -452,6 +459,7 @@ fn scan_scoped_with_stats(
             }
         }
     }
+    let reuse = reuse.filter(|(_, stats)| !stats.is_empty());
     let files = if let Some((prior_entries, prior_stats)) = reuse {
         let mut to_hash = Vec::new();
         for file in files {
@@ -523,7 +531,7 @@ fn scan_scoped_with_links_and_stats(
     tracked: &std::collections::BTreeSet<String>,
     nested_git: Option<&mut std::collections::BTreeSet<String>>,
     reuse: Option<(&BTreeMap<String, Entry>, &BTreeMap<String, FileStatKey>)>,
-    record_cutoff: Option<(i64, i64)>,
+    record_cutoff: Option<StatCutoff>,
     out_stats: Option<&mut BTreeMap<String, FileStatKey>>,
 ) -> Result<crate::workspace_links::Topology, String> {
     let mut files = Vec::new();
@@ -548,7 +556,9 @@ fn scan_scoped_with_links_and_stats(
         }
     }
     let mut identities = BTreeMap::new();
-    let files = if let Some((prior_entries, prior_stats)) = reuse {
+    let files = if let Some((prior_entries, prior_stats)) =
+        reuse.filter(|(_, stats)| !stats.is_empty())
+    {
         let mut to_hash = Vec::new();
         for file in files {
             if prior_stats
@@ -665,10 +675,15 @@ fn fill_file_entries_with_links_into(
     files: Vec<PendingFile>,
 ) -> Result<(), String> {
     const PARALLEL_THRESHOLD: usize = 256;
+    const MAX_WORKERS: usize = if cfg!(any(windows, target_os = "macos")) {
+        8
+    } else {
+        4
+    };
     let threads = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
-        .min(4);
+        .min(MAX_WORKERS);
     if threads <= 1 || files.len() < PARALLEL_THRESHOLD {
         for file in files {
             let (entry, identity) =
@@ -1050,7 +1065,7 @@ fn inspect_scoped_with_stats(
     owner: &Path,
     exclusions: &[String],
     reuse: Option<(&View, &SourceStatSnapshot)>,
-    record_cutoff: Option<(i64, i64)>,
+    record_cutoff: Option<StatCutoff>,
 ) -> Result<(View, SourceStatSnapshot), String> {
     let source = host_canonical(source)?;
     let data = workspace::data_root();
@@ -1268,7 +1283,7 @@ fn inspect_git_with_stats(
     project: &Path,
     excluded_git_dirs: &[String],
     reuse: Option<(&BTreeMap<String, Entry>, &BTreeMap<String, FileStatKey>)>,
-    record_cutoff: Option<(i64, i64)>,
+    record_cutoff: Option<StatCutoff>,
     out_stats: Option<&mut BTreeMap<String, FileStatKey>>,
 ) -> Result<InspectedGit, String> {
     let Some((common, current, git_file, git_link)) = git_roots(project)? else {

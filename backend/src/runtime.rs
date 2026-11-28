@@ -1444,16 +1444,11 @@ impl Runtime {
         Ok(())
     }
 
-    /// Whether this Run may release its plain-directory source snapshot now.
-    ///
-    /// A completed Graph Run no longer needs it once its result reached the
-    /// source (`PublicationCompleted`). Serial Runs never own a source snapshot
-    /// and must not reclaim one belonging to a Graph Run on the same directory.
+    /// A completed Graph Run may release its source snapshot after successful
+    /// publication when no other non-Serial Run needs the same source. A later
+    /// Graph dispatch recreates the shadow from the current source files.
     /// Failed, interrupted, paused and still-publishing Runs keep the snapshot
-    /// for retry and evidence, as does a completed Graph Run that never published.
-    ///
-    /// Read-only; callers should release the runtime lock before the actual
-    /// removal.
+    /// for retry and evidence.
     pub(crate) fn shadow_reclaimable(&self, repository: &Path) -> Result<bool, String> {
         if self.is_serial()
             || self.state.phase != "completed"
@@ -1461,25 +1456,20 @@ impl Runtime {
         {
             return Ok(false);
         }
-        // Only plain-folder databases use completion-time reclamation. Standard
-        // Git keeps host-only ancestry for continuation and owned Run cleanup.
-        if workspace::shadow_repo_if_exists(repository)?.is_none() {
+        let Some(shadow) = workspace::shadow_repo_if_exists(repository)? else {
             return Ok(false);
-        }
-        if workspace::is_standard_git(repository) {
-            return Ok(false);
-        }
-        Ok(!self
-            .store
-            .shadow_repo_needed_by_other_run(&self.state.run_id, repository)?)
+        };
+        Ok(!self.store.is_shadow_repo_referenced(&shadow)?)
     }
 
     /// Reclaim this Graph Run's source snapshot after publication/completion.
-    /// Failed, interrupted and paused Runs keep it for retry/evidence; Serial
-    /// never participates. Explicit Run deletion has its own ownership cleanup.
+    /// Failed, interrupted and paused Runs keep it for retry and evidence.
+    /// A later Graph dispatch recreates a fresh source snapshot when needed.
     pub fn reclaim_shadow(&self, repository: &Path) -> Result<(), String> {
         if self.shadow_reclaimable(repository)? {
-            workspace::remove_shadow_repo(repository)?;
+            workspace::remove_shadow_repo_if(repository, |shadow| {
+                Ok(!self.store.is_shadow_repo_referenced(shadow)?)
+            })?;
         }
         Ok(())
     }
@@ -3909,20 +3899,26 @@ impl Runtime {
         } else {
             from_event_sequence
         };
-        // No mutation or process interruption occurs until the exact user turn
-        // has been validated. Stop the sole writer and wait for its process
-        // group to drain before committing the `.jsonl` session branch so a
-        // dying Pi process cannot race and corrupt or revert the leaf entry.
-        for (_, stopped_execution) in self.request_execution_stop(Some(node))? {
-            crate::process_control::stop_owner_and_drain(
-                &crate::process_control::execution_owner(
-                    &self.state.run_id,
-                    node,
-                    &stopped_execution,
-                ),
-                std::time::Duration::from_secs(2),
-            )?;
-        }
+        // Validate the exact turn before interrupting anything. Do not wait
+        // on backend setup while holding the Run mutex: a retry can validate
+        // again after setup finishes and the writer is registered.
+        let access = crate::process_control::session_access(&anchor.session_id)?;
+        let _gate = access.try_lock().map_err(|_| {
+            "Cannot edit while this session is starting; retry after setup finishes".to_string()
+        })?;
+        let owners = self
+            .request_execution_stop(Some(node))?
+            .into_iter()
+            .map(|(_, id)| crate::process_control::execution_owner(&self.state.run_id, node, &id))
+            .collect::<Vec<_>>();
+        // A settled or cancelled attempt can still have an idle or dying
+        // writer. The stable session scope survives both ownership transfer
+        // and a retry after the driver recorded the attempt's failure.
+        crate::process_control::stop_owner_and_drain(
+            &owners,
+            &anchor.session_id,
+            std::time::Duration::from_secs(2),
+        )?;
         self.sync_failed_node_models(Some(&[node.to_string()]))?;
         let branch = pending.map(|branch| branch.commit()).transpose()?;
         if let Err(error) = self.emit(EventKind::ConversationEdited {
@@ -3945,10 +3941,6 @@ impl Runtime {
                 None => error,
             });
         }
-        // A parked source-native shell keeps the pre-edit conversation in memory.
-        // Retire this Run's parked shells so the next turn re-reads the branched
-        // Pi session file instead of continuing the abandoned branch.
-        crate::engine::stop_lingering_for_run(&self.state.run_id);
         Ok(())
     }
 
@@ -8083,6 +8075,9 @@ fn perform_with_merger_inner(
                 .any(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
         });
         if !cfg!(feature = "fixture") || persisted {
+            let access = crate::process_control::session_access(&job.execution.session_id)?;
+            let _gate = access.lock().map_err(|error| error.to_string())?;
+            crate::process_control::check_current_owner_stop()?;
             crate::session_branch::fork_session(
                 &source_dir,
                 &source.session_id,

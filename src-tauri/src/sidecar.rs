@@ -9,9 +9,9 @@ use serde::Deserialize;
 use std::{
     collections::VecDeque,
     ffi::OsString,
-    io::{BufRead, BufReader},
+    io::{self, BufRead, BufReader, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -21,6 +21,9 @@ pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const STDERR_RING_MAX_LINES: usize = 80;
 const STDERR_RING_MAX_BYTES: usize = 16 * 1024;
+const MAX_STDERR_LINE_BYTES: usize = 8 * 1024;
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+const FORCE_EXIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct SidecarConfig {
@@ -97,7 +100,13 @@ impl StderrBuffer {
         }
     }
 
-    fn push(&mut self, line: String) {
+    fn push(&mut self, mut line: String) {
+        // Lossy UTF-8 decoding can expand a full line beyond the ring limit.
+        // Keep its tail and leave room for a following diagnostic.
+        if line.len() > MAX_STDERR_LINE_BYTES {
+            let start = line.ceil_char_boundary(line.len() - MAX_STDERR_LINE_BYTES);
+            line.drain(..start);
+        }
         self.total_bytes += line.len();
         self.lines.push_back(line);
         while self.lines.len() > STDERR_RING_MAX_LINES || self.total_bytes > STDERR_RING_MAX_BYTES {
@@ -112,7 +121,7 @@ impl StderrBuffer {
     fn snapshot(&self) -> String {
         self.lines
             .iter()
-            .cloned()
+            .map(String::as_str)
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -125,30 +134,35 @@ enum StdoutEvent {
 }
 
 #[cfg(windows)]
-struct SidecarJobObject(windows_sys::Win32::Foundation::HANDLE);
-
-#[cfg(windows)]
-unsafe impl Send for SidecarJobObject {}
+struct SidecarJobObject {
+    _handle: std::os::windows::io::OwnedHandle,
+}
 
 #[cfg(windows)]
 impl SidecarJobObject {
-    fn assign_child(child: &Child) -> Option<Self> {
-        use std::{ffi::c_void, mem::size_of, os::windows::io::AsRawHandle, ptr};
-        use windows_sys::Win32::{
-            Foundation::CloseHandle,
-            System::JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-                SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            },
+    fn assign_child(child: &Child) -> Result<Self, String> {
+        use std::{
+            ffi::c_void,
+            mem::size_of,
+            os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+            ptr,
+        };
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         };
 
+        let failed = |action: &str| {
+            let error = io::Error::last_os_error();
+            format!("Cannot {action} Windows Job Object for the Pi^n backend: {error}")
+        };
         unsafe {
             let job = CreateJobObjectW(ptr::null(), ptr::null());
             if job.is_null() {
-                eprintln!("[Pi^n-desktop] Warning: failed to create Windows Job Object for backend sidecar");
-                return None;
+                return Err(failed("create"));
             }
+            let handle = OwnedHandle::from_raw_handle(job);
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             if SetInformationJobObject(
@@ -158,100 +172,131 @@ impl SidecarJobObject {
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             ) == 0
             {
-                eprintln!("[Pi^n-desktop] Warning: failed to configure Windows Job Object kill-on-close");
-                CloseHandle(job);
-                return None;
+                return Err(failed("configure"));
             }
-            let process_handle = child.as_raw_handle();
-            if AssignProcessToJobObject(job, process_handle) == 0 {
-                eprintln!("[Pi^n-desktop] Warning: failed to assign backend sidecar to Windows Job Object");
-                CloseHandle(job);
-                return None;
+            if AssignProcessToJobObject(job, child.as_raw_handle()) == 0 {
+                return Err(failed("assign"));
             }
-            Some(Self(job))
+            Ok(Self { _handle: handle })
         }
     }
 }
 
-#[cfg(windows)]
-impl Drop for SidecarJobObject {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                windows_sys::Win32::Foundation::CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-struct RunningChild {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    shutdown_timeout: Duration,
+struct OwnedChild {
+    child: Option<Child>,
     #[cfg(windows)]
-    _job: Option<SidecarJobObject>,
+    job: Option<SidecarJobObject>,
+}
+
+impl OwnedChild {
+    fn new(child: Child) -> Self {
+        Self {
+            #[cfg(windows)]
+            job: None,
+            child: Some(child),
+        }
+    }
+
+    #[cfg(windows)]
+    fn attach_and_resume(
+        &mut self,
+        attach: impl FnOnce(&Child) -> Result<SidecarJobObject, String>,
+    ) -> Result<(), String> {
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn NtResumeProcess(process: RawHandle) -> i32;
+        }
+
+        // The child is suspended from spawn. If binding fails, Drop kills it
+        // before it can run or create a descendant outside the Job.
+        self.job = Some(attach(self.child())?);
+        let status = unsafe { NtResumeProcess(self.child().as_raw_handle()) };
+        if status != 0 {
+            return Err(format!(
+                "Cannot resume Pi^n backend (NTSTATUS 0x{:08x})",
+                status as u32
+            ));
+        }
+        Ok(())
+    }
+
+    fn child(&mut self) -> &mut Child {
+        self.child
+            .as_mut()
+            .expect("owned child is only taken in Drop")
+    }
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        drop(child.stdin.take());
+        // Close the job even if the backend has already exited: descendants
+        // can still be running, holding pipe handles or bundled binaries open.
+        #[cfg(windows)]
+        drop(self.job.take());
+        force_terminate_child(child);
+    }
 }
 
 pub struct BackendSidecar {
     info: ReadyInfo,
-    running: Mutex<Option<RunningChild>>,
-    stderr_buffer: Arc<Mutex<StderrBuffer>>,
+    running: Mutex<Option<(OwnedChild, StderrDrain)>>,
+    shutdown_timeout: Duration,
 }
 
 impl BackendSidecar {
     pub fn start(config: SidecarConfig) -> Result<Self, String> {
         let mut command = build_sidecar_command(&config)?;
-        let mut child = command.spawn().map_err(|error| {
+        let child = command.spawn().map_err(|error| {
             format!(
                 "Cannot launch Pi^n backend `{}`: {error}",
                 config.backend_executable.display()
             )
         })?;
-        #[cfg(windows)]
-        let job = SidecarJobObject::assign_child(&child);
+        Self::start_child(child, config.startup_timeout, config.shutdown_timeout)
+    }
 
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Failed to attach stdin pipe to Pi^n backend".to_string())?;
+    fn start_child(
+        child: Child,
+        startup_timeout: Duration,
+        shutdown_timeout: Duration,
+    ) -> Result<Self, String> {
+        let mut process = OwnedChild::new(child);
+        #[cfg(windows)]
+        process.attach_and_resume(SidecarJobObject::assign_child)?;
+        let child = process.child();
+        if child.stdin.is_none() {
+            return Err("Failed to attach stdin pipe to Pi^n backend".into());
+        }
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| "Failed to attach stdout pipe to Pi^n backend".to_string())?;
+            .ok_or("Failed to attach stdout pipe to Pi^n backend")?;
         let stderr = child
             .stderr
             .take()
-            .ok_or_else(|| "Failed to attach stderr pipe to Pi^n backend".to_string())?;
-
-        let stderr_buffer = Arc::new(Mutex::new(StderrBuffer::new()));
-        spawn_stderr_drain(stderr, Arc::clone(&stderr_buffer));
-
-        let ready_rx = spawn_stdout_reader(stdout);
-        let ready = match wait_for_readiness(
-            &mut child,
-            &ready_rx,
-            &stderr_buffer,
-            config.startup_timeout,
-        ) {
-            Ok(info) => info,
+            .ok_or("Failed to attach stderr pipe to Pi^n backend")?;
+        let stderr = spawn_stderr_drain(stderr)
+            .map_err(|error| format!("Cannot start Pi^n backend stderr reader: {error}"))?;
+        let ready = spawn_stdout_reader(stdout)
+            .map_err(|error| format!("Cannot start Pi^n backend stdout reader: {error}"))
+            .and_then(|rx| wait_for_readiness(child, &rx, startup_timeout));
+        match ready {
+            Ok(info) => Ok(Self {
+                info,
+                running: Mutex::new(Some((process, stderr))),
+                shutdown_timeout,
+            }),
             Err(error) => {
-                drop(stdin);
-                force_terminate_child(&mut child);
-                return Err(error);
+                drop(process);
+                Err(stderr.with_tail(&error))
             }
-        };
-
-        Ok(Self {
-            info: ready,
-            running: Mutex::new(Some(RunningChild {
-                child,
-                stdin: Some(stdin),
-                shutdown_timeout: config.shutdown_timeout,
-                #[cfg(windows)]
-                _job: job,
-            })),
-            stderr_buffer,
-        })
+        }
     }
 
     pub fn info(&self) -> &ReadyInfo {
@@ -264,57 +309,48 @@ impl BackendSidecar {
             .running
             .lock()
             .map_err(|_| "Pi^n backend supervisor state was poisoned".to_string())?;
-        let Some(running) = guard.as_mut() else {
+        let Some((process, _)) = guard.as_mut() else {
             return Err("Pi^n backend has already shut down.".into());
         };
-        match running.child.try_wait() {
+        match process.child().try_wait() {
             Ok(None) => Ok(self.info.base_url.clone()),
             Ok(Some(status)) => {
-                let tail = read_stderr_tail(&self.stderr_buffer);
-                *guard = None;
-                Err(format_early_exit(
-                    "Pi^n backend exited unexpectedly after startup",
-                    status,
-                    &tail,
-                ))
+                let (process, stderr) = guard.take().unwrap();
+                drop(process);
+                drop(guard);
+                Err(stderr.with_tail(&format!(
+                    "Pi^n backend exited unexpectedly after startup ({status})."
+                )))
             }
-            Err(error) => Err(format!("Cannot inspect Pi^n backend process state: {error}")),
+            Err(error) => Err(format!(
+                "Cannot inspect Pi^n backend process state: {error}"
+            )),
         }
     }
 
     /// Close stdin to trigger graceful backend shutdown, wait up to
     /// `shutdown_timeout`, and force-terminate only as a bounded fallback.
     pub fn shutdown(&self) -> ShutdownKind {
-        let mut running = match self.running.lock() {
-            Ok(mut guard) => match guard.take() {
-                Some(running) => running,
-                None => return ShutdownKind::AlreadyStopped,
-            },
-            Err(poisoned) => match poisoned.into_inner().take() {
-                Some(running) => running,
-                None => return ShutdownKind::AlreadyStopped,
-            },
+        let mut guard = self
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some((mut process, _)) = guard.take() else {
+            return ShutdownKind::AlreadyStopped;
         };
 
         // Close stdin pipe (EOF) to signal graceful shutdown to `--desktop-sidecar`.
-        drop(running.stdin.take());
-
-        let deadline = Instant::now() + running.shutdown_timeout;
-        loop {
-            match running.child.try_wait() {
-                Ok(Some(_)) => return ShutdownKind::Graceful,
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(25));
-                }
-                Err(_) => break,
-            }
+        let child = process.child();
+        drop(child.stdin.take());
+        let graceful = wait_briefly_for_exit(child, self.shutdown_timeout).is_some();
+        // Keep ownership under the lock until the process has been cleaned up;
+        // a concurrent updater must not see AlreadyStopped and start early.
+        drop(process);
+        if graceful {
+            ShutdownKind::Graceful
+        } else {
+            ShutdownKind::Forced
         }
-
-        force_terminate_child(&mut running.child);
-        ShutdownKind::Forced
     }
 }
 
@@ -391,78 +427,84 @@ fn configure_child_isolation(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
 }
 
-const MAX_STDERR_LINE_BYTES: usize = 8 * 1024;
 const MAX_READY_LINE_BYTES: usize = 64 * 1024;
 
-fn spawn_stderr_drain(stderr: impl std::io::Read + Send + 'static, buffer: Arc<Mutex<StderrBuffer>>) {
-    let _ = thread::Builder::new()
+struct StderrDrain {
+    buffer: Arc<Mutex<StderrBuffer>>,
+    finished: mpsc::Receiver<()>,
+}
+
+impl StderrDrain {
+    fn with_tail(&self, message: &str) -> String {
+        // Process exit doesn't imply the reader has consumed the last writes.
+        // A descendant may also keep the pipe open, so never join the reader.
+        let _ = self.finished.recv_timeout(STDERR_DRAIN_TIMEOUT);
+        let tail = self
+            .buffer
+            .lock()
+            .map(|guard| guard.snapshot())
+            .unwrap_or_default();
+        format_with_stderr(message, &tail)
+    }
+}
+
+fn spawn_stderr_drain(stderr: impl io::Read + Send + 'static) -> io::Result<StderrDrain> {
+    let buffer = Arc::new(Mutex::new(StderrBuffer::new()));
+    let sink = Arc::clone(&buffer);
+    let (done, finished) = mpsc::channel();
+    thread::Builder::new()
         .name("pi-n-sidecar-stderr".into())
         .spawn(move || {
-            let mut reader = BufReader::new(stderr);
-            let mut line = Vec::with_capacity(512);
-            let emit = |bytes: &[u8]| {
-                let mut trimmed = bytes;
-                if trimmed.ends_with(b"\n") {
-                    trimmed = &trimmed[..trimmed.len() - 1];
+            drain_stderr(BufReader::new(stderr), |line| {
+                let text = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
+                if let Ok(mut guard) = sink.lock() {
+                    guard.push(text.to_string());
                 }
-                if trimmed.ends_with(b"\r") {
-                    trimmed = &trimmed[..trimmed.len() - 1];
-                }
-                let text = String::from_utf8_lossy(trimmed).into_owned();
-                eprintln!("[Pi^n-backend] {text}");
-                if let Ok(mut guard) = buffer.lock() {
-                    guard.push(text);
-                }
-            };
-            loop {
-                let available = match reader.fill_buf() {
-                    Ok([]) => {
-                        if !line.is_empty() {
-                            emit(&line);
-                        }
-                        break;
-                    }
-                    Ok(buf) => buf,
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => {
-                        if !line.is_empty() {
-                            emit(&line);
-                        }
-                        break;
-                    }
-                };
-                if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-                    let take = pos + 1;
-                    let remaining_cap = MAX_STDERR_LINE_BYTES.saturating_sub(line.len());
-                    line.extend_from_slice(&available[..take.min(remaining_cap)]);
-                    reader.consume(take);
+                let _ = writeln!(io::stderr(), "[Pi^n-backend] {text}");
+            });
+            let _ = done.send(());
+        })?;
+    Ok(StderrDrain { buffer, finished })
+}
+
+fn drain_stderr(mut reader: impl BufRead, mut emit: impl FnMut(&[u8])) {
+    let mut line = Vec::with_capacity(512);
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(buf) if !buf.is_empty() => buf,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            _ => {
+                if !line.is_empty() {
                     emit(&line);
-                    line.clear();
-                } else {
-                    let count = available.len();
-                    let remaining_cap = MAX_STDERR_LINE_BYTES.saturating_sub(line.len());
-                    if remaining_cap > 0 {
-                        line.extend_from_slice(&available[..count.min(remaining_cap)]);
-                    }
-                    reader.consume(count);
-                    if line.len() >= MAX_STDERR_LINE_BYTES {
-                        emit(&line);
-                        line.clear();
-                    }
                 }
+                break;
             }
-        });
+        };
+        let newline = available.iter().position(|&b| b == b'\n');
+        let count = newline.unwrap_or(available.len());
+        // Retain the newest bytes of a long line regardless of pipe read boundaries.
+        let chunk = &available[count.saturating_sub(MAX_STDERR_LINE_BYTES)..count];
+        let excess = (line.len() + chunk.len()).saturating_sub(MAX_STDERR_LINE_BYTES);
+        line.drain(..excess);
+        line.extend_from_slice(chunk);
+        reader.consume(count + usize::from(newline.is_some()));
+        if newline.is_some() {
+            emit(&line);
+            line.clear();
+        }
+    }
 }
 
 fn spawn_stdout_reader(
-    stdout: impl std::io::Read + Send + 'static,
-) -> mpsc::Receiver<StdoutEvent> {
+    stdout: impl io::Read + Send + 'static,
+) -> io::Result<mpsc::Receiver<StdoutEvent>> {
     let (tx, rx) = mpsc::channel();
-    let _ = thread::Builder::new()
+    thread::Builder::new()
         .name("pi-n-sidecar-stdout".into())
         .spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -527,9 +569,9 @@ fn spawn_stdout_reader(
                 }
             }
             // Drain any subsequent stdout without heap allocations so the pipe never blocks.
-            let _ = std::io::copy(&mut reader, &mut std::io::sink());
-        });
-    rx
+            let _ = io::copy(&mut reader, &mut io::sink());
+        })?;
+    Ok(rx)
 }
 
 pub fn parse_ready_line(line: &str) -> Result<ReadyInfo, String> {
@@ -554,21 +596,15 @@ pub fn parse_ready_line(line: &str) -> Result<ReadyInfo, String> {
 fn wait_for_readiness(
     child: &mut Child,
     rx: &mpsc::Receiver<StdoutEvent>,
-    stderr_buffer: &Arc<Mutex<StderrBuffer>>,
     timeout: Duration,
 ) -> Result<ReadyInfo, String> {
     let deadline = Instant::now() + timeout;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            thread::sleep(Duration::from_millis(30));
-            let tail = read_stderr_tail(stderr_buffer);
-            return Err(format_with_stderr(
-                &format!(
-                    "Timed out after {}ms waiting for Pi^n backend readiness signal.",
-                    timeout.as_millis()
-                ),
-                &tail,
+            return Err(format!(
+                "Timed out after {}ms waiting for Pi^n backend readiness signal.",
+                timeout.as_millis()
             ));
         }
 
@@ -576,82 +612,53 @@ fn wait_for_readiness(
         match rx.recv_timeout(step) {
             Ok(StdoutEvent::Ready(info)) => return Ok(info),
             Ok(StdoutEvent::InvalidLine(detail)) => {
-                thread::sleep(Duration::from_millis(50));
-                let tail = read_stderr_tail(stderr_buffer);
-                return Err(format_with_stderr(
-                    &format!("Pi^n backend violated readiness protocol: {detail}"),
-                    &tail,
+                return Err(format!(
+                    "Pi^n backend violated readiness protocol: {detail}"
                 ));
             }
-            Ok(StdoutEvent::Closed) => {
-                // Allow the process a brief moment to settle its exit status & stderr flush.
-                let status = wait_briefly_for_exit(child, Duration::from_millis(300));
-                thread::sleep(Duration::from_millis(50));
-                let tail = read_stderr_tail(stderr_buffer);
-                if let Some(status) = status {
-                    return Err(format_early_exit(
-                        "Pi^n backend exited before becoming ready",
-                        status,
-                        &tail,
+            event @ (Ok(StdoutEvent::Closed) | Err(mpsc::RecvTimeoutError::Disconnected)) => {
+                // Pipe close can arrive before the process's exit status is available.
+                if let Some(status) = wait_briefly_for_exit(child, Duration::from_millis(300)) {
+                    return Err(early_exit_message(status));
+                }
+                let detail = if matches!(event, Ok(StdoutEvent::Closed)) {
+                    "Pi^n backend closed stdout before emitting a readiness signal."
+                } else {
+                    "Pi^n backend readiness channel closed unexpectedly."
+                };
+                return Err(detail.into());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => match child.try_wait() {
+                Ok(Some(status)) => return Err(early_exit_message(status)),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(format!(
+                        "Cannot inspect Pi^n backend process state: {error}"
                     ));
                 }
-                return Err(format_with_stderr(
-                    "Pi^n backend closed stdout before emitting a readiness signal.",
-                    &tail,
-                ));
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let status = wait_briefly_for_exit(child, Duration::from_millis(300));
-                let tail = read_stderr_tail(stderr_buffer);
-                if let Some(status) = status {
-                    return Err(format_early_exit(
-                        "Pi^n backend exited before becoming ready",
-                        status,
-                        &tail,
-                    ));
-                }
-                return Err(format_with_stderr(
-                    "Pi^n backend readiness channel closed unexpectedly.",
-                    &tail,
-                ));
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Ok(Some(status)) = child.try_wait() {
-                    thread::sleep(Duration::from_millis(75));
-                    let tail = read_stderr_tail(stderr_buffer);
-                    return Err(format_early_exit(
-                        "Pi^n backend exited before becoming ready",
-                        status,
-                        &tail,
-                    ));
-                }
-            }
+            },
         }
     }
+}
+
+fn early_exit_message(status: ExitStatus) -> String {
+    format!("Pi^n backend exited before becoming ready ({status}).")
 }
 
 fn wait_briefly_for_exit(child: &mut Child, max_wait: Duration) -> Option<ExitStatus> {
     let deadline = Instant::now() + max_wait;
     loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Some(status);
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Err(_) => return None,
+            Ok(None) => {}
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return None;
         }
-        thread::sleep(Duration::from_millis(15));
+        thread::sleep(remaining.min(Duration::from_millis(15)));
     }
-}
-
-fn read_stderr_tail(buffer: &Arc<Mutex<StderrBuffer>>) -> String {
-    buffer
-        .lock()
-        .map(|guard| guard.snapshot())
-        .unwrap_or_default()
-}
-
-fn format_early_exit(prefix: &str, status: ExitStatus, stderr_tail: &str) -> String {
-    format_with_stderr(&format!("{prefix} ({status})."), stderr_tail)
 }
 
 fn format_with_stderr(message: &str, stderr_tail: &str) -> String {
@@ -663,7 +670,7 @@ fn format_with_stderr(message: &str, stderr_tail: &str) -> String {
     }
 }
 
-fn force_terminate_child(child: &mut Child) {
+fn force_terminate_child(mut child: Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
@@ -677,19 +684,22 @@ fn force_terminate_child(child: &mut Child) {
             }
         }
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
-            .status();
-    }
+    // This also handles failed Windows Job assignment while the child is
+    // still suspended.
     let _ = child.kill();
-    let _ = child.wait();
+    let exited = wait_briefly_for_exit(&mut child, FORCE_EXIT_TIMEOUT);
+    #[cfg(unix)]
+    if exited.is_none() {
+        // A process stuck in the kernel may exit later. Reap it without
+        // keeping the desktop thread blocked on wait().
+        let _ = thread::Builder::new()
+            .name("pi-n-sidecar-reaper".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
+    #[cfg(not(unix))]
+    let _ = exited;
 }
 
 #[cfg(test)]
@@ -709,10 +719,9 @@ mod tests {
 
     #[test]
     fn parse_ready_line_accepts_valid_payload_and_rejects_invalid_ones() {
-        let info = parse_ready_line(
-            r#"{"type":"pi_n_ready","port":54321,"dataDir":"/tmp/pi-n/data"}"#,
-        )
-        .unwrap();
+        let info =
+            parse_ready_line(r#"{"type":"pi_n_ready","port":54321,"dataDir":"/tmp/pi-n/data"}"#)
+                .unwrap();
         assert_eq!(info.port, 54321);
         assert_eq!(info.base_url, "http://127.0.0.1:54321");
         assert_eq!(info.data_dir, "/tmp/pi-n/data");
@@ -756,19 +765,30 @@ exit 0"#,
             data.clone(),
         );
         let user_bin = temp.path().join("user/bin");
-        config.base_path = Some(
-            std::env::join_paths([&user_bin, &PathBuf::from("/usr/bin")]).unwrap(),
-        );
+        config.base_path =
+            Some(std::env::join_paths([&user_bin, &PathBuf::from("/usr/bin")]).unwrap());
         let sidecar = BackendSidecar::start(config).unwrap();
         assert_eq!(sidecar.backend_url().unwrap(), "http://127.0.0.1:43210");
 
         let dumped = fs::read_to_string(&env_dump).unwrap();
         assert!(dumped.contains("ARGS=--desktop-sidecar\n"), "{dumped}");
         assert!(dumped.contains("PORT=0\n"), "{dumped}");
-        assert!(dumped.contains(&format!("DATA={}\n", data.display())), "{dumped}");
-        assert!(dumped.contains(&format!("ROOT={}\n", resources.display())), "{dumped}");
-        assert!(dumped.contains(&format!("DIR={}\n", resources.display())), "{dumped}");
-        assert!(dumped.contains(&format!("NODE={}\n", fake_node.display())), "{dumped}");
+        assert!(
+            dumped.contains(&format!("DATA={}\n", data.display())),
+            "{dumped}"
+        );
+        assert!(
+            dumped.contains(&format!("ROOT={}\n", resources.display())),
+            "{dumped}"
+        );
+        assert!(
+            dumped.contains(&format!("DIR={}\n", resources.display())),
+            "{dumped}"
+        );
+        assert!(
+            dumped.contains(&format!("NODE={}\n", fake_node.display())),
+            "{dumped}"
+        );
         assert!(
             dumped.contains(&format!(
                 "PATH={}:/usr/bin:{}\n",
@@ -809,22 +829,128 @@ exit 0"#,
 
     #[test]
     fn stderr_drain_survives_non_utf8_bytes_and_captures_following_lines() {
-        let buffer = Arc::new(Mutex::new(StderrBuffer::new()));
         let mut payload = b"first line\nlegacy byte: ".to_vec();
         payload.extend_from_slice(&[0xff, 0xfe]);
-        payload.extend_from_slice(b"\nafter invalid utf8\n");
-        spawn_stderr_drain(std::io::Cursor::new(payload), Arc::clone(&buffer));
+        payload.extend_from_slice(b"\r\nafter invalid utf8");
+        let drain = spawn_stderr_drain(io::Cursor::new(payload)).unwrap();
+        let diagnostic = drain.with_tail("startup failed");
+        assert!(diagnostic.contains("first line\nlegacy byte: "));
+        assert!(diagnostic.ends_with("after invalid utf8"), "{diagnostic}");
+    }
 
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let snap = read_stderr_tail(&buffer);
-            if snap.contains("after invalid utf8") {
-                assert!(snap.contains("first line"), "{snap}");
-                assert!(snap.contains("legacy byte: "), "{snap}");
-                break;
+    #[test]
+    fn stderr_drain_keeps_end_of_overlong_line_across_reads() {
+        let mut payload = vec![0xff; MAX_STDERR_LINE_BYTES + 17];
+        payload.extend_from_slice(b"error detail\nfinal unterminated line");
+        let mut buffer = StderrBuffer::new();
+        drain_stderr(
+            BufReader::with_capacity(3000, io::Cursor::new(payload)),
+            |line| buffer.push(String::from_utf8_lossy(line).into_owned()),
+        );
+        let tail = buffer.snapshot();
+        assert!(tail.ends_with("error detail\nfinal unterminated line"));
+        assert!(tail.len() <= STDERR_RING_MAX_BYTES + 1);
+    }
+
+    #[cfg(windows)]
+    fn windows_fixture(script: &str) -> Child {
+        let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let mut command = Command::new(powershell);
+        configure_child_isolation(&mut command);
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    const WINDOWS_FIXTURE_READY: &str = "[Console]::Out.WriteLine((@{type='pi_n_ready';port=43211;dataDir='fixture'} | ConvertTo-Json -Compress));";
+
+    #[cfg(windows)]
+    #[test]
+    fn sidecar_reports_windows_exit_status_and_final_stderr_on_startup_failure() {
+        let child =
+            windows_fixture("[Console]::Error.Write('fixture trailing diagnostic'); exit 23");
+        let err =
+            BackendSidecar::start_child(child, Duration::from_secs(10), DEFAULT_SHUTDOWN_TIMEOUT)
+                .err()
+                .unwrap();
+        assert!(err.contains("exited before becoming ready"), "{err}");
+        assert!(err.contains("23"), "{err}");
+        assert!(err.ends_with("fixture trailing diagnostic"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_windows_job_assignment_leaves_no_running_backend() {
+        use std::os::windows::io::{AsHandle, AsRawHandle};
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+
+        let mut child =
+            windows_fixture("[Console]::Out.WriteLine('started'); Start-Sleep -Seconds 30");
+        let mut stdout = child.stdout.take().unwrap();
+        let mut process = OwnedChild::new(child);
+        let observer = process.child().as_handle().try_clone_to_owned().unwrap();
+        assert_eq!(
+            process
+                .attach_and_resume(|_| Err("fixture assignment failure".into()))
+                .unwrap_err(),
+            "fixture assignment failure"
+        );
+        drop(process);
+        assert_eq!(
+            unsafe { WaitForSingleObject(observer.as_raw_handle(), 0) },
+            WAIT_OBJECT_0
+        );
+        let mut output = String::new();
+        io::Read::read_to_string(&mut stdout, &mut output).unwrap();
+        assert!(output.is_empty(), "unbound backend ran: {output}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sidecar_stops_windows_child_on_stdin_eof_or_forces_exit() {
+        use std::os::windows::io::{AsHandle, AsRawHandle};
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+
+        for (script, expected) in [
+            ("[void][Console]::In.ReadLine()", ShutdownKind::Graceful),
+            ("Start-Sleep -Seconds 30", ShutdownKind::Forced),
+        ] {
+            let child = windows_fixture(&format!("{WINDOWS_FIXTURE_READY} {script}"));
+            let handle = child.as_handle().try_clone_to_owned().unwrap();
+            let timeout = if expected == ShutdownKind::Graceful {
+                DEFAULT_SHUTDOWN_TIMEOUT
+            } else {
+                Duration::from_millis(100)
+            };
+            let sidecar =
+                BackendSidecar::start_child(child, Duration::from_secs(10), timeout).unwrap();
+            assert_eq!(sidecar.info().port, 43211);
+            {
+                let running = sidecar.running.lock().unwrap();
+                let (process, _) = running.as_ref().unwrap();
+                assert!(
+                    process.job.is_some(),
+                    "fixture must be assigned to a Job Object"
+                );
             }
-            assert!(Instant::now() < deadline, "stderr drain dropped trailing lines: {snap}");
-            thread::sleep(Duration::from_millis(10));
+            let started = Instant::now();
+            assert_eq!(sidecar.shutdown(), expected);
+            assert!(started.elapsed() < timeout + FORCE_EXIT_TIMEOUT + Duration::from_secs(1));
+            assert_eq!(
+                unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) },
+                WAIT_OBJECT_0
+            );
+            assert_eq!(sidecar.shutdown(), ShutdownKind::AlreadyStopped);
         }
     }
 

@@ -458,12 +458,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const runsListRef = React.useRef<HTMLDivElement | null>(null);
   const projectsPlaceholderRef = React.useRef<HTMLDivElement | null>(null);
   const projectsPlaceholderHeightRef = React.useRef<number>(34);
-  const activeRepoKey = workspaceKey(activeRepo);
+  const activeRepoKey = React.useMemo(() => workspaceKey(activeRepo), [activeRepo]);
 
   const visibleProjects = React.useMemo(
-    () => projects.filter((project) => Boolean(project.archived) === showArchivedProjects),
+    () => projects.filter((project) => Boolean(project.archived) === showArchivedProjects)
+      .map(project => ({ project, key: workspaceKey(project.path) })),
     [projects, showArchivedProjects],
   );
+  const visibleProjectKeys = React.useMemo(() => new Set(visibleProjects.map(({ key }) => key)), [visibleProjects]);
   const visibleRuns = React.useMemo(
     () => runs.filter((id) => Boolean(archivedRunIds?.has(id)) === showArchivedRuns),
     [runs, archivedRunIds, showArchivedRuns],
@@ -490,7 +492,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       setRunContextMenu(null);
     },
     onCommit: (fromIndex, toIndex) => {
-      onReorderProjects?.(visibleProjects.map(p => p.path), fromIndex, toIndex);
+      onReorderProjects?.(visibleProjects.map(({ project }) => project.path), fromIndex, toIndex);
     },
   });
 
@@ -509,16 +511,18 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     },
   });
 
-  const previousProjectsStateRef = React.useRef({
-    showArchived: showArchivedProjects,
-    keys: new Set(visibleProjects.map(project => workspaceKey(project.path))),
-  });
+  const visibleRunOrder = React.useMemo(
+    () => isReady ? visibleRuns.map(id => runCardKeys[id] ?? id) : [],
+    [isReady, visibleRuns, runCardKeys],
+  );
+  const visibleRunKeys = React.useMemo(() => new Set(visibleRunOrder), [visibleRunOrder]);
+  const previousProjectsStateRef = React.useRef({ showArchived: showArchivedProjects, keys: visibleProjectKeys });
   const previousRunsStateRef = React.useRef({
     activeRepo: activeRepoKey,
     showArchived: showArchivedRuns,
     wasReady: isReady,
-    keys: new Set(isReady ? visibleRuns.map(id => runCardKeys[id] ?? id) : []),
-    order: isReady ? visibleRuns.map(id => runCardKeys[id] ?? id) : [],
+    keys: visibleRunKeys,
+    order: visibleRunOrder,
   });
   const previousRunTopsRef = React.useRef<Map<string, number>>(new Map());
   const runReorderAnimationsRef = React.useRef<Animation[]>([]);
@@ -527,8 +531,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const restoredKeysRef = React.useRef<{ projects: Set<string>; runs: Set<string> } | null>(null);
   if (restoredKeysRef.current === null) {
     restoredKeysRef.current = {
-      projects: new Set(visibleProjects.map(proj => workspaceKey(proj.path))),
-      runs: new Set([...initialRunIds, ...(isReady ? visibleRuns : [])].map(id => runCardKeys[id] ?? id)),
+      projects: new Set(visibleProjectKeys),
+      runs: new Set([...initialRunIds.map(id => runCardKeys[id] ?? id), ...visibleRunOrder]),
     };
   }
   const restoredProjectKeys = restoredKeysRef.current.projects;
@@ -550,10 +554,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     setRunContextMenu(null);
   }, [activeRepoKey]);
 
-  const previousPendingRunsRef = React.useRef(new Set(runs.filter(id => id.startsWith("pending-"))));
+  const previousPendingRunsRef = React.useRef<Set<string> | null>(null);
   React.useEffect(() => {
     const nextPending = new Set(runs.filter(id => id.startsWith("pending-")));
-    const addedPending = [...nextPending].some(id => !previousPendingRunsRef.current.has(id));
+    const previous = previousPendingRunsRef.current;
+    const addedPending = previous && [...nextPending].some(id => !previous.has(id));
     previousPendingRunsRef.current = nextPending;
     if (addedPending) {
       setShowArchivedRuns(false);
@@ -583,7 +588,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   };
 
   React.useLayoutEffect(() => {
-    const nextKeys = new Set(visibleProjects.map(project => workspaceKey(project.path)));
+    const nextKeys = visibleProjectKeys;
     const prev = previousProjectsStateRef.current;
     if (prev.showArchived === showArchivedProjects) {
       const removed = [...prev.keys].some(key => !nextKeys.has(key));
@@ -603,11 +608,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       keys: nextKeys,
     };
     projectDrag.flushDropSettle();
-  }, [visibleProjects, showArchivedProjects, reduceMotion, restoredProjectKeys, projectDrag.flushDropSettle]);
+  }, [visibleProjectKeys, showArchivedProjects, reduceMotion, restoredProjectKeys, projectDrag.flushDropSettle]);
 
   React.useLayoutEffect(() => {
-    const nextOrder = isReady ? visibleRuns.map(id => runCardKeys[id] ?? id) : [];
-    const nextKeys = new Set(nextOrder);
+    const nextOrder = visibleRunOrder;
+    const nextKeys = visibleRunKeys;
     const prev = previousRunsStateRef.current;
     const sameList = isReady && prev.wasReady && prev.activeRepo === activeRepoKey && prev.showArchived === showArchivedRuns;
 
@@ -732,7 +737,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       keys: nextKeys,
       order: nextOrder,
     };
-  }, [activeRepoKey, showArchivedRuns, isReady, visibleRuns, runCardKeys, runIndicators, runLabels, restoredRunKeys, reduceMotion, runDrag.flushDropSettle]);
+  }, [activeRepoKey, showArchivedRuns, isReady, visibleRunOrder, visibleRunKeys, runCardKeys, runIndicators, runLabels, restoredRunKeys, reduceMotion, runDrag.flushDropSettle]);
 
   React.useEffect(() => () => {
     for (const anim of runReorderAnimationsRef.current) anim.cancel();
@@ -760,8 +765,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   const prevProjectsState = previousProjectsStateRef.current;
   const isProjectViewSwitch = prevProjectsState.showArchived !== showArchivedProjects;
-  const projectCards = visibleProjects.map((proj, index) => {
-    const key = workspaceKey(proj.path);
+  const projectCards = visibleProjects.map(({ project: proj, key }, index) => {
     const isActive = activeRepoKey === key;
     const isNewProject = !isProjectViewSwitch && !restoredProjectKeys.has(key) && !prevProjectsState.keys.has(key);
     let entranceMode: CardEntranceMode = "none";

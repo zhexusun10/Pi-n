@@ -110,6 +110,16 @@ function nodeCompletionStatusText(activity: RuntimeActivity[], node?: string): s
   }
 }
 
+function publicationActivityStatusText(activity: RuntimeActivity[]): string | undefined {
+  switch (activity.find(item => item.kind === "publication")?.phase) {
+    case "capture": return t("正在准备发布用的源快照");
+    case "compose": return t("正在合并节点结果以发布");
+    case "verify_source": return t("正在核对源目录以发布");
+    case "write": return t("正在写回工作文件夹");
+    case "verify_result": return t("正在验证发布结果");
+  }
+}
+
 /** Transient I/O status takes precedence over the durable phase copy. */
 function activityStatusText(activity: RuntimeActivity[]): string | null {
   if (!activity.length) return null;
@@ -2619,19 +2629,17 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     executions: state.executions,
     mergers: state.mergers,
   });
-  const activityStatus = activityStatusText(activity);
-  // Publication has its own lifecycle label. Keep the node/merger panel from
-  // reporting a generic Working while the terminal result is being written.
-  const publicationWorkingLabel =
-    graphPhase === "merging" || state.publication?.status === "merging" ? "Merging…"
-      : graphPhase === "publishing" || state.publication?.status === "publishing" ? "Publishing…"
-        : selectedMerger?.node === "merger" && selectedMerger.status === "running" ? "Publishing…"
-          : undefined;
-  // Write-back has no separate banner: its progress and failure surface in the
-  // topology footer beside the ordinary runtime status.
   const publicationStatus = state.publication?.status;
-  const publicationWorking = graphPhase === "publishing" || graphPhase === "merging"
-    || publicationStatus === "publishing" || publicationStatus === "merging";
+  const publicationMerging = graphPhase === "merging" || publicationStatus === "merging";
+  const publicationWriting = graphPhase === "publishing" || publicationStatus === "publishing";
+  const publicationWorking = publicationMerging || publicationWriting;
+  // Live publication steps explain I/O, not an active Merger's conflict repair.
+  const publicationStep = publicationWriting && !publicationMerging ? publicationActivityStatusText(activity) : undefined;
+  const activityStatus = publicationStep ?? activityStatusText(activity);
+  const publicationWorkingLabel = publicationMerging ? "Merging…"
+    : publicationWriting ? publicationStep ?? "Publishing…"
+      : selectedMerger?.node === "merger" && selectedMerger.status === "running" ? "Publishing…"
+        : undefined;
   const publicationFailedNow = graphPhase === "publication_failed" || publicationStatus === "failed";
   const canRetryPublication = state.phase === "publication_failed" && !isPlanning && controlPending === null &&
     ![...state.executions, ...(state.mergers ?? [])].some(item => item.status === "running");
@@ -2657,7 +2665,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
   // update on every poll) and only track copy that actually changes.
   const footerStatusKey = activityStatus ? `activity:${activityStatus}`
     : publicationFailedNow ? "publication:failed"
-      : publicationWorking ? `publication:${graphPhase === "merging" || publicationStatus === "merging" ? "merging" : "publishing"}`
+      : publicationWorking ? `publication:${publicationMerging ? "merging" : "publishing"}`
         : `phase:${graphPhase}:${state.approved ? "approved" : "draft"}:${resumingPausedWork ? "resuming" : "stopped"}:${hasOtherFailures ? "failed" : "clean"}`;
   // The same phase decides which control group is on screen; keeping its key
   // separate lets replacement buttons animate in without re-entering when only
@@ -3300,6 +3308,11 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
       className="workspace-details-trigger workspace-cards-toggle-trigger"
       data-testid="collapse-cards-trigger"
       aria-pressed={cardsCollapsed}
+      onMouseDown={(event) => {
+        // Keep a pointer click from moving the conversation to reveal the
+        // focused footer control while the card transition changes its height.
+        event.preventDefault();
+      }}
       onClick={toggleCardsCollapsed}
     >
       <span>{cardsCollapsed ? t("展开卡片") : t("收起卡片")}</span>
@@ -4368,7 +4381,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                             ) : publicationFailedNow ? (
                               <><AlertCircle size={12} aria-hidden="true" />{t("回写失败，需要处理")}</>
                             ) : publicationWorking ? (
-                              <><Loader2 size={12} className="spin" aria-hidden="true" />{graphPhase === "merging" || publicationStatus === "merging" ? t("merger 正在修复冲突") : t("正在写回工作文件夹")}</>
+                              <><Loader2 size={12} className="spin" aria-hidden="true" />{publicationMerging ? t("merger 正在修复冲突") : t("正在写回工作文件夹")}</>
                             ) : graphPhase === "planning" ? t("规划中")
                               : graphPhase === "running" ? t("确定性运行时正在推进")
                                 : graphPhase === "followup" ? t("源目录直改中（无快照）")

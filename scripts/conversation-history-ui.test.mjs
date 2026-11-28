@@ -901,8 +901,13 @@ test("private batch progress includes capped and failed peers until the whole vi
       nodes: { ...nodes, ...Object.fromEntries(members.map(name => [name, { ...nodes[name], status: "completed" }])) } };
     await page.evaluate(value => window.audit.setBatchSnapshot(value), publishing);
     await status.getByText("Current private batch: 5/5 completed; publishing together.", { exact: true }).waitFor();
+    for (const [phase, label] of [["capture", "Preparing the source snapshot for publication"], ["verify_result", "Verifying published files"]]) {
+      await page.evaluate(step => window.audit.setActivity([{ kind: "publication", nodes: [], phase: step }]), phase);
+      await page.getByText(label, { exact: true }).first().waitFor();
+    }
     await page.evaluate(value => window.audit.setBatchSnapshot({ ...value, privateBatch: [], isolatedWorkspaces: false, phase: "running", publication: null }), publishing);
     assert.equal(await status.count(), 0, "shared mode must not claim deferred batch delivery");
+    await page.getByText("Verifying published files", { exact: true }).first().waitFor({ state: "hidden" });
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -922,7 +927,7 @@ test("completed write-back details live inside the topology overview with copy a
   });
   const completedAt = Date.UTC(2025, 4, 6, 12, 34, 56);
   const publication = { repository: "/published/source-workspace", heads: ["terminal-1"],
-    status: "completed", head: null, error: null, startedAt: completedAt - 1000, completedAt };
+    status: "completed", head: null, error: null, startedAt: completedAt - 18_000, completedAt };
   const attempts = [1, 2].map(attempt => ({ id: `publication-${attempt}`, node: "merger", attempt,
     revision: 1, sessionId: `merger-session-${attempt}`, worktree: `/worktrees/merger-${attempt}`,
     before: "before", after: "", status: "completed", output: "",
@@ -962,6 +967,8 @@ test("completed write-back details live inside the topology overview with copy a
     }
     await page.evaluate(({ publication, attempts }) => window.audit.setPublicationResult(publication, attempts), { publication, attempts });
     await details.waitFor();
+    const duration = details.locator(".pub-card-row").filter({ hasText: "Publication time" });
+    assert.equal(await duration.locator(".pub-card-time").textContent(), "18s");
     assert.equal(await overview.count(), 1);
     assert.equal(await page.getByTestId("workspace-written-completed-card").count(), 0,
       "there is no separate execution-completed card");
@@ -970,7 +977,8 @@ test("completed write-back details live inside the topology overview with copy a
     // The write-back details show the target workspace and completion time; the
     // former summary line was removed with its copy.
     assert.doesNotMatch(await details.innerText(), /Completed all|terminal nodes|Results have been combined/);
-    assert.equal(await details.locator(".pub-card-time").innerText(), await page.evaluate(stamp =>
+    const timestamp = details.locator(".pub-card-row").filter({ hasText: "Completed at" });
+    assert.equal(await timestamp.locator(".pub-card-time").innerText(), await page.evaluate(stamp =>
       new Date(stamp).toLocaleString("en-US"), completedAt));
     await details.getByRole("button", { name: "Copy workspace directory", exact: true }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), publication.repository);

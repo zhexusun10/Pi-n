@@ -185,12 +185,23 @@ fn rewrite_session_header(
 /// with the child's actual `process.cwd()`. Rewrite only the first JSON line
 /// when the workspace resolves to a different case/Unicode spelling.
 pub(crate) fn rebind_session_cwd(directory: &Path, id: &str, cwd: &Path) -> Result<(), String> {
-    let (path, input, header) = session_file(directory, id)?;
+    rebind_session_cwd_after(directory, id, cwd, || Ok(()))
+}
+
+pub(crate) fn rebind_session_cwd_after(
+    directory: &Path,
+    id: &str,
+    cwd: &Path,
+    before_rewrite: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let (_, _, header) = session_file(directory, id)?;
     let actual = session_cwd(cwd)?;
     let current = header.get("cwd").and_then(Value::as_str);
     if current.is_some_and(|current| current == actual.to_string_lossy().as_ref()) {
         return Ok(());
     }
+    before_rewrite()?;
+    let (path, input, header) = session_file(directory, id)?;
     rewrite_session_header(&path, input, header, &actual)
 }
 

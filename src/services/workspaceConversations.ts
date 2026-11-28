@@ -39,6 +39,7 @@ export function reorderSubset<T>(
 
   const itemByKey = new Map<string, T>();
   const visibleSet = new Set(visibleKeys);
+  if (visibleSet.size !== visibleKeys.length) return [...all];
   const slotIndices: number[] = [];
   all.forEach((item, idx) => {
     const key = keyOf(item);
@@ -47,7 +48,7 @@ export function reorderSubset<T>(
       itemByKey.set(key, item);
     }
   });
-  if (slotIndices.length !== nextVisible.length) return [...all];
+  if (slotIndices.length !== nextVisible.length || itemByKey.size !== visibleSet.size) return [...all];
 
   const result = [...all];
   slotIndices.forEach((slotIdx, i) => {
@@ -61,52 +62,85 @@ export function orderProjects(
   items: readonly ProjectItem[],
   projectOrder?: readonly string[] | null,
 ): ProjectItem[] {
-  const normalized = items.map((p) => ({
-    ...p,
-    path: normalizeWorkspacePath(p.path),
-    id: normalizeWorkspacePath(p.id || p.path),
-  }));
-  if (!projectOrder || projectOrder.length === 0) {
-    return normalized.sort((a, b) => (b.lastOpened || 0) - (a.lastOpened || 0));
+  const byKey = new Map<string, ProjectItem>();
+  for (const item of items) {
+    const path = normalizeWorkspacePath(item.path);
+    const key = workspaceKey(path);
+    const existing = byKey.get(key);
+    if (existing && (existing.lastOpened || 0) >= (item.lastOpened || 0)) continue;
+    const id = normalizeWorkspacePath(item.id || path);
+    byKey.set(key, path === item.path && id === item.id ? item : { ...item, path, id });
   }
   const orderIndex = new Map<string, number>();
-  projectOrder.forEach((rawKey, idx) => {
+  projectOrder?.forEach((rawKey, idx) => {
     const key = workspaceKey(rawKey);
     if (key && !orderIndex.has(key)) orderIndex.set(key, idx);
   });
-  return normalized.sort((a, b) => {
-    const idxA = orderIndex.get(workspaceKey(a.path));
-    const idxB = orderIndex.get(workspaceKey(b.path));
-    if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
-    if (idxA !== undefined) return 1;
-    if (idxB !== undefined) return -1;
-    return (b.lastOpened || 0) - (a.lastOpened || 0);
-  });
+  return [...byKey].sort(([keyA, a], [keyB, b]) => {
+    // Unlisted workspaces appear first, matching the folder picker prepend.
+    const rank = (orderIndex.get(keyA) ?? -1) - (orderIndex.get(keyB) ?? -1);
+    return rank || (b.lastOpened || 0) - (a.lastOpened || 0);
+  }).map(([, project]) => project);
+}
+
+export function selectWorkspaceProject(projects: readonly ProjectItem[], lastWorkspace: string): ProjectItem | undefined {
+  const key = workspaceKey(lastWorkspace);
+  let latest: ProjectItem | undefined;
+  for (const project of projects) {
+    if (project.archived) continue;
+    if (workspaceKey(project.path) === key) return project;
+    if (!latest || (project.lastOpened || 0) > (latest.lastOpened || 0)) latest = project;
+  }
+  return latest;
 }
 
 export function normalizeWorkspacePath(path: string): string {
-  if (path.startsWith("\\\\?\\UNC\\")) return `\\\\${path.slice(8)}`;
-  if (path.startsWith("\\\\?\\")) return path.slice(4);
+  if (/^(?:\\\\\?\\UNC\\|\/\/\?\/UNC\/)/i.test(path)) return `\\\\${path.slice(8)}`;
+  if (path.startsWith("\\\\?\\") || /^\/\/\?\/[a-z]:[/\\]/i.test(path)) return path.slice(4);
   return path;
 }
 
-/** Windows aliases share an index; POSIX paths remain case-sensitive. */
+/** Treat a two-separator server/share spelling as UNC, including canonical keys.
+ * Ordinary POSIX paths keep their case and literal backslashes. */
 export function workspaceKey(path: string): string {
   const normalized = normalizeWorkspacePath(path);
-  if (/^[a-z]:[/\\]/i.test(normalized) || normalized.startsWith("\\\\")) {
-    return normalized.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const drive = /^[a-z]:[/\\]/i.test(normalized);
+  const unc = /^\\\\[^\\/?]+[\\/][^\\/]/.test(normalized) ||
+    /^\/\/(?!\.{1,2}\/)[^\\/:*?"<>|\s]+\/[^\\/]/.test(normalized);
+  if (drive || unc) {
+    const key = normalized.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    return /^[a-z]:$/.test(key) ? `${key}/` : key;
   }
-  return normalized === "/" ? normalized : normalized.replace(/\/+$/, "");
+  // Older sidebar versions wrote drive-root keys without their separator.
+  if (/^[a-z]:$/i.test(normalized)) return `${normalized.toLowerCase()}/`;
+  return normalized.replace(/\/+$/, "") || (normalized.startsWith("/") ? "/" : "");
 }
 
-export function normalizeWorkspaceRuns(index: WorkspaceRuns): WorkspaceRuns {
-  const result: WorkspaceRuns = {};
+export function normalizeWorkspaceRuns(index: Record<string, unknown>): WorkspaceRuns {
+  const byOwner = new Map<string, Set<string>>();
   for (const [repository, ids] of Object.entries(index)) {
     const key = workspaceKey(repository);
     if (!key || key === "default" || !Array.isArray(ids)) continue;
-    result[key] = [...new Set([...(result[key] ?? []), ...ids.filter(id => typeof id === "string")])];
+    let unique = byOwner.get(key);
+    if (!unique) byOwner.set(key, unique = new Set());
+    for (const id of ids) {
+      if (typeof id === "string" && id && !id.startsWith("pending-")) unique.add(id);
+    }
   }
-  return result;
+  return Object.fromEntries([...byOwner].map(([owner, ids]) => [owner, [...ids]]));
+}
+
+/** Drop a workspace's hints and remove only confirmed deletions from other lists. */
+export function removeWorkspaceRuns(index: WorkspaceRuns, deletedIds: ReadonlySet<string>, owner?: string): WorkspaceRuns {
+  let next = index;
+  for (const [key, ids] of Object.entries(index)) {
+    if (key !== owner && !ids.some(id => deletedIds.has(id))) continue;
+    if (next === index) next = { ...index };
+    const remaining = key === owner ? [] : ids.filter(id => !deletedIds.has(id));
+    if (remaining.length) next[key] = remaining;
+    else delete next[key];
+  }
+  return next;
 }
 
 function insertAfterPinned(
@@ -215,49 +249,77 @@ export function reorderRunsInWorkspace(
   return { ...index, [owner]: reordered };
 }
 
-/** Replace the browser hint with the authoritative, newest-first backend index,
- * preserving user-defined sidebar order and pinned conversations when present. */
-export function workspaceRunsFromSummaries(
-  summaries: ConversationSummary[],
+/** Reconcile canonical browser hints with the authoritative, newest-first summaries. */
+export function reconcileWorkspaceConversations(
+  summaries: readonly ConversationSummary[],
   cached: WorkspaceRuns = {},
-  unavailableRunIds: string[] = [],
+  unavailable: ReadonlySet<string> = new Set(),
   pinnedRunIds?: ReadonlySet<string>,
-  customOrder?: WorkspaceRuns,
-): WorkspaceRuns {
-  const result: WorkspaceRuns = {};
-  const seen = new Set<string>();
+  customOrder: WorkspaceRuns = {},
+) {
+  const lists = new Map<string, string[]>();
+  const owners = new Map<string, string>();
+  const acceptedSummaries = new Map<string, ConversationSummary>();
+  const retainedUnavailable: string[] = [];
   for (const summary of summaries) {
+    const { runId } = summary;
+    if (!runId || runId.startsWith("pending-") || owners.has(runId)) continue;
     const owner = workspaceKey(summary.repository);
-    if (!owner || !summary.runId || summary.runId.startsWith("pending-") || seen.has(summary.runId)) continue;
-    seen.add(summary.runId);
-    (result[owner] ??= []).push(summary.runId);
+    owners.set(runId, owner);
+    if (!owner || owner === "default") continue;
+    acceptedSummaries.set(runId, summary);
+    const list = lists.get(owner);
+    if (list) list.push(runId);
+    else lists.set(owner, [runId]);
   }
-  // A failed read is not evidence of deletion or new ownership. Only preserve
-  // explicitly unavailable IDs; all other stale browser cards must disappear.
-  if (unavailableRunIds.length) {
-    const unavailable = new Set(unavailableRunIds);
-    for (const [owner, ids] of Object.entries(normalizeWorkspaceRuns(cached))) {
+  // Insert explicitly unavailable hints before their next readable cached
+  // neighbor, leaving the relative order and ownership of readable Runs alone.
+  if (unavailable.size) {
+    for (const [owner, ids] of Object.entries(cached)) {
+      const before = new Map<string, string[]>();
+      let pending: string[] = [];
       for (const id of ids) {
-        if (!unavailable.has(id) || seen.has(id) || id.startsWith("pending-")) continue;
-        seen.add(id);
-        (result[owner] ??= []).push(id);
+        if (unavailable.has(id) && !owners.has(id) && !id.startsWith("pending-")) {
+          owners.set(id, owner);
+          pending.push(id);
+          retainedUnavailable.push(id);
+        } else if (pending.length && acceptedSummaries.has(id) && owners.get(id) === owner) {
+          before.set(id, pending);
+          pending = [];
+        }
+      }
+      if (before.size || pending.length) {
+        const merged: string[] = [];
+        for (const id of lists.get(owner) ?? []) {
+          for (const hinted of before.get(id) ?? []) merged.push(hinted);
+          merged.push(id);
+        }
+        lists.set(owner, merged.concat(pending));
       }
     }
   }
-  const normalizedOrder = customOrder ? normalizeWorkspaceRuns(customOrder) : {};
-  for (const [owner, authoritative] of Object.entries(result)) {
-    const preferred = normalizedOrder[owner];
-    let ordered = authoritative;
-    if (preferred && preferred.length > 0) {
-      const authSet = new Set(authoritative);
-      const knownInPreferred = preferred.filter(id => authSet.has(id));
-      const knownSet = new Set(knownInPreferred);
-      const fresh = authoritative.filter(id => !knownSet.has(id));
-      ordered = [...fresh, ...knownInPreferred];
-    }
-    result[owner] = partitionRunsByPinned(ordered, pinnedRunIds);
+  // Custom order cannot confer ownership. Keep unavailable entries with no
+  // cached owner for a later reload, but drop deleted or foreign entries.
+  let runOrder = customOrder;
+  for (const [owner, ids] of Object.entries(customOrder)) {
+    const retained = ids.filter(id => owners.has(id) ? owners.get(id) === owner : unavailable.has(id));
+    if (retained.length && retained.length === ids.length) continue;
+    if (runOrder === customOrder) runOrder = { ...customOrder };
+    if (retained.length) runOrder[owner] = retained;
+    else delete runOrder[owner];
   }
-  return result;
+  for (const [owner, fallback] of lists) {
+    const preferred = Object.hasOwn(runOrder, owner) ? runOrder[owner] : undefined;
+    let ordered = fallback;
+    if (preferred?.length) {
+      const known = preferred.filter(id => owners.get(id) === owner);
+      const knownSet = new Set(known);
+      ordered = [...fallback.filter(id => !knownSet.has(id)), ...known];
+    }
+    if (pinnedRunIds?.size) ordered = partitionRunsByPinned(ordered, pinnedRunIds);
+    lists.set(owner, ordered);
+  }
+  return { runs: Object.fromEntries(lists), runOrder, acceptedSummaries, retainedUnavailable };
 }
 
 export function snapshotBelongsToWorkspace(snapshot: Snapshot, repository: string): boolean {

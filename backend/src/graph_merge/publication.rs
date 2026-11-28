@@ -11,8 +11,69 @@ use std::{
     hash::{Hash, Hasher},
     io::Write,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// Live progress is tied to the driver's Run owner, not a journal generation.
+/// The guard clears it on success, interruption or any early error. Timing
+/// diagnostics do not participate in delivery decisions or durable replay.
+struct PublicationProgress {
+    run: Option<(String, crate::server::RuntimeActivityGuard)>,
+    pass: usize,
+}
+
+impl PublicationProgress {
+    fn new() -> Self {
+        let run = crate::process_control::current_owner().map(|run| {
+            let activity =
+                crate::server::RuntimeActivityGuard::begin(&run, "publication", "publication", "");
+            (run, activity)
+        });
+        Self { run, pass: 1 }
+    }
+
+    fn start(&self, phase: &'static str) -> PublicationTiming<'_> {
+        let run = self.run.as_ref().map(|(run, activity)| {
+            activity.phase(phase);
+            run.as_str()
+        });
+        PublicationTiming {
+            run,
+            pass: self.pass,
+            phase,
+            started: Instant::now(),
+            completed: false,
+        }
+    }
+}
+
+struct PublicationTiming<'a> {
+    run: Option<&'a str>,
+    pass: usize,
+    phase: &'static str,
+    started: Instant,
+    completed: bool,
+}
+
+impl PublicationTiming<'_> {
+    fn complete(mut self) {
+        self.completed = true;
+    }
+}
+
+impl Drop for PublicationTiming<'_> {
+    fn drop(&mut self) {
+        if let Some(run) = self.run {
+            let status = if self.completed { "completed" } else { "failed" };
+            eprintln!(
+                "[Pi^n] [Publication] run={run} pass={} phase={} status={status} elapsed_ms={}",
+                self.pass,
+                self.phase,
+                self.started.elapsed().as_millis(),
+            );
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PublishOptions {
@@ -427,6 +488,7 @@ pub(super) fn publish_with_options(
     mut resolve: impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<String, String> {
     let mut attempt = 0usize;
+    let mut progress = PublicationProgress::new();
     let mut wait_budget = crate::engine::INITIAL_SOURCE_WRITE_WAIT;
     loop {
         crate::process_control::check_current_owner_stop()?;
@@ -437,6 +499,7 @@ pub(super) fn publish_with_options(
             target,
             options,
             &mut wait_budget,
+            &progress,
             &mut resolve,
         ) {
             Ok(head) => return Ok(head),
@@ -446,6 +509,7 @@ pub(super) fn publish_with_options(
             {
                 crate::runtime::sleep_interruptible(PRE_APPLY_RETRY_BACKOFFS[attempt])?;
                 attempt += 1;
+                progress.pass += 1;
             }
             Err(error) => return Err(error.into_message()),
         }
@@ -459,8 +523,10 @@ fn publish_once(
     target: Option<&Path>,
     options: PublishOptions,
     wait_budget: &mut Duration,
+    progress: &PublicationProgress,
     resolve: &mut impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<String, AttemptError> {
+    let capture = progress.start("capture");
     workspace::validate_binding(repository)?;
     let default_path = publication_workspace(repository, heads)?;
     let path = target.unwrap_or(&default_path).to_path_buf();
@@ -474,6 +540,7 @@ fn publish_once(
         let prepared: Prepared =
             serde_json::from_slice(&fs::read(prepared_path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
+        capture.complete();
         return deliver(
             repository,
             &path,
@@ -483,6 +550,7 @@ fn publish_once(
             exclusions,
             options,
             wait_budget,
+            progress,
         );
     }
     fs::create_dir_all(&journal).map_err(|e| e.to_string())?;
@@ -493,6 +561,8 @@ fn publish_once(
     } else {
         capture_publication_input(repository, &journal, standard, exclusions, wait_budget)?
     };
+    capture.complete();
+    let compose = progress.start("compose");
     // Only a workspace created by this attempt is guaranteed to hold exactly
     // the collected base. A pre-existing directory (even one without private
     // Git yet) can still carry unrecorded files, so it stages as usual.
@@ -586,6 +656,7 @@ fn publish_once(
         &prepared_path,
         &serde_json::to_vec(&prepared).map_err(|e| e.to_string())?,
     )?;
+    compose.complete();
     deliver(
         repository,
         &path,
@@ -595,6 +666,7 @@ fn publish_once(
         exclusions,
         options,
         wait_budget,
+        progress,
     )
 }
 
@@ -955,7 +1027,9 @@ fn deliver(
     exclusions: &[String],
     options: PublishOptions,
     wait_budget: &mut Duration,
+    progress: &PublicationProgress,
 ) -> Result<String, AttemptError> {
+    let verify_source_phase = progress.start("verify_source");
     let lock_path = if standard {
         source_index(repository)?.with_extension("lock")
     } else {
@@ -966,6 +1040,7 @@ fn deliver(
     if installed(journal, &prepared.result)? {
         release_owned_lock(&lock_path, marker.as_bytes())?;
         record_delivery(repository, prepared, standard, &pin)?;
+        verify_source_phase.complete();
         return Ok(prepared.result.clone());
     }
     crate::engine::wait_for_source_writers_with_budget(repository, wait_budget)?;
@@ -1032,14 +1107,18 @@ fn deliver(
                 ));
             }
         }
+        verify_source_phase.complete();
+        let compile_empty = match &compile_changed_cache {
+            Some(changed) => changed.is_empty(),
+            None => input_tree == final_tree,
+        };
+        if live != final_tree && !compile_empty {
+            let write = progress.start("write");
+            atomic_files::install(repository, journal, &prepared.input, &prepared.result)?;
+            write.complete();
+        }
+        let verify_result = progress.start("verify_result");
         if live != final_tree {
-            let compile_empty = match &compile_changed_cache {
-                Some(changed) => changed.is_empty(),
-                None => input_tree == final_tree,
-            };
-            if !compile_empty {
-                atomic_files::install(repository, journal, &prepared.input, &prepared.result)?;
-            }
             let after_live = workspace::live_tree_scoped(repository, exclusions)?;
             if after_live != final_tree {
                 let post_disjoint_ok = if options.reconcile_disjoint_source_changes {
@@ -1064,6 +1143,7 @@ fn deliver(
         }
         save_once(&journal.join("installed"), prepared.result.as_bytes())?;
         record_delivery(repository, prepared, standard, &pin)?;
+        verify_result.complete();
         Ok(prepared.result.clone())
     })
 }

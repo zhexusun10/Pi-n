@@ -4154,10 +4154,8 @@ fn plan_goal(
 
 /// Reclaim a Run's temporary source snapshot once nothing needs it. Takes the
 /// per-source lock and re-checks under it: a concurrent dispatch may have
-/// materialized a new snapshot while this caller was finishing. When a shadow
-/// database is retained (for example standard Git projects), opportunistically
-/// prune stale cache refs, unreachable objects and dead agent views once no
-/// incomplete Run still needs it.
+/// materialized a new snapshot while this caller was finishing. Retained
+/// results can still release unreachable objects and obsolete views.
 fn reclaim_source_snapshot(service: &Arc<Service>, repository: &std::path::Path) {
     let result = (|| -> Result<(), String> {
         let lock = source_lock(repository)?;
@@ -4184,8 +4182,10 @@ fn reclaim_source_snapshot(service: &Arc<Service>, repository: &std::path::Path)
         let Some(shadow) = crate::workspace::shadow_repo_if_exists(repository)? else {
             return Ok(());
         };
-        if has_published_head && !crate::workspace::is_standard_git(repository) {
-            crate::workspace::remove_shadow_repo(repository)?;
+        if has_published_head && !reader.is_shadow_repo_referenced(&shadow)? {
+            crate::workspace::remove_shadow_repo_if(repository, |path| {
+                Ok(!reader.is_shadow_repo_referenced(path)?)
+            })?;
         } else {
             crate::workspace::prune_shadow_unreachable_for_source_with_retention(
                 &shadow,
@@ -5604,10 +5604,10 @@ fn control_with_request_id(
         }
         runtime.emit(EventKind::StopRequested)?;
         stop_node_executions(&mut runtime, None)?;
-        let snapshot = runtime.state.clone();
-        drop(runtime);
+        // Do not let Resume dispatch a fresh attempt before the run-wide stop
+        // takes its process snapshot. Termination does not wait for workers.
         crate::engine::terminate_run(&active_id);
-        return Ok(snapshot);
+        return Ok(runtime.state.clone());
     }
     if !matches!(
         action.as_str(),
@@ -5835,8 +5835,6 @@ fn edit_node(
     if runtime.state.run_id != run_id {
         return Err("Run changed while editing a message".into());
     }
-    #[cfg(not(feature = "fixture"))]
-    crate::engine::invalidate_warm_node();
     runtime.edit_node_message_at(
         &node,
         &execution_id,
@@ -7707,6 +7705,7 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
             }
             if let Some(service) = cleanup_service.upgrade() {
                 crate::engine::reap_idle_lingering();
+                crate::process_control::reap_session_writers();
                 let run_orphan_sweep = last_orphan_sweep
                     .is_none_or(|prev| prev.elapsed() >= ORPHAN_SWEEP_INTERVAL);
                 if run_orphan_sweep {

@@ -17,30 +17,39 @@ use std::{
 use std::os::unix::process::CommandExt;
 
 #[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 
-struct ProcessTreeInner {
+struct ProcessBoundary {
     #[cfg(unix)]
     pid: u32,
     #[cfg(windows)]
     job: usize,
+    #[cfg(windows)]
+    leader: OwnedHandle,
     // Termination runs from explicit owners, shutdown and Drop. Darwin reports
     // EPERM when the group is already reduced to zombies, so repeated Linux-style
     // cleanup must stay idempotent instead of surfacing a false failure.
+    stopping: AtomicBool,
     terminated: AtomicBool,
+    drained: AtomicBool,
 }
 
-// Raw Windows handles are process-local values. The job is owned and closed by
-// ProcessTreeInner; the registry only keeps weak references for shutdown.
-#[cfg(windows)]
-unsafe impl Send for ProcessTreeInner {}
-#[cfg(windows)]
-unsafe impl Sync for ProcessTreeInner {}
+// Keep the OS boundary observable even after its last worker drops (termination
+// is asynchronous). Registry pins do not keep the worker alive or defer killing it.
+struct ProcessTreeInner {
+    boundary: Arc<ProcessBoundary>,
+}
 
 #[derive(Clone)]
 pub struct ProcessTree(Arc<ProcessTreeInner>);
 
-type ProcessRegistry = OnceLock<Mutex<Vec<(String, Weak<ProcessTreeInner>)>>>;
+struct RegisteredProcess {
+    owner: String,
+    worker: Weak<ProcessTreeInner>,
+    boundary: Weak<ProcessBoundary>,
+    session: Option<(String, Arc<ProcessBoundary>)>,
+}
+type ProcessRegistry = OnceLock<Mutex<Vec<RegisteredProcess>>>;
 static PROCESSES: ProcessRegistry = OnceLock::new();
 thread_local! {
     static OWNER: RefCell<String> = const { RefCell::new(String::new()) };
@@ -98,8 +107,106 @@ pub fn with_owner<T>(run_id: &str, work: impl FnOnce() -> T) -> T {
     work()
 }
 
-fn registry() -> &'static Mutex<Vec<(String, Weak<ProcessTreeInner>)>> {
+fn registry() -> &'static Mutex<Vec<RegisteredProcess>> {
     PROCESSES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+// Node session IDs are globally allocated UUIDs. Serialize only setup that can
+// mutate that session or make an unregistered writer runnable, not the turn.
+// Edits try this gate rather than waiting for setup while holding the Run mutex.
+static SESSION_ACCESS: OnceLock<Mutex<BTreeMap<String, Weak<Mutex<()>>>>> = OnceLock::new();
+pub(crate) fn session_access(session: &str) -> Result<Arc<Mutex<()>>, String> {
+    let mut gates = SESSION_ACCESS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|error| error.to_string())?;
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    if let Some(gate) = gates.get(session).and_then(Weak::upgrade) {
+        return Ok(gate);
+    }
+    let gate = Arc::new(Mutex::new(()));
+    gates.insert(session.into(), Arc::downgrade(&gate));
+    Ok(gate)
+}
+
+fn prune_registry(processes: &mut Vec<RegisteredProcess>) {
+    processes.retain(|entry| {
+        entry.worker.strong_count() > 0
+            || entry
+                .session
+                .as_ref()
+                .is_some_and(|(_, boundary)| !boundary.drained.load(Ordering::SeqCst))
+    });
+}
+
+/// Do not resume or rebind a session whose last stop is still draining. An
+/// explicit retry may proceed once termination has actually settled.
+pub(crate) fn check_session_writer_stop(session: &str) -> Result<(), String> {
+    let pending: Vec<_> = registry()
+        .lock()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter_map(|entry| {
+            let (id, boundary) = entry.session.as_ref()?;
+            (id == session
+                && (entry.worker.strong_count() == 0 || boundary.stopping.load(Ordering::SeqCst)))
+                .then(|| boundary.clone())
+        })
+        .collect();
+    for boundary in pending {
+        if !boundary.observe_drain()? {
+            return Err("Cannot start the session: its previous writer has not drained".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) const SESSION_PREWARM_OWNER: &str = "node-session-prewarm";
+
+#[cfg(not(feature = "fixture"))]
+pub(crate) fn check_session_prewarm_start(session: &str) -> Result<(), String> {
+    let boundaries = session_boundaries(|entry| {
+        !entry.owner.starts_with("serial-service:")
+            && entry.session.as_ref().is_some_and(|(id, _)| id == session)
+    })?;
+    for (_, boundary) in boundaries {
+        if !boundary.observe_drain()? {
+            return Err("Cannot prewarm a session with an existing writer".into());
+        }
+    }
+    Ok(())
+}
+
+/// The caller holds the session setup gate. A cancelled ticket can still
+/// have a live child, even if the pool never published it as ready.
+pub(crate) fn drain_session_prewarm(session: &str, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    let boundaries = session_boundaries(|entry| {
+        entry.owner == SESSION_PREWARM_OWNER
+            && entry.session.as_ref().is_some_and(|(id, _)| id == session)
+    })?;
+    terminate_and_drain(boundaries, deadline)
+        .map_err(|error| format!("Cannot use the session until its prewarm exits: {error}"))
+}
+
+pub(crate) fn reap_session_writers() {
+    let retired: Vec<_> = match registry().lock() {
+        Ok(mut processes) => {
+            prune_registry(&mut processes);
+            processes
+                .iter()
+                .filter(|entry| entry.worker.strong_count() == 0)
+                .filter_map(|entry| entry.session.as_ref().map(|(_, boundary)| boundary.clone()))
+                .collect()
+        }
+        Err(_) => return,
+    };
+    for boundary in retired {
+        // A failed termination must remain visible to the next edit.
+        #[cfg(windows)]
+        let _ = request_termination(&boundary);
+        let _ = boundary.observe_drain();
+    }
 }
 
 // Attempt-scoped cancellation closes the preparation/spawn/registration gap.
@@ -126,37 +233,52 @@ pub(crate) fn stop_owner(owner: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Stop an owner and wait up to `timeout` for its process groups to drain so
-/// subsequent filesystem/session mutations cannot race a dying Pi process.
-pub(crate) fn stop_owner_and_drain(owner: &str, timeout: Duration) -> Result<(), String> {
+/// Stop active attempts and drain the session's writers, including idle or
+/// retiring hosts. The caller holds the session setup gate through its edit.
+pub(crate) fn stop_owner_and_drain(
+    owners: &[String],
+    session: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    let matches = |owner: &str| owners.iter().any(|scope| owner_matches_scope(owner, scope));
     stopped_owners()
         .lock()
         .map_err(|e| e.to_string())?
-        .insert(owner.into());
-    let prefix = format!("{owner}:");
-    cancel_operations(|active| active == owner || active.starts_with(&prefix));
-    let trees = {
-        let mut processes = registry().lock().map_err(|error| error.to_string())?;
-        let mut trees = Vec::new();
-        processes.retain(|(active, weak)| {
-            if let Some(tree) = weak.upgrade() {
-                if active == owner || active.starts_with(&prefix) {
-                    trees.push(ProcessTree(tree));
-                }
-                true
-            } else {
-                false
-            }
-        });
-        trees
-    };
-    for tree in &trees {
-        tree.terminate();
+        .extend(owners.iter().cloned());
+    cancel_operations(matches);
+    let boundaries = session_boundaries(|entry| {
+        matches(&entry.owner) || entry.session.as_ref().is_some_and(|(id, _)| id == session)
+    })?;
+    terminate_and_drain(boundaries, deadline)
+        .map_err(|error| format!("Cannot edit the session until its writers stop: {error}"))
+}
+
+type DrainBoundary = (Weak<ProcessTreeInner>, Arc<ProcessBoundary>);
+
+fn session_boundaries(
+    matches: impl Fn(&RegisteredProcess) -> bool,
+) -> Result<Vec<DrainBoundary>, String> {
+    let mut processes = registry().lock().map_err(|error| error.to_string())?;
+    prune_registry(&mut processes);
+    Ok(processes
+        .iter()
+        .filter(|entry| matches(entry))
+        .filter_map(|entry| Some((entry.worker.clone(), entry.boundary.upgrade()?)))
+        .collect())
+}
+
+fn terminate_and_drain(boundaries: Vec<DrainBoundary>, deadline: Instant) -> Result<(), String> {
+    // Signal every selected boundary before polling any of them. Do not re-signal
+    // a retired Unix PGID: the last worker already requested termination and
+    // its numeric group ID could have since been recycled.
+    for (worker, boundary) in &boundaries {
+        if cfg!(windows) || worker.strong_count() > 0 {
+            let _ = request_termination(boundary);
+        }
     }
-    let deadline = Instant::now() + timeout;
-    for tree in trees {
-        tree.drain(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|error| format!("Cannot edit the session until its writers stop: {error}"))?;
+    for (_, boundary) in boundaries {
+        boundary.drain_until(deadline)?;
     }
     Ok(())
 }
@@ -174,14 +296,7 @@ fn owner_matches_scope(owner: &str, scope: &str) -> bool {
 }
 
 fn check_owner_stop(owner: &str) -> Result<(), String> {
-    if stopped_owners()
-        .lock()
-        .map_err(|e| e.to_string())?
-        .iter()
-        .any(|stopped| owner_matches_scope(owner, stopped))
-    {
-        return Err("Execution paused by user".into());
-    }
+    check_paused(owner, &*stopped_owners().lock().map_err(|e| e.to_string())?)?;
     if operations()
         .lock()
         .map_err(|error| error.to_string())?
@@ -197,6 +312,14 @@ fn check_owner_stop(owner: &str) -> Result<(), String> {
     }
     Ok(())
 }
+fn check_paused(owner: &str, stopped: &BTreeSet<String>) -> Result<(), String> {
+    if stopped.iter().any(|scope| owner_matches_scope(owner, scope)) {
+        Err("Execution paused by user".into())
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) fn check_current_owner_stop() -> Result<(), String> {
     OWNER.with(|owner| check_owner_stop(&owner.borrow()))
 }
@@ -336,25 +459,55 @@ pub fn configure_command(command: &mut Command) {
 }
 
 pub fn track(child: &Child) -> Result<ProcessTree, String> {
-    #[cfg(unix)]
-    let tree = ProcessTree(Arc::new(ProcessTreeInner {
-        pid: child.id(),
-        terminated: AtomicBool::new(false),
-    }));
+    track_process(child, None)
+}
 
+/// The caller holds the session gate, if any, from before spawn through
+/// registration (Unix starts immediately; Windows resumes after registration).
+pub(crate) fn spawn_tracked(
+    command: &mut Command,
+    session: Option<&str>,
+) -> Result<(Child, ProcessTree), String> {
+    check_current_owner_stop()?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Cannot start Execution Instance Engine: {error}"))?;
+    let tree = track_process(&child, session).inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
+    Ok((child, tree))
+}
+
+fn track_process(child: &Child, session: Option<&str>) -> Result<ProcessTree, String> {
     #[cfg(windows)]
-    let tree = ProcessTree(Arc::new(ProcessTreeInner {
+    let leader = child.as_handle().try_clone_to_owned().map_err(|error| {
+        format!("Cannot retain Windows process handle for drain: {error}")
+    })?;
+    let boundary = Arc::new(ProcessBoundary {
+        #[cfg(unix)]
+        pid: child.id(),
+        #[cfg(windows)]
         job: create_job(child)?,
+        #[cfg(windows)]
+        leader,
+        stopping: AtomicBool::new(false),
         terminated: AtomicBool::new(false),
+        drained: AtomicBool::new(false),
+    });
+    let tree = ProcessTree(Arc::new(ProcessTreeInner {
+        boundary: boundary.clone(),
     }));
-
     let owner = OWNER.with(|owner| owner.borrow().clone());
     {
         let mut processes = registry().lock().map_err(|error| error.to_string())?;
-        // Reclaim dead Weak entries from normally-exited processes so the
-        // global registry does not grow unboundedly over long server runs.
-        processes.retain(|(_, weak)| weak.strong_count() > 0);
-        processes.push((owner.clone(), Arc::downgrade(&tree.0)));
+        prune_registry(&mut processes);
+        processes.push(RegisteredProcess {
+            owner: owner.clone(),
+            worker: Arc::downgrade(&tree.0),
+            boundary: Arc::downgrade(&boundary),
+            session: session.map(|id| (id.into(), boundary)),
+        });
     }
     if let Err(error) = check_owner_stop(&owner) {
         tree.terminate();
@@ -369,6 +522,11 @@ pub fn track(child: &Child) -> Result<ProcessTree, String> {
         tree.terminate();
         return Err("Native result execution cancelled before process registration".into());
     }
+    // A Windows child stays suspended until the Job is tracked and the late
+    // cancellation checks have passed. A concurrent stop can now find the Job
+    // even if it wins just before resume.
+    #[cfg(windows)]
+    resume_child(child)?;
     Ok(tree)
 }
 
@@ -376,14 +534,7 @@ pub fn track(child: &Child) -> Result<ProcessTree, String> {
 /// accepted. Cancellation then kills it just like a normally spawned agent.
 pub fn assign_to_current_owner(tree: &ProcessTree) -> Result<(), String> {
     let owner = OWNER.with(|owner| owner.borrow().clone());
-    let mut processes = registry().lock().map_err(|error| error.to_string())?;
-    let entry = processes
-        .iter_mut()
-        .find(|(_, weak)| weak.ptr_eq(&Arc::downgrade(&tree.0)))
-        .ok_or("Prestarted process is no longer tracked")?;
-    entry.0 = owner.clone();
-    drop(processes);
-    if let Err(error) = check_owner_stop(&owner) {
+    if let Err(error) = reassign_owner(tree, &owner).and_then(|()| check_owner_stop(&owner)) {
         tree.terminate();
         return Err(error);
     }
@@ -398,14 +549,38 @@ pub fn assign_to_current_owner(tree: &ProcessTree) -> Result<(), String> {
 /// them; backend shutdown and explicit Run cleanup still reclaim them.
 /// Claiming a parked Serial tree re-keys it back to the new execution owner.
 pub fn reassign_owner(tree: &ProcessTree, owner: &str) -> Result<(), String> {
+    // Keep the stop flag and ownership transition ordered in both directions:
+    // a parking worker cannot leave a stopped attempt and a resident worker
+    // cannot enter one. Never wait for a process with either lock held.
+    let stopped = stopped_owners().lock().map_err(|error| error.to_string())?;
+    check_paused(owner, &stopped)?;
     let mut processes = registry().lock().map_err(|error| error.to_string())?;
-    let weak = Arc::downgrade(&tree.0);
-    let entry = processes
-        .iter_mut()
-        .find(|(_, candidate)| candidate.ptr_eq(&weak))
-        .ok_or("Process tree is no longer tracked")?;
-    entry.0 = owner.to_owned();
+    let entry = registered_process(&mut processes, tree)?;
+    check_paused(&entry.owner, &stopped)?;
+    if tree.is_stopping() {
+        return Err("Cannot transfer a stopping process tree".into());
+    }
+    entry.owner = owner.to_owned();
     Ok(())
+}
+
+#[cfg(not(feature = "fixture"))]
+pub(crate) fn bind_session_writer(tree: &ProcessTree, session: &str) -> Result<(), String> {
+    let mut processes = registry().lock().map_err(|error| error.to_string())?;
+    registered_process(&mut processes, tree)?.session =
+        Some((session.into(), tree.0.boundary.clone()));
+    Ok(())
+}
+
+fn registered_process<'a>(
+    processes: &'a mut [RegisteredProcess],
+    tree: &ProcessTree,
+) -> Result<&'a mut RegisteredProcess, String> {
+    let weak = Arc::downgrade(&tree.0);
+    processes
+        .iter_mut()
+        .find(|entry| entry.worker.ptr_eq(&weak))
+        .ok_or("Process tree is no longer tracked".into())
 }
 
 fn retry_termination(mut terminate: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
@@ -626,44 +801,38 @@ fn linux_stat_at(directory: &std::path::Path) -> std::io::Result<Option<(u8, Opt
     unreachable!()
 }
 
-fn terminate_inner(inner: &ProcessTreeInner) -> std::io::Result<()> {
-    if inner.terminated.load(Ordering::SeqCst) {
+fn request_termination(boundary: &ProcessBoundary) -> std::io::Result<()> {
+    boundary.stopping.store(true, Ordering::SeqCst);
+    if boundary.terminated.load(Ordering::SeqCst) || boundary.drained.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let result = retry_termination(|| {
-        #[cfg(unix)]
-        {
-            let pid = i32::try_from(inner.pid)
-                .ok()
-                .filter(|pid| *pid > 1)
-                .ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "Invalid process group ID",
-                    )
-                })?;
-            if unsafe { libc::kill(-pid, libc::SIGKILL) } != 0 {
-                let error = std::io::Error::last_os_error();
-                if !no_signalable_members(&error) {
-                    return Err(std::io::Error::new(
-                        error.kind(),
-                        format!("kill process group {pid}: {error}"),
-                    ));
-                }
+    #[cfg(unix)]
+    {
+        let pid = i32::try_from(boundary.pid)
+            .ok()
+            .filter(|pid| *pid > 1)
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid process group ID")
+            })?;
+        if unsafe { libc::kill(-pid, libc::SIGKILL) } != 0 {
+            let error = std::io::Error::last_os_error();
+            if !no_signalable_members(&error) {
+                return Err(std::io::Error::new(
+                    error.kind(),
+                    format!("kill process group {pid}: {error}"),
+                ));
             }
+            boundary.drained.store(true, Ordering::SeqCst);
         }
-        #[cfg(windows)]
-        unsafe {
-            if inner.job != 0 && TerminateJobObject(inner.job as RawHandle, 1) == 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
-        Ok(())
-    });
-    if result.is_ok() {
-        inner.terminated.store(true, Ordering::SeqCst);
     }
-    result
+    #[cfg(windows)]
+    unsafe {
+        if TerminateJobObject(boundary.job as RawHandle, 1) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    boundary.terminated.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 /// An in-boundary writer may finish on its own within this window; the node
@@ -694,9 +863,8 @@ impl ProcessTree {
     /// The caller keeps the node `running` during `grace`, so a short-lived
     /// helper can flush and exit instead of being killed mid-work. Only a
     /// leftover still alive after that window is terminated, followed by a
-    /// bounded drain confirmation. A descendant that escaped the boundary is
-    /// still refused, so sealing never proceeds over a writer this process
-    /// cannot account for.
+    /// bounded drain confirmation. An unavailable boundary query is not proof
+    /// of exit. This only accounts for processes inside the owned boundary.
     pub fn drain_for_handoff(&self, grace: std::time::Duration) -> Result<(), String> {
         if self.drain(grace).is_ok() {
             return Ok(());
@@ -717,92 +885,96 @@ impl ProcessTree {
     /// Used to decide whether a source Planner left background services that
     /// need a held owner after its Pi worker exits.
     pub fn has_live_members(&self) -> bool {
-        #[cfg(windows)]
-        unsafe {
-            let mut info: JobObjectBasicAccountingInformation = std::mem::zeroed();
-            if QueryInformationJobObject(
-                self.0.job as RawHandle,
-                1,
-                &mut info as *mut _ as *mut std::ffi::c_void,
-                std::mem::size_of_val(&info) as u32,
-                std::ptr::null_mut(),
-            ) == 0
-            {
-                return false;
-            }
-            info.active_processes > 0
-        }
-        #[cfg(unix)]
-        {
-            group_has_live_members(self.0.pid).unwrap_or(true)
-        }
+        !self.0.boundary.observe_drain().unwrap_or(false)
     }
 
-    fn drain(&self, budget: std::time::Duration) -> Result<(), String> {
-        // Keep polling even after terminate(): SIGKILL delivery is asynchronous,
-        // and handoff must still wait for descendants that have not exited.
-        let deadline = std::time::Instant::now() + budget;
-        let mut poll_delay = std::time::Duration::from_millis(10);
-        let max_delay = std::time::Duration::from_millis(100);
-        loop {
-            #[cfg(windows)]
-            let active = unsafe {
-                let mut info: JobObjectBasicAccountingInformation = std::mem::zeroed();
-                if QueryInformationJobObject(
-                    self.0.job as RawHandle,
-                    1,
-                    &mut info as *mut _ as *mut std::ffi::c_void,
-                    std::mem::size_of_val(&info) as u32,
-                    std::ptr::null_mut(),
-                ) == 0
-                {
-                    return Err(windows_error("QueryInformationJobObject (drain)"));
-                }
-                info.active_processes > 0
-            };
-            #[cfg(unix)]
-            let active = group_has_live_members(self.0.pid)
-                .map_err(|error| format!("Cannot confirm native process drain: {error}"))?;
-            if !active {
-                return Ok(());
-            }
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                return Err("Managed background writers have not drained".into());
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            std::thread::sleep(poll_delay.min(remaining));
-            poll_delay = (poll_delay * 2).min(max_delay);
-        }
+    fn drain(&self, budget: Duration) -> Result<(), String> {
+        self.0.boundary.drain_until(Instant::now() + budget)
     }
 
     pub fn terminate(&self) {
-        let _ = terminate_inner(&self.0); // Failures are retried and logged.
+        let _ = retry_termination(|| request_termination(&self.0.boundary));
     }
 
-    /// Mark an already-reaped process tree as terminated when no members remain
-    /// in its process group, preventing `Drop` from issuing `kill(-pid, SIGKILL)`
-    /// against a later OS-reused PID/PGID.
+    /// Remember confirmed emptiness, so cleanup never signals a reused PGID.
     pub fn mark_reaped_if_empty(&self) {
-        if !self.has_live_members() {
-            self.0.terminated.store(true, Ordering::SeqCst);
-        }
+        let _ = self.0.boundary.observe_drain();
     }
 
-    /// Number of live owners of this boundary.
-    ///
-    /// The engine's drop guard terminates only when it is the last owner, so a
-    /// boundary deliberately kept alive elsewhere (a held service) is not torn
-    /// down when the turn's guard is dropped.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.0.boundary.stopping.load(Ordering::SeqCst)
+            || self.0.boundary.drained.load(Ordering::SeqCst)
+    }
+
+    /// Worker leases, excluding registry pins used only for drain confirmation.
     pub fn strong_count(&self) -> usize {
         Arc::strong_count(&self.0)
     }
 }
 
+impl ProcessBoundary {
+    fn observe_drain(&self) -> Result<bool, String> {
+        if self.drained.load(Ordering::SeqCst) {
+            return Ok(true);
+        }
+        #[cfg(windows)]
+        let active = unsafe {
+            // Job accounting is not a wait on the Pi process handle. Keep a
+            // separate exit witness for the session leader, even after the
+            // driver's Child and process-tree lease have been dropped.
+            match WaitForSingleObject(self.leader.as_raw_handle(), 0) {
+                0 => (), // WAIT_OBJECT_0
+                258 => return Ok(false), // WAIT_TIMEOUT
+                _ => return Err(windows_error("WaitForSingleObject (drain)")),
+            }
+            let mut info: JobObjectBasicAccountingInformation = std::mem::zeroed();
+            if QueryInformationJobObject(
+                self.job as RawHandle,
+                1,
+                (&mut info as *mut JobObjectBasicAccountingInformation).cast(),
+                std::mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(windows_error("QueryInformationJobObject (drain)"));
+            }
+            info.active_processes > 0
+        };
+        #[cfg(unix)]
+        let active = group_has_live_members(self.pid)
+            .map_err(|error| format!("Cannot confirm native process drain: {error}"))?;
+        if !active {
+            self.drained.store(true, Ordering::SeqCst);
+        }
+        Ok(!active)
+    }
+
+    fn drain_until(&self, deadline: Instant) -> Result<(), String> {
+        // Successful kill only requests termination; confirm all members left.
+        let mut poll_delay = Duration::from_millis(10);
+        loop {
+            if self.observe_drain()? {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("Managed background writers have not drained".into());
+            }
+            std::thread::sleep(poll_delay.min(remaining));
+            poll_delay = (poll_delay * 2).min(Duration::from_millis(100));
+        }
+    }
+}
+
 impl Drop for ProcessTreeInner {
     fn drop(&mut self) {
-        let _ = terminate_inner(self); // Drop cannot propagate errors.
-        #[cfg(windows)]
+        let _ = retry_termination(|| request_termination(&self.boundary));
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessBoundary {
+    fn drop(&mut self) {
         unsafe {
             if self.job != 0 && CloseHandle(self.job as RawHandle) == 0 {
                 use std::io::Write;
@@ -816,74 +988,36 @@ impl Drop for ProcessTreeInner {
     }
 }
 
-pub fn terminate_all() {
-    cancel_operations(|_| true);
-    let trees = if let Ok(mut processes) = registry().lock() {
-        let mut trees = Vec::new();
-        processes.retain(|(_, weak)| {
-            if let Some(tree) = weak.upgrade() {
-                trees.push(ProcessTree(tree));
-                true
-            } else {
-                false
-            }
-        });
-        trees
-    } else {
-        Vec::new()
-    };
-    for tree in trees {
+fn matching_trees(matches: impl Fn(&str) -> bool) -> Result<Vec<ProcessTree>, String> {
+    let mut processes = registry().lock().map_err(|error| error.to_string())?;
+    prune_registry(&mut processes);
+    // Only upgrade matching weak refs. Dropping an unrelated last strong ref
+    // here would run termination (and its retries) under the registry lock.
+    Ok(processes
+        .iter()
+        .filter(|entry| matches(&entry.owner))
+        .filter_map(|entry| entry.worker.upgrade().map(ProcessTree))
+        .collect())
+}
+
+fn terminate_matching(matches: impl Fn(&str) -> bool) {
+    cancel_operations(&matches);
+    for tree in matching_trees(matches).unwrap_or_default() {
         tree.terminate();
     }
 }
 
+pub fn terminate_all() {
+    terminate_matching(|_| true);
+}
+
 pub fn terminate_owner(run_id: &str) {
-    let prefix = format!("{run_id}:");
-    cancel_operations(|owner| owner == run_id || owner.starts_with(&prefix));
-    let trees = if let Ok(mut processes) = registry().lock() {
-        let mut trees = Vec::new();
-        processes.retain(|(owner, weak)| {
-            if let Some(tree) = weak.upgrade() {
-                if owner == run_id || owner.starts_with(&prefix) {
-                    trees.push(ProcessTree(tree));
-                }
-                true
-            } else {
-                false
-            }
-        });
-        trees
-    } else {
-        Vec::new()
-    };
-    for tree in trees {
-        tree.terminate();
-    }
+    terminate_matching(|owner| owner_matches_scope(owner, run_id));
 }
 
 pub fn terminate_node(run_id: &str, node: &str) {
     let target = format!("{run_id}:node:{node}");
-    let target_prefix = format!("{target}:");
-    cancel_operations(|owner| owner == target || owner.starts_with(&target_prefix));
-    let trees = if let Ok(mut processes) = registry().lock() {
-        let mut trees = Vec::new();
-        processes.retain(|(owner, weak)| {
-            if let Some(tree) = weak.upgrade() {
-                if owner == &target || owner.starts_with(&target_prefix) {
-                    trees.push(ProcessTree(tree));
-                }
-                true
-            } else {
-                false
-            }
-        });
-        trees
-    } else {
-        Vec::new()
-    };
-    for tree in trees {
-        tree.terminate();
-    }
+    terminate_matching(|owner| owner_matches_scope(owner, &target));
 }
 
 #[cfg(windows)]
@@ -964,6 +1098,7 @@ extern "system" {
         length: u32,
     ) -> i32;
     fn TerminateJobObject(job: RawHandle, exit_code: u32) -> i32;
+    fn WaitForSingleObject(handle: RawHandle, milliseconds: u32) -> u32;
     fn QueryInformationJobObject(
         job: RawHandle,
         class: u32,
@@ -1064,16 +1199,20 @@ fn create_job(child: &Child) -> Result<usize, String> {
             "Cannot attach Execution Instance to a Windows Job Object: {error}. The host may already be in a non-nestable Job."
         ));
     }
-    let resume_status = unsafe { NtResumeProcess(child.as_raw_handle() as RawHandle) };
-    if resume_status != 0 {
-        let error = format!(
-            "NtResumeProcess failed with NTSTATUS 0x{:08x}",
-            resume_status as u32
-        );
-        unsafe { CloseHandle(job) };
-        return Err(error);
-    }
     Ok(job as usize)
+}
+
+#[cfg(windows)]
+fn resume_child(child: &Child) -> Result<(), String> {
+    let status = unsafe { NtResumeProcess(child.as_raw_handle() as RawHandle) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "NtResumeProcess failed with NTSTATUS 0x{:08x}",
+            status as u32
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -1471,22 +1610,61 @@ int main(void) { pthread_t thread; if (pthread_create(&thread, 0, writer, 0)) re
     }
 
     #[test]
+    fn unclaimed_session_prewarm_must_drain_before_replacement() {
+        let session = "prewarm-drain-test";
+        let access = session_access(session).unwrap();
+        let _gate = access.lock().unwrap();
+        let spawn = |session| {
+            let mut command = Command::new(crate::native::trusted_node().unwrap());
+            command.args(["-e", "setTimeout(()=>{}, 30000)"]);
+            configure_command(&mut command);
+            with_owner(SESSION_PREWARM_OWNER, || {
+                spawn_tracked(&mut command, Some(session)).unwrap()
+            })
+        };
+        let (mut prewarm, tree) = spawn(session);
+        let (mut other, other_tree) = spawn("unrelated-prewarm-drain-test");
+        // OS termination was requested, but the prewarm has not exited yet.
+        tree.0.boundary.terminated.store(true, Ordering::SeqCst);
+        assert!(drain_session_prewarm(session, Duration::ZERO).is_err());
+        tree.0.boundary.terminated.store(false, Ordering::SeqCst);
+        drain_session_prewarm(session, Duration::from_secs(2)).unwrap();
+        assert!(!prewarm.wait().unwrap().success());
+        assert!(other.try_wait().unwrap().is_none());
+        other_tree.terminate();
+        other.wait().unwrap();
+    }
+
+    #[test]
     fn session_edit_requires_confirmed_owner_drain() {
         let owner = "session-edit-drain-test";
+        let session = "session-edit-drain-test-session";
+        let access = session_access(session).unwrap();
+        let _gate = access.lock().unwrap();
         let mut command = Command::new(crate::native::trusted_node().unwrap());
         command.args(["-e", "setTimeout(()=>{}, 30000)"]);
         configure_command(&mut command);
-        let mut child = command.spawn().unwrap();
-        let tree = with_owner(owner, || track(&child).unwrap());
-        // Model an accepted termination request whose writer is still live.
-        tree.0.terminated.store(true, Ordering::SeqCst);
-        let pending = stop_owner_and_drain(owner, Duration::ZERO);
-        tree.0.terminated.store(false, Ordering::SeqCst);
-        let drained = stop_owner_and_drain(owner, Duration::from_secs(2));
+        let (mut child, tree) = with_owner(owner, || {
+            spawn_tracked(&mut command, Some(session)).unwrap()
+        });
+        // Model a successful termination request without completed exit yet.
+        tree.0.boundary.terminated.store(true, Ordering::SeqCst);
+        let pending = stop_owner_and_drain(&[owner.into()], session, Duration::ZERO);
+        let park = reassign_owner(&tree, "session-edit-drain-test-parked");
+        // The driver can settle the attempt before the operator retries. The
+        // remaining OS boundary must still be polled without a worker lease.
+        drop(tree);
         clear_owner_stop(owner);
+        let retry = stop_owner_and_drain(&[], session, Duration::ZERO);
+        let resume = check_session_writer_stop(session);
+        child.kill().unwrap();
         child.wait().unwrap();
         assert!(pending.unwrap_err().contains("writers have not drained"));
-        drained.unwrap();
+        assert!(park.is_err());
+        assert!(retry.unwrap_err().contains("writers have not drained"));
+        assert!(resume.is_err());
+        stop_owner_and_drain(&[], session, Duration::from_secs(2)).unwrap();
+        check_session_writer_stop(session).unwrap();
     }
 
     #[test]

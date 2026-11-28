@@ -9,18 +9,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Require confirmation that the previous execution's writers have exited before applying a conversation edit.
-- Map nested project aliases in `file://` arguments to the correct workspace directory and resolve bare Git Bash drive roots such as `/d` on Windows.
-- Preserve sidebar order when removing a duplicate conversation card from another workspace. Skip cached workspace index reconciliation when all conversation summaries are available.
+- Keep desktop activity animations running while the window is visible, even after it loses focus. Pause them when the window is hidden.
+
+- Limit unfocused `Alt+Q` queue withdrawal to the Windows desktop app. Other clients require composer focus.
+- Use saved Git commits for historical publication diffs and show when a snapshot is unavailable.
+- Save verified Bash file changes on first read so they survive cache eviction and later edits to the working tree.
+- Recompute release build identity on each Cargo build so adding or removing untracked files updates the dirty flag.
+- Preserve trailing backend diagnostics when desktop startup fails. On Windows, require a Job Object before the backend can launch any children, and bound forced shutdown without waiting on `taskkill`.
+- Before editing a conversation, wait for its session writers to exit, including parked processes and writers still shutting down after a previous stop. Drain an unclaimed prewarm before starting a replacement writer for that session.
+- Map nested project aliases and Git Bash drive roots to the active workspace exactly once. Normalize unquoted Windows paths for Bash, including wildcard patterns, and preserve literal heredoc content, including `file://` URLs and multiple heredocs on one command.
+- Keep `file://` arguments mapped to the active workspace after a Bash array assignment such as `arr[1<<2]=ok`.
+- Verify Bash write candidates against the baseline when both samples arrive after a write. Preserve direct edit line counts when a file exceeds the sampling budget.
+- Accumulate measured line counts across consecutive `write` calls. Verify Bash deletions when the start event arrives after removal, and show in-flight Planner file changes before the first node starts.
+- Preserve heredoc data after Bash ANSI-C strings containing escaped quotes, and resume workspace path mapping after an unquoted heredoc terminator split across lines.
+- Release completed execution and Planner file-change accumulators so saved summaries respect the 16-Run cache limit.
+- Preserve heredoc bodies with Bash `$'…'` delimiters and resume workspace path mapping after the terminator.
+- Keep successful writes in file-change summaries when tool events arrive after the write. Accumulate consecutive Bash appends and report changed files under directory arguments.
+- Save the publication change summary before releasing its Git snapshot. If saving fails after file delivery, retry publication to finish recording the summary while preserving later source edits.
+- Keep file-change sidecar history intact when a save fails, and bound clean cached summaries without evicting unsaved updates.
+- Include workspace preparation and result snapshots in execution `Time took` while preserving resumed-session totals. Show final publication duration in the Graph write-back details.
+- Preserve sidebar workspace and conversation order across Windows UNC and drive-root aliases and duplicate-card removal. Keep cached positions and labels for temporarily unreadable conversations, reconcile directly from complete backend summaries, and purge conversations globally only after backend-confirmed deletion.
 - Hide stale queued-message bubbles in stopped execution history, including after a conversation is reopened or the message is sent again. Delivered messages remain visible in the transcript.
-- Recheck the dev backend with Cargo after switching checkouts or clearing custom Rust flags or dev profile settings. Honor mixed-case build overrides on Windows.
+- Refresh the dev backend after branch advances, worktree switches and Cargo configuration changes. Launch the executable reported by Cargo for custom targets and honor mixed-case build overrides such as `Cflags` on Windows.
+- Keep unreadable conversation cards in the sidebar and pause their snapshot polling until a successful open or bootstrap supplies fresh status.
+- Update the Graph publication label when only the activity phase changes.
+- Recheck the development backend with Cargo when SQLite build overrides or `LIBGIT2_NO_VENDOR` are set, changed or cleared.
 - Ignore stale sidebar pin actions after a conversation has been removed or archived.
 - Center the vertical home grid strokes so lines at the window edges clip evenly, and refresh the README home screenshots.
+- Fix Git for Windows falsely reporting `fatal: stash failed` when merging a clean private Graph workspace during node preparation or publication.
+- Attribute live file-change counts to each command's own bounded start-to-finish delta when multiple conversations share a workspace, including Bash commands and direct `write`/`edit` tools. Reuse baseline verification for directory leads and files whose snapshots exceed the read budget.
+- Re-read file contents and supplemental metadata during Windows snapshot verification so equal-length edits with preserved modification times are detected.
+- Keep the bottom-pinned conversation stable while expanding or collapsing transcript cards. Use the exact scroll boundary during the transition and prevent the footer toggle from triggering a competing focus scroll.
 
 ### Changed
 
-- Load the saved conversation order once at bootstrap. Remove the retired per-conversation bootstrap reconciliation and its tests.
+- Release the private Git snapshot after a completed Graph publishes its files. Shared continuations use the source directly, and a later isolated batch snapshots current files. Keep pending private results and their project views across earlier publications, along with inputs for recovery and launchable managed results.
+- Use up to eight workers to read files and their metadata for large Windows and macOS workspace snapshots.
+- Show current publication phases through live Run activity and diagnostic elapsed timings, including source capture, composition, verification, write-back, and retry passes.
+- Load saved conversation order once and initialize sidebar activity indicators in a single batch at bootstrap. Remove the retired per-conversation bootstrap reconciliation and its tests.
 - Regenerate the English and Simplified Chinese README UI screenshots (`assets/readme-*.png`).
+- Use a pure white background for the Windows desktop titlebar.
 
 ## [2.0.5] - 2026-11-28
 

@@ -580,20 +580,29 @@ rows and write leads (`bash-candidate`: redirects, `tee`, `touch`, `cp`,
 `sed -i`, formatters with `--write`/`--fix`, and quoted paths in a command that
 calls an interpreter's file-write API; here-document bodies are not parsed) are
 verified by [bash_verify.rs](../../backend/src/file_changes/bash_verify.rs).
-Each is compared with its execution's baseline (the `before` snapshot, or the
-real `HEAD` / shadow `HEAD` for Serial/source-direct work that has none) using
-read-only Git queries (`-c core.fsmonitor=false`, `--relative`, bounded to 400
-paths per target with deletions prioritized, a 5-second deadline, and a short
-TTL cache while running) and kept only if Git still sees a difference at or
-below that path, using Git's status and line counts. Scratch files created and
+During live incremental parsing, named regular files receive bounded command
+boundary snapshots. Up to 64 paths and 2 MiB of small-file content are sampled
+for calls still pending after a log batch and again at completion. Successive
+measured Bash and direct `write` deltas on one file accumulate. When a batch already includes a
+completed call or both samples see the same content, direct tools use their
+transcript evidence. Bash write leads and already-absent deletion targets go to
+baseline verification. Directory leads also use the baseline. When the byte budget prevents a line comparison,
+direct tools keep their transcript counts. A large-file fingerprint change gives
+a Bash write a row with zero provisional line counts. Each row uses its
+execution's baseline, with the `before` snapshot or the real `HEAD` / shadow
+`HEAD` for Serial/source-direct work that has none, through read-only Git
+queries (`-c core.fsmonitor=false`, `--relative`, bounded to 400 paths per
+target with deletions prioritized, a 5-second deadline, and a short TTL cache
+while running). Rows using baseline verification are kept only when Git still
+sees a difference at or below that path. Scratch files created and
 removed in one command, ignored caches and files only another agent or the user
 touched leave no row, so the row's diff always has content. A failed bash call
-still contributes leads, never deletions. Precise `write`/`edit`/Git rows win
-over a verified lead. Once an execution settles, the first warm read freezes its
-verified rows (`bash-verified`) in the cache and durable sidecar so later user
-commits or edits cannot rewrite its history; transient Git failures never
-freeze. Plain folders without a shadow repository have no baseline: deletions
-stay as parsed and leads are dropped.
+still contributes leads, never deletions. Precise `write`/`edit` rows and
+command-local Bash rows win over a verified lead. Once an execution settles, the
+first warm read freezes its verified rows (`bash-verified`) in the cache and
+durable sidecar so later user commits or edits cannot rewrite its history;
+transient Git failures never freeze. Plain folders without a shadow repository
+have no baseline: deletions stay as parsed and leads are dropped.
 
 Sidecar persistence and display unions capture an owned cache snapshot, then
 release the process-wide display-cache mutex before merging large path sets.

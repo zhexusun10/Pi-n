@@ -3,6 +3,25 @@ import test from "node:test";
 import { isNodeWorking, nodeDependenciesCompleted } from "../src/lib/nodeWorking.ts";
 import { resolveGraphPhase } from "../src/lib/graphPhase.ts";
 import { runHasActiveExecutions, runHasLiveWork } from "../src/lib/runPhase.ts";
+import { mergeSummaryIndicators } from "../src/hooks/useRunIndicators.ts";
+
+test("bootstrap indicators preserve unread and local work across a batch of summaries", () => {
+  const idle = { phase: "completed", unread: true, durableWorking: false, working: false };
+  const previous = { local: idle, untouched: idle };
+  const summaries = [
+    { runId: "local", phase: "completed" },
+    { runId: "merger", phase: "completed", hasActiveExecutions: true },
+    { runId: "unknown" },
+  ];
+  const local = new Set(["local"]);
+  const next = mergeSummaryIndicators(previous, summaries, local);
+  assert.deepEqual(next.local, { ...idle, working: true });
+  assert.deepEqual(next.merger, { ...idle, durableWorking: true, working: true, unread: false });
+  assert.equal(next.untouched, idle);
+  assert.equal(previous.local, idle);
+  assert.equal(next.unknown, undefined);
+  assert.equal(mergeSummaryIndicators(next, summaries, local), next);
+});
 
 test("run activity counts result launches and active planning but not queued dirty nodes or awaiting approval", () => {
   const dirty = { nodes: { task: { status: "dirty" } } } as Parameters<typeof runHasActiveExecutions>[0];

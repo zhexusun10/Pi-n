@@ -105,7 +105,8 @@ During submission, the composer shows a disabled, accessible sending indicator a
 With the composer focused, `Alt+Q` (`Option+Q` on macOS) restores its live
 queued messages to the input without replacing an existing draft; `Alt+S`
 (`Option+S` on macOS) interrupts current tool work and sends a non-empty draft.
-Both shortcuts ignore IME composition, key repeat and extra modifiers, share
+The Windows desktop client also captures `Alt+Q` at the window level so the
+shortcut works when the composer has just lost focus. Both shortcuts ignore IME composition, key repeat and extra modifiers, share
 the submission lock, and appear below queued message cards using the platform
 modifier label (`Option` on macOS, `Alt` elsewhere). Recalled text/images and an in-flight recall belong to the Run's draft
 store, so changing views neither drops the result nor enables a duplicate recall.

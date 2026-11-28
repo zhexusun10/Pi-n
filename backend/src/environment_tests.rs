@@ -956,6 +956,9 @@ fn shared_batch_cannot_launch_an_older_private_result() {
         .unwrap();
     runtime.jobs().unwrap();
     assert!(runtime.state.published_result.is_some());
+    let shadow = workspace::shadow_repo_dir(&source).unwrap();
+    assert!(runtime.store.is_shadow_repo_referenced(&shadow).unwrap());
+    runtime.reclaim_shadow(&source).unwrap();
     assert!(runtime.result_descriptor().is_ok());
     runtime.intervene("A", "update source code").unwrap();
     let job = runtime.jobs().unwrap().remove(0);
@@ -966,6 +969,8 @@ fn shared_batch_cannot_launch_an_older_private_result() {
         .unwrap();
     runtime.jobs().unwrap();
     runtime.state = runtime.store.load(&runtime.state.run_id).unwrap();
+    runtime.reclaim_shadow(&source).unwrap();
+    assert!(!shadow.exists());
     let error = match runtime.start_result_entry(&[], Some("A")) {
         Err(error) => error,
         Ok(_) => {

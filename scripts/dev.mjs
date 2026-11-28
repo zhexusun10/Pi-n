@@ -1,8 +1,10 @@
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { ensureDependencies, findCargoExecutable, root } from './ensure-deps.mjs';
@@ -10,143 +12,134 @@ import { toolchainEnv, prependPath } from './cargo.mjs';
 import { cleanStaleArtifacts } from './clean-stale-artifacts.mjs';
 
 const DEV_BUILD_STAMP = '.pi-n-dev-build.json';
+const DEV_BUILD_STAMP_VERSION = 4;
 
-function devDebugDir(installationRoot, env = process.env) {
-  const targetBase = env.CARGO_TARGET_DIR
-    ? resolve(installationRoot, env.CARGO_TARGET_DIR)
-    : join(installationRoot, 'backend', 'target');
-  return join(targetBase, 'debug');
-}
+const customBuildEnv = /^(?:CARGO$|CARGO_BUILD_|CARGO_ENCODED_RUSTFLAGS$|CARGO_INCREMENTAL$|CARGO_PROFILE_|CARGO_TARGET_(?!DIR$)|RUSTFLAGS$|RUSTC(?:_|$)|RUSTUP_TOOLCHAIN$|(?:CC|CXX|AR|CFLAGS|CXXFLAGS)(?:_|$)|(?:LIBSQLITE3|SQLITE3)_|LIBGIT2_NO_VENDOR$|SDKROOT$)/;
 
-function customDevBuild(env) {
-  return Boolean(env.RUSTFLAGS || env.CARGO_ENCODED_RUSTFLAGS ||
-    Object.keys(env).some(key => key.startsWith('CARGO_PROFILE_DEV_')));
-}
-
-export function recordDevBuildStamp(installationRoot, env = process.env) {
+function devBuildContext(installationRoot, env) {
+  // Only bypass Cargo for the predictable default build. Config can contain
+  // includes, target/profile settings, or [env]; leave its semantics to Cargo.
+  // CARGO_TARGET_DIR alone is safe because we know the exact output layout.
+  if (env.CARGO_TARGET_DIR === '' || Object.keys(env).some(key =>
+    customBuildEnv.test(process.platform === 'win32' ? key.toUpperCase() : key))) return null;
   try {
-    const debugDir = devDebugDir(installationRoot, env);
-    const binary = join(debugDir, process.platform === 'win32' ? 'pi-n.exe' : 'pi-n');
-    const stat = statSync(binary);
-    if (!stat.isFile() || stat.size === 0) return;
-    // A custom build supersedes any previous stamp for this binary.
-    const stamp = customDevBuild(env) ? null : {
-      version: 2, checkout: resolve(installationRoot), size: stat.size, mtimeMs: Math.trunc(stat.mtimeMs),
-    };
-    writeFileSync(join(debugDir, DEV_BUILD_STAMP), `${JSON.stringify(stamp)}\n`);
-  } catch {}
-}
+    const checkout = realpathSync(installationRoot);
+    const home = (process.platform === 'win32' ? env.USERPROFILE : env.HOME) || homedir();
+    const cargoHome = resolve(checkout, env.CARGO_HOME ?? join(home, '.cargo'));
+    const hasConfig = dir => ['config', 'config.toml'].some(name =>
+      lstatSync(join(dir, name), { throwIfNoEntry: false }));
+    if (hasConfig(cargoHome)) return null;
+    // Cargo searches from cwd (the checkout root), not from --manifest-path.
+    for (let dir = checkout; ; dir = dirname(dir)) {
+      if (hasConfig(join(dir, '.cargo'))) return null;
+      if (dir === dirname(dir)) break;
+    }
 
-export function devBackendExecutable(installationRoot, env = process.env) {
-  const debugDir = devDebugDir(installationRoot, env);
-  const binary = join(debugDir, process.platform === 'win32' ? 'pi-n.exe' : 'pi-n');
-  // On macOS, even a no-op `cargo build` unlinks and re-clones `target/debug/pi-n`
-  // with a fresh inode, invalidating AMFI/XProtect binary trust caching (~500ms per launch).
-  // The underlying `deps/pi_n-<hash>` keeps a stable inode until rustc actually relinks.
-  if (process.platform === 'darwin' && existsSync(binary)) {
-    try {
-      const binStat = lstatSync(binary);
-      const depsDir = join(debugDir, 'deps');
-      const matches = [];
-      for (const name of readdirSync(depsDir)) {
-        if (!/^pi_n-[0-9a-f]{16}$/.test(name)) continue;
-        const candidate = join(depsDir, name);
-        const stat = lstatSync(candidate);
-        if (stat.isFile() && !stat.isSymbolicLink() && stat.size === binStat.size && Math.trunc(stat.mtimeMs) === Math.trunc(binStat.mtimeMs)) {
-          matches.push(candidate);
-        }
-      }
-      if (matches.length === 1) return matches[0];
-    } catch {}
+    // Use Git rather than guessing which loose or packed ref holds HEAD.
+    const gitEnv = { ...env };
+    for (const key of Object.keys(gitEnv)) {
+      if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR)$/i.test(key)) delete gitEnv[key];
+    }
+    const head = execFileSync('git', ['--no-optional-locks', 'rev-parse', '--verify', 'HEAD'], {
+      cwd: checkout, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!/^[0-9a-f]{40}$/.test(head)) return null;
+    return JSON.stringify([checkout, cargoHome, head]);
+  } catch {
+    return null;
   }
-  return binary;
 }
 
-export function backendBuildUpToDate(installationRoot, env = process.env) {
-  if (env.PI_N_FORCE_BUILD === '1' || customDevBuild(env)) return false;
+function executableIdentity(path) {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isFile() || stat.size === 0n) return null;
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+function backendBuildUpToDate(root, binary, stampPath, context) {
   try {
-    const debugDir = devDebugDir(installationRoot, env);
-    const binary = join(debugDir, process.platform === 'win32' ? 'pi-n.exe' : 'pi-n');
-    const binStat = statSync(binary);
-    if (!binStat.isFile() || binStat.size === 0) return false;
-    if (!existsSync(join(debugDir, '.fingerprint'))) return false;
-    // Require a matching stamp written by `runDev`'s own default-feature build
-    // so a binary rebuilt with `--features fixture` (e.g. `test:concurrent`) is
-    // never reused in dev mode.
-    const stamp = JSON.parse(readFileSync(join(debugDir, DEV_BUILD_STAMP), 'utf8'));
-    if (stamp?.version !== 2 || stamp.checkout !== resolve(installationRoot) ||
-        stamp.size !== binStat.size || stamp.mtimeMs !== Math.trunc(binStat.mtimeMs)) {
-      return false;
-    }
-    const binaryMtimeMs = binStat.mtimeMs;
+    const stamp = JSON.parse(readFileSync(stampPath, 'utf8'));
+    if (stamp?.version !== DEV_BUILD_STAMP_VERSION || stamp.context !== context || !stamp.identity ||
+        stamp.identity !== executableIdentity(binary) || !Number.isFinite(stamp.startedAt)) return false;
 
-    const isFresh = path => statSync(path).mtimeMs < binaryMtimeMs;
-    for (const file of ['backend/Cargo.toml', 'backend/Cargo.lock', 'backend/build.rs']) {
-      if (!isFresh(join(installationRoot, file))) return false;
-    }
-    for (const optional of ['.cargo/config.toml', 'backend/.cargo/config.toml']) {
-      const path = join(installationRoot, optional);
-      if (existsSync(path) && !isFresh(path)) return false;
-    }
-
-    // Check both directory mtimes (catches deletions/renames) and file mtimes.
-    const treeFresh = directory => {
-      if (!isFresh(directory)) return false;
-      for (const entry of readdirSync(directory, { withFileTypes: true })) {
-        const child = join(directory, entry.name);
-        if (entry.isDirectory()) {
-          if (!treeFresh(child)) return false;
-        } else if (!isFresh(child)) {
-          return false;
-        }
-      }
-      return true;
+    // Compare inputs to when Cargo checked them, not to the executable's mtime:
+    // a no-op Cargo build can validate newer inputs without relinking.
+    const isFresh = path => {
+      const { mtimeMs, ctimeMs } = statSync(path);
+      return Math.max(mtimeMs, ctimeMs) < stamp.startedAt;
     };
-    for (const dir of ['backend/src', 'backend/resources']) {
-      if (!treeFresh(join(installationRoot, dir))) return false;
-    }
-
-    // Debug `build.rs` embeds HEAD commit; rebuild if HEAD moved.
-    const dotGit = join(installationRoot, '.git');
-    if (existsSync(dotGit)) {
-      let gitDir = dotGit;
-      const dotGitStat = statSync(dotGit);
-      if (dotGitStat.isFile()) {
-        if (!isFresh(dotGit)) return false;
-        const pointer = readFileSync(dotGit, 'utf8').trim();
-        if (!pointer.startsWith('gitdir:')) return false;
-        gitDir = resolve(installationRoot, pointer.slice(7).trim());
-      }
-      const headPath = join(gitDir, 'HEAD');
-      if (existsSync(headPath)) {
-        if (!isFresh(headPath)) return false;
-        const head = readFileSync(headPath, 'utf8').trim();
-        if (head.startsWith('ref:')) {
-          const refRel = head.slice(4).trim();
-          const refPath = join(gitDir, refRel);
-          if (existsSync(refPath) && !isFresh(refPath)) return false;
-          const packedRefs = join(gitDir, 'packed-refs');
-          if (existsSync(packedRefs) && !isFresh(packedRefs)) return false;
-        }
-      }
-    }
-    return true;
+    const treeFresh = directory => isFresh(directory) &&
+      readdirSync(directory, { withFileTypes: true }).every(entry => {
+        const child = join(directory, entry.name);
+        return entry.isDirectory() ? treeFresh(child) : !entry.isSymbolicLink() && isFresh(child);
+      });
+    return ['Cargo.toml', 'Cargo.lock', 'build.rs'].every(file => isFresh(join(root, 'backend', file))) &&
+      ['src', 'resources'].every(dir => treeFresh(join(root, 'backend', dir)));
   } catch {
     return false;
   }
 }
 
+// Shared by browser and desktop dev. On a miss, use the executable from this
+// Cargo invocation, never an old binary from a guessed target directory.
+export async function prepareDevBackend(installationRoot, env, start, onBuild = () => {}) {
+  const targetBase = env.CARGO_TARGET_DIR
+    ? resolve(installationRoot, env.CARGO_TARGET_DIR)
+    : join(installationRoot, 'backend', 'target');
+  const debugDir = join(targetBase, 'debug');
+  const expected = join(debugDir, process.platform === 'win32' ? 'pi-n.exe' : 'pi-n');
+  const stampPath = join(debugDir, DEV_BUILD_STAMP);
+  const context = devBuildContext(installationRoot, env);
+  if (context && env.PI_N_FORCE_BUILD !== '1' && backendBuildUpToDate(installationRoot, expected, stampPath, context)) {
+    return { binary: expected, built: false, cleanAfterBuild: false };
+  }
+  // Retire the old stamp even if a configured build uses another output path.
+  try { rmSync(stampPath, { force: true }); } catch {}
+  onBuild();
+  const startedAt = Date.now();
+  const cargo = findCargoExecutable(env) ?? 'cargo';
+  const child = start(cargo, ['build', '--quiet', '--locked', '--manifest-path', 'backend/Cargo.toml',
+    '--bin', 'pi-n', '--message-format=json-render-diagnostics'], { stdio: ['inherit', 'pipe', 'inherit'] });
+  const artifacts = new Map();
+  createInterface({ input: child.stdout }).on('line', line => {
+    try {
+      const msg = JSON.parse(line);
+      if (msg.reason === 'compiler-artifact' && msg.target?.name === 'pi-n' &&
+          msg.target.kind.includes('bin') && msg.executable) {
+        artifacts.set(resolve(installationRoot, msg.executable), msg.fresh);
+      }
+    } catch {}
+  });
+  const [code, signal] = await once(child, 'close');
+  if (code !== 0) throw new Error(`Cargo backend build failed (${signal ?? code}).`);
+  if (artifacts.size !== 1) throw new Error('Cargo must report exactly one pi-n backend executable for dev.');
+  const [[binary, fresh]] = artifacts;
+  const identity = executableIdentity(binary);
+  if (!identity) throw new Error(`Cargo did not produce a usable backend executable: ${binary}`);
+  const defaultLayout = context !== null && binary === expected;
+  if (defaultLayout) {
+    try {
+      writeFileSync(stampPath, `${JSON.stringify({ version: DEV_BUILD_STAMP_VERSION, context, startedAt, identity })}\n`);
+    } catch {}
+  }
+  // Cleanup assumes the default layout and can itself replace the top-level
+  // binary. Do not run it after a no-op build or for custom Cargo settings.
+  return { binary, built: true, cleanAfterBuild: defaultLayout && fresh === false };
+}
+
 export function loadDevEnvironment(installationRoot, base = process.env) {
   const env = Object.create(null);
   const keys = new Set();
-  const launcherKeys = new Set(['PI_N_PORT', 'PI_N_FRONTEND_PORT', 'PI_N_FORCE_BUILD', 'CARGO',
-    'CARGO_TARGET_DIR', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS']);
+  const launcherKeys = new Set(['PI_N_PORT', 'PI_N_FRONTEND_PORT', 'PI_N_FORCE_BUILD', 'PI_N_BACKEND_BIN',
+    'PI_N_DEV_LAZY_PRIMARY', 'PI_N_DEV_HIDE_BACKEND_URL', 'PI_N_DESKTOP_DEV', 'USERPROFILE']);
   const setIfMissing = (name, value) => {
-    // Windows inherits variables case-insensitively, but a plain JS object
-    // does not. Normalize the keys the launcher reads directly.
-    const key = process.platform === 'win32' ? name.toUpperCase() : name;
+    const windows = process.platform === 'win32';
+    const key = windows ? name.toUpperCase() : name;
     if (!name || keys.has(key)) return;
-    env[launcherKeys.has(key) || key.startsWith('CARGO_PROFILE_DEV_') ? key : name] = value;
+    // Cargo may enumerate config env vars by their canonical spelling even
+    // on Windows. Keep PATH's original case for Node's executable lookup.
+    const canonical = launcherKeys.has(key) || /^(?:CARGO(?:_|$)|RUST(?:FLAGS$|C(?:_|$)|UP_))/.test(key);
+    env[windows && key === 'NPM_EXECPATH' ? 'npm_execpath' : canonical ? key : name] = value;
     keys.add(key);
   };
   for (const [name, value] of Object.entries(base)) {
@@ -287,16 +280,11 @@ export async function runDev({
       });
     });
     await ensureReady({ installationRoot, env, run, log });
-    const cargo = findCargoExecutable(env) ?? 'cargo';
-    // Keep Cargo's versioned progress lines out of startup; warnings and errors
-    // still inherit the terminal, alongside our version-independent status.
-    const cargoArgs = ['--quiet', '--locked', '--manifest-path', 'backend/Cargo.toml', '--bin', 'pi-n'];
-    const skipBuild = backendBuildUpToDate(installationRoot, env);
-    if (!skipBuild) {
+    const { binary, built, cleanAfterBuild } = await prepareDevBackend(installationRoot, env, start, () => {
       log('[dev] Building backend. The first download/compilation can take several minutes; Ctrl+C cancels.');
-      await run(cargo, ['build', ...cargoArgs]);
-      controller.signal.throwIfAborted();
-      recordDevBuildStamp(installationRoot, env);
+    });
+    controller.signal.throwIfAborted();
+    if (built) {
       // Recheck after the potentially long build without killing a new listener.
       await assertPortAvailable(frontendPort);
       await assertPortAvailable(backendPort);
@@ -313,12 +301,7 @@ export async function runDev({
     const backendEnv = {
       ...env, PI_N_DEV_LAZY_PRIMARY: '1', PI_N_DEV_HIDE_BACKEND_URL: '1',
     };
-    // Cargo just built this target; launch the compiled binary directly when
-    // present instead of paying for a second `cargo run` invocation on every start.
-    const compiledBinary = devBackendExecutable(installationRoot, env);
-    const backend = existsSync(compiledBinary)
-      ? start(compiledBinary, [], { env: backendEnv })
-      : start(cargo, ['run', ...cargoArgs], { env: backendEnv });
+    const backend = start(binary, [], { env: backendEnv });
     watch(backend, 'Backend');
     await waitForBackend(backendPort, controller.signal, startupTimeoutMs);
     controller.signal.throwIfAborted();
@@ -329,7 +312,7 @@ export async function runDev({
     // Stale Cargo artifact cleanup is housekeeping, not a startup prerequisite.
     // Defer it until after Vite and the initial page load settle, and only when
     // a build actually ran in this launch.
-    if (!skipBuild && typeof cleanStale === 'function') {
+    if (cleanAfterBuild && typeof cleanStale === 'function') {
       void delay(3000, undefined, { signal: controller.signal })
         .then(() => cleanStale({ installationRoot, env, silent: true, log, signal: controller.signal }))
         .catch(() => {});

@@ -495,7 +495,7 @@ function PollingFixture() {
     (audit.observed ??= []).push(next.runId);
   }, []);
   const observeActivity = useCallback((_runId: string, _activity: RuntimeActivity[]) => {}, []);
-  const accept = useSnapshotPolling(setSnapshot, observe, observeActivity, ids, snapshot.runId, snapshot.phase);
+  const { setBackendStatus: accept } = useSnapshotPolling(setSnapshot, observe, observeActivity, ids, snapshot.runId, snapshot.phase);
   audit.acceptAction = () => {
     accept({ runId: "view", phase: "running" });
     setSnapshot(previous => ({ ...previous, graph: { ...emptyGraph, originalGoal: "Action result" } }));

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { GraphWorkbench } from "../../src/components/views/GraphWorkbench";
-import { defaultConfig, emptySnapshot, publicationMergerCardId, type ChatMessage, type Execution, type Snapshot, type PlanningSummary, type SessionContext, type TokenUsage } from "../../src/types";
+import { defaultConfig, emptySnapshot, publicationMergerCardId, type ChatMessage, type Execution, type Snapshot, type PlanningSummary, type RuntimeActivity, type SessionContext, type TokenUsage } from "../../src/types";
 import { tokens } from "../../src/tokens";
 import "../../src/styles.css";
 import "../../src/styles-workbench.css";
@@ -53,7 +53,9 @@ function WorkspaceFooterFixture() {
   const [publication, setPublication] = useState<Snapshot["publication"]>();
   const [publicationMergers, setPublicationMergers] = useState<Execution[]>([]);
   const [batchSnapshot, setBatchSnapshot] = useState<Partial<Snapshot>>({});
+  const [activity, setActivity] = useState<RuntimeActivity[]>([]);
   audit.setBatchSnapshot = setBatchSnapshot;
+  audit.setActivity = setActivity;
   audit.setPublicationResult = (result: Snapshot["publication"], attempts: Execution[] = []) => {
     setPublication(result);
     setPublicationMergers(attempts);
@@ -147,7 +149,7 @@ function WorkspaceFooterFixture() {
     setRunMetrics(metrics);
   };
   return <div style={{ height: 800, display: "flex" }}>
-    <GraphWorkbench state={state} routeType={graph ? "graph" : "serial"} initialPlanMode={graph ? "graph" : "serial"}
+    <GraphWorkbench state={state} activity={activity} routeType={graph ? "graph" : "serial"} initialPlanMode={graph ? "graph" : "serial"}
       selected={mode === "merger" ? publicationMergerCardId : mode === "node-merger" ? "merger:task" : graph && !planner ? "task" : ""}
       setSelected={noop} selectedMergerId={mergerId} setSelectedMergerId={setMergerId}
       effectiveMessages={messages} isPlanning={planning} plannerStream={{ items: [] }} onSendMessage={noop} onRequestConfirmation={noop}

@@ -406,6 +406,7 @@ pub(super) struct ReadyProcess {
 }
 
 impl ReadyProcess {
+    #[cfg(test)]
     pub fn start(
         command: &mut Command,
         ticket: &Ticket,
@@ -425,16 +426,23 @@ impl ReadyProcess {
         timeout: Duration,
         message: Value,
     ) -> Result<Self, String> {
+        Self::start_with_spawn(ticket, timeout, message, || {
+            process_control::configure_command(command);
+            process_control::spawn_tracked(command, None)
+        })
+    }
+
+    pub(super) fn start_with_spawn(
+        ticket: &Ticket,
+        timeout: Duration,
+        message: Value,
+        spawn: impl FnOnce() -> Result<(Child, process_control::ProcessTree), String>,
+    ) -> Result<Self, String> {
         if ticket.cancelled() {
             return Err("Superseded prewarm".into());
         }
         let started = Instant::now();
-        process_control::configure_command(command);
-        let mut child = command.spawn().map_err(|error| error.to_string())?;
-        let tree = process_control::track(&child).inspect_err(|_| {
-            let _ = child.kill();
-            let _ = child.wait();
-        })?;
+        let (mut child, tree) = spawn()?;
         let stdout = child.stdout.take().map(BufReader::new);
         let stderr = child.stderr.take().map(StderrForwarder::spawn);
         let mut process = Self {
@@ -476,6 +484,10 @@ impl ReadyProcess {
 
     pub fn assign_to_current_owner(&self) -> Result<(), String> {
         process_control::assign_to_current_owner(&self.tree)
+    }
+
+    pub fn bind_session_writer(&self, session: &str) -> Result<(), String> {
+        process_control::bind_session_writer(&self.tree, session)
     }
 
     pub fn exchange(&mut self, message: Value, timeout: Duration) -> Result<(), String> {

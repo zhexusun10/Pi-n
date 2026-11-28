@@ -464,6 +464,7 @@ pub(super) fn freeze_execution(run: &str, exec: &Execution, repository: &str) {
     }
     guard.frozen.insert(key, rows);
     guard.note_mutation(run);
+    guard.pending_frozen_saves.insert(run.to_owned());
 }
 
 #[cfg(test)]
@@ -619,6 +620,51 @@ mod tests {
             .map(|file| file.path.as_str())
             .collect();
         assert_eq!(removed, ["src/removed.ts", "src/untouched.ts"]);
+    }
+
+    #[test]
+    fn live_formatter_directory_lead_expands_changed_children() {
+        let temp = repo();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        let mut acc = super::super::ChangeAccumulator {
+            track_operation_snapshots: true,
+            ..Default::default()
+        };
+        let start = r#"{"type":"tool_execution_start","toolCallId":"f","toolName":"bash","args":{"command":"prettier --write src"}}"#;
+        let end = r#"{"type":"tool_execution_end","toolCallId":"f","isError":false}"#;
+        super::super::apply_jsonl(&mut acc, start, "task", "exec", work, work, true);
+        fs::write(root.join("src/tracked.css"), "a\nB\nc\n").unwrap();
+        super::super::apply_jsonl(&mut acc, end, "task", "exec", work, work, false);
+        let summary = verify_bash_changes(super::super::accumulator_summary(&acc), &[], &fallback(root));
+        assert_eq!((summary.total_files, summary.total_additions, summary.total_deletions), (1, 1, 1));
+        assert_eq!(summary.files[0].path, "src/tracked.css");
+    }
+
+    #[test]
+    fn late_bash_start_verifies_writes_and_deletions_against_the_baseline() {
+        let temp = repo();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        // The append has already happened when the writer consumes the start.
+        fs::write(root.join("src/tracked.css"), "a\nb\nc\nd\n").unwrap();
+        fs::remove_file(root.join("src/removed.ts")).unwrap();
+        let log = bash_lines("a", "echo d >> src/tracked.css && rm -f src/removed.ts scratch.tmp && touch src/untouched.ts", 0);
+        let (start, end) = log.split_once('\n').unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        for chunk in [start, end] {
+            super::super::update_from_log_chunk(&run, "exec", "task", work, work, chunk, true);
+        }
+        super::super::settle(&run, "exec");
+        freeze_execution(&run, &settled_execution("exec", root), work);
+        super::super::persist_run(root, &run).unwrap();
+        let path = super::super::persisted_path(root, &run).unwrap();
+        let saved = super::super::read_persisted(&path).unwrap().unwrap();
+        assert_eq!(rows(&saved.executions["exec"]), [
+            ("src/removed.ts".into(), "deleted".into(), 0, 2),
+            ("src/tracked.css".into(), "modified".into(), 1, 0),
+        ]);
+        super::super::invalidate_run(&run);
     }
 
     #[test]
@@ -882,9 +928,20 @@ mod tests {
             false,
             true,
         );
-        freeze_execution(run, &execution, &work);
+        let data = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&data.path().join("events.sqlite")).unwrap();
+        crate::file_changes::persist_run(data.path(), run).unwrap();
+        crate::file_changes::invalidate_run(run);
+        let state = crate::model::Snapshot {
+            run_id: run.into(),
+            executions: vec![execution.clone()],
+            ..Default::default()
+        };
+        let blocked = data.path().join("file-changes").join(run).join("changes.json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        crate::file_changes::warm_run_changes(&state, &store, Some(data.path()));
 
-        // The user commits everything afterwards: HEAD now equals the tree.
+        // The user commits everything while the first verified save is blocked.
         git(root, &["add", "-A"]);
         git(root, &["commit", "-q", "-m", "user commit"]);
         let frozen = crate::file_changes::get_cached_execution_changes(run, &execution).unwrap();
@@ -899,8 +956,9 @@ mod tests {
             .iter()
             .all(|file| file.source.as_deref() == Some(VERIFIED_SOURCE)));
 
-        let data = tempfile::tempdir().unwrap();
-        crate::file_changes::persist_run(data.path(), run).unwrap();
+        fs::remove_dir(blocked).unwrap();
+        crate::file_changes::warm_run_changes(&state, &store, Some(data.path()));
+        // A retry saves the original observation, even though HEAD now matches the tree.
         crate::file_changes::invalidate_run(run);
         crate::file_changes::hydrate_run(data.path(), run);
         let restored = crate::file_changes::get_cached_execution_changes(run, &execution).unwrap();

@@ -1428,6 +1428,15 @@ fn lazy_snapshot_run_hydrates_publication_file_changes_when_state_base_is_empty(
         .map(|f| f["path"].as_str().unwrap())
         .collect();
     assert_eq!(paths, vec!["src/lib.rs"]);
+
+    let query = serde_json::json!({"runId": run, "path": "src/lib.rs"});
+    fs::write(repo.join("src/lib.rs"), "later manual edit\n").unwrap();
+    let diff = get_file_diff(&query, &service).unwrap();
+    assert!(diff["lines"].as_array().unwrap().iter().any(|line| line["text"] == "pub fn v2() {}"));
+    crate::workspace::remove_shadow_repo(&repo).unwrap();
+    let reclaimed = get_file_diff(&query, &service).unwrap();
+    assert_eq!(reclaimed["snapshotUnavailable"], true);
+    assert!(reclaimed["lines"].as_array().unwrap().is_empty());
     crate::file_changes::invalidate_run(&run);
 }
 

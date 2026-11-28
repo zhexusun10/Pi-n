@@ -6,12 +6,14 @@ import {
   normalizeWorkspaceRuns,
   orderProjects,
   pinRunInWorkspace,
+  reconcileWorkspaceConversations,
+  removeWorkspaceRuns,
   reorderRunsInWorkspace,
   reorderSubset,
+  selectWorkspaceProject,
   snapshotBelongsToWorkspace,
   unpinRunInWorkspace,
   workspaceKey,
-  workspaceRunsFromSummaries,
 } from "../src/services/workspaceConversations.ts";
 
 const snapshot = (runId: string, repository: string): Snapshot => ({
@@ -27,34 +29,51 @@ test("authoritative summaries preserve backend order and normalize workspace own
     { runId: "pending-old", repository: "/other", title: "Provisional" },
     { runId: "unbound", repository: "", title: "Unbound" },
   ];
-  assert.deepEqual(workspaceRunsFromSummaries(summaries), {
-    "c:/projects/app": ["newest", "older"], "/other": ["foreign"],
-  });
-  assert.deepEqual(workspaceRunsFromSummaries([]), {}, "an empty backend list is authoritative");
+  const { runs, acceptedSummaries } = reconcileWorkspaceConversations(summaries);
+  assert.deepEqual(runs, { "c:/projects/app": ["newest", "older"], "/other": ["foreign"] });
+  assert.equal(acceptedSummaries.get("newest"), summaries[0], "the duplicate cannot replace owning metadata");
+  assert.deepEqual(reconcileWorkspaceConversations([], runs).runs, {}, "an empty backend list is authoritative");
 });
 
-test("failed summary reads preserve only explicitly unavailable cached IDs", () => {
-  assert.deepEqual(workspaceRunsFromSummaries([
+test("failed summary reads keep cached positions without disturbing authoritative order or owners", () => {
+  const summaries = [
+    { runId: "new", repository: "/cached", title: "New" },
     { runId: "healthy", repository: "/actual", title: "Healthy" },
-  ], {
-    "/cached": ["damaged", "healthy", "deleted", "pending-old"],
-    "/duplicate": ["damaged"],
-  }, ["damaged", "healthy", "pending-old"]), {
-    "/actual": ["healthy"], "/cached": ["damaged"],
+    { runId: "later", repository: "/cached", title: "Later" },
+    { runId: "unbound", repository: "", title: "Unbound" },
+  ];
+  const cache = { "/cached": ["damaged", "healthy", "later", "deleted", "unbound", "pending-old"], "/duplicate": ["damaged"] };
+  const unavailable = new Set(["damaged", "healthy", "unbound", "pending-old", "no-owner"]);
+  const first = reconcileWorkspaceConversations(summaries, cache, unavailable);
+  assert.deepEqual(first.runs, { "/actual": ["healthy"], "/cached": ["new", "damaged", "later"] });
+  assert.deepEqual(first.retainedUnavailable, ["damaged"]);
+  assert.deepEqual(reconcileWorkspaceConversations(summaries, first.runs, unavailable).runs, first.runs);
+});
+
+test("Windows path aliases round-trip as keys without changing POSIX case or backslashes", () => {
+  const aliases = [
+    ["c:/projects/app", "\\\\?\\C:\\Projects\\App\\"],
+    ["//server/share/app", "//Server/Share/App/", "\\\\?\\unc\\Server\\Share\\App", "//?/UNC/Server/Share/App", "\\\\server\\share\\app\\"],
+    ["c:/", "C:\\", "C:/", "\\\\?\\C:\\", "//?/C:/", "c:"],
+  ];
+  for (const [key, ...spellings] of aliases) {
+    for (const path of [key, ...spellings]) {
+      assert.equal(workspaceKey(path), key, path);
+      assert.equal(workspaceKey(workspaceKey(path)), key, path);
+    }
+  }
+  for (const path of ["/", "/work/App", "/work/app", "/work/a\\b", "/work/a/b", "/\\Server\\Share", "///Not/UNC", "//./Root", "//Root"]) {
+    assert.equal(workspaceKey(path), path);
+  }
+});
+
+test("persisted aliases merge in first-seen order across repeated normalization", () => {
+  const index = normalizeWorkspaceRuns({
+    "\\\\Server\\Share\\App": ["a", "b"], "//?/UNC/SERVER/SHARE/App/": ["b", "c", "pending-1"],
+    "c:": ["root"], "C:/": ["root", "more"], default: ["foreign"],
   });
-});
-
-test("Windows path aliases and UNC prefixes resolve to the same workspace", () => {
-  assert.equal(workspaceKey("\\\\?\\C:\\Projects\\App\\"), workspaceKey("c:/projects/app"));
-  assert.equal(workspaceKey("\\\\?\\UNC\\Server\\Share\\App"), workspaceKey("\\\\server\\share\\app\\"));
-  assert.notEqual(workspaceKey("/work/App"), workspaceKey("/work/app"));
-  assert.equal(workspaceKey("/"), "/");
-});
-
-test("legacy path keys merge without duplicate cards or default-workspace ownership", () => {
-  assert.deepEqual(normalizeWorkspaceRuns({
-    "C:\\Projects\\App": ["a", "b"], "\\\\?\\C:\\Projects\\App\\": ["b", "c"], default: ["foreign"],
-  }), { "c:/projects/app": ["a", "b", "c"] });
+  assert.deepEqual(index, { "//server/share/app": ["a", "b", "c"], "c:/": ["root", "more"] });
+  assert.deepEqual(normalizeWorkspaceRuns(index), index);
 });
 
 test("a Run has exactly one workspace even when cached in multiple workspaces", () => {
@@ -136,7 +155,7 @@ test("reordering and reload reconciliation preserve custom order and pinned conv
     { runId: "c1", repository: "/a", title: "C1" },
   ];
   assert.deepEqual(
-    workspaceRunsFromSummaries(summaries, {}, [], pinned, { "/a": ["c1", "c2", "c3"] }),
+    reconcileWorkspaceConversations(summaries, {}, new Set(), pinned, { "/a": ["c1", "c2", "c3"] }).runs,
     { "/a": ["c1", "fresh", "c2", "c3"] },
   );
 
@@ -152,4 +171,35 @@ test("reordering and reload reconciliation preserve custom order and pinned conv
     reorderSubset(projects, ["/p1", "/p2"], 1, 0, p => p.path).map(p => p.path),
     ["/p2", "/p1", "/p3"],
   );
+});
+
+test("workspace cards deduplicate aliases without changing explicit order or selection by recency", () => {
+  const project = (path: string, lastOpened: number, archived = false) => ({ id: path, path, name: path, branch: "", clean: true, lastOpened, archived });
+  const items = [project("C:\\", 1), project("c:/", 5), project("/Posix", 4), project("/posix", 3), project("/archived", 9, true)];
+  const ordered = orderProjects(items, ["/posix", "C:", "/Posix", "C:/"]);
+  assert.deepEqual(ordered.map(p => p.path), ["/archived", "/posix", "c:/", "/Posix"]);
+  assert.equal(selectWorkspaceProject(ordered, "/Posix")?.path, "/Posix");
+  assert.equal(selectWorkspaceProject(ordered, "/archived")?.path, "c:/");
+  assert.deepEqual(reorderSubset(items, ["c:/", "c:/", "/Posix"], 2, 0, p => workspaceKey(p.path)), items);
+  assert.deepEqual(reorderSubset(items, ["c:/", "/missing"], 1, 0, p => workspaceKey(p.path)), items);
+});
+
+test("pin, reorder, reload and removal use the same persisted UNC owner", () => {
+  const owner = "//server/share";
+  const summaries = ["fresh", "b", "a"].map(runId => ({ runId, repository: "\\\\Server\\Share", title: runId }));
+  const cached = normalizeWorkspaceRuns({ "//?/UNC/SERVER/Share": ["a", "damaged", "b"] });
+  const order = normalizeWorkspaceRuns({ "\\\\Server\\SHARE": ["a", "damaged", "b", "stale", "unowned"], "/elsewhere": ["a"] });
+  const unavailable = new Set(["damaged", "unowned"]);
+  const loaded = reconcileWorkspaceConversations(summaries, cached, unavailable, new Set(["a"]), order);
+  assert.deepEqual(loaded.runs, { [owner]: ["a", "fresh", "damaged", "b"] });
+  assert.deepEqual(loaded.runOrder, { [owner]: ["a", "damaged", "b", "unowned"] });
+  const pins = new Set(["a", "b"]);
+  const pinned = pinRunInWorkspace(loaded.runs, "b", "//Server/SHARE/", pins);
+  assert.deepEqual(pinned[owner], ["b", "a", "fresh", "damaged"]);
+  const reordered = reorderRunsInWorkspace(pinned, owner, pinned[owner], 3, 2, pins);
+  assert.deepEqual(reordered[owner], ["b", "a", "damaged", "fresh"]);
+  assert.deepEqual(reconcileWorkspaceConversations(summaries, reordered, unavailable, pins, reordered).runs, reordered);
+  assert.deepEqual(removeWorkspaceRuns({ ...reordered, "/elsewhere": ["before", "b", "damaged", "after"] }, new Set(["b"]), owner), {
+    "/elsewhere": ["before", "damaged", "after"],
+  }, "only backend-confirmed deletions are removed from other workspaces");
 });

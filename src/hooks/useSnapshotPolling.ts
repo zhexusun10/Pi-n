@@ -28,7 +28,8 @@ export function useSnapshotPolling(
   const versions = useRef(new Map<string, string>());
   const notifiedVersions = useRef(new Map<string, string>());
   const dirtyRuns = useRef(new Set<string>());
-  // A confirmed deletion outlives effect resubscriptions and stale Run indexes.
+  // Missing snapshots and unreadable bootstrap hints stay dormant until an
+  // authoritative summary or a successful open supplies their status.
   const missingRuns = useRef(new Set<string>());
   const phases = useRef(new Map<string, string>());
   const revisions = useRef(new Map<string, number>());
@@ -42,6 +43,16 @@ export function useSnapshotPolling(
   const workingRunIdsRef = useRef(new Set<string>());
   workingRunIdsRef.current = new Set(workingRunIds);
   const wakeRunRef = useRef<(id: string) => void>(() => {});
+  const suspendRunPolling = useCallback((id: string) => {
+    missingRuns.current.add(id);
+    revisions.current.set(id, (revisions.current.get(id) ?? 0) + 1);
+    phases.current.delete(id);
+    versions.current.delete(id);
+    activeRuns.current.delete(id);
+    writerRuns.current.delete(id);
+    notifiedVersions.current.delete(id);
+    dirtyRuns.current.delete(id);
+  }, []);
   const setBackendStatus = useCallback((status: { runId: string | null; phase: string | null } & Partial<Pick<Snapshot, "executions" | "mergers" | "nodes" | "resultExecution" | "planning">> & { hasActiveExecutions?: boolean }) => {
     if (!status.runId || !status.phase) return;
     missingRuns.current.delete(status.runId);
@@ -72,7 +83,10 @@ export function useSnapshotPolling(
     const ids = [...new Set([viewedRunId, ...runIds].filter(id => !!id && !id.startsWith("pending-")))];
     const retained = new Set(ids);
     for (const id of missingRuns.current) {
-      if (!retained.has(id)) missingRuns.current.delete(id);
+      if (!retained.has(id)) {
+        missingRuns.current.delete(id);
+        revisions.current.delete(id);
+      }
     }
     for (const id of dirtyRuns.current) {
       if (id && !retained.has(id)) dirtyRuns.current.delete(id);
@@ -199,13 +213,7 @@ export function useSnapshotPolling(
             if (error instanceof RunNotFoundError) {
               // Retire every poll source, not just its last push: an active or
               // viewed Run would otherwise still be selected by the watchdog.
-              missingRuns.current.add(id);
-              phases.current.delete(id);
-              versions.current.delete(id);
-              activeRuns.current.delete(id);
-              writerRuns.current.delete(id);
-              notifiedVersions.current.delete(id);
-              dirtyRuns.current.delete(id);
+              suspendRunPolling(id);
             } else if (requestedDirtyRuns.has(id) || notifiedVersions.current.has(id)) {
               dirtyRuns.current.add(id);
               retryDelay = 750;
@@ -289,11 +297,11 @@ export function useSnapshotPolling(
       if (wakeRunRef.current === wakeRun) wakeRunRef.current = () => {};
       unsubscribeSnapshot(); unsubscribeSettledOutput(); unsubscribeConnect(); foregroundPolling(); backgroundPolling(); abort.abort();
     };
-  }, [observeActivity, observeSnapshot, setSnapshot, runIds, viewedRunId, enabled]);
+  }, [observeActivity, observeSnapshot, setSnapshot, runIds, viewedRunId, enabled, suspendRunPolling]);
   // A phase/writer update changes cadence, not request ownership. Wake the
   // foreground without aborting either lane's requests or resetting its timer.
   useEffect(() => {
     if (enabled) wakeRunRef.current(viewedRunId);
   }, [viewedRunId, viewedPhase, viewedHasActiveExecutions, enabled]);
-  return setBackendStatus;
+  return { setBackendStatus, suspendRunPolling };
 }

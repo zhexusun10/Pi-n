@@ -82,12 +82,14 @@ import {
   normalizeWorkspacePath,
   orderProjects,
   pinRunInWorkspace,
+  reconcileWorkspaceConversations,
+  removeWorkspaceRuns,
   reorderRunsInWorkspace,
   reorderSubset,
+  selectWorkspaceProject,
   snapshotBelongsToWorkspace,
   unpinRunInWorkspace,
   workspaceKey,
-  workspaceRunsFromSummaries,
 } from "./services/workspaceConversations";
 import { landingDraftKey, loadLandingDraft, saveLandingDraft, clearLandingDraft } from "./services/landingDraft";
 import { applyAccentColor, useAccentColor, useCompletionNotifications, useCompletionNotificationSound, useLandingBackground } from "./services/displayPreferences";
@@ -146,27 +148,14 @@ export default function App() {
     applyAccentColor(accentColor);
   }, [accentColor]);
   useEffect(() => {
-    if (typeof document === "undefined" || typeof window === "undefined") return;
-    const desktop = isTauriDesktop();
-    const sync = (blurred?: boolean) => {
-      const inactive = document.hidden || (desktop && (blurred ?? !document.hasFocus()));
-      document.documentElement.classList.toggle("window-inactive", inactive);
+    if (typeof document === "undefined") return;
+    const syncVisibility = () => {
+      document.documentElement.classList.toggle("window-inactive", document.hidden);
     };
-    sync();
-    const onVisibility = () => sync();
-    const onBlur = () => sync(true);
-    const onFocus = () => sync(false);
-    document.addEventListener("visibilitychange", onVisibility);
-    if (desktop) {
-      window.addEventListener("blur", onBlur);
-      window.addEventListener("focus", onFocus);
-    }
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
     return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      if (desktop) {
-        window.removeEventListener("blur", onBlur);
-        window.removeEventListener("focus", onFocus);
-      }
+      document.removeEventListener("visibilitychange", syncVisibility);
       document.documentElement.classList.remove("window-inactive");
     };
   }, []);
@@ -184,12 +173,8 @@ export default function App() {
     if (parsed) {
       initialConfig = { ...initialConfig, ...parsed, model: "", maxFeedback: normalizeMaxFeedback(parsed.maxFeedback) };
     }
-    const list = readStorageJson(STORAGE_KEYS.projects);
-    if (Array.isArray(list) && list.length > 0) {
-      const sorted = [...list].filter((p) => !p.archived).sort((a, b) => (b.lastOpened || 0) - (a.lastOpened || 0));
-      const lastWorkspace = workspaceKey(readStorageString(STORAGE_KEYS.lastWorkspace) ?? "");
-      const project = sorted.find(p => workspaceKey(p.path) === lastWorkspace) ?? sorted[0];
-      initialConfig.repository = project ? normalizeWorkspacePath(project.path) : "";
+    if (projects.length) {
+      initialConfig.repository = selectWorkspaceProject(projects, readStorageString(STORAGE_KEYS.lastWorkspace) ?? "")?.path ?? "";
     }
     return {
       ...initialConfig,
@@ -331,7 +316,7 @@ export default function App() {
     markSnapshotRead,
     clearRunUnread,
     observeRunSnapshot: observeIndicatorSnapshot,
-    observeRunSummary,
+    observeRunSummaries,
     beginLocalWork,
     endLocalWork,
     transferLocalWork,
@@ -527,7 +512,8 @@ export default function App() {
     setActivities(previous => {
       const current = previous[runId];
       if (current && current.length === activity.length && current.every((item, index) =>
-        item.kind === activity[index].kind && item.nodes.join("\u0000") === activity[index].nodes.join("\u0000"))) {
+        item.kind === activity[index].kind && item.phase === activity[index].phase &&
+        item.nodes.join("\u0000") === activity[index].nodes.join("\u0000"))) {
         return previous;
       }
       return { ...previous, [runId]: activity };
@@ -553,8 +539,10 @@ export default function App() {
 
   const syncWorkspaceRunOrder = (owner: string, ids: readonly string[], force = false) => {
     if (!owner) return;
-    if (!force && !workspaceRunOrderRef.current[owner]) return;
+    const previous = workspaceRunOrderRef.current[owner];
+    if (!force && !previous) return;
     const durable = ids.filter(id => !id.startsWith("pending-"));
+    if (previous?.length === durable.length && previous.every((id, idx) => id === durable[idx])) return;
     const next = { ...workspaceRunOrderRef.current, [owner]: durable };
     workspaceRunOrderRef.current = next;
     writeStorageJson(STORAGE_KEYS.workspaceRunOrder, next);
@@ -581,6 +569,7 @@ export default function App() {
     const pinnedSet = new Set(Object.keys(pinnedRunsRef.current));
     setWorkspaceRuns((prev) => {
       const updated = bindRunToWorkspace(prev, newId, repository, oldId, pinnedSet);
+      if (updated === prev) return prev;
       writeStorageJson(STORAGE_KEYS.workspaceRuns, updated);
       const owner = workspaceKey(repository);
       if (owner && updated[owner]) syncWorkspaceRunOrder(owner, updated[owner]);
@@ -631,12 +620,10 @@ export default function App() {
   };
 
   const removeProvisionalRunId = (provisionalId: string, failureSummary?: PlanningSummary) => {
+    const removed = new Set([provisionalId]);
     setWorkspaceRuns((prev) => {
-      const updated: Record<string, string[]> = {};
-      for (const [repo, list] of Object.entries(prev)) {
-        updated[repo] = list.filter((id) => id !== provisionalId);
-      }
-      writeStorageJson(STORAGE_KEYS.workspaceRuns, updated);
+      const updated = removeWorkspaceRuns(prev, removed);
+      if (updated !== prev) writeStorageJson(STORAGE_KEYS.workspaceRuns, updated);
       return updated;
     });
 
@@ -799,7 +786,7 @@ export default function App() {
     () => (activeNotificationRunIdsKey ? activeNotificationRunIdsKey.split("\u0000") : []),
     [activeNotificationRunIdsKey],
   );
-  const setBackendStatus = useSnapshotPolling(setState, observePolledSnapshot, observeActivity, allRunIds, state.runId, state.phase, hasActiveExecutions,
+  const { setBackendStatus, suspendRunPolling } = useSnapshotPolling(setState, observePolledSnapshot, observeActivity, allRunIds, state.runId, state.phase, hasActiveExecutions,
     // While a live Planner SSE stream owns this Run's draft topology, durable
     // snapshot polls must not clobber the incrementally assembled graph.
     isPlanning && plannerStream.runId && !plannerStream.runId.startsWith("pending-") ? plannerStream.runId : "",
@@ -1141,37 +1128,22 @@ export default function App() {
     if (data.hostPreflight !== undefined) setHostPreflight(data.hostPreflight ?? null);
 
     const storedProjects = readStorageJson(STORAGE_KEYS.projects);
-    const storedWorkspaceRuns = data.unavailableConversationIds?.length ? readStorageJson(STORAGE_KEYS.workspaceRuns) : null;
-    const storedWorkspaceRunOrder = readStorageJson(STORAGE_KEYS.workspaceRunOrder) ?? {};
-    workspaceRunOrderRef.current = storedWorkspaceRunOrder;
     const storedArchivedRuns = readStorageJson(STORAGE_KEYS.archivedRuns) ?? [];
     const storedArchivedRunSet = new Set(storedArchivedRuns);
-    setArchivedRunIds(storedArchivedRuns);
     const storedPinnedRuns = readStorageJson(STORAGE_KEYS.pinnedRuns) ?? {};
-    const storedPinnedRunSet = new Set(Object.keys(storedPinnedRuns));
-    pinnedRunsRef.current = storedPinnedRuns;
-    setPinnedRuns(storedPinnedRuns);
-    const storedProjectOrder = readStorageJson(STORAGE_KEYS.projectOrder);
 
     let activeRepo = "";
     let activeInfo: WorkspaceDirectory | null = null;
 
-    if (storedProjects !== null && storedProjects.length > 0) {
-      const byLastOpened = [...storedProjects].sort((a, b) => (b.lastOpened || 0) - (a.lastOpened || 0));
-      const ordered = orderProjects(storedProjects, storedProjectOrder);
-      const lastWorkspace = workspaceKey(readStorageString(STORAGE_KEYS.lastWorkspace) ?? "");
-      const latestProj = byLastOpened.find(p => !p.archived && workspaceKey(p.path) === lastWorkspace)
-        ?? byLastOpened.find(p => !p.archived);
+    if (storedProjects !== null) {
+      const ordered = orderProjects(storedProjects, readStorageJson(STORAGE_KEYS.projectOrder));
+      const latestProj = selectWorkspaceProject(ordered, readStorageString(STORAGE_KEYS.lastWorkspace) ?? "");
+      setProjects(ordered);
       if (latestProj) {
         activeRepo = latestProj.path;
         activeInfo = { name: latestProj.name, path: latestProj.path };
-        setProjects(ordered);
-      } else {
-        setProjects(ordered);
-        activeRepo = "";
-        activeInfo = null;
       }
-    } else if (storedProjects === null && data.repositoryInfo) {
+    } else if (data.repositoryInfo) {
       const info = { ...data.repositoryInfo, path: normalizeWorkspacePath(data.repositoryInfo.path) };
       const item: ProjectItem = {
         id: info.path,
@@ -1185,7 +1157,7 @@ export default function App() {
       writeStorageJson(STORAGE_KEYS.projects, [item]);
       activeRepo = info.path;
       activeInfo = info;
-    } else if (storedProjects === null && data.config.repository) {
+    } else if (data.config.repository) {
       // Metadata bootstrap intentionally does no Git discovery. Seed only the
       // configured workspace identity; its status is checked asynchronously.
       activeRepo = normalizeWorkspacePath(data.config.repository);
@@ -1264,41 +1236,46 @@ export default function App() {
     if (data.conversations) {
       // One lightweight authoritative read replaces N history replays. Empty
       // titles are resolved too; never fetch a snapshot just to label a card.
-      const summaries = data.conversations.filter(item => !deletedRunIdsRef.current.has(item.runId));
-      indexedRuns = workspaceRunsFromSummaries(
-        summaries,
-        storedWorkspaceRuns || {},
-        data.unavailableConversationIds,
-        storedPinnedRunSet,
-        storedWorkspaceRunOrder,
+      const notDeleted = (id: string) => !deletedRunIdsRef.current.has(id);
+      const unavailable = new Set(data.unavailableConversationIds?.filter(notDeleted));
+      const storedOrder = readStorageJson(STORAGE_KEYS.workspaceRunOrder) ?? {};
+      const { runs, runOrder, acceptedSummaries, retainedUnavailable } = reconcileWorkspaceConversations(
+        data.conversations.filter(item => notDeleted(item.runId)),
+        unavailable.size ? readStorageJson(STORAGE_KEYS.workspaceRuns) ?? {} : {},
+        unavailable,
+        new Set(Object.keys(storedPinnedRuns).filter(id => !storedArchivedRunSet.has(id))),
+        storedOrder,
       );
-      // Seed the poller before enabling/rendering the indexed Runs. Settled
-      // cards never need a snapshot just to discover their phase; live and
-      // standalone-Merger work remain covered by the SSE watchdog.
-      for (const summary of summaries) {
-        if (summary.phase) setBackendStatus({ ...summary, phase: summary.phase });
-        observeRunSummary(summary);
-      }
-      setWorkspaceRuns(indexedRuns);
-      setRunLabels(previous => {
-        const next = { ...previous };
-        for (const item of summaries) next[item.runId] = truncateRunLabel(item.title);
-        writeStorageJson(STORAGE_KEYS.runLabels, next);
-        return next;
-      });
-      setRunModes(previous => {
-        const next = { ...previous };
-        for (const item of summaries) {
-          if (item.planType === "serial" || item.planType === "graph") next[item.runId] = item.planType;
+      indexedRuns = runs;
+      workspaceRunOrderRef.current = runOrder;
+      if (runOrder !== storedOrder) writeStorageJson(STORAGE_KEYS.workspaceRunOrder, runOrder);
+      const labels: Record<string, string> = {};
+      const modes: Record<string, PlanMode> = {};
+      if (retainedUnavailable.length) {
+        const cachedLabels = readStorageJson(STORAGE_KEYS.runLabels);
+        const cachedModes = readStorageJson(STORAGE_KEYS.runModes);
+        for (const id of retainedUnavailable) {
+          suspendRunPolling(id);
+          labels[id] = cachedLabels?.[id] ?? "";
+          const mode = cachedModes?.[id];
+          if (mode) modes[id] = mode;
         }
-        writeStorageJson(STORAGE_KEYS.runModes, next);
-        return next;
-      });
+      }
+      // Only the summary that established the card's ownership may seed its
+      // metadata. Cached hints never supply a phase or start the poller.
+      for (const summary of acceptedSummaries.values()) {
+        labels[summary.runId] = truncateRunLabel(summary.title);
+        if (summary.planType === "serial" || summary.planType === "graph") modes[summary.runId] = summary.planType;
+        if (summary.phase) setBackendStatus({ ...summary, phase: summary.phase });
+      }
+      observeRunSummaries(acceptedSummaries);
+      setWorkspaceRuns(indexedRuns);
+      setRunLabels(labels);
+      setRunModes(modes);
       writeStorageJson(STORAGE_KEYS.workspaceRuns, indexedRuns);
-      const knownIds = new Set([
-        ...Object.values(indexedRuns).flat(),
-        ...(data.unavailableConversationIds ?? []),
-      ]);
+      writeStorageJson(STORAGE_KEYS.runLabels, labels);
+      writeStorageJson(STORAGE_KEYS.runModes, modes);
+      const knownIds = new Set([...acceptedSummaries.keys(), ...unavailable]);
       const prunedArchivedRuns = storedArchivedRuns.filter(id => knownIds.has(id));
       if (prunedArchivedRuns.length !== storedArchivedRuns.length) {
         writeStorageJson(STORAGE_KEYS.archivedRuns, prunedArchivedRuns);
@@ -1315,17 +1292,6 @@ export default function App() {
       }
       pinnedRunsRef.current = prunedPinnedRuns;
       setPinnedRuns(prunedPinnedRuns);
-      const prunedRunOrder: Record<string, string[]> = {};
-      let runOrderChanged = false;
-      for (const [repo, ids] of Object.entries(storedWorkspaceRunOrder)) {
-        const filtered = ids.filter(id => knownIds.has(id));
-        if (filtered.length > 0) prunedRunOrder[repo] = filtered;
-        if (filtered.length !== ids.length) runOrderChanged = true;
-      }
-      if (runOrderChanged) {
-        writeStorageJson(STORAGE_KEYS.workspaceRunOrder, prunedRunOrder);
-      }
-      workspaceRunOrderRef.current = prunedRunOrder;
       setIsSidebarReady(true);
       if (data.snapshot.runId) setBackendStatus(data.snapshot);
     } else {
@@ -1422,13 +1388,13 @@ export default function App() {
             clean: false,
             lastOpened: Date.now(),
           };
+          const openedKey = workspaceKey(normalizedPath);
           setProjects((prev) => {
-            const next = [item, ...prev.filter((p) => workspaceKey(p.path) !== workspaceKey(normalizedPath))];
+            const next = [item, ...prev.filter((p) => workspaceKey(p.path) !== openedKey)];
             writeStorageJson(STORAGE_KEYS.projects, next);
             const savedOrder = readStorageJson(STORAGE_KEYS.projectOrder);
-            if (savedOrder && savedOrder.length > 0) {
-              const openedKey = workspaceKey(normalizedPath);
-              writeStorageJson(STORAGE_KEYS.projectOrder, [openedKey, ...savedOrder.filter(k => workspaceKey(k) !== openedKey)]);
+            if (savedOrder?.length) {
+              writeStorageJson(STORAGE_KEYS.projectOrder, next.map(p => workspaceKey(p.path)));
             }
             return next;
           });
@@ -1452,24 +1418,26 @@ export default function App() {
   };
 
   const handleSelectProject = (proj: ProjectItem) => {
-    if (workspaceKey(config.repository) === workspaceKey(proj.path)) return;
-    detachForeground(proj.path);
+    const key = workspaceKey(proj.path);
+    if (currentRepoPath === key) return;
+    const path = normalizeWorkspacePath(proj.path);
+    detachForeground(path);
     // Switching workspaces always lands on the home view. The workspace's
     // conversations stay available in the sidebar, but the newest one is not
     // opened automatically; the user starts from a fresh conversation.
     setConfig(prev => applyModelConfig(
-      { ...prev, repository: normalizeWorkspacePath(proj.path) }, defaultSettings));
-    setRepoInfo({ name: proj.name, path: normalizeWorkspacePath(proj.path) });
+      { ...prev, repository: path }, defaultSettings));
+    setRepoInfo({ name: proj.name, path });
     setState(emptySnapshot);
     setRouteType("undecided");
     setPlannerStream(initialPlannerStream);
     setGoal("");
-    setLandingGoal(loadLandingDraft(normalizeWorkspacePath(proj.path)));
+    setLandingGoal(loadLandingDraft(path));
     setSelected("");
     setError("");
     resetSessionMessages();
     setProjects(previous => {
-      const next = previous.map(project => workspaceKey(project.path) === workspaceKey(proj.path)
+      const next = previous.map(project => workspaceKey(project.path) === key
         ? { ...project, lastOpened: Date.now() } : project);
       writeStorageJson(STORAGE_KEYS.projects, next);
       return next;
@@ -1536,8 +1504,9 @@ export default function App() {
           throw new Error(t("工作区仍有正在进行的任务，请先停止并等待结束。"));
         }
         // Do not remove browser indexes until the backend commits the entire
-        // workspace deletion, including conversations absent from this browser.
-        const deletedIds = new Set([...indexedIds, ...await runtimeService.deleteWorkspace(pathToRemove)]);
+        // workspace deletion. Local hints may be stale; only the returned IDs
+        // are known to be deleted (including ones absent from this browser).
+        const deletedIds = new Set(await runtimeService.deleteWorkspace(pathToRemove));
         deletedIds.forEach(id => {
           deletedRunIdsRef.current.add(id);
           messagesByRunRef.current.delete(id);
@@ -1558,25 +1527,12 @@ export default function App() {
           return remaining;
         });
         setWorkspaceRuns((prev) => {
-          const copy: Record<string, string[]> = {};
-          for (const [repo, ids] of Object.entries(prev)) {
-            if (repo !== key) copy[repo] = ids.filter(id => !deletedIds.has(id));
-          }
-          writeStorageJson(STORAGE_KEYS.workspaceRuns, copy);
-          return copy;
+          const next = removeWorkspaceRuns(prev, deletedIds, key);
+          if (next !== prev) writeStorageJson(STORAGE_KEYS.workspaceRuns, next);
+          return next;
         });
-        const nextRunOrder: Record<string, string[]> = {};
-        let runOrderModified = false;
-        for (const [repo, ids] of Object.entries(workspaceRunOrderRef.current)) {
-          if (repo === key) {
-            runOrderModified = true;
-            continue;
-          }
-          const filtered = ids.filter(id => !deletedIds.has(id));
-          if (filtered.length !== ids.length) runOrderModified = true;
-          if (filtered.length > 0) nextRunOrder[repo] = filtered;
-        }
-        if (runOrderModified) {
+        const nextRunOrder = removeWorkspaceRuns(workspaceRunOrderRef.current, deletedIds, key);
+        if (nextRunOrder !== workspaceRunOrderRef.current) {
           workspaceRunOrderRef.current = nextRunOrder;
           writeStorageJson(STORAGE_KEYS.workspaceRunOrder, nextRunOrder);
         }
@@ -1637,13 +1593,11 @@ export default function App() {
       delete copy[runIdToDelete];
       return copy;
     });
+    const deletedIds = new Set([runIdToDelete]);
     setWorkspaceRuns((prev) => {
-      const copy: Record<string, string[]> = {};
-      for (const [repo, idList] of Object.entries(prev)) {
-        copy[repo] = idList.filter((id) => id !== runIdToDelete);
-      }
-      writeStorageJson(STORAGE_KEYS.workspaceRuns, copy);
-      return copy;
+      const next = removeWorkspaceRuns(prev, deletedIds);
+      if (next !== prev) writeStorageJson(STORAGE_KEYS.workspaceRuns, next);
+      return next;
     });
     setRunLabels((prev) => {
       const copy = { ...prev };
@@ -1672,14 +1626,8 @@ export default function App() {
       writeStorageJson(STORAGE_KEYS.pinnedRuns, next);
       return next;
     });
-    const nextRunOrder: Record<string, string[]> = {};
-    let runOrderChanged = false;
-    for (const [repo, idList] of Object.entries(workspaceRunOrderRef.current)) {
-      const filtered = idList.filter(id => id !== runIdToDelete);
-      if (filtered.length !== idList.length) runOrderChanged = true;
-      if (filtered.length > 0) nextRunOrder[repo] = filtered;
-    }
-    if (runOrderChanged) {
+    const nextRunOrder = removeWorkspaceRuns(workspaceRunOrderRef.current, deletedIds);
+    if (nextRunOrder !== workspaceRunOrderRef.current) {
       workspaceRunOrderRef.current = nextRunOrder;
       writeStorageJson(STORAGE_KEYS.workspaceRunOrder, nextRunOrder);
     }
@@ -1815,7 +1763,7 @@ export default function App() {
   };
 
   const handleReorderRuns = (visibleRunIds: string[], fromIndex: number, toIndex: number) => {
-    const owner = workspaceKey(config.repository);
+    const owner = currentRepoPath;
     if (!owner || fromIndex === toIndex) return;
     const pinnedSet = new Set(Object.keys(pinnedRunsRef.current));
     setWorkspaceRuns((prev) => {
@@ -3594,6 +3542,7 @@ export default function App() {
           (latest.events.at(-1)?.sequence ?? 0) > (snapshot.events.at(-1)?.sequence ?? 0)) {
           snapshot = latest;
         }
+        setBackendStatus(snapshot);
         setState(snapshot);
         markSnapshotRead(snapshot);
         syncRunLabelFromSnapshot(snapshot);
