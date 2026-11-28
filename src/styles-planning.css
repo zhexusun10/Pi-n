@@ -56,24 +56,24 @@
     margin-left: var(--conversation-content-start-margin-left, 0px);
   }
   to {
-    margin-left: 0px;
+    margin-left: var(--conversation-content-end-margin-left, 0px);
   }
 }
 
-.conversation-pane[data-content-width-locking="true"] .chat-messages-stream,
-.conversation-pane[data-content-width-locking="true"] .initial-query-scroll>div:not(.chat-messages-stream),
-.conversation-pane[data-content-width-locking="true"] .plan-summary-card,
-.conversation-pane[data-content-width-locking="true"] .planning-error-notice {
-  margin-left: 0px;
+.conversation-pane[data-content-width-locking] .initial-query-scroll > div {
+  margin-left: 0;
   margin-right: auto;
   animation: conversation-content-slide-left 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* The scroller clips the final-width column as the closing pane reveals it. */
+.conversation-pane[data-content-width-locking="closing"] .initial-query-scroll > div {
+  width: var(--conversation-content-max-width);
+  --conversation-content-end-margin-left: max(0px, calc((100% - var(--conversation-content-max-width)) / 2));
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .conversation-pane[data-content-width-locking="true"] .chat-messages-stream,
-  .conversation-pane[data-content-width-locking="true"] .initial-query-scroll>div:not(.chat-messages-stream),
-  .conversation-pane[data-content-width-locking="true"] .plan-summary-card,
-  .conversation-pane[data-content-width-locking="true"] .planning-error-notice {
+  .conversation-pane[data-content-width-locking] .initial-query-scroll > div {
     animation: none;
   }
 }

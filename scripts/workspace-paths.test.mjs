@@ -41,7 +41,13 @@ test('literal shell mapping preserves quoting, external paths and opaque content
     assert.equal(samePath(sourceLink, source), true);
     assert.equal(pathKey(sourceLink), pathKey(source));
     const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+    const comment = `# don't rewrite ${source}/marker or <<EOF`;
+    assert.equal(paths.command(`: ${comment}\ncat ${source}/marker`), `: ${comment}\ncat ${quote(workspace + '/marker')}`);
     for (const command of [
+      `${comment}\ncat ${source}/mark*`,
+      `: 'quoted # hash' word#hash;${comment}\ncat ${source}/marker`,
+      `: \${value:-some #tag}; cat ${source}/marker`,
+      `: \${value:-$( : # nested comment\nprintf ok) #tag}; cat ${source}/marker`,
       `cat ${source}/marker`,
       `cat < ${source}/marker`,
       `cat ${source}/mark*`,

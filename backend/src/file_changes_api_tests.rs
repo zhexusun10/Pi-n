@@ -703,6 +703,19 @@ fn get_file_diff_returns_unified_hunks_untracked_files_and_rejects_traversal() {
     assert_eq!(added["lines"][0]["kind"], "added");
     assert_eq!(added["lines"][0]["text"], "pub fn extra() {}");
 
+    #[cfg(unix)]
+    for name in ["src\\added.rs", "src/added.rs "] {
+        fs::write(repo.join(name), "literal filename\n").unwrap();
+        let diff = get_file_diff(
+            &serde_json::json!({"runId": run, "path": name, "status": "added", "executionIds": ["exec-1"]}),
+            &service,
+        )
+        .unwrap();
+        assert_eq!(diff["lines"][0]["text"], "literal filename", "{name:?}");
+        assert_eq!(diff["path"], name);
+        assert_eq!(resolve_open_file_target(std::slice::from_ref(&repo), name).unwrap(), repo.join(name).canonicalize().unwrap());
+    }
+
     let binary = get_file_diff(
         &serde_json::json!({ "runId": run, "path": "src/blob.bin", "status": "added", "executionIds": ["exec-1"] }),
         &service,

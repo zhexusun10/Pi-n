@@ -2686,10 +2686,9 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     if (showRightPane) focusGraphPaneToggle(graphResizerRef.current);
   }, [showRightPane, focusGraphPaneToggle]);
 
-  // When opening a right pane (e.g. File Changes or Graph), lock the
-  // conversation text column to its exact final split width on frame 0 so
-  // paragraphs wrap once before paint and glide smoothly left instead of
-  // continuously reflowing on every animation frame.
+  // When opening or closing a right pane (e.g. File Changes or Graph), lock
+  // the conversation text column so paragraphs reflow only at the settled
+  // geometry instead of on every width-transition frame.
   const conversationPaneRef = useRef<HTMLDivElement>(null);
   const prevPaneTransitionRef = useRef<{ runKey: string; showRightPane: boolean }>({
     runKey: currentRunKey,
@@ -2716,7 +2715,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
   useLayoutEffect(() => {
     const prev = prevPaneTransitionRef.current;
     prevPaneTransitionRef.current = { runKey: currentRunKey, showRightPane };
-    if (prev.runKey !== currentRunKey || !showRightPane || prev.showRightPane || reduceMotion || isResizing) {
+    if (prev.runKey !== currentRunKey || prev.showRightPane === showRightPane || reduceMotion || isResizing) {
       releaseContentWidthLock();
       return;
     }
@@ -2727,19 +2726,19 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     const wbWidth = wb.clientWidth;
     if (wbWidth <= 720) return;
 
-    const targetPaneWidth = Math.max(
-      280,
-      Math.min(wbWidth * splitRatio, wbWidth * 0.85, wbWidth - 320),
-    );
+    const targetPaneWidth = showRightPane
+      ? Math.max(280, Math.min(wbWidth * splitRatio, wbWidth * 0.85, wbWidth - 320))
+      : wbWidth;
     const paneRect = pane.getBoundingClientRect();
     const scrollStyle = getComputedStyle(scroll);
     const padX = (parseFloat(scrollStyle.paddingLeft) || 0) + (parseFloat(scrollStyle.paddingRight) || 0);
     const currentInnerWidth = scroll.clientWidth - padX;
     const totalInset = Math.max(0, paneRect.width - currentInnerWidth);
+    const stream = scroll.querySelector<HTMLElement>(".chat-messages-stream");
+    if (!stream) return;
     const targetContentWidth = Math.min(860, Math.max(200, Math.round((targetPaneWidth - totalInset) * 100) / 100));
-    const currentEffectiveWidth = Math.min(860, currentInnerWidth);
-    if (targetContentWidth >= currentEffectiveWidth - 1) return;
-    const startMarginLeft = Math.max(0, Math.round(((currentInnerWidth - currentEffectiveWidth) / 2) * 100) / 100);
+    if (!contentWidthLockCleanupRef.current && Math.abs(targetContentWidth - stream.getBoundingClientRect().width) <= 1) return;
+    const startMarginLeft = parseFloat(getComputedStyle(stream).marginLeft) || 0;
 
     const distanceFromBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
     const pinBottom = distanceFromBottom <= 4
@@ -2771,12 +2770,11 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
       }
     }
 
-    // Lock the column to its final split width and glide its left margin from
-    // the pre-open left edge to 0px in lockstep with the pane's width curve,
-    // so `margin: auto` never teleports the column rightward on frame 0.
+    // A quick reversal takes ownership of the previous transition's cleanup.
+    contentWidthLockCleanupRef.current?.();
     pane.style.setProperty("--conversation-content-max-width", `${targetContentWidth}px`);
     pane.style.setProperty("--conversation-content-start-margin-left", `${startMarginLeft}px`);
-    pane.dataset.contentWidthLocking = "true";
+    pane.dataset.contentWidthLocking = showRightPane ? "opening" : "closing";
 
     if (pinBottom) {
       scroll.scrollTop = scroll.scrollHeight;

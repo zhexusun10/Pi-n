@@ -3,7 +3,8 @@
 //! A bash transcript can only say that a command *named* a path (`rm x`,
 //! `sed -i … x`, `cat > x`). Whether the path changed is a property of the
 //! tree, so these rows are checked against the execution's Git baseline (its
-//! `before` snapshot, or the real `HEAD` for Serial/source-direct work):
+//! `before` snapshot, or the physical checkout's start commit for Direct work).
+//! Cold logs without a recorded start commit fall back to the checkout's `HEAD`.
 //!
 //! - a bash `rm` stays only if Git still sees a difference (a temporary file
 //!   that was created and removed, or an ignored cache, leaves no row);
@@ -54,10 +55,12 @@ pub struct VerifyTarget {
     pub root: PathBuf,
     /// The execution's baseline commit; empty for Serial/source-direct work.
     pub before: String,
+    /// Physical checkout OID recorded when a source-direct execution started.
+    pub working_tree_base: Option<String>,
     pub after: Option<String>,
 }
 
-pub(super) fn target_for(exec: &Execution, repository: &Path) -> VerifyTarget {
+pub(super) fn target_for(run: &str, exec: &Execution, repository: &Path) -> VerifyTarget {
     let worktree = PathBuf::from(&exec.worktree);
     VerifyTarget {
         execution_id: exec.id.clone(),
@@ -67,6 +70,11 @@ pub(super) fn target_for(exec: &Execution, repository: &Path) -> VerifyTarget {
             repository.to_path_buf()
         },
         before: exec.before.clone(),
+        working_tree_base: if exec.before.is_empty() {
+            super::direct_baseline(run, &exec.id)
+        } else {
+            None
+        },
         after: exec.after.clone().filter(|sha| !sha.is_empty()),
     }
 }
@@ -76,6 +84,7 @@ fn fallback_target(repository: &Path) -> VerifyTarget {
         execution_id: String::new(),
         root: repository.to_path_buf(),
         before: String::new(),
+        working_tree_base: None,
         after: None,
     }
 }
@@ -83,7 +92,7 @@ fn fallback_target(repository: &Path) -> VerifyTarget {
 /// Rows that are still a bash claim rather than Git-confirmed or frozen.
 pub(super) fn is_unverified(item: &FileChangeItem) -> bool {
     is_candidate(item)
-        || (item.source.as_deref() == Some("bash")
+        || (matches!(item.source.as_deref(), Some("bash" | "bash-delta"))
             && item.status == "deleted"
             && item.old_path.is_none())
 }
@@ -133,7 +142,7 @@ fn within_deadline<T: Send + 'static>(
     }
 }
 
-type LiveKey = (PathBuf, String, Option<String>, Vec<String>);
+type LiveKey = (PathBuf, String, Option<String>, Vec<String>, Option<String>);
 type LiveEntries = Vec<(Instant, LiveKey, PathBaseline)>;
 static LIVE: OnceLock<Mutex<LiveEntries>> = OnceLock::new();
 static IN_FLIGHT_OR_BACKOFF: OnceLock<Mutex<HashMap<LiveKey, Instant>>> = OnceLock::new();
@@ -164,6 +173,7 @@ fn baseline_for(target: &VerifyTarget, paths: &[String], mode: Mode) -> Baseline
         target.before.clone(),
         target.after.clone(),
         paths.to_vec(),
+        target.working_tree_base.clone(),
     );
     if mode == Mode::Live {
         if let Some(baseline) = live_cached(&key) {
@@ -181,7 +191,7 @@ fn baseline_for(target: &VerifyTarget, paths: &[String], mode: Mode) -> Baseline
     }
     let owned = key.clone();
     let timed_result = within_deadline(BASELINE_DEADLINE, move || {
-        path_baseline(&owned.0, &owned.1, owned.2.as_deref(), &owned.3)
+        path_baseline(&owned.0, &owned.1, owned.2.as_deref(), &owned.3, owned.4.as_deref())
     });
     if mode == Mode::Live {
         if let Ok(mut guard) = IN_FLIGHT_OR_BACKOFF.get_or_init(Default::default).lock() {
@@ -253,7 +263,7 @@ fn verify_inner(
     let mut deletions: HashMap<usize, Vec<String>> = HashMap::new();
     let mut leads: HashMap<usize, Vec<String>> = HashMap::new();
     for item in files.iter().filter(|item| is_unverified(item)) {
-        let bucket = if is_candidate(item) {
+        let bucket = if item.status != "deleted" {
             &mut leads
         } else {
             &mut deletions
@@ -317,11 +327,22 @@ fn verify_inner(
             }
             continue;
         };
+        // A failed move can name a pre-existing untracked destination. Only
+        // attribute that side when Git also confirms removal at the source.
+        if item.source.as_deref() == Some("bash-move-target") && !item.old_path.as_ref().is_some_and(|old| {
+            baseline.changes.iter().any(|(path, change)| covers(old, path) && change.status == "deleted")
+        }) {
+            continue;
+        }
         let running = item.is_running && mode == Mode::Live;
         for (path, change) in baseline
             .changes
             .iter()
-            .filter(|(path, _)| covers(&item.path, path))
+            .filter(|(path, change)| covers(&item.path, path) && match item.source.as_deref() {
+                Some("bash-delete-candidate") => change.status == "deleted",
+                Some("bash-move-target") => change.status != "deleted",
+                _ => true,
+            })
         {
             let mut row = change.clone();
             row.path = path.clone();
@@ -330,6 +351,9 @@ fn verify_inner(
             row.execution_ids = item.execution_ids.clone();
             row.is_running = running;
             verified.push(row);
+        }
+        if item.source.as_deref() == Some("bash-delete-candidate") {
+            continue;
         }
         for path in baseline
             .untracked
@@ -392,7 +416,7 @@ pub fn verify_snapshot_changes(summary: FileChangeSummary, state: &Snapshot) -> 
         .executions
         .iter()
         .chain(state.mergers.iter())
-        .map(|exec| target_for(exec, &repository))
+        .map(|exec| target_for(&state.run_id, exec, &repository))
         .collect();
     verify_bash_changes(summary, &targets, &fallback_target(&repository))
 }
@@ -441,7 +465,7 @@ pub(super) fn freeze_execution(run: &str, exec: &Execution, repository: &str) {
         (log.clone(), guard.log_token(&key))
     };
     let repository = Path::new(repository);
-    let target = target_for(exec, repository);
+    let target = target_for(run, exec, repository);
     let Some(frozen) = verify_inner(
         summary,
         std::slice::from_ref(&target),
@@ -517,6 +541,7 @@ mod tests {
             execution_id: "exec".into(),
             root: root.to_path_buf(),
             before: String::new(),
+            working_tree_base: None,
             after: None,
         }
     }
@@ -692,6 +717,72 @@ mod tests {
     }
 
     #[test]
+    fn batched_direct_bash_changes_survive_commit_before_settlement_and_first_read() {
+        let temp = repo();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        let mut exec = settled_execution("exec", root);
+        exec.status = "running".into();
+        super::super::record_execution_start(&run, &exec, work);
+        let data = tempfile::tempdir().unwrap();
+        // A sibling may checkpoint the Run before this execution emits its first tool.
+        super::super::persist_run(data.path(), &run).unwrap();
+        super::super::invalidate_run(&run);
+        super::super::hydrate_run(data.path(), &run);
+        fs::write(root.join("src/tracked.css"), "a\nB\nc\n").unwrap();
+        fs::remove_file(root.join("src/removed.ts")).unwrap();
+        git(root, &["commit", "-qam", "agent changes"]);
+        let log = bash_lines("batch", "echo B > src/tracked.css; rm src/removed.ts; false", 1);
+        super::super::update_from_log_chunk(&run, "exec", "task", work, work, &log, true);
+        exec.status = "completed".into();
+        super::super::settle_execution(&run, &exec, work);
+        // A later checkout even restores the original bytes before the first read.
+        git(root, &["checkout", "HEAD^", "--", "src"]);
+        super::super::persist_run(data.path(), &run).unwrap();
+        super::super::invalidate_run(&run);
+        super::super::hydrate_run(data.path(), &run);
+        assert_eq!(rows(&super::super::get_cached_execution_changes(&run, &exec).unwrap()), [
+            ("src/removed.ts".into(), "deleted".into(), 0, 2),
+            ("src/tracked.css".into(), "modified".into(), 1, 1),
+        ]);
+        super::super::invalidate_run(&run);
+    }
+
+    #[test]
+    fn failed_moves_and_removals_only_report_matching_changes() {
+        let temp = repo();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        fs::rename(root.join("src/removed.ts"), root.join("moved.ts")).unwrap();
+        fs::write(root.join("src/tracked.css"), "unrelated\n").unwrap();
+        fs::write(root.join("unrelated.md"), "already here\n").unwrap();
+        let log = bash_lines("partial", "mv src/removed.ts moved.ts; mv missing unrelated.md; false && rm src/tracked.css", 1);
+        let parsed = super::super::parse_jsonl_file_changes(&log, "task", "exec", work, work, false);
+        assert_eq!(rows(&verify_bash_changes(parsed, &[], &fallback(root))), [
+            ("moved.ts".into(), "added".into(), 2, 0),
+            ("src/removed.ts".into(), "deleted".into(), 0, 2),
+        ]);
+    }
+
+    #[test]
+    fn failed_bash_deletion_with_live_samples_in_a_plain_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        let log = bash_lines("partial", "rm old.txt; false", 1);
+        let (start, end) = log.split_once('\n').unwrap();
+        let mut acc = super::super::ChangeAccumulator { track_operation_snapshots: true, ..Default::default() };
+        fs::write(root.join("old.txt"), "old\n").unwrap();
+        super::super::apply_jsonl(&mut acc, start, "task", "exec", work, work, true);
+        fs::remove_file(root.join("old.txt")).unwrap();
+        super::super::apply_jsonl(&mut acc, end, "task", "exec", work, work, true);
+        assert_eq!(rows(&verify_bash_changes(acc.into_settled_summary(), &[], &fallback(root))), [
+            ("old.txt".into(), "deleted".into(), 0, 1),
+        ]);
+    }
+
+    #[test]
     fn plain_folders_keep_deletions_and_drop_unverifiable_leads() {
         let temp = tempfile::tempdir().unwrap();
         let summary = FileChangeSummary::from_files(
@@ -855,6 +946,7 @@ mod tests {
             execution_id: "exec".into(),
             root: root.to_path_buf(),
             before: "0123456789abcdef0123456789abcdef01234567".into(),
+            working_tree_base: None,
             after: None,
         };
         let summary = || {
@@ -905,6 +997,7 @@ mod tests {
             execution_id: "exec".into(),
             root: root.to_path_buf(),
             before: before.clone(),
+            working_tree_base: None,
             after: Some(after),
         };
         let verified = verify_bash_changes(summary(), &[settled], &fallback(root));
@@ -916,6 +1009,7 @@ mod tests {
             execution_id: "exec".into(),
             root: root.to_path_buf(),
             before,
+            working_tree_base: None,
             after: None,
         };
         let live = verify_bash_changes(summary(), &[running], &fallback(root));

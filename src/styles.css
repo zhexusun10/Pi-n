@@ -2920,20 +2920,21 @@ h3 {
   right: 20px;
   width: 36px;
   height: 36px;
-  border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(15, 23, 42, 0.72);
   color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background-color 0.15s ease, transform 0.15s ease;
+  transition: transform 0.15s ease;
 }
 
-.image-preview-close-btn:hover {
-  background: rgba(15, 23, 42, 0.92);
-  transform: scale(1.05);
+.image-preview-close-btn:hover,
+.image-preview-close-btn:focus-visible {
+  transform: scale(1.15);
+}
+
+.image-preview-close-btn:focus-visible {
+  outline: none;
+}
+
+.image-preview-close-btn:focus-visible svg {
+  stroke-width: 3;
 }
 
 .image-preview-nav-btn {

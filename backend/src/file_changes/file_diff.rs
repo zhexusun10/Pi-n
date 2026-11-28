@@ -62,11 +62,14 @@ pub struct ParsedFileDiff {
 }
 
 pub fn validate_relative_diff_path(path: &str) -> Result<String, String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if path.is_empty() || path.contains('\0') {
         return Err("必须提供有效的文件路径。".into());
     }
-    let normalized = trimmed.replace('\\', "/");
+    // The Changes panel passes literal Git or filesystem names, including whitespace.
+    #[cfg(windows)]
+    let normalized = path.replace('\\', "/");
+    #[cfg(not(windows))]
+    let normalized = path.to_owned();
     if normalized.starts_with('/') || normalized == ".git" || normalized.starts_with(".git/") {
         return Err("文件路径不合法。".into());
     }
@@ -335,14 +338,14 @@ pub fn path_exists_in_working_tree_head(repo_or_worktree: &Path, path: &str) -> 
     run_working_tree_git_mode(mode, repo_or_worktree, &["cat-file", "-e", &spec]).is_ok()
 }
 
-/// `HEAD`, or the empty tree on an unborn repository. `None` outside Git.
+/// The current commit OID, or the empty tree on an unborn repository.
 fn head_base(mode: WorkingTreeGit, repo_or_worktree: &Path) -> Option<String> {
     match run_working_tree_git_mode(
         mode,
         repo_or_worktree,
         &["rev-parse", "--verify", "--quiet", "HEAD"],
     ) {
-        Ok(_) => Some("HEAD".to_string()),
+        Ok(oid) => Some(oid.trim().to_owned()),
         Err(_) => {
             run_working_tree_git_mode(mode, repo_or_worktree, &["rev-parse", "--git-dir"]).ok()?;
             let format = run_working_tree_git_mode(
@@ -358,6 +361,14 @@ fn head_base(mode: WorkingTreeGit, repo_or_worktree: &Path) -> Option<String> {
             })
         }
     }
+}
+
+pub(super) fn working_tree_baseline(root: &Path) -> Option<String> {
+    let mode = detect_working_tree_git(root);
+    if mode == WorkingTreeGit::None {
+        return None;
+    }
+    head_base(mode, root)
 }
 
 /// What Git says about a bounded set of paths relative to a baseline.
@@ -391,8 +402,9 @@ pub(super) fn path_baseline(
     before: &str,
     after: Option<&str>,
     paths: &[String],
+    working_tree_base: Option<&str>,
 ) -> BaselineOutcome {
-    match path_baseline_inner(root, before, after, paths) {
+    match path_baseline_inner(root, before, after, paths, working_tree_base) {
         Ok(Some(baseline)) => BaselineOutcome::Ready(baseline),
         Ok(None) => BaselineOutcome::NoGit,
         Err(()) => BaselineOutcome::Failed,
@@ -404,6 +416,7 @@ fn path_baseline_inner(
     before: &str,
     after: Option<&str>,
     paths: &[String],
+    working_tree_base: Option<&str>,
 ) -> Result<Option<PathBaseline>, ()> {
     if paths.is_empty() || !root.exists() {
         return Ok(None);
@@ -422,9 +435,10 @@ fn path_baseline_inner(
         Some(mode) => run_working_tree_git_mode(mode, root, args),
         None => run_snapshot_git(root, args),
     };
-    let base = match mode {
-        Some(mode) => head_base(mode, root).ok_or(())?,
-        None => before.to_string(),
+    let base = match (mode, working_tree_base) {
+        (Some(_), Some(oid)) => oid.to_owned(),
+        (Some(mode), None) => head_base(mode, root).ok_or(())?,
+        (None, _) => before.to_string(),
     };
     if after == Some(base.as_str()) {
         return Ok(Some(PathBaseline {

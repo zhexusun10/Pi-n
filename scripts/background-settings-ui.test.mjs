@@ -1037,9 +1037,9 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     });
     assert.equal(blueConv.attr, "blue");
     assert.equal(blueConv.bubbleBg, "rgb(239, 246, 255)");
-    assert.equal(blueConv.bubbleBorder, "rgb(191, 219, 254)");
+    assert.equal(blueConv.bubbleBorder, "rgb(199, 224, 255)");
     assert.equal(blueConv.chosenBg, "rgb(239, 246, 255)");
-    assert.equal(blueConv.chosenBorder, "rgb(191, 219, 254)");
+    assert.equal(blueConv.chosenBorder, "rgb(199, 224, 255)");
     assert.equal(blueConv.latestBg, "rgb(37, 99, 235)");
     assert.equal(blueConv.runningToolBorder, "rgba(59, 130, 246, 0.42)");
     assert.equal(blueConv.runningToolShadow, "rgba(59, 130, 246, 0.09) 0px 0px 14px 0px, rgba(59, 130, 246, 0.11) 0px 1px 0px 0px inset");

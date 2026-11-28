@@ -133,7 +133,7 @@ async function renderChartPngs(browser, zh) {
 
   <!-- Drop connector and callout at 200 VU -->
   <line x1="568" y1="116" x2="568" y2="234" stroke="#16a34a" stroke-width="2" stroke-dasharray="3 2"/>
-  <rect x="404" y="164" width="134" height="44" rx="8" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.2"/>
+  <rect x="404" y="164" width="134" height="44" rx="8" fill="#ffffff" stroke="#C7E0FF" stroke-width="1.2"/>
   <text x="415" y="182" font-size="11.5" font-weight="700" fill="#1d4ed8">38 ms p99</text>
   <text x="415" y="198" font-size="10.5" font-weight="600" fill="#16a34a">-91% vs 412 ms</text>
 </svg>`;

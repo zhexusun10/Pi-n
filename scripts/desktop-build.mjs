@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -557,27 +558,38 @@ function locateWindowsNsisInstaller(nsisDir, expectedName) {
   );
 }
 
-function exportDesktopArtifacts(outputDir, { installerPath, updaterPath, signaturePath, names }) {
+export function exportDesktopArtifacts(outputDir, { installerPath, updaterPath, signaturePath, names }) {
   const resolvedOut = resolve(outputDir);
-  rmSync(resolvedOut, { recursive: true, force: true });
   mkdirSync(resolvedOut, { recursive: true });
-  const outputFiles = [];
-
-  const exportedInstaller = join(resolvedOut, names.installerName);
-  cpSync(installerPath, exportedInstaller);
-  outputFiles.push(exportedInstaller, writeSha256File(exportedInstaller));
-
-  if (updaterPath && updaterPath !== installerPath) {
-    const exportedUpdater = join(resolvedOut, names.updaterName);
-    cpSync(updaterPath, exportedUpdater);
-    outputFiles.push(exportedUpdater, writeSha256File(exportedUpdater));
+  const staging = mkdtempSync(join(resolvedOut, '.pi-n-export-'));
+  const artifacts = [[installerPath, names.installerName]];
+  if (updaterPath && updaterPath !== installerPath) artifacts.push([updaterPath, names.updaterName]);
+  const filenames = [];
+  try {
+    for (const [source, name] of artifacts) {
+      const staged = join(staging, name);
+      cpSync(source, staged);
+      writeSha256File(staged);
+      filenames.push(name, `${name}.sha256`);
+    }
+    if (signaturePath) {
+      cpSync(signaturePath, join(staging, names.signatureName));
+      filenames.push(names.signatureName);
+    }
+    // Replace each finished file directly. A locked destination must keep its old copy.
+    for (const name of filenames) {
+      renameSync(join(staging, name), join(resolvedOut, name));
+    }
+    // Remove only obsolete siblings owned by this target and version.
+    if (!signaturePath) rmSync(join(resolvedOut, names.signatureName), { force: true });
+    if (!updaterPath && names.updaterName !== names.installerName) {
+      rmSync(join(resolvedOut, names.updaterName), { force: true });
+      rmSync(join(resolvedOut, `${names.updaterName}.sha256`), { force: true });
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
-
-  if (signaturePath) {
-    const exportedSig = join(resolvedOut, names.signatureName);
-    cpSync(signaturePath, exportedSig);
-    outputFiles.push(exportedSig);
-  }
+  const outputFiles = filenames.map(name => join(resolvedOut, name));
 
   console.log(
     `[desktop:build] Exported ${outputFiles.length} artifact file(s) to ${resolvedOut}: ${outputFiles.map(file => basename(file)).join(', ')}`,

@@ -117,14 +117,14 @@ function ansiQuotedPart(text, start) {
   return ansiQuotedPattern.exec(text);
 }
 
-function shellWords(text, heredocs) {
+function shellWords(text, opaqueRanges) {
   const words = [];
-  let nextHeredoc = 0;
+  let nextRange = 0;
   for (let i = 0; i < text.length;) {
-    const heredoc = heredocs[nextHeredoc];
-    if (heredoc?.start <= i) {
-      i = Math.max(i, heredoc.end);
-      nextHeredoc++;
+    const range = opaqueRanges[nextRange];
+    if (range?.start <= i) {
+      i = Math.max(i, range.end);
+      nextRange++;
       continue;
     }
     if (/\s/.test(text[i]) || ';&|()<>'.includes(text[i])) { i++; continue; }
@@ -135,6 +135,13 @@ function shellWords(text, heredocs) {
       if (process.platform === 'win32' && from < to) (protectedRanges ??= []).push([from, to]);
     };
     for (; i < text.length; i++) {
+      // A nested command substitution can contain comments inside an outer
+      // double-quoted word. Leave the whole word to the contextual scanner.
+      if (opaqueRanges[nextRange]?.start === i) {
+        literal = false;
+        i = opaqueRanges[nextRange++].end - 1;
+        continue;
+      }
       const c = text[i];
       if (!quote && (/\s/.test(c) || ';&|()<>'.includes(c))) break;
       if (!quote && text.startsWith("$'", i)) {
@@ -237,14 +244,14 @@ function remoteOrFileUrlBefore(text, at) {
     || /(?:^|[\s"'`(=])(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9_.-]+:$/.test(before);
 }
 
-function heredocRanges(text) {
+function opaqueShellRanges(text) {
   const ranges = [];
-  if (!text.includes('<<')) return ranges;
+  if (!text.includes('<<') && !text.includes('#')) return ranges;
   const pending = [];
   const parents = [];
   const assignmentHead = /[A-Za-z_]\w*(\[|\+?=)/y;
   const commandKeyword = /(?:if|then|elif|else|while|until|do|!|\{)(?=\s)/y;
-  let quote = null, subscriptDepth = 0;
+  let quote = null, subscriptDepth = 0, parameterDepth = 0;
   let wordStart = true, assignmentPosition = true;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -267,7 +274,10 @@ function heredocRanges(text) {
         continue;
       }
     }
-    if (c === '\\' && quote !== "'") { i++; wordStart = false; continue; }
+    if (c === '\\' && quote !== "'") {
+      if (text[++i] !== '\n') wordStart = false;
+      continue;
+    }
     if ((c === '"' || c === "'") && (!quote || quote === c)) {
       quote = quote ? null : c;
       wordStart = false;
@@ -286,14 +296,27 @@ function heredocRanges(text) {
       continue;
     }
     if (c === '$' && text[i + 1] === '(' && quote !== "'") {
-      parents.push({ quote, subscriptDepth, assignmentPosition });
+      parents.push({ quote, subscriptDepth, assignmentPosition, parameterDepth });
       quote = null;
+      parameterDepth = 0;
       subscriptDepth = 0;
       assignmentPosition = wordStart = true;
       i++;
       continue;
     }
     if (quote) continue;
+    // Whitespace and # in a parameter's replacement text belong to the word.
+    // A nested $(...) above starts a fresh command context.
+    if (text.startsWith('${', i)) {
+      parameterDepth++;
+      wordStart = false;
+      i++;
+      continue;
+    }
+    if (parameterDepth) {
+      if (c === '}') parameterDepth--;
+      continue;
+    }
     // Bash parses brackets on an assignment name as an arithmetic subscript.
     // An ordinary argument such as `echo arr[1<<END` can open a real heredoc.
     if (subscriptDepth) {
@@ -303,15 +326,16 @@ function heredocRanges(text) {
       }
       continue;
     }
-    if (c === '(') parents.push({ quote, subscriptDepth, assignmentPosition });
+    if (c === '(') parents.push({ quote, subscriptDepth, assignmentPosition, parameterDepth });
     if (c === ')' && parents.length) {
-      ({ quote, subscriptDepth, assignmentPosition } = parents.pop());
+      ({ quote, subscriptDepth, assignmentPosition, parameterDepth } = parents.pop());
       wordStart = false;
       continue;
     }
     if (/[\n;&|(]/.test(c)) assignmentPosition = true;
     if (c === '#' && wordStart) {
       const end = text.indexOf('\n', i);
+      ranges.push({ start: i, end: end < 0 ? text.length : end });
       if (end < 0) break;
       i = end - 1;
       continue;
@@ -689,12 +713,11 @@ export function createWorkspacePaths(
     return result;
   }
   function command(text) {
-    // All edits refer to the original text. Heredoc bodies and complete word
-    // edits are opaque to the scanner, so neither data nor mapped output is
-    // processed by a later pass.
-    const heredocs = heredocRanges(text);
-    const edits = heredocs.filter(range => range.start < range.end);
-    const words = shellWords(text, heredocs);
+    // Comment text, heredoc data and completed word edits stay opaque to
+    // both passes. All ranges refer to the original input.
+    const ranges = opaqueShellRanges(text).filter(range => range.start < range.end);
+    const edits = [...ranges];
+    const words = shellWords(text, ranges);
     const childScripts = new Set();
     for (let i = 0; i < words.length; i++) {
       const word = words[i];

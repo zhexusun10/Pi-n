@@ -17,6 +17,8 @@ import { root } from './ensure-deps.mjs';
 import { findMacosCompatibilitySdk, macosDesktopToolchainEnv } from './cargo.mjs';
 import {
   assertVersionsSynced,
+  desktopArtifactNames,
+  exportDesktopArtifacts,
   MACOS_DMG_FORMAT,
   runHdiutilCreateWithRetry,
 } from './desktop-build.mjs';
@@ -35,6 +37,7 @@ import {
   PINNED_NODE_VERSION,
   pruneNodeModulesBloat,
   resolveDesktopTarget,
+  sha256File,
   stageLeanPiRuntime,
 } from './desktop-stage.mjs';
 import { BUNDLED_PI_MANIFEST_FILE, lock as piBaselineLock, verifyBaseline } from './pi-baseline.mjs';
@@ -445,6 +448,31 @@ test('ensureBundleableGitMetadata materializes a valid ref so bundlers preserve 
     readFileSync(join(piDir, '.git', 'refs', 'heads', 'pi-n-baseline'), 'utf8'),
     `${commit}\n`,
   );
+});
+
+test('desktop exports preserve other targets and retire stale updater files', t => {
+  const dir = tempDir(t);
+  const out = join(dir, 'releases');
+  const installerPath = join(dir, 'installer');
+  const updaterPath = join(dir, 'updater');
+  const signaturePath = join(dir, 'signature');
+  const arm = desktopArtifactNames(DESKTOP_TARGETS['macos-arm64'], '1.0.0');
+  const intel = desktopArtifactNames(DESKTOP_TARGETS['macos-x64'], '1.0.0');
+  for (const path of [installerPath, updaterPath, signaturePath]) writeFileSync(path, 'first');
+  mkdirSync(out);
+  writeFileSync(join(out, 'notes.txt'), 'keep');
+  exportDesktopArtifacts(out, { installerPath, updaterPath, signaturePath, names: arm });
+  exportDesktopArtifacts(out, { installerPath, names: intel });
+  writeFileSync(installerPath, 'updated');
+  exportDesktopArtifacts(out, { installerPath, names: arm });
+  assert.equal(readFileSync(join(out, 'notes.txt'), 'utf8'), 'keep');
+  assert.equal(readFileSync(join(out, intel.installerName), 'utf8'), 'first');
+  assert.equal(readFileSync(join(out, arm.installerName), 'utf8'), 'updated');
+  assert.equal(readFileSync(join(out, `${arm.installerName}.sha256`), 'utf8'),
+    `${sha256File(installerPath)}  ${arm.installerName}\n`);
+  for (const name of [arm.updaterName, `${arm.updaterName}.sha256`, arm.signatureName]) {
+    assert.equal(lstatSync(join(out, name), { throwIfNoEntry: false }), undefined);
+  }
 });
 
 test('macOS nested signer identifies Mach-O binaries, excludes Java classes, and sorts deepest-first', t => {

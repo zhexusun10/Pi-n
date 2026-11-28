@@ -24,6 +24,7 @@ Before building locally, install prerequisites for your host OS (Node.js 22.19+,
   ```sh
   npm run desktop:build -- --target macos-arm64 --output-dir .tmp/desktop-dist
   ```
+  `--output-dir` can hold artifacts for multiple architectures and versions. Exporting an unsigned build removes stale updater files for that target and version.
   On Apple Silicon macOS (including CI on `macos-26`), cross-building Intel `macos-x64` works once `rustup target add x86_64-apple-darwin` is installed. Windows NSIS installers must be built on Windows (`windows-latest` in CI).
 
 ### Data migration, host requirements, launch at login & macOS titlebar

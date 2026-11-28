@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 pub(super) struct CacheSnapshot {
     executions: BTreeMap<String, Vec<FileChangeSummary>>,
     planning: BTreeMap<String, FileChangeSummary>,
+    direct_baselines: BTreeMap<String, Option<String>>,
     publication: Option<FileChangeSummary>,
 }
 
@@ -42,37 +43,52 @@ impl CacheSnapshot {
                 Self::durable_summary(summary, planning_live.and_then(|live| live.get(id))),
             );
         }
+        // Keep the starting OID for retries when terminal Git verification
+        // failed. Already frozen summaries need only their confirmed rows.
+        if let Some(bases) = cache.direct_baselines.for_run(run) {
+            for (id, base) in bases {
+                let needs_base = !frozen.is_some_and(|rows| rows.contains_key(id));
+                captured.direct_baselines.insert(id.clone(), needs_base.then(|| base.clone()));
+            }
+        }
         captured.publication = cache.publication_changes.get(run).cloned();
         captured
     }
 
     fn durable_summary(
         summary: &FileChangeSummary,
-        live: Option<&ChangeAccumulator>,
+        live: Option<&LiveEntry>,
     ) -> FileChangeSummary {
         // A sibling can save while this process still has in-flight tools.
         // Persist only confirmed changes; pending overlays are live UI state,
         // not evidence that may become permanent if the backend crashes.
-        live.map_or_else(
-            || summary.clone(),
-            |acc| {
-                FileChangeSummary::from_files(
-                    acc.committed.values().cloned().collect(),
-                    false,
-                    None,
-                )
-            },
-        )
+        live.and_then(|entry| entry.settled.as_ref()).unwrap_or(summary).clone()
     }
 
     pub(super) fn merge_into(self, previous: PersistedRunChanges) -> PersistedRunChanges {
         let mut merged = merge_persisted_executions(previous, self.executions);
         merged.version = PERSISTED_CHANGES_VERSION;
         merged.planning.extend(self.planning);
+        for (id, base) in self.direct_baselines {
+            if let Some(base) = base {
+                merged.direct_baselines.insert(id, base);
+            } else {
+                merged.direct_baselines.remove(&id);
+            }
+        }
         if self.publication.is_some() {
             merged.publication = self.publication;
         }
         merged
+    }
+}
+
+impl PersistedRunChanges {
+    fn has_entries(&self) -> bool {
+        !self.executions.is_empty()
+            || !self.planning.is_empty()
+            || !self.direct_baselines.is_empty()
+            || self.publication.is_some()
     }
 }
 
@@ -147,9 +163,7 @@ fn persist_locked(root: &Path, run: &str, after_capture: impl FnOnce()) -> Resul
     let previous = read_persisted(&path)
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
-    let previous_had_entries = !previous.executions.is_empty()
-        || !previous.planning.is_empty()
-        || previous.publication.is_some();
+    let previous_had_entries = previous.has_entries();
     let (captured, captured_seq, captured_generation) = {
         let guard = cache().lock().map_err(|e| e.to_string())?;
         let seq = guard.mutation_seq.get(run).copied().unwrap_or(0);
@@ -161,9 +175,7 @@ fn persist_locked(root: &Path, run: &str, after_capture: impl FnOnce()) -> Resul
     };
     after_capture();
     let persisted = captured.merge_into(previous);
-    let has_entries = !persisted.executions.is_empty()
-        || !persisted.planning.is_empty()
-        || persisted.publication.is_some();
+    let has_entries = persisted.has_entries();
     if has_entries {
         // Keep the existing sidecar schema and save boundary. Large merges,
         // JSON serialization and I/O do not hold the shared cache mutex.

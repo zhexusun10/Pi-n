@@ -105,6 +105,10 @@ impl Store {
             }
             has_business_event = true;
             crate::model::apply_without_metrics(state, &event);
+            let repository = state.config.as_ref().map_or("", |config| config.repository.as_str());
+            if let EventKind::Started { execution, .. } = &event.kind {
+                crate::file_changes::record_execution_start(&state.run_id, execution, repository);
+            }
             if matches!(
                 event.kind,
                 EventKind::Finished { .. }
@@ -114,7 +118,9 @@ impl Store {
             ) {
                 terminal = true;
                 if let Some(id) = event_execution_id(&event.kind) {
-                    crate::file_changes::settle(&state.run_id, id);
+                    if let Some(exec) = state.executions.iter().chain(&state.mergers).find(|e| e.id == id) {
+                        crate::file_changes::settle_execution(&state.run_id, exec, repository);
+                    }
                     self.forget_log_cursor(id);
                 }
             }

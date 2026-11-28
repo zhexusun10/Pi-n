@@ -2715,7 +2715,7 @@ test("expanding a very large card group caps animated height to the viewport for
   } finally { await context.close(); }
 });
 
-test("opening the File changes pane locks conversation prose width to its split target without per-frame reflow", { timeout: 30_000 }, async () => {
+test("toggling File changes keeps conversation prose at its target width without per-frame reflow", { timeout: 30_000 }, async () => {
   const longProse = Array.from({ length: 14 }, (_, i) =>
     `Paragraph ${i + 1}: Opening the right-hand workspace changes pane should keep conversation text calm and readable rather than snapping wider on frame zero and re-wrapping every line across twenty-seven frames.`
   ).join("\n\n");
@@ -2756,78 +2756,51 @@ test("opening the File changes pane locks conversation prose width to its split 
     await page.goto(`${origin}/__changes?mode=serial&settled=1&bytes=${logBytes.length}`, { waitUntil: "domcontentloaded" });
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
 
-    const before = await page.evaluate(() => ({
-      paneW: Math.round(document.querySelector(".conversation-pane").getBoundingClientRect().width),
-      streamW: Math.round(document.querySelector(".chat-messages-stream").getBoundingClientRect().width),
-      streamLeft: Math.round(document.querySelector(".chat-messages-stream").getBoundingClientRect().left),
-    }));
-
-    await page.evaluate(() => {
-      window.__paneOpenSamples = [];
+    await page.locator(".serial-execution-body p").first().waitFor();
+    const sampleToggle = testId => page.getByTestId(testId).evaluate(async button => {
+      const pane = document.querySelector(".conversation-pane");
+      const stream = pane.querySelector(".chat-messages-stream");
+      const paragraph = stream.querySelector(".serial-execution-body p");
+      const sample = () => ({
+        paneW: pane.getBoundingClientRect().width,
+        streamW: stream.getBoundingClientRect().width,
+        left: stream.getBoundingClientRect().left,
+        paraH: paragraph.getBoundingClientRect().height,
+      });
+      const frames = [sample()];
+      button.click();
       const start = performance.now();
-      function tick(now) {
-        const pane = document.querySelector(".conversation-pane");
-        const stream = document.querySelector(".chat-messages-stream");
-        const para = stream?.querySelector("p");
-        if (pane && stream && para) {
-          window.__paneOpenSamples.push({
-            paneW: Math.round(pane.getBoundingClientRect().width),
-            streamW: Math.round(stream.getBoundingClientRect().width),
-            streamLeft: Math.round(stream.getBoundingClientRect().left),
-            paraH: Math.round(para.getBoundingClientRect().height),
-            split: pane.classList.contains("split"),
-          });
-        }
-        if (now - start < 620) requestAnimationFrame(tick);
-      }
-      requestAnimationFrame(tick);
+      do {
+        await new Promise(requestAnimationFrame);
+        frames.push(sample());
+      } while (performance.now() - start < 600);
+      return frames;
     });
-    await page.getByTestId("workspace-changes-trigger").click();
-    await page.waitForTimeout(660);
-    await expect(page.getByTestId("workspace-changes-pane")).toBeVisible();
 
-    const samples = (await page.evaluate(() => window.__paneOpenSamples)).filter(s => s.split);
-    const settled = samples.at(-1);
-    const paneWidths = samples.map(s => s.paneW);
-    const streamWidths = samples.map(s => s.streamW);
-    const streamLefts = samples.map(s => s.streamLeft);
-    const paraHeights = samples.map(s => s.paraH);
-
-    // Pane itself still slides smoothly through intermediate widths.
-    assert.ok(
-      paneWidths.some(w => w < before.paneW - 20 && w > settled.paneW + 20),
-      `expected progressive pane width transition between ${before.paneW} and ${settled.paneW}: ${JSON.stringify(paneWidths)}`,
-    );
-    // Text column must never explode wider than its pre-open width on frame 0.
-    assert.ok(
-      Math.max(...streamWidths) <= before.streamW,
-      `stream widened above ${before.streamW}px during open: ${JSON.stringify(streamWidths)}`,
-    );
-    // Text column must never jump rightward on frame 0 and must glide monotonically left.
-    assert.ok(
-      Math.max(...streamLefts) <= before.streamLeft + 1,
-      `stream jumped right above ${before.streamLeft}px during open: ${JSON.stringify(streamLefts)}`,
-    );
-    for (let i = 1; i < streamLefts.length; i++) {
-      assert.ok(
-        streamLefts[i] <= streamLefts[i - 1] + 1,
-        `streamLeft moved rightward at frame ${i}: ${JSON.stringify(streamLefts)}`,
-      );
+    let fullWidth;
+    for (const opening of [true, false]) {
+      const [before, ...frames] = await sampleToggle(opening ? "workspace-changes-trigger" : "workspace-changes-close");
+      const settled = frames.at(-1);
+      if (opening) fullWidth = before.streamW;
+      else assert.equal(settled.streamW, fullWidth, "closing restores the full prose width");
+      assert.ok(Math.abs(before.streamW - settled.streamW) > 20);
+      assert.ok(frames.some(f => Math.abs(f.paneW - before.paneW) > 20 && Math.abs(f.paneW - settled.paneW) > 20),
+        "the pane moves through intermediate widths");
+      let previousLeft = before.left;
+      for (const frame of frames) {
+        assert.ok(Math.abs(frame.streamW - settled.streamW) <= 1,
+          `prose width during ${opening ? "open" : "close"}: ${frame.streamW}, expected ${settled.streamW}`);
+        assert.equal(frame.paraH, settled.paraH, "paragraph wrapping stays stable");
+        assert.ok(opening ? frame.left <= previousLeft + 1 : frame.left >= previousLeft - 1,
+          "the text column moves towards its new position");
+        previousLeft = frame.left;
+      }
     }
-    // Text column stays locked to its final split width across the entire open transition (zero per-frame reflow).
-    assert.ok(
-      Math.max(...streamWidths) - Math.min(...streamWidths) <= 2,
-      `expected stable stream width across open animation, got ${JSON.stringify(streamWidths)}`,
-    );
-    assert.ok(
-      Math.max(...paraHeights) - Math.min(...paraHeights) <= 1,
-      `expected zero per-frame paragraph reflow during open animation, got heights ${JSON.stringify(paraHeights)}`,
-    );
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
 
-test("opening the File changes pane while scrolled up in a tall virtualized conversation keeps the anchored row steady without double-scroll jumps", { timeout: 30_000 }, async () => {
+test("toggling File changes while reading a tall virtualized conversation keeps the anchored row steady", { timeout: 30_000 }, async () => {
   const fullLog = Array.from({ length: 60 }, (_, i) => JSON.stringify({
     type: "message",
     message: {
@@ -2876,54 +2849,31 @@ test("opening the File changes pane while scrolled up in a tall virtualized conv
 
     const before = await page.evaluate(() => {
       const scroll = document.querySelector(".initial-query-scroll");
-      const stream = document.querySelector(".chat-messages-stream");
       const sr = scroll.getBoundingClientRect();
       const rows = [...scroll.querySelectorAll("[data-transcript-id]")];
       const vis = rows.find(r => r.getBoundingClientRect().top >= sr.top - 4 && r.getBoundingClientRect().top < sr.bottom);
       return {
-        streamLeft: Math.round(stream.getBoundingClientRect().left),
         visId: vis?.getAttribute("data-transcript-id") ?? null,
         visTop: vis ? Math.round(vis.getBoundingClientRect().top) : null,
       };
     });
     assert.ok(before.visId && before.visTop !== null, `expected an anchored visible row, got ${JSON.stringify(before)}`);
 
-    await page.evaluate((visId) => {
-      window.__scrollOpenSamples = [];
-      const start = performance.now();
-      function tick(now) {
-        const pane = document.querySelector(".conversation-pane");
-        const stream = document.querySelector(".chat-messages-stream");
-        const vis = document.querySelector(`[data-transcript-id="${visId}"]`);
-        if (pane?.classList.contains("split") && stream) {
-          window.__scrollOpenSamples.push({
-            streamLeft: Math.round(stream.getBoundingClientRect().left),
-            visTop: vis ? Math.round(vis.getBoundingClientRect().top) : null,
-          });
-        }
-        if (now - start < 620) requestAnimationFrame(tick);
-      }
-      requestAnimationFrame(tick);
-    }, before.visId);
-
-    await page.evaluate(() => {
-      document.querySelector('[data-testid="workspace-changes-trigger"]')?.click();
-    });
-    await page.waitForTimeout(660);
-    await expect(page.getByTestId("workspace-changes-pane")).toBeVisible();
-
-    const samples = await page.evaluate(() => window.__scrollOpenSamples);
-    const visTops = samples.map(s => s.visTop);
-    const streamLefts = samples.map(s => s.streamLeft);
-
-    assert.ok(
-      Math.max(...streamLefts) <= before.streamLeft + 1,
-      `stream jumped right above ${before.streamLeft}px: ${JSON.stringify(streamLefts)}`,
-    );
-    assert.ok(
-      visTops.every(top => top !== null && Math.abs(top - before.visTop) <= 4),
-      `anchored row drifted from ${before.visTop}px across open animation: ${JSON.stringify(visTops)}`,
-    );
+    for (const testId of ["workspace-changes-trigger", "workspace-changes-close"]) {
+      const samples = await page.getByTestId(testId).evaluate(async (button, visId) => {
+        button.click();
+        const frames = [];
+        const start = performance.now();
+        do {
+          await new Promise(requestAnimationFrame);
+          const row = document.querySelector(`[data-transcript-id="${visId}"]`);
+          frames.push(row?.getBoundingClientRect().top ?? null);
+        } while (performance.now() - start < 600);
+        return frames;
+      }, before.visId);
+      assert.ok(samples.every(top => top !== null && Math.abs(top - before.visTop) <= 4),
+        `anchored row drifted from ${before.visTop}px on ${testId}: ${JSON.stringify(samples)}`);
+    }
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

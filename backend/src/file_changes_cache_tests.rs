@@ -238,6 +238,29 @@ fn invalidation_fences_its_own_readers_without_discarding_other_runs() {
 }
 
 #[test]
+fn stream_sampling_releases_the_cache_and_discards_invalidated_results() {
+    let other = uuid::Uuid::new_v4().to_string();
+    let exec = execution(WRITE.len(), true);
+    for planner in [false, true] {
+        let run = uuid::Uuid::new_v4().to_string();
+        let key = (run.clone(), exec.id.clone());
+        update_stream(key.clone(), planner, true, |acc| {
+            // capture_fence uses try_lock with a deadline, so a lock regression
+            // fails here instead of hanging the same-thread writer below.
+            snapshot_token(&other, &exec);
+            update_from_log_chunk(&other, &exec.id, "worker", "", "", WRITE, true);
+            invalidate_run(&run);
+            apply_jsonl(acc, WRITE, "worker", &exec.id, "", "", true);
+        });
+        let guard = cache().lock().unwrap();
+        assert!(!guard.log_changes.contains_key(&key));
+        assert!(!guard.planning_changes.contains_key(&key));
+    }
+    assert_eq!(get_cached_execution_changes(&other, &exec).unwrap().total_files, 1);
+    invalidate_run(&other);
+}
+
+#[test]
 fn an_empty_warm_does_not_hide_later_live_tool_changes() {
     let run = uuid::Uuid::new_v4().to_string();
     let exec = execution(READ_ONLY.len(), true);

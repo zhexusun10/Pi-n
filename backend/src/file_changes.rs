@@ -8,7 +8,7 @@ use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -184,9 +184,11 @@ struct FileChangesCache {
     /// later commits or unrelated edits must not change its recorded history.
     frozen: RunEntries<Vec<FileChangeItem>>,
     /// Live incremental parse state for streaming execution logs.
-    live: RunEntries<ChangeAccumulator>,
+    live: RunEntries<LiveEntry>,
     /// Same, for streaming Planner turns (writes before any node runs).
-    planning_live: RunEntries<ChangeAccumulator>,
+    planning_live: RunEntries<LiveEntry>,
+    /// Physical Git OIDs captured before source-direct executions run.
+    direct_baselines: RunEntries<String>,
     /// Runs whose durable sidecar is already loaded into this cache. The
     /// sidecar can be tens of MiB, so it is parsed once per process rather
     /// than on every warm call, and bounded by LRU eviction of clean runs.
@@ -283,6 +285,7 @@ impl FileChangesCache {
         self.publication_changes.remove(run_id);
         self.planning_changes.remove_run(run_id);
         self.live.remove_run(run_id);
+        self.direct_baselines.remove_run(run_id);
         self.planning_live.remove_run(run_id);
         self.hydrated_runs.remove(run_id);
         self.hydrated_executions.remove_run(run_id);
@@ -375,8 +378,22 @@ pub fn clear_all() {
     }
 }
 
-fn normalize_slashes(input: &str) -> String {
-    let mut s = input.trim().replace('\\', "/");
+// Stored tool events can describe Windows workspaces on a different host.
+// Select separator rules from the workspace, since a POSIX filename can
+// contain literal backslashes anywhere in the name.
+fn windows_workspace(root: &str) -> bool {
+    cfg!(windows)
+        || root.starts_with(r"\\")
+        || root.starts_with("//")
+        || (root.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && root.as_bytes().get(1) == Some(&b':'))
+}
+
+fn normalize_slashes(input: &str, windows: bool) -> String {
+    if !windows {
+        return input.to_owned();
+    }
+    let mut s = input.replace('\\', "/");
     // Strip Windows extended-length prefix (preserving UNC `//server/share`).
     if s.get(..8)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("//?/unc/"))
@@ -395,11 +412,22 @@ fn strip_root_prefix(path: &str, root: &str) -> Option<String> {
     if root.is_empty() {
         return None;
     }
-    let norm_root = normalize_slashes(root);
+    let root = normalize_slashes(root, windows_workspace(root));
+    let norm_root = root.trim_end_matches('/');
     if norm_root.is_empty() {
+        return path.strip_prefix('/').map(str::to_owned);
+    }
+    if path == norm_root {
+        return Some(String::new());
+    }
+    if let Some(rest) = path.strip_prefix(norm_root).and_then(|rest| rest.strip_prefix('/')) {
+        return Some(rest.to_owned());
+    }
+    if norm_root.starts_with('/') && !path.starts_with('/') {
         return None;
     }
-    if crate::path_identity::case_insensitive_volume(Path::new(&norm_root)) {
+    let insensitive = crate::path_identity::case_insensitive_volume(Path::new(norm_root));
+    if insensitive {
         let path_lower = path.to_lowercase();
         let root_lower = norm_root.to_lowercase();
         if path_lower == root_lower {
@@ -414,20 +442,11 @@ fn strip_root_prefix(path: &str, root: &str) -> Option<String> {
             let (boundary, _) = path.match_indices('/').nth(root_slashes)?;
             return Some(path[boundary + 1..].to_string());
         }
-    } else {
-        if path == norm_root {
-            return Some(String::new());
-        }
-        let prefix = format!("{norm_root}/");
-        if let Some(rest) = path.strip_prefix(&prefix) {
-            return Some(rest.to_string());
-        }
     }
     #[cfg(target_os = "macos")]
-    if Path::new(path).is_absolute() && Path::new(&norm_root).is_absolute() {
+    if Path::new(path).is_absolute() && Path::new(norm_root).is_absolute() {
         let candidate = Path::new(path);
-        let root = Path::new(&norm_root);
-        let insensitive = crate::path_identity::case_insensitive_volume(root);
+        let root = Path::new(norm_root);
         let mut candidate_parts = candidate.components();
         let mut matched_lexically = true;
         for expected in root.components() {
@@ -471,14 +490,16 @@ fn strip_root_prefix(path: &str, root: &str) -> Option<String> {
 
 /// Normalize a raw path from a tool call or Git output into a clean workspace-relative path.
 pub fn normalize_workspace_path(raw: &str, worktree: &str, repository: &str) -> Option<String> {
-    let mut cleaned = raw
-        .trim()
-        .trim_matches(|c| c == '"' || c == '\'')
-        .to_string();
+    let windows = windows_workspace(worktree) || windows_workspace(repository);
+    let raw = if windows {
+        raw.strip_prefix('"').and_then(|path| path.strip_suffix('"')).unwrap_or(raw)
+    } else {
+        raw
+    };
+    let mut cleaned = normalize_slashes(raw, windows);
     if cleaned.is_empty() {
         return None;
     }
-    cleaned = normalize_slashes(&cleaned);
 
     for root in [worktree, repository] {
         if let Some(rel) = strip_root_prefix(&cleaned, root) {
@@ -625,6 +646,11 @@ fn split_shell_tokens(input: &str) -> Vec<String> {
                 }
             }
             None if character == '\'' || character == '"' => quote = Some(character),
+            None if character == '\\' && cfg!(unix) => {
+                if let Some(next) = characters.next() {
+                    current.push(next);
+                }
+            }
             None if character.is_whitespace() => {
                 if !current.is_empty() {
                     tokens.push(std::mem::take(&mut current));
@@ -680,12 +706,11 @@ fn unresolved_shell_word(word: &str) -> bool {
 /// which may be outside the workspace; only targets that land inside the
 /// workspace may appear in the change list.
 fn resolve_bash_path(
-    raw: &str,
+    word: &str,
     cwd: Option<&Path>,
     worktree: &str,
     repository: &str,
 ) -> Option<String> {
-    let word = raw.trim().trim_matches(|c| c == '"' || c == '\'');
     if unresolved_shell_word(word) {
         return None;
     }
@@ -695,13 +720,12 @@ fn resolve_bash_path(
     } else {
         cwd?.join(raw_path)
     };
-    let candidate = normalize_slashes(&normalize_lexically(&candidate).to_string_lossy());
+    let candidate = normalize_slashes(&normalize_lexically(&candidate).to_string_lossy(), cfg!(windows));
     for root in [worktree, repository] {
         if root.is_empty() {
             continue;
         }
-        if let Some(relative) = strip_root_prefix(&candidate, root) {
-            let mut rel = normalize_slashes(&relative);
+        if let Some(mut rel) = strip_root_prefix(&candidate, root) {
             while let Some(rest) = rel.strip_prefix("./") {
                 rel = rest.to_string();
             }
@@ -726,8 +750,7 @@ fn resolve_bash_path(
     None
 }
 
-fn resolve_cd_target(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
-    let word = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+fn resolve_cd_target(word: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     if unresolved_shell_word(word) || word == "-" {
         return None;
     }
@@ -1135,10 +1158,10 @@ fn merge_candidate_item(existing: &mut FileChangeItem, incoming: FileChangeItem)
     let ids = incoming.execution_ids.clone();
     let running = incoming.is_running;
     if is_candidate(&incoming) {
-        if existing.status == "deleted" && !is_candidate(existing) {
-            // The path was recreated after `rm`; Git decides what survived.
+        if existing.status == "deleted" && incoming.status != "deleted" {
+            // A later write may recreate the file. Verify the full path again.
             existing.status = "modified".into();
-            existing.old_path = None;
+            existing.old_path = incoming.old_path;
             existing.additions = 0;
             existing.deletions = 0;
             existing.source = incoming.source;
@@ -1251,7 +1274,31 @@ struct ChangeAccumulator {
     track_operation_snapshots: bool,
 }
 
+/// Only writers for this stream acquire the accumulator lock. Readers and
+/// sidecar saves use the last published summary under the cache lock.
+struct LiveEntry {
+    writer: Arc<Mutex<ChangeAccumulator>>,
+    /// Present only when pending tools overlay the published summary.
+    settled: Option<FileChangeSummary>,
+}
+
+impl From<ChangeAccumulator> for LiveEntry {
+    fn from(acc: ChangeAccumulator) -> Self {
+        Self {
+            settled: acc.pending_overlay_base(),
+            writer: Arc::new(Mutex::new(acc)),
+        }
+    }
+}
+
 impl ChangeAccumulator {
+    fn pending_overlay_base(&self) -> Option<FileChangeSummary> {
+        (self.process_alive && !self.pending.is_empty()).then(|| {
+            FileChangeSummary::from_files(self.committed.values().cloned().collect(), false, None)
+        })
+    }
+
+    #[cfg(test)]
     fn into_settled_summary(self) -> FileChangeSummary {
         FileChangeSummary::from_files(self.committed.into_values().collect(), false, None)
     }
@@ -1412,7 +1459,7 @@ fn materialize_pending_tool(
     let Some(snapshots) = pending.before.filter(|s| !s.is_empty()) else {
         return pending.items;
     };
-    if failed || !track_operation_snapshots {
+    if !track_operation_snapshots {
         return pending.items;
     }
     let Some(root) = operation_snapshot_root(worktree, repository) else {
@@ -1426,7 +1473,9 @@ fn materialize_pending_tool(
             result.push(item);
             continue;
         };
-        if !operation_snapshot_item(&item) {
+        if !operation_snapshot_item(&item)
+            || (failed && matches!(item.source.as_deref(), Some("write" | "edit")))
+        {
             result.push(item);
             continue;
         }
@@ -1441,7 +1490,13 @@ fn materialize_pending_tool(
         if (before.exists && before.file_len.is_none()) || (after.exists && after.file_len.is_none()) {
             result.push(item);
         } else if operation_snapshot_changed(before, &after) {
-            result.push(materialize_operation_item(item, before, &after));
+            if !failed || item.status != "deleted" || !after.exists {
+                let mut measured = materialize_operation_item(item, before, &after);
+                if failed {
+                    measured.source = Some("bash-delta".into());
+                }
+                result.push(measured);
+            }
         } else if is_candidate(&item)
             || matches!(item.source.as_deref(), Some("write" | "edit"))
             || (item.status == "deleted" && !after.exists)
@@ -1478,7 +1533,7 @@ fn remember_pending_tool(
 pub(crate) const CANDIDATE_SOURCE: &str = "bash-candidate";
 
 fn is_candidate(item: &FileChangeItem) -> bool {
-    item.source.as_deref() == Some(CANDIDATE_SOURCE)
+    matches!(item.source.as_deref(), Some(CANDIDATE_SOURCE | "bash-delete-candidate" | "bash-move-target"))
 }
 
 fn operation_snapshot_item(item: &FileChangeItem) -> bool {
@@ -1493,9 +1548,25 @@ fn operation_snapshot_item(item: &FileChangeItem) -> bool {
 /// unverified leads: a trailing `grep -c` that exits 1 must not hide an earlier
 /// `sed -i` that succeeded, and the lead is verified against the tree anyway.
 fn commit_items(acc: &mut ChangeAccumulator, items: Vec<FileChangeItem>, failed: bool) {
-    for item in items {
+    for mut item in items {
+        if failed && item.source.as_deref() == Some("bash") {
+            // Git checks both ends separately. A failed mv is not evidence
+            // that the destination exists or that the source disappeared.
+            if let Some(old) = item.old_path.take() {
+                let mut removed = item.clone();
+                removed.path = old.clone();
+                removed.status = "deleted".into();
+                removed.source = Some("bash-delete-candidate".into());
+                merge_file_item_into(&mut acc.committed, removed);
+                item.old_path = Some(old);
+                item.source = Some("bash-move-target".into());
+                item.status = "added".into();
+            } else if item.status == "deleted" {
+                item.source = Some("bash-delete-candidate".into());
+            }
+        }
         let candidate = is_candidate(&item);
-        if failed && !candidate {
+        if failed && !candidate && item.source.as_deref() != Some("bash-delta") {
             continue;
         }
         if !candidate {
@@ -2231,7 +2302,7 @@ pub fn update_from_log_text(
             guard.log_changed(&key);
             if replace {
                 if is_running {
-                    guard.live.insert(key.clone(), acc);
+                    guard.live.insert(key.clone(), acc.into());
                 } else {
                     guard.live.remove(&key);
                 }
@@ -2265,8 +2336,39 @@ pub fn update_from_log_text(
     }
 }
 
-/// Parse only freshly appended log bytes. Streaming writers call this per
-/// flush, so a long-running execution never re-reads megabytes of transcript.
+pub(crate) fn record_execution_start(run_id: &str, execution: &Execution, repository: &str) {
+    if run_id.is_empty() || execution.id.is_empty() || !execution.before.is_empty()
+        || !should_track_operation_snapshots(&execution.worktree, repository)
+    {
+        return;
+    }
+    let key = (run_id.to_owned(), execution.id.clone());
+    let Ok(guard) = cache().lock() else { return };
+    let generation = guard.run_generation(run_id);
+    drop(guard);
+    let Some(baseline) = file_diff::working_tree_baseline(Path::new(repository)) else {
+        return;
+    };
+    if let Ok(mut guard) = cache().lock() {
+        if guard.run_generation(run_id) == generation && !guard.direct_baselines.contains_key(&key) {
+            guard.note_mutation(run_id);
+            // Keep a running baseline resident even if a sibling saves before
+            // the first tool event arrives.
+            guard.live.entry(key.clone()).or_insert_with(|| ChangeAccumulator {
+                process_alive: true,
+                ..Default::default()
+            }.into());
+            guard.direct_baselines.insert(key, baseline);
+        }
+    }
+}
+
+fn direct_baseline(run_id: &str, execution_id: &str) -> Option<String> {
+    let guard = cache().lock().ok()?;
+    guard.direct_baselines.get(&(run_id.into(), execution_id.into())).cloned()
+}
+
+/// Streaming writers feed freshly appended log bytes in order.
 pub fn update_from_log_chunk(
     run_id: &str,
     execution_id: &str,
@@ -2276,42 +2378,57 @@ pub fn update_from_log_chunk(
     chunk: &str,
     is_running: bool,
 ) {
-    let key = (run_id.to_string(), execution_id.to_string());
-    let track_operation_snapshots = should_track_operation_snapshots(worktree, repository);
-    let Ok(mut guard) = cache().lock() else {
-        return;
+    update_stream((run_id.into(), execution_id.into()), false, is_running, |acc| {
+        acc.track_operation_snapshots |= should_track_operation_snapshots(worktree, repository);
+        apply_jsonl(acc, chunk, node, execution_id, worktree, repository, is_running);
+    });
+}
+
+fn update_stream(
+    key: RunEntryKey,
+    planning: bool,
+    running: bool,
+    apply: impl FnOnce(&mut ChangeAccumulator),
+) {
+    let writer = {
+        let Ok(mut guard) = cache().lock() else { return };
+        if !planning && !running && !guard.live.contains_key(&key) {
+            return; // Trailing output after settlement.
+        }
+        let live = if planning {
+            guard.planning_changed(&key);
+            guard.planning_changes.entry(key.clone()).or_default();
+            &mut guard.planning_live
+        } else {
+            guard.log_changed(&key);
+            guard.log_changes.entry(key.clone()).or_default();
+            &mut guard.live
+        };
+        live.entry(key.clone())
+            .or_insert_with(|| ChangeAccumulator { process_alive: running, ..Default::default() }.into())
+            .writer.clone()
     };
-    // Trailing process output after terminal settlement must preserve the
-    // confirmed summary, including when it has already been evicted to disk.
-    if !is_running && !guard.live.contains_key(&key) {
-        return;
+    let Ok(mut acc) = writer.lock() else { return };
+    apply(&mut acc);
+    let summary = accumulator_summary(&acc);
+    let settled = acc.pending_overlay_base();
+    let Ok(mut guard) = cache().lock() else { return };
+    let live = if planning { &mut guard.planning_live } else { &mut guard.live };
+    let Some(entry) = live.get_mut(&key) else { return };
+    if !Arc::ptr_eq(&entry.writer, &writer) {
+        return; // Reset, invalidation or replacement won while sampling.
     }
-    guard.log_changed(&key);
-    let acc = guard
-        .live
-        .entry(key.clone())
-        .or_insert_with(|| ChangeAccumulator {
-            process_alive: is_running,
-            track_operation_snapshots,
-            ..Default::default()
-        });
-    acc.track_operation_snapshots |= track_operation_snapshots;
-    apply_jsonl(
-        acc,
-        chunk,
-        node,
-        execution_id,
-        worktree,
-        repository,
-        is_running,
-    );
-    let summary = accumulator_summary(acc);
-    if summary.is_empty() && !is_running {
-        guard.live.remove(&key);
+    entry.settled = settled;
+    if !running && summary.is_empty() {
+        live.remove(&key);
     }
-    // Empty is authoritative too: a failed last tool must clear its live row
-    // and replace any older sidecar summary rather than resurrecting it.
-    guard.log_changes.insert(key, summary);
+    if planning {
+        guard.planning_changed(&key);
+        guard.planning_changes.insert(key, summary);
+    } else {
+        guard.log_changed(&key);
+        guard.log_changes.insert(key, summary);
+    }
 }
 
 /// The streaming store can advance a known empty parse over chunks that have
@@ -2332,6 +2449,13 @@ pub(crate) fn note_read_only_log_append(run: &str, execution: &str, bytes: usize
     }
 }
 
+pub(crate) fn settle_execution(run: &str, exec: &Execution, repository: &str) {
+    settle(run, &exec.id);
+    if exec.before.is_empty() {
+        bash_verify::freeze_execution(run, exec, repository);
+    }
+}
+
 /// A terminal event settles every in-flight tool call of that execution.
 pub fn settle(run_id: &str, execution_id: &str) {
     if run_id.is_empty() || execution_id.is_empty() {
@@ -2342,8 +2466,10 @@ pub fn settle(run_id: &str, execution_id: &str) {
         return;
     };
     guard.log_changed(&key);
-    if let Some(acc) = guard.live.remove(&key) {
-        guard.log_changes.insert(key, acc.into_settled_summary());
+    if let Some(entry) = guard.live.remove(&key) {
+        if let Some(summary) = entry.settled {
+            guard.log_changes.insert(key, summary);
+        }
     }
 }
 
@@ -2369,32 +2495,10 @@ pub fn update_planning_from_log_chunk(
     repository: &str,
     chunk: &str,
 ) {
-    let key = (run_id.to_string(), planning_id.to_string());
-    let track_operation_snapshots = should_track_operation_snapshots(worktree, repository);
-    let Ok(mut guard) = cache().lock() else {
-        return;
-    };
-    guard.planning_changed(&key);
-    let acc = guard
-        .planning_live
-        .entry(key.clone())
-        .or_insert_with(|| ChangeAccumulator {
-            process_alive: true,
-            track_operation_snapshots,
-            ..Default::default()
-        });
-    acc.track_operation_snapshots |= track_operation_snapshots;
-    apply_jsonl(
-        acc,
-        chunk,
-        "planner",
-        planning_id,
-        worktree,
-        repository,
-        true,
-    );
-    let summary = accumulator_summary(acc);
-    guard.planning_changes.insert(key, summary);
+    update_stream((run_id.into(), planning_id.into()), true, true, |acc| {
+        acc.track_operation_snapshots |= should_track_operation_snapshots(worktree, repository);
+        apply_jsonl(acc, chunk, "planner", planning_id, worktree, repository, true);
+    });
 }
 
 pub fn settle_planning(run_id: &str, planning_id: &str) {
@@ -2406,8 +2510,10 @@ pub fn settle_planning(run_id: &str, planning_id: &str) {
         return;
     };
     guard.planning_changed(&key);
-    if let Some(acc) = guard.planning_live.remove(&key) {
-        guard.planning_changes.insert(key, acc.into_settled_summary());
+    if let Some(entry) = guard.planning_live.remove(&key) {
+        if let Some(summary) = entry.settled {
+            guard.planning_changes.insert(key, summary);
+        }
     }
 }
 
@@ -2579,6 +2685,8 @@ struct PersistedRunChanges {
     executions: BTreeMap<String, FileChangeSummary>,
     #[serde(default)]
     planning: BTreeMap<String, FileChangeSummary>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    direct_baselines: BTreeMap<String, String>,
     #[serde(default)]
     publication: Option<FileChangeSummary>,
 }
@@ -2662,6 +2770,11 @@ pub fn hydrate_run(root: &Path, run_id: &str) {
         return;
     }
     let key_run = run_id.to_string();
+    for (id, baseline) in saved.direct_baselines {
+        if matches!(baseline.len(), 40 | 64) && baseline.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            guard.direct_baselines.entry((key_run.clone(), id)).or_insert(baseline);
+        }
+    }
     for (execution_id, summary) in saved.executions {
         guard
             .hydrated_executions
@@ -2796,7 +2909,7 @@ fn warm_execution_log(
         guard.log_changes.insert(key.clone(), summary);
     }
     if fingerprint.1 {
-        guard.live.insert(key, acc);
+        guard.live.insert(key, acc.into());
     }
 }
 
@@ -3024,6 +3137,27 @@ mod tests {
             ),
             Some("sub/new.rs".into())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn literal_change_paths_from_tool_logs() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().to_str().unwrap();
+        let name = " 'a\\b.txt' ";
+        let write = serde_json::json!({"type":"tool_execution_start", "toolCallId":"w", "toolName":"write",
+            "args":{"path":root.path().join(name), "content":"written"}});
+        let log = format!("{write}\n{}", r#"{"type":"tool_execution_end","toolCallId":"w","isError":false}"#);
+        let summary = parse_jsonl_file_changes(&log, "node", "exec", repo, repo, false);
+        assert_eq!(summary.files[0].path, name);
+        for (command, expected) in [
+            (r#"rm " 'a\b.txt' ""#, name),
+            (r"rm a\\b.txt", r"a\b.txt"),
+            (r"rm escaped\ space.txt", "escaped space.txt"),
+        ] {
+            let items = parse_bash_command_changes(command, repo, repo, "node", "exec");
+            assert_eq!(items[0].path, expected);
+        }
     }
 
     #[test]

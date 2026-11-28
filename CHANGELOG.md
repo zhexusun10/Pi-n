@@ -7,11 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.6] - 2026-11-29
+
 ### Fixed
 
+- Keep conversation text from flickering as the File changes pane closes.
+- Show only a white × for the image preview close button, with no circular background or focus outline.
 - Keep desktop activity animations running while the window is visible, even after it loses focus. Pause them when the window is hidden.
-
+- Save the starting Git commit even when a Direct execution is checkpointed before its first tool output, so Bash changes survive a reload.
+- Map paths after a Bash parameter expansion that contains whitespace and a literal `#`.
+- Record Direct Bash changes against the commit at execution start and save confirmed rows at completion, including deletions and moves before a compound command fails.
+- Preserve Bash comments during workspace path mapping so quotes in comments do not change arguments on the next line.
+- Sample execution and Planner file changes outside the shared cache lock so other Runs can read and update their summaries during disk I/O.
 - Preserve literal backslashes in macOS and Linux Bash workspace paths, including similarly named sibling directories.
+- Preserve unrelated files and other architectures' installers when exporting desktop builds to a shared `--output-dir`. An unsigned export removes obsolete updater files for its own target and version.
+- Preserve whitespace, quotes and literal Unix backslashes in newly parsed file-change paths and diff previews.
 - Avoid reporting an untouched file as changed when earlier files in the same Bash call use more or less of the snapshot byte budget.
 - Recheck the dev backend with Cargo when `MACOSX_DEPLOYMENT_TARGET` is set, changed or cleared.
 - Limit unfocused `Alt+Q` queue withdrawal to the Windows desktop app. Other clients require composer focus.
@@ -47,12 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Soften the blue accent borders across the UI, including on message bubbles and selected workspace and conversation cards.
 - Release the private Git snapshot after a completed Graph publishes its files. Shared continuations use the source directly, and a later isolated batch snapshots current files. Keep pending private results and their project views across earlier publications, along with inputs for recovery and launchable managed results.
 - Reuse directory entry types when checking and materializing symlinks during desktop resource staging.
 - Use up to eight workers to read files and their metadata for large Windows and macOS workspace snapshots.
 - Show current publication phases through live Run activity and diagnostic elapsed timings, including source capture, composition, verification, write-back, and retry passes.
 - Load saved conversation order once and initialize sidebar activity indicators in a single batch at bootstrap. Remove the retired per-conversation bootstrap reconciliation and its tests.
-- Regenerate the English and Simplified Chinese README UI screenshots (`assets/readme-*.png`).
+- Regenerate the English and Simplified Chinese README UI screenshots (`assets/readme-*.png`) with the updated blue accent borders.
 - Use a pure white background for the Windows desktop titlebar.
 
 ## [2.0.5] - 2026-11-28
@@ -1319,7 +1330,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.5...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.6...HEAD
+[2.0.6]: https://github.com/zhexusun10/pi-n/compare/v2.0.5...v2.0.6
 [2.0.5]: https://github.com/zhexusun10/pi-n/compare/v2.0.4...v2.0.5
 [2.0.4]: https://github.com/zhexusun10/pi-n/compare/v2.0.3...v2.0.4
 [2.0.3]: https://github.com/zhexusun10/pi-n/compare/v2.0.2...v2.0.3
