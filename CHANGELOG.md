@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Attribute live file-change counts to each command's own bounded start-to-finish delta when multiple conversations share a workspace, including Bash commands and direct `write`/`edit` tools. Reuse baseline verification for directory leads and files whose snapshots exceed the read budget.
 - Re-read file contents and supplemental metadata during Windows snapshot verification so equal-length edits with preserved modification times are detected.
 - Keep the bottom-pinned conversation stable while expanding or collapsing transcript cards. Use the exact scroll boundary during the transition and prevent the footer toggle from triggering a competing focus scroll.
+- Give the Graph workspace regression test its own Git author identity so it can run on clean CI runners.
 
 ### Changed
 

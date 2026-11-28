@@ -155,6 +155,12 @@ fn reclaimed_git_shadow_follows_revised_batch_size() {
             }
             assert!(runtime.jobs().unwrap().is_empty());
             fs::write(source.join("tracked.txt"), "committed between graphs").unwrap();
+            workspace::project_git(&source, &["config", "user.name", "Pi^n Test User"]).unwrap();
+            workspace::project_git(
+                &source,
+                &["config", "user.email", "test-user@example.invalid"],
+            )
+            .unwrap();
             workspace::project_git(&source, &["add", "task.txt"]).unwrap();
             workspace::project_git(&source, &["commit", "-qam", "user change"]).unwrap();
             fs::write(source.join("task.txt"), "edited after delivery").unwrap();
