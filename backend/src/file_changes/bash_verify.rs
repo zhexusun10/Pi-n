@@ -623,6 +623,30 @@ mod tests {
     }
 
     #[test]
+    fn changing_snapshot_budget_does_not_report_an_untouched_file() {
+        let temp = repo();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        let bytes = vec![b'x'; 512 * 1024];
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt", "untouched.txt"] {
+            fs::write(root.join(name), &bytes).unwrap();
+        }
+        git(root, &["add", "*.txt"]);
+        git(root, &["commit", "-qm", "formatter inputs"]);
+        let mut acc = super::super::ChangeAccumulator {
+            track_operation_snapshots: true,
+            ..Default::default()
+        };
+        let log = bash_lines("fmt", "prettier --write a.txt b.txt c.txt d.txt untouched.txt", 0);
+        let (start, end) = log.split_once('\n').unwrap();
+        super::super::apply_jsonl(&mut acc, start, "task", "exec", work, work, true);
+        fs::write(root.join("a.txt"), "").unwrap();
+        super::super::apply_jsonl(&mut acc, end, "task", "exec", work, work, false);
+        let summary = verify_bash_changes(super::super::accumulator_summary(&acc), &[], &fallback(root));
+        assert_eq!(rows(&summary), [("a.txt".into(), "modified".into(), 0, 1)]);
+    }
+
+    #[test]
     fn live_formatter_directory_lead_expands_changed_children() {
         let temp = repo();
         let root = temp.path();

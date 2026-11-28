@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -179,6 +179,7 @@ function shellWords(text, heredocs) {
   }
   return words;
 }
+const toShellPath = value => process.platform === 'win32' ? value.replaceAll('\\', '/') : value;
 const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 // Quote the mapped root and preserve the shell's original quote boundaries
 // in the suffix, so a quoted bracket or wildcard stays literal beside a glob.
@@ -479,7 +480,8 @@ export function createWorkspacePaths(
   const boundary = c => c === undefined || /[\s\\/"'`<>:;,&|()\[\]{}]/.test(c);
   function replaceable(text, at, length) {
     const after = at + length;
-    const end = boundary(text[after]) || (text[after] === '.' && (text[after + 1] === undefined || /\s/.test(text[after + 1])));
+    const next = text[after];
+    const end = (boundary(next) && (next !== '\\' || process.platform === 'win32')) || (next === '.' && (text[after + 1] === undefined || /\s/.test(text[after + 1])));
     return (at === 0 || boundary(text[at - 1]) || text[at - 1] === '=' || text[at - 1] === '\\')
       && (end || text.slice(after, after + 3).toLowerCase() === '%2f' || text.slice(after, after + 2) === '\\/');
   }
@@ -489,7 +491,7 @@ export function createWorkspacePaths(
     { plain: true, encode: value => JSON.stringify(value).slice(1, -1).replace(/[\u007f-\uffff]/g, character =>
       `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`) },
     { plain: true, encode: value => value.replaceAll('/', '\\/') },
-    { plain: true, encode: value => value.replaceAll('\\', '/') },
+    { plain: true, encode: toShellPath },
     { plain: true, encode: value => value.replaceAll('\\', '\\\\') },
     { plain: true, encode: value => value.replace(/[^a-zA-Z0-9_./\\-]/g, character => `\\${character}`) },
     { plain: true, encode: value => value.replaceAll("'", "'\\''") },
@@ -512,7 +514,7 @@ export function createWorkspacePaths(
   const replacements = [...new Map([...workspaceReplacements, ...sourceReplacements].reverse()).entries()]
     .sort(([a], [b]) => b.length - a.length);
   const pathPrefix = (value, prefix) => pathStartsWith(value, prefix, sourceCaseInsensitive);
-  const commandRoot = process.platform === 'win32' ? root.replaceAll('\\', '/') : root;
+  const commandRoot = toShellPath(root);
   const commandIndex = new Map();
   // Active workspaces win over source roots. Within each set, try the longest
   // spelling first, even when it matches only after case folding.
@@ -523,7 +525,7 @@ export function createWorkspacePaths(
       const folded = foldPath(prefix, insensitive);
       const first = foldPath(prefix[0], anyCaseInsensitive);
       const matches = commandIndex.get(first) ?? [];
-      matches.push({ prefix, folded, insensitive, active, trailingSep: /[\\/]$/.test(folded) });
+      matches.push({ prefix, folded, insensitive, active, trailingSep: folded.endsWith(sep) });
       commandIndex.set(first, matches);
     }
   }
@@ -572,12 +574,15 @@ export function createWorkspacePaths(
     const before = text[at - 1];
     return before === '=' || (before !== '/' && before !== '\\' && boundary(before));
   };
-  function findPrefixAt(text, at) {
+  function findPrefixAt(text, at, quote) {
     const matches = commandIndex.get(foldPath(text[at], anyCaseInsensitive));
     if (!matches) return undefined;
     for (const matcher of matches) {
       const end = at + matcher.prefix.length;
-      if ((matcher.trailingSep || boundary(text[end])) && (text.startsWith(matcher.prefix, at)
+      const next = text[end];
+      // Only an unquoted escaped slash can begin a POSIX path suffix here.
+      if (next === '\\' && process.platform !== 'win32' && !matcher.trailingSep && (quote || text[end + 1] !== '/')) continue;
+      if ((matcher.trailingSep || boundary(next)) && (text.startsWith(matcher.prefix, at)
           || foldPath(text.slice(at, end), matcher.insensitive) === matcher.folded)) return matcher;
     }
     return undefined;
@@ -629,7 +634,7 @@ export function createWorkspacePaths(
         i = end - 1;
         continue;
       }
-      const match = pathStart ? findPrefixAt(text, i) : undefined;
+      const match = pathStart ? findPrefixAt(text, i, quote) : undefined;
       if (match && !remoteOrFileUrlBefore(text, i)) {
         const end = i + match.prefix.length;
         if (match.active) {
@@ -757,8 +762,8 @@ export function createWorkspacePaths(
       const targetValue = mappedRoot ? resolved : value;
       const preserved = relativePreservingCase(targetRoot, targetValue, sourceCaseInsensitive);
       const suffix = preserved === undefined
-        ? foldPath(targetValue, sourceCaseInsensitive).slice(foldPath(targetRoot, sourceCaseInsensitive).length).replaceAll('\\', '/')
-        : preserved ? `/${preserved.replaceAll('\\', '/')}` : '';
+        ? toShellPath(foldPath(targetValue, sourceCaseInsensitive).slice(foldPath(targetRoot, sourceCaseInsensitive).length))
+        : preserved ? `/${toShellPath(preserved)}` : '';
       const target = commandRoot.endsWith('/') && suffix.startsWith('/') ? commandRoot + suffix.slice(1) : commandRoot + suffix;
       edits.push({ ...word, replacement: prefix + shellQuote(target) });
     }

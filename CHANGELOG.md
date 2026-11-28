@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Keep desktop activity animations running while the window is visible, even after it loses focus. Pause them when the window is hidden.
 
+- Preserve literal backslashes in macOS and Linux Bash workspace paths, including similarly named sibling directories.
+- Avoid reporting an untouched file as changed when earlier files in the same Bash call use more or less of the snapshot byte budget.
+- Recheck the dev backend with Cargo when `MACOSX_DEPLOYMENT_TARGET` is set, changed or cleared.
 - Limit unfocused `Alt+Q` queue withdrawal to the Windows desktop app. Other clients require composer focus.
 - Use saved Git commits for historical publication diffs and show when a snapshot is unavailable.
 - Save verified Bash file changes on first read so they survive cache eviction and later edits to the working tree.
@@ -45,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Release the private Git snapshot after a completed Graph publishes its files. Shared continuations use the source directly, and a later isolated batch snapshots current files. Keep pending private results and their project views across earlier publications, along with inputs for recovery and launchable managed results.
+- Reuse directory entry types when checking and materializing symlinks during desktop resource staging.
 - Use up to eight workers to read files and their metadata for large Windows and macOS workspace snapshots.
 - Show current publication phases through live Run activity and diagnostic elapsed timings, including source capture, composition, verification, write-back, and retry passes.
 - Load saved conversation order once and initialize sidebar activity indicators in a single batch at bootstrap. Remove the retired per-conversation bootstrap reconciliation and its tests.

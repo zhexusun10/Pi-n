@@ -1227,7 +1227,7 @@ const MAX_OPERATION_SNAPSHOT_FILE_BYTES: u64 = 512 * 1024;
 #[derive(Clone, Debug)]
 struct OperationFileSnapshot {
     exists: bool,
-    is_file: bool,
+    file_len: Option<u64>,
     fingerprint: Option<String>,
     bytes: Option<Vec<u8>>,
 }
@@ -1280,7 +1280,7 @@ fn capture_operation_snapshot(root: &Path, path: &str, budget: &mut usize) -> Op
     let Ok(metadata) = fs::symlink_metadata(&full_path) else {
         return OperationFileSnapshot {
             exists: false,
-            is_file: false,
+            file_len: None,
             fingerprint: None,
             bytes: Some(Vec::new()),
         };
@@ -1288,29 +1288,30 @@ fn capture_operation_snapshot(root: &Path, path: &str, budget: &mut usize) -> Op
     if !metadata.is_file() || crate::workspace_symlinks::is_link(&metadata) {
         return OperationFileSnapshot {
             exists: true,
-            is_file: false,
+            file_len: None,
             fingerprint: None,
             bytes: None,
         };
     }
-    if metadata.len() <= MAX_OPERATION_SNAPSHOT_FILE_BYTES
-        && metadata.len() as usize <= *budget
-    {
-        if let Ok(bytes) = fs::read(&full_path) {
-            if bytes.len() <= *budget {
-                *budget -= bytes.len();
-                return OperationFileSnapshot {
-                    exists: true,
-                    is_file: true,
-                    fingerprint: Some(git_blob_oid_hex(&bytes)),
-                    bytes: Some(bytes),
-                };
-            }
+    let limit = MAX_OPERATION_SNAPSHOT_FILE_BYTES.min(*budget as u64);
+    if metadata.len() <= limit {
+        use std::io::Read;
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        let read = fs::File::open(&full_path)
+            .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes));
+        if read.is_ok() && bytes.len() as u64 <= limit {
+            *budget -= bytes.len();
+            return OperationFileSnapshot {
+                exists: true,
+                file_len: Some(bytes.len() as u64),
+                fingerprint: Some(git_blob_oid_hex(&bytes)),
+                bytes: Some(bytes),
+            };
         }
     }
     OperationFileSnapshot {
         exists: true,
-        is_file: true,
+        file_len: Some(metadata.len()),
         fingerprint: file_content_fingerprint(&full_path),
         bytes: None,
     }
@@ -1346,10 +1347,15 @@ fn operation_snapshot_changed(
     before: &OperationFileSnapshot,
     after: &OperationFileSnapshot,
 ) -> bool {
-    if before.exists != after.exists || before.is_file != after.is_file {
+    if before.exists != after.exists || before.file_len != after.file_len {
         return true;
     }
-    before.is_file && before.fingerprint != after.fingerprint
+    // Earlier files can grow or shrink between samples, changing the budget
+    // left for this path. Compare exact Git OIDs or two edge fingerprints.
+    match (&before.fingerprint, &after.fingerprint) {
+        (Some(a), Some(b)) => a.starts_with("b:") == b.starts_with("b:") && a != b,
+        _ => false,
+    }
 }
 
 fn operation_line_counts(before: &[u8], after: &[u8]) -> (usize, usize) {
@@ -1432,14 +1438,14 @@ fn materialize_pending_tool(
         let after = capture_operation_snapshot(&root, &item.path, &mut budget);
         // Let baseline verification expand directory leads to their files,
         // including newly created or removed directories.
-        if (before.exists && !before.is_file) || (after.exists && !after.is_file) {
+        if (before.exists && before.file_len.is_none()) || (after.exists && after.file_len.is_none()) {
             result.push(item);
         } else if operation_snapshot_changed(before, &after) {
             result.push(materialize_operation_item(item, before, &after));
         } else if is_candidate(&item)
             || matches!(item.source.as_deref(), Some("write" | "edit"))
             || (item.status == "deleted" && !after.exists)
-            || (before.is_file && before.bytes.is_none() && after.bytes.is_none())
+            || (before.file_len.is_some() && before.bytes.is_none() && after.bytes.is_none())
         {
             // Both samples can arrive after a write or removal. Keep Bash claims for
             // baseline verification and direct tools' transcript evidence.

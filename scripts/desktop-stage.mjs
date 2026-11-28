@@ -138,8 +138,7 @@ export function dereferenceSymlinksInPlace(directory) {
     try {
       for (const entry of readdirSync(current, { withFileTypes: true })) {
         const fullPath = join(current, entry.name);
-        const linkMeta = lstatSync(fullPath);
-        if (linkMeta.isSymbolicLink()) {
+        if (entry.isSymbolicLink()) {
           let targetStat;
           try {
             targetStat = statSync(fullPath);
@@ -165,7 +164,7 @@ export function dereferenceSymlinksInPlace(directory) {
           } else {
             rmSync(fullPath, { force: true });
           }
-        } else if (linkMeta.isDirectory()) {
+        } else if (entry.isDirectory()) {
           walk(fullPath);
         }
       }
@@ -181,10 +180,9 @@ export function findRemainingSymlinks(directory) {
   const walk = current => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const fullPath = join(current, entry.name);
-      const meta = lstatSync(fullPath);
-      if (meta.isSymbolicLink()) {
+      if (entry.isSymbolicLink()) {
         symlinks.push(fullPath);
-      } else if (meta.isDirectory()) {
+      } else if (entry.isDirectory()) {
         walk(fullPath);
       }
     }

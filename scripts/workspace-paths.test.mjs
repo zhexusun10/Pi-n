@@ -128,6 +128,23 @@ test('literal shell mapping preserves quoting, external paths and opaque content
   } finally { rmSync(root, {recursive:true, force:true}); }
 });
 
+test('POSIX command mapping preserves literal backslashes in filenames', { skip: process.platform === 'win32' }, t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-backslash-path-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'source');
+  const workspace = join(root, 'workspace');
+  const sibling = `${source}\\sibling`;
+  for (const dir of [source, workspace, sibling]) mkdirSync(dir);
+  const filename = String.raw`a\b.txt`;
+  writeFileSync(join(workspace, filename), 'workspace');
+  writeFileSync(join(sibling, filename), 'sibling');
+  const paths = createWorkspacePaths(workspace, source);
+  const script = `cat '${source}/${filename}' '${sibling}'/*.txt`;
+  assert.equal(execFileSync('bash', ['-c', paths.command(script)], { encoding: 'utf8' }), 'workspacesibling');
+  assert.equal(pathWithin(sibling, source), false);
+  assert.equal(paths.visible(`${sibling}/${filename}`), `${sibling}/${filename}`);
+});
+
 test('Windows workspace mapping preserves native and slash paths without requiring a POSIX shell', { skip: process.platform !== 'win32' }, () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-path-regression-')));
   try {

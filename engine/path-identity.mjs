@@ -184,12 +184,10 @@ export function pathStartsWith(value, prefix, caseInsensitive) {
   const foldedValue = foldPath(value, caseInsensitive);
   const foldedPrefix = foldPath(prefix, caseInsensitive);
   if (!foldedPrefix) return false;
-  if (foldedPrefix.endsWith('/') || foldedPrefix.endsWith('\\')) {
-    return foldedValue.startsWith(foldedPrefix);
-  }
-  return foldedValue === foldedPrefix
-    || foldedValue.startsWith(foldedPrefix + '/')
-    || foldedValue.startsWith(foldedPrefix + '\\');
+  // foldPath already converts Windows slash aliases to the native separator.
+  return foldedValue === foldedPrefix || foldedValue.startsWith(
+    foldedPrefix.endsWith(sep) ? foldedPrefix : foldedPrefix + sep,
+  );
 }
 
 function statusIdentity(left, right) {
@@ -302,11 +300,7 @@ export function actualPath(value) {
 /** Whether a path is inside a root after host spelling and case folding. */
 export function pathWithin(value, root, caseInsensitive = isCaseInsensitive(root)) {
   if (typeof value !== 'string' || typeof root !== 'string') return false;
-  const foldedValue = foldPath(resolve(toHostInput(value)), caseInsensitive);
-  const foldedRoot = foldPath(resolve(toHostInput(root)), caseInsensitive).replace(/[\\/]+$/, '');
-  return foldedValue === foldedRoot
-    || foldedValue.startsWith(foldedRoot + '/')
-    || foldedValue.startsWith(foldedRoot + '\\');
+  return pathStartsWith(resolve(toHostInput(value)), resolve(toHostInput(root)), caseInsensitive);
 }
 
 /**

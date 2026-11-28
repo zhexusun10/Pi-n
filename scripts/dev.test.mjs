@@ -382,6 +382,18 @@ test('dev rechecks libgit2 selection when set, changed or cleared', async t => {
   assert.equal((await launch(root, true)).output, 'default');
 });
 
+test('macOS dev refreshes the backend after deployment target changes', { skip: process.platform !== 'darwin' }, async t => {
+  const { root, launch, env } = cargoFixture(t);
+  delete env.MACOSX_DEPLOYMENT_TARGET;
+  writeFileSync(join(root, 'backend/src/main.rs'), 'fn main() { println!("{}", option_env!("MACOSX_DEPLOYMENT_TARGET").unwrap_or("default")); }');
+  await launch(root, true);
+  await launch(root, false);
+  for (const version of ['11.0', '12.0']) {
+    assert.equal((await launch(root, true, { MACOSX_DEPLOYMENT_TARGET: version })).output, version);
+  }
+  assert.equal((await launch(root, true)).output, 'default');
+});
+
 test('dev rechecks SQLite flags when set, changed or cleared', async t => {
   const { root, launch } = cargoFixture(t);
   writeFileSync(join(root, 'backend/src/main.rs'), 'fn main() { println!("{}", option_env!("LIBSQLITE3_FLAGS").unwrap_or("default")); }');
