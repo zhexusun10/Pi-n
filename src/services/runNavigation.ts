@@ -33,28 +33,34 @@ export function createRunNavigation(store: RunSnapshotStore,
     const request = pending = { id, controller: new AbortController() };
     pendingChanged(id);
     const current = () => pending === request && !store.isDeleted(id) && (options.stillRelevant?.() ?? true);
-    const since = store.capture();
     try {
-      let fresh: Snapshot;
-      try { fresh = await read(id, request.controller.signal); }
-      catch (error) {
+      // A newer poll may have left the bounded cache before this read returns.
+      // Refetch once rather than selecting stale content or silently staying put.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const since = store.capture();
+        let fresh: Snapshot;
+        try { fresh = await read(id, request.controller.signal); }
+        catch (error) {
+          if (!current()) return;
+          if (error instanceof RunNotFoundError && error.runId === id) options.onMissing?.(id);
+          else options.onError?.(error instanceof Error ? error.message : typeof error === "string" ? error : JSON.stringify(error));
+          return;
+        }
         if (!current()) return;
-        if (error instanceof RunNotFoundError && error.runId === id) options.onMissing?.(id);
-        else options.onError?.(error instanceof Error ? error.message : typeof error === "string" ? error : JSON.stringify(error));
-        return;
+        const owner = fresh.config?.repository;
+        const project = owner && !snapshotBelongsToWorkspace(fresh, options.repository) ? options.findProject?.(owner) : undefined;
+        const destination = project?.path ?? options.repository;
+        if (!snapshotBelongsToWorkspace(fresh, destination)) {
+          if (owner) options.onForeignOwner?.(id, owner);
+          options.onError?.(t("此对话不属于当前工作区，请在对应工作区中打开。"));
+          return;
+        }
+        const switched = store.getView().runId !== id;
+        const snapshot = store.selectRead(fresh, since, candidate => snapshotBelongsToWorkspace(candidate, destination));
+        if (snapshot) { options.onSelect(snapshot, switched, project); return; }
+        if (!current()) return;
       }
-      if (!current()) return;
-      const owner = fresh.config?.repository;
-      const project = owner && !snapshotBelongsToWorkspace(fresh, options.repository) ? options.findProject?.(owner) : undefined;
-      const destination = project?.path ?? options.repository;
-      if (!snapshotBelongsToWorkspace(fresh, destination)) {
-        if (owner) options.onForeignOwner?.(id, owner);
-        options.onError?.(t("此对话不属于当前工作区，请在对应工作区中打开。"));
-        return;
-      }
-      const switched = store.getView().runId !== id;
-      const snapshot = store.selectRead(fresh, since, candidate => snapshotBelongsToWorkspace(candidate, destination));
-      if (snapshot) options.onSelect(snapshot, switched, project);
+      options.onError?.(t("无法读取对话的最新状态，请重试。"));
     } finally {
       // An obsolete read cannot unlock the composer for the next destination.
       if (pending === request) { pending = null; pendingChanged(null); }

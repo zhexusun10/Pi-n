@@ -61,3 +61,57 @@ test("leaving the view retires an obsolete not-found error without pruning the c
   assert.equal(store.isDeleted("old"), false);
   assert.equal(store.getView().runId, "initial");
 });
+
+test("navigation refetches a newer snapshot evicted while its first read was pending", async () => {
+  const store = new RunSnapshotStore(snapshot("initial"));
+  const stale = { ...snapshot("target"), events: [{ sequence: 1, timestamp: 1, type: "status" }] };
+  const fresh = { ...stale, phase: "completed", title: "Latest result", events: [{ sequence: 2, timestamp: 2, type: "status" }] };
+  let reads = 0;
+  const navigation = createRunNavigation(store, async () => {
+    if (++reads > 1) return fresh;
+    store.commit(fresh);
+    for (let i = 0; i < 64; i++) store.commit(snapshot(`background-${i}`));
+    assert.equal(store.latest("target"), undefined, "the newer response has left the bounded cache");
+    return stale;
+  }, () => {});
+  let selected: Snapshot | undefined;
+  await navigation.open("target", { repository: "/here", onSelect: s => { selected = s; } });
+  assert.equal(reads, 2);
+  assert.equal(selected?.title, "Latest result");
+  assert.equal(store.getView().runId, "target");
+});
+
+for (const outcome of ["cancel", "missing", "foreign", "stale"] as const) {
+  test(`a navigation refetch handles ${outcome} without selecting an obsolete response`, async () => {
+    const store = new RunSnapshotStore(snapshot("initial"));
+    const stale = snapshot("target");
+    const fresh = { ...stale, events: [{ sequence: 2, timestamp: 2, type: "status" }] };
+    const started = Promise.withResolvers<void>(), gate = Promise.withResolvers<Snapshot>();
+    let reads = 0, errors = 0, missing = 0;
+    const navigation = createRunNavigation(store, async id => {
+      if (id === "chosen") return snapshot(id);
+      if (++reads === 1) {
+        store.commit(fresh);
+        for (let i = 0; i < 64; i++) store.commit(snapshot(`other-${i}`));
+        return stale;
+      }
+      started.resolve();
+      if (outcome === "cancel") return gate.promise;
+      if (outcome === "missing") throw new RunNotFoundError(id);
+      return outcome === "foreign" ? snapshot(id, "/other") : stale;
+    }, () => {});
+    const open = navigation.open("target", { repository: "/here", onSelect: () => assert.fail("obsolete selection"),
+      onError: () => { errors++; }, onMissing: id => { missing++; store.remove(id); } });
+    await started.promise;
+    if (outcome === "cancel") {
+      await navigation.open("chosen", { repository: "/here", onSelect: () => {} });
+      gate.resolve(fresh);
+    }
+    await open;
+    assert.equal(reads, 2, "refetches are bounded");
+    assert.equal(navigation.pendingId, null);
+    assert.equal(store.getView().runId, outcome === "cancel" ? "chosen" : "initial");
+    assert.equal(missing, outcome === "missing" ? 1 : 0);
+    assert.equal(errors, outcome === "foreign" || outcome === "stale" ? 1 : 0);
+  });
+}

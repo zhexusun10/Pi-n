@@ -1,5 +1,6 @@
 // Keys retain the existing Chinese UI copy so the Chinese version stays unchanged.
 export const en: Record<string, string> = {
+  "无法读取对话的最新状态，请重试。": "Could not read the latest conversation state. Please try again.",
   "操作仍在处理中，请稍后刷新查看结果。": "The operation is still running. Refresh shortly to check the result.",
   "操作结果尚未确认，请刷新检查后再重试。": "The operation outcome is unknown. Refresh and check before retrying.",
   "请求与先前提交的操作不一致，请刷新后再试。": "This request differs from the previously submitted operation. Refresh before retrying.",
