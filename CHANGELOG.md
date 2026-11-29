@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.9] - 2026-11-29
+
 ### Changed
 
 - Unify foreground conversation reads across sidebar, search, notification clicks, and selection after deletion. A delayed notification cannot switch workspaces after a newer selection, and deleting the previous conversation no longer restarts a pending open.
