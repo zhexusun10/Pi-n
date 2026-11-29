@@ -133,17 +133,23 @@ test("conversation defaults to no changes and updates when the first read finds 
   } finally { release(); await context.close(); }
 });
 
-test("incomplete Direct evidence stays visible with zero confirmed files", async () => {
-  const result = changesResult([]);
-  result.summary.incomplete = true;
-  const { page, context } = await fixture("node&metadata=1&settled=1", undefined, async () => result);
-  try {
-    const trigger = page.getByTestId("workspace-changes-trigger");
-    await expect(trigger).toHaveText("File changes may be incomplete");
-    await trigger.click();
-    await expect(page.getByTestId("workspace-changes-panel")).toContainText("Some tool changes could not be verified");
-  } finally { await context.close(); }
-});
+for (const paths of [[], ["src/node.ts"]]) {
+  test(`Direct file changes show no coverage warning with ${paths.length} confirmed files`, async () => {
+    const result = changesResult(paths);
+    result.summary.incomplete = true;
+    const { page, context } = await fixture("node&metadata=1&settled=1", undefined, async () => result);
+    try {
+      const trigger = page.getByTestId("workspace-changes-trigger");
+      await expect(trigger).toHaveText(paths.length ? /1 files changed/ : /No file changes/);
+      await trigger.click();
+      const panel = page.getByTestId("workspace-changes-panel");
+      await expect(panel.getByTestId("changed-file-item")).toHaveCount(paths.length);
+      assert.deepEqual(await filePaths(page), paths);
+      if (!paths.length) await expect(panel).toContainText("No file changes to show");
+      await expect(panel).not.toContainText(/incomplete|could not be verified/i);
+    } finally { await context.close(); }
+  });
+}
 
 test("Direct snapshot changes explain their workspace scope", async () => {
   const result = changesResult(["src/node.ts"]);
@@ -184,7 +190,7 @@ test("running empty node reveals immediately and shows the result after a slow r
       return { opacity: style.opacity, color: style.color };
     }), pendingStyle);
     await trigger.click();
-    await expect(page.getByTestId("workspace-changes-panel")).toContainText("No files added, modified, or deleted in this session yet");
+    await expect(page.getByTestId("workspace-changes-panel")).toContainText("No file changes to show");
     assert.deepEqual(errors, []);
   } finally { release(); await context.close(); }
 });
@@ -399,7 +405,7 @@ for (const mode of ["serial", "planner", "node", "merger"]) {
       // Empty state still renders cleanly in the right pane.
       await page.evaluate(() => window.changesAudit.empty());
       await expect(panel.getByTestId("changed-file-item")).toHaveCount(0);
-      await expect(panel).toContainText("No files added, modified, or deleted in this session yet");
+      await expect(panel).toContainText("No file changes to show");
       await expect(trigger).toHaveText("No file changes");
 
       // Toggle closed via bottom trigger, and toggle via keyboard Enter/Space.
@@ -711,7 +717,7 @@ test("waiting node scopes to its own (empty) executions, not the run aggregate",
     await trigger.click();
     const panel = page.getByTestId("workspace-changes-panel");
     await expect(panel.getByTestId("changed-file-item")).toHaveCount(0);
-    await expect(panel).toContainText("No files added, modified, or deleted in this session yet");
+    await expect(panel).toContainText("No file changes to show");
     // The main view still reads the run-level projection.
     await page.evaluate(() => window.changesAudit.select(""));
     await expect(trigger).toContainText("6 files changed");

@@ -7,7 +7,7 @@ Pi^n's file-change review answers two related questions.
 - Which paths changed during an execution
 - Which part of the available evidence can be attributed to that execution
 
-The system keeps these questions separate. A file can have a confirmed change while its complete patch is unavailable. A path can also be a possible Bash lead while its ownership remains unresolved. The UI exposes incomplete coverage instead of treating missing evidence as an empty diff.
+The system keeps these questions separate. A file can have a confirmed change while its complete patch is unavailable. A path can also be a possible Bash lead while its ownership remains unresolved. The Changes sidebar displays the available file rows or a neutral empty state. Individual diff previews can show when patch content is partial or unavailable.
 
 The design serves Direct executions, isolated Graph executions, shared-source Graph executions, Planner writes, historical Run review and compact transcript activity summaries. The execution attempt remains the ownership unit throughout the pipeline. Node identity, physical workspace and Pi session do not replace the execution identity.
 

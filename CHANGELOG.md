@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.8] - 2026-11-29
+
+### Changed
+
+- Remove summary-level coverage warnings from the File changes panel and its launcher. Use a neutral empty state when there are no changes to display.
+
 ## [2.0.7] - 2026-11-29
 
 ### Added
@@ -1387,7 +1393,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.7...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.8...HEAD
+[2.0.8]: https://github.com/zhexusun10/pi-n/compare/v2.0.7...v2.0.8
 [2.0.7]: https://github.com/zhexusun10/pi-n/compare/v2.0.6...v2.0.7
 [2.0.6]: https://github.com/zhexusun10/pi-n/compare/v2.0.5...v2.0.6
 [2.0.5]: https://github.com/zhexusun10/pi-n/compare/v2.0.4...v2.0.5

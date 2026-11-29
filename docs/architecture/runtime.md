@@ -599,15 +599,15 @@ A standalone `rm -r path` samples regular files under the named directory.
 Discovery is bounded to 256 directory entries and uses
 the existing file and byte budgets. Expanded samples report files that
 vanished, skip linked paths, and are discarded if tool calls overlap. Coverage
-remains incomplete for these commands. Formatters that can discover additional
-files also receive this label. On Windows, Bash operands and `cd` targets accept both
+remains incomplete for these commands and for formatters that can discover
+additional files. On Windows, Bash operands and `cd` targets accept both
 `/c/...` and `/cygdrive/c/...` drive spellings, and Git Bash can escape spaces
 in relative filenames. The sampler recognizes stdout and stderr redirects
 with or without blanks around the operator and resolves them separately from
 command operands. Unicode whitespace stays part of an unquoted filename.
 After a simple `cd` fallback joined by `||`, the sampler considers both
-possible directories and flags incomplete coverage. The panel labels
-incomplete coverage even when there are zero confirmed paths. Older
+possible directories and flags incomplete coverage. The panel shows the
+available file rows or a neutral empty state. Older
 transcripts retain the evidence captured at the time. The sampler checks both
 ends of a named move and records the source path with the target's patch.
 Matching samples suppress command-text leads. Failed Bash calls keep observed
