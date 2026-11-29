@@ -102,6 +102,7 @@ type ActiveTransitionRow = {
 
 const pendingTransitionRows = new Set<PendingTransitionRow>();
 const activeTransitionRows = new Set<ActiveTransitionRow>();
+const previousTransitionRows = new WeakMap<HTMLDivElement, ActiveTransitionRow>();
 let pendingFlushScheduled = false;
 let transitionRafId: number | null = null;
 let transitionCompleteRafId: number | null = null;
@@ -339,6 +340,17 @@ function flushPendingTransitionRows(syncAnchor = true) {
   // Pass 2 (WRITE ONLY): apply initial frame heights/opacities for every row together.
   const initialEased = lastAppliedEased;
   for (const item of measured) {
+    const previous = previousTransitionRows.get(item.entry.bodyTrack);
+    if (previous && previous.collapsing !== item.entry.collapsing &&
+      !previous.keepBodyOpen && !item.entry.keepBodyOpen && item.entry.bodyTrack.style.height) {
+      // Reversals keep the original viewport allocation. Re-budgeting from
+      // partially collapsed geometry can classify a still-visible row as
+      // offscreen and snap its retained presentation to zero.
+      item.maxBodyHeight = previous.maxBodyHeight;
+      item.bottomAlign = previous.bottomAlign;
+      item.skipHeaderCollapse = previous.maxBodyHeight === 0 && !item.entry.collapsing;
+      item.snapCollapsed = previous.maxBodyHeight === 0 && item.entry.collapsing;
+    }
     const bodyHeight = item.maxBodyHeight === Infinity
       ? item.fullBodyHeight
       : Math.min(item.fullBodyHeight, item.maxBodyHeight);
@@ -384,6 +396,7 @@ function flushPendingTransitionRows(syncAnchor = true) {
     }
     applyRowAt(active, initialEased);
     item.entry.active = active;
+    previousTransitionRows.set(active.bodyTrack, active);
     activeTransitionRows.add(active);
   }
 

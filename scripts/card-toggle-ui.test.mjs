@@ -50,14 +50,14 @@ async function fixture() {
   return { page, context };
 }
 
-test("global card toggles preserve the displayed height when reversed mid-animation", async () => {
+for (const reversals of [3, 4]) test(`global card toggles preserve the displayed height when reversed mid-animation (${reversals} reversals)`, async () => {
   const { page, context } = await fixture();
   try {
-    const samples = await page.evaluate(async () => {
+    const samples = await page.evaluate(async reversals => {
       const toggle = document.querySelector('[data-testid="collapse-cards-trigger"]');
       const samples = [];
       toggle.click();
-      for (let reversal = 0; reversal < 3; reversal++) {
+      for (let reversal = 0; reversal < reversals; reversal++) {
         await new Promise(resolve => setTimeout(resolve, 100));
         const tracks = [...document.querySelectorAll('.activity-summary-body-track')];
         const before = tracks.map(track => ({ height: track.getBoundingClientRect().height, opacity: Number(getComputedStyle(track).opacity) }));
@@ -65,12 +65,16 @@ test("global card toggles preserve the displayed height when reversed mid-animat
         await new Promise(requestAnimationFrame);
         samples.push(...tracks.map((track, index) => ({
           before: before[index], after: { height: track.getBoundingClientRect().height, opacity: Number(getComputedStyle(track).opacity) },
+          reversal,
         })));
       }
       return samples;
-    });
+    }, reversals);
     assert.ok(samples.length > 0);
     assert.ok(samples.every(s => Math.abs(s.before.height - s.after.height) <= 1 && Math.abs(s.before.opacity - s.after.opacity) <= 0.02), JSON.stringify(samples));
+    await page.waitForFunction(() => !document.querySelector('.activity-summary-row[data-transition]'));
+    assert.equal(await page.getByTestId("collapse-cards-trigger").getAttribute("aria-pressed"), String(reversals % 2 === 1));
+    assert.equal(await page.getByTestId("activity-summary-row").count(), reversals % 2 === 1 ? 2 : 0);
   } finally { await context.close(); }
 });
 

@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve the viewport animation budget across rapid card-toggle reversals so a partially visible card cannot abruptly disappear when the shrinking layout is measured again.
 - Return an explicit edit rejection when the workspace binding is invalid or an initial Direct turn is still running/unavailable, so editors retain rejected drafts instead of treating them as accepted.
 - Refresh file diff previews when their owning execution attempts change, even if line counts, node ownership and content fingerprints are otherwise unchanged or unavailable.
 - Preserve revealed diff lines when the same file's patch refreshes instead of collapsing large previews back to the first 300 lines.
