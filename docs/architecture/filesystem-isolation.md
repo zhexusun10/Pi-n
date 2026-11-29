@@ -81,7 +81,7 @@ src/app.ts
 reports/result.json
 ```
 
-Use real host absolute paths for external resources. Within a Graph node, relative paths resolve from its workspace. `cd` and `../` retain native shell semantics; `../shared` is not automatically redirected to a source-project sibling. Prepare a suitable directory layout or use an explicit external path.
+Use real host absolute paths for external resources. Within a Graph node, relative paths resolve from its workspace. `cd` and `../` retain native shell semantics; `../shared` is not automatically redirected to a source-project sibling. An absolute Bash operand that resolves outside the project also keeps its original spelling, including when a directory before `..` contains quoted spaces. Prepare a suitable directory layout or use an explicit external path.
 
 Model-visible paths use `/` separators on every host, including Windows, so the same relative path works in Bash and the file tools. Windows drive, UNC, `/c/...`, extended-length and case variants are accepted at tool boundaries and normalized for comparison. Heredoc bodies preserve their literal contents, including `file://` URLs. Path mapping resumes after the closing delimiter. Inside remote/container commands, use project-relative paths or an explicit external path.
 

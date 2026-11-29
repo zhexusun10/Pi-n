@@ -14,6 +14,7 @@ import {
   readRememberedModelThinkingLevel,
   rememberModelThinkingLevel,
   resolveComposerModelThinkingLevel,
+  resolveRememberedThinkingLevel,
 } from "../../services/modelThinkingMemory";
 import { providerAuth, type ProviderCatalog } from "../../services/providerAuth";
 import { getDesktopTitlebarInset } from "../../services/apiBase";
@@ -51,6 +52,7 @@ interface PickerModelEntry {
   key: string;
   displayName: string;
   thinkingLevels: ThinkingLevel[];
+  catalogModel?: ProviderCatalog["models"][number];
   hiddenCurrent?: boolean;
 }
 
@@ -199,6 +201,7 @@ export default function ComposerModelMenu({
         key: `${model.provider}/${model.id}`,
         displayName,
         thinkingLevels: model.thinkingLevels ?? [],
+        catalogModel: model,
       });
     }
     return list;
@@ -208,6 +211,10 @@ export default function ComposerModelMenu({
     () => (submenuKey ? entries.find(item => item.key === submenuKey) ?? null : null),
     [entries, submenuKey],
   );
+  const submenuModel = submenuEntry?.catalogModel;
+  const checkedThinkingLevel = submenuEntry?.key === currentModel
+    ? currentThinkingLevel
+    : submenuModel ? resolveRememberedThinkingLevel(submenuModel) : null;
 
   useEffect(() => {
     if (submenuKey && !submenuEntry) {
@@ -317,20 +324,14 @@ export default function ComposerModelMenu({
     if (!submenu) return;
     if (focusSubmenuOnOpenRef.current) {
       focusSubmenuOnOpenRef.current = false;
-      const remembered = submenuEntry.key !== currentModel
-        ? readRememberedModelThinkingLevel(submenuEntry.key)
-        : null;
-      const activeOption = submenu.querySelector<HTMLButtonElement>(".composer-thinking-item.is-selected:not(:disabled)")
-        ?? (remembered
-          ? submenu.querySelector<HTMLButtonElement>(`.composer-thinking-item[data-thinking-level="${remembered}"]:not(:disabled)`)
-          : null)
+      const activeOption = submenu.querySelector<HTMLButtonElement>('.composer-thinking-item[aria-checked="true"]:not(:disabled)')
         ?? submenu.querySelector<HTMLButtonElement>(".composer-thinking-item:not(:disabled)");
       activeOption?.focus({ preventScroll: true });
     }
     const observer = new ResizeObserver(placeSubmenu);
     observer.observe(submenu);
     return () => observer.disconnect();
-  }, [submenuKey, submenuEntry, currentModel, placeSubmenu]);
+  }, [submenuKey, submenuEntry, placeSubmenu]);
 
   useEffect(() => {
     const containsTarget = (target: EventTarget | null) => {
@@ -776,8 +777,7 @@ export default function ComposerModelMenu({
         >
           <div className="composer-thinking-list">
             {submenuEntry.thinkingLevels.map(level => {
-              const isSelectedLevel =
-                submenuEntry.key === currentModel && currentThinkingLevel === level;
+              const isSelectedLevel = checkedThinkingLevel === level;
               const levelDisabled =
                 thinkingEnvOverride ||
                 (submenuEntry.key !== currentModel && modelEnvOverride);

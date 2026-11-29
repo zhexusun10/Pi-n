@@ -56,6 +56,10 @@ fn bounded_patch(
 pub(super) type Observations = BTreeMap<String, Option<Change>>;
 
 type Paths = BTreeMap<String, (FileChangeItem, Option<OperationFileSnapshot>)>;
+// Only changed files retain bytes until tool_execution_end. Both halves of
+// each sample use the per-tool byte budget; accepting it never rereads the file.
+type Sample = (FileChangeItem, OperationFileSnapshot, OperationFileSnapshot);
+type SampledPaths = BTreeMap<String, Option<Sample>>;
 
 #[derive(Default)]
 struct PendingEvidence {
@@ -67,7 +71,7 @@ struct PendingEvidence {
 #[derive(Default)]
 pub(crate) struct ToolEvidence {
     pending: HashMap<String, PendingEvidence>,
-    finished: HashMap<String, Observations>,
+    finished: HashMap<String, SampledPaths>,
     complete: std::collections::HashSet<String>,
     origins: HashMap<String, Origin>,
     origin_bytes: usize,
@@ -114,7 +118,10 @@ fn probe(root: &Path, path: &str, budget: &mut usize) -> Option<OperationFileSna
 
 impl ToolEvidence {
     pub(crate) fn begin(&mut self, root: &Path, id: &str, tool: &str, args: &Value) {
-        if self.pending.len() >= MAX_PENDING_TOOLS || self.pending.contains_key(id) {
+        if self.pending.len() + self.finished.len() >= MAX_PENDING_TOOLS
+            || self.pending.contains_key(id)
+            || self.finished.contains_key(id)
+        {
             return;
         }
         let worktree = root.to_string_lossy();
@@ -238,9 +245,8 @@ impl ToolEvidence {
         let Some(before) = self.pending.remove(id) else {
             return;
         };
-        let mut result = Observations::new();
+        let mut result = SampledPaths::new();
         let mut budget = MAX_OPERATION_SNAPSHOT_BYTES;
-        let mut patch_budget = MAX_PATCH_BYTES_PER_TOOL;
         let expected = before.paths.len();
         let mut samples: BTreeMap<_, _> = before
             .paths
@@ -287,13 +293,28 @@ impl ToolEvidence {
             result.insert(source.clone(), None);
             rename_sources.insert(target, source);
         }
-        for (path, (item, before, after)) in samples {
-            let (Some(old), Some(new)) = (&before.bytes, &after.bytes) else {
-                continue;
-            };
-            let old_path = rename_sources.remove(&path);
-            let changed = old_path.is_some() || before.exists != after.exists || old != new;
-            let observation = changed.then(|| {
+        for (path, (mut item, before, after)) in samples {
+            item.old_path = rename_sources.remove(&path);
+            let changed = item.old_path.is_some()
+                || before.exists != after.exists
+                || before.bytes != after.bytes;
+            result.insert(path, changed.then_some((item, before, after)));
+        }
+        if !result.is_empty() {
+            self.finished.insert(id.to_owned(), result);
+        }
+    }
+
+    pub(crate) fn take(&mut self, id: &str) -> Option<Value> {
+        self.pending.remove(id);
+        let mut result = Observations::new();
+        let mut patch_budget = MAX_PATCH_BYTES_PER_TOOL;
+        // Advance origins only for accepted results. A failed write (or a
+        // timed-out finish) must not bridge two otherwise unrelated patches.
+        for (path, sample) in self.finished.remove(id)? {
+            let observation = sample.and_then(|(mut item, before, after)| {
+                let (old, new) = (before.bytes.as_deref()?, after.bytes.as_deref()?);
+                let old_path = item.old_path.take();
                 let (counts, mut rendered) = file_diff::operation_preview(old, new);
                 let mut item = materialize_operation_item(item, &before, &after, Some(counts));
                 item.source = Some(SOURCE.into());
@@ -313,17 +334,11 @@ impl ToolEvidence {
                     None
                 };
                 let patch = bounded_patch(rendered, &mut patch_budget);
-                Change { item, patch, net }
+                Some(Change { item, patch, net })
             });
             result.insert(path, observation);
         }
-        if !result.is_empty() {
-            if self.finished.len() < MAX_PENDING_TOOLS {
-                self.finished.insert(id.to_owned(), result);
-            } else {
-                self.complete.remove(id);
-            }
-        }
+        serde_json::to_value(result).ok()
     }
 
     fn forget_origin(&mut self, path: &str) {
@@ -391,11 +406,6 @@ impl ToolEvidence {
         self.complete.remove(id);
         self.pending.remove(id);
         self.finished.remove(id);
-    }
-
-    pub(crate) fn take(&mut self, id: &str) -> Option<Value> {
-        self.pending.remove(id);
-        serde_json::to_value(self.finished.remove(id)?).ok()
     }
 }
 

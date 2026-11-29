@@ -142,7 +142,7 @@ function shellWords(text, opaqueRanges) {
     let value = '', quote = null, literal = true, windowsPath = false, unquotedWindowsSeparator = false;
     let quoteStart = 0, protectedRanges;
     const protect = (from, to) => {
-      if (process.platform === 'win32' && from < to) (protectedRanges ??= []).push([from, to]);
+      if (from < to) (protectedRanges ??= []).push([from, to]);
     };
     for (; i < text.length; i++) {
       // A nested command substitution can contain comments inside an outer
@@ -209,6 +209,17 @@ function shellFragment(value, quote) {
   if (quote === '"') return value.replace(/[\\$`"]/g, '\\$&');
   return shellQuote(value);
 }
+// Quoted or escaped brackets (common in project names) are not shell globs.
+function hasShellGlob(word, start) {
+  const glob = /[*?\[\]{}]/;
+  for (const [from, to] of word.protectedRanges ?? []) {
+    if (to <= start) continue;
+    if (from > start && glob.test(word.value.slice(start, from))) return true;
+    start = to;
+  }
+  return glob.test(word.value.slice(start));
+}
+
 // Quote the mapped root and preserve the shell's original quote boundaries
 // in the suffix, so a quoted bracket or wildcard stays literal beside a glob.
 function windowsGlobSuffix(word, start) {
@@ -658,6 +669,11 @@ export function createWorkspacePaths(
     return sourceUrlPrefixes.find(prefix => matchesUrlPrefix(text, at, prefix, sourceCaseInsensitive));
   }
   const dotSegments = /(^|[\\/])\.{1,2}([\\/]|$)/;
+  function reportDottedToken(token) {
+    if (process.env.PI_N_PATH_DIAGNOSTICS !== '0') {
+      console.error(`[pi-n-path] source-like token left unadapted because it contains . or ..: ${token}`);
+    }
+  }
   function scanCommand(text, edits) {
     // Preserve shell quoting when the actual checkout contains spaces, quotes or
     // expansion characters. Only translate literal workspace paths, not names
@@ -704,9 +720,7 @@ export function createWorkspacePaths(
           // Do not guess a workspace-relative spelling for a dotted token that
           // the word mapper could not resolve. Surface the residual inference
           // instead of leaving a source path silently unadapted.
-          if (process.env.PI_N_PATH_DIAGNOSTICS !== '0') {
-            console.error(`[pi-n-path] source-like token left unadapted because it contains . or ..: ${token}`);
-          }
+          reportDottedToken(token);
           result += token;
           i = tokenEnd - 1;
           continue;
@@ -783,19 +797,25 @@ export function createWorkspacePaths(
       const attached = assignment ? undefined : word.value.match(/^(-[A-Za-z])(.*)$/s);
       const prefix = (assignment?.[1] ?? attached?.[1]) ?? '';
       const value = (assignment?.[2] ?? attached?.[2]) ?? word.value;
-      if (/^file:/i.test(value)) continue;
+      // Every root spelling is absolute. Skip prefix folding for ordinary
+      // command names and arguments; the contextual pass still handles URLs.
+      if (!isAbsolute(value)) continue;
       const project = projects.find(project => pathPrefix(value, project));
       const active = activePrefixes.find(prefix => pathStartsWith(value, prefix, workspaceCaseInsensitive));
       const host = toHostInput(msysHostInput(value));
       if (!project && !active && (process.platform !== 'win32' || !sourceCaseInsensitive || !isAbsolute(host))) continue;
-      const hasGlob = /[*?\[\]{}]/.test(value.replace(/^(?:\\\\\?\\|\/\/\?\/)/, ''));
+      const extendedPrefix = process.platform === 'win32' && /^(?:\\\\\?\\|\/\/\?\/)/.test(value) ? 4 : 0;
+      const hasGlob = hasShellGlob(word, prefix.length + extendedPrefix);
       if (active && !word.unquotedWindowsSeparator && !dotSegments.test(value)) {
         edits.push(word);
         continue;
       }
       if (hasGlob) {
         const matched = active ?? project;
-        if (word.unquotedWindowsSeparator && matched && !dotSegments.test(value)) {
+        if (matched && dotSegments.test(value)) {
+          if (!active) reportDottedToken(value);
+          edits.push(word);
+        } else if (word.unquotedWindowsSeparator && matched) {
           const base = /[\\/]$/.test(matched) && !commandRoot.endsWith('/') ? commandRoot + '/' : commandRoot;
           const suffix = windowsGlobSuffix(word, prefix.length + matched.length);
           edits.push({ ...word, replacement: prefix + shellQuote(base) + suffix });
@@ -819,7 +839,12 @@ export function createWorkspacePaths(
       // A resolved path outside every project root is external. Do not fall
       // back to rewriting its source-looking prefix (for example source/../data),
       // which could point at a different directory after mapping.
-      if (!mappedRoot && isAbsolute(host)) continue;
+      if (!mappedRoot && isAbsolute(host)) {
+        // Keep the whole external operand opaque. The scanner cannot infer
+        // its resolved boundary from a prefix before quoted whitespace.
+        edits.push(word);
+        continue;
+      }
       const targetRoot = mappedRoot ?? project;
       const targetValue = mappedRoot ? resolved : value;
       const preserved = relativePreservingCase(targetRoot, targetValue, sourceCaseInsensitive);

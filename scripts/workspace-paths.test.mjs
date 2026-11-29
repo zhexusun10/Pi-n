@@ -160,6 +160,24 @@ test('POSIX command mapping preserves literal backslashes in filenames', { skip:
   assert.equal(paths.visible(`${sibling}/${filename}`), `${sibling}/${filename}`);
 });
 
+test('a quoted dotted Bash operand is mapped as one word, including beside a glob', t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-dotted-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'project');
+  const workspace = join(root, 'private', 'workspace');
+  mkdirSync(source);
+  mkdirSync(workspace, { recursive: true });
+  const paths = createWorkspacePaths(workspace, source);
+  const shell = path => process.platform === 'win32' ? path.replaceAll('\\', '/') : path;
+  for (const prefix of new Set([source, shell(source)])) {
+    const external = `${prefix}/folder with spaces/../../sibling`;
+    for (const operand of [`'${external}/file'`, `--input="${external}/file"`, `'${external}/'*.txt`]) {
+      assert.equal(paths.command(`ls ${operand}`), `ls ${operand}`);
+    }
+    assert.equal(paths.command(`ls '${prefix}/folder [1]/../file'`), `ls '${shell(workspace)}/file'`);
+  }
+});
+
 test('Windows workspace mapping preserves native and slash paths without requiring a POSIX shell', { skip: process.platform !== 'win32' }, () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-path-regression-')));
   try {

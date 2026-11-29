@@ -593,7 +593,9 @@ labels this state even when there are zero confirmed paths. Older transcripts
 retain the evidence captured at the time. The sampler checks both
 ends of a named move and records the source path with the target's patch.
 Matching samples suppress command-text leads. Failed Bash calls keep observed
-changes made before the failure. Failed `write` and `edit` calls are excluded.
+changes made before the failure. Failed `write` and `edit` calls are excluded:
+only accepted tool results advance the net-change baseline, even when later
+samples arrive before the earlier results.
 The sampler covers up to 64 paths and 2 MiB per sample, with 64 KiB reserved
 for each tool's patch.
 Overlapping calls on the same path, directories, and files outside the budget

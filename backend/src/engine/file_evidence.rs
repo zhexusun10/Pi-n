@@ -231,6 +231,52 @@ mod tests {
     }
 
     #[test]
+    fn discarded_write_cannot_bridge_two_successful_changes() {
+        use std::fmt::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        let root = dir.path().to_str().unwrap();
+        for middle_failed in [true, false] {
+            fs::write(&file, "base\n").unwrap();
+            let mut bridge = EvidenceBridge::new(dir.path().to_owned());
+            let mut log = String::new();
+            let args = json!({"path":"notes.txt"});
+            for (id, text) in [
+                ("first", "base\nfirst\n"),
+                ("middle", "base\nfirst\npartial\n"),
+                ("last", "base\nfirst\npartial\nlast\n"),
+            ] {
+                bridge.evidence.begin(dir.path(), id, "write", &args);
+                fs::write(&file, text).unwrap();
+                bridge.evidence.finish(dir.path(), id);
+            }
+            // Even if the results arrive after all samples, only accepted
+            // writes belong in the net diff. No result may resample the file.
+            for id in ["first", "middle", "last"] {
+                let mut end = json!({"type":"tool_execution_end", "toolName":"write",
+                    "toolCallId":id, "isError":middle_failed && id == "middle"});
+                bridge.insert_result(&mut end);
+                writeln!(log, "{end}").unwrap();
+            }
+            let summary = parse_jsonl_file_changes(&log, "node", "exec", root, root, false);
+            let expected: &[&str] = if middle_failed {
+                &["first", "last"]
+            } else {
+                &["first", "partial", "last"]
+            };
+            assert_eq!(summary.total_additions, expected.len());
+            assert_eq!(summary.incomplete, middle_failed);
+            let diff =
+                compute_transcript_file_diff(&log, "notes.txt", root, root, false, 100).unwrap();
+            let added: Vec<_> = diff.lines.iter()
+                .filter(|line| line.kind == DiffLineKind::Added)
+                .map(|line| line.text.as_str())
+                .collect();
+            assert_eq!(added, expected);
+        }
+    }
+
+    #[test]
     fn failed_write_does_not_add_summary_or_diff_rows() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("notes.txt");

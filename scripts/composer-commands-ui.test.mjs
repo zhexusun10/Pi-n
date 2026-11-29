@@ -988,7 +988,9 @@ test("inline composer model selector uses white rounded cards with a thinking-le
     const twoItem = menu.locator('[data-model-key="test/two"]');
     await twoItem.hover();
     const submenu = page.locator('[data-testid="composer-thinking-submenu"]');
+    const checkedLevel = submenu.getByRole("menuitemradio", { checked: true });
     await submenu.waitFor();
+    await expect(checkedLevel).toHaveCount(0);
     const subGeometry = await page.evaluate(() => {
       const menuEl = document.querySelector('[data-testid="composer-model-menu"]');
       const subEl = document.querySelector('[data-testid="composer-thinking-submenu"]');
@@ -1081,11 +1083,15 @@ test("inline composer model selector uses white rounded cards with a thinking-le
     assert.equal(nodeOut.nodes.a.modelConfig.thinkingLevel, "minimal");
     assert.equal(nodeOut.nodes.b.modelConfig, undefined);
 
-    // Direct-clicking test/two after page navigation restores its remembered medium;
-    // switching back to test/one restores its own remembered minimal.
+    // The inactive model shows its remembered level after navigation, without switching models.
     await trigger.click();
-    await menu.waitFor();
-    await menu.locator('[data-model-key="test/two"]').click();
+    await twoItem.press("ArrowRight");
+    await expect(checkedLevel).toHaveAttribute("data-thinking-level", "medium");
+    await expect(checkedLevel.locator("svg")).toBeVisible();
+    await expect(checkedLevel).toBeFocused();
+    await expect(trigger).toContainText("gemini-one-gyp");
+    await checkedLevel.press("ArrowLeft");
+    await twoItem.click();
     await page.waitForFunction(() => JSON.parse(document.querySelector("output").textContent).calls.length === 2);
     assert.deepEqual((await output()).calls[1], {
       scope: { runId: "run-a", node: "a", role: "nodeAgent" },
