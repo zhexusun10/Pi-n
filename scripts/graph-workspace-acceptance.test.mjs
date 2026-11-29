@@ -265,7 +265,8 @@ test('private Graph paths follow launch, Planner switch and recovery', { timeout
     assert.equal(await realpath(resumed.worktree), await realpath(slots.worker.worktree));
     await assertMarkers('resumed', switchTarget);
   } catch (error) {
-    throw new Error(`Graph workspace acceptance failed\n${diagnostics}`, { cause: providerError ?? error });
+    const failure = providerError ?? error;
+    throw new Error(`Graph workspace acceptance failed\n${failure.stack ?? failure}\n${diagnostics}`, { cause: failure });
   } finally {
     try {
       await stop();
