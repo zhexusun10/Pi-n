@@ -1,11 +1,50 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { activePlannerOutput, plannerConversationEdits, plannerHistoryIds, plannerTurnIds, reviewPlanningIds } from '../src/lib/plannerOutput.ts';
-import { recoveredPlanningForDisplay, runningPlanningFromSnapshot } from '../src/services/planningRecovery.ts';
+import { createPlanningRecovery, recoveredPlanningForDisplay, runningPlanningFromSnapshot } from '../src/services/planningRecovery.ts';
 import { defaultConfig, emptySnapshot, type PlanningSummary, type Snapshot } from '../src/types.ts';
 
 const source = (id: string) => JSON.stringify({ type: 'pi_n_planning_source', planningId: id });
 const user = (text: string) => JSON.stringify({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text }] } });
+
+for (const [saved, selected, belongs] of [
+  ['\\\\?\\C:\\Work\\Project', 'c:/work/project/', true],
+  ['\\\\?\\UNC\\Server\\Share\\Project', '//server/share/project/', true],
+  ['/work/project/', '/work/project', true],
+  ['C:\\Work\\Project', 'C:/Work/Project-other', false],
+  ['\\\\server\\share\\Project', '//server/other/project', false],
+  ['/work/Project', '/work/project', false],
+] as const) {
+  test(`failed Planner recovery preserves workspace identity for ${saved} and ${selected}`, async () => {
+    const failed: PlanningSummary = { planningId: 'failed', runId: 'run', repository: saved,
+      status: 'failed', roles: {}, totalPlanningDuration: 0, modelDuration: 0 };
+    const published: Array<PlanningSummary | null> = [];
+    const recovery = createPlanningRecovery({ listPlannings: async () => [failed], getPlanning: async () => failed },
+      value => { published.push(value); });
+    const scope = recovery.begin(selected);
+    await recovery.restore(scope);
+    assert.equal(published.at(-1), belongs ? failed : null, 'restoring uses workspace identity');
+    await recovery.finish(scope, undefined, failed.planningId);
+    assert.equal(published.at(-1), belongs ? failed : null, 'finishing uses the same workspace identity');
+    await recovery.finish(scope, failed);
+    assert.equal(published.at(-1), belongs ? failed : null, 'stream summaries use the same workspace identity');
+  });
+}
+
+test('a delayed failed Planner cannot replace recovery after leaving its workspace', async () => {
+  const pending = Promise.withResolvers<PlanningSummary>();
+  const failed: PlanningSummary = { planningId: 'old', runId: 'run', repository: 'C:\\Work\\Project',
+    status: 'failed', roles: {}, totalPlanningDuration: 0, modelDuration: 0 };
+  const published: Array<PlanningSummary | null> = [];
+  const recovery = createPlanningRecovery({ listPlannings: async () => [], getPlanning: () => pending.promise },
+    value => { published.push(value); });
+  const finish = recovery.finish(recovery.begin('c:/work/project'), undefined, 'old');
+  recovery.begin('C:/Work/Other');
+  pending.resolve(failed);
+  await finish;
+  assert.equal(published.at(-1), null);
+  assert.ok(!published.includes(failed));
+});
 
 test('Planner branch hides only abandoned turns while retaining earlier context and the new revision', () => {
   const log = [source('a'), user('original'), 'before', user('old follow-up'), 'abandoned',

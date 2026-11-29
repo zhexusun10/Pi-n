@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Restore failed Planner attempts across equivalent Windows drive/UNC path spellings, extended-path prefixes and trailing separators, while keeping distinct workspace bindings isolated.
 - Retry a conversation open once if a newer background snapshot was evicted while the read was pending, keeping cancellation and workspace ownership checks intact instead of silently failing to navigate.
 - Cancel pending completion notifications when a new turn starts, notifications are disabled, the Run is deleted, or the UI unmounts, so delayed output reads cannot deliver obsolete results.
 - Deliver completion notifications for fast turns that start and finish within one React render batch.
