@@ -51,7 +51,7 @@ async function plannerTools(source: string, workspace = source, writeTools = tru
   }
 }
 
-test('Serial and Node Agent identities select different Bash implementations at the source cwd', () => {
+test('Serial and Node Agent identities select different Bash implementations at the source cwd', async () => {
   const keys = ['PI_N_MODE', 'PI_N_AGENT_KIND', 'PI_N_EXECUTION_KIND', 'PI_N_CONTINUE_INTERRUPTED', 'PI_N_LAUNCH_BINDING'];
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   try {
@@ -67,7 +67,16 @@ test('Serial and Node Agent identities select different Bash implementations at 
       } as any);
       assert.deepEqual(tools, adapted ? ['bash'] : []);
       assert.equal(hooks.has('user_bash'), false);
-      assert.equal(hooks.has('tool_result'), adapted);
+      // Direct (source) mode registers the passive file-evidence observer for both
+      // Serial and Node agents; only Node adds the Bash exit-code tool_result hook.
+      const toolResultHooks = hooks.get('tool_result') ?? [];
+      assert.equal(toolResultHooks.length, adapted ? 2 : 1);
+      const bashHookResults = await Promise.all(toolResultHooks.map(hook =>
+        (hook as (event: any, ctx: any) => Promise<unknown>)(
+          { toolName: 'bash', toolCallId: 'probe', input: { command: 'echo hi' }, details: {}, isError: false },
+          { mode: 'rpc' },
+        )));
+      assert.equal(bashHookResults.some(Boolean), adapted);
     }
   } finally {
     for (const [key, value] of Object.entries(previous)) {
