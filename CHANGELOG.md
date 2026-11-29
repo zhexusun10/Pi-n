@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Cancel pending completion notifications when a new turn starts, notifications are disabled, the Run is deleted, or the UI unmounts, so delayed output reads cannot deliver obsolete results.
+- Deliver completion notifications for fast turns that start and finish within one React render batch.
 - When collapsing the standalone file changes sidebar, conversation cards and text align with the final wide column before the width lock is released, avoiding a sideways jump or opacity flash while preserving the current reading position.
 - The card summary bar no longer counts failed tool returns as errors; assistant tool-call generation failures still display as errors.
 - Directly toggle the arrow icon direction when expanding or collapsing cards to avoid the bottom-left jitter caused by SVG rotation transitions.
