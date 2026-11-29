@@ -555,6 +555,8 @@ export function createWorkspacePaths(
       && (rootSeparator || end || text.slice(after, after + 3).toLowerCase() === '%2f'
         || (targetSeparator && encodedSeparator.test(text.slice(after, after + 3))) || text.startsWith('\\/', after));
   }
+  const fileUrlPath = value => process.platform !== 'win32'
+    || /^[A-Za-z]:[\\/]|^(?:\\\\|\/\/)[^?]/.test(value);
   const spellings = [
     { plain: true, encode: value => value },
     { plain: true, encode: value => JSON.stringify(value).slice(1, -1) },
@@ -565,7 +567,9 @@ export function createWorkspacePaths(
     { plain: true, encode: value => value.replaceAll('\\', '\\\\') },
     { plain: true, encode: value => value.replace(/[^a-zA-Z0-9_./\\-]/g, character => `\\${character}`) },
     { plain: true, encode: value => value.replaceAll("'", "'\\''") },
-    { plain: false, encode: value => pathToFileURL(value).href },
+    // On Windows, pathToFileURL resolves POSIX/MSYS aliases like /c/ against
+    // the current process's drive (producing e.g. file:///D:/c/).
+    { plain: false, encode: value => (fileUrlPath(value) ? pathToFileURL(value).href : undefined) },
     { plain: false, encode: value => encodeURI(value) },
     { plain: false, encode: value => encodeURIComponent(value) },
   ];
@@ -573,11 +577,13 @@ export function createWorkspacePaths(
   // structured URI encodings valid; do not turn file URLs into file://./... .
   const winRoot = value => process.platform === 'win32' && /[\\/]$/.test(value);
   const lastSeparator = value => value.match(/(?:[\\/]|%2f|%5c)$/i)?.[0];
-  const encodeAliases = list => [...new Map(list.flatMap(alias => spellings.map(({ encode, plain }) => {
+  const encodeAliases = list => [...new Map(list.flatMap(alias => spellings.flatMap(({ encode, plain }) => {
     const from = encode(alias);
+    if (!from) return [];
     const target = plain ? (process.platform === 'win32' ? VISIBLE_ROOT : '.') : encode(base);
-    return [from, { target, rootSeparator: winRoot(alias) && lastSeparator(from),
-      targetSeparator: !plain && winRoot(base) && lastSeparator(target) }];
+    if (!target) return [];
+    return [[from, { target, rootSeparator: winRoot(alias) && lastSeparator(from),
+      targetSeparator: !plain && winRoot(base) && lastSeparator(target) }]];
   })).reverse()).entries()].sort(([a], [b]) => b.length - a.length);
   const activePrefixes = [...new Set(activeRoots.flatMap(variants))].sort((a, b) => b.length - a.length);
   const workspaceReplacements = encodeAliases(

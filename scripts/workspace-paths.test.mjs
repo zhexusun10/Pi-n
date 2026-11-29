@@ -509,8 +509,14 @@ test('drive-root mappings preserve child separators in commands, displayed paths
     assert.equal(paths.visible(`"${driveRoot}&folder"`), '"./&folder"');
     assert.equal(paths.visible(driveRoot), '.');
     const other = driveRoot[0].toUpperCase() === 'D' ? 'E' : 'D';
-    for (const external of [`${other}:${msysDrive}/file`, `file:///${other}:${msysDrive}/file`, `/${msysDrive}/share/file`, `${driveRoot[0]}:relative`]) {
-      assert.equal(paths.visible(external), external);
+    for (const unchanged of [
+      `${other}:${msysDrive}/file`,
+      `file:///${other}:${msysDrive}/file`,
+      `file:///${driveRoot[0]}:${msysDrive}/file`,
+      `/${msysDrive}/share/file`,
+      `${driveRoot[0]}:relative`,
+    ]) {
+      assert.equal(paths.visible(unchanged), unchanged);
     }
     const reversed = createWorkspacePaths(driveRoot, workspace);
     for (const encode of [value => pathToFileURL(value).href, encodeURIComponent]) {
