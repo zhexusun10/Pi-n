@@ -2697,8 +2697,9 @@ test("expanding a very large card group caps animated height to the viewport for
     const scrollerHeight = await page.evaluate(() => document.querySelector(".initial-query-scroll").clientHeight);
 
     // 1. Individual summary strip expand: cap animated wrapper to viewport instead of blasting 0 -> 2400px in 2 frames.
-    await page.evaluate(() => {
+    await page.getByTestId("activity-summary-trigger").first().evaluate(button => {
       window.__singleExpandSamples = [];
+      button.click();
       const start = performance.now();
       function tick(now) {
         const cards = document.querySelector('[data-testid="activity-summary-cards"]');
@@ -2713,11 +2714,11 @@ test("expanding a very large card group caps animated height to the viewport for
       }
       requestAnimationFrame(tick);
     });
-    await page.getByTestId("activity-summary-trigger").first().click();
     await page.waitForTimeout(520);
     const singleSamples = await page.evaluate(() => window.__singleExpandSamples);
     const animatingSingle = singleSamples.filter(s => s.overflow === "hidden").map(s => s.h);
-    const settledSingleHeight = singleSamples.at(-1)?.h ?? 0;
+    const settledSingleHeight = await page.getByTestId("activity-summary-cards").evaluate(cards =>
+      cards.parentElement.parentElement.getBoundingClientRect().height);
     assert.ok(settledSingleHeight > 1800, `expected 48 expanded cards to exceed 1800px, got ${settledSingleHeight}`);
     assert.ok(animatingSingle.length >= 6, `expected smooth multi-frame expansion, got ${JSON.stringify(animatingSingle)}`);
     assert.ok(
@@ -2730,8 +2731,9 @@ test("expanding a very large card group caps animated height to the viewport for
     await page.waitForTimeout(450);
 
     // 2. Global "Expand cards" transition: cap animated track height to viewport and keep bottom-most card stable across handoff.
-    await page.evaluate(() => {
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => {
       window.__globalBurstSamples = [];
+      button.click();
       const start = performance.now();
       function tick(now) {
         const track = document.querySelector(".activity-summary-body-track");
@@ -2746,7 +2748,6 @@ test("expanding a very large card group caps animated height to the viewport for
       }
       requestAnimationFrame(tick);
     });
-    await page.getByTestId("collapse-cards-trigger").click();
     await page.waitForTimeout(560);
     await expect(page.getByTestId("activity-summary-row")).toHaveCount(0);
 

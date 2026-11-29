@@ -135,6 +135,7 @@ function Fixture() {
   const livePhase = params.get("phase") || "running";
   const [running, setRunning] = useState(params.get("settled") !== "1");
   const [empty, setEmpty] = useState(false);
+  const [plannerItems, setPlannerItems] = useState(plannerCardItems);
   const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState(mode === "node" || mode === "waiting" ? "worker" : mode === "merger" ? publicationMergerCardId : "");
   const [selectedMergerId, setSelectedMergerId] = useState("");
@@ -167,14 +168,14 @@ function Fixture() {
   (window as any).changesAudit = {
     settle: () => setRunning(false), empty: () => setEmpty(true),
     update: () => setRevision(value => value + 1), select: setSelected,
-    openRequests, summary, outputText, running,
+    openRequests, summary, outputText, running, setPlannerItems,
   };
 
   return <div style={{ height: "100dvh", display: "flex", padding: "12px", boxSizing: "border-box" }}>
     <GraphWorkbench state={state} routeType={mode === "serial" ? "serial" : "graph"}
       selected={selected} setSelected={setSelected} selectedMergerId={selectedMergerId} setSelectedMergerId={setSelectedMergerId}
       effectiveMessages={[]} isPlanning={mode === "planner" && running}
-      plannerStream={{ runId: "changes-run", items: mode === "planner" && cardsMode ? plannerCardItems : [] }}
+      plannerStream={{ runId: "changes-run", items: mode === "planner" && cardsMode ? plannerItems : [] }}
       onSendMessage={noop} onRequestConfirmation={noop} onControl={noop}
       onOpenEditor={noop} onOpenApproval={noop} repoInfo={null} config={config}
       onOpenFile={request => { openRequests.push(request); }}

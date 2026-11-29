@@ -94,6 +94,10 @@ type ActiveTransitionRow = {
   keepBodyOpen: boolean;
   lastHeaderHeight: number;
   lastBodyHeight: number;
+  startHeaderHeight: number;
+  startBodyHeight: number;
+  startHeaderOpacity: number;
+  startBodyOpacity: number;
 };
 
 const pendingTransitionRows = new Set<PendingTransitionRow>();
@@ -140,10 +144,12 @@ function applyRowAt(row: ActiveTransitionRow, eased: number): boolean {
     return heightChanged;
   }
 
-  const bodyRatio = row.collapsing ? 1 - eased : eased;
-  const headerRatio = 1 - bodyRatio;
-  const headerHeight = row.headerHeight * headerRatio;
-  const bodyHeight = row.bodyHeight * bodyRatio;
+  const headerTarget = row.collapsing ? row.headerHeight : 0;
+  const bodyTarget = row.collapsing ? 0 : row.bodyHeight;
+  const headerRatio = row.startHeaderOpacity + ((row.collapsing ? 1 : 0) - row.startHeaderOpacity) * eased;
+  const bodyRatio = row.startBodyOpacity + ((row.collapsing ? 0 : 1) - row.startBodyOpacity) * eased;
+  const headerHeight = row.startHeaderHeight + (headerTarget - row.startHeaderHeight) * eased;
+  const bodyHeight = row.startBodyHeight + (bodyTarget - row.startBodyHeight) * eased;
   let nextHeaderH = Math.round(headerHeight);
   let nextBodyH = Math.round(bodyHeight);
   if (row.headerTrack && !row.keepBodyOpen) {
@@ -351,7 +357,18 @@ function flushPendingTransitionRows(syncAnchor = true) {
       keepBodyOpen: item.entry.keepBodyOpen,
       lastHeaderHeight: -1,
       lastBodyHeight: -1,
+      // A second click can reverse a global toggle before it settles. The
+      // retained tracks still carry the presentation of the previous frame;
+      // continue from it instead of snapping to the opposite endpoint.
+      startHeaderHeight: parseFloat(item.entry.headerTrack?.style.height ?? "") || 0,
+      startBodyHeight: parseFloat(item.entry.bodyTrack.style.height) || 0,
+      startHeaderOpacity: parseFloat(item.entry.headerTrack?.style.opacity ?? ""),
+      startBodyOpacity: parseFloat(item.entry.bodyTrack.style.opacity),
     };
+    if (!item.entry.headerTrack?.style.height) active.startHeaderHeight = active.collapsing ? 0 : active.headerHeight;
+    if (!item.entry.bodyTrack.style.height) active.startBodyHeight = active.collapsing ? active.bodyHeight : 0;
+    if (!Number.isFinite(active.startHeaderOpacity)) active.startHeaderOpacity = active.collapsing ? 0 : 1;
+    if (!Number.isFinite(active.startBodyOpacity)) active.startBodyOpacity = active.collapsing ? 1 : 0;
     if (active.bottomAlign && !active.keepBodyOpen) {
       active.bodyTrack.style.display = "flex";
       active.bodyTrack.style.flexDirection = "column";

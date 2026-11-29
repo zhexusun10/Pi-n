@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Return an explicit edit rejection when the workspace binding is invalid or an initial Direct turn is still running/unavailable, so editors retain rejected drafts instead of treating them as accepted.
 - Refresh file diff previews when their owning execution attempts change, even if line counts, node ownership and content fingerprints are otherwise unchanged or unavailable.
 - Preserve revealed diff lines when the same file's patch refreshes instead of collapsing large previews back to the first 300 lines.
+- Reverse the footer’s Expand/Collapse cards animation from its current height and opacity, avoiding a jump to fully open or closed cards when toggled again before settling.
 - Restore failed Planner attempts across equivalent Windows drive/UNC path spellings, extended-path prefixes and trailing separators, while keeping distinct workspace bindings isolated.
 - Retry a conversation open once if a newer background snapshot was evicted while the read was pending, keeping cancellation and workspace ownership checks intact instead of silently failing to navigate.
 - Cancel pending completion notifications when a new turn starts, notifications are disabled, the Run is deleted, or the UI unmounts, so delayed output reads cannot deliver obsolete results.
