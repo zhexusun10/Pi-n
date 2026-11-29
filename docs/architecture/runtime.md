@@ -817,7 +817,13 @@ polls acknowledge no version. The browser keeps a bounded LRU of immutable bases
 checks Run/version/sequence ownership, and fetches a full projection after any
 invalid delta. Polls without a cached base still use their version to avoid
 repeated full reads of unchanged Runs. SSE/watchdog behavior remains independent
-of this optimization. Run-wide and per-node
+of this optimization. The browser's [Run snapshot store](../../src/services/runSnapshotStore.ts)
+accepts operation responses and poll results before updating the viewed projection
+or sidebar indicators. Hidden completion checks share the same Run cursor and
+request fence as visible reads. A confirmed deletion retires the shard for the
+session; an unavailable index hint or missing poll target only suspends polling
+until an authoritative open or summary. Planner previews are view-only and never
+become delta bases. Run-wide and per-node
 recovery hints share [one indexed pass](../../backend/src/model/recovery_hints.rs)
 over executions, supersession, preparation/failure events, dependencies and
 Merger evidence. Scheduler mutation predicates remain authoritative.

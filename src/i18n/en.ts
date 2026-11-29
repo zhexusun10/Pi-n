@@ -627,7 +627,6 @@ export const en: Record<string, string> = {
   "加载更多 {0} 个": "Load {0} more",
   "正在加载更多文件…": "Loading more files…",
   "暂无文件变更": "No file changes",
-  "工作区快照可能包含执行期间的手动修改": "Workspace snapshots may include edits made by you during execution",
   "已修改": "Modified",
   "已删除": "Deleted",
   "重命名自 {0}": "Renamed from {0}",

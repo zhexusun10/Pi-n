@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { Plus, Settings2, Trash2, Copy, PanelLeftClose, PanelLeftOpen, Loader2, Inbox, RotateCcw, Search, Pin, PinOff, Check } from "lucide-react";
 import { DEFAULT_PIN_DOT_COLOR, PIN_DOT_COLORS, type PinDotColor, type ProjectItem } from "../../types";
-import type { RunIndicator } from "../../hooks/useRunIndicators";
+import type { RunIndicator } from "../../services/runIndicators";
 import { useSidebarCardDrag } from "../../hooks/useSidebarCardDrag";
 import { normalizeWorkspacePath, workspaceKey } from "../../services/workspaceConversations";
 import { copyTextToClipboard } from "../../services/externalLink";

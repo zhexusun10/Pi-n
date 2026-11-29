@@ -1,4 +1,5 @@
 import type { TranscriptItem } from "../types";
+import { isActivitySummaryError } from "./activitySummary";
 
 export interface ActivitySummaryAnchor {
   toolCallIds: string[];
@@ -72,7 +73,7 @@ function collapseTranscriptCards(rows: TranscriptItem[], starts: Map<string, num
     const first = summaryCards[0];
     const last = summaryCards[summaryCards.length - 1];
     const hasRunning = summaryCards.some(item => item.status === "running");
-    const hasError = summaryCards.some(item => Boolean(item.errorItems?.length || item.isError || item.status === "error"));
+    const hasError = summaryCards.some(item => isActivitySummaryError(item));
     const summaryOpen = end === rows.length && (live || hasRunning);
     // Only a leading settled group that can still grow at the front when older
     // history pages prepend needs to anchor on its trailing item. Every other

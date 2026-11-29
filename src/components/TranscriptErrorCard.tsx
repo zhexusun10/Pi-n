@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, ChevronRight, Copy } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 import { t } from "../i18n";
 import type { TranscriptItem } from "../types";
 import { CollapsibleCardBody } from "./CollapsibleCardBody";
@@ -54,7 +54,7 @@ export const TranscriptErrorCard = memo(function TranscriptErrorCard({ item, exp
 
   const headerContent = <>
       <span className="transcript-error-title">
-        <ChevronRight size={14} className={`tool-expand-chevron ${isExpanded ? "open" : ""}`} aria-hidden="true" />
+        {isExpanded ? <ChevronDown size={14} className="tool-expand-chevron" aria-hidden="true" /> : <ChevronRight size={14} className="tool-expand-chevron" aria-hidden="true" />}
         <AlertCircle size={14} className="transcript-error-icon" aria-hidden="true" />
         <span className="transcript-error-label">{t("错误")}</span>
         {errors.length > 1 && <span className="transcript-error-count">{t(" - {0}", errors.length)}</span>}

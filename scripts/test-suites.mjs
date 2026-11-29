@@ -29,7 +29,7 @@ export const suites = {
         'conversation-branch.test.ts', 'conversation-scroll.test.ts', 'transcript-window.test.ts',
         'tool-output.test.ts', 'pi-tree-branch.test.ts', 'planner-branch.test.ts',
         'node-working.test.ts', 'pending-steers.test.ts', 'frontend-i18n.test.ts',
-        'workbench-split-ratio.test.ts', 'workspace-conversations.test.ts',
+        'workbench-split-ratio.test.ts', 'workspace-conversations.test.ts', 'run-navigation.test.ts',
         'workspace-path-display.test.ts', 'runtime-completions.test.ts',
         'request-timeout.test.ts', 'extension-settings.test.ts',
         'desktop-api-transport.test.ts', 'api-protocol.test.ts', 'terminal-transport.test.ts',

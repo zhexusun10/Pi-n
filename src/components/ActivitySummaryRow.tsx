@@ -3,6 +3,7 @@ import { useReducedMotion } from "motion/react";
 import { TRANSCRIPT_SCROLL_ADJUSTED_EVENT } from "../services/transcriptScroll";
 import {
   AlertCircle,
+  ChevronDown,
   ChevronRight,
   FileCode,
   FileEdit,
@@ -846,11 +847,15 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
         {renderSummaryIcon(summary.icon, summary.isRunning)}
       </span>
       <span className="activity-summary-text">{summary.text}</span>
-      <ChevronRight
+      {isExpanded ? <ChevronDown
         size={13}
-        className={`activity-summary-chevron${isExpanded ? " open" : ""}`}
+        className="activity-summary-chevron"
         aria-hidden="true"
-      />
+      /> : <ChevronRight
+        size={13}
+        className="activity-summary-chevron"
+        aria-hidden="true"
+      />}
     </button>
   );
 

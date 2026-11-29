@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Unify foreground conversation reads across sidebar, search, notification clicks, and selection after deletion. A delayed notification cannot switch workspaces after a newer selection, and deleting the previous conversation no longer restarts a pending open.
+- Centralize browser snapshot commits, deletion fences, and visible/hidden polling cursors per Run. The conversation, sidebar, and notifications now use the same accepted durable state without treating Planner previews as saved graphs.
+- Extract startup Planner recovery from `App.tsx`, share one file-review scope between workbench layouts, and separate backend display filtering, ordering and live fingerprints from file-change collection.
+
+### Fixed
+
+- When collapsing the standalone file changes sidebar, conversation cards and text smoothly center with the panel and briefly fade when switching back to the wide-column layout, without disrupting the current reading position.
+- The card summary bar no longer counts failed tool returns as errors; assistant tool-call generation failures still display as errors.
+- Directly toggle the arrow icon direction when expanding or collapsing cards to avoid the bottom-left jitter caused by SVG rotation transitions.
+- Scroll the Settings dialog to the Software Update section when the user clicks “Details” in the new-version banner.
+- Stop visibility pollers after unexpected callback failures and report the error through the polling error handler without leaving a rejected timer promise.
+- Clear repository status when the selected workspace changes, prevent older foreground snapshots from replacing newer event sequences, and stop hidden completion polling after a deleted Run is confirmed.
+- Remove the workspace snapshot manual-edits notice from the File changes panel.
+
 ## [2.0.8] - 2026-11-29
 
 ### Changed

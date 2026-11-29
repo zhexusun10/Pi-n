@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { runtimeService } from "../services/runtime";
 import { shareJson } from "../services/structuralSharing";
 import { startVisibilityPolling } from "../services/visibilityPolling";
@@ -10,16 +10,27 @@ const REPOSITORY_STATUS_POLL_MS = 5000;
 // change the repository stored in a running backend execution.
 export function useRepositoryStatus(repository: string) {
   const [status, setStatus] = useState<Awaited<ReturnType<typeof runtimeService.repositoryStatus>>>();
+  const currentRepositoryRef = useRef(repository);
+  const statusRepositoryRef = useRef<string | null>(null);
+  if (currentRepositoryRef.current !== repository) {
+    currentRepositoryRef.current = repository;
+    statusRepositoryRef.current = null;
+  }
   useEffect(() => {
+    setStatus(undefined);
     if (!repository) return;
     const controller = new AbortController();
     const check = async (): Promise<number | null> => {
       if (controller.signal.aborted) return null;
       try {
         const result = await runtimeService.repositoryStatus(repository, controller.signal);
-        if (!controller.signal.aborted) setStatus(previous => shareJson(previous, result));
+        if (!controller.signal.aborted && currentRepositoryRef.current === repository) {
+          statusRepositoryRef.current = repository;
+          setStatus(previous => shareJson(previous, result));
+        }
       } catch (error) {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && currentRepositoryRef.current === repository) {
+          statusRepositoryRef.current = repository;
           setStatus(previous => shareJson(previous, { repository, valid: false, error: t("无法确认项目绑定：{0}", String(error)) }));
         }
       }
@@ -35,5 +46,5 @@ export function useRepositoryStatus(repository: string) {
     };
   }, [repository]);
   // A result for the previous selection cannot validate a new project.
-  return status?.repository === repository ? status : undefined;
+  return statusRepositoryRef.current === repository && status?.repository === repository ? status : undefined;
 }

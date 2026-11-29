@@ -443,6 +443,29 @@ test("a late snapshot cannot reopen a conversation deleted while it was loading"
   }
 });
 
+test("deleting the retained conversation preserves the reader's pending selection", { timeout: 30_000 }, async () => {
+  const release = Promise.withResolvers(), requested = Promise.withResolvers();
+  const { context, page, calls } = await openApp(async (route, command, body) => {
+    if (command === "delete_run") { await route.fulfill({ json: { result: null } }); return true; }
+    if (command !== "snapshot" || body.runId !== "b") return false;
+    requested.resolve();
+    await release.promise;
+    await route.fulfill({ json: { result: snapshot("b", "Selected conversation") } });
+    return true;
+  });
+  try {
+    const card = id => page.locator(`.run-item[data-run-id="${id}"]`);
+    await card("a").click();
+    await page.locator('[data-run-id="a"][aria-current="true"]').waitFor();
+    await card("b").click(); await requested.promise;
+    await deleteHistory(page, "a");
+    await card("a").waitFor({ state: "detached" });
+    release.resolve();
+    await page.locator('[data-run-id="b"][aria-current="true"]').waitFor();
+    assert.equal(calls.filter(call => call.command === "snapshot" && call.body.runId === "b").length, 1);
+  } finally { release.resolve(); await context.close(); }
+});
+
 test("opening a confirmed missing conversation repairs the sidebar without hiding transient failures", { timeout: 30_000 }, async () => {
   let failure = "Offline";
   const { context, page, calls, errors } = await openApp(async (route, command, body) => {

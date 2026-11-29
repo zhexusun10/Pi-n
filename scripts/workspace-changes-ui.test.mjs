@@ -151,7 +151,7 @@ for (const paths of [[], ["src/node.ts"]]) {
   });
 }
 
-test("Direct snapshot changes explain their workspace scope", async () => {
+test("Direct snapshot changes are listed without a workspace scope notice", async () => {
   const result = changesResult(["src/node.ts"]);
   result.summary.files[0].source = "workspace-snapshot";
   const { page, context } = await fixture("node&metadata=1&settled=1", undefined, async () => result);
@@ -160,7 +160,7 @@ test("Direct snapshot changes explain their workspace scope", async () => {
     await expect(trigger).toBeEnabled();
     await trigger.click();
     const panel = page.getByTestId("workspace-changes-panel");
-    await expect(panel).toContainText("Workspace snapshots may include edits made by you during execution");
+    await expect(panel).not.toContainText("Workspace snapshots may include edits made by you during execution");
     await expect(panel.getByTestId("changed-file-item")).toHaveCount(1);
   } finally { await context.close(); }
 });
@@ -2775,7 +2775,7 @@ test("expanding a very large card group caps animated height to the viewport for
 });
 
 test("toggling File changes reflows the reply and user bubble once without clipping", { timeout: 30_000 }, async () => {
-  const longProse = Array.from({ length: 2 }, (_, i) =>
+  const longProse = Array.from({ length: 8 }, (_, i) =>
     `Paragraph ${i + 1}: Opening the right-hand workspace changes pane should keep conversation text calm and readable rather than snapping wider on frame zero and re-wrapping every line across twenty-seven frames.`
   ).join("\n\n");
   const fullLog = JSON.stringify({
@@ -2820,11 +2820,15 @@ test("toggling File changes reflows the reply and user bubble once without clipp
     const sampleToggle = testId => page.getByTestId(testId).evaluate(async button => {
       const pane = document.querySelector(".conversation-pane");
       const stream = pane.querySelector(".chat-messages-stream");
+      const scroll = stream.parentElement;
       const paragraph = stream.querySelector(".serial-execution-body p");
       const bubble = stream.querySelector(".chat-bubble-user");
       const sample = () => ({
         paneW: pane.getBoundingClientRect().width,
         streamW: stream.getBoundingClientRect().width,
+        streamLeft: stream.getBoundingClientRect().left,
+        opacity: Number(getComputedStyle(scroll).opacity),
+        bottomGap: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
         paraH: paragraph.getBoundingClientRect().height,
         userW: bubble.getBoundingClientRect().width,
         userH: bubble.getBoundingClientRect().height,
@@ -2854,6 +2858,15 @@ test("toggling File changes reflows the reply and user bubble once without clipp
 
       const intermediate = frames.filter(f => Math.abs(f.paneW - before.paneW) > 20 && Math.abs(f.paneW - settled.paneW) > 20);
       assert.ok(intermediate.length > 0, "the pane moves through intermediate widths");
+      if (!opening) {
+        assert.ok(before.bottomGap <= 2 && frames.every(frame => frame.bottomGap <= 2),
+          "a reader following the latest reply stays at the bottom through the reflow");
+        assert.ok(intermediate.some(frame => frame.streamLeft > before.streamLeft + 10),
+          "the still-narrow column moves with the closing sidebar");
+        assert.ok(frames[reflow].opacity < 0.6 && settled.opacity > frames[reflow].opacity,
+          "the full-width layout takes over during the dip in opacity, then brightens");
+        await expect(page.locator(".initial-query-scroll")).toHaveCSS("opacity", "1");
+      }
       const narrow = opening ? settled : before;
       for (const frame of intermediate) {
         assert.ok(wrapsLike(frame, narrow), "wrapping stays stable at intermediate pane widths");

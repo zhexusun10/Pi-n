@@ -61,7 +61,7 @@ import { graphFeedbackEnabled } from "../../hooks/useGraphElements";
 import { PlannerTranscript } from "../PlannerTranscript";
 import { resolveExecutionModelAndThinking, resolveRetryModelAndThinking } from "../../modelConfig";
 import { AnimatedUserTurn } from "../AnimatedUserTurn";
-import { useWorkspaceChanges } from "../../hooks/useWorkspaceChanges";
+import { useFileReviewPane } from "./workbench/useFileReviewPane";
 import { WorkspaceChangesPane, WorkspaceChangesTrigger } from "../changes/WorkspaceChangesPanel";
 import { useExecutionOverview } from "../../services/displayPreferences";
 import { GraphPanePresence, ChangesOverlayPresence, FooterStatusLabel, FooterControlsGroup, FooterProgressLabel } from "./workbench/PaneMotion";
@@ -1205,7 +1205,6 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     graphViewportKey, hasGraphPane, nodes, edges, isPlanning, graphCanvasRef,
   );
 
-  const inNodeScope = !!selectedNode && routeType === "graph";
   const isCurrentViewWorking =
     selectedNode && routeType === "graph"
       ? isSelectedNodeWorking
@@ -1218,28 +1217,8 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
       state.executions.some(execution => execution.status === "running") ||
       (state.mergers ?? []).some(execution => execution.status === "running");
 
-  const {
-    summary: workspaceChangesSummary,
-    isLoaded: workspaceChangesLoaded,
-    refreshVersion: workspaceChangesRefreshVersion,
-    loadingMore: workspaceChangesLoadingMore,
-    remoteExhausted: workspaceChangesRemoteExhausted,
-    refresh: refreshWorkspaceChanges,
-    loadMore: loadMoreWorkspaceChanges,
-  } = useWorkspaceChanges({
-    state,
-    // Scope by snapshot attempts rather than incrementally loaded transcript turns.
-    scopedExecutions: inNodeScope ? attempts : null,
-    isWorking: isCurrentViewWorking,
-  });
-
-  const changesViewScopeKey = inNodeScope ? `${state.runId}:${selectedNode}` : state.runId;
-  const wasShowingChangesPaneRef = useRef(showingChangesPane);
-  useEffect(() => {
-    const opened = showingChangesPane && !wasShowingChangesPaneRef.current;
-    wasShowingChangesPaneRef.current = showingChangesPane;
-    if (opened) refreshWorkspaceChanges();
-  }, [showingChangesPane, refreshWorkspaceChanges]);
+  const fileReview = useFileReviewPane({ state, node: routeType === "graph" ? selectedNode?.id : undefined,
+    attempts, working: isCurrentViewWorking, showing: showingChangesPane, openFile: onOpenFile });
 
   const selectGraphNode = useStableCallback((id: string) => {
     if (!id) { setSelected(""); setSelectedMergerId(""); return; }
@@ -1275,7 +1254,6 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     }
   });
 
-  const changesPanelId = React.useId();
   const [openDetailsView, setOpenDetailsView] = useState<string | null>(null);
   const detailsPanelOpen = openDetailsView === conversationViewKey;
   const toggleDetailsPanel = useCallback(() => {
@@ -1317,28 +1295,11 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     }
   }, [changesPaneOpen, graphPaneCollapsed, closeChangesPane, currentRunKey, reduceMotion, workbenchRef]);
 
-  const scopedAttemptIdsKey = useMemo(
-    () => (inNodeScope ? attempts.map(execution => execution.id).join("\0") : ""),
-    [inNodeScope, attempts],
-  );
-  const scopedChangeExecutionIds = useMemo(
-    () => (inNodeScope && scopedAttemptIdsKey ? scopedAttemptIdsKey.split("\0") : undefined),
-    [inNodeScope, scopedAttemptIdsKey],
-  );
-  const handleOpenChangedFile = useCallback((item: import("../../types").FileChangeItem) => {
-    onOpenFile({
-      runId: state.runId,
-      path: item.path,
-      ...(scopedChangeExecutionIds?.length ? { executionIds: scopedChangeExecutionIds } : {}),
-      ...(item.nodes?.length ? { nodes: item.nodes } : {}),
-    });
-  }, [onOpenFile, state.runId, scopedChangeExecutionIds]);
-
   const changesTrigger = <WorkspaceChangesTrigger
-    summary={workspaceChangesSummary}
-    isLoaded={workspaceChangesLoaded}
-    panelId={changesPanelId}
-    isOpen={workspaceChangesLoaded && showingChangesPane}
+    summary={fileReview.summary}
+    isLoaded={fileReview.isLoaded}
+    panelId={fileReview.id}
+    isOpen={fileReview.isLoaded && showingChangesPane}
     onToggle={toggleChangesPane}
   />;
   const collapseCardsTrigger = (
@@ -2412,20 +2373,10 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                         onEntered={handleChangesOverlayEntered}
                       >
                         <WorkspaceChangesPane
-                          id={changesPanelId}
-                          runId={state.runId}
-                          viewScopeKey={changesViewScopeKey}
-                          scopedExecutionIds={scopedChangeExecutionIds}
-                          summary={workspaceChangesSummary}
-                          isLoaded={workspaceChangesLoaded}
-                          refreshVersion={workspaceChangesRefreshVersion}
-                          loadingMore={workspaceChangesLoadingMore}
-                          remoteExhausted={workspaceChangesRemoteExhausted}
-                          onLoadMore={loadMoreWorkspaceChanges}
+                          {...fileReview}
                           hasGraphPane={hasGraphPane}
                           onSelectGraph={closeChangesPane}
                           onClose={closeChangesPane}
-                          onOpenFile={handleOpenChangedFile}
                         />
                       </ChangesOverlayPresence>
                     )}
@@ -2433,20 +2384,10 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                 </>
               ) : (
                 <WorkspaceChangesPane
-                  id={changesPanelId}
-                  runId={state.runId}
-                  viewScopeKey={changesViewScopeKey}
-                  scopedExecutionIds={scopedChangeExecutionIds}
-                  summary={workspaceChangesSummary}
-                  isLoaded={workspaceChangesLoaded}
-                  refreshVersion={workspaceChangesRefreshVersion}
-                  loadingMore={workspaceChangesLoadingMore}
-                  remoteExhausted={workspaceChangesRemoteExhausted}
-                  onLoadMore={loadMoreWorkspaceChanges}
+                  {...fileReview}
                   hasGraphPane={false}
                   onSelectGraph={closeChangesPane}
                   onClose={closeChangesPane}
-                  onOpenFile={handleOpenChangedFile}
                 />
               )}
             </motion.div>

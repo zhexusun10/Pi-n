@@ -33,6 +33,7 @@ interface SettingsModalProps {
   dataPath: string;
   envOverrides?: Record<string, string>;
   conversationScoped?: boolean;
+  focusUpdate?: boolean;
   onSaveConfig: (config: Config) => void | Promise<boolean>;
 }
 
@@ -45,6 +46,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   dataPath,
   envOverrides,
   conversationScoped = false,
+  focusUpdate = false,
   onSaveConfig,
 }) => {
   const reduceMotion = useReducedMotion();
@@ -587,7 +589,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
 
             <AutostartSettings disabled={saving} active={isOpen} />
 
-            <UpdateSettings disabled={saving} />
+            <UpdateSettings disabled={saving} focusUpdate={focusUpdate} />
 
             {/* 存储与重置 */}
             <section className="settings-card" aria-labelledby="storage-settings-title">

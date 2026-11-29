@@ -7,6 +7,7 @@ import { shareById, shareJson } from "../src/services/structuralSharing.ts";
 import { StreamingMarkdownCache, repairStreamingMarkdown, sanitizeHtml } from "../src/services/streamingMarkdown.ts";
 import { mapWithConcurrency } from "../src/services/boundedRequests.ts";
 import { liveOutputDelay, startVisibilityPolling } from "../src/services/visibilityPolling.ts";
+import { RunSnapshotStore } from "../src/services/runSnapshotStore.ts";
 import {
   dispatchOutputAvailableForTest,
   dispatchSnapshotChangedForTest,
@@ -21,7 +22,7 @@ import {
   subscribeSnapshotChanges,
 } from "../src/services/runtimeEvents.ts";
 import { runtimeService } from "../src/services/runtime.ts";
-import { emptySnapshot, type TranscriptItem } from "../src/types.ts";
+import { emptySnapshot, type Snapshot, type TranscriptItem } from "../src/types.ts";
 
 const fullMarkdown = (text: string, streaming: boolean) => sanitizeHtml(marked.parse(streaming ? repairStreamingMarkdown(text) : text,
   { gfm: true, breaks: true }) as string);
@@ -67,6 +68,65 @@ test("snapshot sharing preserves every backend field, deletions, order and chang
   assert.deepEqual(shareJson({}, special), special);
   assert.equal(Object.getPrototypeOf(shareJson({}, special)), Object.prototype);
   assert.deepEqual(shareJson([1, 2], [2, 1]), [2, 1]);
+});
+
+test("snapshot commits preserve event order in both response directions", () => {
+  const snapshot = (sequence: number, phase: Snapshot["phase"]): Snapshot => ({
+    ...emptySnapshot,
+    runId: "run-order",
+    phase,
+    events: [{ sequence, timestamp: sequence, type: "status" }],
+  });
+  const older = snapshot(4, "running");
+  const newer = snapshot(5, "completed");
+  const store = new RunSnapshotStore(older);
+  assert.equal(store.commit(newer), true);
+  assert.equal(store.commit(older), false);
+  assert.equal(store.commit({ ...older, runId: "another-run" }), true);
+  assert.equal(store.getView().phase, "completed");
+});
+
+test("Run shards fence actions, equal-sequence navigation reads and deleted background polls", () => {
+  const store = new RunSnapshotStore(emptySnapshot);
+  const running = { ...emptySnapshot, runId: "a", phase: "running" };
+  const since = store.capture(), poll = store.beginPoll("a")!;
+  store.commit({ ...running, phase: "completed" });
+  const reply = { version: "stale", snapshot: running, activity: [] };
+  store.finishPoll(poll, reply);
+  assert.equal(store.selectRead(running, since, () => true)?.phase, "completed");
+  assert.equal(store.indicators.get().a.working, false);
+  store.updateView(emptySnapshot);
+  const late = store.beginPoll("a")!;
+  store.remove("a");
+  store.finishPoll(late, reply);
+  store.push("a", "later");
+  assert.equal(store.selectRead(running, store.capture(), () => true), null);
+  assert.equal(store.beginPoll("a"), null);
+  assert.equal(store.latest("a"), undefined);
+  assert.equal(store.indicators.get().a, undefined);
+  assert.equal(store.getView(), emptySnapshot);
+});
+
+test("a held Planner view is never the delta base and a push during its read stays pending", () => {
+  const durable = { ...emptySnapshot, runId: "planner", title: "durable" };
+  const store = new RunSnapshotStore(durable);
+  store.updateView(previous => ({ ...previous, graph: { ...previous.graph, originalGoal: "preview" } }));
+  store.push("planner", "before");
+  const ticket = store.beginPoll("planner")!;
+  store.push("planner", "during");
+  const result = { version: "one", snapshot: durable, activity: [] };
+  store.finishPoll(ticket, result, "planner");
+  assert.equal(store.getView().graph.originalGoal, "preview");
+  assert.equal(store.latest("planner")?.graph, durable.graph);
+  const next = store.beginPoll("planner")!;
+  assert.equal(next.version, null);
+  assert.equal(next.pending?.version, "during");
+  store.finishPoll(next, result);
+  assert.deepEqual(store.getView(), durable);
+  const unchanged = store.beginPoll("planner")!;
+  assert.deepEqual(unchanged.base?.snapshot, durable);
+  store.finishPoll(unchanged, { ...result, snapshot: null }, "planner");
+  assert.equal(store.beginPoll("planner")?.version, null);
 });
 
 test("graph cards share identities by ID through selection and insertions", () => {
@@ -240,6 +300,30 @@ test("visibility polling wakes cursors, never overlaps requests and cleans up te
   visibility.dispatchEvent(new Event("visibilitychange"));
   await advanceTimers(context, 10_000); assert.equal(terminal, 1);
   assert.deepEqual([0, 1, 2, 3, 20].map(liveOutputDelay), [150, 300, 600, 1200, 1200]);
+});
+
+test("visibility polling consumes timer failures and reports them without an unhandled rejection", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  class Visibility extends EventTarget { hidden = false; }
+  const visibility = new Visibility();
+  const failure = new Error("poll failed");
+  const reported: unknown[] = [];
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  const stop = startVisibilityPolling(async () => { throw failure; }, 0, visibility as unknown as Document, Infinity,
+    error => { reported.push(error); });
+  try {
+    await advanceTimers(context);
+    assert.deepEqual(reported, [failure]);
+    assert.deepEqual(unhandled, []);
+    visibility.dispatchEvent(new Event("visibilitychange"));
+    await advanceTimers(context);
+    assert.deepEqual(reported, [failure], "a failed poller is stopped after reporting the error");
+  } finally {
+    stop();
+    process.off("unhandledRejection", onUnhandled);
+  }
 });
 
 test("SSE push-wake suspends empty polling at Infinity, ignores unwatched nodes and short-circuits already synced bytes", async context => {

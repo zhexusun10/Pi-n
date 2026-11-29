@@ -1,5 +1,4 @@
 import { t } from "../i18n";
-import { BoundedLruCache, utf8Bytes } from "../lib/BoundedLruCache";
 import { isManagedAttachmentPath } from "../utils/attachmentPath";
 import { DesktopBackendError, fetchApi, getTauriInvoke, isCurrentApiResponse, isTauriDesktop, probeDesktopBackendError } from "./apiBase";
 import { invalidateTranscriptCaches } from "./transcriptCache";
@@ -104,10 +103,6 @@ async function requestBody<T>(command: string, body: Record<string, unknown>, si
   }
 }
 
-const snapshotBases = new BoundedLruCache<string, { version: string; snapshot: Snapshot; bytes: number }>(entry => entry.bytes, 64, 16 * 1024 * 1024);
-let snapshotTicket = 0;
-const snapshotTickets = new Map<string, number>();
-
 export const runtimeService = {
   bootstrap: async () => {
     let retries = 3;
@@ -142,44 +137,22 @@ export const runtimeService = {
     if (!snapshot || snapshot.runId !== runId) throw new Error(t("执行记录与请求不匹配"));
     return snapshot;
   },
-  snapshotIfChanged: async (version: string | null, signal?: AbortSignal, runId?: string) => {
-    const key = runId ?? "";
-    const base = snapshotBases.get(key);
-    const ticket = ++snapshotTicket;
-    snapshotTickets.set(key, ticket);
-    try {
-      const requestedVersion = version;
-      const wantsDelta = !!base && base.version === version;
-      const pollRequest = { version: requestedVersion, delta: wantsDelta, ...(runId ? { runId } : {}) } satisfies SnapshotPollRequest;
-      let result = await request<SnapshotPollResponse>("snapshot_if_changed", pollRequest, signal);
-      if (!result || typeof result.version !== "string") throw new Error("Invalid snapshot poll response");
-      if (result.delta) {
-        try {
-          if (!base || base.version !== requestedVersion) throw new Error("Missing snapshot delta base");
-          result = { ...result, snapshot: applySnapshotDelta(base.snapshot, base.version, result.version, result.delta) };
-        } catch {
-          // A version mismatch/cold cache never guesses how to apply a patch.
-          result = await request<SnapshotPollResponse>("snapshot_if_changed", { version: null, delta: false, ...(runId ? { runId } : {}) } satisfies SnapshotPollRequest, signal);
-          if (!result || typeof result.version !== "string" || !result.snapshot || result.delta) throw new Error("Invalid full snapshot response");
-        }
+  snapshotIfChanged: async (version: string | null, signal?: AbortSignal, runId?: string, base?: Snapshot) => {
+    const read = (version: string | null, delta: boolean) => request<SnapshotPollResponse>("snapshot_if_changed",
+      { version, delta, ...(runId ? { runId } : {}) } satisfies SnapshotPollRequest, signal);
+    let result = await read(version, !!base && !!version && base.runId === runId);
+    if (!result || typeof result.version !== "string") throw new Error("Invalid snapshot poll response");
+    if (result.delta) {
+      try {
+        if (!base || !version || base.runId !== runId) throw new Error("Missing snapshot delta base");
+        result = { ...result, snapshot: applySnapshotDelta(base, version, result.version, result.delta) };
+      } catch {
+        result = await read(null, false);
+        if (!result || typeof result.version !== "string" || !result.snapshot || result.delta) throw new Error("Invalid full snapshot response");
       }
-      if (result.snapshot) {
-        if (runId && result.snapshot.runId !== runId) throw new Error("Snapshot Run does not match its requested Run");
-        if (!result.busy && snapshotTickets.get(key) === ticket) {
-          let bytes = base && result.delta ? base.bytes : 2 + Object.entries(result.snapshot).reduce((sum, [key, value]) => sum + utf8Bytes(JSON.stringify({ [key]: value })), 0);
-          if (base && result.delta) {
-            const prior = base.snapshot as unknown as Record<string, unknown>;
-            for (const key of new Set([...Object.keys(result.delta.set), ...result.delta.removed])) {
-              bytes -= Object.hasOwn(prior, key) ? utf8Bytes(JSON.stringify({ [key]: prior[key] })) : 0;
-            }
-            bytes += Object.entries(result.delta.set).reduce((sum, [key, value]) => sum + utf8Bytes(JSON.stringify({ [key]: value })), 0);
-            if (result.delta.events.length) bytes += utf8Bytes(JSON.stringify(result.delta.events)) - 2 + (base.snapshot.events.length ? 1 : 0);
-          }
-          snapshotBases.set(key, { version: result.version, snapshot: result.snapshot, bytes: Math.max(0, bytes) });
-        }
-      }
-      return result;
-    } finally { if (snapshotTickets.get(key) === ticket) snapshotTickets.delete(key); }
+    }
+    if (result.snapshot && runId && result.snapshot.runId !== runId) throw new Error("Snapshot Run does not match its requested Run");
+    return result;
   },
   operationStatus: (operationId: string, signal?: AbortSignal) => request<OperationStatus>("operation_status", { operationId }, signal),
   history: (runId: string) => {
@@ -543,13 +516,11 @@ export const runtimeService = {
   resetWorkspace: async () => {
     const snapshot = await request<Snapshot>("reset_workspace");
     invalidateTranscriptCaches();
-    snapshotBases.clear(); snapshotTickets.clear();
     return snapshot;
   },
   clearHistory: async () => {
     await request<void>("clear_history");
     invalidateTranscriptCaches();
-    snapshotBases.clear(); snapshotTickets.clear();
   },
   deleteRun: async (runId: string) => {
     try {
@@ -560,11 +531,10 @@ export const runtimeService = {
       if (!(error instanceof RunNotFoundError) || error.runId !== runId) throw error;
     }
     invalidateTranscriptCaches(runId);
-    snapshotBases.delete(runId); snapshotTickets.delete(runId);
   },
   deleteWorkspace: async (repository: string) => {
     const deleted = await request<string[]>("delete_workspace", { repository });
-    for (const runId of deleted) { invalidateTranscriptCaches(runId); snapshotBases.delete(runId); snapshotTickets.delete(runId); }
+    for (const runId of deleted) invalidateTranscriptCaches(runId);
     const key = repository || "__default__";
     filesRequests.set(key, (filesRequests.get(key) ?? 0) + 1);
     skillsRequests.set(key, (skillsRequests.get(key) ?? 0) + 1);

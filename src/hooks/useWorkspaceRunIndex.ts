@@ -4,7 +4,7 @@ import { bindRunToWorkspace, workspaceKey, type WorkspaceRuns } from "../service
 
 export function useWorkspaceRunIndex(
   pinnedRunsRef: RefObject<Readonly<Record<string, unknown>>>,
-  deletedRunIdsRef: RefObject<ReadonlySet<string>>,
+  isDeleted: (id: string) => boolean,
 ) {
   // The backend provides the authoritative index after it validates the data directory.
   const [workspaceRuns, setWorkspaceRuns] = useState<WorkspaceRuns>({});
@@ -22,7 +22,7 @@ export function useWorkspaceRunIndex(
   }, []);
 
   const recordRunToWorkspace = useCallback((runId: string, repository: string, replacedId?: string) => {
-    if (deletedRunIdsRef.current.has(runId)) return;
+    if (isDeleted(runId)) return;
     const pinned = new Set(Object.keys(pinnedRunsRef.current));
     setWorkspaceRuns(previous => {
       const updated = bindRunToWorkspace(previous, runId, repository, replacedId, pinned);
@@ -32,7 +32,7 @@ export function useWorkspaceRunIndex(
       if (owner && updated[owner]) syncWorkspaceRunOrder(owner, updated[owner]);
       return updated;
     });
-  }, [deletedRunIdsRef, pinnedRunsRef, syncWorkspaceRunOrder]);
+  }, [isDeleted, pinnedRunsRef, syncWorkspaceRunOrder]);
 
   return { workspaceRuns, setWorkspaceRuns, workspaceRunOrderRef, syncWorkspaceRunOrder, recordRunToWorkspace };
 }

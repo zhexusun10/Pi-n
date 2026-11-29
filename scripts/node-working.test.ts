@@ -3,7 +3,7 @@ import test from "node:test";
 import { isNodeWorking, nodeDependenciesCompleted } from "../src/lib/nodeWorking.ts";
 import { resolveGraphPhase } from "../src/lib/graphPhase.ts";
 import { runHasActiveExecutions, runHasLiveWork } from "../src/lib/runPhase.ts";
-import { mergeSummaryIndicators } from "../src/hooks/useRunIndicators.ts";
+import { mergeSummaryIndicators } from "../src/services/runIndicators.ts";
 
 test("bootstrap indicators preserve unread and local work across a batch of summaries", () => {
   const idle = { phase: "completed", unread: true, durableWorking: false, working: false };

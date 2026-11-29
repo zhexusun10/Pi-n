@@ -1,0 +1,529 @@
+import { t } from "../i18n";
+import type { Dispatch, MutableRefObject, SetStateAction } from "react";
+import type {
+  ChatMessage, Config, FileAttachment, ImageAttachment, PlanMode, PlanRouteType, PlanningSummary,
+  Snapshot,
+} from "../types";
+import type { PlannerStreamState } from "../services/plannerStream";
+import {
+  appendPlannerError,
+  applyPlannerAssistantMessageEnd,
+  applyPlannerEdgeEditsToState,
+  applyPlannerExtensionError,
+  applyPlannerNodeEditsToState,
+  applyPlannerTextDelta,
+  applyPlannerThinkingUpdate,
+  applyPlannerToolCallUpdate,
+  applyPlannerToolExecutionEnd,
+  applyPlannerToolExecutionStart,
+  applyPlannerUserMessageStart,
+  applyPlannerCompaction,
+  applyPlannerEntryAppended,
+} from "../services/plannerStream";
+import { closeThinkingItems, splitThinkingTagDelta } from "../services/thinkingTranscript";
+import { plannerContentSteerId } from "../services/plannerText";
+import { PlannerGraphEditQueue, plannerEdgeEdits, plannerNodeEdits } from "../lib/plannerGraphEdits";
+import { graphEdgeId } from "../hooks/useGraphElements";
+import { planningModelRoles, modelRoles, providerIdForModel, roleModelConfig } from "../modelConfig";
+import { deduceRouteType } from "../services/executionRoute";
+import { providerAuth } from "../services/providerAuth";
+import { runtimeService } from "../services/runtime";
+import { requestBrowserNotificationPermission } from "../services/completionNotifications";
+import { landingDraftKey, clearLandingDraft, saveLandingDraft } from "../services/landingDraft";
+import { stripManagedAttachmentMentions, truncateRunLabel } from "../utils/attachmentPath";
+import { resetPresentedCardIds } from "../services/cardAnimations";
+import { unregisterImageBlobUrl } from "../services/originalImagePreview";
+import { ComposerDrafts, type ComposerDraftAttachment } from "../services/composerDrafts";
+import type { RunSnapshotStore } from "../services/runSnapshotStore";
+import { snapshotBelongsToWorkspace } from "../services/workspaceConversations";
+import { STORAGE_KEYS, writeStorageJson } from "../services/appStorage";
+import { createPlanningRecovery } from "../services/planningRecovery";
+
+// This hook owns the browser-side Planner turn. The backend stream remains the
+// authority for durable state. Local graph edits and transcript rows are only
+// a foreground preview until the terminal snapshot is committed.
+
+type PlanningRecovery = ReturnType<typeof createPlanningRecovery>;
+type SetState<T> = Dispatch<SetStateAction<T>>;
+type PlannerStartOptions = {
+  displayText?: string;
+  rawText?: string;
+  files?: Array<File | FileAttachment>;
+  images?: ImageAttachment[];
+};
+
+export interface PlannerLifecycleOptions {
+  state: Snapshot;
+  config: Config;
+  routeType: PlanRouteType;
+  planMode: PlanMode;
+  landingGoal: string;
+  goal: string;
+  effectiveMessages: ChatMessage[];
+  sessionEntries: ChatMessage[];
+  isBootstrapReady: boolean;
+  isPlanning: boolean;
+  active: boolean;
+  completionNotifications: boolean;
+  repositoryStatus: { repository?: string; valid: boolean; error?: string | null } | null | undefined;
+  envOverrides: Record<string, string>;
+  recoveredPlanning: PlanningSummary | null;
+  failedPlanning: PlanningSummary | null;
+  snapshots: RunSnapshotStore;
+  planningRecovery: PlanningRecovery;
+  planningAbortControllerRef: MutableRefObject<AbortController | null>;
+  liveWorkRef: MutableRefObject<boolean>;
+  foregroundGeneration: MutableRefObject<number>;
+  messagesByRunRef: MutableRefObject<Map<string, ChatMessage[]>>;
+  pendingToolArgsRef: MutableRefObject<Map<string, any>>;
+  landingComposerDraftsRef: MutableRefObject<ComposerDrafts>;
+  setState: SetState<Snapshot>;
+  setPlannerStream: SetState<PlannerStreamState>;
+  queuePlannerStream: SetState<PlannerStreamState>;
+  setIsPlanning: SetState<boolean>;
+  setGoal: SetState<string>;
+  setLandingGoal: SetState<string>;
+  setRouteType: (route: PlanRouteType) => void;
+  setSelected: SetState<string>;
+  setError: SetState<string>;
+  setModal: (modal: "settings" | "editor" | "approval" | "search" | null) => void;
+  setSessionEntries: SetState<ChatMessage[]>;
+  setEditingMessage: SetState<ChatMessage | null>;
+  setEditPrefillText: SetState<string>;
+  setRunLabels: SetState<Record<string, string>>;
+  setRunModes: SetState<Record<string, PlanMode>>;
+  setRecentlyAddedNodeNames: SetState<Set<string>>;
+  setRecentlyAddedEdgeIds: SetState<Set<string>>;
+  beginLocalWork: (token: unknown, runId: string) => void;
+  endLocalWork: (token: unknown) => void;
+  recordRunToWorkspace: (runId: string, repository: string, replacedId?: string) => void;
+  replaceProvisionalRunId: (oldId: string, newId: string, label: string, repository: string) => void;
+  removeProvisionalRunId: (id: string, failureSummary?: PlanningSummary) => void;
+  applyForegroundSnapshot: (snapshot: Snapshot, generation: number, composerMutation?: boolean) => boolean;
+  requireRepository: (repository: string) => Promise<void>;
+  run: (work: () => Promise<boolean | void>) => Promise<boolean>;
+  cancelNavigation: () => void;
+}
+
+export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
+  const {
+    state, config, routeType, planMode, landingGoal, goal, effectiveMessages, sessionEntries,
+    isBootstrapReady, isPlanning, active, completionNotifications, repositoryStatus, envOverrides,
+    recoveredPlanning, failedPlanning, snapshots, planningRecovery, planningAbortControllerRef,
+    liveWorkRef, foregroundGeneration, messagesByRunRef, pendingToolArgsRef, landingComposerDraftsRef,
+    setState, setPlannerStream, queuePlannerStream, setIsPlanning, setGoal, setLandingGoal,
+    setRouteType, setSelected, setError, setModal, setSessionEntries, setEditingMessage,
+    setEditPrefillText, setRunLabels, setRunModes, setRecentlyAddedNodeNames, setRecentlyAddedEdgeIds,
+    beginLocalWork, endLocalWork, recordRunToWorkspace, replaceProvisionalRunId,
+    removeProvisionalRunId, applyForegroundSnapshot, requireRepository, run, cancelNavigation,
+  } = options;
+
+  const rememberRunLabel = (runId: string, label: string) => setRunLabels(previous => {
+    if (previous[runId]) return previous;
+    const next = { ...previous, [runId]: label };
+    writeStorageJson(STORAGE_KEYS.runLabels, next);
+    return next;
+  });
+  const rememberRunMode = (runId: string, mode: PlanMode) => setRunModes(previous => {
+    if (previous[runId]) return previous;
+    const next = { ...previous, [runId]: mode };
+    writeStorageJson(STORAGE_KEYS.runModes, next);
+    return next;
+  });
+
+  const startPlanGoal = (
+    inputGoal?: string,
+    plannerOptions?: PlannerStartOptions,
+    mode?: PlanMode,
+    revisionRunId?: string,
+    forceFresh?: boolean,
+    editedMessage?: ChatMessage,
+    allowWhilePlanning = false,
+    continuePlanningId?: string,
+  ): { accepted: boolean; completion: Promise<boolean> } => {
+    const targetGoal = (inputGoal !== undefined ? inputGoal : (landingGoal || goal)).trim();
+    if (!targetGoal) return { accepted: false, completion: Promise.resolve(false) };
+    if (!isBootstrapReady) {
+      setError(t("正在加载后端设置，请稍后重试；若加载失败，请在侧边栏重试。"));
+      return { accepted: false, completion: Promise.resolve(false) };
+    }
+    if (isPlanning && !allowWhilePlanning) {
+      setError(t("另一个对话仍在规划中；请等待规划完成后再提交新对话，旧会话不会被中断。"));
+      return { accepted: false, completion: Promise.resolve(false) };
+    }
+
+    const planningGeneration = foregroundGeneration.current;
+    if (!revisionRunId || forceFresh) resetPresentedCardIds();
+
+    const isContinuing = !forceFresh && Boolean(
+      revisionRunId || (routeType === "graph" && state.graph.nodes.length > 0 && state.runId),
+    );
+    const effectiveRevisionRunId = !forceFresh
+      ? (revisionRunId || (isContinuing ? state.runId : undefined))
+      : undefined;
+    const liveRevision = isContinuing && state.approved && (active || state.phase === "running");
+    const effectiveMode: PlanMode = mode || (isContinuing ? "graph" : planMode);
+    const targetRepo = config.repository;
+    if (!targetRepo) {
+      setModal("settings");
+      setError(t("请先在左侧工作区选择绑定的本地 Git 仓库。"));
+      return { accepted: false, completion: Promise.resolve(false) };
+    }
+    if (repositoryStatus?.repository === targetRepo && !repositoryStatus.valid) {
+      setError(repositoryStatus.error || t("正在确认项目绑定，请稍后重试。"));
+      return { accepted: false, completion: Promise.resolve(false) };
+    }
+
+    const requiredModels = planningModelRoles(effectiveMode).map(role => ({
+      label: modelRoles.find(item => item.id === role)!.label,
+      model: roleModelConfig(config, role, envOverrides).model,
+    }));
+    for (const { label, model } of requiredModels) {
+      if (!model) {
+        setModal("settings");
+        setError(t("请先在设置中配置 {0} 的模型。", label));
+        return { accepted: false, completion: Promise.resolve(false) };
+      }
+      const [provider, modelId] = model.split("/", 2);
+      if (!provider || !modelId) {
+        setModal("settings");
+        setError(t("{0} 模型标识 \"{1}\" 需使用 provider/model 格式。", label, model));
+        return { accepted: false, completion: Promise.resolve(false) };
+      }
+    }
+    const catalog = providerAuth.getCachedCatalog();
+    if (catalog) {
+      for (const { label, model } of requiredModels) {
+        const providerId = providerIdForModel(model, catalog.providers);
+        const provider = catalog.providers.find(item => item.id === providerId);
+        if (provider && !provider.configured) {
+          setModal("settings");
+          setError(t("{0} 所选服务商 \"{1}\" 尚未认证，请在设置中配置 API Key 或登录。", label, provider.name || providerId));
+          return { accepted: false, completion: Promise.resolve(false) };
+        }
+      }
+    }
+
+    cancelNavigation();
+    const scope = planningRecovery.begin(targetRepo);
+    if (completionNotifications) void requestBrowserNotificationPermission();
+    let startedRunId: string | undefined;
+    let provisionalRunId: string | undefined;
+    const landingAttachmentKey = landingDraftKey(targetRepo);
+    const rawLandingGoal = plannerOptions?.rawText !== undefined
+      ? plannerOptions.rawText
+      : stripManagedAttachmentMentions(targetGoal);
+    let clearedLandingAttachments: ComposerDraftAttachment[] = [];
+    let restoredLandingAttachments = false;
+
+    if (!isContinuing) {
+      provisionalRunId = `pending-${Date.now()}`;
+      setGoal("");
+      setLandingGoal("");
+      clearLandingDraft(targetRepo);
+      clearedLandingAttachments = [...landingComposerDraftsRef.current.attachments(landingAttachmentKey)];
+      landingComposerDraftsRef.current.clearAttachments(landingAttachmentKey, { revoke: false });
+      landingComposerDraftsRef.current.clearAttachments(landingDraftKey(undefined));
+      setIsPlanning(true);
+      beginLocalWork(scope, provisionalRunId);
+      setRouteType(effectiveMode);
+      setSelected("");
+      recordRunToWorkspace(provisionalRunId, targetRepo);
+      setRunLabels(previous => ({ ...previous, [provisionalRunId!]: targetGoal }));
+      setRunModes(previous => {
+        const next = { ...previous, [provisionalRunId!]: effectiveMode };
+        writeStorageJson(STORAGE_KEYS.runModes, next);
+        return next;
+      });
+
+      const files = plannerOptions?.files && plannerOptions.files.length > 0
+        ? plannerOptions.files.map(file => ({ name: file.name, size: file.size, type: file.type }))
+        : undefined;
+      const newMessage: ChatMessage = {
+        ...editedMessage,
+        id: editedMessage?.id || `msg-${Date.now()}`,
+        parentId: null,
+        role: "user",
+        text: plannerOptions?.displayText !== undefined ? plannerOptions.displayText : targetGoal,
+        images: plannerOptions?.images,
+        files: files || editedMessage?.files,
+        timestamp: Date.now(),
+        runId: provisionalRunId,
+      };
+      setSessionEntries(previous => previous.length > 0 && previous[0].versions
+        ? [{ ...previous[0], text: newMessage.text, images: newMessage.images, files: newMessage.files,
+          timestamp: newMessage.timestamp, runId: newMessage.runId }]
+        : [newMessage]);
+      setPlannerStream({
+        runId: provisionalRunId,
+        initialPlanMode: effectiveMode,
+        stage: effectiveMode === "graph" ? "planning" : "idle",
+        items: [], plannerMessageStart: 0, representedPlanningIds: [], isContinuation: false,
+        startedAt: Date.now(), plannerThinking: "", plannerThinkingActive: false, plannerText: "", tools: [], compacting: false,
+      });
+      setState(previous => ({ ...previous, runId: provisionalRunId!, config: { ...config, repository: targetRepo },
+        approved: false, paused: false, phase: "draft",
+        graph: { ...previous.graph, nodes: [], edges: [], originalGoal: targetGoal }, nodes: {}, plan: null }));
+    } else {
+      setIsPlanning(true);
+      if (effectiveRevisionRunId) beginLocalWork(scope, effectiveRevisionRunId);
+      const files = plannerOptions?.files && plannerOptions.files.length > 0
+        ? plannerOptions.files.map(file => ({ name: file.name, size: file.size, type: file.type }))
+        : undefined;
+      const parentId = sessionEntries.length > 0 ? sessionEntries[sessionEntries.length - 1].id : null;
+      const newMessage: ChatMessage = {
+        ...editedMessage,
+        id: editedMessage?.id || `msg-${Date.now()}`,
+        parentId,
+        role: "user",
+        text: plannerOptions?.displayText !== undefined ? plannerOptions.displayText : targetGoal,
+        images: plannerOptions?.images,
+        files: files || editedMessage?.files,
+        timestamp: Date.now(), runId: effectiveRevisionRunId, animateAppear: !editedMessage,
+      };
+      if (!editedMessage && !continuePlanningId) setSessionEntries(previous => [...(previous.length ? previous : effectiveMessages), newMessage]);
+      setPlannerStream(previous => ({ ...previous, stage: "planning", isContinuation: true,
+        plannerMessageStart: continuePlanningId ? 0 : 1, startedAt: Date.now(),
+        items: continuePlanningId ? [] : [{ id: newMessage.id, type: "text", role: "user",
+          content: plannerOptions?.displayText || targetGoal, timestamp: Date.now(), animateAppear: !editedMessage }],
+        plannerThinking: "", plannerThinkingActive: false, plannerText: "" }));
+    }
+
+    setEditingMessage(null);
+    setEditPrefillText("");
+    setError("");
+    let previewApplied = false;
+
+    const completion = run(async () => {
+      let abortController: AbortController | null = null;
+      let failureSummary: PlanningSummary | undefined;
+      try {
+        if (!planningRecovery.current(scope)) return;
+        let planInTag = false;
+        const graphEditQueue = new PlannerGraphEditQueue();
+        const previewKnownNodes = new Set((isContinuing ? state.graph.nodes : []).map(node => node.id));
+        abortController = new AbortController();
+        planningAbortControllerRef.current = abortController;
+
+        const snapshot = await runtimeService.planGoalStream(targetGoal, config, event => {
+          if (event.type === "run_started" && event.runId) startedRunId = event.runId;
+          if (event.type === "complete" && event.snapshot?.runId) startedRunId = event.snapshot.runId;
+          if (startedRunId && snapshots.isDeleted(startedRunId)) return;
+          if (!planningRecovery.current(scope)) {
+            if (event.type === "run_started" && event.runId) {
+              if (provisionalRunId) replaceProvisionalRunId(provisionalRunId, event.runId, targetGoal, targetRepo);
+              else {
+                recordRunToWorkspace(event.runId, targetRepo);
+                rememberRunLabel(event.runId, truncateRunLabel(targetGoal));
+                rememberRunMode(event.runId, effectiveMode);
+              }
+            }
+            if (event.type === "complete" && event.snapshot?.runId) {
+              if (provisionalRunId) replaceProvisionalRunId(provisionalRunId, event.snapshot.runId, targetGoal, event.snapshot.config?.repository || targetRepo);
+              else {
+                recordRunToWorkspace(event.snapshot.runId, event.snapshot.config?.repository || targetRepo);
+                rememberRunMode(event.snapshot!.runId, effectiveMode);
+              }
+              endLocalWork(scope);
+              snapshots.commit(event.snapshot, { view: "background" });
+            } else if (event.type === "error") endLocalWork(scope);
+            return;
+          }
+
+          if (event.type === "run_started" && event.runId) {
+            const runId = event.runId;
+            if (provisionalRunId) replaceProvisionalRunId(provisionalRunId, runId, targetGoal, targetRepo);
+            else {
+              setPlannerStream(previous => ({ ...previous, runId }));
+              recordRunToWorkspace(runId, targetRepo);
+              setState(previous => ({ ...previous, runId }));
+              setSessionEntries(previous => {
+                const updated = previous.map(message => !message.runId ? { ...message, runId } : message);
+                messagesByRunRef.current.set(runId, updated);
+                return updated;
+              });
+              rememberRunLabel(runId, truncateRunLabel(targetGoal));
+              rememberRunMode(runId, effectiveMode);
+            }
+          } else if (event.type === "route_decision") {
+            if (event.planType) {
+              setRouteType(event.planType);
+              if (event.planType === "graph") setPlannerStream(previous => ({ ...previous, stage: "planning" }));
+            }
+          } else if (event.type === "planner") {
+            queuePlannerStream(previous => previous.stage !== "planning" ? { ...previous, stage: "planning" } : previous);
+            const plannerEvent = event.event;
+            if (plannerEvent?.type === "extension_error") {
+              setPlannerStream(previous => applyPlannerExtensionError(previous, plannerEvent));
+            } else if (plannerEvent?.type === "message_start" && plannerEvent.message?.role === "user") {
+              const content = plannerEvent.message.content;
+              const steerId = plannerContentSteerId(content);
+              if (steerId) setPlannerStream(previous => applyPlannerUserMessageStart(previous, content, steerId));
+            } else if (plannerEvent?.type === "message_start" && plannerEvent.message?.role === "assistant") {
+              graphEditQueue.clear();
+              setPlannerStream(previous => ({ ...previous, items: closeThinkingItems(previous.items), plannerMessageStart: previous.items.length }));
+            } else if (plannerEvent?.type === "message_update") {
+              const assistantEvent = plannerEvent.assistantMessageEvent;
+              if (assistantEvent?.type === "toolcall_start" || assistantEvent?.type === "toolcall_end") {
+                const part = assistantEvent.type === "toolcall_end" ? assistantEvent.toolCall : assistantEvent.partial?.content?.[assistantEvent.contentIndex];
+                const toolCallId = assistantEvent.id || part?.id;
+                const toolName = assistantEvent.toolName || part?.name;
+                const args = assistantEvent.arguments || part?.arguments;
+                if (assistantEvent.type === "toolcall_end" && (toolCallId || toolName)) pendingToolArgsRef.current.set(toolCallId || toolName, args || {});
+                setPlannerStream(previous => applyPlannerToolCallUpdate(previous, assistantEvent));
+              } else if (["thinking_start", "thinking_delta", "thinking_end"].includes(assistantEvent?.type)) {
+                queuePlannerStream(previous => applyPlannerThinkingUpdate(previous, assistantEvent));
+              } else if (assistantEvent?.type === "text_delta") {
+                const split = splitThinkingTagDelta(assistantEvent.delta || "", planInTag);
+                planInTag = split.inTag;
+                queuePlannerStream(previous => applyPlannerTextDelta(previous, split.thinkChunk, split.textChunk, split.inTag));
+              }
+            } else if (plannerEvent?.type === "message_end" && plannerEvent.message?.role === "assistant") {
+              setPlannerStream(previous => applyPlannerAssistantMessageEnd(previous, plannerEvent.message));
+            } else if (plannerEvent?.type === "tool_execution_start") {
+              if (plannerEvent.toolCallId || plannerEvent.toolName) pendingToolArgsRef.current.set(plannerEvent.toolCallId || plannerEvent.toolName, plannerEvent.args || {});
+              if (plannerEvent.toolName === "edit_graph") graphEditQueue.start(plannerEvent.toolCallId);
+              setPlannerStream(previous => applyPlannerToolExecutionStart(previous, plannerEvent));
+            } else if (plannerEvent?.type === "tool_execution_end") {
+              const resultText = (plannerEvent.result?.content ?? []).filter((item: any) => item.type === "text").map((item: any) => item.text).join("\n");
+              const rawExitCode = plannerEvent.result?.details?.exitCode;
+              const exitCode = typeof rawExitCode === "number" ? rawExitCode : null;
+              const isError = !!(plannerEvent.isError || plannerEvent.result?.isError || (exitCode !== null && exitCode !== 0));
+              const truncated = !!(plannerEvent.result?.details?.truncation?.truncated || resultText.includes("[Showing lines") || resultText.includes("Full output:"));
+              const savedArgs = pendingToolArgsRef.current.get(plannerEvent.toolCallId) || pendingToolArgsRef.current.get(plannerEvent.toolName) || {};
+              if (plannerEvent.toolCallId) pendingToolArgsRef.current.delete(plannerEvent.toolCallId);
+              const args = plannerEvent.args || savedArgs;
+              const graphResult = { toolName: plannerEvent.toolName, args, isError };
+              const readyResults = plannerEvent.toolName === "edit_graph" ? graphEditQueue.finish(plannerEvent.toolCallId, graphResult) : [];
+              const revisionBecameActive = isContinuing && state.approved && liveWorkRef.current;
+              for (const result of readyResults) {
+                if (result.isError || liveRevision || revisionBecameActive) continue;
+                if (result.toolName === "edit_graph") {
+                  const nodeEdits = plannerNodeEdits(result.args);
+                  if (nodeEdits.length > 0) {
+                    previewApplied = true;
+                    const addedNames = nodeEdits.filter(edit => !edit.delete && !previewKnownNodes.has(edit.id)).map(edit => edit.id);
+                    for (const edit of nodeEdits) edit.delete ? previewKnownNodes.delete(edit.id) : previewKnownNodes.add(edit.id);
+                    setState(previous => applyPlannerNodeEditsToState(previous, nodeEdits));
+                    if (addedNames.length > 0) {
+                      setRecentlyAddedNodeNames(previous => new Set([...previous, ...addedNames]));
+                      setTimeout(() => setRecentlyAddedNodeNames(previous => {
+                        const next = new Set(previous);
+                        for (const name of addedNames) next.delete(name);
+                        return next;
+                      }), 1200);
+                    }
+                  }
+                  const edgeEdits = plannerEdgeEdits(result.args);
+                  if (edgeEdits.length > 0) {
+                    previewApplied = true;
+                    const addedIds = edgeEdits.filter(edit => !edit.delete).map(edit => graphEdgeId(edit));
+                    setState(previous => applyPlannerEdgeEditsToState(previous, edgeEdits));
+                    if (addedIds.length > 0) {
+                      setRecentlyAddedEdgeIds(previous => new Set([...previous, ...addedIds]));
+                      setTimeout(() => setRecentlyAddedEdgeIds(previous => {
+                        const next = new Set(previous);
+                        for (const id of addedIds) next.delete(id);
+                        return next;
+                      }), 1200);
+                    }
+                  }
+                }
+              }
+              setPlannerStream(previous => applyPlannerToolExecutionEnd(previous, plannerEvent, resultText, exitCode, isError, truncated, args));
+            } else if (["compaction_start", "compaction_end", "compaction"].includes(plannerEvent?.type)) {
+              queuePlannerStream(previous => applyPlannerCompaction(previous, plannerEvent));
+            } else if (plannerEvent?.type === "entry_appended" && plannerEvent.entry?.type === "usage") {
+              queuePlannerStream(previous => applyPlannerEntryAppended(previous, plannerEvent));
+            }
+          } else if (event.type === "error") {
+            endLocalWork(scope);
+            if (event.error) setPlannerStream(previous => appendPlannerError(previous, event.error!));
+            void planningRecovery.finish(scope, event.summary, event.planningId);
+          } else if (event.type === "complete" && event.snapshot) {
+            endLocalWork(scope);
+            const applied = applyForegroundSnapshot(event.snapshot, foregroundGeneration.current);
+            setIsPlanning(false);
+            if (applied) setRouteType(deduceRouteType(event.snapshot));
+            const planningId = event.snapshot.planningId;
+            if (planningId) setPlannerStream(previous => previous.representedPlanningIds.includes(planningId)
+              ? previous : { ...previous, representedPlanningIds: [...previous.representedPlanningIds, planningId] });
+            void planningRecovery.finish(scope);
+          }
+        }, effectiveMode, abortController.signal, plannerOptions?.images, effectiveRevisionRunId, continuePlanningId);
+
+        endLocalWork(scope);
+        if (!planningRecovery.current(scope) || snapshots.isDeleted(snapshot.runId)) return;
+        rememberRunMode(snapshot.runId, effectiveMode);
+        void planningRecovery.finish(scope);
+        setPlannerStream(previous => ({ ...previous, runId: snapshot.runId, items: closeThinkingItems(previous.items),
+          representedPlanningIds: snapshot.planningId && !previous.representedPlanningIds.includes(snapshot.planningId)
+            ? [...previous.representedPlanningIds, snapshot.planningId] : previous.representedPlanningIds,
+          stage: "completed", startedAt: undefined }));
+      } catch (error: any) {
+        if (!planningRecovery.current(scope)) return;
+        const restoreCommittedGraph = async () => {
+          if (!previewApplied || !isContinuing || !state.approved) return;
+          const runId = effectiveRevisionRunId || state.runId;
+          if (!runId || runId.startsWith("pending-")) return;
+          try {
+            const since = snapshots.capture();
+            const durable = await runtimeService.snapshotForRun(runId);
+            if (planningRecovery.current(scope) && planningGeneration === foregroundGeneration.current) {
+              snapshots.selectRead(durable, since, candidate => snapshotBelongsToWorkspace(candidate, targetRepo));
+            }
+          } catch { }
+        };
+        if (provisionalRunId && !startedRunId) {
+          setGoal(targetGoal);
+          setLandingGoal(rawLandingGoal);
+          saveLandingDraft(targetRepo, rawLandingGoal);
+          if (clearedLandingAttachments.length > 0 && landingComposerDraftsRef.current.attachments(landingAttachmentKey).length === 0) {
+            landingComposerDraftsRef.current.setAttachments(landingAttachmentKey, clearedLandingAttachments, { revokeReplaced: false });
+            restoredLandingAttachments = true;
+          }
+        }
+        const isAbort = error?.name === "AbortError" || String(error?.message || error).includes("AbortError") || String(error?.message || error).includes("The user aborted a request");
+        if (isAbort) {
+          void restoreCommittedGraph();
+          return;
+        }
+        const errorMessage = String(error?.message || error);
+        setError(errorMessage);
+        void restoreCommittedGraph();
+        if (provisionalRunId && !startedRunId) failureSummary = error?.summary ?? {
+          planningId: "", roles: {}, totalPlanningDuration: 0, modelDuration: 0, status: "failed", error: errorMessage,
+          createdAt: Date.now(), repository: targetRepo, planType: effectiveMode, goal: targetGoal, runId: "",
+        };
+        void planningRecovery.finish(scope, error?.summary, error?.planningId);
+        setPlannerStream(previous => appendPlannerError(previous, errorMessage, true));
+      } finally {
+        if (!restoredLandingAttachments && clearedLandingAttachments.length > 0 && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+          for (const item of clearedLandingAttachments) if (item.previewIsObjectUrl && item.imagePreview) {
+            unregisterImageBlobUrl(item.imagePreview);
+            URL.revokeObjectURL(item.imagePreview);
+          }
+        }
+        endLocalWork(scope);
+        if (abortController && planningAbortControllerRef.current === abortController) planningAbortControllerRef.current = null;
+        if (provisionalRunId && !startedRunId) {
+          removeProvisionalRunId(provisionalRunId, failureSummary);
+          if (planningRecovery.current(scope)) setGoal(targetGoal);
+        }
+        if (planningRecovery.current(scope)) setIsPlanning(false);
+      }
+    });
+    return { accepted: true, completion };
+  };
+
+  const continuePlanner = () => {
+    const previous = failedPlanning ?? state.planning;
+    if (!previous || previous.status !== "failed" || previous.planType !== "graph" || !state.runId || previous.runId !== state.runId || !previous.planningId) return false;
+    return startPlanGoal(previous.goal || state.graph.originalGoal || goal, undefined, "graph", state.runId, false, undefined, false, previous.planningId).accepted;
+  };
+  const handlePlanGoal = (...args: Parameters<typeof startPlanGoal>): Promise<boolean> => {
+    const result = startPlanGoal(...args);
+    return result.accepted ? result.completion : Promise.resolve(false);
+  };
+  return { startPlanGoal, handlePlanGoal, continuePlanner };
+}

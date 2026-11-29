@@ -7,6 +7,7 @@ import { EditableUserBubble } from "../../src/components/views/ChatBubbles";
 import { NodeTaskCard } from "../../src/components/views/NodeTaskCard";
 import { PromptBox } from "../../src/components/ui/chatgpt-prompt-input";
 import { LandingView } from "../../src/components/views/LandingView";
+import { useSnapshotState } from "../../src/hooks/useSnapshotState";
 import { useSnapshotPolling } from "../../src/hooks/useSnapshotPolling";
 import { useAutoTranscriptHistory } from "../../src/hooks/useAutoTranscriptHistory";
 import { runtimeService } from "../../src/services/runtime";
@@ -26,7 +27,7 @@ import { GraphWorkbench as CurrentGraphWorkbench } from "../../src/components/vi
 import { tokens } from "../../src/tokens";
 import { closeThinkingItems, finalizeThinkingItems, updateThinkingItems } from "../../src/services/thinkingTranscript";
 import type { Execution, TranscriptItem } from "../../src/types";
-import { defaultConfig, emptyGraph, emptySnapshot, type RuntimeActivity, type Snapshot } from "../../src/types";
+import { defaultConfig, emptyGraph, emptySnapshot, type Snapshot } from "../../src/types";
 import "../../src/styles.css";
 import "../../src/styles-workbench.css";
 import "../../src/styles-planning.css";
@@ -489,17 +490,14 @@ function UnrunNodeFixture() {
 }
 
 function PollingFixture() {
-  const [snapshot, setSnapshot] = useState<Snapshot>({ ...emptySnapshot, config, runId: "view", phase: "running", graph: { ...emptyGraph, originalGoal: "Initial" } });
+  const [snapshot, setSnapshot, store] = useSnapshotState({ ...emptySnapshot, config, runId: "view", phase: "running", graph: { ...emptyGraph, originalGoal: "Initial" } });
   const [ids, setIds] = useState(["broken", "background", "view"]);
   const observe = useCallback((next: Snapshot) => {
     (audit.observed ??= []).push(next.runId);
   }, []);
-  const observeActivity = useCallback((_runId: string, _activity: RuntimeActivity[]) => {}, []);
-  const { setBackendStatus: accept } = useSnapshotPolling(setSnapshot, observe, observeActivity, ids, snapshot.runId, snapshot.phase);
-  audit.acceptAction = () => {
-    accept({ runId: "view", phase: "running" });
-    setSnapshot(previous => ({ ...previous, graph: { ...emptyGraph, originalGoal: "Action result" } }));
-  };
+  React.useEffect(() => store.onCommit(observe), [store, observe]);
+  useSnapshotPolling(store, ids, snapshot.runId, snapshot.phase);
+  audit.acceptAction = () => store.commit({ ...snapshot, graph: { ...emptyGraph, originalGoal: "Action result" } });
   audit.removeBroken = () => setIds(["background", "view"]);
   audit.setPollingRuns = setIds;
   audit.setPollingPhase = (phase: string) => setSnapshot(previous => ({ ...previous, phase }));

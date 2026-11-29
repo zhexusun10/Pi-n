@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Copy, Layers } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Layers } from "lucide-react";
 import { t } from "../i18n";
 import type { CompactionItemInfo, TranscriptItem } from "../types";
 import { copyTextToClipboard } from "../services/externalLink";
@@ -143,7 +143,7 @@ export const CompactedCard: React.FC<CompactedCardProps> = React.memo(
           >
             <div className="compacted-header-left">
               <span className="compacted-expand-icon">
-                <ChevronRight size={14} className={`compacted-expand-chevron ${isExpanded ? "open" : ""}`} />
+                {isExpanded ? <ChevronDown size={14} className="compacted-expand-chevron" /> : <ChevronRight size={14} className="compacted-expand-chevron" />}
               </span>
               <span className="compacted-icon-box" aria-hidden="true">
                 <Layers size={14} />

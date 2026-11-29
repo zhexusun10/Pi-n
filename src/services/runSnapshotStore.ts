@@ -1,0 +1,214 @@
+import { emptySnapshot, type ConversationSummary, type RuntimeActivity, type Snapshot } from "../types";
+import type { SnapshotPollResponse } from "./apiContract.generated";
+import { BoundedLruCache, utf8Bytes } from "../lib/BoundedLruCache";
+import { runHasActiveExecutions, runHasLiveWork } from "../lib/runPhase";
+import { snapshotEventSequence } from "./snapshotOrdering";
+import { shareJson } from "./structuralSharing";
+import { RunIndicators } from "./runIndicators";
+
+const noActivity: RuntimeActivity[] = [];
+const newShard = () => ({
+  revision: 0, sequence: -1, phase: "", writer: false, activity: noActivity,
+  suspended: false, version: null as string | null, pending: null as { version?: string } | null,
+  ticket: null as symbol | null,
+});
+type Shard = ReturnType<typeof newShard>;
+type ViewPolicy = "select" | "if-viewed" | "background";
+interface CommitOptions { view?: ViewPolicy; holdDraft?: boolean; since?: number }
+interface Base { version: string | null; snapshot: Snapshot; bytes: number }
+interface PollTicket {
+  id: string; token: symbol; since: number; pending: Shard["pending"]; version: string | null; base?: Base;
+}
+
+// Delta costs are proportional to changed fields, not the size of the entire event log.
+function projectionBytes(snapshot: Snapshot, base?: Base, delta?: SnapshotPollResponse["delta"]) {
+  const fields = (object: object) => Object.entries(object).reduce((sum, [key, value]) =>
+    sum + utf8Bytes(JSON.stringify({ [key]: value })), 0);
+  if (!base || !delta) return 2 + fields(snapshot);
+  let bytes = base.bytes + fields(delta.set);
+  const prior = base.snapshot as unknown as Record<string, unknown>;
+  for (const key of new Set([...Object.keys(delta.set), ...delta.removed])) {
+    if (Object.hasOwn(prior, key)) bytes -= utf8Bytes(JSON.stringify({ [key]: prior[key] }));
+  }
+  if (delta.events.length) bytes += utf8Bytes(JSON.stringify(delta.events)) - 2 + (base.snapshot.events.length ? 1 : 0);
+  return Math.max(0, bytes);
+}
+
+/** One session's durable Run projections. A view/draft is never a wire delta base.
+ * Opaque HTTP versions acknowledge reads; event sequences order durable content;
+ * local revisions fence concurrent reads even when the server sequence is unchanged. */
+export class RunSnapshotStore {
+  private readonly shards = new Map<string, Shard>();
+  private readonly deleted = new Set<string>();
+  private readonly projections = new BoundedLruCache<string, Base>(entry => entry.bytes, 64, 16 * 1024 * 1024);
+  private readonly viewListeners = new Set<() => void>();
+  private readonly commitListeners = new Set<(snapshot: Snapshot) => void>();
+  private readonly wakeListeners = new Set<(id: string) => void>();
+  readonly indicators = new RunIndicators();
+  private clock = 0;
+  private view: Snapshot;
+  private viewedDurable?: Snapshot;
+
+  constructor(initial: Snapshot) {
+    this.view = initial;
+    if (initial.runId) this.commit(initial);
+  }
+  private shard(id: string) {
+    let shard = this.shards.get(id);
+    if (!shard) this.shards.set(id, shard = newShard());
+    return shard;
+  }
+  status(id: string): Readonly<Shard> { return this.shard(id); }
+  capture = () => this.clock;
+  latest = (id: string) => this.projections.get(id)?.snapshot ?? (this.viewedDurable?.runId === id ? this.viewedDurable : undefined);
+  isDeleted = (id: string) => this.deleted.has(id);
+  getView = () => this.view;
+  getActivity = () => this.shards.get(this.view.runId)?.activity ?? noActivity;
+  subscribeView = (listener: () => void) => this.subscribe(this.viewListeners, listener);
+  onCommit = (listener: (snapshot: Snapshot) => void) => this.subscribe(this.commitListeners, listener);
+  onWake = (listener: (id: string) => void) => this.subscribe(this.wakeListeners, listener);
+  private subscribe<T>(listeners: Set<T>, listener: T) {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }
+  // Navigation resets and Planner previews change only the displayed projection.
+  updateView = (action: Snapshot | ((previous: Snapshot) => Snapshot)) => {
+    const next = typeof action === "function" ? action(this.view) : action;
+    if (this.isDeleted(next.runId)) return;
+    const value = this.view.runId === next.runId ? shareJson(this.view, next) : next;
+    if (value === this.view) return;
+    if (value.runId !== this.view.runId) this.viewedDurable = this.projections.get(value.runId)?.snapshot;
+    this.view = value;
+    this.indicators.clearRunUnread(value.runId);
+    this.viewListeners.forEach(listener => listener());
+  };
+  private display(snapshot: Snapshot, { view, holdDraft }: CommitOptions) {
+    if (view === "background" || (view !== "select" && this.view.runId !== snapshot.runId)) return;
+    this.updateView(holdDraft && this.view.runId === snapshot.runId ? {
+      ...snapshot, graph: { ...this.view.graph, originalGoal: this.view.graph.originalGoal || snapshot.graph.originalGoal }, plan: this.view.plan,
+    } : snapshot);
+    this.viewedDurable = snapshot;
+  }
+  private publish(snapshot: Snapshot, options: CommitOptions, poll?: { ticket: PollTicket; result: SnapshotPollResponse }) {
+    if (this.isDeleted(snapshot.runId)) return false;
+    const shard = this.shard(snapshot.runId);
+    const sequence = snapshotEventSequence(snapshot);
+    if (sequence < shard.sequence || (sequence === shard.sequence && options.since !== undefined && shard.revision > options.since)) return false;
+    const previous = this.latest(snapshot.runId);
+    if (previous) snapshot = shareJson(previous, snapshot);
+    shard.revision = ++this.clock;
+    shard.sequence = sequence;
+    shard.phase = snapshot.phase;
+    shard.writer = runHasActiveExecutions(snapshot) || snapshot.planning?.status === "running";
+    shard.suspended = false;
+    this.projections.set(snapshot.runId, { snapshot, version: poll?.result.version ?? null,
+      bytes: projectionBytes(snapshot, poll?.ticket.base, poll?.result.delta) });
+    if (this.view.runId === snapshot.runId) this.viewedDurable = snapshot;
+    this.display(snapshot, options);
+    this.indicators.observe(snapshot, this.view.runId === snapshot.runId);
+    this.commitListeners.forEach(listener => listener(snapshot));
+    return true;
+  }
+  /** An accepted operation/open supersedes outstanding polls, even at equal sequence. */
+  commit = (snapshot: Snapshot, options: CommitOptions = {}) => {
+    if (!this.publish(snapshot, options)) return false;
+    this.invalidate(snapshot.runId);
+    return true;
+  };
+  /** A slow navigation may select a newer projection already observed by a poll. */
+  selectRead(snapshot: Snapshot, since: number, belongs: (snapshot: Snapshot) => boolean) {
+    if (!belongs(snapshot) || this.isDeleted(snapshot.runId)) return null;
+    if (this.commit(snapshot, { since, view: "select" })) return snapshot;
+    const latest = this.latest(snapshot.runId);
+    if (!latest || !belongs(latest)) return null;
+    this.display(latest, { view: "select" });
+    return latest;
+  }
+  private invalidate(id: string) {
+    const shard = this.shard(id);
+    shard.version = null;
+    shard.ticket = null;
+    if (shard.writer || runHasLiveWork(shard.phase)) shard.pending = {};
+    this.wakeListeners.forEach(listener => listener(id));
+  }
+  seedSummaries(summaries: Iterable<ConversationSummary>, since: number) {
+    const accepted = [];
+    for (const summary of summaries) {
+      if (!summary.runId || !summary.phase || this.isDeleted(summary.runId)) continue;
+      const shard = this.shard(summary.runId);
+      if (shard.revision > since) continue;
+      accepted.push(summary);
+      shard.phase = summary.phase;
+      shard.writer = Boolean(summary.hasActiveExecutions);
+      shard.suspended = false;
+      shard.ticket = shard.version = null;
+      if (shard.writer || runHasLiveWork(shard.phase)) this.push(summary.runId);
+    }
+    this.indicators.seed(accepted);
+  }
+  suspend = (id: string) => {
+    const shard = this.shard(id);
+    Object.assign(shard, { suspended: true, phase: "", writer: false, activity: noActivity, version: null, ticket: null, pending: null, revision: ++this.clock });
+    if (id === this.view.runId) this.viewListeners.forEach(listener => listener());
+  };
+  remove = (id: string) => {
+    if (!id || this.isDeleted(id)) return;
+    this.deleted.add(id);
+    this.shards.delete(id);
+    this.projections.delete(id);
+    if (id === this.view.runId) this.updateView(emptySnapshot);
+    this.indicators.remove(id);
+  };
+  push = (id: string, version?: string, held = false) => {
+    if (this.isDeleted(id)) return;
+    const shard = this.shard(id);
+    if (shard.suspended || (version && shard.version === version && !held)) return;
+    shard.pending = { version };
+    this.wakeListeners.forEach(listener => listener(id));
+  };
+  beginPoll(id: string): PollTicket | null {
+    if (this.isDeleted(id)) return null;
+    const shard = this.shard(id);
+    if (shard.suspended) return null;
+    const token = shard.ticket = Symbol();
+    // The unscoped endpoint can change Runs; never borrow a named Run's base.
+    const base = id && shard.version ? this.projections.get(id) : undefined;
+    return { id, token, since: this.clock, pending: shard.pending, version: shard.version,
+      base: base?.version === shard.version ? base : undefined };
+  }
+  current(ticket: PollTicket) { return this.shards.get(ticket.id)?.ticket === ticket.token; }
+  finishPoll(ticket: PollTicket, result: SnapshotPollResponse, heldId = "") {
+    if (!this.current(ticket)) return;
+    const { id } = ticket;
+    const shard = this.shard(id);
+    if (result.snapshot && id && result.snapshot.runId !== id) throw new Error("Snapshot Run does not match its requested Run");
+    shard.ticket = null;
+    if (result.busy) {
+      shard.pending ??= {};
+      this.setActivity(id, result.activity);
+      return;
+    }
+    const snapshot = result.snapshot;
+    // Even an unchanged response must release the cursor: after draft detach,
+    // the next read must redeliver the durable graph without another backend edit.
+    const held = !!heldId && (heldId === id || heldId === snapshot?.runId);
+    if (snapshot?.runId) {
+      if (!this.publish(snapshot, { since: ticket.since, holdDraft: held }, { ticket, result })) return;
+      if (!id) {
+        const owner = this.shard(snapshot.runId);
+        owner.version = owner.ticket = null;
+      }
+    }
+    shard.version = held ? null : result.version;
+    if (shard.pending === ticket.pending || shard.pending?.version === result.version) shard.pending = null;
+    this.setActivity(snapshot?.runId || id, result.activity);
+  }
+  private setActivity(id: string, incoming: RuntimeActivity[] = noActivity) {
+    if (!id || this.isDeleted(id)) return;
+    const shard = this.shard(id);
+    const activity = shareJson(shard.activity, incoming);
+    if (activity === shard.activity) return;
+    shard.activity = activity;
+    if (this.view.runId === id) this.viewListeners.forEach(listener => listener());
+  }
+}

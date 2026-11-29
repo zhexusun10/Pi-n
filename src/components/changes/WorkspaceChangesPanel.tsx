@@ -219,9 +219,6 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
           </div>
         ) : (
           <div className="changes-pane-list">
-            {visibleFiles.some((item) => item.source === "workspace-snapshot") && (
-              <div className="changes-pane-state">{t("工作区快照可能包含执行期间的手动修改")}</div>
-            )}
             {visibleFiles.map((item) => (
               <ChangedFileRow
                 key={item.path}

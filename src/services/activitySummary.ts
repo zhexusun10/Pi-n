@@ -55,7 +55,7 @@ function webSearchDetail(args: Record<string, unknown>): string | undefined {
   return compactText(args.url);
 }
 
-function isErrorRow(item: TranscriptItem): boolean {
+export function isActivitySummaryError(item: TranscriptItem): boolean {
   if (item.errorItems?.length) return true;
   return (item.type === "system" || (item.type === "text" && item.role === "assistant")) &&
     Boolean(item.isError || item.status === "error");
@@ -105,11 +105,6 @@ export function summarizeActivityGroup(
       singleTool = totalTools === 1 ? item : null;
       const toolName = (item.toolName || "tool").trim().toLowerCase();
       const fileTool = fileToolKind(toolName);
-      if ((fileTool === "write" || fileTool === "edit") && (item.isError || item.status === "error")) {
-        errorCount += 1;
-        continue;
-      }
-
       if (LIST_TOOLS.has(toolName)) {
         listCount += 1;
       } else if (SEARCH_TOOLS.has(toolName)) {
@@ -169,13 +164,13 @@ export function summarizeActivityGroup(
       continue;
     }
 
-    if (isErrorRow(item)) {
+    if (isActivitySummaryError(item)) {
       errorCount += item.errorItems?.length || 1;
     }
   }
 
-  // Failed file writes and transcript errors contribute to the error count.
-  // Exploratory command exit codes (such as rg/grep/test returning 1) stay neutral.
+  // Tool result failures stay attached to their tool card. Only transcript
+  // errors, such as a failed assistant tool-call generation, contribute here.
   const hasError = errorCount > 0;
 
   // Single-tool group with no transcript error: surface the concrete

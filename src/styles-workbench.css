@@ -1365,6 +1365,7 @@ button.session-label-toggle:focus-visible {
 .workbench {
   --workbench-split-ratio: 0.6;
   --workbench-left-width: 60%;
+  --workbench-pane-duration: 450ms;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -1417,7 +1418,7 @@ button.session-label-toggle:focus-visible {
   overflow: visible;
   /* Match the graph pane's fade in GraphWorkbench; manual drags opt out via
    * .workbench.resizing. */
-  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1), max-width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width var(--workbench-pane-duration) cubic-bezier(0.22, 1, 0.36, 1), max-width var(--workbench-pane-duration) cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .workbench-view-switcher {

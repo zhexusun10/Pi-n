@@ -1,5 +1,5 @@
 import React, { memo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronRight, Database, Flame, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Database, Flame, Sparkles } from "lucide-react";
 import { t } from "../i18n";
 import type { TranscriptItem, TranscriptNoticeInfo } from "../types";
 import { formatTokenCount } from "../utils/tokenUsage";
@@ -158,7 +158,7 @@ export const TranscriptNoticeCard: React.FC<TranscriptNoticeCardProps> = memo(
           >
             <div className="transcript-notice-left">
               <span className="transcript-notice-expand-icon" aria-hidden="true">
-                <ChevronRight size={14} className={`transcript-notice-chevron ${isExpanded ? "open" : ""}`} />
+                {isExpanded ? <ChevronDown size={14} className="transcript-notice-chevron" /> : <ChevronRight size={14} className="transcript-notice-chevron" />}
               </span>
               <span className="transcript-notice-icon" aria-hidden="true">
                 {renderKindIcon(notice.kind)}

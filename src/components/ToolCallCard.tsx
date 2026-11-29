@@ -13,6 +13,7 @@ import {
   Compass,
   Globe,
   Wrench,
+  ChevronDown,
   ChevronRight,
   CheckCircle2,
   AlertCircle,
@@ -294,7 +295,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
           >
             <div className="tool-header-left">
               <span className="tool-expand-icon">
-                <ChevronRight size={14} className={`tool-expand-chevron ${isExpanded ? "open" : ""}`} />
+                {isExpanded ? <ChevronDown size={14} className="tool-expand-chevron" /> : <ChevronRight size={14} className="tool-expand-chevron" />}
               </span>
               {meta.icon}
               <span className="tool-badge">{meta.badge}</span>

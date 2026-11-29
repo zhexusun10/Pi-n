@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { emptySnapshot } from '../src/types.ts';
+import { RunSnapshotStore } from '../src/services/runSnapshotStore.ts';
 import { applySnapshotDelta, validateSnapshot } from '../src/services/snapshotDelta.ts';
 import { ApiRequestError, isReadRequest, jsonRequest } from '../src/services/apiClient.ts';
 import { invalidateBackendBaseUrl, resetApiBaseForTest } from '../src/services/apiBase.ts';
@@ -38,6 +39,16 @@ test('snapshot deltas preserve unchanged identities, deletions, event order and 
   assert.throws(() => validateSnapshot({ runId: 'missing-graph' }));
 });
 
+function createPoll(runId: string) {
+  const store = new RunSnapshotStore(emptySnapshot);
+  return async () => {
+    const ticket = store.beginPoll(runId)!;
+    const result = await runtimeService.snapshotIfChanged(ticket.version, undefined, runId, ticket.base?.snapshot);
+    store.finishPoll(ticket, result);
+    return result;
+  };
+}
+
 test('snapshot polling applies patches and requests a full projection for an invalid base', async () => {
   const original = globalThis.fetch;
   const runId = 'protocol-delta-fallback';
@@ -57,9 +68,10 @@ test('snapshot polling applies patches and requests a full projection for an inv
     return response({ version: 'epoch:3', snapshot: { ...snapshot, phase: 'completed' } });
   };
   try {
-    assert.equal((await runtimeService.snapshotIfChanged(null, undefined, runId)).snapshot?.phase, emptySnapshot.phase);
-    assert.equal((await runtimeService.snapshotIfChanged('epoch:1', undefined, runId)).snapshot?.phase, 'running');
-    assert.equal((await runtimeService.snapshotIfChanged('epoch:2', undefined, runId)).snapshot?.phase, 'completed');
+    const poll = createPoll(runId);
+    assert.equal((await poll()).snapshot?.phase, emptySnapshot.phase);
+    assert.equal((await poll()).snapshot?.phase, 'running');
+    assert.equal((await poll()).snapshot?.phase, 'completed');
     assert.equal(bodies[1].delta, true);
     assert.equal(bodies[3].version, null);
     assert.equal(bodies[3].delta, false);
@@ -81,9 +93,10 @@ test('busy polls never acknowledge or replace a cached base', async () => {
     } });
   };
   try {
-    await runtimeService.snapshotIfChanged(null, undefined, runId);
-    assert.equal((await runtimeService.snapshotIfChanged('one', undefined, runId)).busy, true);
-    assert.equal((await runtimeService.snapshotIfChanged('one', undefined, runId)).snapshot?.phase, 'paused');
+    const poll = createPoll(runId);
+    await poll();
+    assert.equal((await poll()).busy, true);
+    assert.equal((await poll()).snapshot?.phase, 'paused');
   } finally { globalThis.fetch = original; }
 });
 

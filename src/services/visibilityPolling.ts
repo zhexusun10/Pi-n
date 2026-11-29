@@ -1,5 +1,7 @@
 type Visibility = Pick<Document, "hidden" | "addEventListener" | "removeEventListener">;
 
+export type PollingErrorHandler = (error: unknown) => void | PromiseLike<void>;
+
 export type PollingController = (() => void) & {
   wake: () => void;
 };
@@ -13,9 +15,26 @@ export type PollingController = (() => void) & {
 export function startVisibilityPolling(
   poll: () => Promise<number | null>, initialDelay = 0,
   visibility: Visibility = document, hiddenDelay = Number.POSITIVE_INFINITY,
+  onError?: PollingErrorHandler,
 ): PollingController {
   let stopped = false, busy = false, wake = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const reportHandlerError = (error: unknown) => {
+    console.error("Visibility polling error handler failed:", error);
+  };
+  const reportError = (error: unknown) => {
+    stop();
+    if (!onError) {
+      console.error("Visibility polling stopped after an error:", error);
+      return;
+    }
+    try {
+      const result = onError(error);
+      if (result) void Promise.resolve(result).catch(reportHandlerError);
+    } catch (handlerError) {
+      reportHandlerError(handlerError);
+    }
+  };
   const stop = (() => {
     stopped = true;
     clearTimeout(timer);
@@ -25,22 +44,24 @@ export function startVisibilityPolling(
     clearTimeout(timer);
     const effective = visibility.hidden ? Math.max(hiddenDelay, delay) : delay;
     if (!Number.isFinite(effective)) return;
-    timer = setTimeout(run, effective);
+    timer = setTimeout(trigger, effective);
   };
   const run = async () => {
     if (stopped) return;
     if (busy) { wake = true; return; }
     busy = true;
-    let delay: number | null;
-    try { delay = await poll(); }
-    catch (error) { stop(); throw error; } // Callers handle/report expected API failures.
-    finally { busy = false; }
-    if (stopped) return;
-    if (delay === null) { stop(); return; }
-    const next = wake && !visibility.hidden ? 0 : delay;
-    wake = false;
-    schedule(next);
+    try {
+      const delay = await poll();
+      if (stopped) return;
+      if (delay === null) { stop(); return; }
+      const next = wake && !visibility.hidden ? 0 : delay;
+      wake = false;
+      schedule(next);
+    } finally {
+      busy = false;
+    }
   };
+  const trigger = () => { void run().catch(reportError); };
   const changed = () => {
     if (stopped) return;
     if (busy) { if (!visibility.hidden) wake = true; return; }

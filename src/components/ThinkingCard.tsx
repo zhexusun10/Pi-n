@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
-import { ChevronRight, Copy, Check, Sparkles } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Check, Sparkles } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { TranscriptItem } from "../types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -305,7 +305,7 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
           >
             <div className="thinking-header-left">
               <span className="thinking-expand-icon">
-                <ChevronRight size={14} className={`thinking-expand-chevron ${isExpanded ? "open" : ""}`} />
+                {isExpanded ? <ChevronDown size={14} className="thinking-expand-chevron" /> : <ChevronRight size={14} className="thinking-expand-chevron" />}
               </span>
               <div
                 className={`thinking-icon-box ${isVisuallyStreaming ? "pulse" : ""}`}

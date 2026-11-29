@@ -5,14 +5,15 @@ import { motion, AnimatePresence } from "motion/react";
 import {
   defaultConfig, emptyGraph, emptySnapshot, normalizeMaxFeedback, normalizeMaxParallel, type Config,
   type Graph, type HostPreflight, type ManualNodeRequest, type PinDotColor, type ProjectItem, type
-  WorkspaceDirectory, type Snapshot, type PlanRouteType, type RuntimeActivity, type PlanningSummary,
+  WorkspaceDirectory, type Snapshot, type PlanRouteType, type PlanningSummary,
   type PlanMode, type ChatMessage, type ImageAttachment, type FileAttachment, type
   ConversationModelConfig, type OpenWorkspaceFileRequest,
 } from "./types";
 import { parseMessageAttachmentsAndText } from "./utils/attachmentUtils";
 import { stripManagedAttachmentMentions, truncateRunLabel } from "./utils/attachmentPath";
 import { tokens } from "./tokens";
-import { RunNotFoundError, runtimeService } from "./services/runtime";
+import { runtimeService } from "./services/runtime";
+import { createRunNavigation } from "./services/runNavigation";
 import {
   getGitBootstrapStatus,
   retryGitBootstrap,
@@ -32,19 +33,12 @@ import { applyModelConfig, modelRoles, planningModelRoles, providerIdForModel, r
 import { useRepositoryStatus } from "./hooks/useRepositoryStatus";
 import { useConfigPersistence } from "./hooks/useConfigPersistence";
 import { deduceRouteType } from "./services/executionRoute";
-import { createPlanningRecovery, hasCurrentPlanningRun, planningRecoveryDelay, recoveredPlanningForDisplay, runningPlanningFromSnapshot } from "./services/planningRecovery";
-import { closeThinkingItems, splitThinkingTagDelta } from "./services/thinkingTranscript";
+import { createPlanningRecovery } from "./services/planningRecovery";
+import { useStartupPlannerRecovery } from "./hooks/useStartupPlannerRecovery";
+import { closeThinkingItems } from "./services/thinkingTranscript";
 import { plannerContentSteerId } from "./services/plannerText";
 import { plannerSteerOwner } from "./services/plannerSteers";
-import {
-  appendPlannerError,
-  applyPlannerAssistantMessageEnd, applyPlannerEdgeEditsToState, applyPlannerNodeEditsToState, applyPlannerExtensionError,
-  applyPlannerTextDelta, applyPlannerThinkingUpdate, applyPlannerToolCallUpdate,
-  applyPlannerCompaction,
-  applyPlannerEntryAppended,
-  applyPlannerToolExecutionEnd, applyPlannerToolExecutionStart, applyPlannerUserMessageStart,
-  initialPlannerStream,
-} from "./services/plannerStream";
+import { initialPlannerStream } from "./services/plannerStream";
 import { useSnapshotState } from "./hooks/useSnapshotState";
 import { useConversationTranscriptCache } from "./hooks/useConversationTranscriptCache";
 import { useFrameBatchedState } from "./hooks/useFrameBatchedState";
@@ -54,11 +48,11 @@ import { graphEdgeId, useGraphElements } from "./hooks/useGraphElements";
 import { selectedMergerNode } from "./lib/graphNodeIdentity";
 import type { ConversationSearchMatch } from "./services/apiContract.generated";
 import { createUuid } from "./lib/uuid";
-import { PlannerGraphEditQueue, plannerEdgeEdits, plannerNodeEdits } from "./lib/plannerGraphEdits";
-import { runHasActiveExecutions, runHasLiveWork } from "./lib/runPhase";
+import { runHasActiveExecutions } from "./lib/runPhase";
 import { ComposerDrafts, type ComposerDraftAttachment } from "./services/composerDrafts";
 import { nodeInstructionText, steerRollbackKey } from "./lib/pendingSteers";
 import { useSnapshotPolling } from "./hooks/useSnapshotPolling";
+import { usePlannerLifecycle } from "./hooks/usePlannerLifecycle";
 import { useRunIndicators } from "./hooks/useRunIndicators";
 import { useAppUpdater } from "./hooks/useAppUpdater";
 import { Sidebar } from "./components/layout/Sidebar";
@@ -134,7 +128,8 @@ export default function App() {
       document.documentElement.classList.remove("window-inactive");
     };
   }, []);
-  const [state, setState] = useSnapshotState(emptySnapshot);
+  const [state, setState, snapshots] = useSnapshotState(emptySnapshot);
+  const activity = useSyncExternalStore(snapshots.subscribeView, snapshots.getActivity);
   const [projects, setProjects] = useState<ProjectItem[]>(() => {
     const items = readStorageJson(STORAGE_KEYS.projects);
     if (!Array.isArray(items)) return [];
@@ -200,6 +195,7 @@ export default function App() {
     if (!selected) setSelectedMergerId("");
   }, [selected]);
   const [modal, setModal] = useState<"settings" | "editor" | "approval" | "search" | null>(null);
+  const [settingsFocus, setSettingsFocus] = useState<"updates" | null>(null);
   const [error, setError] = useState("");
   const [hostPreflight, setHostPreflight] = useState<HostPreflight | null>(null);
   const [recheckingHostPreflight, setRecheckingHostPreflight] = useState(false);
@@ -213,15 +209,15 @@ export default function App() {
   const copyPromptRequestRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [isOpeningProject, setIsOpeningProject] = useState(false);
-  const foregroundGeneration = useRef(0);
   const workbenchIdentityRef = useRef({ runId: "", key: "initial" });
   // Session-local unsent text outlives a mounted workbench, but never crosses Runs.
   const composerDraftsRef = useRef(new Map<string, ComposerDrafts>());
   const landingComposerDraftsRef = useRef(new ComposerDrafts());
-  const historyPrefetchRef = useRef<AbortController | null>(null);
-  useEffect(() => () => historyPrefetchRef.current?.abort(), []);
   const busyOperations = useRef(0);
   const [loadingRunId, setLoadingRunId] = useState<string | null>(null);
+  const [runNavigation] = useState(() => createRunNavigation(snapshots, runtimeService.snapshotForRun, setLoadingRunId));
+  const foregroundGeneration = runNavigation.generation;
+  useEffect(() => () => runNavigation.leave(), [runNavigation]);
   const [archivedRunIds, setArchivedRunIds] = useState<string[]>(() => readStorageJson(STORAGE_KEYS.archivedRuns) ?? []);
   const archivedRunIdSet = useMemo(() => new Set(archivedRunIds), [archivedRunIds]);
   const [pinnedRuns, setPinnedRuns] = useState<Record<string, PinDotColor>>(() => readStorageJson(STORAGE_KEYS.pinnedRuns) ?? {});
@@ -253,9 +249,8 @@ export default function App() {
   const acceptedSettingsRef = useRef<Config | null>(null);
   const [runLabels, setRunLabels] = useState<Record<string, string>>({});
   const [runModes, setRunModes] = useState<Record<string, PlanMode>>({});
-  const deletedRunIdsRef = useRef(new Set<string>());
   const { workspaceRuns, setWorkspaceRuns, workspaceRunOrderRef, syncWorkspaceRunOrder, recordRunToWorkspace } =
-    useWorkspaceRunIndex(pinnedRunsRef, deletedRunIdsRef);
+    useWorkspaceRunIndex(pinnedRunsRef, snapshots.isDeleted);
 
   const [recentlyAddedEdgeIds, setRecentlyAddedEdgeIds] = useState<Set<string>>(new Set());
   // Newly created topology nodes keep a short-lived entrance class, mirroring
@@ -267,57 +262,23 @@ export default function App() {
   const workspaceTerminals = useWorkspaceTerminals(config.repository);
   const runs = useMemo(() => workspaceRuns[currentRepoPath] || [], [workspaceRuns, currentRepoPath]);
 
-  const latestSnapshotsRef = useRef(new Map<string, Snapshot>());
-  const rememberLatestSnapshot = useCallback((snapshot: Snapshot) => {
-    if (!snapshot.runId || snapshot.runId.startsWith("pending-")) return true;
-    const existing = latestSnapshotsRef.current.get(snapshot.runId);
-    if (existing) {
-      const existingSeq = existing.events.at(-1)?.sequence ?? -1;
-      const candidateSeq = snapshot.events.at(-1)?.sequence ?? -1;
-      if (candidateSeq < existingSeq) return false;
-      if (candidateSeq === existingSeq && runHasLiveWork(snapshot.phase, snapshot) && !runHasLiveWork(existing.phase, existing)) {
-        return false;
-      }
-    }
-    latestSnapshotsRef.current.set(snapshot.runId, snapshot);
-    return true;
-  }, []);
-  useEffect(() => {
-    rememberLatestSnapshot(state);
-  }, [state, rememberLatestSnapshot]);
-  const {
-    runIndicators,
-    markSnapshotRead,
-    clearRunUnread,
-    observeRunSnapshot: observeIndicatorSnapshot,
-    observeRunSummaries,
-    beginLocalWork,
-    endLocalWork,
-    transferLocalWork,
-  } = useRunIndicators(state);
-  const observeRunSnapshot = useCallback((snapshot: Snapshot) => {
-    if (rememberLatestSnapshot(snapshot)) observeIndicatorSnapshot(snapshot);
-  }, [rememberLatestSnapshot, observeIndicatorSnapshot]);
+  const { runIndicators, clearRunUnread, beginLocalWork, endLocalWork, transferLocalWork } = useRunIndicators(snapshots);
   const syncRunLabelFromSnapshot = useCallback((snapshot: Snapshot) => {
     if (!snapshot.runId || snapshot.runId.startsWith("pending-")) return;
     const rawLabel = snapshot.title?.trim() || snapshot.graph.originalGoal || "";
     if (!rawLabel) return;
     const label = truncateRunLabel(rawLabel);
     setRunLabels((prev) => {
-      if (prev[snapshot.runId] === label || deletedRunIdsRef.current.has(snapshot.runId)) return prev;
+      if (prev[snapshot.runId] === label || snapshots.isDeleted(snapshot.runId)) return prev;
       const updated = { ...prev, [snapshot.runId]: label };
       writeStorageJson(STORAGE_KEYS.runLabels, updated);
       return updated;
     });
-  }, []);
-  const observePolledSnapshot = useCallback((snapshot: Snapshot) => {
-    observeRunSnapshot(snapshot);
-    syncRunLabelFromSnapshot(snapshot);
-  }, [observeRunSnapshot, syncRunLabelFromSnapshot]);
+  }, [snapshots]);
+  useEffect(() => snapshots.onCommit(syncRunLabelFromSnapshot), [snapshots, syncRunLabelFromSnapshot]);
 
   const activeWorkingRunIds = useRunCompletionNotifications({
-    state, runLabels, runIndicators, completionNotifications, isBootstrapReady, deletedRunIdsRef,
-    latestSnapshotsRef, rememberLatestSnapshot, openNotificationRunRef, observePolledSnapshot,
+    store: snapshots, runLabels, runIndicators, completionNotifications, openNotificationRunRef,
   });
   const allRunIdsKey = useMemo(
     () => [...new Set(Object.values(workspaceRuns).flat().filter(id => !!id && !id.startsWith("pending-")))].sort().join("\u0000"),
@@ -327,28 +288,11 @@ export default function App() {
     () => (allRunIdsKey ? allRunIdsKey.split("\u0000") : []),
     [allRunIdsKey],
   );
-  const [activities, setActivities] = useState<Record<string, RuntimeActivity[]>>({});
-  const observeActivity = useCallback((runId: string, activity: RuntimeActivity[]) => {
-    if (!runId) return;
-    setActivities(previous => {
-      const current = previous[runId];
-      if (current && current.length === activity.length && current.every((item, index) =>
-        item.kind === activity[index].kind && item.phase === activity[index].phase &&
-        item.nodes.join("\u0000") === activity[index].nodes.join("\u0000"))) {
-        return previous;
-      }
-      return { ...previous, [runId]: activity };
-    });
-  }, []);
   const hasActiveExecutions = runHasActiveExecutions(state);
 
   const [dataPath, setDataPath] = useState(() => normalizeWorkspacePath(readStorageString(STORAGE_KEYS.dataPath) || ""));
-  const [recoveredPlanning, setRecoveredPlanning] = useState<PlanningSummary | null>(null);
 
   const [isPlanning, setIsPlanning] = useState(false);
-  // Recover an orphaned Planner only on initial load, not after the user
-  // intentionally opens a different Conversation in this repository.
-  const [autoRecoverPlanning, setAutoRecoverPlanning] = useState(true);
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState | null>(null);
   const [failedPlanning, setFailedPlanning] = useState<PlanningSummary | null>(null);
   const [planningRecovery] = useState(() => createPlanningRecovery(runtimeService, summary => {
@@ -359,6 +303,7 @@ export default function App() {
   }));
 
   const replaceProvisionalRunId = (oldId: string, newId: string, label: string, repository: string) => {
+    if (snapshots.isDeleted(newId)) return;
     transferLocalWork(oldId, newId);
     // Keep the sidebar card keyed by the provisional ID so adopting the durable
     // Run ID reuses the same node instead of replaying its entrance/exit.
@@ -532,6 +477,25 @@ export default function App() {
   const backendPlanning = state.phase === "planning" || persistedRunningPlanning;
   const isAgentWorking = active || isPlanning || backendPlanning;
 
+  const [routeHint, setRouteType] = useState<PlanRouteType>("undecided");
+  const { recoveredPlanning, detachPlanningRecovery } = useStartupPlannerRecovery({
+    state, snapshots, recovery: planningRecovery, repository: config.repository, ready: isInitialViewReady, busy, isPlanning,
+    onSelect(snapshot, switched) {
+      if (switched) setSelected("");
+      setGoal(snapshot.graph.originalGoal);
+      setRouteType(deduceRouteType(snapshot));
+      recordRunToWorkspace(snapshot.runId, config.repository);
+    },
+    onDiscover(summary) {
+      const goal = summary.goal;
+      if (goal) setGoal(previous => previous || goal);
+      if (summary.planType && summary.planType !== "undecided") setRouteType(summary.planType);
+    },
+    onAttach(summary) {
+      setError("");
+      if (summary.runId && summary.runId !== state.runId) setSelected("");
+    },
+  });
   const effectiveMessages = useMemo<ChatMessage[]>(() => {
     if (sessionEntries.length > 0) return sessionEntries;
     const initialGoal = state.graph.originalGoal || goal || state.planning?.goal || recoveredPlanning?.goal || (state.runId ? runLabels[state.runId] : "");
@@ -548,7 +512,6 @@ export default function App() {
     return [];
   }, [sessionEntries, state.graph.originalGoal, goal, state.planning?.goal, recoveredPlanning?.goal, state.runId, runLabels]);
 
-  const [routeHint, setRouteType] = useState<PlanRouteType>("undecided");
   // A polled/restored snapshot can establish the route without an SSE routed
   // event. Do not leave the workbench stuck on the local initial hint.
   const routeType = routeHint === "undecided" ? deduceRouteType(state) : routeHint;
@@ -571,35 +534,19 @@ export default function App() {
   // Initial live planning carries its provisional Run identity.
   const transcriptRunId = state.runId || plannerStream.runId || recoveredPlanning?.runId || failedPlanning?.runId || state.planning?.runId || "";
   useConversationTranscriptCache(transcriptRunId);
-  const { setBackendStatus, suspendRunPolling } = useSnapshotPolling(setState, observePolledSnapshot, observeActivity, allRunIds, state.runId, state.phase, hasActiveExecutions,
+  useSnapshotPolling(snapshots, allRunIds, state.runId, state.phase, hasActiveExecutions,
     // While a live Planner SSE stream owns this Run's draft topology, durable
     // snapshot polls must not clobber the incrementally assembled graph.
     isPlanning && plannerStream.runId && !plannerStream.runId.startsWith("pending-") ? plannerStream.runId : "",
     isBootstrapReady,
-    activeWorkingRunIds);
+    activeWorkingRunIds, completionNotifications);
 
-  // Settings and composer responses can arrive after a newer poll or another
-  // navigation. A live Planner stream also owns its uncommitted graph and plan.
-  const setComposerSnapshot = (snapshot: Snapshot) => {
-    const streaming = !!planningAbortControllerRef.current;
-    const sequence = snapshot.events.at(-1)?.sequence ?? 0;
-    setState(previous => {
-      if (previous.runId !== snapshot.runId || (previous.events.at(-1)?.sequence ?? 0) > sequence) return previous;
-      return streaming ? { ...snapshot, graph: previous.graph, plan: previous.plan } : snapshot;
-    });
-  };
-
+  const setComposerSnapshot = (snapshot: Snapshot) => snapshots.commit(snapshot, { holdDraft: !!planningAbortControllerRef.current });
   const applyForegroundSnapshot = (snapshot: Snapshot, generation: number, composerMutation = false) => {
-    if (snapshot.runId && snapshot.config?.repository) {
-      recordRunToWorkspace(snapshot.runId, snapshot.config.repository);
-      observeRunSnapshot(snapshot);
-      syncRunLabelFromSnapshot(snapshot);
-      setBackendStatus(snapshot);
-    }
-    if (generation !== foregroundGeneration.current || !snapshotBelongsToWorkspace(snapshot, config.repository)) return false;
-    if (composerMutation) setComposerSnapshot(snapshot);
-    else setState(snapshot);
-    return true;
+    const foreground = generation === foregroundGeneration.current && snapshotBelongsToWorkspace(snapshot, config.repository);
+    if (!snapshots.commit(snapshot, { view: foreground ? "select" : "background", holdDraft: composerMutation && !!planningAbortControllerRef.current })) return false;
+    if (snapshot.runId && snapshot.config?.repository) recordRunToWorkspace(snapshot.runId, snapshot.config.repository);
+    return foreground;
   };
 
   const run = async (work: () => Promise<boolean | void>): Promise<boolean> => {
@@ -898,6 +845,7 @@ export default function App() {
     setIsInitialViewReady(false);
     const scope = planningRecovery.begin();
     const acceptedAtStart = acceptedSettingsRef.current;
+    const since = snapshots.capture();
     const data = await runtimeService.bootstrap().catch(error => {
       if (planningRecovery.current(scope)) throw error;
       return null;
@@ -1005,7 +953,7 @@ export default function App() {
         };
         // Binding the discovered workspace supersedes operations that began
         // without one (notably an in-flight settings response).
-        foregroundGeneration.current += 1;
+        runNavigation.leave();
         setProjects([item]);
         setRepoInfo(info);
         setConfig(discoveredConfig);
@@ -1021,7 +969,7 @@ export default function App() {
     if (data.conversations) {
       // One lightweight authoritative read replaces N history replays. Empty
       // titles are resolved too; never fetch a snapshot just to label a card.
-      const notDeleted = (id: string) => !deletedRunIdsRef.current.has(id);
+      const notDeleted = (id: string) => !snapshots.isDeleted(id);
       const unavailable = new Set(data.unavailableConversationIds?.filter(notDeleted));
       const storedOrder = readStorageJson(STORAGE_KEYS.workspaceRunOrder) ?? {};
       const { runs, runOrder, acceptedSummaries, retainedUnavailable } = reconcileWorkspaceConversations(
@@ -1040,7 +988,7 @@ export default function App() {
         const cachedLabels = readStorageJson(STORAGE_KEYS.runLabels);
         const cachedModes = readStorageJson(STORAGE_KEYS.runModes);
         for (const id of retainedUnavailable) {
-          suspendRunPolling(id);
+          snapshots.suspend(id);
           labels[id] = cachedLabels?.[id] ?? "";
           const mode = cachedModes?.[id];
           if (mode) modes[id] = mode;
@@ -1051,9 +999,8 @@ export default function App() {
       for (const summary of acceptedSummaries.values()) {
         labels[summary.runId] = truncateRunLabel(summary.title);
         if (summary.planType === "serial" || summary.planType === "graph") modes[summary.runId] = summary.planType;
-        if (summary.phase) setBackendStatus({ ...summary, phase: summary.phase });
       }
-      observeRunSummaries(acceptedSummaries);
+      snapshots.seedSummaries(acceptedSummaries.values(), since);
       setWorkspaceRuns(indexedRuns);
       setRunLabels(labels);
       setRunModes(modes);
@@ -1078,7 +1025,6 @@ export default function App() {
       pinnedRunsRef.current = prunedPinnedRuns;
       setPinnedRuns(prunedPinnedRuns);
       setIsSidebarReady(true);
-      if (data.snapshot.runId) setBackendStatus(data.snapshot);
     } else {
       throw new Error("Conversation index is unavailable");
     }
@@ -1100,19 +1046,17 @@ export default function App() {
     );
 
     if (isActivelyRunning || isActivelyPlanning) {
-      const deduced = deduceRouteType(data.snapshot);
-      setState(data.snapshot);
-      markSnapshotRead(data.snapshot);
-      syncRunLabelFromSnapshot(data.snapshot);
-      setBackendStatus(data.snapshot);
-      setRouteType(deduced);
-      setGoal(data.snapshot.graph.originalGoal);
+      const selected = snapshots.selectRead(data.snapshot, since, s => snapshotBelongsToWorkspace(s, activeRepository));
+      if (!selected) { setIsInitialViewReady(true); return; }
+      setRouteType(deduceRouteType(selected));
+      setGoal(selected.graph.originalGoal);
       setSelected("");
-      const conversationConfig = snapshotModelConfig(data.snapshot, activeRepository);
+      const conversationConfig = snapshotModelConfig(selected, activeRepository);
       if (!accepted && conversationConfig) {
         setConfig(prev => applyModelConfig(prev, conversationConfig));
       }
     } else {
+      if (data.snapshot.runId) snapshots.commit(data.snapshot, { since, view: "background" });
       // Opening the UI must not reset or delete another Run's checkout.
       setState(emptySnapshot);
       setRouteType("undecided");
@@ -1130,11 +1074,8 @@ export default function App() {
 
   const detachForeground = (repository: string) => {
     const runId = plannerStream.runId || state.runId;
-    if (runId && sessionEntries.length) messagesByRunRef.current.set(runId, sessionEntries);
-    historyPrefetchRef.current?.abort();
-    historyPrefetchRef.current = null;
-    setLoadingRunId(null);
-    foregroundGeneration.current += 1;
+    if (runId && !snapshots.isDeleted(runId) && sessionEntries.length) messagesByRunRef.current.set(runId, sessionEntries);
+    runNavigation.leave();
     busyOperations.current = 0;
     setBusy(false);
     const scope = planningRecovery.begin(repository);
@@ -1142,14 +1083,24 @@ export default function App() {
     // newly selected view or leave its old busy/planning flags behind.
     planningAbortControllerRef.current = null;
     setIsPlanning(false);
-    setRecoveredPlanning(null);
-    setAutoRecoverPlanning(false);
+    detachPlanningRecovery();
     setModal(null);
     setConfirmModal(null);
     setRecentlyAddedEdgeIds(new Set());
     setRecentlyAddedNodeNames(new Set());
     pendingToolArgsRef.current.clear();
     return scope;
+  };
+
+  const showHome = (repository: string) => {
+    resetSessionMessages();
+    setState(emptySnapshot);
+    setPlannerStream(initialPlannerStream);
+    setRouteType("undecided");
+    setLandingGoal(loadLandingDraft(repository));
+    setGoal("");
+    setSelected("");
+    setError("");
   };
 
   const handleOpenProject = () => {
@@ -1184,15 +1135,8 @@ export default function App() {
             return next;
           });
           setOpenedProjectSeq((seq) => seq + 1);
-          const nextSnapshot = emptySnapshot;
-          resetSessionMessages();
-          setState(nextSnapshot);
-          setRouteType("undecided");
-          setPlannerStream(initialPlannerStream);
-          setGoal("");
-          setSelected("");
-          setError("");
-          void planningRecovery.restore(scope, nextSnapshot);
+          showHome(normalizedPath);
+          void planningRecovery.restore(scope, emptySnapshot);
         } else {
           void planningRecovery.restore(pending, state);
         }
@@ -1202,31 +1146,25 @@ export default function App() {
     });
   };
 
-  const handleSelectProject = (proj: ProjectItem) => {
+  const selectProjectIdentity = (proj: ProjectItem) => {
     const key = workspaceKey(proj.path);
-    if (currentRepoPath === key) return;
     const path = normalizeWorkspacePath(proj.path);
-    detachForeground(path);
-    // Switching workspaces always lands on the home view. The workspace's
-    // conversations stay available in the sidebar, but the newest one is not
-    // opened automatically; the user starts from a fresh conversation.
-    setConfig(prev => applyModelConfig(
-      { ...prev, repository: path }, defaultSettings));
+    setConfig(prev => applyModelConfig({ ...prev, repository: path }, defaultSettings));
     setRepoInfo({ name: proj.name, path });
-    setState(emptySnapshot);
-    setRouteType("undecided");
-    setPlannerStream(initialPlannerStream);
-    setGoal("");
-    setLandingGoal(loadLandingDraft(path));
-    setSelected("");
-    setError("");
-    resetSessionMessages();
     setProjects(previous => {
       const next = previous.map(project => workspaceKey(project.path) === key
         ? { ...project, lastOpened: Date.now() } : project);
       writeStorageJson(STORAGE_KEYS.projects, next);
       return next;
     });
+  };
+
+  const handleSelectProject = (proj: ProjectItem) => {
+    if (currentRepoPath === workspaceKey(proj.path)) return;
+    const path = normalizeWorkspacePath(proj.path);
+    detachForeground(path);
+    selectProjectIdentity(proj);
+    showHome(path);
   };
 
   // A renamed or deleted source folder is not a repairable binding. Drop the
@@ -1258,14 +1196,7 @@ export default function App() {
       return next;
     });
     setRepoInfo(null);
-    setState(emptySnapshot);
-    setRouteType("undecided");
-    setPlannerStream(initialPlannerStream);
-    setGoal("");
-    setLandingGoal(loadLandingDraft(nextRepository));
-    setSelected("");
-    setError("");
-    resetSessionMessages();
+    showHome(nextRepository);
   });
 
   useEffect(() => {
@@ -1293,10 +1224,10 @@ export default function App() {
         // are known to be deleted (including ones absent from this browser).
         const deletedIds = new Set(await runtimeService.deleteWorkspace(pathToRemove));
         deletedIds.forEach(id => {
-          deletedRunIdsRef.current.add(id);
+          runNavigation.cancel(id);
+          snapshots.remove(id);
           messagesByRunRef.current.delete(id);
           composerDraftsRef.current.delete(id);
-          latestSnapshotsRef.current.delete(id);
         });
         clearLandingDraft(pathToRemove);
         landingComposerDraftsRef.current.clearAttachment(landingDraftKey(pathToRemove));
@@ -1348,20 +1279,13 @@ export default function App() {
 
         if (generation === foregroundGeneration.current && workspaceKey(config.repository) === key) {
           detachForeground("");
-          setPlannerStream(initialPlannerStream);
           setConfig((prev) => {
             const next = applyModelConfig({ ...prev, repository: "" }, defaultSettings);
             writeStorageJson(STORAGE_KEYS.config, next);
             return next;
           });
           setRepoInfo(null);
-          setState(emptySnapshot);
-          setGoal("");
-          setLandingGoal(loadLandingDraft(""));
-          setSelected("");
-          resetSessionMessages();
-          setRouteType("undecided");
-          setError("");
+          showHome("");
         }
       }),
     });
@@ -1369,8 +1293,8 @@ export default function App() {
 
   // Shared by successful deletion and reads proving that a cached card is stale.
   const forgetDeletedRun = (runIdToDelete: string) => {
-    deletedRunIdsRef.current.add(runIdToDelete);
-    latestSnapshotsRef.current.delete(runIdToDelete);
+    runNavigation.cancel(runIdToDelete);
+    snapshots.remove(runIdToDelete);
     invalidateTranscriptCaches(runIdToDelete);
     setRunCardKeys((prev) => {
       if (!(runIdToDelete in prev)) return prev;
@@ -1435,20 +1359,13 @@ export default function App() {
         void handleSelectProject(nextProject);
       } else {
         detachForeground("");
-        setPlannerStream(initialPlannerStream);
         setConfig((prev) => {
           const next = applyModelConfig({ ...prev, repository: "" }, defaultSettings);
           writeStorageJson(STORAGE_KEYS.config, next);
           return next;
         });
         setRepoInfo(null);
-        setState(emptySnapshot);
-        setGoal("");
-        setLandingGoal(loadLandingDraft(""));
-        setSelected("");
-        resetSessionMessages();
-        setRouteType("undecided");
-        setError("");
+        showHome("");
       }
     }
   };
@@ -1509,7 +1426,7 @@ export default function App() {
   };
 
   const handlePinRun = (runId: string, color: PinDotColor) => {
-    if (!runId || runId.startsWith("pending-") || deletedRunIdsRef.current.has(runId) ||
+    if (!runId || runId.startsWith("pending-") || snapshots.isDeleted(runId) ||
         archivedRunIdSet.has(runId) || !runs.includes(runId)) return;
     const wasPinned = runId in pinnedRunsRef.current;
     const nextPinned: Record<string, PinDotColor> = { ...pinnedRunsRef.current, [runId]: color };
@@ -1572,56 +1489,53 @@ export default function App() {
     });
   };
 
+  const restoreConversationEntries = (id: string) => {
+    setSessionEntries(messagesByRunRef.current.get(id) ?? []);
+    setEditingMessage(null);
+    setEditPrefillText("");
+  };
+
+  const showSelectedRun = (snapshot: Snapshot, switched: boolean, project?: ProjectItem) => {
+    // The read, including a notification's workspace lookup, succeeded. Only
+    // now change workspace; do not bounce through Home or issue a second read.
+    if (project) {
+      selectProjectIdentity(project);
+      resetPresentedCardIds();
+    }
+    setConfig(prev => applyModelConfig(prev, snapshotModelConfig(snapshot, prev.repository) ?? defaultSettings));
+    setRouteType(deduceRouteType(snapshot));
+    setGoal(snapshot.graph.originalGoal || runLabels[snapshot.runId] || "");
+    if (switched || project) {
+      setPlannerStream(initialPlannerStream);
+      restoreConversationEntries(snapshot.runId);
+    }
+    setSelected("");
+    setError("");
+  };
+
   const handleDeleteRun = (runIdToDelete: string) => run(async () => {
     const generation = foregroundGeneration.current;
     if (!runIdToDelete.startsWith("pending-")) {
       await runtimeService.deleteRun(runIdToDelete);
     }
+    const viewed = snapshots.getView().runId === runIdToDelete;
     forgetDeletedRun(runIdToDelete);
-    if (state.runId === runIdToDelete && generation === foregroundGeneration.current) {
-      const scope = detachForeground(config.repository);
-      const deleteGeneration = foregroundGeneration.current;
-      resetSessionMessages();
-      setPlannerStream(initialPlannerStream);
-      setState(emptySnapshot);
+    if (viewed && generation === foregroundGeneration.current) {
+      showHome(config.repository);
       setConfig(prev => applyModelConfig(prev, defaultSettings));
-      setRouteType("undecided");
-      setGoal("");
-      setSelected("");
-      const wasArchived = archivedRunIdSet.has(runIdToDelete);
-      const remainingRuns = wasArchived
-        ? []
-        : (workspaceRuns[currentRepoPath] || []).filter((id) => id !== runIdToDelete && !archivedRunIdSet.has(id));
-      if (remainingRuns.length > 0) {
-        try {
-          const snapshot = await runtimeService.snapshotForRun(remainingRuns[0]);
-          if (deleteGeneration !== foregroundGeneration.current || !planningRecovery.current(scope) || deletedRunIdsRef.current.has(snapshot.runId)) return;
-          if (!snapshotBelongsToWorkspace(snapshot, config.repository)) throw new Error("Workspace ownership mismatch");
-          setState(snapshot);
-          setConfig(prev => applyModelConfig(
-            prev, snapshotModelConfig(snapshot, config.repository) ?? defaultSettings));
-          setRouteType(deduceRouteType(snapshot));
-          setGoal(snapshot.graph.originalGoal || "");
-          setSessionEntries(messagesByRunRef.current.get(snapshot.runId) ?? []);
-          setSelected("");
+      // Removing the retained view must not replace a reader's outstanding
+      // explicit selection with an automatic post-delete selection.
+      if (runNavigation.pendingId !== null) return;
+      const scope = detachForeground(config.repository);
+      const nextId = !archivedRunIdSet.has(runIdToDelete) && runs.find(id => id !== runIdToDelete && !archivedRunIdSet.has(id));
+      if (nextId) await runNavigation.open(nextId, {
+        repository: config.repository,
+        stillRelevant: () => planningRecovery.current(scope),
+        onSelect(snapshot, switched) {
+          showSelectedRun(snapshot, switched);
           void planningRecovery.restore(scope, snapshot);
-        } catch {
-          if (deleteGeneration !== foregroundGeneration.current || !planningRecovery.current(scope)) return;
-          setRouteType("undecided");
-          setState(emptySnapshot);
-          setConfig(prev => applyModelConfig(prev, defaultSettings));
-          setGoal("");
-          setSelected("");
-        }
-      } else {
-        setState(emptySnapshot);
-        setConfig(prev => applyModelConfig(prev, defaultSettings));
-        setGoal("");
-        setLandingGoal(loadLandingDraft(config.repository));
-        setSelected("");
-        resetSessionMessages();
-        setRouteType("undecided");
-      }
+        },
+      });
     }
   });
 
@@ -1647,14 +1561,7 @@ export default function App() {
     beginNewConversation();
     detachForeground(config.repository);
     setConfig(prev => applyModelConfig(prev, defaultSettings));
-    resetSessionMessages();
-    setState(emptySnapshot);
-    setRouteType("undecided");
-    setPlannerStream(initialPlannerStream);
-    setGoal("");
-    setLandingGoal(loadLandingDraft(config.repository));
-    setSelected("");
-    setError("");
+    showHome(config.repository);
   };
 
   const {
@@ -1673,10 +1580,9 @@ export default function App() {
     stateRunId: state.runId,
     displayedRunIdRef,
     foregroundGeneration,
-    navigationPending,
+    navigationPending: loadingRunId !== null,
     detachForeground,
     setComposerSnapshot,
-    observeRunSnapshot,
     snapshotModelConfig,
     setDataPath,
     setEnvOverrides,
@@ -1691,8 +1597,6 @@ export default function App() {
     const snapshot = await runtimeService.composerRename({ runId, title });
     if (generation !== foregroundGeneration.current || displayedRunIdRef.current !== runId) return;
     setComposerSnapshot(snapshot);
-    observeRunSnapshot(snapshot);
-    syncRunLabelFromSnapshot(snapshot);
   };
 
   const save = (graph: Graph) => run(async () => {
@@ -1732,631 +1636,19 @@ export default function App() {
     return applyForegroundSnapshot(snapshot, generation);
   });
 
-  const closeRunningThinkingItem = closeThinkingItems;
-
-  // Synchronous acceptance is separate from completion: the composer must
-  // retain its draft when a Planner turn is rejected before anything durable
-  // is recorded, without waiting for the whole planning stream to finish.
-  const startPlanGoal = (
-    inputGoal?: string,
-    options?: { displayText?: string; rawText?: string; files?: Array<File | FileAttachment>; images?: ImageAttachment[] },
-    mode?: PlanMode,
-    revisionRunId?: string,
-    forceFresh?: boolean,
-    editedMessage?: ChatMessage,
-    // A Planner turn can settle between a send and its steer request. The
-    // caller already verified that turn is over, so continue instead of
-    // rejecting the message as a second concurrent conversation.
-    allowWhilePlanning?: boolean,
-    continuePlanningId?: string
-  ): { accepted: boolean; completion: Promise<boolean> } => {
-    const targetGoal = (inputGoal !== undefined ? inputGoal : (landingGoal || goal)).trim();
-    if (!targetGoal) return { accepted: false, completion: Promise.resolve(false) };
-    if (!isBootstrapReady) {
-      setError(t("正在加载后端设置，请稍后重试；若加载失败，请在侧边栏重试。"));
-      return { accepted: false, completion: Promise.resolve(false) };
-    }
-
-    if (isPlanning && !allowWhilePlanning) {
-      setError(t("另一个对话仍在规划中；请等待规划完成后再提交新对话，旧会话不会被中断。"));
-      return { accepted: false, completion: Promise.resolve(false) };
-    }
-
-    const planningGeneration = foregroundGeneration.current;
-
-    if (!revisionRunId || forceFresh) {
-      resetPresentedCardIds();
-    }
-
-    const isContinuing = !forceFresh && Boolean(revisionRunId || (routeType === "graph" && state.graph.nodes.length > 0 && state.runId));
-    const effectiveRevisionRunId = !forceFresh ? (revisionRunId || (isContinuing ? state.runId : undefined)) : undefined;
-    // Draft edits are provisional until the backend atomically commits the
-    // revision, but holding every approved revision hides accepted node edits
-    // for the whole Planner turn. Only a graph whose scheduler is still active
-    // (or has live work) must keep showing the committed topology; an idle
-    // approved graph may preview.
-    const liveRevision = isContinuing && state.approved && (active || state.phase === "running");
-    const effectiveMode: PlanMode = mode || (isContinuing ? "graph" : planMode);
-    const targetRepo = config.repository;
-    if (!targetRepo) {
-      setModal("settings");
-      setError(t("请先在左侧工作区选择绑定的本地 Git 仓库。"));
-      return { accepted: false, completion: Promise.resolve(false) };
-    }
-    // The backend performs the authoritative binding check as part of the
-    // planning request. A cached status can still reject a known-invalid
-    // project immediately, but a cold status read must not delay the first
-    // prompt or duplicate the backend's filesystem validation.
-    if (repositoryStatus?.repository === targetRepo && !repositoryStatus.valid) {
-      setError(repositoryStatus.error || t("正在确认项目绑定，请稍后重试。"));
-      return { accepted: false, completion: Promise.resolve(false) };
-    }
-    const requiredModels = planningModelRoles(effectiveMode).map(role => ({
-      label: modelRoles.find(item => item.id === role)!.label,
-      model: roleModelConfig(config, role, envOverrides).model,
-    }));
-    for (const { label, model } of requiredModels) {
-      if (!model) {
-        setModal("settings");
-        setError(t("请先在设置中配置 {0} 的模型。", label));
-        return { accepted: false, completion: Promise.resolve(false) };
-      }
-      const [provider, modelId] = model.split("/", 2);
-      if (!provider || !modelId) {
-        setModal("settings");
-        setError(t("{0} 模型标识 \"{1}\" 需使用 provider/model 格式。", label, model));
-        return { accepted: false, completion: Promise.resolve(false) };
-      }
-    }
-    // The backend performs the authoritative auth/model preflight. Use a
-    // catalog already loaded by Settings or a prior command for an instant
-    // client-side message; never make a cold catalog request part of send.
-    const cat = providerAuth.getCachedCatalog();
-    if (cat) {
-      for (const { label, model } of requiredModels) {
-        const providerId = providerIdForModel(model, cat.providers);
-        const prov = cat.providers.find(p => p.id === providerId);
-        if (prov && !prov.configured) {
-          setModal("settings");
-          setError(t("{0} 所选服务商 \"{1}\" 尚未认证，请在设置中配置 API Key 或登录。", label, prov.name || providerId));
-          return { accepted: false, completion: Promise.resolve(false) };
-        }
-      }
-    }
-    const scope = planningRecovery.begin(targetRepo);
-    if (completionNotifications) {
-      void requestBrowserNotificationPermission();
-    }
-    let startedRunId: string | undefined;
-
-    let provisionalRunId: string | undefined;
-    const landingAttachmentKey = landingDraftKey(targetRepo);
-    const rawLandingGoal = options?.rawText !== undefined
-      ? options.rawText
-      : stripManagedAttachmentMentions(targetGoal);
-    let clearedLandingAttachments: ComposerDraftAttachment[] = [];
-    let restoredLandingAttachments = false;
-
-    if (!isContinuing) {
-      provisionalRunId = `pending-${Date.now()}`;
-      setGoal("");
-      setLandingGoal("");
-      clearLandingDraft(targetRepo);
-      clearedLandingAttachments = [...landingComposerDraftsRef.current.attachments(landingAttachmentKey)];
-      landingComposerDraftsRef.current.clearAttachments(landingAttachmentKey, { revoke: false });
-      landingComposerDraftsRef.current.clearAttachments(landingDraftKey(undefined));
-      setIsPlanning(true);
-      beginLocalWork(scope, provisionalRunId);
-      setRouteType(effectiveMode);
-      setSelected("");
-
-      recordRunToWorkspace(provisionalRunId, targetRepo);
-      setRunLabels((prev) => ({ ...prev, [provisionalRunId!]: targetGoal }));
-      setRunModes((prev) => {
-        const next = { ...prev, [provisionalRunId!]: effectiveMode };
-        writeStorageJson(STORAGE_KEYS.runModes, next);
-        return next;
-      });
-
-      const fileAttachments: FileAttachment[] | undefined = options?.files && options.files.length > 0
-        ? options.files.map(f => ({ name: f.name, size: f.size, type: f.type }))
-        : undefined;
-
-      const newMsg: ChatMessage = {
-        ...editedMessage,
-        id: editedMessage?.id || `msg-${Date.now()}`,
-        parentId: null,
-        role: "user",
-        text: options?.displayText !== undefined ? options.displayText : targetGoal,
-        images: options?.images,
-        files: fileAttachments || editedMessage?.files,
-        timestamp: Date.now(),
-        runId: provisionalRunId,
-      };
-
-      setSessionEntries((prev) => {
-        if (prev.length > 0 && prev[0].versions) {
-          return [{
-            ...prev[0],
-            text: newMsg.text,
-            images: newMsg.images,
-            files: newMsg.files,
-            timestamp: newMsg.timestamp,
-            runId: newMsg.runId,
-          }];
-        }
-        return [newMsg];
-      });
-
-      setPlannerStream({
-        runId: provisionalRunId,
-        initialPlanMode: effectiveMode,
-        stage: effectiveMode === "graph" ? "planning" : "idle",
-        items: [],
-        plannerMessageStart: 0,
-        representedPlanningIds: [],
-        isContinuation: false,
-        startedAt: Date.now(),
-        plannerThinking: "",
-        plannerThinkingActive: false,
-        plannerText: "",
-        tools: [],
-        compacting: false,
-      });
-      setState((prev) => ({
-        ...prev,
-        runId: provisionalRunId!,
-        config: { ...config, repository: targetRepo },
-        approved: false,
-        paused: false,
-        phase: "draft",
-        graph: {
-          ...prev.graph,
-          nodes: [],
-          edges: [],
-          originalGoal: targetGoal,
-        },
-        nodes: {},
-        plan: null,
-      }));
-    } else {
-      setIsPlanning(true);
-      if (effectiveRevisionRunId) {
-        beginLocalWork(scope, effectiveRevisionRunId);
-      }
-      // A Planner turn does not change the draft/runtime phase. The workbench
-      // displays planning separately, including while old snapshots are polled.
-      const fileAttachments: FileAttachment[] | undefined = options?.files && options.files.length > 0
-        ? options.files.map(f => ({ name: f.name, size: f.size, type: f.type }))
-        : undefined;
-      const parentId = sessionEntries.length > 0 ? sessionEntries[sessionEntries.length - 1].id : null;
-      const newMsg: ChatMessage = {
-        ...editedMessage,
-        id: editedMessage?.id || `msg-${Date.now()}`,
-        parentId,
-        role: "user",
-        text: options?.displayText !== undefined ? options.displayText : targetGoal,
-        images: options?.images,
-        files: fileAttachments || editedMessage?.files,
-        timestamp: Date.now(),
-        runId: effectiveRevisionRunId,
-        animateAppear: !editedMessage,
-      };
-      if (!editedMessage && !continuePlanningId) {
-        setSessionEntries((prev) => [...(prev.length ? prev : effectiveMessages), newMsg]);
-      }
-      setPlannerStream((prev) => ({
-        ...prev,
-        stage: "planning",
-        isContinuation: true,
-        plannerMessageStart: continuePlanningId ? 0 : 1,
-        startedAt: Date.now(),
-        items: continuePlanningId ? [] : [
-          {
-            id: newMsg.id,
-            type: "text",
-            role: "user",
-            content: options?.displayText || targetGoal,
-            timestamp: Date.now(),
-            animateAppear: !editedMessage,
-          },
-        ],
-        plannerThinking: "",
-        plannerThinkingActive: false,
-        plannerText: "",
-      }));
-    }
-
-    setEditingMessage(null);
-    setEditPrefillText("");
-    setError("");
-
-    // A failed approved revision only needs to restore the committed graph
-    // when the browser actually replaced it with a provisional preview.
-    let previewApplied = false;
-
-    const completion = run(async () => {
-      let abortController: AbortController | null = null;
-      let failureSummary: PlanningSummary | undefined;
-      try {
-        if (!planningRecovery.current(scope)) return;
-        let planInTag = false;
-        const graphEditQueue = new PlannerGraphEditQueue();
-        const previewKnownNodes = new Set((isContinuing ? state.graph.nodes : []).map((item) => item.id));
-
-        abortController = new AbortController();
-        planningAbortControllerRef.current = abortController;
-
-        const snapshot = await runtimeService.planGoalStream(
-          targetGoal,
-          config,
-          (event) => {
-            if (event.type === "run_started" && event.runId) startedRunId = event.runId;
-            if (event.type === "complete" && event.snapshot?.runId) startedRunId = event.snapshot.runId;
-            if (!planningRecovery.current(scope)) {
-              // Detached planning still creates a real Run. Keep it in the sidebar
-              // without replacing the newly opened conversation.
-              if (event.type === "run_started" && event.runId) {
-                if (provisionalRunId) {
-                  replaceProvisionalRunId(provisionalRunId, event.runId, targetGoal, targetRepo);
-                } else {
-                  recordRunToWorkspace(event.runId, targetRepo);
-                  setRunLabels((prev) => {
-                    if (prev[event.runId!]) return prev;
-                    const updated = { ...prev, [event.runId!]: truncateRunLabel(targetGoal) };
-                    writeStorageJson(STORAGE_KEYS.runLabels, updated);
-                    return updated;
-                  });
-                  setRunModes((prev) => {
-                    if (prev[event.runId!]) return prev;
-                    const updated = { ...prev, [event.runId!]: effectiveMode };
-                    writeStorageJson(STORAGE_KEYS.runModes, updated);
-                    return updated;
-                  });
-                }
-              }
-              if (event.type === "complete" && event.snapshot?.runId) {
-                if (provisionalRunId) {
-                  replaceProvisionalRunId(provisionalRunId, event.snapshot.runId, targetGoal, event.snapshot.config?.repository || targetRepo);
-                } else {
-                  recordRunToWorkspace(event.snapshot.runId, event.snapshot.config?.repository || targetRepo);
-                  setRunModes((prev) => {
-                    if (prev[event.snapshot!.runId]) return prev;
-                    const updated = { ...prev, [event.snapshot!.runId]: effectiveMode };
-                    writeStorageJson(STORAGE_KEYS.runModes, updated);
-                    return updated;
-                  });
-                }
-                endLocalWork(scope);
-                observeRunSnapshot(event.snapshot);
-                syncRunLabelFromSnapshot(event.snapshot);
-                setBackendStatus(event.snapshot);
-              } else if (event.type === "error") {
-                endLocalWork(scope);
-              }
-              return;
-            }
-            if (event.type === "run_started") {
-              if (event.runId) {
-                const runId = event.runId;
-                if (provisionalRunId) {
-                  replaceProvisionalRunId(provisionalRunId, runId, targetGoal, targetRepo);
-                } else {
-                  setPlannerStream((prev) => ({ ...prev, runId }));
-                  recordRunToWorkspace(runId, targetRepo);
-                  setState((prev) => ({ ...prev, runId }));
-                  setSessionEntries((prev) => {
-                    const updated = prev.map((msg) => (!msg.runId ? { ...msg, runId } : msg));
-                    messagesByRunRef.current.set(runId, updated);
-                    return updated;
-                  });
-                  setRunLabels((prev) => {
-                    if (prev[runId]) return prev;
-                    const updated = { ...prev, [runId]: truncateRunLabel(targetGoal) };
-                    writeStorageJson(STORAGE_KEYS.runLabels, updated);
-                    return updated;
-                  });
-                  setRunModes((prev) => {
-                    if (prev[runId]) return prev;
-                    const updated = { ...prev, [runId]: effectiveMode };
-                    writeStorageJson(STORAGE_KEYS.runModes, updated);
-                    return updated;
-                  });
-                }
-              }
-            } else if (event.type === "route_decision") {
-              if (event.planType) {
-                setRouteType(event.planType);
-                if (event.planType === "graph") {
-                  setPlannerStream((prev) => ({ ...prev, stage: "planning" }));
-                }
-              }
-            } else if (event.type === "planner") {
-              queuePlannerStream((prev) => (prev.stage !== "planning" ? { ...prev, stage: "planning" } : prev));
-              const pEvent = event.event;
-              if (pEvent?.type === "extension_error") {
-                setPlannerStream(prev => applyPlannerExtensionError(prev, pEvent));
-              } else if (pEvent?.type === "message_start" && pEvent.message?.role === "user") {
-                const content = pEvent.message.content;
-                const id = plannerContentSteerId(content);
-                if (id) setPlannerStream((prev) => applyPlannerUserMessageStart(prev, content, id));
-              } else if (pEvent?.type === "message_start" && pEvent.message?.role === "assistant") {
-                graphEditQueue.clear();
-                setPlannerStream(prev => ({
-                  ...prev, items: closeThinkingItems(prev.items), plannerMessageStart: prev.items.length,
-                }));
-              } else if (pEvent?.type === "message_update") {
-                const aEvent = pEvent.assistantMessageEvent;
-                if (aEvent?.type === "toolcall_start" || aEvent?.type === "toolcall_end") {
-                  const part = aEvent.type === "toolcall_end" ? aEvent.toolCall : aEvent.partial?.content?.[aEvent.contentIndex];
-                  const toolCallId = aEvent.id || part?.id;
-                  const toolName = aEvent.toolName || part?.name;
-                  const args = aEvent.arguments || part?.arguments;
-                  if (aEvent.type === "toolcall_end" && (toolCallId || toolName)) {
-                    pendingToolArgsRef.current.set(toolCallId || toolName, args || {});
-                  }
-                  setPlannerStream((prev) => applyPlannerToolCallUpdate(prev, aEvent));
-                } else if (["thinking_start", "thinking_delta", "thinking_end"].includes(aEvent?.type)) {
-                  queuePlannerStream((prev) => applyPlannerThinkingUpdate(prev, aEvent));
-                } else if (aEvent?.type === "text_delta") {
-                  const split = splitThinkingTagDelta(aEvent.delta || "", planInTag);
-                  planInTag = split.inTag;
-                  queuePlannerStream((prev) => applyPlannerTextDelta(prev, split.thinkChunk, split.textChunk, split.inTag));
-                }
-              } else if (pEvent?.type === "message_end" && pEvent.message?.role === "assistant") {
-                // A failed model call is the only visible explanation for a stopped
-                // Planner turn; terminal SSE errors may never arrive (detached view).
-                setPlannerStream((prev) => applyPlannerAssistantMessageEnd(prev, pEvent.message));
-              } else if (pEvent?.type === "tool_execution_start") {
-                if (pEvent.toolCallId || pEvent.toolName) {
-                  pendingToolArgsRef.current.set(pEvent.toolCallId || pEvent.toolName, pEvent.args || {});
-                }
-                if (pEvent.toolName === "edit_graph") graphEditQueue.start(pEvent.toolCallId);
-                setPlannerStream((prev) => applyPlannerToolExecutionStart(prev, pEvent));
-              } else if (pEvent?.type === "tool_execution_end") {
-                const resText = (pEvent.result?.content ?? [])
-                  .filter((i: any) => i.type === "text")
-                  .map((i: any) => i.text)
-                  .join("\n");
-                const rawExitCode = pEvent.result?.details?.exitCode;
-                const exitCode = typeof rawExitCode === "number" ? rawExitCode : null;
-                const isErr = !!(pEvent.isError || pEvent.result?.isError || (exitCode !== null && exitCode !== 0));
-                const truncated = !!(
-                  pEvent.result?.details?.truncation?.truncated ||
-                  resText.includes("[Showing lines") ||
-                  resText.includes("Full output:")
-                );
-
-                const savedArgs = pendingToolArgsRef.current.get(pEvent.toolCallId) ||
-                  pendingToolArgsRef.current.get(pEvent.toolName) ||
-                  {};
-                if (pEvent.toolCallId) pendingToolArgsRef.current.delete(pEvent.toolCallId);
-                const args = pEvent.args || savedArgs;
-
-                const graphResult = { toolName: pEvent.toolName, args, isError: isErr };
-                const readyResults = pEvent.toolName === "edit_graph"
-                  ? graphEditQueue.finish(pEvent.toolCallId, graphResult) : [];
-
-                // A resume can start work after this turn began; the live ref
-                // keeps running revision topology authoritative even then. A new
-                // plan has no committed revision to protect.
-                const revisionBecameActive = isContinuing && state.approved && liveWorkRef.current;
-                // Apply graph results in invocation order, not completion
-                // order. An earlier error drains the queue without mutating.
-                for (const result of readyResults) {
-                  if (result.isError || liveRevision || revisionBecameActive) continue;
-                  if (result.toolName === "edit_graph") {
-                    const edits = plannerNodeEdits(result.args);
-                    if (edits.length > 0) {
-                      previewApplied = true;
-                      // 新建（非替换、非删除）的节点标记一个短入场动画窗口。
-                      const addedNodeNames = edits
-                        .filter((edit) => !edit.delete && !previewKnownNodes.has(edit.id))
-                        .map((edit) => edit.id);
-                      for (const edit of edits) {
-                        if (edit.delete) previewKnownNodes.delete(edit.id);
-                        else previewKnownNodes.add(edit.id);
-                      }
-                      setState((prev) => applyPlannerNodeEditsToState(prev, edits));
-                      if (addedNodeNames.length > 0) {
-                        setRecentlyAddedNodeNames((prev) => new Set([...prev, ...addedNodeNames]));
-                        setTimeout(() => {
-                          setRecentlyAddedNodeNames((prev) => {
-                            const next = new Set(prev);
-                            for (const name of addedNodeNames) next.delete(name);
-                            return next;
-                          });
-                        }, 1200);
-                      }
-                    }
-                  }
-                  if (result.toolName === "edit_graph") {
-                    const edits = plannerEdgeEdits(result.args);
-                    if (edits.length > 0) {
-                      previewApplied = true;
-                      const addedIds = edits.filter((edit) => !edit.delete).map((edit) => graphEdgeId(edit));
-                      setState((prev) => applyPlannerEdgeEditsToState(prev, edits));
-                      if (addedIds.length > 0) {
-                        setRecentlyAddedEdgeIds((prev) => new Set([...prev, ...addedIds]));
-                        setTimeout(() => {
-                          setRecentlyAddedEdgeIds((prev) => {
-                            const next = new Set(prev);
-                            for (const id of addedIds) next.delete(id);
-                            return next;
-                          });
-                        }, 1200);
-                      }
-                    }
-                  }
-
-                }
-
-                setPlannerStream((prev) => applyPlannerToolExecutionEnd(prev, pEvent, resText, exitCode, isErr, truncated, args));
-              } else if (pEvent?.type === "compaction_start" || pEvent?.type === "compaction_end" || pEvent?.type === "compaction") {
-                queuePlannerStream((prev) => applyPlannerCompaction(prev, pEvent));
-              } else if (pEvent?.type === "entry_appended" && pEvent.entry?.type === "usage") {
-                queuePlannerStream((prev) => applyPlannerEntryAppended(prev, pEvent));
-              }
-            } else if (event.type === "error") {
-              endLocalWork(scope);
-              const errorMsg = event.error;
-              if (errorMsg) {
-                setPlannerStream((prev) => appendPlannerError(prev, errorMsg));
-              }
-              void planningRecovery.finish(scope, event.summary, event.planningId);
-            } else if (event.type === "complete") {
-              if (event.snapshot) {
-                endLocalWork(scope);
-                // Terminal events supersede in-flight draft polls immediately;
-                // planning must not wait for the SSE transport to close.
-                applyForegroundSnapshot(event.snapshot, foregroundGeneration.current);
-                setIsPlanning(false);
-                setRouteType(deduceRouteType(event.snapshot));
-                recordRunToWorkspace(event.snapshot.runId, event.snapshot.config?.repository || targetRepo);
-                const id = event.snapshot.planningId;
-                if (id) setPlannerStream((prev) => ({
-                  ...prev,
-                  representedPlanningIds: prev.representedPlanningIds.includes(id)
-                    ? prev.representedPlanningIds : [...prev.representedPlanningIds, id],
-                }));
-                void planningRecovery.finish(scope);
-              }
-            }
-          },
-          effectiveMode,
-          abortController.signal,
-          options?.images,
-          effectiveRevisionRunId,
-          continuePlanningId
-        );
-        endLocalWork(scope);
-        if (!planningRecovery.current(scope)) {
-          if (snapshot?.runId) {
-            observeRunSnapshot(snapshot);
-            syncRunLabelFromSnapshot(snapshot);
-            setBackendStatus(snapshot);
-          }
-          return;
-        }
-        applyForegroundSnapshot(snapshot, foregroundGeneration.current);
-        setRouteType(deduceRouteType(snapshot));
-        recordRunToWorkspace(snapshot.runId, snapshot.config?.repository || targetRepo);
-        setRunModes((prev) => {
-          if (prev[snapshot.runId]) return prev;
-          const updated = { ...prev, [snapshot.runId]: effectiveMode };
-          writeStorageJson(STORAGE_KEYS.runModes, updated);
-          return updated;
-        });
-        void planningRecovery.finish(scope);
-        // Settling a Planner turn is not a view change. The reader may have opened
-        // a node conversation while the Planner was still working, and clearing
-        // the selection here would force them back to the Planner.
-        setPlannerStream((prev) => ({
-          ...prev,
-          runId: snapshot.runId,
-          items: closeRunningThinkingItem(prev.items),
-          representedPlanningIds: snapshot.planningId && !prev.representedPlanningIds.includes(snapshot.planningId)
-            ? [...prev.representedPlanningIds, snapshot.planningId] : prev.representedPlanningIds,
-          stage: "completed",
-          startedAt: undefined,
-        }));
-      } catch (err: any) {
-        if (!planningRecovery.current(scope)) return;
-        // A failed or aborted approved revision never commits. Drop the local
-        // draft preview immediately instead of leaving it until a later snapshot
-        // happens to change versions.
-        const restoreCommittedGraph = async () => {
-          if (!previewApplied || !isContinuing || !state.approved) return;
-          const runId = effectiveRevisionRunId || state.runId;
-          if (!runId || runId.startsWith("pending-")) return;
-          try {
-            const durable = await runtimeService.snapshotForRun(runId);
-            if (planningRecovery.current(scope)) applyForegroundSnapshot(durable, planningGeneration);
-          } catch {
-            // The durable snapshot poll remains the fallback.
-          }
-        };
-        if (provisionalRunId && !startedRunId) {
-          setGoal(targetGoal);
-          setLandingGoal(rawLandingGoal);
-          saveLandingDraft(targetRepo, rawLandingGoal);
-          if (
-            clearedLandingAttachments.length > 0 &&
-            landingComposerDraftsRef.current.attachments(landingAttachmentKey).length === 0
-          ) {
-            landingComposerDraftsRef.current.setAttachments(landingAttachmentKey, clearedLandingAttachments, { revokeReplaced: false });
-            restoredLandingAttachments = true;
-          }
-        }
-        const isAbort =
-          err?.name === "AbortError" ||
-          String(err?.message || err).includes("AbortError") ||
-          String(err?.message || err).includes("The user aborted a request");
-        if (isAbort) {
-          void restoreCommittedGraph();
-          return;
-        }
-        const errorMsg = String(err?.message || err);
-        setError(errorMsg);
-        void restoreCommittedGraph();
-        // Keep the failed first-message conversation mounted: wiping the whole
-        // snapshot here remounts the landing view over the workspace (page flash)
-        // and hides the failure the user is looking at.
-        if (provisionalRunId && !startedRunId) {
-          failureSummary = err?.summary ?? {
-            planningId: "",
-            roles: {},
-            totalPlanningDuration: 0,
-            modelDuration: 0,
-            status: "failed",
-            error: errorMsg,
-            createdAt: Date.now(),
-            repository: targetRepo,
-            planType: effectiveMode,
-            goal: targetGoal,
-            runId: "",
-          };
-        }
-        void planningRecovery.finish(scope, err?.summary, err?.planningId);
-        setPlannerStream((prev) => appendPlannerError(prev, errorMsg, true));
-    } finally {
-      if (!restoredLandingAttachments && clearedLandingAttachments.length > 0 &&
-          typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
-        for (const item of clearedLandingAttachments) {
-          if (item.previewIsObjectUrl && item.imagePreview) {
-            unregisterImageBlobUrl(item.imagePreview);
-            URL.revokeObjectURL(item.imagePreview);
-          }
-        }
-      }
-      endLocalWork(scope);
-      if (abortController && planningAbortControllerRef.current === abortController) {
-        planningAbortControllerRef.current = null;
-      }
-      if (provisionalRunId && !startedRunId) {
-        removeProvisionalRunId(provisionalRunId, failureSummary);
-        if (planningRecovery.current(scope)) setGoal(targetGoal);
-      }
-      if (planningRecovery.current(scope)) setIsPlanning(false);
-    }
+  const { startPlanGoal, handlePlanGoal, continuePlanner } = usePlannerLifecycle({
+    state, config, routeType, planMode, landingGoal, goal, effectiveMessages, sessionEntries,
+    isBootstrapReady, isPlanning, active, completionNotifications, repositoryStatus, envOverrides,
+    recoveredPlanning, failedPlanning, snapshots, planningRecovery,
+    planningAbortControllerRef, liveWorkRef, foregroundGeneration,
+    messagesByRunRef, pendingToolArgsRef, landingComposerDraftsRef,
+    setState, setPlannerStream, queuePlannerStream, setIsPlanning, setGoal, setLandingGoal,
+    setRouteType, setSelected, setError, setModal, setSessionEntries, setEditingMessage,
+    setEditPrefillText, setRunLabels, setRunModes, setRecentlyAddedNodeNames,
+    setRecentlyAddedEdgeIds, beginLocalWork, endLocalWork, recordRunToWorkspace,
+    replaceProvisionalRunId, removeProvisionalRunId, applyForegroundSnapshot,
+    requireRepository, run, cancelNavigation: runNavigation.cancel,
   });
-  return { accepted: true, completion };
-};
-
-  const continuePlanner = () => {
-    const previous = failedPlanning ?? state.planning;
-    if (!previous || previous.status !== "failed" || previous.planType !== "graph" ||
-        !state.runId || previous.runId !== state.runId || !previous.planningId) return false;
-    // Acceptance is synchronous; the completion promise owns the Planner
-    // stream. The composer must expose Stop once that stream starts.
-    return startPlanGoal(previous.goal || state.graph.originalGoal || goal, undefined, "graph", state.runId,
-      false, undefined, false, previous.planningId).accepted;
-  };
-
-  const handlePlanGoal = (...args: Parameters<typeof startPlanGoal>): Promise<boolean> => {
-    const { accepted, completion } = startPlanGoal(...args);
-    return accepted ? completion : Promise.resolve(false);
-  };
 
   const { handleEditMessageSubmit, handleSwitchMessageVersion } = useConversationEdits({
     state, routeType, selected, selectedMergerId, setSelectedMergerId, sessionEntries, effectiveMessages,
@@ -2444,123 +1736,6 @@ export default function App() {
     };
   }, [desktopBackend.isDesktop, hostPreflight?.gitAvailable, recheckHostPreflight]);
 
-  const hasCurrentPlan = hasCurrentPlanningRun(state, config.repository);
-
-  // Discover only after bootstrap has chosen the initial foreground. A planning
-  // directory is not authoritative enough to synthesize a Run or its route.
-  useEffect(() => {
-    if (!isInitialViewReady || !autoRecoverPlanning || busy || isPlanning || !config.repository ||
-      (hasCurrentPlan && !persistedRunningPlanning && state.phase !== "planning")) {
-      setRecoveredPlanning(null);
-      return;
-    }
-    const repository = config.repository;
-    const runId = state.runId;
-    const scope = planningRecovery.capture(repository);
-    const abort = new AbortController();
-    const current = () => !abort.signal.aborted && planningRecovery.current(scope);
-    const belongsToView = (summary: PlanningSummary) =>
-      !!summary.runId && workspaceKey(summary.repository || "") === workspaceKey(repository) &&
-      (!runId || summary.runId === runId);
-    const applySnapshot = (snapshot: Snapshot) => {
-      if (!current() || !snapshotBelongsToWorkspace(snapshot, repository) || (runId && snapshot.runId !== runId)) return false;
-      if (snapshot.runId !== displayedRunIdRef.current) setSelected("");
-      setState(previous => {
-        if (!current()) return previous;
-        if (previous.runId === snapshot.runId &&
-          (previous.events.at(-1)?.sequence ?? 0) > (snapshot.events.at(-1)?.sequence ?? 0)) return previous;
-        return snapshot;
-      });
-      markSnapshotRead(snapshot);
-      syncRunLabelFromSnapshot(snapshot);
-      setBackendStatus(snapshot);
-      setGoal(snapshot.graph.originalGoal);
-      setRouteType(deduceRouteType(snapshot));
-      recordRunToWorkspace(snapshot.runId, repository);
-      return true;
-    };
-    let timer: ReturnType<typeof setTimeout>;
-    let planningId: string | undefined;
-    let finished = false;
-    let idleAttempts = 0;
-    const poll = async () => {
-      if (!current()) return;
-      try {
-        let summary = planningId
-          ? await runtimeService.getPlanning(planningId, abort.signal)
-          : (await runtimeService.listPlannings(repository, abort.signal)).find(item => item.status === "running" && belongsToView(item));
-        if (!current()) return;
-        if (summary && belongsToView(summary)) {
-          if (summary.status === "running") {
-            if (summary.runId) {
-              const known = state.runId === summary.runId && state.planningId === summary.planningId &&
-                state.planning?.planningId === summary.planningId && persistedRunningPlanning;
-              const snapshot = known ? state : await runtimeService.snapshotForRun(summary.runId, abort.signal);
-              if (!current()) return;
-              const restored = runningPlanningFromSnapshot(summary, snapshot, repository);
-              if (!restored) {
-                // A stale running file must not resurrect a stopped/newer turn.
-                if (runId === snapshot.runId) applySnapshot(snapshot);
-                const staleId = summary.planningId;
-                setRecoveredPlanning(previous => previous?.planningId === staleId ? null : previous);
-                planningId = undefined;
-                return;
-              }
-              if (!known && !applySnapshot(snapshot)) return;
-              summary = restored;
-            }
-            planningId = summary.planningId;
-            setRecoveredPlanning(summary);
-            const discoveredGoal = summary.goal;
-            if (discoveredGoal) setGoal(previous => previous || discoveredGoal);
-            if (summary.planType && summary.planType !== "undecided") setRouteType(summary.planType);
-          } else {
-            if (summary.status === "success") {
-              const snapshot = await runtimeService.getPlanningSnapshot(summary.planningId, repository, abort.signal);
-              if (!current() || (summary.runId && snapshot.runId !== summary.runId) || !applySnapshot(snapshot)) return;
-            } else {
-              const scope = planningRecovery.begin(repository);
-              void planningRecovery.finish(scope, summary, summary.planningId);
-            }
-            setRecoveredPlanning(null);
-            finished = true;
-            planningId = undefined;
-          }
-        }
-      } catch (error) {
-        if (current()) console.warn("Planning recovery:", error);
-      } finally {
-        if (current() && !finished) {
-          timer = setTimeout(poll, planningRecoveryDelay(planningId, idleAttempts));
-          if (!planningId) idleAttempts++;
-        }
-      }
-    };
-    void poll();
-    return () => { abort.abort(); clearTimeout(timer); };
-  }, [isInitialViewReady, autoRecoverPlanning, busy, isPlanning, hasCurrentPlan, persistedRunningPlanning,
-    state.runId, state.planningId, state.phase, config.repository, planningRecovery]);
-
-  // The snapshot itself is durable enough to re-attach immediately. This is
-  // the fast path after an SSE drop: show the persisted running turn instead
-  // of waiting for a listPlannings round trip (or leaving a stale error).
-  // Mirror the snapshot instead of only clearing on an ID match: a newer live
-  // turn (or a different saved Run) must retire the previous recovered ID.
-  useEffect(() => {
-    const next = recoveredPlanningForDisplay(state.planning, recoveredPlanning, isPlanning, busy);
-    // The recovery poll owns a turn discovered before its Run snapshot exists.
-    if (next === undefined) return;
-    if (next?.planningId === recoveredPlanning?.planningId && next?.status === recoveredPlanning?.status) return;
-    setRecoveredPlanning(next);
-    if (next) {
-      // The durable turn is now visible; do not keep a stale transport error
-      // above the recovered Planner conversation. Adopting it does not steal a
-      // node conversation the reader opened within the same Run.
-      setError("");
-      if (next.runId && next.runId !== state.runId) setSelected("");
-    }
-  }, [state.planning, isPlanning, busy, recoveredPlanning]);
-
   useEffect(() => {
     // Only an actual serial route may auto-start. A manually edited Graph IR
     // with a single node named "task" must still wait for explicit approval.
@@ -2598,8 +1773,7 @@ export default function App() {
       const action = stoppingPlanner ? "stop_planner" : "stop";
       const stoppedSnapshot = await runtimeService.control(action, payload);
       if (stoppedSnapshot?.runId) {
-        observeRunSnapshot(stoppedSnapshot);
-        setBackendStatus(stoppedSnapshot);
+        snapshots.commit(stoppedSnapshot, { holdDraft: !!planningAbortControllerRef.current });
       }
     } catch (e) {
       if (generation === foregroundGeneration.current) console.warn("Stop command failed:", e);
@@ -2609,18 +1783,18 @@ export default function App() {
       setIsPlanning(false);
       setPlannerStream((prev) => ({
         ...prev,
-        items: closeRunningThinkingItem(prev.items),
+        items: closeThinkingItems(prev.items),
         stage: "error",
       }));
     }
-  }, [backendPlanning, isPlanning, routeType, state.runId, plannerStream.runId, observeRunSnapshot, setBackendStatus]);
+  }, [backendPlanning, isPlanning, routeType, state.runId, plannerStream.runId, snapshots]);
 
   const { nodes, edges } = useGraphElements(
     state,
     selected,
     recentlyAddedEdgeIds,
     selectedMergerId,
-    activities[state.runId] ?? [],
+    activity,
     recentlyAddedNodeNames,
   );
 
@@ -2704,6 +1878,19 @@ export default function App() {
     }
   });
 
+  const openSettings = useStableCallback(() => {
+    setSettingsFocus(null);
+    handleOpenSettings();
+  });
+  const openUpdateSettings = useStableCallback(() => {
+    setSettingsFocus("updates");
+    handleOpenSettings();
+  });
+  const closeSettings = useStableCallback(() => {
+    setSettingsFocus(null);
+    handleCloseSettings();
+  });
+
   const actions = {
     selectProject: useStableCallback(handleSelectProject), openProject: useStableCallback(handleOpenProject),
     copyRunPrompt: useStableCallback(handleCopyRunPrompt),
@@ -2718,177 +1905,56 @@ export default function App() {
     edit: useStableCallback(handleEditMessageSubmit), switchVersion: useStableCallback(handleSwitchMessageVersion),
     control: useStableCallback(control), addManualNode: useStableCallback(addManualNode),
     updateUnstartedNodeTask: useStableCallback(updateUnstartedNodeTask),
-    openSettings: useStableCallback(handleOpenSettings), openEditor: useStableCallback(() => setModal("editor")),
+    openSettings,
+    openUpdateSettings,
+    openEditor: useStableCallback(() => setModal("editor")),
     openApproval: useStableCallback(() => setModal("approval")),
     openFile: handleOpenFile,
     plan: useStableCallback(async (val: string, options?: Parameters<typeof handlePlanGoal>[1]) => (await handlePlanGoal(val, options)) !== false),
   };
-  const handleLoadRun = useStableCallback((id: string, allowUnlisted = false) => {
-    if (!allowUnlisted && !runs.includes(id)) return;
-    // Download the view concurrently with the authoritative snapshot.
-    beginNavigation();
-    if (id.startsWith("pending-")) {
-      // The backend has not assigned a durable Run ID yet, so there is no
-      // snapshot to fetch. Reopen the local provisional conversation instead of
-      // ignoring the click; the detached stream adopts the real ID once the
-      // Planner starts, and the normal poll takes over from there.
-      if (id === state.runId) return;
-      detachForeground(config.repository);
-      historyPrefetchRef.current?.abort();
-      setLoadingRunId(null);
-      const mode = runModes[id];
-      setState(() => ({
-        ...emptySnapshot,
-        runId: id,
-        config,
-        planType: mode === "serial" ? "serial" : "graph",
-        phase: "planning",
-        graph: { ...emptySnapshot.graph, originalGoal: runLabels[id] || "" },
-      }));
-      setPlannerStream({ ...initialPlannerStream, runId: id, stage: "planning", startedAt: Date.now() });
-      setSessionEntries(messagesByRunRef.current.get(id) ?? []);
-      setRouteType(mode === "serial" ? "serial" : "graph");
-      setGoal(runLabels[id] || "");
+  const findProject = useStableCallback((repository: string) => projects.find(p => workspaceKey(p.path) === workspaceKey(repository)));
+  const handleLoadRun = useStableCallback((id: string, source: "sidebar" | "search" | "notification" = "sidebar") => {
+    if (!id || snapshots.isDeleted(id) || ((source === "sidebar" || id.startsWith("pending-")) && !runs.includes(id))) return;
+    if (source === "notification") setModal(null);
+    if (source !== "sidebar" && id === state.runId && !isPlanning && !recoveredPlanning) {
+      runNavigation.cancel();
+      clearRunUnread(id);
       setSelected("");
-      setEditingMessage(null);
-      setEditPrefillText("");
+      return;
+    }
+    beginNavigation(); // Preload the workbench in parallel with the metadata read.
+    if (id.startsWith("pending-")) {
+      if (id === state.runId) { runNavigation.cancel(); return; }
+      detachForeground(config.repository);
+      const mode = runModes[id] === "serial" ? "serial" : "graph";
+      const label = runLabels[id] || "";
+      setState({ ...emptySnapshot, runId: id, config, planType: mode, phase: "planning", graph: { ...emptySnapshot.graph, originalGoal: label } });
+      setPlannerStream({ ...initialPlannerStream, runId: id, stage: "planning", startedAt: Date.now() });
+      restoreConversationEntries(id);
+      setRouteType(mode);
+      setGoal(label);
+      setSelected("");
       setError("");
       return;
     }
     if (id !== state.runId || isPlanning || recoveredPlanning) detachForeground(config.repository);
-    historyPrefetchRef.current?.abort();
-    const controller = new AbortController();
-    historyPrefetchRef.current = controller;
-    const generation = foregroundGeneration.current;
-    setLoadingRunId(id);
-    void (async () => {
-      try {
-        clearRunUnread(id);
-        // Logs must never block opening a card; validate ownership before displaying it.
-        let snapshot: Snapshot;
-        try { snapshot = await runtimeService.snapshotForRun(id, controller.signal); }
-        catch (error) {
-          if (controller.signal.aborted || deletedRunIdsRef.current.has(id)) return;
-          if (generation === foregroundGeneration.current) {
-            if (error instanceof RunNotFoundError && error.runId === id) {
-              forgetDeletedRun(id);
-              setError("");
-              if (state.runId === id) {
-                setLoadingRunId(null);
-                handleNewConversation();
-              }
-            } else {
-              setError(error instanceof Error ? error.message : typeof error === "string" ? error : JSON.stringify(error));
-            }
-          }
-          return;
-        }
-        if (controller.signal.aborted || generation !== foregroundGeneration.current || deletedRunIdsRef.current.has(id)) return;
-        if (snapshot.config?.repository) recordRunToWorkspace(snapshot.runId, snapshot.config.repository);
-        if (!snapshotBelongsToWorkspace(snapshot, config.repository)) {
-          setError(t("此对话不属于当前工作区，请在对应工作区中打开。"));
-          return;
-        }
-        // A background poll may observe completion after the navigation read
-        // was captured. Prefer the newer snapshot after validating ownership.
-        const latest = latestSnapshotsRef.current.get(id);
-        if (latest && snapshotBelongsToWorkspace(latest, config.repository) &&
-          (latest.events.at(-1)?.sequence ?? 0) > (snapshot.events.at(-1)?.sequence ?? 0)) {
-          snapshot = latest;
-        }
-        setBackendStatus(snapshot);
-        setState(snapshot);
-        markSnapshotRead(snapshot);
-        syncRunLabelFromSnapshot(snapshot);
-        setConfig(prev => applyModelConfig(prev, snapshotModelConfig(snapshot, config.repository) ?? defaultSettings));
-        setRouteType(deduceRouteType(snapshot));
-        setGoal(snapshot.graph.originalGoal || (id ? runLabels[id] : "") || "");
-        if (id !== state.runId) {
-          setPlannerStream(initialPlannerStream);
-          setSessionEntries(messagesByRunRef.current.get(id) ?? []);
-          setEditingMessage(null);
-          setEditPrefillText("");
-        }
-        setSelected("");
-      } finally {
-        if (historyPrefetchRef.current === controller) {
-          historyPrefetchRef.current = null;
-          if (generation === foregroundGeneration.current) setLoadingRunId(null);
-        }
-      }
-    })();
+    void runNavigation.open(id, {
+      repository: config.repository,
+      findProject: source === "notification" ? findProject : undefined,
+      onSelect: showSelectedRun,
+      onForeignOwner: recordRunToWorkspace,
+      onMissing(missing) {
+        const viewed = snapshots.getView().runId === missing;
+        forgetDeletedRun(missing);
+        setError("");
+        if (viewed) handleNewConversation();
+      },
+      onError: setError,
+    });
   });
 
-  const [pendingNotificationRun, setPendingNotificationRun] = useState<{ runId: string; repoKey: string } | null>(null);
-
-  const handleOpenNotificationRun = useStableCallback((runId: string) => {
-    const cleanRunId = runId.trim();
-    if (!cleanRunId || deletedRunIdsRef.current.has(cleanRunId)) return;
-    setModal(null);
-
-    const openInCurrentWorkspace = () => {
-      if (cleanRunId === state.runId && !isPlanning && !recoveredPlanning && !loadingRunId) {
-        clearRunUnread(cleanRunId);
-        setSelected("");
-        return;
-      }
-      handleLoadRun(cleanRunId, true);
-    };
-
-    const resolveTargetRepo = (): string => {
-      const cachedRepo = latestSnapshotsRef.current.get(cleanRunId)?.config?.repository;
-      if (cachedRepo) return cachedRepo;
-      for (const [repo, ids] of Object.entries(workspaceRuns)) {
-        if (ids.includes(cleanRunId)) return repo;
-      }
-      return "";
-    };
-
-    const switchAndOpen = (targetRepo: string) => {
-      const targetKey = workspaceKey(targetRepo);
-      if (targetKey && targetKey !== workspaceKey(config.repository)) {
-        const targetProject = projects.find((proj) => workspaceKey(proj.path) === targetKey);
-        if (targetProject) {
-          setPendingNotificationRun({ runId: cleanRunId, repoKey: targetKey });
-          void handleSelectProject(targetProject);
-          return;
-        }
-      }
-      openInCurrentWorkspace();
-    };
-
-    const knownRepo = resolveTargetRepo();
-    if (knownRepo) {
-      switchAndOpen(knownRepo);
-      return;
-    }
-
-    void (async () => {
-      const fresh = await runtimeService.snapshotForRun(cleanRunId).catch(() => null);
-      if (deletedRunIdsRef.current.has(cleanRunId)) return;
-      if (fresh) {
-        rememberLatestSnapshot(fresh);
-        if (fresh.config?.repository) {
-          recordRunToWorkspace(fresh.runId, fresh.config.repository);
-          switchAndOpen(fresh.config.repository);
-          return;
-        }
-      }
-      openInCurrentWorkspace();
-    })();
-  });
-
+  const handleOpenNotificationRun = useStableCallback((id: string) => handleLoadRun(id.trim(), "notification"));
   openNotificationRunRef.current = handleOpenNotificationRun;
-
-  useEffect(() => {
-    if (!pendingNotificationRun) return;
-    if (workspaceKey(config.repository) !== pendingNotificationRun.repoKey) return;
-    const { runId } = pendingNotificationRun;
-    setPendingNotificationRun(null);
-    if (!deletedRunIdsRef.current.has(runId)) {
-      handleLoadRun(runId, true);
-    }
-  }, [pendingNotificationRun, config.repository, handleLoadRun]);
 
   useEffect(() => {
     if (!isBootstrapReady) return;
@@ -2899,13 +1965,7 @@ export default function App() {
     setModal("search");
   });
 
-  const handleSelectSearchMatch = useStableCallback((match: ConversationSearchMatch) => {
-    if (match.runId === state.runId && !isPlanning && !recoveredPlanning && !loadingRunId) {
-      setSelected("");
-      return;
-    }
-    handleLoadRun(match.runId, true);
-  });
+  const handleSelectSearchMatch = useStableCallback((match: ConversationSearchMatch) => handleLoadRun(match.runId, "search"));
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -3053,7 +2113,7 @@ export default function App() {
               <UpdateBanner
                 snapshot={updater.snapshot}
                 hidden={modal === "settings"}
-                onOpenSettings={actions.openSettings}
+                onOpenSettings={actions.openUpdateSettings}
                 onInstallAndRestart={() => void updater.installAndRestart()}
                 onCancelDownload={updater.cancelDownload}
                 onRestart={() => void updater.restartApp()}
@@ -3126,7 +2186,7 @@ export default function App() {
                     state={state}
                     transcriptRunId={transcriptRunId}
                     composerDrafts={composerDrafts}
-                    activity={activities[state.runId] ?? []}
+                    activity={activity}
                     routeType={routeType}
                     initialPlanMode={
                       plannerStream.runId === state.runId && plannerStream.initialPlanMode
@@ -3207,11 +2267,12 @@ export default function App() {
                 <SettingsModal
                   key="settings-modal"
                   isOpen={true}
-                  onClose={handleCloseSettings}
+                  onClose={closeSettings}
                   config={config}
                   dataPath={dataPath}
                   envOverrides={envOverrides}
                   conversationScoped={!!state.runId}
+                  focusUpdate={settingsFocus === "updates"}
                   onSaveConfig={handleSaveConfig}
                 />
               )}

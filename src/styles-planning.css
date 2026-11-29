@@ -64,12 +64,29 @@
 .conversation-pane[data-content-width-locking] .initial-query-scroll > div {
   margin-left: 0;
   margin-right: auto;
-  animation: conversation-content-slide-left 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: conversation-content-slide-left var(--workbench-pane-duration) cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* Center toward the full-width column while the transcript keeps its split width. */
 .conversation-pane[data-content-width-locking="closing"] .initial-query-scroll > div {
   --conversation-content-end-margin-left: max(0px, calc((100% - 860px) / 2));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Let the still-narrow column travel with the pane rather than parking its
+     left edge until every card and line of text snaps to the wider layout. */
+  .workbench.right-pane-closing .conversation-pane[data-content-width-locking="closing"] .initial-query-scroll > div {
+    animation: none;
+    margin-inline: auto;
+  }
+
+  /* Fade through the single anchored reflow, not through the whole slide.
+     Only override the ready viewport's inline history reveal while locked;
+     releasing the lock lets that same opacity transition bring it back. */
+  .workbench.right-pane-closing .conversation-pane[data-content-width-locking="closing"] .initial-query-scroll.conversation-ready {
+    opacity: 0.16 !important;
+    transition: opacity 120ms ease-in calc(var(--workbench-pane-duration) - 150ms) !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -607,18 +624,7 @@
 }
 
 .compacted-expand-chevron {
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   color: var(--text-muted);
-}
-
-.compacted-expand-chevron.open {
-  transform: rotate(90deg);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .compacted-expand-chevron {
-    transition: none;
-  }
 }
 
 .compacted-icon-box {
@@ -875,17 +881,7 @@
 }
 
 .transcript-notice-chevron {
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.transcript-notice-chevron.open {
-  transform: rotate(90deg);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .transcript-notice-chevron {
-    transition: none;
-  }
+  color: var(--text-muted);
 }
 
 .transcript-notice-icon {
@@ -1186,21 +1182,7 @@ button.transcript-error-toggle {
 
 .tool-expand-chevron,
 .thinking-expand-chevron {
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   color: var(--text-muted);
-}
-
-.tool-expand-chevron.open,
-.thinking-expand-chevron.open {
-  transform: rotate(90deg);
-}
-
-@media (prefers-reduced-motion: reduce) {
-
-  .tool-expand-chevron,
-  .thinking-expand-chevron {
-    transition: none;
-  }
 }
 
 .tool-icon {
@@ -2261,11 +2243,6 @@ button.transcript-error-toggle {
 .activity-summary-chevron {
   flex-shrink: 0;
   color: var(--text-tertiary);
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.activity-summary-chevron.open {
-  transform: rotate(90deg);
 }
 
 .activity-summary-cards {

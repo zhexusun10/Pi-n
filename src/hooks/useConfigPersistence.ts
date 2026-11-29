@@ -27,8 +27,7 @@ export interface UseConfigPersistenceOptions {
   foregroundGeneration: React.MutableRefObject<number>;
   navigationPending: boolean;
   detachForeground: (repository: string) => void;
-  setComposerSnapshot: (snapshot: Snapshot) => void;
-  observeRunSnapshot: (snapshot: Snapshot) => void;
+  setComposerSnapshot: (snapshot: Snapshot) => boolean;
   snapshotModelConfig: (snapshot: Snapshot | null | undefined, repository: string) => ConversationModelConfig | null;
   setDataPath: React.Dispatch<React.SetStateAction<string>>;
   setEnvOverrides: React.Dispatch<React.SetStateAction<Record<string, string>>>;
@@ -55,7 +54,6 @@ export function useConfigPersistence({
   navigationPending,
   detachForeground,
   setComposerSnapshot,
-  observeRunSnapshot,
   snapshotModelConfig,
   setDataPath,
   setEnvOverrides,
@@ -142,7 +140,6 @@ export function useConfigPersistence({
       if (boot.snapshot?.runId === stateRunId && stateRunId) {
         if (snapshotBelongsToWorkspace(boot.snapshot, config.repository)) {
           setComposerSnapshot(boot.snapshot);
-          observeRunSnapshot(boot.snapshot);
         }
       }
       if (boot.dataPath) {
@@ -174,7 +171,6 @@ export function useConfigPersistence({
     acceptedSettingsRef,
     config.repository,
     foregroundGeneration,
-    observeRunSnapshot,
     saveConfigInOrder,
     setConfig,
     setDataPath,
@@ -243,8 +239,7 @@ export function useConfigPersistence({
     }
     const snapshot = await runtimeService.composerModels({ ...scope, settings });
     if (generation !== foregroundGeneration.current || displayedRunIdRef.current !== scope.runId) return;
-    setComposerSnapshot(snapshot);
-    observeRunSnapshot(snapshot);
+    if (!setComposerSnapshot(snapshot)) return;
     if (!scope.node) {
       setConfig((previous) => applyModelConfig(previous, snapshotModelConfig(snapshot, config.repository)));
     }
@@ -255,7 +250,6 @@ export function useConfigPersistence({
     displayedRunIdRef,
     foregroundGeneration,
     isBootstrapReady,
-    observeRunSnapshot,
     saveConfigInOrder,
     setComposerSnapshot,
     setConfig,
