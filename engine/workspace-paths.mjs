@@ -249,6 +249,11 @@ export function visibleWindowsRoots(text) {
     if (marker < 0) { result += text.slice(index); break; }
     result += text.slice(index, marker) + '.';
     index = marker + VISIBLE_ROOT.length;
+    // Keep internal spaces/brackets when the value is a path or the path is
+    // quoted. In prose, don't normalize separators in a later argument.
+    const quote = text[marker - 1];
+    const quoted = quote === '"' || quote === "'";
+    const pathValue = marker === 0 && !/[\0\r\n"'`<>?:;,&|]|\s[\\/]/.test(text.slice(index));
     while (index < text.length) {
       const character = text[index];
       // Windows treats duplicate/mixed separators as one separator; JSON
@@ -259,7 +264,8 @@ export function visibleWindowsRoots(text) {
         result += '/';
         continue;
       }
-      if (/[\s"'`<>?:;,&|()\[\]{}]/.test(character) || character === '\0') break;
+      if (/[\0\r\n"<>?:|]/.test(character) || (quoted && character === quote)) break;
+      if (!quoted && !pathValue && /[\s'`;,&()\[\]{}]/.test(character)) break;
       result += character;
       index++;
     }
@@ -538,12 +544,16 @@ export function createWorkspacePaths(
   // instead of the model-visible `./...` spelling.
   const projects = [...new Set(projectRoots.flatMap(variants))].sort((a, b) => b.length - a.length);
   const boundary = c => c === undefined || /[\s\\/"'`<>:;,&|()\[\]{}]/.test(c);
-  function replaceable(text, at, length) {
-    const after = at + length;
+  const encodedSeparator = /^%(?:2f|5c)/i;
+  function replaceable(text, at, alias, { rootSeparator, targetSeparator }) {
+    const after = at + alias.length;
     const next = text[after];
+    // A drive alias such as /c/ is not a new path inside D:/c/ or //c/share.
+    if (rootSeparator && /^[\\/]/.test(alias) && /[:\\/]/.test(text[at - 1] ?? '')) return false;
     const end = (boundary(next) && (next !== '\\' || process.platform === 'win32')) || (next === '.' && (text[after + 1] === undefined || /\s/.test(text[after + 1])));
     return (at === 0 || boundary(text[at - 1]) || text[at - 1] === '=' || text[at - 1] === '\\')
-      && (end || text.slice(after, after + 3).toLowerCase() === '%2f' || text.slice(after, after + 2) === '\\/');
+      && (rootSeparator || end || text.slice(after, after + 3).toLowerCase() === '%2f'
+        || (targetSeparator && encodedSeparator.test(text.slice(after, after + 3))) || text.startsWith('\\/', after));
   }
   const spellings = [
     { plain: true, encode: value => value },
@@ -561,9 +571,14 @@ export function createWorkspacePaths(
   ];
   // Plain filesystem paths are presented relative to the project root. Keep
   // structured URI encodings valid; do not turn file URLs into file://./... .
-  const encodeAliases = list => [...new Map(list.flatMap(alias => spellings.map(spelling => [
-    spelling.encode(alias), spelling.plain ? (process.platform === 'win32' ? VISIBLE_ROOT : '.') : spelling.encode(base),
-  ])).reverse()).entries()].sort(([a], [b]) => b.length - a.length);
+  const winRoot = value => process.platform === 'win32' && /[\\/]$/.test(value);
+  const lastSeparator = value => value.match(/(?:[\\/]|%2f|%5c)$/i)?.[0];
+  const encodeAliases = list => [...new Map(list.flatMap(alias => spellings.map(({ encode, plain }) => {
+    const from = encode(alias);
+    const target = plain ? (process.platform === 'win32' ? VISIBLE_ROOT : '.') : encode(base);
+    return [from, { target, rootSeparator: winRoot(alias) && lastSeparator(from),
+      targetSeparator: !plain && winRoot(base) && lastSeparator(target) }];
+  })).reverse()).entries()].sort(([a], [b]) => b.length - a.length);
   const activePrefixes = [...new Set(activeRoots.flatMap(variants))].sort((a, b) => b.length - a.length);
   const workspaceReplacements = encodeAliases(
     [...new Set([...activePrefixes, ...allWorkspaces.slice(activeRoots.length).flatMap(variants)])]
@@ -602,11 +617,25 @@ export function createWorkspacePaths(
   const visible = text => {
     if (typeof text !== 'string') return text;
     const mapped = text.replace(visiblePattern, (alias, at) => {
-      if (!replaceable(text, at, alias.length)) return alias;
-      if (visibleExact.has(alias)) return visibleExact.get(alias);
-      return workspaceLookup.get(foldPath(alias, workspaceCaseInsensitive))
-        ?? sourceLookup.get(foldPath(alias, sourceCaseInsensitive))
-        ?? alias;
+      const match = visibleExact.get(alias) ?? workspaceLookup.get(foldPath(alias, workspaceCaseInsensitive))
+        ?? sourceLookup.get(foldPath(alias, sourceCaseInsensitive));
+      if (!match || !replaceable(text, at, alias, match)) return alias;
+      const { target, rootSeparator, targetSeparator } = match;
+      const after = at + alias.length;
+      // Join exactly once: a volume root consumes the separator before its
+      // child, whereas an ordinary workspace prefix leaves it in the suffix.
+      if (rootSeparator || targetSeparator) {
+        const next = text[after];
+        if (next === '/' || next === '\\' || (target !== VISIBLE_ROOT && encodedSeparator.test(text.slice(after, after + 3)))) {
+          return targetSeparator ? target.slice(0, -targetSeparator.length) : target;
+        }
+        const before = text[at - 1];
+        const quoted = before === '"' || before === "'";
+        if (rootSeparator && !targetSeparator && next && (quoted ? next !== before : !/[\s"'`<>|]/.test(next))) {
+          return target + (target === VISIBLE_ROOT ? '/' : rootSeparator);
+        }
+      }
+      return target;
     });
     return process.platform === 'win32' ? visibleWindowsRoots(mapped) : mapped;
   };

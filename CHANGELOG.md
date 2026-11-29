@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show a checkmark next to each model's remembered thinking level in the composer submenu, even before switching to that model.
 - Show net Direct changes for continuously observed edits, including sparse changes, reversions and temporary files. Flag incomplete coverage when a script or concurrent write prevents attribution.
 - Keep failed Direct `write` and `edit` calls out of file-change summaries and diffs, including later net patches on the same file. Preserve the observed changes from completed commands within a failed Bash call.
+- Display children of Windows drive-root projects as `./…` for native, extended and Git Bash paths. Preserve a single separator when mapping file URLs to or from a drive root.
 - Keep quoted Bash operands that resolve outside the project unchanged, including Windows paths with spaces before `..`. Distinguish quoted brackets from shell globs and skip root comparisons for ordinary command arguments.
 - Match conversation receipts by request ID before matching repeated instructions by text.
 

@@ -484,7 +484,7 @@ test('Git Bash expands native Windows globs in the active workspace', { skip: pr
   }
 });
 
-test('drive-root source mappings keep separators in glob paths and file URLs', { skip: process.platform !== 'win32' }, () => {
+test('drive-root mappings preserve child separators in commands, displayed paths and URIs', { skip: process.platform !== 'win32' }, () => {
   const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-drive-root-')));
   try {
     const workspace = join(project, 'workspace');
@@ -497,6 +497,27 @@ test('drive-root source mappings keep separators in glob paths and file URLs', {
     const msysDrive = `/${driveRoot[0].toLowerCase()}`;
     assert.equal(paths.command(`cat ${msysDrive}`), `cat '${active}'`);
     assert.equal(paths.command(`cat ${msysDrive}/${glob}`), `cat '${active}/'${glob}`);
+    const relative = 'Program Files/[工具]/notes.txt';
+    const child = join(driveRoot, relative);
+    const nested = join(workspace, relative);
+    for (const spelling of [child, `${driveRoot[0].toLowerCase()}:/${relative}`,
+      JSON.stringify(child).slice(1, -1), `\\\\?\\${child}`, `${msysDrive}/${relative}`, `/cygdrive${msysDrive}/${relative}`]) {
+      assert.equal(paths.visible(`path="${spelling}"`), `path="./${relative}"`);
+    }
+    assert.equal(paths.visible(child), `./${relative}`);
+    assert.equal(paths.visible(`${driveRoot}%5Cfolder`), './%5Cfolder'); // literal name, not an encoded separator
+    assert.equal(paths.visible(`"${driveRoot}&folder"`), '"./&folder"');
+    assert.equal(paths.visible(driveRoot), '.');
+    const other = driveRoot[0].toUpperCase() === 'D' ? 'E' : 'D';
+    for (const external of [`${other}:${msysDrive}/file`, `file:///${other}:${msysDrive}/file`, `/${msysDrive}/share/file`, `${driveRoot[0]}:relative`]) {
+      assert.equal(paths.visible(external), external);
+    }
+    const reversed = createWorkspacePaths(driveRoot, workspace);
+    for (const encode of [value => pathToFileURL(value).href, encodeURIComponent]) {
+      assert.equal(paths.visible(encode(nested)), encode(child));
+      assert.equal(paths.visible(encode(child)), encode(child));
+      assert.equal(reversed.visible(encode(child)), encode(nested));
+    }
     const target = join(workspace, suffix, 'sample.txt');
     assert.equal(paths.command(`cat ${pathToFileURL(join(project, 'sample.txt')).href}`),
       `cat ${pathToFileURL(target).href}`);
