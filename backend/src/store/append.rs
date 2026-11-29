@@ -108,6 +108,18 @@ impl Store {
             let repository = state.config.as_ref().map_or("", |config| config.repository.as_str());
             if let EventKind::Started { execution, .. } = &event.kind {
                 crate::file_changes::record_execution_start(&state.run_id, execution, repository);
+                // Shared Graph workers have per-tool evidence. A workspace-wide
+                // comparison would assign concurrent edits to every worker.
+                if state.isolated_workspaces != Some(false)
+                    || state.plan_type.as_deref() == Some("serial")
+                {
+                    crate::file_changes::record_direct_snapshot_start(
+                        &state.run_id,
+                        execution,
+                        repository,
+                        self.connection.path().and_then(|path| Path::new(path).parent()),
+                    );
+                }
             }
             if matches!(
                 event.kind,

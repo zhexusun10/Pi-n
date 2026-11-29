@@ -825,8 +825,15 @@ fn extract_tool_op(
 pub struct TranscriptDiffAccumulator {
     target_path: String,
     committed: Vec<TranscriptOp>,
-    has_measured_change: bool,
+    has_measured_observation: bool,
     measured_from: Option<(String, usize)>,
+    running_bash: Option<RunningBashCoverage>,
+}
+
+#[derive(Default)]
+struct RunningBashCoverage {
+    pending: HashSet<String>,
+    missing: bool,
 }
 
 impl TranscriptDiffAccumulator {
@@ -834,8 +841,56 @@ impl TranscriptDiffAccumulator {
         Self {
             target_path: target_path.into(),
             committed: Vec::new(),
-            has_measured_change: false,
+            has_measured_observation: false,
             measured_from: None,
+            running_bash: None,
+        }
+    }
+
+    pub(crate) fn new_running_direct(target_path: &str) -> Self {
+        Self {
+            running_bash: Some(RunningBashCoverage::default()),
+            ..Self::new(target_path)
+        }
+    }
+
+    fn track_bash_coverage(&mut self, event: &serde_json::Value, worktree: &str, repository: &str) {
+        let Some(coverage) = self.running_bash.as_mut().filter(|coverage| !coverage.missing)
+        else {
+            return;
+        };
+        let id = event["toolCallId"].as_str().unwrap_or_default();
+        let names_target = || {
+            event["toolName"] == "bash"
+                && event["args"]["command"].as_str().is_some_and(|command| {
+                    super::parse_bash_command_changes(command, worktree, repository, "", "")
+                        .items
+                        .iter()
+                        .flat_map(|item| {
+                            std::iter::once(item.path.as_str()).chain(item.old_path.as_deref())
+                        })
+                        .any(|path| {
+                            self.target_path == path
+                                || self.target_path.strip_prefix(path)
+                                    .is_some_and(|rest| rest.starts_with('/'))
+                        })
+                })
+        };
+        match event["type"].as_str() {
+            Some("tool_execution_start" | "tool_execution_update") => {
+                if !id.is_empty() && !coverage.pending.contains(id) && names_target() {
+                    coverage.pending.insert(id.to_owned());
+                }
+            }
+            Some("tool_execution_end") => {
+                let named_in_start = coverage.pending.remove(id);
+                let measured = event.get(super::operations::FIELD)
+                    .and_then(|paths| paths.get(&self.target_path))
+                    .is_some();
+                coverage.missing = !measured && (named_in_start || names_target());
+            }
+            Some("pi_n_process_exited") => coverage.pending.clear(),
+            _ => {}
         }
     }
 
@@ -874,6 +929,7 @@ impl TranscriptDiffAccumulator {
             let Some(event_type) = event["type"].as_str() else {
                 continue;
             };
+            self.track_bash_coverage(&event, worktree, repository);
 
             match event_type {
                 "tool_execution_start" | "tool_execution_update" => {
@@ -921,9 +977,7 @@ impl TranscriptDiffAccumulator {
                     }
                     if let Some(measured) = super::operations::read_path(&event, &self.target_path) {
                         pending_ops.remove(id);
-                        if let Some(change) = measured {
-                            self.push_measured(id, change);
-                        }
+                        self.push_measured(id, measured);
                         continue;
                     }
                     let exit_code = event["result"]["details"]["exitCode"].as_i64();
@@ -1014,8 +1068,9 @@ impl TranscriptDiffAccumulator {
         }
     }
 
-    fn push_measured(&mut self, id: &str, change: super::operations::Change) {
-        self.has_measured_change = true;
+    fn push_measured(&mut self, id: &str, change: Option<super::operations::Change>) {
+        self.has_measured_observation = true;
+        let Some(change) = change else { return };
         let index = self.committed.len();
         let continuing = self
             .measured_from
@@ -1050,23 +1105,41 @@ impl TranscriptDiffAccumulator {
     }
 
     /// Tail records can supersede a net patch from the initial transcript page.
-    pub(crate) fn feed_measured_line(&mut self, line: &str) {
-        if !line.contains(super::operations::FIELD) {
+    pub(crate) fn feed_measured_line(&mut self, line: &str, worktree: &str, repository: &str) {
+        let has_measurement = line.contains(super::operations::FIELD);
+        let track_coverage = self.running_bash.as_ref().is_some_and(|coverage| !coverage.missing);
+        let coverage_event = track_coverage
+            && (line.contains("\"tool_execution_") || line.contains("\"pi_n_process_exited\""));
+        if !has_measurement && !coverage_event {
             return;
         }
         let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
             return;
         };
+        self.track_bash_coverage(&event, worktree, repository);
         if event["type"] != "tool_execution_end" {
             return;
         }
-        if let Some(Some(change)) = super::operations::read_path(&event, &self.target_path) {
+        if let Some(change) = super::operations::read_path(&event, &self.target_path) {
             self.push_measured(event["toolCallId"].as_str().unwrap_or_default(), change);
         }
     }
 
     pub(crate) fn finish_measured(self, max_lines: usize) -> Option<ParsedFileDiff> {
-        self.has_measured_change.then(|| self.finish(max_lines)).flatten()
+        if !self.has_measured_observation {
+            return None;
+        }
+        // An observed no-op or revert can suppress the live diff only when
+        // settled Bash calls that name this path also have observations.
+        let missing = self.running_bash.as_ref().is_some_and(|coverage| coverage.missing);
+        self.finish(max_lines)
+            .map(|mut patch| {
+                // Keep measured lines, but do not present them as the full
+                // change when a later command went unmeasured.
+                patch.partial |= missing && !patch.snapshot_unavailable;
+                patch
+            })
+            .or_else(|| (!missing).then(ParsedFileDiff::default))
     }
 
     pub fn finish(self, max_lines: usize) -> Option<ParsedFileDiff> {

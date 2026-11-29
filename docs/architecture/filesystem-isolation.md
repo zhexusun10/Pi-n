@@ -81,7 +81,7 @@ src/app.ts
 reports/result.json
 ```
 
-Use real host absolute paths for external resources. Within a Graph node, relative paths resolve from its workspace. `cd` and `../` retain native shell semantics; `../shared` is not automatically redirected to a source-project sibling. An absolute Bash operand that resolves outside the project also keeps its original spelling, including when a directory before `..` contains quoted spaces. Prepare a suitable directory layout or use an explicit external path.
+Use real host absolute paths for external resources. Within a Graph node, relative paths resolve from its workspace. `cd` and `../` retain native shell semantics; `../shared` is not automatically redirected to a source-project sibling. An absolute Bash operand whose normalized path is outside the project keeps its original spelling, including when a directory before `..` contains quoted spaces. A similar directory name such as `/project backup` does not match `/project`. Prepare a suitable directory layout or use an explicit external path.
 
 Model-visible paths use `/` separators on every host, including Windows, so the same relative path works in Bash and the file tools. Windows drive, UNC, `/c/...`, extended-length and case variants are accepted at tool boundaries and normalized for comparison. If the project itself is a drive root, `C:\Folder\file` is displayed as `./Folder/file`; file URLs remain absolute URLs. Heredoc bodies preserve their literal contents, including `file://` URLs. Path mapping resumes after the closing delimiter. Inside remote/container commands, use project-relative paths or an explicit external path.
 
@@ -89,10 +89,10 @@ Model-visible paths use `/` separators on every host, including Windows, so the 
 
 - `read`, `write`, and `edit` adapt recognized source-project path prefixes to the current node repository.
 - No project or role registers separate `ls`, `find` or `grep` tools; listing and search run inside Bash with its own command adaptation.
-- Graph Bash adapts recognized complete project-path literals: common arguments, assignments, options, escaped spaces, redirects, glob patterns, command substitutions, and literal nested `sh/bash/zsh/dash -c` commands.
-- Bash does not implicitly enable `set -e` or `pipefail` or change the caller's argument object.
-- File write content, edit replacement content, and existing script files are not rewritten.
-- Ordinary physical node paths in model-visible results are normalized to `.` or `./...`; structured file URLs/URIs retain valid source-project addresses.
+- Graph Bash adapts recognized complete project-path literals: common arguments, assignments, options, escaped spaces, redirects, glob patterns, command substitutions, and literal nested `sh/bash/zsh/dash -c` commands. It preserves the named suffix (including Windows junction names) and a trailing slash, which can affect commands such as `rsync`.
+- A complete local file URL is parsed and decoded before matching the source root, including literal URL arguments inside command substitutions. Mapping preserves the query, fragment, and their shell quoting. A bare `?` still has Bash glob semantics; quote a URL containing shell metacharacters when passing it as data.
+- Bash does not implicitly enable `set -e` or `pipefail` or change the caller's argument object. Path display never rewrites tool-call blocks, including live calls, saved arguments, and replay. Only the tool adapter maps the file path or command operands at execution time. File write content, edit replacement content, and existing script files are not rewritten.
+- Ordinary physical node paths in model-visible results are normalized to `.` or `./...`; structured file URLs/URIs retain valid source-project addresses. Normalization of unstructured output is best effort.
 
 | Example | Behavior in a Graph node |
 | --- | --- |

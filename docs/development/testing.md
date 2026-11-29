@@ -118,6 +118,7 @@ Pass `-- --list` to any `test:*` script to inspect its commands without executin
 | `test:filesystem` | Native ACLs, path identity, symlinks, and snapshot integrity (Rust/Git). |
 | `test:prewarm`, `test:merger`, `test:bindings` | Prewarm acceptance; Git composition/publication; project bindings/routing. |
 | `test:environment`, `test:environment:acceptance`, `test:environment-chain` | Native environment admission/lifecycle (Python 3.11+, Git, Bash, platform boundary; Windows accepts `PI_N_ENV_TEST_PARENT`; offline Conda/ML opt-in via `PI_N_ENV_TEST_{CONDA,ML}_MANIFEST`). |
+| [`test:graph-workspace`](../../scripts/graph-workspace-acceptance.test.mjs) | One private Graph path acceptance on Linux/macOS/Windows: adaptive launch, Planner switch, then pause/restart/resume against the same slot and session. Uses pinned Pi, Git/Bash, the native launcher, and scripted loopback responses only. If the production backend is already built, run the test file directly with `node --test`. |
 | `test:hardening`, `test:windows-native`, `test:macos-browser`, `test:concurrent`, `test:conversation-acceptance` | Production HTTP/filesystem hardening, OS-specific acceptance, HTTP concurrency, and [conversation-log acceptance](conversation-logs.md#acceptance-prerequisites). |
 | `test:build-cache`, `test:release`, `test:desktop` | Temporary target isolation; release/updater/signing contracts; Tauri v2 desktop shell suite. |
 

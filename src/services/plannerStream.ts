@@ -10,7 +10,8 @@ import {
   resetNoticeCacheTracking,
   type NoticeTrackerState,
 } from "./transcriptNotices";
-import { upsertToolCall } from "./toolCallUpdates";
+import { upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
+import { settledFileActivity } from "./fileChangeActivity";
 import { appendItemDelta } from "./transcriptUpdates";
 import { extensionErrorText } from "./extensionErrors";
 
@@ -299,15 +300,20 @@ export function applyPlannerToolExecutionEnd(
   truncated: boolean,
   args: Record<string, any>,
 ): PlannerStreamState {
-  const updateTool = (t: TranscriptItem): TranscriptItem => ({
-    ...t,
-    result: resText,
-    exitCode,
-    truncated,
-    durationMs: typeof pEvent.durationMs === "number" ? pEvent.durationMs : t.durationMs,
-    isError: isErr,
-    status: isErr ? "error" : "success",
-  });
+  const updateTool = (t: TranscriptItem): TranscriptItem => {
+    const toolName = toolNameUpdate(t.toolName, pEvent.toolName);
+    return {
+      ...t,
+      toolName,
+      ...settledFileActivity(t, toolName, pEvent, pEvent.result?.details?.piNCreatedFile, isErr),
+      result: resText,
+      exitCode,
+      truncated,
+      durationMs: typeof pEvent.durationMs === "number" ? pEvent.durationMs : t.durationMs,
+      isError: isErr,
+      status: isErr ? "error" : "success",
+    };
+  };
 
   let nextItems = prev.items.slice();
   let index = pEvent.toolCallId

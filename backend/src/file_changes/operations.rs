@@ -21,19 +21,19 @@ const MAX_PENDING_TOOLS: usize = 8;
 const MAX_PATCH_BYTES_PER_TOOL: usize = 64 * 1024;
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Change {
+pub(super) struct Change<P = file_diff::ParsedFileDiff> {
     pub item: FileChangeItem,
-    pub patch: Option<file_diff::ParsedFileDiff>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub net: Option<NetChange>,
+    pub patch: Option<P>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net: Option<NetChange<P>>,
 }
 
 /// The first tool ID ties a replacement to the same continuous sequence on replay.
 #[derive(Serialize, Deserialize)]
-pub(super) struct NetChange {
+pub(super) struct NetChange<P = file_diff::ParsedFileDiff> {
     pub first: String,
     pub item: Option<FileChangeItem>,
-    pub patch: Option<file_diff::ParsedFileDiff>,
+    pub patch: Option<P>,
 }
 
 struct Origin {
@@ -42,7 +42,7 @@ struct Origin {
     last_oid: Option<String>,
 }
 
-fn bounded_patch(
+pub(super) fn bounded_patch(
     patch: file_diff::ParsedFileDiff,
     remaining: &mut usize,
 ) -> Option<file_diff::ParsedFileDiff> {
@@ -53,7 +53,7 @@ fn bounded_patch(
 
 /// A missing path had no usable observation. A null value means that the
 /// path has no independent change, including a source paired with its move target.
-pub(super) type Observations = BTreeMap<String, Option<Change>>;
+pub(super) type Observations<P = file_diff::ParsedFileDiff> = BTreeMap<String, Option<Change<P>>>;
 
 type Paths = BTreeMap<String, (FileChangeItem, Option<OperationFileSnapshot>)>;
 // Only changed files retain bytes until tool_execution_end. Both halves of
@@ -64,6 +64,8 @@ type SampledPaths = BTreeMap<String, Option<Sample>>;
 #[derive(Default)]
 struct PendingEvidence {
     paths: Paths,
+    removals: BTreeMap<String, OperationFileSnapshot>,
+    removal_dirs: Vec<String>,
     renames: Vec<(String, String)>,
     incomplete: bool,
 }
@@ -78,16 +80,20 @@ pub(crate) struct ToolEvidence {
 }
 
 fn probe(root: &Path, path: &str, budget: &mut usize) -> Option<OperationFileSnapshot> {
+    probe_with_limit(root, path, budget, MAX_OPERATION_SNAPSHOT_FILE_BYTES)
+}
+
+pub(super) fn probe_with_limit(
+    root: &Path,
+    path: &str,
+    budget: &mut usize,
+    file_limit: u64,
+) -> Option<OperationFileSnapshot> {
     file_diff::validate_relative_diff_path(path).ok()?;
     // Reject symlinked descendants and special files before opening anything.
     let Some(target) = crate::path_safety::real_child_path(root, &root.join(path), true).ok()?
     else {
-        return Some(OperationFileSnapshot {
-            exists: false,
-            file_len: None,
-            fingerprint: None,
-            bytes: Some(Vec::new()),
-        });
+        return Some(missing_file());
     };
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -96,15 +102,19 @@ fn probe(root: &Path, path: &str, budget: &mut usize) -> Option<OperationFileSna
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(target).ok()?;
+    let mut file = options.open(target).ok()?;
     let meta = file.metadata().ok()?;
-    let limit = MAX_OPERATION_SNAPSHOT_FILE_BYTES.min(*budget as u64);
+    let limit = file_limit.min(*budget as u64);
     if !meta.is_file() || meta.len() > limit {
         return None;
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > limit {
+    (&mut file).take(limit + 1).read_to_end(&mut bytes).ok()?;
+    let after = file.metadata().ok()?;
+    if bytes.len() as u64 != meta.len()
+        || after.len() != meta.len()
+        || after.modified().ok()? != meta.modified().ok()?
+    {
         return None;
     }
     *budget -= bytes.len();
@@ -116,78 +126,66 @@ fn probe(root: &Path, path: &str, budget: &mut usize) -> Option<OperationFileSna
     })
 }
 
+fn missing_file() -> OperationFileSnapshot {
+    OperationFileSnapshot {
+        exists: false,
+        file_len: None,
+        fingerprint: None,
+        bytes: Some(Vec::new()),
+    }
+}
+
+fn simple_shell_program(command: &str) -> Option<&str> {
+    if command.contains(['$', '`', ';', '|', '&', '(', ')', '\n']) {
+        return None;
+    }
+    command
+        .trim_start_matches(super::bash_candidates::is_shell_blank)
+        .split(|c| super::bash_candidates::is_shell_blank(c) || matches!(c, '<' | '>'))
+        .next()
+}
+
+// A path lead is not proof that it covers every output. Scripts, formatters
+// and backup-producing options can also write files absent from the command.
+fn covers_shell_writes(command: &str, scan: &super::BashChanges) -> bool {
+    let Some(program) = simple_shell_program(command).filter(|_| !scan.unresolved_write) else {
+        return false;
+    };
+    matches!(program, "pwd" | "echo" | "printf" | "ls" | "cat" | "true" | "false")
+        || (!scan.items.is_empty()
+            && matches!(program, "rm" | "unlink" | "tee" | "touch" | "cp" | "mv"))
+}
+
 impl ToolEvidence {
     pub(crate) fn begin(&mut self, root: &Path, id: &str, tool: &str, args: &Value) {
-        if self.pending.len() + self.finished.len() >= MAX_PENDING_TOOLS
-            || self.pending.contains_key(id)
-            || self.finished.contains_key(id)
-        {
+        if self.pending.contains_key(id) || self.finished.contains_key(id) {
+            return;
+        }
+        let alone = self.pending.is_empty();
+        for pending in self.pending.values_mut() {
+            // A second tool can delete an expanded path without naming it.
+            pending.removals.clear();
+            pending.removal_dirs.clear();
+        }
+        if self.pending.len() + self.finished.len() >= MAX_PENDING_TOOLS {
             return;
         }
         let worktree = root.to_string_lossy();
-        let items = build_tool_change_items(
-            tool,
-            args,
-            &Default::default(),
-            &worktree,
-            &worktree,
-            "",
-            "",
-        );
-        // Only literal single-command forms can establish complete shell coverage.
-        // Arbitrary scripts and expansions can write paths absent from their arguments.
-        let command = args["command"].as_str().unwrap_or_default();
-        let literal = !command.bytes().any(|byte| {
-            matches!(byte, b'$' | b'`' | b';' | b'|' | b'&' | b'(' | b')' | b'\n')
-        });
-        let simple = matches!(
-            command.split_ascii_whitespace().next(),
-            Some(
-                "pwd"
-                    | "echo"
-                    | "printf"
-                    | "ls"
-                    | "cat"
-                    | "true"
-                    | "false"
-                    | "rm"
-                    | "unlink"
-                    | "mv"
-                    | "touch"
-                    | "tee"
-                    | "sed"
-                    | "gsed"
-                    | "perl"
-                    | "cp"
-                    | "install"
-                    | "rsync"
-                    | "dd"
-                    | "prettier"
-                    | "eslint"
-                    | "stylelint"
-                    | "biome"
-                    | "gofmt"
-                    | "rustfmt"
-                    | "black"
-                    | "ruff"
-                    | "isort"
-            )
-        );
-        let mut before = PendingEvidence {
-            incomplete: tool == "bash" && !(literal && simple)
-                || tool != "bash" && items.is_empty(),
-            ..Default::default()
+        let mut removal_command = None;
+        let (items, incomplete) = if tool == "bash" {
+            let command = args["command"].as_str().unwrap_or_default();
+            if alone && simple_shell_program(command) == Some("rm") {
+                removal_command = Some(command);
+            }
+            let scan = super::parse_bash_command_changes(command, &worktree, &worktree, "", "");
+            let incomplete = !covers_shell_writes(command, &scan);
+            (scan.items, incomplete)
+        } else {
+            let items = build_tool_change_items(tool, args, &Default::default(), &worktree, &worktree, "", "");
+            let incomplete = items.is_empty();
+            (items, incomplete)
         };
-        // Unresolved shell operands (including directories and flags) can lack a sample.
-        if tool == "bash"
-            && items.is_empty()
-            && matches!(
-                command.split_ascii_whitespace().next(),
-                Some("rm" | "unlink" | "mv" | "tee" | "touch")
-            )
-        {
-            before.incomplete = true;
-        }
+        let mut before = PendingEvidence { incomplete, ..Default::default() };
         let mut budget = MAX_OPERATION_SNAPSHOT_BYTES;
         for item in items {
             if item.status == "renamed" {
@@ -211,6 +209,29 @@ impl ToolEvidence {
         }
         before.incomplete |= before.paths.len() >= MAX_OPERATION_SNAPSHOT_PATHS
             || before.paths.values().any(|(_, s)| s.is_none());
+        if let Some(command) = removal_command {
+            let discovered = super::bash_removals::discover(root, command, &worktree);
+            let mut all_sampled = true;
+            for path in discovered.files {
+                if let Some((_, sample)) = before.paths.get(&path) {
+                    all_sampled &= sample.is_some();
+                    continue;
+                }
+                if before.paths.len() + before.removals.len() >= MAX_OPERATION_SNAPSHOT_PATHS {
+                    all_sampled = false;
+                    break;
+                }
+                if let Some(sample) = probe(root, &path, &mut budget).filter(|sample| sample.exists) {
+                    before.removals.insert(path, sample);
+                } else {
+                    all_sampled = false;
+                }
+            }
+            // Replace directory placeholders after capturing every discovered leaf.
+            if all_sampled {
+                before.removal_dirs = discovered.covered_dirs;
+            }
+        }
         self.pending.insert(id.to_owned(), before);
     }
 
@@ -299,6 +320,27 @@ impl ToolEvidence {
                 || before.exists != after.exists
                 || before.bytes != after.bytes;
             result.insert(path, changed.then_some((item, before, after)));
+        }
+        let mut all_checked = true;
+        for (path, old) in before.removals {
+            match crate::path_safety::real_child_path(root, &root.join(&path), true) {
+                Ok(None) => {
+                    let item = super::path_change_item(path.clone(), None, "deleted", "", "");
+                    result.insert(path, Some((item, old, missing_file())));
+                }
+                Ok(Some(_)) => {}
+                Err(_) => all_checked = false,
+            }
+        }
+        if all_checked {
+            for dir in before.removal_dirs {
+                // Keep baseline verification available for a replaced directory.
+                if crate::path_safety::real_child_path(root, &root.join(&dir), false)
+                    .is_ok_and(|path| path.is_none())
+                {
+                    result.entry(dir).or_insert(None);
+                }
+            }
         }
         if !result.is_empty() {
             self.finished.insert(id.to_owned(), result);
@@ -409,15 +451,46 @@ impl ToolEvidence {
     }
 }
 
-pub(super) fn read(event: &Value) -> Observations {
+/// Project the tool-local row metadata without traversing patch bodies. Keep
+/// null observations so a mixed result stays distinct from one path creation.
+pub(crate) fn compact_file_changes(event: &serde_json::Map<String, Value>) -> Option<Vec<Value>> {
+    let evidence = event.get(FIELD)?.as_object()?;
+    Some(
+        evidence
+            .iter()
+            .map(|(path, change)| {
+                let Some(item) = change.get("item").and_then(Value::as_object) else {
+                    return Value::Null;
+                };
+                let mut compact = serde_json::Map::new();
+                compact.insert(
+                    "path".into(),
+                    item.get("path")
+                        .cloned()
+                        .unwrap_or_else(|| Value::String(path.clone())),
+                );
+                for key in ["oldPath", "status", "additions", "deletions", "source", "contentVersion"] {
+                    if let Some(value) = item.get(key) {
+                        compact.insert(key.into(), value.clone());
+                    }
+                }
+                Value::Object(compact)
+            })
+            .collect(),
+    )
+}
+
+/// Summary replay only needs the item counts and net-change identity. Skip
+/// both patch bodies instead of cloning and rebuilding their line arrays.
+pub(super) fn read_summary(event: &Value) -> Observations<serde::de::IgnoredAny> {
     event
         .get(FIELD)
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .and_then(|value| Observations::deserialize(value).ok())
         .unwrap_or_default()
 }
 
 pub(super) fn read_path(event: &Value, path: &str) -> Option<Option<Change>> {
-    serde_json::from_value(event.get(FIELD)?.get(path)?.clone()).ok()
+    Option::<Change>::deserialize(event.get(FIELD)?.get(path)?).ok()
 }
 
 pub(super) fn attach_owners(

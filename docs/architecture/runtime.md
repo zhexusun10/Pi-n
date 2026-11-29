@@ -530,6 +530,10 @@ producer-side truncation.
 
 ### Summaries and file changes
 
+The complete file-change attribution and diff design is documented in
+[file-change-review.md](file-change-review.md). This section records the
+runtime and API contracts that the implementation follows.
+
 The sidebar uses backend-owned conversation summaries, prewarmed without
 transcripts or runtime locks. Settled cards do not require snapshots; live work
 remains watched. Browser caches are rendering hints, and failed reads must not
@@ -588,21 +592,64 @@ execution retains up to 64 first-touch samples totaling 2 MiB. When the next
 before-image matches the last observed content and existence, the panel can
 show the net change since first touch, including an empty result after a revert.
 The log retains the individual tool patch as well. An opaque script, a sampling
-gap, or a break in continuity can leave the summary incomplete. The panel
-labels this state even when there are zero confirmed paths. Older transcripts
-retain the evidence captured at the time. The sampler checks both
+gap, or a break in continuity can leave the summary incomplete. A command such
+as `rm named.txt *.log` samples named files and scoped matches for a simple
+unquoted filename glob. Absolute globs can select files at the workspace root.
+A standalone `rm -r path` samples regular files under the named directory.
+Discovery is bounded to 256 directory entries and uses
+the existing file and byte budgets. Expanded samples report files that
+vanished, skip linked paths, and are discarded if tool calls overlap. Coverage
+remains incomplete for these commands. Formatters that can discover additional
+files also receive this label. On Windows, Bash operands and `cd` targets accept both
+`/c/...` and `/cygdrive/c/...` drive spellings, and Git Bash can escape spaces
+in relative filenames. The sampler recognizes stdout and stderr redirects
+with or without blanks around the operator and resolves them separately from
+command operands. Unicode whitespace stays part of an unquoted filename.
+After a simple `cd` fallback joined by `||`, the sampler considers both
+possible directories and flags incomplete coverage. The panel labels
+incomplete coverage even when there are zero confirmed paths. Older
+transcripts retain the evidence captured at the time. The sampler checks both
 ends of a named move and records the source path with the target's patch.
 Matching samples suppress command-text leads. Failed Bash calls keep observed
 changes made before the failure. Failed `write` and `edit` calls are excluded:
 only accepted tool results advance the net-change baseline, even when later
-samples arrive before the earlier results.
+samples arrive before the earlier results. During execution, a preview backed by
+these measurements includes settled calls. A measured no-op or revert can
+produce an empty preview even if the user's file has uncommitted content. If a
+settled Bash call names the file and its measurement is missing, the preview
+can use the working-tree diff.
 The sampler covers up to 64 paths and 2 MiB per sample, with 64 KiB reserved
 for each tool's patch.
 Overlapping calls on the same path, directories, and files outside the budget
 fall back to the existing baseline verifier. Older logs retain their parser
 and Git fallback.
 
-Source-direct work records the real or shadow `HEAD` and the paths Git reports
+For single-writer Direct executions in a Git checkout, the Changes panel compares
+start and finish trees built with a private in-memory Git index and object
+store. The start tree includes existing uncommitted contents. Both the file
+list and saved previews come from the same tree pair, so files written by
+scripts or formatters can appear without a path in the tool call. The panel
+notes that edits saved by the user during execution can appear in the
+comparison. Graph workers sharing a source checkout use tool evidence and
+Git verification for their individual file lists.
+
+Capture covers regular files in the selected directory. It uses Git's tracked
+and non-ignored untracked paths, with the screen's generated-artifact exclusions
+for untracked paths. Each capture has a two-second budget, a 4,096-file cap, a
+2 MiB per-file limit, and a 16 MiB content cap. An oversized or unreadable file
+leaves a gap for that path. When the file-count cap is reached, the remaining
+paths in sorted order are also outside coverage. The panel compares paths
+covered by both snapshots and marks the result incomplete when either capture
+skips paths. Git also lists ignored untracked paths at both boundaries. A path
+that crosses the ignore boundary has unknown contents on the ignored side and
+uses available tool and Git evidence. This includes ignore rules inherited
+from parent directories. A timeout or failed Git inventory falls back to tool
+and Git evidence for the execution. The tree objects are released after
+settlement. The sidecar saves the resulting rows and up to 512 KiB of previews.
+Files whose patches exceed that budget retain their counts and show an
+unavailable preview.
+
+Source-direct work also records the real or shadow `HEAD` and the paths Git reports
 as dirty when the execution starts. The baseline records individual untracked
 files so one existing untracked file does not exclude its siblings. Dirty paths
 are relative to the selected workspace, including when it is a subdirectory of
@@ -621,9 +668,10 @@ Direct executions save up to 32 Bash diff previews and 512 KiB per execution
 at settlement for paths with a usable starting baseline. These previews include
 changes committed during the execution and edits left in the working tree.
 Completed Direct sessions show each selected execution's saved patch or tool
-transcript patch in execution order. For long transcripts, a paged read recovers
-measured patches beyond the initial transcript window. If a known change lacks
-a patch, the preview marks the result as partial and displays any available
+transcript patch in execution order. For long transcripts, a paged read carries
+a split record across the prefix boundary and recovers measured patches beyond
+it. If a known change lacks a patch, the preview marks the result as partial
+and displays any available
 patches. When no patch is available, it reports that the snapshot is unavailable.
 The line-display limit has a separate indicator.
 

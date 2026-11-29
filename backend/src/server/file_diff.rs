@@ -17,6 +17,7 @@ use std::{
 
 const MAX_TRANSCRIPT_DIFF_LOG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_INLINE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MEASURED_RECORD_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 struct DiffExecution {
@@ -233,7 +234,11 @@ fn extract_transcript_diff_for_target(
     measured_only: bool,
 ) -> Option<ParsedFileDiff> {
     let repo_str = context.repository.to_string_lossy();
-    let mut acc = TranscriptDiffAccumulator::new(target_path);
+    let mut acc = if measured_only {
+        TranscriptDiffAccumulator::new_running_direct(target_path)
+    } else {
+        TranscriptDiffAccumulator::new(target_path)
+    };
 
     if include_planner {
         if let Some(jsonl) = read_planner_transcript(context) {
@@ -251,7 +256,8 @@ fn extract_transcript_diff_for_target(
             continue;
         };
         let worktree = exec.worktree.to_string_lossy();
-        acc.feed_jsonl(&jsonl, &worktree, &repo_str, exec.status == "running");
+        let include_pending = exec.status == "running" && !measured_only;
+        acc.feed_jsonl(&jsonl, &worktree, &repo_str, include_pending);
     }
 
     if measured_only {
@@ -328,39 +334,40 @@ fn resolve_transcript_diff(
     })
 }
 
-/// Continue from the last complete line in the transcript prefix. Measured
-/// events are self-contained, so they can be read in bounded pages.
+/// Continue a split record from the prefix without rereading any log bytes.
+/// Measured events are self-contained, so they can be read in bounded pages.
 fn read_measured_diff_tail(
     reader: &crate::store::Store,
-    run: &str,
+    context: &FileDiffContext,
     exec: &DiffExecution,
     acc: &mut TranscriptDiffAccumulator,
     mut offset: usize,
+    mut line: Option<String>,
 ) -> bool {
     const PAGE_BYTES: usize = 256 * 1024;
-    const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
-    let mut line = String::new();
-    let mut dropping_line = false;
+    let worktree = exec.worktree.to_string_lossy();
+    let repository = context.repository.to_string_lossy();
     while offset < exec.output_bytes {
         let limit = PAGE_BYTES.min(exec.output_bytes - offset);
-        let page = match reader.execution_log_page(run, &exec.id, offset, limit) {
+        let page = match reader.execution_log_page(&context.run_id, &exec.id, offset, limit) {
             Ok(page) if page.next_offset > offset => page,
             _ => return false,
         };
         for fragment in page.content.split_inclusive('\n') {
-            if !dropping_line {
-                if line.len() + fragment.len() <= MAX_RECORD_BYTES {
-                    line.push_str(fragment);
+            if let Some(buffer) = &mut line {
+                if buffer.len() + fragment.len() <= MAX_MEASURED_RECORD_BYTES {
+                    buffer.push_str(fragment);
                 } else {
-                    dropping_line = true;
+                    line = None;
                 }
             }
             if fragment.ends_with('\n') {
-                if !dropping_line {
-                    acc.feed_measured_line(&line);
+                if let Some(buffer) = &mut line {
+                    acc.feed_measured_line(buffer, &worktree, &repository);
+                    buffer.clear();
+                } else {
+                    line = Some(String::new());
                 }
-                line.clear();
-                dropping_line = false;
             }
         }
         offset = page.next_offset;
@@ -368,8 +375,8 @@ fn read_measured_diff_tail(
             break;
         }
     }
-    if !dropping_line {
-        acc.feed_measured_line(&line);
+    if let Some(line) = line {
+        acc.feed_measured_line(&line, &worktree, &repository);
     }
     offset >= exec.output_bytes
 }
@@ -381,15 +388,22 @@ fn read_long_direct_diff(
     path: &str,
 ) -> Option<ParsedFileDiff> {
     let prefix = read_execution_transcript(Some(reader), &context.run_id, exec)?;
-    // Re-read an incomplete boundary record with the tail so it cannot be lost or counted twice.
     let end = prefix.rfind('\n').map_or(0, |newline| newline + 1);
+    let offset = prefix.len();
+    let trailing_line = (offset - end <= MAX_MEASURED_RECORD_BYTES).then(|| prefix[end..].to_owned());
     let running = exec.status == "running";
-    let mut acc = TranscriptDiffAccumulator::new(path);
+    let mut acc = if running {
+        TranscriptDiffAccumulator::new_running_direct(path)
+    } else {
+        TranscriptDiffAccumulator::new(path)
+    };
+    // Pending calls in the prefix may settle in the tail. Only settled
+    // content can contribute to this execution's recorded preview.
     acc.feed_jsonl(
-        &prefix[..end], &exec.worktree.to_string_lossy(), &context.repository.to_string_lossy(), running,
+        &prefix[..end], &exec.worktree.to_string_lossy(), &context.repository.to_string_lossy(), false,
     );
     drop(prefix);
-    let complete = read_measured_diff_tail(reader, &context.run_id, exec, &mut acc, end);
+    let complete = read_measured_diff_tail(reader, context, exec, &mut acc, offset, trailing_line);
     let patch = if running {
         acc.finish_measured(MAX_DIFF_LINES_PER_FILE)
     } else {
@@ -413,6 +427,8 @@ fn recorded_direct_diff(
     path: &str,
     old_path: Option<&str>,
 ) -> Option<ParsedFileDiff> {
+    use crate::file_changes::direct_preview::{self, SavedPreview};
+
     if !executions.iter().any(|exec| exec.before.is_empty()) {
         return None;
     }
@@ -421,24 +437,26 @@ fn recorded_direct_diff(
         .iter()
         .filter(|exec| exec.status != "running" && exec.before.is_empty())
         .map(|exec| exec.id.as_str());
-    let mut saved = crate::file_changes::direct_preview::lookup(
-        &context.store_root, &context.run_id, settled_ids, path,
-    );
+    let mut saved = direct_preview::lookup(&context.store_root, &context.run_id, settled_ids, path);
     let db_path = context.store_root.join("events.sqlite");
     let needs_log = executions
         .iter()
-        .any(|exec| saved.get(&exec.id).is_none_or(Option::is_none));
+        .any(|exec| matches!(saved.get(&exec.id), None | Some(SavedPreview::Missing)));
     let reader = (db_path.is_file() && needs_log)
         .then(|| crate::store::Store::open_reader(&db_path).ok())
         .flatten();
     let mut previews = PreviewAccumulator::default();
+    let mut all_unchanged = !executions.is_empty();
     for exec in executions {
-        match saved.remove(&exec.id) {
-            Some(Some(patch)) => {
+        let saved_preview = saved.remove(&exec.id);
+        all_unchanged &= matches!(saved_preview, Some(SavedPreview::Unchanged));
+        match saved_preview {
+            Some(SavedPreview::Patch(patch)) => {
                 previews.push(patch, MAX_DIFF_LINES_PER_FILE);
                 continue;
             }
-            Some(None) => previews.push(ParsedFileDiff::unavailable(), MAX_DIFF_LINES_PER_FILE),
+            Some(SavedPreview::Unchanged) => continue,
+            Some(SavedPreview::Missing) => previews.push(ParsedFileDiff::unavailable(), MAX_DIFF_LINES_PER_FILE),
             None => {}
         }
         let preview = (|| {
@@ -465,6 +483,7 @@ fn recorded_direct_diff(
     }
     previews
         .finish()
+        .or_else(|| all_unchanged.then(ParsedFileDiff::default))
         .or_else(|| (!running).then(ParsedFileDiff::unavailable))
 }
 
@@ -893,6 +912,241 @@ mod tests {
     }
 
     #[test]
+    fn direct_snapshot_reviews_opaque_outputs_and_keeps_history_stable() {
+        use crate::{file_changes, model::EventKind, store::Store};
+        use serde_json::json;
+
+        let workspace = TempDir::new().unwrap();
+        let repo = workspace.path();
+        let root = repo.join("work");
+        fs::create_dir(&root).unwrap();
+        assert!(Command::new("git").current_dir(repo).args(["init", "-q"]).status().unwrap().success());
+        git_commit(repo, "work/notes.txt", "committed\n", "base");
+        git_commit(repo, ".gitignore", "*.log\n", "ignore logs");
+        fs::write(root.join("notes.txt"), "user's baseline\n").unwrap();
+        fs::write(root.join("untouched.txt"), "preexisting untracked\n").unwrap();
+        fs::write(root.join("removed.txt"), "preexisting file\n").unwrap();
+        let data = TempDir::new().unwrap();
+        let store = Store::open(&data.path().join("events.sqlite")).unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        let mut state = Snapshot {
+            run_id: run.clone(),
+            config: Some(serde_json::from_value(json!({"repository":root, "model":"test"})).unwrap()),
+            nodes: [("task".into(), Default::default())].into_iter().collect(),
+            ..Default::default()
+        };
+        let execution = serde_json::from_value(json!({
+            "id":"exec", "node":"task", "revision":1, "attempt":1, "sessionId":"s",
+            "startedAt":1, "worktree":root, "before":"", "status":"running"
+        })).unwrap();
+        store.append(&mut state, EventKind::Started {
+            execution, message_sequences: None, fresh_restart: true,
+        }).unwrap();
+
+        git_commit(repo, "work/notes.txt", "script output\n", "script commits a change");
+        fs::write(root.join("generated.txt"), "new output\n").unwrap();
+        fs::remove_file(root.join("removed.txt")).unwrap();
+        fs::write(root.join("cache.log"), "ignored\n").unwrap();
+        fs::write(repo.join("outside.txt"), "outside selected directory\n").unwrap();
+        let text = concat!(
+            "{\"type\":\"tool_execution_start\",\"toolName\":\"bash\",\"toolCallId\":\"tool\",\"args\":{\"command\":\"python generate.py\"}}\n",
+            "{\"type\":\"tool_execution_end\",\"toolName\":\"bash\",\"toolCallId\":\"tool\",\"piNFileCoverageIncomplete\":true}\n",
+        );
+        store.append(&mut state, EventKind::Output { execution_id: "exec".into(), text: text.into() }).unwrap();
+        store.append(&mut state, EventKind::Finished {
+            execution_id: "exec".into(), head: String::new(), output: String::new(), output_bytes: text.len(), metrics: None,
+        }).unwrap();
+        file_changes::persist_run(data.path(), &run).unwrap();
+        file_changes::invalidate_run(&run);
+        fs::write(root.join("notes.txt"), "later user edit\n").unwrap();
+        fs::write(repo.join(".gitignore"), "*.txt\n").unwrap();
+
+        file_changes::hydrate_run(data.path(), &run);
+        let summary = file_changes::get_cached_run_changes(&state).unwrap();
+        let summary = file_changes::filter_display_ignored(summary, &state);
+        let paths: Vec<_> = summary.files.iter().map(|row| (row.path.as_str(), row.status.as_str())).collect();
+        assert_eq!(paths, [("generated.txt", "added"), ("notes.txt", "modified"), ("removed.txt", "deleted")]);
+        assert!(!summary.incomplete);
+        let context = build_diff_context(&state, data.path().into());
+        let diff = |path| resolve_file_diff(&context, None, &[], path, None, None).unwrap();
+        let changed = diff("notes.txt");
+        assert!(changed.lines.iter().any(|line| line.kind == DiffLineKind::Removed && line.text == "user's baseline"));
+        assert!(changed.lines.iter().any(|line| line.kind == DiffLineKind::Added && line.text == "script output"));
+        assert!(diff("generated.txt").lines.iter().any(|line| line.kind == DiffLineKind::Added && line.text == "new output"));
+        assert!(diff("removed.txt").lines.iter().any(|line| line.kind == DiffLineKind::Removed && line.text == "preexisting file"));
+        assert!(diff("untouched.txt").lines.is_empty());
+        file_changes::invalidate_run(&run);
+    }
+
+    #[test]
+    fn direct_snapshot_does_not_replace_shared_graph_tool_evidence() {
+        use crate::{file_changes, model::EventKind, store::Store};
+        use serde_json::json;
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        crate::workspace::git(&root, &["init", "-q"]).unwrap();
+        let store = Store::open(&dir.path().join("events.sqlite")).unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        let ids = ["first", "second"];
+        let mut state = Snapshot {
+            run_id: run.clone(),
+            isolated_workspaces: Some(false),
+            plan_type: Some("graph".into()),
+            config: Some(serde_json::from_value(json!({"repository":root, "model":"test"})).unwrap()),
+            nodes: ids.into_iter().map(|id| (id.into(), Default::default())).collect(),
+            ..Default::default()
+        };
+        for id in ids {
+            let execution = serde_json::from_value(json!({
+                "id":id, "node":id, "revision":1, "attempt":1, "sessionId":id,
+                "startedAt":1, "worktree":root, "before":"", "status":"running"
+            })).unwrap();
+            store.append(&mut state, EventKind::Started {
+                execution, message_sequences: None, fresh_restart: false,
+            }).unwrap();
+        }
+        for id in ids {
+            let path = format!("{id}.txt");
+            let mut evidence = ToolEvidence::default();
+            evidence.begin(&root, id, "write", &json!({"path":path, "content":id}));
+            fs::write(root.join(path), id).unwrap();
+            evidence.finish(&root, id);
+            let tool = json!({"type":"tool_execution_end", "toolName":"write", "toolCallId":id,
+                (FIELD):evidence.take(id).unwrap()});
+            store.append(&mut state, EventKind::Output {
+                execution_id: id.into(), text: format!("{tool}\n"),
+            }).unwrap();
+        }
+        for id in ids {
+            store.append(&mut state, EventKind::Finished {
+                execution_id: id.into(), head: String::new(), output: String::new(), output_bytes: 0, metrics: None,
+            }).unwrap();
+        }
+        for exec in &state.executions {
+            let summary = file_changes::get_cached_execution_changes(&run, exec).unwrap();
+            assert_eq!(summary.files.len(), 1);
+            assert_eq!(summary.files[0].path, format!("{}.txt", exec.id));
+        }
+        file_changes::invalidate_run(&run);
+    }
+
+    #[test]
+    fn running_direct_preview_keeps_confirmed_noop_edits_and_revert() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let path = root.join("notes.txt");
+        let mut evidence = ToolEvidence::default();
+        let mut state = Snapshot {
+            run_id: uuid::Uuid::new_v4().to_string(),
+            executions: vec![serde_json::from_value(serde_json::json!({
+                "id":"exec", "node":"task", "revision":1, "attempt":1, "sessionId":"s",
+                "startedAt":1, "worktree":root, "before":"", "status":"running"
+            })).unwrap()],
+            ..Default::default()
+        };
+        fs::write(&path, "user's original\n").unwrap();
+        for (id, contents) in [
+            ("noop", "user's original\n"),
+            ("first", "confirmed\n"),
+            ("undo", "user's original\n"),
+        ] {
+            evidence.begin(root, id, "write", &serde_json::json!({"path":"notes.txt"}));
+            fs::write(&path, contents).unwrap();
+            evidence.finish(root, id);
+            let end = serde_json::json!({"type":"tool_execution_end", "toolName":"write",
+                "toolCallId":id, (FIELD):evidence.take(id).unwrap()});
+            let output = &mut state.executions[0].output;
+            output.push_str(&format!("{end}\n"));
+            if id == "first" {
+                output.push_str(concat!(r#"{"type":"tool_execution_start","toolName":"write","toolCallId":"next","args":{"path":"notes.txt","content":"proposed only"}}"#, "\n"));
+            }
+            let context = build_diff_context(&state, root.into());
+            let diff = resolve_file_diff(&context, None, &["task".into()], "notes.txt", None, Some("added")).unwrap();
+            let added: Vec<_> = diff.lines.iter().filter(|line| line.kind == DiffLineKind::Added)
+                .map(|line| line.text.as_str()).collect();
+            if id == "first" {
+                assert_eq!(added, ["confirmed"]);
+                state.executions[0].output.push_str(concat!(r#"{"type":"tool_execution_end","toolName":"write","toolCallId":"next","isError":true}"#, "\n"));
+            } else {
+                assert!(diff.lines.is_empty() && !diff.snapshot_unavailable, "{diff:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn running_direct_preview_recovers_a_later_unsampled_bash_change() {
+        use crate::{model::EventKind, store::Store};
+        use serde_json::json;
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        assert!(Command::new("git").current_dir(root).args(["init", "-q"]).status().unwrap().success());
+        git_commit(root, "notes.txt", "original\n", "base");
+        let mut evidence = ToolEvidence::default();
+        evidence.begin(root, "noop", "bash", &json!({"command":"touch notes.txt"}));
+        evidence.finish(root, "noop");
+        let noop = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"noop",
+            (FIELD):evidence.take("noop").unwrap()});
+        assert!(noop[FIELD].get("notes.txt").unwrap().is_null());
+
+        let args = json!({"command":"printf '%s\\n' > notes.txt"});
+        evidence.begin(root, "small", "bash", &args);
+        fs::write(root.join("notes.txt"), "confirmed\n").unwrap();
+        evidence.finish(root, "small");
+        let small = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"small",
+            (FIELD):evidence.take("small").unwrap()});
+        evidence.begin(root, "large", "bash", &args);
+        fs::write(root.join("notes.txt"), "changed\n".repeat(80_000)).unwrap();
+        evidence.finish(root, "large");
+        assert!(evidence.take("large").is_none());
+        let start = json!({"type":"tool_execution_start", "toolName":"bash", "toolCallId":"large", "args":args});
+        let end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"large"});
+        let mut state = Snapshot {
+            run_id: uuid::Uuid::new_v4().to_string(),
+            config: Some(serde_json::from_value(json!({"repository":root, "model":"test"})).unwrap()),
+            executions: vec![serde_json::from_value(json!({
+                "id":"exec", "node":"task", "revision":1, "attempt":1, "sessionId":"s",
+                "startedAt":1, "worktree":root, "before":"", "status":"running"
+            })).unwrap()],
+            ..Default::default()
+        };
+        let preview = |state: &Snapshot| {
+            let context = build_diff_context(state, root.into());
+            resolve_file_diff(&context, None, &[], "notes.txt", None, Some("modified")).unwrap()
+        };
+        let unrelated = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"other",
+            "args":{"command":"tee elsewhere.txt"}});
+        state.executions[0].output = format!("{noop}\n{unrelated}\n{start}\n");
+        assert!(preview(&state).lines.is_empty());
+        let assert_change = |diff: ParsedFileDiff, source: &str| {
+            assert!(
+                diff.lines.iter().any(|line| line.kind == DiffLineKind::Added && line.text == "changed"),
+                "missing change in {source} preview: {diff:?}"
+            );
+        };
+        state.executions[0].output.push_str(&format!("{end}\n"));
+        assert_change(preview(&state), "inline");
+
+        state.executions[0].output = format!("{noop}\n{small}\n{start}\n{end}\n");
+        let partial = preview(&state);
+        assert!(partial.partial && !partial.snapshot_unavailable);
+        assert!(partial.lines.iter().any(|line| {
+            line.kind == DiffLineKind::Added && line.text == "confirmed"
+        }));
+
+        state.executions[0].output.clear();
+        let store = Store::open(&root.join("events.sqlite")).unwrap();
+        store.append(&mut state, EventKind::Output {
+            execution_id: "exec".into(),
+            // Leave the start in the prefix and the result in the paged tail.
+            text: format!("{noop}\n{start}\n{}\n{end}\n", "x".repeat(MAX_TRANSCRIPT_DIFF_LOG_BYTES)),
+        }).unwrap();
+        assert_change(preview(&state), "paged");
+    }
+
+    #[test]
     fn direct_preview_marks_missing_patches_across_attempts() {
         let temp = TempDir::new().unwrap();
         let root = temp.path();
@@ -963,10 +1217,10 @@ mod tests {
         };
         let mut evidence = ToolEvidence::default();
         let mut measured_event = |id: &str, content: &str| {
-            evidence.begin(&repo, id, "bash", &serde_json::json!({"command": "tee notes.txt"}));
+            evidence.begin(&repo, id, "write", &serde_json::json!({"path": "notes.txt"}));
             fs::write(&path, content).unwrap();
             evidence.finish(&repo, id);
-            let mut event = serde_json::json!({"type": "tool_execution_end", "toolCallId": id, "toolName": "bash"});
+            let mut event = serde_json::json!({"type": "tool_execution_end", "toolCallId": id, "toolName": "write"});
             event[FIELD] = evidence.take(id).unwrap();
             event
         };
@@ -975,10 +1229,14 @@ mod tests {
         fs::write(&path, "intermediate\n").unwrap();
         let last = measured_event("last", "after\n");
         let store = Store::open(&temp.path().join("events.sqlite")).unwrap();
-        // The later measured events follow a long unrelated line.
+        let pending = r#"{"type":"tool_execution_start","toolCallId":"missing","toolName":"write","args":{"path":"notes.txt","content":"draft before page boundary"}}"#;
+        let start = format!("{first}\n{pending}\n");
+        // Split the measured result at the prefix boundary, then skip an
+        // oversized unrelated record in the tail before the final result.
         let text = format!(
-            "{first}\n{}\n{missing}\n{last}\n",
-            "x".repeat(MAX_TRANSCRIPT_DIFF_LOG_BYTES + 256 * 1024 - 21)
+            "{start}{}\n{missing}\n{}\n{last}\n",
+            "x".repeat(MAX_TRANSCRIPT_DIFF_LOG_BYTES - start.len() - 32),
+            "x".repeat(MAX_MEASURED_RECORD_BYTES + 1),
         );
         store
             .append(
@@ -989,6 +1247,11 @@ mod tests {
                 },
             )
             .unwrap();
+        let live = build_diff_context(&state, temp.path().into());
+        let live_diff = resolve_file_diff(&live, None, &[], "notes.txt", None, Some("modified")).unwrap();
+        let live_added: Vec<_> = live_diff.lines.iter().filter(|line| line.kind == DiffLineKind::Added)
+            .map(|line| line.text.as_str()).collect();
+        assert_eq!(live_added, ["intermediate", "after"]);
         state.executions[0].status = "completed".into();
         crate::file_changes::settle_execution(&run, &state.executions[0], work);
         crate::file_changes::persist_run(temp.path(), &run).unwrap();

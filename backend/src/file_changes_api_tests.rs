@@ -747,11 +747,6 @@ fn get_file_diff_falls_back_to_transcript_when_serial_changes_are_committed_or_n
     crate::workspace::git(&repo, &["add", "."]).unwrap();
     crate::workspace::git(&repo, &["commit", "-qm", "initial"]).unwrap();
 
-    // Simulate a serial/source-direct execution that edited src/main.rs and then committed it.
-    fs::write(repo.join("src/main.rs"), "fn main() {\n    println!(\"new\");\n}\n").unwrap();
-    crate::workspace::git(&repo, &["add", "."]).unwrap();
-    crate::workspace::git(&repo, &["commit", "-qm", "agent commit"]).unwrap();
-
     let mut runtime = Runtime::open(temp.path()).unwrap();
     let run = Uuid::new_v4().to_string();
     runtime.state.run_id = run.clone();
@@ -799,6 +794,13 @@ fn get_file_diff_falls_back_to_transcript_when_serial_changes_are_committed_or_n
             fresh_restart: false,
         })
         .unwrap();
+    // Lose the in-memory start capture as on a restart; a settled snapshot
+    // would otherwise correctly take precedence over transcript reconstruction.
+    crate::file_changes::invalidate_run(&run);
+    fs::write(repo.join("src/main.rs"), "fn main() {\n    println!(\"new\");\n}\n").unwrap();
+    crate::workspace::git(&repo, &["add", "."]).unwrap();
+    crate::workspace::git(&repo, &["commit", "-qm", "agent commit"]).unwrap();
+
     let transcript = [
         serde_json::json!({
             "type": "tool_execution_start",
@@ -1070,11 +1072,10 @@ fn get_file_diff_reads_live_worktree_for_failed_execution_without_after_commit()
         .any(|line| line["kind"] == "added" && line["text"] == "partial edit"));
 }
 
-/// A Serial/source-direct agent that only used bash: the panel must list what
-/// the commands really changed, hide scratch files, and every row must open to
-/// real content. After the user commits, the recorded history must not drift.
+/// A settled Direct snapshot shows net workspace changes from its execution
+/// window. A later user commit must not change those rows or their previews.
 #[test]
-fn bash_only_run_lists_verified_changes_that_open_to_content_and_survive_a_commit() {
+fn direct_snapshot_workspace_changes_open_to_content_and_survive_a_commit() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     fs::create_dir_all(repo.join("src")).unwrap();
@@ -1190,6 +1191,7 @@ fn bash_only_run_lists_verified_changes_that_open_to_content_and_survive_a_commi
             .unwrap()
             .iter()
             .map(|file| {
+                assert_eq!(file["source"], "workspace-snapshot");
                 (
                     file["path"].as_str().unwrap().to_string(),
                     file["status"].as_str().unwrap().to_string(),
@@ -1205,8 +1207,9 @@ fn bash_only_run_lists_verified_changes_that_open_to_content_and_survive_a_commi
         ("notes.md".to_string(), "added".to_string(), 1, 0),
         ("src/gone.rs".to_string(), "deleted".to_string(), 0, 3),
         ("src/main.rs".to_string(), "modified".to_string(), 1, 1),
+        ("src/other.rs".to_string(), "modified".to_string(), 1, 1),
     ];
-    assert_eq!(list(), expected, "scratch files and unnamed edits stay out");
+    assert_eq!(list(), expected);
 
     for (path, status, _, _) in &expected {
         let diff = get_file_diff(
@@ -1317,13 +1320,18 @@ fn direct_preview_large_new_file_beside_an_untracked_sibling_remains_visible() {
     assert_eq!(value["summary"]["totalFiles"], 1);
     assert_eq!(value["summary"]["files"][0]["path"], "notes/agent.txt");
     assert_eq!(value["summary"]["files"][0]["status"], "added");
+    assert_eq!(value["summary"]["files"][0]["additions"], 60_000);
     let diff = get_file_diff(
         &serde_json::json!({ "runId":run, "path":"notes/agent.txt", "status":"added" }),
         &service,
     )
     .unwrap();
-    assert_eq!(diff["snapshotUnavailable"], true);
+    assert_ne!(diff["snapshotUnavailable"], true);
     assert_eq!(diff["binary"], false);
+    assert_eq!(diff["truncated"], true);
+    assert!(diff["lines"].as_array().unwrap().iter().any(|line| {
+        line["kind"] == "added" && line["text"] == "agent file"
+    }));
     crate::file_changes::invalidate_run(&run);
 }
 

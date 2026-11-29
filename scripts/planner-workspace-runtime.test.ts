@@ -29,7 +29,13 @@ test('backend Planner target rebinds cwd, HOME/cache/Git and native Bash togethe
     for (const [path, label] of [[a, 'a'], [b, 'b']]) {
       mkdirSync(path, { recursive: true }); writeFileSync(join(path, 'project-file'), label);
     }
-    const ae = bindings('a'), be = bindings('b');
+    const ae = bindings('a');
+    const hostTools = {
+      PLAYWRIGHT_BROWSERS_PATH: join(root, 'browser cache'),
+      RUSTUP_HOME: join(root, '.rustup'),
+      CARGO_HOME: join(root, '.cargo'),
+    };
+    const be = { ...bindings('b'), ...hostTools };
     process.env.PI_N_EXECUTION_KIND = 'graph';
     delete process.env.PI_N_PLANNER_WORKSPACES_FILE;
     rebindWorkspaceEnvironment(ae, a);
@@ -39,12 +45,14 @@ test('backend Planner target rebinds cwd, HOME/cache/Git and native Bash togethe
     // Keep the target's original spelling as input. On macOS /var is an
     // alias for /private/var, while Pi and the switch use the real cwd.
     const actualB = realpathSync.native(b);
+    const beforeSwitch = { ...process.env };
     const target = switchPlannerWorkspace('b');
     assert.equal(target.workspace, actualB);
     assert.equal(process.cwd(), actualB);
     assert.equal(plannerWorkspaceState().workspace, actualB);
     assert.equal(readFileSync('project-file', 'utf8'), 'b', 'arbitrary filesystem APIs follow the selection');
-    const env = managedBashOptions({ env: { ...process.env, HOME: project, XDG_CACHE_HOME: project, GIT_CONFIG_GLOBAL: 'wrong' } }).env;
+    for (const [key, value] of Object.entries(hostTools)) assert.equal(process.env[key], value);
+    const env = managedBashOptions({ env: beforeSwitch }).env;
     for (const [key, value] of Object.entries(be)) assert.equal(env[key], value);
     assert.ok(!Object.keys(env).some(key => /^PI_N_/i.test(key)), 'Pi^n control keys must not reach the model shell');
     assert.equal(env.TMPDIR.replaceAll('\\', '/'), join(be.XDG_CACHE_HOME, 'tmp').replaceAll('\\', '/'), 'session temp is retargeted away from data/');
@@ -55,6 +63,9 @@ test('backend Planner target rebinds cwd, HOME/cache/Git and native Bash togethe
     assert.equal(output.status, 0, output.stderr);
     assert.equal(output.stdout.trim(), 'b');
     assert.throws(() => switchPlannerWorkspace('broken'), /Invalid backend workspace runtime binding/);
+    for (const invalid of [{ PLAYWRIGHT_BROWSERS_PATH: 'relative/cache' }, { CARGO_HOME: `${root}\0` }, { PATH: root }]) {
+      assert.throws(() => rebindWorkspaceEnvironment({ ...ae, ...invalid }, a), /Invalid backend workspace runtime binding/);
+    }
     assert.equal(process.cwd(), actualB, 'a refused binding must not partially switch cwd');
     assert.equal(process.env.HOME, be.HOME);
   } finally {

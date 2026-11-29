@@ -13,6 +13,10 @@ let deviceEnvironment = {};
 let businessNodeEnvironment = {};
 const runtimePathKey = key => /^(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_CACHE_HOME|TMPDIR|TMP|TEMP|XDG_RUNTIME_DIR|npm_config_cache|PIP_CACHE_DIR|CONDA_ENVS_PATH|CONDA_PKGS_DIRS)$/i.test(key);
 const workspaceBindingKey = key => runtimePathKey(key) || /^(GIT_CONFIG_GLOBAL|GIT_CEILING_DIRECTORIES)$/i.test(key);
+// Rust's workspace_environment also supplies discovered host tool paths on
+// Planner switches. Don't make these keys protected bindings for managed hooks.
+const plannerWorkspaceBindingKey = key => workspaceBindingKey(key)
+  || /^(PLAYWRIGHT_BROWSERS_PATH|RUSTUP_HOME|CARGO_HOME)$/i.test(key);
 let runtimeEnvironment = process.env.PI_N_EXECUTION_KIND === 'graph'
   ? Object.fromEntries(Object.entries(process.env).filter(([key]) => workspaceBindingKey(key))) : {};
 export function managedLaunch() { return active; }
@@ -22,7 +26,7 @@ export function managedLaunch() { return active; }
 export function rebindWorkspaceEnvironment(bindings, workspace) {
   if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)
       || !bindings.HOME || !bindings.GIT_CONFIG_GLOBAL || !bindings.GIT_CEILING_DIRECTORIES
-      || Object.entries(bindings).some(([key, value]) => !workspaceBindingKey(key)
+      || Object.entries(bindings).some(([key, value]) => !plannerWorkspaceBindingKey(key)
         || typeof value !== 'string' || value.includes('\0') || !isAbsolute(value))) {
     throw new Error('Invalid backend workspace runtime binding');
   }

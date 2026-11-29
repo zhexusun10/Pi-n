@@ -5,7 +5,13 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 pub(super) type Previews = BTreeMap<String, file_diff::ParsedFileDiff>;
 const MAX_PATHS: usize = 32;
-const MAX_BYTES: usize = 512 * 1024;
+pub(super) const MAX_BYTES: usize = 512 * 1024;
+
+pub(crate) enum SavedPreview {
+    Patch(file_diff::ParsedFileDiff),
+    Unchanged,
+    Missing,
+}
 
 fn bash_row(item: &FileChangeItem) -> bool {
     matches!(
@@ -82,7 +88,7 @@ pub(crate) fn lookup<'a>(
     run: &str,
     executions: impl Iterator<Item = &'a str>,
     path: &str,
-) -> BTreeMap<String, Option<file_diff::ParsedFileDiff>> {
+) -> BTreeMap<String, SavedPreview> {
     super::hydrate_run(root, run);
     let Ok(guard) = cache().lock() else {
         return BTreeMap::new();
@@ -93,11 +99,26 @@ pub(crate) fn lookup<'a>(
     let matches = |item: &FileChangeItem| item.path == path && bash_row(item);
     executions
         .filter_map(|id| {
+            if let Some(report) = guard.direct_snapshots.for_run(run)
+                .and_then(|reports| reports.get(id))
+                .filter(|report| report.covers(path))
+            {
+                let preview = if let Some(patch) = report.previews.get(path) {
+                    SavedPreview::Patch(patch.clone())
+                } else if report.summary.files.iter().any(|row| row.path == path) {
+                    SavedPreview::Patch(file_diff::ParsedFileDiff::unavailable())
+                } else {
+                    SavedPreview::Unchanged
+                };
+                return Some((id.to_owned(), preview));
+            }
             if let Some(patch) = previews.and_then(|saved| saved.get(id)?.get(path)) {
-                return Some((
-                    id.to_owned(),
-                    (!patch.snapshot_unavailable).then(|| patch.clone()),
-                ));
+                let preview = if patch.snapshot_unavailable {
+                    SavedPreview::Missing
+                } else {
+                    SavedPreview::Patch(patch.clone())
+                };
+                return Some((id.to_owned(), preview));
             }
             let known = frozen
                 .and_then(|rows| rows.get(id))
@@ -105,7 +126,7 @@ pub(crate) fn lookup<'a>(
                 || logs
                     .and_then(|logs| logs.get(id))
                     .is_some_and(|log| log.files.iter().any(matches));
-            known.then(|| (id.to_owned(), None))
+            known.then(|| (id.to_owned(), SavedPreview::Missing))
         })
         .collect()
 }

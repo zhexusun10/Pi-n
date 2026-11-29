@@ -15,6 +15,7 @@
 //! - `hydrate_raw_slice`: materializes selected raw byte ranges on demand with
 //!   server-side 100 KiB display truncation matching the frontend preview cap.
 
+use crate::file_changes::operations::{compact_file_changes, INCOMPLETE as FILE_COVERAGE_INCOMPLETE};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
@@ -610,6 +611,41 @@ fn compact_assistant_message(
     }
 }
 
+fn project_file_activity(
+    event: &Map<String, Value>,
+    source_details: Option<&Value>,
+    out: &mut Map<String, Value>,
+    details: &mut Map<String, Value>,
+) {
+    let Some(tool @ ("write" | "edit")) = event.get("toolName").and_then(Value::as_str) else {
+        return; // Bash activity uses the command, even when it measured file changes.
+    };
+    let changes = compact_file_changes(event);
+    let incomplete = event.get(FILE_COVERAGE_INCOMPLETE) == Some(&Value::Bool(true));
+    if tool == "write" {
+        let created = source_details
+            .and_then(|details| details["piNCreatedFile"].as_bool())
+            .or_else(|| {
+                // Older logs have only the tool-local observation. A net change
+                // can describe a creation by an earlier tool call.
+                (!incomplete
+                    && changes.as_ref().is_some_and(|items| {
+                        items.len() == 1 && items[0]["status"] == "added"
+                    }))
+                .then_some(true)
+            });
+        if let Some(created) = created {
+            details.insert("piNCreatedFile".into(), Value::Bool(created));
+        }
+    }
+    if let Some(changes) = changes {
+        out.insert("piNFileChanges".into(), Value::Array(changes));
+    }
+    if incomplete {
+        out.insert(FILE_COVERAGE_INCOMPLETE.into(), Value::Bool(true));
+    }
+}
+
 fn compact_tool_result_message(
     msg: &Map<String, Value>,
     projection: TranscriptProjection,
@@ -642,6 +678,7 @@ fn compact_tool_result_message(
     if details_truncated {
         details.insert("truncation".into(), json!({ "truncated": true }));
     }
+    project_file_activity(msg, msg.get("details"), &mut out, &mut details);
     if !details.is_empty() {
         out.insert("details".into(), Value::Object(details));
     }
@@ -1021,6 +1058,7 @@ fn compact_json_line(
             if details_truncated {
                 details.insert("truncation".into(), json!({ "truncated": true }));
             }
+            project_file_activity(obj, result_obj.and_then(|r| r.get("details")), &mut out, &mut details);
             if !details.is_empty() {
                 result_out.insert("details".into(), Value::Object(details));
             }
@@ -1825,6 +1863,50 @@ mod tests {
         assert!(compacted.contains(r#""piNByteOffset":100"#));
         assert!(compacted.contains(r#""piNRawRange":"#));
         assert!(compacted.contains(r#""piNBodyOmitted":true"#));
+    }
+
+    #[test]
+    fn compact_file_activity_preserves_creation_and_path_without_patch_bodies() {
+        let path = " notes\\draft.txt ";
+        let added = json!({(path): {"item": {"status":"added"}, "patch":"private"}});
+        let end = |id: &str, tool: &str, evidence: Value| {
+            json!({"type":"tool_execution_end", "toolName":tool, "toolCallId":id, "piNFileEvidence":evidence})
+        };
+        let mut overwrite = end("overwrite", "write", added.clone());
+        overwrite["result"]["details"]["piNCreatedFile"] = json!(false);
+        let mut partial = end("partial", "write", added.clone());
+        partial[FILE_COVERAGE_INCOMPLETE] = json!(true);
+        let raw = [
+            end("legacy", "write", added.clone()),
+            overwrite,
+            partial,
+            end("net", "write", json!({(path): {"item":{"status":"modified"}, "net":{"item":{"status":"added"}}}})),
+            end("mixed", "write", json!({(path): {"item":{"status":"added"}}, "z.txt":null})),
+            end("bash", "bash", added),
+            json!({"type":"message","message":{"role":"toolResult","toolName":"write","toolCallId":"session",
+                "details":{"piNCreatedFile":true}}}),
+        ]
+        .map(|event| format!("{event}\n"))
+        .concat();
+        for mode in [TranscriptProjection::Summary, TranscriptProjection::CardShell] {
+            let projected = compact_transcript_chunk_with_options(&raw, 0, false, mode, true);
+            assert!(!projected.contains("private"));
+            let events: Vec<Value> = projected.lines()
+                .map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(events[0]["piNFileChanges"][0], json!({"path":path, "status":"added"}));
+            assert!(events[0]["piNFileEvidence"].is_null());
+            let created = |i: usize| events[i]["result"]["details"]["piNCreatedFile"].as_bool();
+            assert_eq!(created(0), Some(true));
+            assert_eq!(created(1), Some(false));
+            assert_eq!(created(2), None);
+            assert_eq!(events[2][FILE_COVERAGE_INCOMPLETE], true);
+            assert_eq!(created(3), None);
+            assert_eq!(created(4), None);
+            assert_eq!(events[4]["piNFileChanges"].as_array().unwrap().len(), 2);
+            assert!(events[4]["piNFileChanges"][1].is_null());
+            assert!(events[5]["piNFileChanges"].is_null());
+            assert_eq!(events[6]["message"]["details"]["piNCreatedFile"], true);
+        }
     }
 
     #[test]

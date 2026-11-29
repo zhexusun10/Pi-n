@@ -183,6 +183,24 @@ test('selectFinalOutputSources and resolveFinalAgentOutput pick the newest compl
   assert.equal(fallbackText, 'Fallback execution reply');
 });
 
+test('completion notifications skip execution attempts superseded by an edit or retry', async () => {
+  const snapshot = makeSnapshot({
+    executions: [makeExecution({ id: 'current', completedAt: 1000 })],
+    mergers: [makeExecution({ id: 'superseded', completedAt: 2000 })],
+    supersededExecutionIds: ['superseded'],
+  });
+  const requested: string[] = [];
+  const body = await resolveFinalAgentOutput(snapshot.runId, snapshot, {
+    async getExecutionOutput(_runId, id) {
+      requested.push(id);
+      return JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: id }] } });
+    },
+    async getPlanningOutput() { return ''; },
+  });
+  assert.equal(body, 'current');
+  assert.deepEqual(requested, ['current']);
+});
+
 test('isWindowUnfocused reflects visibilityState, hidden, and hasFocus', () => {
   assert.equal(isWindowUnfocused({ hidden: false, visibilityState: 'visible', hasFocus: () => true }), false);
   assert.equal(isWindowUnfocused({ hidden: false, visibilityState: 'visible', hasFocus: () => false }), true);

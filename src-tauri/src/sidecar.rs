@@ -432,6 +432,63 @@ fn configure_child_isolation(command: &mut Command) {
     }
 }
 
+/// Capture small probe output with the same process ownership as the backend.
+/// Use one deadline for process exit and pipe draining.
+pub(crate) fn read_probe_stdout(command: &mut Command, deadline: Instant) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
+    const TIMED_OUT: &str = "Timed out waiting for probe output or exit";
+    if Instant::now() >= deadline {
+        return Err(TIMED_OUT.into());
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_child_isolation(command);
+    let mut process = OwnedChild::new(command.spawn().map_err(|error| error.to_string())?);
+    #[cfg(windows)]
+    process.attach_and_resume(SidecarJobObject::assign_child)?;
+    let result = (|| -> Result<_, String> {
+        let stdout = process.child().stdout.take().ok_or("Missing probe stdout")?;
+        let (sender, reader) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("pi-n-probe-stdout".into())
+            .spawn(move || {
+                let mut bytes = Vec::new();
+                let result = stdout.take(MAX_OUTPUT_BYTES + 1).read_to_end(&mut bytes);
+                let _ = sender.send(result.map(|_| bytes));
+            })
+            .map_err(|error| error.to_string())?;
+
+        let bytes = reader
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => TIMED_OUT.to_string(),
+                mpsc::RecvTimeoutError::Disconnected => "Probe output reader stopped".into(),
+            })?
+            .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > MAX_OUTPUT_BYTES {
+            return Err("Probe output exceeded 64 KiB".into());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let status = wait_briefly_for_exit(process.child(), remaining).ok_or(TIMED_OUT)?;
+        Ok((bytes, status))
+    })();
+    #[cfg(unix)]
+    if result.is_err() {
+        // Signal before reaping the leader. It may already have exited while
+        // a descendant still owns stdout, and its PID still pins the group.
+        terminate_child_group(process.child());
+    }
+    let (bytes, status) = result?;
+    if !status.success() {
+        return Err(format!("Probe exited unsuccessfully ({status})"));
+    }
+    Ok(bytes)
+}
+
 const MAX_READY_LINE_BYTES: usize = 64 * 1024;
 
 struct StderrDrain {
@@ -670,20 +727,23 @@ fn format_with_stderr(message: &str, stderr_tail: &str) -> String {
     }
 }
 
+#[cfg(unix)]
+fn terminate_child_group(child: &Child) {
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        if pid > 0 {
+            unsafe {
+                let _ = libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 fn force_terminate_child(mut child: Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
     #[cfg(unix)]
-    {
-        if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-            if pid > 0 {
-                unsafe {
-                    let _ = libc::kill(-pid, libc::SIGKILL);
-                }
-            }
-        }
-    }
+    terminate_child_group(&child);
     // This also handles failed Windows Job assignment while the child is
     // still suspended.
     let _ = child.kill();
@@ -853,18 +913,70 @@ exit 0"#,
     }
 
     #[cfg(windows)]
-    fn windows_fixture(script: &str) -> Child {
+    fn powershell_fixture_command(script: &str) -> Command {
         let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
             .join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let mut command = Command::new(powershell);
+        command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        command
+    }
+
+    #[cfg(windows)]
+    fn windows_fixture(script: &str) -> Child {
+        let mut command = powershell_fixture_command(script);
         configure_child_isolation(&mut command);
         command
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap()
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn probe_stdout_reads_small_output_and_bounds_a_hung_process() {
+        #[cfg(windows)]
+        let (mut ready, mut hung) = (
+            powershell_fixture_command("[Console]::Write('git version fixture')"),
+            powershell_fixture_command("Start-Sleep -Seconds 30"),
+        );
+        #[cfg(unix)]
+        let (mut ready, mut hung) = (
+            {
+                let mut command = Command::new("/bin/sh");
+                command.args(["-c", "printf 'git version fixture'"]);
+                command
+            },
+            {
+                let mut command = Command::new("/bin/sh");
+                command.args(["-c", "exec sleep 30"]);
+                command
+            },
+        );
+        let output = read_probe_stdout(&mut ready, Instant::now() + Duration::from_secs(5)).unwrap();
+        assert_eq!(output, b"git version fixture");
+        let started = Instant::now();
+        let error = read_probe_stdout(&mut hung, started + Duration::from_millis(200)).unwrap_err();
+        assert!(error.contains("Timed out"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_stdout_timeout_kills_descendants_of_an_exited_probe() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.current_dir(temp.path()).args([
+            "-c",
+            "(sleep 1; : > kept-running) & : > child-started; exit 0",
+        ]);
+        let error = read_probe_stdout(&mut command, Instant::now() + Duration::from_millis(250))
+            .unwrap_err();
+        assert!(error.contains("Timed out"), "{error}");
+        assert!(temp.path().join("child-started").is_file());
+        thread::sleep(Duration::from_secs(1));
+        assert!(!temp.path().join("kept-running").exists());
     }
 
     #[cfg(windows)]

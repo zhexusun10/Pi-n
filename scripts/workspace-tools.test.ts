@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { workspacePathMapper } from '../engine/workspace-tools.ts';
+import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall } from '../pi/packages/ai/src/index.ts';
+import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from '../pi/packages/coding-agent/src/index.ts';
+import workspacePolicy from '../engine/prompt-extension.ts';
+import { registerWorkspaceTools, workspacePathMapper } from '../engine/workspace-tools.ts';
 import { registerToolFileEvidence } from '../engine/tool-file-evidence.ts';
 import type { ExtensionAPI } from '../engine/pi-compat.ts';
 import { createWorkspacePaths } from '../engine/workspace-paths.mjs';
@@ -42,6 +45,117 @@ test('Direct tool evidence waits for boundary acknowledgements', async () => {
   assert.deepEqual(requests.map(request => request.phase), ['begin', 'finish']);
   acknowledge(true);
   await after;
+});
+
+test('mapped writes confirm creation only for the call that creates the file', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-n-write-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'source');
+  const workspace = join(root, 'workspace');
+  mkdirSync(workspace);
+  const tools = new Map<string, any>();
+  registerWorkspaceTools({ registerTool: (tool: any) => tools.set(tool.name, tool) } as unknown as ExtensionAPI,
+    workspace, source, source, undefined, ['write']);
+  const write = tools.get('write');
+  const path = join(source, 'subdir', 'new.txt');
+  const results = await Promise.all([
+    write.execute('a', { path, content: 'first' }),
+    write.execute('b', { path, content: 'second' }),
+  ]);
+  assert.deepEqual(results.map(result => result.details.piNCreatedFile).sort(), [false, true]);
+  const overwrite = await write.execute('c', { path, content: 'updated' });
+  assert.equal(overwrite.details.piNCreatedFile, false);
+  assert.equal(readFileSync(join(workspace, 'subdir', 'new.txt'), 'utf8'), 'updated');
+  await assert.rejects(write.execute('invalid', { path: join(source, 'subdir'), content: '' }));
+});
+
+test('Direct sessions track built-in writes without changing tool selection', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-n-direct-write-'));
+  const env = { PI_N_MODE: 'node', PI_N_AGENT_KIND: 'serial', PI_N_EXECUTION_KIND: 'source' };
+  const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  Object.assign(process.env, env);
+  for (const activeTool of ['write', 'read']) {
+    const settingsManager = SettingsManager.inMemory({ defaultTools: [activeTool] });
+    const resourceLoader = new DefaultResourceLoader({ cwd: root, agentDir: root, settingsManager, noExtensions: true,
+      extensionFactories: [{ name: 'workspace-policy', factory: workspacePolicy }] });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd: root, agentDir: root, resourceLoader, settingsManager,
+      sessionManager: SessionManager.inMemory(root) });
+    try {
+      await session.bindExtensions({});
+      assert.deepEqual(session.getActiveToolNames(), [activeTool]);
+      if (activeTool === 'write') {
+        const write = session.getToolDefinition('write')!;
+        const result = await write.execute('test', { path: join(root, 'new.txt'), content: 'written' });
+        assert.deepEqual(result.details, { piNCreatedFile: true });
+      }
+    } finally {
+      session.dispose();
+    }
+  }
+});
+
+test('Graph assistant path display does not rewrite live or replayed tool arguments', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-graph-args-')));
+  const source = join(root, 'source');
+  const workspace = join(root, 'workspace');
+  const env = { PI_N_MODE: 'node', PI_N_AGENT_KIND: 'node', PI_N_EXECUTION_KIND: 'graph',
+    PI_N_ORIGINAL_ROOT: source, PI_N_SOURCE_ALIAS: source };
+  const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  const cwd = process.cwd();
+  t.after(() => {
+    process.chdir(cwd);
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  mkdirSync(source);
+  mkdirSync(join(workspace, 'subdir'), { recursive: true });
+  writeFileSync(join(workspace, 'input.txt'), 'private input');
+  Object.assign(process.env, env);
+  process.chdir(workspace);
+  const settingsManager = SettingsManager.inMemory();
+  const resourceLoader = new DefaultResourceLoader({ cwd: workspace, agentDir: root, settingsManager,
+    noExtensions: true, extensionFactories: [{ name: 'workspace-policy', factory: workspacePolicy }] });
+  await resourceLoader.reload();
+  const sessionManager = SessionManager.inMemory(workspace);
+  const { session } = await createAgentSession({ cwd: workspace, agentDir: root, settingsManager, resourceLoader,
+    sessionManager, model: fauxProvider().getModel(), tools: ['write', 'bash'] });
+  try {
+    await session.bindExtensions({});
+    const path = join(source, 'config.txt');
+    const content = `root=${source}\n`;
+    const input = join(source, 'input.txt').split('\\').join('/').replaceAll("'", "'\\''");
+    const command = `cd subdir && cat '${input}' > result.txt`;
+    const calls = [fauxToolCall('write', { path, content }), fauxToolCall('bash', { command })];
+    const expectedCalls = structuredClone(calls);
+    let replay: unknown;
+    session.agent.streamFunction = (_model, { messages }) => {
+      const stream = createAssistantMessageEventStream();
+      const assistant = messages.find(message => message.role === 'assistant');
+      if (assistant) replay = assistant.content;
+      stream.end(assistant ? fauxAssistantMessage(`Wrote ${join(workspace, 'config.txt')}`)
+        : fauxAssistantMessage(calls, { stopReason: 'toolUse' }));
+      return stream;
+    };
+    await session.agent.prompt('Write the fixture files.');
+    assert.equal(readFileSync(join(workspace, 'config.txt'), 'utf8'), content);
+    assert.equal(readFileSync(join(workspace, 'subdir', 'result.txt'), 'utf8'), 'private input');
+    const assistants = sessionManager.buildSessionContext().messages.filter(message => message.role === 'assistant');
+    assert.deepEqual(assistants.map(message => message.content), [expectedCalls, [{ type: 'text', text: 'Wrote ./config.txt' }]]);
+    assert.deepEqual(replay, expectedCalls);
+  } finally {
+    session.dispose();
+  }
 });
 
 test('file tools map source aliases, file URLs and case/Unicode variants', () => {

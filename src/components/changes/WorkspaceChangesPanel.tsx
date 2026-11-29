@@ -219,6 +219,9 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
         ) : (
           <div className="changes-pane-list">
             {summary.incomplete && <div className="changes-pane-state">{t("变更记录可能不完整")}</div>}
+            {visibleFiles.some((item) => item.source === "workspace-snapshot") && (
+              <div className="changes-pane-state">{t("工作区快照可能包含执行期间的手动修改")}</div>
+            )}
             {visibleFiles.map((item) => (
               <ChangedFileRow
                 key={item.path}

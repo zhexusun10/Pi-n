@@ -140,6 +140,10 @@ export const suites = {
     description: 'Graph-chain environment discovery with a local model; native environment prerequisites.',
     steps: [verifyPi, ['scripts/environment-build.mjs'], sourceTests('environment-chain.test.ts')],
   },
+  'graph-workspace': {
+    description: 'Private Graph path acceptance through native launch, Planner switch and recovery; scripted loopback responses.',
+    steps: [headlessBuild, nodeTests('graph-workspace-acceptance.test.mjs')],
+  },
   merger: {
     description: 'Production backend build and native Git composition/publication acceptance.',
     steps: [productionBuild, sourceTests('merger-native.test.ts')],

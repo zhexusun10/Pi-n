@@ -1,8 +1,8 @@
 import { existsSync, realpathSync } from 'node:fs';
-import { isAbsolute, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   actualPath,
   foldPath,
@@ -127,6 +127,8 @@ function backtickEnd(text, start) {
   return -1;
 }
 
+const shellWordBreak = /[ \t\r\n;&|()<>]/;
+
 function shellWords(text, opaqueRanges) {
   const words = [];
   let nextRange = 0;
@@ -137,7 +139,7 @@ function shellWords(text, opaqueRanges) {
       nextRange++;
       continue;
     }
-    if (/\s/.test(text[i]) || ';&|()<>'.includes(text[i])) { i++; continue; }
+    if (shellWordBreak.test(text[i])) { i++; continue; }
     const start = i;
     let value = '', quote = null, literal = true, windowsPath = false, unquotedWindowsSeparator = false;
     let quoteStart = 0, protectedRanges;
@@ -153,7 +155,7 @@ function shellWords(text, opaqueRanges) {
         continue;
       }
       const c = text[i];
-      if (!quote && (/\s/.test(c) || ';&|()<>'.includes(c))) break;
+      if (!quote && shellWordBreak.test(c)) break;
       if (!quote && text.startsWith("$'", i)) {
         const part = ansiQuotedPart(text, i);
         if (part) {
@@ -210,27 +212,27 @@ function shellFragment(value, quote) {
   return shellQuote(value);
 }
 // Quoted or escaped brackets (common in project names) are not shell globs.
-function hasShellGlob(word, start) {
-  const glob = /[*?\[\]{}]/;
+const shellGlob = /[*?\[\]{}]/;
+function hasShellGlob(word, start, end = word.value.length) {
   for (const [from, to] of word.protectedRanges ?? []) {
     if (to <= start) continue;
-    if (from > start && glob.test(word.value.slice(start, from))) return true;
+    if (from >= end) break;
+    if (from > start && shellGlob.test(word.value.slice(start, from))) return true;
     start = to;
   }
-  return glob.test(word.value.slice(start));
+  return shellGlob.test(word.value.slice(start, end));
 }
 
-// Quote the mapped root and preserve the shell's original quote boundaries
-// in the suffix, so a quoted bracket or wildcard stays literal beside a glob.
-function windowsGlobSuffix(word, start) {
-  const slash = word.value.replaceAll('\\', '/');
+// Preserve the original quote boundaries in the suffix, so a quoted bracket
+// or wildcard stays literal beside a glob. Callers may normalize separators.
+function shellSuffix(word, start, value = word.value) {
   let result = '', cursor = start;
   for (const [from, to] of word.protectedRanges ?? []) {
     if (to <= start) continue;
-    result += slash.slice(cursor, from) + shellQuote(slash.slice(Math.max(start, from), to));
+    result += value.slice(cursor, from) + shellQuote(value.slice(Math.max(start, from), to));
     cursor = to;
   }
-  return result + slash.slice(cursor);
+  return result + value.slice(cursor);
 }
 
 const regexEscape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -531,12 +533,11 @@ export function createWorkspacePaths(
     .filter(([msys, host]) => msys && msys !== host)
     .sort(([a], [b]) => b.length - a.length);
   setMsysHostAliases(msysHostAliases);
-  // Project roots are stable for this execution; resolve their Windows actual
-  // spelling once instead of running realpath for every absolute command word.
+  // Stable canonical spellings for the Windows alias fallback. Ordinary
+  // project operands use their lexical suffix without probing the source tree.
   const actualProjectRoots = process.platform === 'win32' && sourceCaseInsensitive
-    ? projectRoots.map(root => actualPath(resolve(root)))
+    ? projectRoots.map(root => actualPath(root))
     : null;
-  const resolvedProjectRoots = actualProjectRoots ?? projectRoots.map(root => resolve(root));
   // The visible namespace unifies the source project and every worktree a turn
   // may switch to: each renders as the workspace root, matching the physical
   // mapping that already redirects source paths into the current tree. Without
@@ -547,13 +548,22 @@ export function createWorkspacePaths(
   const encodedSeparator = /^%(?:2f|5c)/i;
   function replaceable(text, at, alias, { rootSeparator, targetSeparator }) {
     const after = at + alias.length;
+    const before = text[at - 1];
     const next = text[after];
+    if (!boundary(before) && before !== '=') return false;
     // A drive alias such as /c/ is not a new path inside D:/c/ or //c/share.
-    if (rootSeparator && /^[\\/]/.test(alias) && /[:\\/]/.test(text[at - 1] ?? '')) return false;
-    const end = (boundary(next) && (next !== '\\' || process.platform === 'win32')) || (next === '.' && (text[after + 1] === undefined || /\s/.test(text[after + 1])));
-    return (at === 0 || boundary(text[at - 1]) || text[at - 1] === '=' || text[at - 1] === '\\')
-      && (rootSeparator || end || text.slice(after, after + 3).toLowerCase() === '%2f'
-        || (targetSeparator && encodedSeparator.test(text.slice(after, after + 3))) || text.startsWith('\\/', after));
+    if (rootSeparator && /^[\\/]/.test(alias) && /[:\\/]/.test(before ?? '')) return false;
+    // In a quoted path or at the start of an output line, a space after the
+    // alias can belong to another path component, not terminate the root.
+    const quoted = before === '"' || before === "'" || before === '`';
+    const lineStart = at === 0 || before === '\n' || before === '\r';
+    const end = next === undefined || next === '/' || (next === '\\' && process.platform === 'win32')
+      || (quoted ? next === before : lineStart ? next === '\r' || next === '\n'
+        : (boundary(next) && next !== '\\') || (next === '.' && (text[after + 1] === undefined || /\s/.test(text[after + 1]))))
+      || ((next === '?' || next === '#') && /^file:/i.test(alias));
+    return (rootSeparator || end || text.slice(after, after + 3).toLowerCase() === '%2f'
+        || (targetSeparator && encodedSeparator.test(text.slice(after, after + 3))) || text.startsWith('\\/', after))
+      && !remoteOrFileUrlBefore(text, at);
   }
   const fileUrlPath = value => process.platform !== 'win32'
     || /^[A-Za-z]:[\\/]|^(?:\\\\|\/\/)[^?]/.test(value);
@@ -669,39 +679,89 @@ export function createWorkspacePaths(
     const before = text[at - 1];
     return before === '=' || (before !== '/' && before !== '\\' && boundary(before));
   };
+  function shellBoundary(text, at, quote, allowPathSeparator = false) {
+    // Quotes can join pieces of the same word. A space inside a quote or a
+    // suffix immediately after a quote can still be part of a different name.
+    for (let i = at; i < text.length; i++) {
+      const c = text[i];
+      if (quote && c === (quote === 'ansi' ? "'" : quote)) { quote = null; continue; }
+      if (!quote && (c === '"' || c === "'")) { quote = c; continue; }
+      if (allowPathSeparator && c === '/') return true;
+      if (allowPathSeparator && c === '\\') {
+        // In a bare word `\ ` is a space within the name, not a separator.
+        return process.platform === 'win32' ? Boolean(quote) || !/[ \t\r\n]/.test(text[i + 1] ?? '')
+          : !quote && text[i + 1] === '/';
+      }
+      return !quote && shellWordBreak.test(c);
+    }
+    return !quote;
+  }
   function findPrefixAt(text, at, quote) {
     const matches = commandIndex.get(foldPath(text[at], anyCaseInsensitive));
     if (!matches) return undefined;
     for (const matcher of matches) {
       const end = at + matcher.prefix.length;
-      const next = text[end];
-      // Only an unquoted escaped slash can begin a POSIX path suffix here.
-      if (next === '\\' && process.platform !== 'win32' && !matcher.trailingSep && (quote || text[end + 1] !== '/')) continue;
-      if ((matcher.trailingSep || boundary(next)) && (text.startsWith(matcher.prefix, at)
-          || foldPath(text.slice(at, end), matcher.insensitive) === matcher.folded)) return matcher;
+      if ((text.startsWith(matcher.prefix, at) || foldPath(text.slice(at, end), matcher.insensitive) === matcher.folded)
+          && (matcher.trailingSep || shellBoundary(text, end, quote, true))) return matcher;
     }
     return undefined;
   }
 
-  // File URL boundaries differ from path boundaries (e.g. query and fragment
-  // suffixes). Keep matching on the original text, including nested aliases.
-  const workspaceUrl = pathToFileURL(commandRoot).href;
-  const workspacePrefix = workspaceUrl.replace(/\/$/, '');
-  const fileUrlPrefixes = roots => [...new Set(roots.flatMap(root =>
-    unicodeVariants(hostPath(root)).map(path => pathToFileURL(path).href.replace(/\/$/, ''))))]
-    .sort((a, b) => b.length - a.length);
-  const activeUrlPrefixes = fileUrlPrefixes(activeRoots);
-  const sourceUrlPrefixes = fileUrlPrefixes(projectRoots);
-  function matchesUrlPrefix(text, at, prefix, insensitive) {
-    const end = at + prefix.length;
-    const next = text[end];
-    return (next === undefined || /[/\\?#"'`\s<>),;]/.test(next))
-      && (text.startsWith(prefix, at) || (insensitive && text.slice(at, end).toLowerCase() === prefix.toLowerCase()));
+  function matchCommandPath(resolved, sourceRoots) {
+    if (activeRoots.some(active => pathStartsWith(resolved, active, workspaceCaseInsensitive))) {
+      return { active: true, path: resolved };
+    }
+    for (const project of sourceRoots) {
+      const suffix = relativePreservingCase(project, resolved, sourceCaseInsensitive);
+      if (suffix !== undefined) return { active: false, path: join(root, suffix) };
+    }
+    return undefined;
   }
-  function sourceFileUrlAt(text, at) {
-    if (text.slice(at, at + 7).toLowerCase() !== 'file://'
-        || activeUrlPrefixes.some(prefix => matchesUrlPrefix(text, at, prefix, workspaceCaseInsensitive))) return undefined;
-    return sourceUrlPrefixes.find(prefix => matchesUrlPrefix(text, at, prefix, sourceCaseInsensitive));
+
+  const bareUrl = /^[A-Za-z0-9%/:._~-]+$/;
+  const shellUrlPath = (value, quote = null) => bareUrl.test(value) ? value : shellFragment(value, quote);
+  const startsExtglob = (text, end) => text[end] === '(' && /[?*+@!]$/.test(text[end - 1] ?? '');
+  const urlPathEnd = value => {
+    const tail = value.search(/[?#]/);
+    return tail === -1 ? value.length : tail;
+  };
+  // A $(...) context may contain URL words the outer word pass couldn't see.
+  // Use the current shell quoting to find the complete literal, rather than
+  // truncating it at valid URL characters such as '+', '?' or a quoted '&'.
+  function literalFileUrlAt(text, at, quote) {
+    if (text.slice(at, at + 7).toLowerCase() !== 'file://') return undefined;
+    const closing = quote === 'ansi' ? "'" : quote;
+    const before = text[at - 1];
+    if (at > 0 && before !== '=' && (quote ? before !== closing : !shellWordBreak.test(before))) return undefined;
+    let end = at + 7;
+    for (; end < text.length; end++) {
+      const c = text[end];
+      if (quote ? c === closing : shellWordBreak.test(c) || c === '"' || c === "'") break;
+      // This fallback takes a contiguous URL, not prose or escaped pieces.
+      // Use URI-encoded spaces here; the outer word pass can decode quotes.
+      if (/[\0 \t\r\n]/.test(c) || (quote !== "'" && c === '\\')
+          || ((!quote || quote === '"') && (c === '$' || c === '`'))) return undefined;
+    }
+    if (end === at + 7 || !shellBoundary(text, end, quote)) return undefined;
+    const value = text.slice(at, end);
+    const pathEnd = urlPathEnd(value);
+    if (!quote && (shellGlob.test(value.slice(0, pathEnd)) || startsExtglob(text, end))) return undefined;
+    return { value, pathEnd, end };
+  }
+  function mappedFileUrlPath(value) {
+    try {
+      const url = new URL(value);
+      const host = fileURLToPath(url);
+      if (host.includes('\0')) return undefined;
+      const match = matchCommandPath(resolve(host), projectRoots);
+      if (match && !match.active) {
+        const trailing = url.pathname.endsWith('/') && !match.path.endsWith(sep) ? sep : '';
+        return pathToFileURL(match.path + trailing).href;
+      }
+    } catch {
+      // Invalid URLs (e.g. encoded separators) keep the caller's spelling.
+    }
+    return undefined;
   }
   const dotSegments = /(^|[\\/])\.{1,2}([\\/]|$)/;
   function reportDottedToken(token) {
@@ -727,14 +787,14 @@ export function createWorkspacePaths(
       }
       const c = text[i];
       const pathStart = atPathStart(text, i);
-      const url = pathStart && (c === 'f' || c === 'F') ? sourceFileUrlAt(text, i) : undefined;
-      if (url && !remoteOrFileUrlBefore(text, i)) {
-        const end = i + url.length;
-        const replacement = text[end] === '/' ? workspacePrefix : workspaceUrl;
-        // URL encoding leaves characters such as apostrophes and $ literal.
-        result += /[^A-Za-z0-9%/:._~-]/.test(replacement) ? shellFragment(replacement, quote) : replacement;
-        i = end - 1;
-        continue;
+      if (pathStart && (c === 'f' || c === 'F')) {
+        const url = literalFileUrlAt(text, i, quote);
+        if (url && !remoteOrFileUrlBefore(text, i)) {
+          const mapped = mappedFileUrlPath(url.value);
+          result += mapped ? shellUrlPath(mapped, quote) + url.value.slice(url.pathEnd) : url.value;
+          i = url.end - 1;
+          continue;
+        }
       }
       const match = pathStart ? findPrefixAt(text, i, quote) : undefined;
       if (match && !remoteOrFileUrlBefore(text, i)) {
@@ -832,13 +892,27 @@ export function createWorkspacePaths(
       const attached = assignment ? undefined : word.value.match(/^(-[A-Za-z])(.*)$/s);
       const prefix = (assignment?.[1] ?? attached?.[1]) ?? '';
       const value = (assignment?.[2] ?? attached?.[2]) ?? word.value;
+      if (/^file:/i.test(value)) {
+        const tail = prefix.length + urlPathEnd(value);
+        const mapped = startsExtglob(text, word.end) || hasShellGlob(word, prefix.length, tail)
+          ? undefined : mappedFileUrlPath(value);
+        // Only the URL pathname selects a root. Preserve the suffix's shell
+        // quoting too, including the glob meaning of a bare '?' in Bash.
+        const replacement = mapped && prefix + (word.protectedRanges && !hasShellGlob(word, tail)
+          ? shellQuote(mapped + word.value.slice(tail))
+          : shellUrlPath(mapped) + shellSuffix(word, tail));
+        edits.push({ ...word, replacement });
+        continue;
+      }
       // Every root spelling is absolute. Skip prefix folding for ordinary
-      // command names and arguments; the contextual pass still handles URLs.
+      // command names and arguments.
       if (!isAbsolute(value)) continue;
       const project = projects.find(project => pathPrefix(value, project));
       const active = activePrefixes.find(prefix => pathStartsWith(value, prefix, workspaceCaseInsensitive));
-      const host = toHostInput(msysHostInput(value));
-      if (!project && !active && (process.platform !== 'win32' || !sourceCaseInsensitive || !isAbsolute(host))) continue;
+      if (!project && !active && !actualProjectRoots) {
+        edits.push(word);
+        continue;
+      }
       const extendedPrefix = process.platform === 'win32' && /^(?:\\\\\?\\|\/\/\?\/)/.test(value) ? 4 : 0;
       const hasGlob = hasShellGlob(word, prefix.length + extendedPrefix);
       if (active && !word.unquotedWindowsSeparator && !dotSegments.test(value)) {
@@ -847,47 +921,34 @@ export function createWorkspacePaths(
       }
       if (hasGlob) {
         const matched = active ?? project;
-        if (matched && dotSegments.test(value)) {
-          if (!active) reportDottedToken(value);
+        if (!matched || dotSegments.test(value)) {
+          if (project && !active) reportDottedToken(value);
           edits.push(word);
-        } else if (word.unquotedWindowsSeparator && matched) {
+        } else if (word.unquotedWindowsSeparator) {
           const base = /[\\/]$/.test(matched) && !commandRoot.endsWith('/') ? commandRoot + '/' : commandRoot;
-          const suffix = windowsGlobSuffix(word, prefix.length + matched.length);
+          const suffix = shellSuffix(word, prefix.length + matched.length, word.value.replaceAll('\\', '/'));
           edits.push({ ...word, replacement: prefix + shellQuote(base) + suffix });
         }
         continue;
       }
-      let resolved = value;
-      let mappedRoot;
+      let match;
+      const host = toHostInput(msysHostInput(value));
       if (isAbsolute(host)) {
-        resolved = process.platform === 'win32' && sourceCaseInsensitive ? actualPath(host) : resolve(host);
-        if (pathStartsWith(resolved, root, workspaceCaseInsensitive)) {
-          const replacement = word.unquotedWindowsSeparator
-            ? prefix + shellQuote(hostPath(resolved).replaceAll('\\', '/'))
-            : undefined;
-          edits.push({ ...word, replacement });
-          continue;
-        }
-        mappedRoot = resolvedProjectRoots.find(candidate => pathPrefix(resolved, candidate));
+        const resolved = resolve(host);
+        // Rebase the named project component (including junctions) before
+        // looking up 8.3 or other physical aliases on Windows.
+        match = matchCommandPath(resolved, projectRoots);
+        if (!match && actualProjectRoots) match = matchCommandPath(actualPath(resolved), actualProjectRoots);
       }
-      if (!project && !mappedRoot) continue;
-      // A resolved path outside every project root is external. Do not fall
-      // back to rewriting its source-looking prefix (for example source/../data),
-      // which could point at a different directory after mapping.
-      if (!mappedRoot && isAbsolute(host)) {
-        // Keep the whole external operand opaque. The scanner cannot infer
-        // its resolved boundary from a prefix before quoted whitespace.
+      if (!match || (match.active && !word.unquotedWindowsSeparator)) {
+        // Preserve external and already-active operands as whole words so
+        // the contextual pass cannot reinterpret a source-looking prefix.
         edits.push(word);
         continue;
       }
-      const targetRoot = mappedRoot ?? project;
-      const targetValue = mappedRoot ? resolved : value;
-      const preserved = relativePreservingCase(targetRoot, targetValue, sourceCaseInsensitive);
-      const suffix = preserved === undefined
-        ? toShellPath(foldPath(targetValue, sourceCaseInsensitive).slice(foldPath(targetRoot, sourceCaseInsensitive).length))
-        : preserved ? `/${toShellPath(preserved)}` : '';
-      const target = commandRoot.endsWith('/') && suffix.startsWith('/') ? commandRoot + suffix.slice(1) : commandRoot + suffix;
-      edits.push({ ...word, replacement: prefix + shellQuote(target) });
+      const target = toShellPath(match.path);
+      const trailing = toShellPath(value).endsWith('/') && !target.endsWith('/') ? '/' : '';
+      edits.push({ ...word, replacement: prefix + shellQuote(target + trailing) });
     }
     edits.sort((a, b) => a.start - b.start);
     return scanCommand(text, edits);
@@ -945,8 +1006,9 @@ export function createWorkspacePaths(
     if (value && typeof value === 'object') {
       const proto = Object.getPrototypeOf(value);
       if (proto !== Object.prototype && proto !== null) return value;
-      // Opaque provider signatures and image bytes must survive context mapping.
-      if (value.type === 'image' || value.type === 'thinking' || value.type === 'redactedThinking') return value;
+      // Pi can still execute these tool calls after the assistant message
+      // is normalized. Commands, arguments and file contents are not display text.
+      if (value.type === 'toolCall' || value.type === 'image' || value.type === 'thinking' || value.type === 'redactedThinking') return value;
       if (active.has(value)) return value;
       active.add(value);
       try {

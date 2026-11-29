@@ -1,7 +1,7 @@
 import { createWorkspacePaths } from './workspace-paths.mjs';
 import { plannerSteerContext } from './planner-steer.ts';
 import { feedbackInputContext } from './feedback-input.ts';
-import { registerWorkspaceTools } from './workspace-tools.ts';
+import { createTrackedWriteToolDefinition, registerWorkspaceTools } from './workspace-tools.ts';
 import { registerToolFileEvidence } from './tool-file-evidence.ts';
 import { configurePlannerWorkspace, onPlannerWorkspaceChanged, plannerWorkspaceState, switchPlannerWorkspace } from './planner-workspace.ts';
 import { managedLaunch, managedBashOptions, managedBashCommand } from './launch-binding.mjs';
@@ -227,10 +227,22 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
     // contents, provider signatures, or image bytes.
     pi.on('context', async event => ({ messages: view(event.messages) }));
     pi.on('tool_result', async event => ({ content: view(event.content), details: view(event.details) }));
-    // Final assistant text is persisted/output after tool results. Normalize it
-    // too, otherwise workspace spellings survive into the stored result and UI.
-    pi.on('message_end', async event => event.message?.role === 'assistant'
-      ? { message: view(event.message) } : undefined);
+    // Pi emits message_end before dispatching the assistant's tool calls.
+    // Normalize displayed content, but preserve live and replayed call blocks.
+    pi.on('message_end', event => {
+      const message = event.message;
+      if (message.role !== 'assistant') return;
+      const content = view(message.content);
+      if (content !== message.content) return { message: { ...message, content } };
+    });
+  } else if (process.env.PI_N_MODE === 'node') {
+    pi.on('session_start', () => {
+      // The source session may supply its own write tool. Only wrap Pi's
+      // built-in, and inherit the session's existing tool selection.
+      if (pi.getAllTools().some(tool => tool.name === 'write' && tool.sourceInfo.source === 'builtin')) {
+        pi.registerTool({ ...createTrackedWriteToolDefinition(cwd), defaultActive: false });
+      }
+    });
   }
 
   // Serial and Node Agent are distinct execution agents. Rust binds this identity

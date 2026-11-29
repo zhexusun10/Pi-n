@@ -348,6 +348,67 @@ test("summarizeActivityGroup retains legacy and Parallel search details", () => 
   }
 });
 
+test("collapsed activity summaries distinguish writes from edits", () => {
+  const zh = (key: string, ...values: unknown[]) => translate("zh-CN", key, ...values);
+  const en = (key: string, ...values: unknown[]) => translate("en", key, ...values);
+  const write: TranscriptItem = {
+    id: "w1", type: "tool_call", toolName: "Write", args: { path: "src/new.ts" }, status: "success",
+  };
+  const edit: TranscriptItem = { ...write, id: "e1", toolName: "edit" };
+
+  const single = summarizeActivityGroup([write], zh);
+  assert.equal(single.icon, "write");
+  assert.equal(single.text, "已写入 src/new.ts");
+  assert.equal(summarizeActivityGroup([edit], zh).text, "已编辑 src/new.ts");
+  assert.equal(summarizeActivityGroup([write], en, { isOpen: true }).text, "Wrote 1 file");
+  assert.equal(summarizeActivityGroup([{ ...write, args: {} }], zh).text, "已写入 1 个文件");
+
+  const running: TranscriptItem = { ...write, status: "running", toolPhase: "executing" };
+  assert.equal(summarizeActivityGroup([running], en).text, "Writing 1 file");
+  const generating: TranscriptItem = { ...running, toolPhase: "generating", args: {} };
+  assert.equal(summarizeActivityGroup([generating], en).text, "Writing 1 file");
+  assert.equal(summarizeActivityGroup([write, { ...generating, id: "w2" }], zh).text, "正在写入 1 个文件");
+  assert.equal(summarizeActivityGroup([
+    write,
+    { ...write, id: "w2", args: { path: "./src/new.ts" } },
+    { ...write, id: "w3", args: { path: "src/other.ts" } },
+    edit,
+  ], en).text, "Wrote 2 files · Edited 1 file");
+});
+
+test("collapsed activity summaries show confirmed creations from tool results", () => {
+  const zh = (key: string, ...values: unknown[]) => translate("zh-CN", key, ...values);
+  const en = (key: string, ...values: unknown[]) => translate("en", key, ...values);
+  const calls = [
+    { toolCallId: "a", toolName: "write", path: "a.txt", result: { details: { piNCreatedFile: true } } },
+    { toolCallId: "b", toolName: "write", path: "b.txt", piNFileEvidence: { "b.txt": { item: { status: "added" } } } },
+    { toolCallId: "c", toolName: "write", path: "c.txt", piNFileEvidence: { "c.txt": { item: { status: "modified" }, net: { item: { status: "added" } } } } },
+    { toolCallId: "d", toolName: "edit", path: "d.txt" },
+    { toolCallId: "e", toolName: "write", path: "e.txt", result: { details: { piNCreatedFile: true } }, isError: true },
+    { toolCallId: "f", toolName: "write", path: "f.txt", piNFileEvidence: { "f.txt": { item: { status: "added" } }, "other.txt": null } },
+  ];
+  const lines = calls.flatMap(({ path, ...call }) => [
+    JSON.stringify({ type: "tool_execution_start", toolName: call.toolName, toolCallId: call.toolCallId, args: { path } }),
+    JSON.stringify({ type: "tool_execution_end", ...call }),
+  ]);
+  const state: ParseTranscriptChunkState = {
+    source: "exec", byteOffset: 0, leadingFragment: false, inTagThinking: false,
+    inFinalResponse: false, finalResponseSuppressed: false, seenFirstUser: false,
+    pendingUserStart: false, assistantStartIndex: 0, userMessageStarts: new Set(), compacting: false,
+  };
+  const { currentItems } = parseTranscriptChunkLines(lines, [], new Map(), state, { showUserTurns: false });
+  assert.equal(summarizeActivityGroup(currentItems.slice(0, 1), zh).text, "已新建 a.txt");
+  assert.equal(summarizeActivityGroup(currentItems.slice(0, 4), en).text, "Created 2 files · Wrote 1 file · Edited 1 file");
+  assert.equal(currentItems[4].createdFile, undefined);
+  assert.equal(currentItems.find(item => item.toolCallId === "f")?.createdFile, undefined);
+  assert.equal(currentItems[1].fileChanges?.[0]?.path, "b.txt");
+  assert.equal(currentItems[1].fileChanges?.[0]?.status, "added");
+  assert.equal(summarizeActivityGroup([{
+    ...currentItems[1],
+    args: { path: "raw.txt" },
+  }], en).text, "Created b.txt");
+});
+
 test("summarizeActivityGroup formats Codex-style summaries in Chinese and English", () => {
   const zh = (key: string, ...values: unknown[]) => translate("zh-CN", key, ...values);
   const en = (key: string, ...values: unknown[]) => translate("en", key, ...values);

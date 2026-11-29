@@ -36,6 +36,8 @@ interface VirtualizedTranscriptProps {
   output: string;
   /** Run-prefixed owner of validated log bytes; never used as authority for content. */
   parseCacheKey?: string;
+  /** Execution attempt owning tool calls in this transcript. */
+  executionId?: string;
   /** Absolute cursor of the first loaded byte (it can start inside a JSONL record). */
   startOffset?: number;
   className?: string;
@@ -263,6 +265,7 @@ function hasNewAssistantText(previous: TranscriptItem[], current: TranscriptItem
 export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React.memo(({
   output,
   parseCacheKey,
+  executionId,
   startOffset = 0,
   className = "",
   emptyText = t("工作区就绪，等待节点指令输出…"),
@@ -328,7 +331,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   // Divider placement is part of the parse identity: a newly known review turn
   // must rebuild the composed rows even when every loaded segment is unchanged.
   const dividerKey = dividerSources?.size ? `:${[...dividerSources].sort().join("\u0000")}` : "";
-  const parseOptionsRef = useRef(`${showUserTurns}:${skipFirstUser}:${skipLeadingUserTurn}:${userTurnTextsKey}:${userTurnRequestIdsKey}${dividerKey}`);
+  const parseOptionsRef = useRef(`${showUserTurns}:${skipFirstUser}:${skipLeadingUserTurn}:${userTurnTextsKey}:${userTurnRequestIdsKey}:${executionId ?? ""}${dividerKey}`);
   const settledRef = useRef(settled);
   const liveSourceRef = useRef(liveSource);
   const sharedViewport = inline || compact;
@@ -411,7 +414,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       return false;
     }
 
-    const parseOptions = `${showUserTurns}:${skipFirstUser}:${skipLeadingUserTurn}:${userTurnTextsKey}:${userTurnRequestIdsKey}${dividerKey}`;
+    const parseOptions = `${showUserTurns}:${skipFirstUser}:${skipLeadingUserTurn}:${userTurnTextsKey}:${userTurnRequestIdsKey}:${executionId ?? ""}${dividerKey}`;
     // Steady-state renders hand back the identical string; skip all scanning.
     // A changed live revision still rebuilds the composed rows from cached
     // segment states so older turns can settle without re-reading their JSONL.
@@ -488,6 +491,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
           // already renders, and only when its window reaches byte zero.
           skipFirstUser: showUserTurns && skipFirstUser && index === 0 && segment.startOffset === 0,
           userTurnTexts,
+          executionId,
         };
         const state = states.get(segment.source);
         const unchanged = !!state && segment.startOffset === state.startOffset && segment.text === state.text;
@@ -642,7 +646,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         prependedItems,
         pendingToolsRef.current,
         prependState,
-        { showUserTurns, skipFirstUser: skipFirstUser && startOffset === 0, skipLeadingUserTurn: skipLeadingUserTurn && startOffset === 0, userTurnTexts, userTurnRequestIds },
+        { showUserTurns, skipFirstUser: skipFirstUser && startOffset === 0, skipLeadingUserTurn: skipLeadingUserTurn && startOffset === 0, userTurnTexts, userTurnRequestIds, executionId },
         currentTailItems,
       );
 
@@ -699,7 +703,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       byteOffsetRef.current = startOffset;
       sourceRef.current = "output";
       leadingFragmentRef.current = startOffset > 0;
-      const cached = readTranscriptParse(parseCacheKey, "output", rawOutput, startOffset, { showUserTurns, skipFirstUser, skipLeadingUserTurn, userTurnTexts, userTurnRequestIds });
+      const cached = readTranscriptParse(parseCacheKey, "output", rawOutput, startOffset, { showUserTurns, skipFirstUser, skipLeadingUserTurn, userTurnTexts, userTurnRequestIds, executionId });
       if (cached) {
         const state = cached.state;
         lastProcessedPosRef.current = cached.parsedChars;
@@ -766,7 +770,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       currentItems,
       pendingTools,
       forwardState,
-      { showUserTurns, skipFirstUser, skipLeadingUserTurn: skipLeadingUserTurn && startOffset === 0, userTurnTexts, userTurnRequestIds },
+      { showUserTurns, skipFirstUser, skipLeadingUserTurn: skipLeadingUserTurn && startOffset === 0, userTurnTexts, userTurnRequestIds, executionId },
     );
 
     sourceRef.current = result.endSource;
@@ -828,7 +832,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     }
     lastRawOutputRef.current = rawOutput;
     return itemsRef.current !== previousItems;
-  }, [showUserTurns, skipFirstUser, skipLeadingUserTurn, userTurnTextsKey, userTurnRequestIdsKey, dividerKey, startOffset, settled, liveSource, inline, suppressInitialAppear, parseCacheKey]);
+  }, [showUserTurns, skipFirstUser, skipLeadingUserTurn, userTurnTextsKey, userTurnRequestIdsKey, executionId, dividerKey, startOffset, settled, liveSource, inline, suppressInitialAppear, parseCacheKey]);
 
   const computeCompacting = (): boolean => {
     if (segmentedRef.current) {
@@ -873,7 +877,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   useLayoutEffect(() => {
     saveParseRef.current = () => {
       if (!parseCacheKey || lastRawOutputRef.current !== output || inputStartRef.current !== startOffset ||
-        parseOptionsRef.current !== `${showUserTurns}:${skipFirstUser}:${skipLeadingUserTurn}:${userTurnTextsKey}:${userTurnRequestIdsKey}${dividerKey}`) return;
+        parseOptionsRef.current !== `${showUserTurns}:${skipFirstUser}:${skipLeadingUserTurn}:${userTurnTextsKey}:${userTurnRequestIdsKey}:${executionId ?? ""}${dividerKey}`) return;
       if (segmentedRef.current) {
         const first = segmentStartsRef.current.keys().next().value;
         // Chronological writes keep the newest revisions most recent in LRU.
@@ -883,6 +887,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
           writeTranscriptParse(parseCacheKey, source, { text: state.text, startOffset: state.startOffset,
             parsedChars: state.parsedChars, items: state.items, state }, {
             showUserTurns, skipFirstUser: showUserTurns && skipFirstUser && source === first && state.startOffset === 0, userTurnTexts,
+            executionId,
           });
         }
       } else if (settled) {
@@ -894,7 +899,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
             pendingUserStart: pendingUserStartRef.current, assistantStartIndex: assistantStartIndexRef.current,
             userMessageStarts: userMessageStartsRef.current, compacting: compactingRef.current,
             noticeTracker: noticeTrackerRef.current,
-          } }, { showUserTurns, skipFirstUser, skipLeadingUserTurn, userTurnTexts, userTurnRequestIds });
+          } }, { showUserTurns, skipFirstUser, skipLeadingUserTurn, userTurnTexts, userTurnRequestIds, executionId });
       }
     };
   });

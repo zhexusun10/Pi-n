@@ -1,3 +1,4 @@
+import { mkdir, open, writeFile } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import {
   isCaseInsensitive,
@@ -46,6 +47,36 @@ export function workspacePathMapper(
   };
 }
 
+export function createTrackedWriteToolDefinition(cwd: string) {
+  const base = createWriteToolDefinition(cwd);
+  return {
+    ...base,
+    async execute(...args: Parameters<typeof base.execute>) {
+      let created = false;
+      const tool = createWriteToolDefinition(cwd, { operations: {
+        mkdir: async dir => { await mkdir(dir, { recursive: true }); },
+        writeFile: async (path, content) => {
+          // Exclusive creation establishes which call created the file, even
+          // when another process writes to the same path concurrently.
+          const file = await open(path, 'wx').catch(() => undefined);
+          if (!file) {
+            await writeFile(path, content, 'utf8');
+            return;
+          }
+          try {
+            await file.writeFile(content, 'utf8');
+          } finally {
+            await file.close();
+          }
+          created = true;
+        },
+      } });
+      const result = await tool.execute(...args);
+      return { ...result, details: { piNCreatedFile: created } };
+    },
+  };
+}
+
 export function registerWorkspaceTools(
   pi: ExtensionAPI,
   workspace: string,
@@ -68,7 +99,7 @@ export function registerWorkspaceTools(
   };
   // ls/find/grep are deliberately absent for every project and role: search and
   // listing go through Bash, so the model-facing tool surface stays read/write/edit.
-  for (const factory of [createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition]) {
+  for (const factory of [createReadToolDefinition, createTrackedWriteToolDefinition, createEditToolDefinition]) {
     const tool = factory(workspace);
     if (names && !names.includes(tool.name)) continue;
     pi.registerTool({

@@ -6,36 +6,167 @@
 //! keeps a lead only when the baseline comparison shows the path really
 //! differs, so unrelated edits by another agent or the user stay unattributed.
 
-/// Delimiter of a `<<EOF`, `<<-'EOF'` or `<<"EOF"` here-document opened on
-/// `line`. Here-strings (`<<<`) are not here-documents.
-pub(super) fn heredoc_delimiter(line: &str) -> Option<String> {
-    let bytes = line.as_bytes();
-    let mut index = 0;
-    while index + 1 < bytes.len() {
-        if bytes[index] == b'<' && bytes[index + 1] == b'<' {
-            if index > 0 && bytes[index - 1] == b'<' {
-                index += 2;
-                continue;
-            }
-            if bytes.get(index + 2) == Some(&b'<') {
-                index += 3;
-                continue;
-            }
-            let rest = line[index + 2..].trim_start_matches('-').trim_start();
-            let word: String = rest
-                .chars()
-                .take_while(|character| {
-                    !character.is_whitespace() && !matches!(character, ';' | '&' | '|' | ')')
-                })
-                .filter(|character| !matches!(character, '\'' | '"' | '\\'))
-                .collect();
-            if !word.is_empty() {
-                return Some(word);
+#[derive(Default)]
+pub(super) struct Stage<'a> {
+    pub text: &'a str,
+    pub words: Vec<String>,
+    pub outputs: Vec<String>,
+    pub plain_globs: Vec<usize>,
+    pub ends_with_or: bool,
+}
+
+pub(super) fn is_shell_blank(character: char) -> bool {
+    matches!(character, ' ' | '\t')
+}
+
+#[derive(Clone, Copy)]
+enum Redirect {
+    Output,
+    Input,
+    Heredoc,
+}
+
+/// Extract literal words and redirections from one command line. This names
+/// candidates only; control flow and shell expansions still need verification.
+pub(super) fn scan_line(line: &str) -> (Vec<Stage<'_>>, Vec<String>) {
+    let mut stages = Vec::new();
+    let mut heredocs = Vec::new();
+    let mut stage = Stage::default();
+    let mut redirect = None;
+    let mut word = String::new();
+    let mut started = false;
+    let mut plain = true;
+    let mut quote = None;
+    let mut chars = line.char_indices().peekable();
+    let mut stage_start = 0;
+    let mut stage_end = line.len();
+    let take = |chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>, c| {
+        chars.next_if(|&(_, next)| next == c).is_some()
+    };
+
+    let finish_word = |stage: &mut Stage<'_>,
+                       heredocs: &mut Vec<String>,
+                       redirect: &mut Option<Redirect>,
+                       word: &mut String,
+                       plain: bool| {
+        let word = std::mem::take(word);
+        match redirect.take() {
+            Some(Redirect::Output) => stage.outputs.push(word),
+            Some(Redirect::Input) => {}
+            Some(Redirect::Heredoc) => heredocs.push(word),
+            None => {
+                if plain && word.contains('*') {
+                    stage.plain_globs.push(stage.words.len());
+                }
+                stage.words.push(word);
             }
         }
-        index += 1;
+    };
+    while let Some((offset, c)) = chars.next() {
+        match quote {
+            Some(active) if c == active => quote = None,
+            Some('"') if c == '\\' && matches!(chars.peek(), Some((_, '$' | '`' | '"' | '\\'))) => {
+                word.push(chars.next().unwrap().1);
+            }
+            Some(_) => word.push(c),
+            None if matches!(c, '\'' | '"') => {
+                started = true;
+                plain = false;
+                quote = Some(c);
+            }
+            None if c == '\\' => {
+                started = true;
+                plain = false;
+                // The workspace adapter also accepts native absolute Windows
+                // spellings. Relative operands use Bash escaping on every OS.
+                let native = cfg!(windows)
+                    && (word.as_bytes().get(1) == Some(&b':')
+                        || word.starts_with("\\\\")
+                        || word.is_empty() && matches!(chars.peek(), Some((_, '\\'))))
+                    && chars.peek().is_some_and(|(_, c)| !is_shell_blank(*c));
+                let character = if native {
+                    c
+                } else {
+                    chars.next().map_or(c, |(_, next)| next)
+                };
+                word.push(character);
+            }
+            None if c == '#' && !started => {
+                stage_end = offset;
+                break;
+            }
+            None => {
+                let combined = c == '&' && matches!(chars.peek(), Some((_, '>')));
+                let redirection = combined || matches!(c, '<' | '>');
+                let separator = matches!(c, ';' | '&' | '|') && !combined;
+                if !(is_shell_blank(c) || redirection || separator) {
+                    started = true;
+                    word.push(c);
+                    continue;
+                }
+                if started {
+                    // An unquoted number attached to the operator is an FD.
+                    if redirection
+                        && !combined
+                        && redirect.is_none()
+                        && plain
+                        && word.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        word.clear();
+                    } else {
+                        finish_word(&mut stage, &mut heredocs, &mut redirect, &mut word, plain);
+                    }
+                    started = false;
+                    plain = true;
+                }
+                if redirection || separator {
+                    if matches!(redirect.take(), Some(Redirect::Output)) {
+                        stage.outputs.push(String::new());
+                    }
+                }
+                if redirection {
+                    if combined {
+                        chars.next();
+                    }
+                    let output = c != '<';
+                    let repeated = take(&mut chars, if output { '>' } else { '<' });
+                    redirect = Some(if !combined && !repeated && take(&mut chars, '&') {
+                        Redirect::Input // Descriptor duplication.
+                    } else if output {
+                        if !repeated {
+                            take(&mut chars, '|');
+                        }
+                        Redirect::Output
+                    } else if repeated && !take(&mut chars, '<') {
+                        take(&mut chars, '-');
+                        Redirect::Heredoc
+                    } else if !repeated && take(&mut chars, '>') {
+                        Redirect::Output // Read/write open can create the file.
+                    } else {
+                        Redirect::Input
+                    });
+                } else if separator {
+                    let or = c == '|' && take(&mut chars, '|');
+                    if !stage.words.is_empty() || !stage.outputs.is_empty() {
+                        stage.text = &line[stage_start..offset];
+                        stage.ends_with_or = or;
+                        stages.push(std::mem::take(&mut stage));
+                    }
+                    stage_start = offset + if or { 2 } else { c.len_utf8() };
+                }
+            }
+        }
     }
-    None
+    if started {
+        finish_word(&mut stage, &mut heredocs, &mut redirect, &mut word, plain);
+    } else if matches!(redirect, Some(Redirect::Output)) {
+        stage.outputs.push(String::new());
+    }
+    if !stage.words.is_empty() || !stage.outputs.is_empty() {
+        stage.text = &line[stage_start..stage_end];
+        stages.push(stage);
+    }
+    (stages, heredocs)
 }
 
 const LAUNCHERS: &[&str] = &[
@@ -57,11 +188,19 @@ fn is_flag(token: &str) -> bool {
     token.starts_with('-') && token.len() > 1
 }
 
-fn non_flags(args: &[String]) -> Vec<&str> {
-    args.iter()
-        .map(String::as_str)
-        .filter(|argument| !is_flag(argument))
-        .collect()
+pub(super) fn operands(args: &[String]) -> impl Iterator<Item = &str> {
+    indexed_operands(args).map(|(_, arg)| arg)
+}
+
+pub(super) fn indexed_operands(args: &[String]) -> impl Iterator<Item = (usize, &str)> {
+    let mut options = true;
+    args.iter().map(String::as_str).enumerate().filter(move |(_, arg)| {
+        if options && *arg == "--" {
+            options = false;
+            return false;
+        }
+        !options || !is_flag(arg)
+    })
 }
 
 fn in_place_flag(args: &[String]) -> bool {
@@ -74,36 +213,9 @@ fn in_place_flag(args: &[String]) -> bool {
     })
 }
 
-/// Paths a redirect names (`> f`, `>> f`, `>f`, `1> f`, `&> f`). Standard error
-/// and descriptor duplication (`2>`, `>&2`) are not project output.
-fn redirect_targets(tokens: &[String]) -> Vec<&str> {
-    let mut targets = Vec::new();
-    let mut index = 0;
-    while index < tokens.len() {
-        let token = tokens[index].as_str();
-        let operator_only = matches!(token, ">" | ">>" | ">|" | "&>" | "&>>" | "1>" | "1>>");
-        if operator_only {
-            if let Some(next) = tokens.get(index + 1) {
-                if !next.starts_with('&') {
-                    targets.push(next.as_str());
-                }
-            }
-            index += 2;
-            continue;
-        }
-        let attached = token
-            .strip_prefix(">>")
-            .or_else(|| token.strip_prefix('>'))
-            .filter(|rest| !rest.is_empty() && !rest.starts_with('&') && !rest.starts_with('|'));
-        if let Some(path) = attached {
-            targets.push(path);
-        }
-        index += 1;
-    }
-    targets
-}
-
-fn stage_targets(stage: &[String]) -> Vec<&str> {
+/// Paths named as operands of one command. The scanner handles redirects
+/// separately so their operands do not replace the destination of `cp`/`mv`.
+pub(super) fn stage_targets(stage: &[String]) -> Vec<&str> {
     let mut start = 0;
     while start < stage.len() {
         let word = stage[start].trim_start_matches('(');
@@ -120,15 +232,12 @@ fn stage_targets(stage: &[String]) -> Vec<&str> {
     let cmd = first.trim_start_matches('(');
     let args = &stage[start + 1..];
     match cmd {
-        "sed" | "gsed" | "perl" if in_place_flag(args) => non_flags(args),
-        "tee" | "touch" => non_flags(args),
+        "sed" | "gsed" | "perl" if in_place_flag(args) => operands(args).collect(),
+        "tee" | "touch" => operands(args).collect(),
         "cp" | "install" | "rsync" => {
-            let positional = non_flags(args);
-            if positional.len() >= 2 {
-                positional.last().copied().into_iter().collect()
-            } else {
-                Vec::new()
-            }
+            let mut positional = operands(args);
+            positional.next();
+            positional.last().into_iter().collect()
         }
         "dd" => args
             .iter()
@@ -143,8 +252,7 @@ fn stage_targets(stage: &[String]) -> Vec<&str> {
                 matches!(argument.as_str(), "--write" | "--fix" | "-w" | "--in-place")
             });
             if formatter && writes {
-                non_flags(args)
-                    .into_iter()
+                operands(args)
                     .filter(|argument| !FORMATTERS.contains(argument))
                     .collect()
             } else {
@@ -152,16 +260,6 @@ fn stage_targets(stage: &[String]) -> Vec<&str> {
             }
         }
     }
-}
-
-/// Every path-like word a command segment may write: redirect targets plus the
-/// arguments of write-capable commands in each pipeline stage.
-pub(super) fn segment_leads(tokens: &[String]) -> Vec<&str> {
-    let mut leads = redirect_targets(tokens);
-    for stage in tokens.split(|token| token == "|") {
-        leads.extend(stage_targets(stage));
-    }
-    leads
 }
 
 const INTERPRETER_WRITE_MARKERS: &[&str] = &[
@@ -270,31 +368,26 @@ pub(super) fn interpreter_leads(command: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn words(command: &str) -> Vec<String> {
-        super::super::split_shell_tokens(command)
-    }
-
     #[test]
     fn here_document_delimiters_ignore_here_strings() {
-        assert_eq!(
-            heredoc_delimiter("cat > a.mjs <<'EOF'").as_deref(),
-            Some("EOF")
-        );
-        assert_eq!(
-            heredoc_delimiter("python3 - <<-\"PY\"").as_deref(),
-            Some("PY")
-        );
-        assert_eq!(heredoc_delimiter("grep x <<< \"text\""), None);
-        assert_eq!(heredoc_delimiter("echo done"), None);
+        assert_eq!(scan_line("cat > a.mjs <<'EOF'").1, ["EOF"]);
+        assert_eq!(scan_line("python3 - <<-\"PY\"").1, ["PY"]);
+        assert_eq!(scan_line("cat <<'ONE' <<-T\"WO\"").1, ["ONE", "TWO"]);
+        assert!(scan_line("grep x <<< \"text\"").1.is_empty());
+        assert!(scan_line("echo done").1.is_empty());
     }
 
     #[test]
     fn names_the_files_a_write_capable_command_mentions() {
         let leads = |command: &str| {
-            let tokens = words(command);
-            segment_leads(&tokens)
+            scan_line(command)
+                .0
                 .into_iter()
-                .map(str::to_string)
+                .flat_map(|stage| {
+                    let operands: Vec<_> = stage_targets(&stage.words)
+                        .into_iter().map(str::to_owned).collect();
+                    stage.outputs.into_iter().chain(operands)
+                })
                 .collect::<Vec<_>>()
         };
         assert_eq!(leads("sed -i 's/a/b/' README.md"), ["s/a/b/", "README.md"]);

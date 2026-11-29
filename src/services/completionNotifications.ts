@@ -172,14 +172,17 @@ function latestPlanningInfo(snapshot: Snapshot): { planningId: string; timestamp
  */
 export function selectFinalOutputSources(snapshot: Snapshot | null): OutputSource[] {
   if (!snapshot) return [];
-  const executions = [...(snapshot.executions ?? []), ...(snapshot.mergers ?? [])];
+  const superseded = new Set(snapshot.supersededExecutionIds);
   let latestExecution: Execution | null = null;
   let latestExecutionTs = -1;
-  for (const execution of executions) {
-    const ts = executionTimestamp(execution);
-    if (!latestExecution || ts >= latestExecutionTs) {
-      latestExecution = execution;
-      latestExecutionTs = ts;
+  for (const executions of [snapshot.executions, snapshot.mergers]) {
+    for (const execution of executions ?? []) {
+      if (superseded.has(execution.id)) continue;
+      const ts = executionTimestamp(execution);
+      if (!latestExecution || ts >= latestExecutionTs) {
+        latestExecution = execution;
+        latestExecutionTs = ts;
+      }
     }
   }
 

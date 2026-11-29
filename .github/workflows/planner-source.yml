@@ -99,6 +99,10 @@ jobs:
         run: npm run test:backend
       - name: Verify production HTTP paths and safe workspace cleanup
         run: npm run test:hardening
+      # Reuse the production backend built by test:hardening.
+      - name: Verify private Graph path mapping through Planner switching and recovery
+        timeout-minutes: 6
+        run: node --test scripts/graph-workspace-acceptance.test.mjs
       - name: Verify the same unmodified Planner Bash on every host
         run: npm run test:planner-bash
       # `test:backend` already runs native::tests and native_runtime_storage::tests

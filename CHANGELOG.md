@@ -7,16 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.7] - 2026-11-29
+
+### Added
+
+- Add a cross-platform, model-free private Graph acceptance that verifies path mapping at native launch, after a Planner workspace switch, and after a backend restart and node resume.
+- Record the file-change attribution model, execution-mode boundaries, evidence precedence, coverage budgets, historical persistence and the separate activity-summary semantics in [file-change-review.md](docs/architecture/file-change-review.md), linked from the documentation index and runtime contract.
+
 ### Fixed
 
+- Normalize composer send-button glows to centered 8px shadows with 35% opacity for blue and red states and 30% for black states. Set the ordinary Sidebar running pulse glow to 40% for blue and 24% for black, give running white Pins a subtle glow, and use a 6px blur radius with a 2s cycle for Sidebar breathing lights.
+
+- Keep Planner workspace switching working when the backend discovers a host Playwright browser cache or Rustup/Cargo home directories.
+- Preserve Graph and Planner tool-call arguments during path display and replay. File bodies remain intact, and absolute Bash operands still select the bound workspace after `cd`.
+- Match Graph Bash paths by directory component and resolve file URLs before rebasing them. Keep external lookalike paths unchanged, and preserve source junction names and significant trailing slashes.
+- Map unquoted file URL queries and literal URLs inside Bash command substitutions to the selected workspace without changing query quoting or rebasing external URLs.
+- Build Direct review lists and patches from the same pair of private Git trees. Preserve per-tool file attribution for shared Graph workers and avoid false additions or deletions when an inherited Git ignore rule changes.
 - Show a checkmark next to each model's remembered thinking level in the composer submenu, even before switching to that model.
 - Show net Direct changes for continuously observed edits, including sparse changes, reversions and temporary files. Flag incomplete coverage when a script or concurrent write prevents attribution.
 - Keep failed Direct `write` and `edit` calls out of file-change summaries and diffs, including later net patches on the same file. Preserve the observed changes from completed commands within a failed Bash call.
+- Show confirmed writes in running Direct diff previews, including across transcript pages. An observed revert displays an empty diff even when the original file has uncommitted content. Earlier measured changes remain visible as a partial diff when a later Bash operation on the same file cannot be sampled.
 - Display children of Windows drive-root projects as `./…` for native, extended and Git Bash paths. Preserve a single separator when mapping file URLs to or from a drive root.
 - Keep quoted Bash operands that resolve outside the project unchanged, including Windows paths with spaces before `..`. Distinguish quoted brackets from shell globs and skip root comparisons for ordinary command arguments.
+- Keep measured Direct Bash changes when another write operand is unresolved, and flag partial coverage for commands with implicit outputs such as `black .`. Recognize Git Bash drive paths in Windows file changes, including after `cd`.
+- Measure individual files deleted by standalone Bash `rm` calls with simple filename globs or literal recursive directories, including absolute globs at the workspace root. During a Direct run, an earlier no-op no longer hides a later Bash change to the same file when the change exceeds the sampling budget.
+- Skip diff line reconstruction when replaying file-change summaries. Per-file diff requests load the selected path's recorded patches.
+- Capture Direct Bash edits with attached stdout and stderr redirects, including when a copy or move writes a separate log. Preserve Unicode whitespace in Bash filenames and track alternate working directories after `||`. Recognize escaped spaces in Git Bash filenames on Windows.
+- Reduce transcript paging allocations and avoid rereading the boundary record when loading diffs from long Direct transcripts.
 - Match conversation receipts by request ID before matching repeated instructions by text.
+- Bound Git verification during desktop startup and backend host checks, including waits for output and background processes. Terminate the Unix desktop probe's process group on timeout even when the candidate has exited.
+- Skip superseded execution attempts when choosing the reply shown in a completion notification.
 
 - Reflow user messages and rich-text replies together when the File changes pane opens or finishes closing, keeping message text visible throughout the transition.
+- Keep text near the bottom of a conversation from jittering when expanding or collapsing all cards.
+- Show confirmed file creations separately from other `write` and `edit` calls in collapsed transcript summaries, including in saved conversations.
+- Preserve literal file paths, explicit overwrite results and incomplete evidence in collapsed transcript summaries. Report failed writes and edits as errors and use the same creation status in the live Planner and saved transcript.
+- Share bounded file-change evidence, normalized paths and execution ownership between transcript cards, file-change rows and per-file diff requests. Compact transcript projections retain row metadata without copying patch bodies.
 
 - Keep delayed Bash operations in the Direct file-change summary when an earlier operation already has measured counts.
 - Exclude paths with pre-existing uncommitted edits from Direct Bash attribution based only on Git's starting commit, including workspaces opened in a Git subdirectory.
@@ -31,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Split Run scheduling, workspace ownership, Planner turns, and HTTP handling into dedicated backend modules. Extract conversation editing, completion notifications, workbench loading, and workbench views into frontend hooks and components.
+- Remove the obsolete shadow-repository cleanup sentence from the conversation deletion confirmation card.
 - Reuse the full ranked file-change summary across adjacent pages and live polls during ordinary assistant output. Refresh counts after external edits and check content fingerprints on each requested page.
 - Capture Direct tool changes at the execution boundary so the summary and historical diff use the same file observations.
 - Move workspace conversation indexing, workbench conversation matching, Run service lookup, and publication lifecycle into their owning modules.
@@ -1360,7 +1387,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.6...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.7...HEAD
+[2.0.7]: https://github.com/zhexusun10/pi-n/compare/v2.0.6...v2.0.7
 [2.0.6]: https://github.com/zhexusun10/pi-n/compare/v2.0.5...v2.0.6
 [2.0.5]: https://github.com/zhexusun10/pi-n/compare/v2.0.4...v2.0.5
 [2.0.4]: https://github.com/zhexusun10/pi-n/compare/v2.0.3...v2.0.4

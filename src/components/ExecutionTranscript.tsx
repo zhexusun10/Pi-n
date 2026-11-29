@@ -685,6 +685,7 @@ function ExecutionHistory({ runId, execution, endOffset, deferredReveal = false,
       <VirtualizedTranscript compact output={displayedText} startOffset={window?.start ?? 0} settled={settled}
       suppressInitialAppear={suppressInitialAppear}
       parseCacheKey={`${runId}:execution:${execution.id}:${endOffset ?? "full"}${activeProjection ? `:${activeProjection}` : ""}`}
+      executionId={execution.id}
       showUserTurns={!!inlineUserTurnTexts?.length || !!inlineUserTurnRequestIds?.length}
       skipLeadingUserTurn
       userTurnTexts={inlineUserTurnTexts}

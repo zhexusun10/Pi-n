@@ -145,6 +145,20 @@ test("incomplete Direct evidence stays visible with zero confirmed files", async
   } finally { await context.close(); }
 });
 
+test("Direct snapshot changes explain their workspace scope", async () => {
+  const result = changesResult(["src/node.ts"]);
+  result.summary.files[0].source = "workspace-snapshot";
+  const { page, context } = await fixture("node&metadata=1&settled=1", undefined, async () => result);
+  try {
+    const trigger = page.getByTestId("workspace-changes-trigger");
+    await expect(trigger).toBeEnabled();
+    await trigger.click();
+    const panel = page.getByTestId("workspace-changes-panel");
+    await expect(panel).toContainText("Workspace snapshots may include edits made by you during execution");
+    await expect(panel.getByTestId("changed-file-item")).toHaveCount(1);
+  } finally { await context.close(); }
+});
+
 test("running empty node reveals immediately and shows the result after a slow read", { timeout: 30_000 }, async () => {
   let release;
   const response = new Promise(resolve => { release = resolve; });
@@ -1318,7 +1332,7 @@ test("collapsing and expanding cards in a tall virtualized conversation has zero
   ].join("\n")).join("\n") + "\n";
   const logBytes = Buffer.from(fullLog);
 
-  const context = await browser.newContext({ viewport: { width: 1280, height: 760 }, locale: "en-US" });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 760 }, locale: "en-US", reducedMotion: "no-preference" });
   await context.addInitScript(() => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_collapse_cards_v1", "1");
@@ -1346,37 +1360,43 @@ test("collapsing and expanding cards in a tall virtualized conversation has zero
   page = await context.newPage();
   page.on("pageerror", error => errors.push(String(error)));
   try {
+    await page.clock.install();
+    await page.addInitScript(() => {
+      // Sample at 250 Hz so brief reversals between ordinary 60 Hz frames are reproducible.
+      window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 4);
+      window.cancelAnimationFrame = id => clearTimeout(id);
+    });
     await page.goto(`${origin}/__changes?mode=node&settled=1&bytes=${logBytes.length}`, { waitUntil: "domcontentloaded" });
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
+    await expect(page.getByRole("heading", { name: "Step 29", exact: true })).toBeInViewport();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+    const toggle = page.getByTestId("collapse-cards-trigger");
 
     const sampleMotion = async () => {
-      await page.evaluate(() => {
+      await toggle.evaluate(button => {
         window.__motionSamples = [];
         const start = performance.now();
         function tick() {
-          const rows = [...document.querySelectorAll("[data-transcript-id]")];
-          const textRows = rows.filter(r => r.dataset.transcriptId?.startsWith("text_"));
-          const lastText = textRows.at(-1);
-          const prevText = textRows.at(-2);
+          const textRows = button.closest(".initial-query-scroll").querySelectorAll('[data-transcript-id^="text_"]');
+          const lastText = textRows[textRows.length - 1];
+          const prevText = textRows[textRows.length - 2];
           const trigger = document.querySelector('[data-testid="activity-summary-trigger"]');
           const trigRect = trigger?.getBoundingClientRect();
           const rowRect = trigger?.closest('[data-testid="activity-summary-row"]')?.getBoundingClientRect();
-          const footerBtn = document.querySelector('[data-testid="collapse-cards-trigger"]');
-          const footerRect = footerBtn?.getBoundingClientRect();
+          const footerRect = button.getBoundingClientRect();
           window.__motionSamples.push({
             lastB: lastText ? Math.round(lastText.getBoundingClientRect().bottom) : null,
-            prevB: prevText ? Math.round(prevText.getBoundingClientRect().bottom) : null,
+            prevB: prevText?.getBoundingClientRect().bottom ?? null,
             trigW: trigRect ? Math.round(trigRect.width) : null,
             overflowX: trigRect && rowRect ? Math.round(trigRect.right - rowRect.right) : 0,
-            footerTop: footerRect ? +footerRect.top.toFixed(2) : null,
-            footerLeft: footerRect ? +footerRect.left.toFixed(2) : null,
+            footerTop: footerRect.top,
           });
           if (performance.now() - start < 400) requestAnimationFrame(tick);
         }
-        requestAnimationFrame(tick);
+        tick();
+        button.click();
       });
-      await page.getByTestId("collapse-cards-trigger").click();
-      await page.waitForTimeout(450);
+      await page.clock.runFor(450);
       return page.evaluate(() => window.__motionSamples);
     };
 
@@ -1385,11 +1405,13 @@ test("collapsing and expanding cards in a tall virtualized conversation has zero
     const expandFooterTops = expandSamples.map(s => s.footerTop).filter(v => v !== null);
     assert.ok(Math.max(...expandFooterTops) - Math.min(...expandFooterTops) <= 0.5,
       `expand footer button jittered vertically: ${JSON.stringify(expandFooterTops)}`);
-    const expandLastBs = expandSamples.map(s => s.lastB).filter(v => v !== null);
+    assert.ok(expandSamples.every(s => s.lastB !== null && s.prevB !== null), "bottom text disappeared during expansion");
+    const expandLastBs = expandSamples.map(s => s.lastB);
     assert.ok(Math.max(...expandLastBs) - Math.min(...expandLastBs) <= 2, `expand lastBottom jittered: ${JSON.stringify(expandLastBs)}`);
-    const expandPrevBs = expandSamples.map(s => s.prevB).filter(v => v !== null);
+    const expandPrevBs = expandSamples.map(s => s.prevB);
+    assert.ok(expandPrevBs[0] - expandPrevBs.at(-1) > 20, "expansion should move the preceding reply upward");
     for (let i = 1; i < expandPrevBs.length; i++) {
-      assert.ok(expandPrevBs[i] <= expandPrevBs[i - 1] + 2, `expand prevText jumped down: ${JSON.stringify(expandPrevBs)}`);
+      assert.ok(expandPrevBs[i] <= expandPrevBs[i - 1] + 0.5, `expand prevText jumped down: ${JSON.stringify(expandPrevBs)}`);
     }
     assert.ok(expandSamples.every(s => s.overflowX <= 1), `expand summary bar overflowed horizontally: ${JSON.stringify(expandSamples)}`);
 
@@ -1398,11 +1420,13 @@ test("collapsing and expanding cards in a tall virtualized conversation has zero
     const collapseFooterTops = collapseSamples.map(s => s.footerTop).filter(v => v !== null);
     assert.ok(Math.max(...collapseFooterTops) - Math.min(...collapseFooterTops) <= 0.5,
       `collapse footer button jittered vertically: ${JSON.stringify(collapseFooterTops)}`);
-    const collapseLastBs = collapseSamples.map(s => s.lastB).filter(v => v !== null);
+    assert.ok(collapseSamples.every(s => s.lastB !== null && s.prevB !== null), "bottom text disappeared during collapse");
+    const collapseLastBs = collapseSamples.map(s => s.lastB);
     assert.ok(Math.max(...collapseLastBs) - Math.min(...collapseLastBs) <= 2, `collapse lastBottom jittered: ${JSON.stringify(collapseLastBs)}`);
-    const collapsePrevBs = collapseSamples.map(s => s.prevB).filter(v => v !== null);
+    const collapsePrevBs = collapseSamples.map(s => s.prevB);
+    assert.ok(collapsePrevBs.at(-1) - collapsePrevBs[0] > 20, "collapse should move the preceding reply downward");
     for (let i = 1; i < collapsePrevBs.length; i++) {
-      assert.ok(collapsePrevBs[i] >= collapsePrevBs[i - 1] - 2, `collapse prevText jumped up: ${JSON.stringify(collapsePrevBs)}`);
+      assert.ok(collapsePrevBs[i] >= collapsePrevBs[i - 1] - 0.5, `collapse prevText jumped up: ${JSON.stringify(collapsePrevBs)}`);
     }
     const collapseTrigWs = collapseSamples.map(s => s.trigW).filter(v => v !== null);
     assert.ok(collapseTrigWs.length > 0 && Math.max(...collapseTrigWs) - Math.min(...collapseTrigWs) <= 2,

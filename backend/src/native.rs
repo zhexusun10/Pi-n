@@ -14,6 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Mutex, OnceLock,
     },
+    time::{Duration, Instant},
 };
 
 static RUNTIME: OnceLock<Mutex<Option<crate::native_runtime_storage::NativeRuntime>>> =
@@ -418,29 +419,20 @@ pub(crate) fn host_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
+pub(crate) fn msys_drive_path(text: &str) -> Option<PathBuf> {
+    // Only explicit drive mounts. /tmp, UNC paths and native backslashes do
+    // not identify a drive in the Git Bash namespace.
+    let rest = text.strip_prefix("/cygdrive/").or_else(|| text.strip_prefix('/'))?;
+    let (drive, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let [letter] = drive.as_bytes() else { return None };
+    letter.is_ascii_alphabetic().then(|| {
+        PathBuf::from(format!("{}:/{tail}", char::from(letter.to_ascii_uppercase())))
+    })
+}
+
+#[cfg(windows)]
 fn normalize_windows_path(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix("/cygdrive/") {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b'/' {
-            return PathBuf::from(format!(
-                "{}:{}",
-                (bytes[0] as char).to_ascii_uppercase(),
-                &rest[1..]
-            ));
-        }
-    }
-    if let Some(rest) = text.strip_prefix('/') {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b'/' {
-            return PathBuf::from(format!(
-                "{}:{}",
-                (bytes[0] as char).to_ascii_uppercase(),
-                &rest[1..]
-            ));
-        }
-    }
-    path
+    path.to_str().and_then(msys_drive_path).unwrap_or(path)
 }
 
 #[cfg(not(windows))]
@@ -929,26 +921,30 @@ fn git_unavailable_error() -> String {
     )
 }
 
+const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const GIT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(6);
+
+fn run_git_probe(command: Command, deadline: Instant) -> Result<Vec<u8>, String> {
+    crate::environment::controlled_probe_output(command, deadline)
+}
+
 #[cfg(target_os = "macos")]
-fn macos_clt_installed() -> bool {
+fn macos_clt_installed(deadline: Instant) -> bool {
     let mut command = Command::new("/usr/bin/xcode-select");
-    configure_probe_command(&mut command);
-    command
-        .arg("-p")
-        .output()
-        .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
+    command.arg("-p");
+    run_git_probe(command, deadline).is_ok_and(|stdout| !stdout.is_empty())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn macos_clt_installed() -> bool {
+fn macos_clt_installed(_deadline: Instant) -> bool {
     true
 }
 
-fn verify_git_executable(candidate: &Path) -> Result<PathBuf, String> {
+fn verify_git_executable(candidate: &Path, deadline: Instant) -> Result<PathBuf, String> {
     let resolved = validate_executable_file(candidate, "Git")?;
     #[cfg(target_os = "macos")]
     if (candidate == Path::new("/usr/bin/git") || resolved == Path::new("/usr/bin/git"))
-        && !macos_clt_installed()
+        && !macos_clt_installed(deadline)
     {
         return Err(
             "macOS /usr/bin/git is an uninstalled Xcode Command Line Tools shim; \
@@ -957,35 +953,12 @@ fn verify_git_executable(candidate: &Path) -> Result<PathBuf, String> {
         );
     }
     let mut command = Command::new(&resolved);
-    configure_probe_command(&mut command);
     clear_git_environment(&mut command);
-    let output = command
-        .arg("--version")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|error| {
-            format!(
-                "Cannot execute Git at {}: {error}",
-                resolved.display()
-            )
-        })?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() || !stdout.to_ascii_lowercase().contains("git version") {
-        let detail = stderr.trim();
-        return Err(if detail.is_empty() {
-            format!(
-                "Git executable at {} failed verification (--version exited with {})",
-                resolved.display(),
-                output.status
-            )
-        } else {
-            format!(
-                "Git executable at {} failed verification ({}): {detail}",
-                resolved.display(),
-                output.status
-            )
-        });
+    command.arg("--version").env("GIT_TERMINAL_PROMPT", "0");
+    let output = run_git_probe(command, deadline)
+        .map_err(|error| format!("Cannot verify Git at {}: {error}", resolved.display()))?;
+    if !String::from_utf8_lossy(&output).to_ascii_lowercase().contains("git version") {
+        return Err(format!("Git executable at {} failed `--version` verification", resolved.display()));
     }
     Ok(resolved)
 }
@@ -1035,9 +1008,8 @@ fn resolve_trusted_git(
     standard_candidates: &[PathBuf],
 ) -> Result<PathBuf, String> {
     if let Some(path) = override_path.filter(|path| !path.to_string_lossy().trim().is_empty()) {
-        return verify_git_executable(path).map_err(|error| {
-            format!("{error}. {}", git_install_guidance())
-        });
+        return verify_git_executable(path, Instant::now() + GIT_PROBE_TIMEOUT)
+            .map_err(|error| format!("{error}. {}", git_install_guidance()));
     }
     let name = if cfg!(windows) { "git.exe" } else { "git" };
     let mut candidates = Vec::new();
@@ -1055,9 +1027,14 @@ fn resolve_trusted_git(
         }
     }
     let mut clt_shim_error: Option<String> = None;
+    let deadline = Instant::now() + GIT_DISCOVERY_TIMEOUT;
     for candidate in candidates {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
         if candidate.is_file() {
-            match verify_git_executable(&candidate) {
+            match verify_git_executable(&candidate, deadline.min(now + GIT_PROBE_TIMEOUT)) {
                 Ok(verified) => return Ok(verified),
                 Err(error) => {
                     if clt_shim_error.is_none()
@@ -1093,7 +1070,8 @@ pub fn host_preflight() -> HostPreflight {
             git_available: false,
             git_path: None,
             git_error: Some(error),
-            xcode_clt_missing: cfg!(target_os = "macos") && !macos_clt_installed(),
+            xcode_clt_missing: cfg!(target_os = "macos")
+                && !macos_clt_installed(Instant::now() + GIT_PROBE_TIMEOUT),
             platform: current_platform_name(),
         },
     }
@@ -1816,6 +1794,52 @@ mod tests {
                 && unavailable.contains("PI_N_TRUSTED_GIT"),
             "{unavailable}"
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn trusted_git_probe_times_out() {
+        #[cfg(windows)]
+        let mut command = Command::new(PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+        #[cfg(windows)]
+        command.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"]);
+        #[cfg(unix)]
+        let mut command = Command::new("/bin/sleep");
+        #[cfg(unix)]
+        command.arg("30");
+        let start = Instant::now();
+        let error = run_git_probe(command, start + Duration::from_millis(200)).unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn trusted_git_probe_times_out_if_a_descendant_outlives_the_probe() {
+        const FIXTURE: &str = "PI_N_GIT_PROBE_DRAIN_FIXTURE";
+        let run_fixture = || {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", "native::tests::trusted_git_probe_times_out_if_a_descendant_outlives_the_probe"]);
+            cmd
+        };
+        match std::env::var_os(FIXTURE).as_deref() {
+            Some(mode) if mode == "parent" => {
+                let _child = run_fixture().env(FIXTURE, "holder").spawn().unwrap();
+                fs::write(std::env::var_os("PI_N_GIT_PROBE_DRAIN_MARKER").unwrap(), b"ready").unwrap();
+                std::process::exit(0);
+            }
+            Some(mode) if mode == "holder" => std::thread::sleep(Duration::from_secs(5)),
+            _ => {
+                let dir = tempfile::tempdir().unwrap();
+                let marker = dir.path().join("probe-exited");
+                let mut cmd = run_fixture();
+                cmd.env(FIXTURE, "parent").env("PI_N_GIT_PROBE_DRAIN_MARKER", &marker);
+                let started = Instant::now();
+                let error = run_git_probe(cmd, started + Duration::from_millis(400)).unwrap_err();
+                assert!(marker.is_file(), "probe exited without starting its descendant");
+                assert!(error.contains("timed out"), "{error}");
+            }
+        }
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub(super) struct CacheSnapshot {
     planning: BTreeMap<String, FileChangeSummary>,
     direct_baselines: BTreeMap<String, Option<DirectBaseline>>,
     direct_previews: BTreeMap<String, Arc<direct_preview::Previews>>,
+    direct_snapshots: BTreeMap<String, Arc<direct_snapshot::Report>>,
     publication: Option<FileChangeSummary>,
 }
 
@@ -17,12 +18,23 @@ impl CacheSnapshot {
         let mut captured = Self::default();
         let live = cache.live.for_run(run);
         let frozen = cache.frozen.for_run(run);
+        if let Some(reports) = cache.direct_snapshots.for_run(run) {
+            captured.direct_snapshots.extend(reports.iter().map(|(id, report)| (id.clone(), Arc::clone(report))));
+        }
         for (execution, summary) in cache.log_changes.for_run(run).into_iter().flatten() {
+            let snapshot = captured.direct_snapshots.get(execution);
+            if snapshot.is_some_and(|report| report.is_complete()) {
+                continue;
+            }
             let durable = Self::durable_summary(summary, live.and_then(|live| live.get(execution)));
             // Frozen bash rows describe the log part only; they replace its
             // unverified claims so a restart keeps the verified history.
             let durable = match frozen.and_then(|frozen| frozen.get(execution)) {
                 Some(rows) => super::bash_verify::apply_frozen(&durable, rows),
+                None => durable,
+            };
+            let durable = match snapshot {
+                Some(report) => report.keep_uncovered(durable),
                 None => durable,
             };
             captured
@@ -83,6 +95,14 @@ impl CacheSnapshot {
         for (id, previews) in self.direct_previews {
             merged.direct_previews.entry(id).or_insert_with(|| (*previews).clone());
         }
+        for (id, report) in self.direct_snapshots {
+            if report.is_complete() {
+                merged.executions.remove(&id);
+                merged.direct_baselines.remove(&id);
+                merged.direct_previews.remove(&id);
+            }
+            merged.direct_snapshots.entry(id).or_insert_with(|| (*report).clone());
+        }
         if self.publication.is_some() {
             merged.publication = self.publication;
         }
@@ -96,6 +116,7 @@ impl PersistedRunChanges {
             || !self.planning.is_empty()
             || !self.direct_baselines.is_empty()
             || !self.direct_previews.is_empty()
+            || !self.direct_snapshots.is_empty()
             || self.publication.is_some()
     }
 }

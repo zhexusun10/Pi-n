@@ -2283,25 +2283,103 @@ pub(crate) fn controlled_output_with_timeout(
 }
 
 pub(crate) fn controlled_output_with_limits(
-    mut command: Command,
+    command: Command,
     timeout: Option<std::time::Duration>,
     output_limit: usize,
 ) -> Result<Vec<u8>, String> {
     if !(4 * 1024 * 1024..=256 * 1024 * 1024).contains(&output_limit) {
         return Err("Native output cap is outside the supported range".into());
     }
+    capture_controlled_output(
+        command,
+        CaptureDeadline::Managed(timeout),
+        output_limit,
+        crate::process_control::configure_command,
+    )
+}
+
+pub(crate) fn controlled_probe_output(
+    command: Command,
+    deadline: std::time::Instant,
+) -> Result<Vec<u8>, String> {
+    controlled_probe_output_with_limit(command, deadline, 64 * 1024)
+}
+
+pub(crate) fn controlled_probe_output_with_limit(
+    command: Command,
+    deadline: std::time::Instant,
+    output_limit: usize,
+) -> Result<Vec<u8>, String> {
+    capture_controlled_output(
+        command,
+        CaptureDeadline::Probe(deadline),
+        output_limit,
+        |command| {
+            crate::process_control::configure_command(command);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // Desktop sidecars have no console. Keep the probe suspended
+                // until track assigns it to a Job.
+                command.creation_flags(0x0800_0000 | 0x0000_0004);
+            }
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum CaptureDeadline {
+    Managed(Option<std::time::Duration>),
+    Probe(std::time::Instant),
+}
+
+fn reap_probe_child(mut child: std::process::Child) {
+    #[cfg(unix)]
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        // A child still exiting can be reaped without holding up discovery.
+        let _ = std::thread::Builder::new()
+            .name("pi-n-probe-reaper".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
+    #[cfg(not(unix))]
+    let _ = child.try_wait();
+}
+
+fn capture_controlled_output(
+    mut command: Command,
+    budget: CaptureDeadline,
+    output_limit: usize,
+    configure: impl FnOnce(&mut Command),
+) -> Result<Vec<u8>, String> {
+    use std::time::{Duration, Instant};
+
+    const PROBE_TIMEOUT: &str = "Native executable probe timed out";
+    let is_probe = matches!(budget, CaptureDeadline::Probe(_));
+    if matches!(budget, CaptureDeadline::Probe(deadline) if Instant::now() >= deadline) {
+        return Err(PROBE_TIMEOUT.into());
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::process_control::configure_command(&mut command);
+    configure(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("Native environment process could not start: {e}"))?;
-    let tree = crate::process_control::track(&child).inspect_err(|_error| {
-        let _ = child.kill();
-        let _ = child.wait();
-    })?;
+    let tree = match crate::process_control::track(&child) {
+        Ok(tree) => tree,
+        Err(error) => {
+            let _ = child.kill();
+            if is_probe {
+                reap_probe_child(child);
+            } else {
+                let _ = child.wait();
+            }
+            return Err(error);
+        }
+    };
     let collect = |mut pipe: Box<dyn std::io::Read + Send>| {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -2332,45 +2410,81 @@ pub(crate) fn controlled_output_with_limits(
         });
         receiver
     };
-    let stdout = collect(Box::new(
-        child.stdout.take().ok_or("Missing native stdout")?,
-    ));
-    let stderr = collect(Box::new(
-        child.stderr.take().ok_or("Missing native stderr")?,
-    ));
-    let deadline = timeout.map(|timeout| std::time::Instant::now() + timeout);
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            break status;
+    let result = (|| {
+        let stdout = collect(Box::new(child.stdout.take().ok_or("Missing native stdout")?));
+        let stderr = collect(Box::new(child.stderr.take().ok_or("Missing native stderr")?));
+        let deadline = match budget {
+            CaptureDeadline::Managed(timeout) => timeout.map(|timeout| Instant::now() + timeout),
+            CaptureDeadline::Probe(deadline) => Some(deadline),
+        };
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                break status;
+            }
+            let interval = Duration::from_millis(10);
+            let remaining = deadline.map_or(interval, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            });
+            if remaining.is_zero() {
+                if is_probe {
+                    return Err(PROBE_TIMEOUT.into());
+                }
+                tree.terminate();
+                let _ = child.wait();
+                return Err(
+                    "Native environment command timed out; partial workspace retained".into(),
+                );
+            }
+            std::thread::sleep(interval.min(remaining));
+        };
+        let read = |receiver: std::sync::mpsc::Receiver<Result<Vec<u8>, String>>, error: &str| {
+            let wait = match budget {
+                CaptureDeadline::Managed(_) => Duration::from_secs(2),
+                CaptureDeadline::Probe(deadline) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(PROBE_TIMEOUT.into());
+                    }
+                    remaining
+                }
+            };
+            receiver.recv_timeout(wait).map_err(|_| error.to_owned())?
+        };
+        let (output, stderr) = match budget {
+            CaptureDeadline::Managed(_) => {
+                tree.drain_for_handoff(crate::process_control::OBSERVE_DRAIN)?;
+                (
+                    read(stdout, "Native stdout handles have not drained")?,
+                    read(stderr, "Native stderr handles have not drained")?,
+                )
+            }
+            CaptureDeadline::Probe(deadline) => {
+                tree.drain_until(deadline).map_err(|error| {
+                    if Instant::now() >= deadline {
+                        PROBE_TIMEOUT.into()
+                    } else {
+                        error
+                    }
+                })?;
+                (read(stdout, PROBE_TIMEOUT)?, read(stderr, PROBE_TIMEOUT)?)
+            }
+        };
+        if !status.success() {
+            let detail: String = String::from_utf8_lossy(&stderr).chars().take(4096).collect();
+            let stdout: String = String::from_utf8_lossy(&output).chars().take(4096).collect();
+            return Err(format!(
+                "Native environment command failed ({status}); no fallback\n{detail}\n{stdout}"
+            ));
         }
-        if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-            tree.terminate();
-            let _ = child.wait();
-            return Err("Native environment command timed out; partial workspace retained".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
-    tree.drain_for_handoff(crate::process_control::OBSERVE_DRAIN)?;
-    let output = stdout
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .map_err(|_| "Native stdout handles have not drained")??;
-    let stderr = stderr
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .map_err(|_| "Native stderr handles have not drained")??;
-    if !status.success() {
-        let detail: String = String::from_utf8_lossy(&stderr)
-            .chars()
-            .take(4096)
-            .collect();
-        let stdout: String = String::from_utf8_lossy(&output)
-            .chars()
-            .take(4096)
-            .collect();
-        return Err(format!(
-            "Native environment command failed ({status}); no fallback\n{detail}\n{stdout}"
-        ));
+        Ok(output)
+    })();
+    if is_probe && result.is_err() {
+        // Dropping the tree requests termination. A timed-out probe cannot
+        // spend a second budget confirming exit or draining its readers.
+        drop(tree);
+        reap_probe_child(child);
     }
-    Ok(output)
+    result
 }
 
 /// Bind a persisted L before Pi/extension initialization. No warmed private

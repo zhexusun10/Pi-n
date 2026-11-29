@@ -889,7 +889,11 @@ impl ProcessTree {
     }
 
     fn drain(&self, budget: Duration) -> Result<(), String> {
-        self.0.boundary.drain_until(Instant::now() + budget)
+        self.drain_until(Instant::now() + budget)
+    }
+
+    pub(crate) fn drain_until(&self, deadline: Instant) -> Result<(), String> {
+        self.0.boundary.drain_until(deadline)
     }
 
     pub fn terminate(&self) {

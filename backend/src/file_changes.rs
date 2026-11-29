@@ -202,6 +202,8 @@ struct FileChangesCache {
     /// Physical Git state captured before source-direct executions run.
     direct_baselines: RunEntries<DirectBaseline>,
     direct_previews: RunEntries<Arc<direct_preview::Previews>>,
+    direct_snapshot_starts: RunEntries<direct_snapshot::Start>,
+    direct_snapshots: RunEntries<Arc<direct_snapshot::Report>>,
     /// Runs whose durable sidecar is already loaded into this cache. The
     /// sidecar can be tens of MiB, so it is parsed once per process rather
     /// than on every warm call, and bounded by LRU eviction of clean runs.
@@ -234,13 +236,23 @@ impl FileChangesCache {
         )
     }
 
-    /// An execution's log rows with its frozen bash verification applied.
+    /// Combine snapshot rows with tool evidence for paths outside its coverage.
     fn execution_log_view(&self, key: &RunEntryKey) -> Option<FileChangeSummary> {
-        let log = self.log_changes.get(key)?;
-        Some(match self.frozen.get(key) {
+        let snapshot = self.direct_snapshots.get(key);
+        if let Some(report) = snapshot.filter(|report| report.is_complete()) {
+            return Some(report.summary.clone());
+        }
+        let fallback = self.log_changes.get(key).map(|log| match self.frozen.get(key) {
             Some(rows) => bash_verify::apply_frozen(log, rows),
             None => log.clone(),
-        })
+        });
+        match (snapshot, fallback) {
+            (Some(report), Some(log)) => Some(merge_summaries([
+                report.summary.clone(), report.keep_uncovered(log),
+            ], false)),
+            (Some(report), None) => Some(report.summary.clone()),
+            (None, log) => log,
+        }
     }
 
     fn planning_token(&self, key: &RunEntryKey) -> CacheToken {
@@ -280,7 +292,9 @@ impl FileChangesCache {
     }
 
     fn has_live_entries(&self, run_id: &str) -> bool {
-        self.live.for_run(run_id).is_some() || self.planning_live.for_run(run_id).is_some()
+        self.live.for_run(run_id).is_some()
+            || self.planning_live.for_run(run_id).is_some()
+            || self.direct_snapshot_starts.for_run(run_id).is_some()
     }
 
     fn run_generation(&self, run_id: &str) -> (u64, u64) {
@@ -300,6 +314,8 @@ impl FileChangesCache {
         self.live.remove_run(run_id);
         self.direct_baselines.remove_run(run_id);
         self.direct_previews.remove_run(run_id);
+        self.direct_snapshot_starts.remove_run(run_id);
+        self.direct_snapshots.remove_run(run_id);
         self.planning_live.remove_run(run_id);
         self.hydrated_runs.remove(run_id);
         self.hydrated_executions.remove_run(run_id);
@@ -595,52 +611,6 @@ pub fn count_line_changes(old_text: &str, new_text: &str) -> (usize, usize) {
     file_diff::operation_diff(old_text.as_bytes(), new_text.as_bytes(), None)
 }
 
-/// Split one shell command into words while honoring quotes. Operators were
-/// already detached by the caller; keeping quoted paths together is enough to
-/// resolve `cd "some dir"` correctly.
-fn split_shell_tokens(input: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut characters = input.chars().peekable();
-    while let Some(character) = characters.next() {
-        match quote {
-            Some(active) => {
-                if character == '\\' && active == '"' {
-                    // Inside double quotes a backslash only escapes shell-special
-                    // characters; Windows paths keep their separators.
-                    match characters.peek() {
-                        Some('$' | '`' | '"' | '\\') => {
-                            current.push(characters.next().unwrap_or('\\'));
-                        }
-                        _ => current.push('\\'),
-                    }
-                } else if character == active {
-                    quote = None;
-                } else {
-                    current.push(character);
-                }
-            }
-            None if character == '\'' || character == '"' => quote = Some(character),
-            None if character == '\\' && cfg!(unix) => {
-                if let Some(next) = characters.next() {
-                    current.push(next);
-                }
-            }
-            None if character.is_whitespace() => {
-                if !current.is_empty() {
-                    tokens.push(std::mem::take(&mut current));
-                }
-            }
-            None => current.push(character),
-        }
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    tokens
-}
-
 /// Strip `.`/`..` components without touching the filesystem, so a deleted
 /// target still resolves to the directory a shell would have used.
 fn normalize_lexically(path: &Path) -> PathBuf {
@@ -687,16 +657,19 @@ fn resolve_bash_path(
     worktree: &str,
     repository: &str,
 ) -> Option<String> {
-    if unresolved_shell_word(word) {
-        return None;
-    }
-    let raw_path = Path::new(word);
-    let candidate = if raw_path.is_absolute() || raw_path.has_root() {
-        raw_path.to_path_buf()
-    } else {
-        cwd?.join(raw_path)
-    };
-    let candidate = normalize_slashes(&normalize_lexically(&candidate).to_string_lossy(), cfg!(windows));
+    resolve_bash_workspace_path(word, cwd, worktree, repository).filter(|path| !path.is_empty())
+}
+
+/// Resolve a path within either workspace root. An empty relative path denotes
+/// the root itself, which is valid when looking up the parent of a glob.
+fn resolve_bash_workspace_path(
+    word: &str,
+    cwd: Option<&Path>,
+    worktree: &str,
+    repository: &str,
+) -> Option<String> {
+    let candidate = resolve_shell_target(word, cwd)?;
+    let candidate = normalize_slashes(&candidate.to_string_lossy(), cfg!(windows));
     for root in [worktree, repository] {
         if root.is_empty() {
             continue;
@@ -706,7 +679,7 @@ fn resolve_bash_path(
                 rel = rest.to_string();
             }
             rel = rel.trim_start_matches('/').to_string();
-            if rel.is_empty() || rel == "." || rel == ".." || rel.starts_with("../") {
+            if rel == "." || rel == ".." || rel.starts_with("../") {
                 return None;
             }
             if crate::path_identity::is_runtime_metadata_path(Path::new(&rel)) {
@@ -726,11 +699,15 @@ fn resolve_bash_path(
     None
 }
 
-fn resolve_cd_target(word: &str, cwd: Option<&Path>) -> Option<PathBuf> {
-    if unresolved_shell_word(word) || word == "-" {
+fn resolve_shell_target(word: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+    if unresolved_shell_word(word) {
         return None;
     }
     let target = Path::new(word);
+    #[cfg(windows)]
+    let msys = crate::native::msys_drive_path(word);
+    #[cfg(windows)]
+    let target = msys.as_deref().unwrap_or(target);
     let resolved = if target.is_absolute() || target.has_root() {
         target.to_path_buf()
     } else {
@@ -883,14 +860,20 @@ fn path_change_item(
     }
 }
 
+struct BashChanges {
+    items: Vec<FileChangeItem>,
+    unresolved_write: bool,
+}
+
 fn parse_bash_command_changes(
     command: &str,
     worktree: &str,
     repository: &str,
     node: &str,
     execution_id: &str,
-) -> Vec<FileChangeItem> {
+) -> BashChanges {
     let mut items = Vec::new();
+    let mut unresolved_write = false;
     let root = if !worktree.is_empty() {
         Some(PathBuf::from(worktree))
     } else if !repository.is_empty() {
@@ -898,126 +881,154 @@ fn parse_bash_command_changes(
     } else {
         None
     };
-    // A bash tool call starts at the workspace root, but an inline `cd` (for
-    // example `cd /tmp && rm -rf build`) moves every following relative target
-    // outside it. Commands without a resolved directory cannot be attributed.
-    let mut cwd = root;
+    // A Bash call starts at the workspace root. A literal cd normally moves
+    // following leads to its target. Across ||, retain both possible paths.
+    const MAX_CWD_CANDIDATES: usize = 8;
+    let mut cwds = vec![root];
+    let mut before_cd = None;
+    let mut after_or = false;
     // Accumulate command text executed under the current `cwd` so interpreter
     // write leads (inline `-c`/`-e` scripts or here-documents) resolve against
     // the directory active when the interpreter ran rather than the final `cwd`.
     let mut interpreter_chunk = String::new();
     let flush_interpreter_chunk = |chunk: &mut String,
-                                   active_cwd: Option<&Path>,
+                                   active_cwds: &[Option<PathBuf>],
                                    items: &mut Vec<FileChangeItem>| {
         if chunk.is_empty() {
             return;
         }
         for raw in bash_candidates::interpreter_leads(chunk) {
-            if let Some(path) = resolve_bash_path(&raw, active_cwd, worktree, repository) {
-                items.push(candidate_item(path, node, execution_id));
+            for cwd in active_cwds {
+                if let Some(path) = resolve_bash_path(&raw, cwd.as_deref(), worktree, repository) {
+                    items.push(candidate_item(path, node, execution_id));
+                }
             }
         }
         chunk.clear();
     };
     // Here-document bodies are data for another program, not shell commands.
-    let mut heredoc_end: Option<String> = None;
+    let mut heredoc_ends = std::collections::VecDeque::new();
     for line in command.split('\n') {
-        if let Some(end) = &heredoc_end {
+        if let Some(end) = heredoc_ends.front() {
             if line.trim() == end {
-                heredoc_end = None;
+                heredoc_ends.pop_front();
             } else {
                 interpreter_chunk.push_str(line);
                 interpreter_chunk.push('\n');
             }
             continue;
         }
-        if let Some(delimiter) = bash_candidates::heredoc_delimiter(line) {
-            heredoc_end = Some(delimiter);
-        }
-        for segment in line.split(';') {
-            for sub in segment.split("&&") {
-                let trimmed = sub.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let tokens = split_shell_tokens(trimmed);
-                if tokens.is_empty() {
-                    continue;
-                }
-                // A subshell may separate the opening parenthesis from its first
-                // word: `( cd /tmp && ... )`.
-                let mut start = 0;
-                while start + 1 < tokens.len() && tokens[start] == "(" {
-                    start += 1;
-                }
-                let command_token = tokens[start].trim_start_matches('(');
-                let (cmd, args_slice) = if command_token == "git" && tokens.len() >= start + 2 {
-                    (tokens[start + 1].as_str(), &tokens[start + 2..])
-                } else {
-                    (command_token, &tokens[start + 1..])
+        let (stages, heredocs) = bash_candidates::scan_line(line);
+        heredoc_ends.extend(heredocs);
+        for stage in stages {
+            let skipped = if std::mem::replace(&mut after_or, stage.ends_with_or) {
+                flush_interpreter_chunk(&mut interpreter_chunk, &cwds, &mut items);
+                // A failed cd stays in its starting directory. The success
+                // branch skips this stage and can still reach the next one.
+                Some(match before_cd.take() {
+                    Some(inputs) => std::mem::replace(&mut cwds, inputs),
+                    None => cwds.clone(),
+                })
+            } else {
+                before_cd = None;
+                None
+            };
+            let tokens = &stage.words;
+            // A subshell may separate the opening parenthesis from its first word.
+            let start = tokens
+                .iter()
+                .position(|word| word != "(")
+                .unwrap_or(tokens.len());
+            let (command_token, args) = tokens[start..]
+                .split_first()
+                .map_or(("", &[][..]), |(program, args)| {
+                    (program.trim_start_matches('('), args)
+                });
+            let (cmd, args_slice) = if command_token == "git" {
+                args.split_first()
+                    .map_or((command_token, args), |(cmd, args)| (cmd.as_str(), args))
+            } else {
+                (command_token, args)
+            };
+            let operands = bash_candidates::stage_targets(&tokens[start..]);
+            for cwd in &cwds {
+                let mut write_path = |word: &str| {
+                    let path = resolve_bash_path(word, cwd.as_deref(), worktree, repository);
+                    unresolved_write |= path.is_none();
+                    path
                 };
-                match cmd {
-                    "cd" | "pushd" => {
-                        flush_interpreter_chunk(&mut interpreter_chunk, cwd.as_deref(), &mut items);
-                        cwd = args_slice
-                            .iter()
-                            .find(|arg| !arg.starts_with('-'))
-                            .and_then(|arg| resolve_cd_target(arg, cwd.as_deref()));
-                        continue;
+                let targets = stage.outputs.iter().map(String::as_str)
+                    .chain(operands.iter().copied());
+                for raw in targets {
+                    if let Some(path) = write_path(raw) {
+                        items.push(candidate_item(path, node, execution_id));
                     }
+                }
+                match cmd {
                     "rm" | "unlink" | "del" | "Remove-Item" => {
-                        for arg in args_slice {
-                            if arg.starts_with('-') {
-                                continue;
-                            }
-                            if let Some(path) =
-                                resolve_bash_path(arg, cwd.as_deref(), worktree, repository)
-                            {
+                        for arg in bash_candidates::operands(args_slice) {
+                            if let Some(path) = write_path(arg) {
                                 items.push(path_change_item(path, None, "deleted", node, execution_id));
                             }
                         }
                     }
                     "mv" => {
-                        let non_flags: Vec<&str> = args_slice
-                            .iter()
-                            .map(String::as_str)
-                            .filter(|a| !a.starts_with('-'))
-                            .collect();
-                        if non_flags.len() == 2 {
-                            if let (Some(old_path), Some(new_path)) = (
-                                resolve_bash_path(non_flags[0], cwd.as_deref(), worktree, repository),
-                                resolve_bash_path(non_flags[1], cwd.as_deref(), worktree, repository),
-                            ) {
-                                items.push(path_change_item(
-                                    new_path,
-                                    Some(old_path),
-                                    "renamed",
-                                    node,
-                                    execution_id,
-                                ));
+                        let mut operands = bash_candidates::operands(args_slice);
+                        match (operands.next(), operands.next(), operands.next()) {
+                            (Some(source), Some(dest), None) => {
+                                if let (Some(old_path), Some(new_path)) = (write_path(source), write_path(dest)) {
+                                    items.push(path_change_item(new_path, Some(old_path), "renamed", node, execution_id));
+                                }
                             }
+                            _ => unresolved_write = true,
                         }
                     }
                     _ => {}
                 }
-                interpreter_chunk.push_str(trimmed);
-                interpreter_chunk.push('\n');
-                for raw in bash_candidates::segment_leads(&tokens[start..]) {
-                    if let Some(path) = resolve_bash_path(raw, cwd.as_deref(), worktree, repository) {
-                        items.push(candidate_item(path, node, execution_id));
+            }
+            if matches!(cmd, "cd" | "pushd") {
+                flush_interpreter_chunk(&mut interpreter_chunk, &cwds, &mut items);
+                let arg = args_slice.iter().find(|arg| !arg.starts_with('-'));
+                let mut next = Vec::new();
+                for cwd in &cwds {
+                    let target = arg.and_then(|arg| resolve_shell_target(arg, cwd.as_deref()));
+                    if !next.contains(&target) {
+                        next.push(target);
                     }
+                }
+                before_cd = Some(std::mem::replace(&mut cwds, next));
+            } else {
+                interpreter_chunk.push_str(stage.text);
+                interpreter_chunk.push('\n');
+            }
+            // Copy/move flags can pick a different destination or create a backup.
+            unresolved_write |= matches!(cmd, "cp" | "mv")
+                && args_slice
+                    .iter()
+                    .take_while(|word| *word != "--")
+                    .any(|word| word.starts_with('-'));
+            if let Some(skipped) = skipped {
+                flush_interpreter_chunk(&mut interpreter_chunk, &cwds, &mut items);
+                for cwd in skipped {
+                    if !cwds.contains(&cwd) {
+                        cwds.push(cwd);
+                    }
+                }
+                if cwds.len() > MAX_CWD_CANDIDATES {
+                    cwds = vec![None];
+                    unresolved_write = true;
                 }
             }
         }
     }
-    flush_interpreter_chunk(&mut interpreter_chunk, cwd.as_deref(), &mut items);
+    flush_interpreter_chunk(&mut interpreter_chunk, &cwds, &mut items);
     let version = format!("bash:{}", hash_hex(command.as_bytes()));
     for item in &mut items {
         if item.content_version.is_none() {
             item.content_version = Some(version.clone());
         }
     }
-    items
+    BashChanges { items, unresolved_write }
 }
 
 fn candidate_item(path: String, node: &str, execution_id: &str) -> FileChangeItem {
@@ -1113,7 +1124,7 @@ fn build_tool_change_items(
         }
         "bash" => {
             let cmd = args["command"].as_str().unwrap_or_default();
-            parse_bash_command_changes(cmd, worktree, repository, node, execution_id)
+            parse_bash_command_changes(cmd, worktree, repository, node, execution_id).items
         }
         _ => Vec::new(),
     }
@@ -1713,7 +1724,7 @@ fn apply_jsonl(
                         acc.known_existing.insert(read_path);
                     }
                 }
-                let observations = operations::read(&event);
+                let observations = operations::read_summary(&event);
                 let mut items = if let Some(mut pending) = acc.pending.remove(id) {
                     // Confirmed observations, including no-ops, supersede the
                     // asynchronous samples and command-text leads for their paths.
@@ -1895,8 +1906,10 @@ pub fn parse_jsonl_file_changes(
 }
 
 mod bash_candidates;
+mod bash_removals;
 mod bash_verify;
 pub(crate) mod direct_preview;
+mod direct_snapshot;
 pub mod file_diff;
 mod git_diff;
 pub(crate) mod operations;
@@ -2197,7 +2210,14 @@ pub fn filter_display_ignored(
         return summary;
     };
     let repo = Path::new(repo_str);
-    let paths: Vec<&str> = summary.files.iter().map(|item| item.path.as_str()).collect();
+    // Snapshot rows were already filtered using the rules at capture time.
+    let paths: Vec<&str> = summary.files.iter()
+        .filter(|item| item.source.as_deref() != Some(direct_snapshot::SOURCE))
+        .map(|item| item.path.as_str())
+        .collect();
+    if paths.is_empty() {
+        return summary;
+    }
     let raw_ignored = crate::workspace::project_ignored_paths_raw(repo, &paths);
     let has_generated = summary
         .files
@@ -2218,7 +2238,7 @@ pub fn filter_display_ignored(
     let files: Vec<FileChangeItem> = summary
         .files
         .into_iter()
-        .filter(|item| !is_hidden(&item.path))
+        .filter(|item| item.source.as_deref() == Some(direct_snapshot::SOURCE) || !is_hidden(&item.path))
         .collect();
     FileChangeSummary::from_files(files, summary.is_running, active_file_path)
         .with_incomplete(summary.incomplete)
@@ -2300,6 +2320,9 @@ pub fn refresh_live_content_versions(summary: &mut FileChangeSummary, state: &Sn
                         && exec.after.as_deref().is_some_and(|sha| !sha.is_empty())
                 }));
     for item in &mut summary.files {
+        if !item.is_running && item.source.as_deref() == Some(direct_snapshot::SOURCE) {
+            continue;
+        }
         let frozen_commit = all_settled_with_commits
             && item
                 .content_version
@@ -2415,6 +2438,15 @@ pub fn update_from_log_text(
             }
         }
     }
+}
+
+pub(crate) fn record_direct_snapshot_start(
+    run_id: &str,
+    execution: &Execution,
+    repository: &str,
+    data_root: Option<&Path>,
+) {
+    direct_snapshot::start(run_id, execution, repository, data_root);
 }
 
 pub(crate) fn record_execution_start(run_id: &str, execution: &Execution, repository: &str) {
@@ -2568,7 +2600,7 @@ pub(crate) fn note_read_only_log_append(run: &str, execution: &str, bytes: usize
 
 pub(crate) fn settle_execution(run: &str, exec: &Execution, repository: &str) {
     settle(run, &exec.id);
-    if exec.before.is_empty() {
+    if exec.before.is_empty() && !direct_snapshot::settle(run, exec) {
         bash_verify::freeze_execution(run, exec, repository);
         direct_preview::record(run, exec);
     }
@@ -2807,6 +2839,8 @@ struct PersistedRunChanges {
     direct_baselines: BTreeMap<String, DirectBaseline>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     direct_previews: BTreeMap<String, direct_preview::Previews>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    direct_snapshots: BTreeMap<String, direct_snapshot::Report>,
     #[serde(default)]
     publication: Option<FileChangeSummary>,
 }
@@ -2905,6 +2939,12 @@ pub fn hydrate_run(root: &Path, run_id: &str) {
             .entry((key_run.clone(), id))
             .or_insert_with(|| Arc::new(previews));
     }
+    for (id, report) in saved.direct_snapshots {
+        guard
+            .direct_snapshots
+            .entry((key_run.clone(), id))
+            .or_insert_with(|| Arc::new(report));
+    }
     for (execution_id, summary) in saved.executions {
         guard
             .hydrated_executions
@@ -2993,6 +3033,7 @@ fn warm_execution_log(
             return;
         };
         if token != guard.log_token(&key)
+            || guard.direct_snapshots.contains_key(&key)
             || guard.log_changes.contains_key(&key)
             || guard.git_changes.contains_key(&key)
             || guard
@@ -3028,6 +3069,7 @@ fn warm_execution_log(
         return;
     };
     if token != guard.log_token(&key)
+        || guard.direct_snapshots.contains_key(&key)
         || guard.log_changes.contains_key(&key)
         || guard.git_changes.contains_key(&key)
     {
@@ -3285,7 +3327,7 @@ mod tests {
             (r"rm a\\b.txt", r"a\b.txt"),
             (r"rm escaped\ space.txt", "escaped space.txt"),
         ] {
-            let items = parse_bash_command_changes(command, repo, repo, "node", "exec");
+            let items = parse_bash_command_changes(command, repo, repo, "node", "exec").items;
             assert_eq!(items[0].path, expected);
         }
     }
@@ -4033,19 +4075,19 @@ mod tests {
 
         // 1. Heredoc write followed by `cd /tmp` must still resolve against workspace root.
         let cmd1 = "python3 - <<'EOF'\np = 'src/a.ts'\nopen(p, 'w').write('x')\nEOF\ncd /tmp && ls";
-        let items1 = parse_bash_command_changes(cmd1, &repo_str, &repo_str, "n", "e1");
+        let items1 = parse_bash_command_changes(cmd1, &repo_str, &repo_str, "n", "e1").items;
         let paths1: Vec<&str> = items1.iter().map(|i| i.path.as_str()).collect();
         assert_eq!(paths1, vec!["src/a.ts"]);
 
         // 2. Inline write inside `cd sub && ... && cd ..` must resolve under `sub/`.
         let cmd2 = "cd sub && python3 -c \"open('b.ts','w').write('x')\" && cd ..";
-        let items2 = parse_bash_command_changes(cmd2, &repo_str, &repo_str, "n", "e2");
+        let items2 = parse_bash_command_changes(cmd2, &repo_str, &repo_str, "n", "e2").items;
         let paths2: Vec<&str> = items2.iter().map(|i| i.path.as_str()).collect();
         assert_eq!(paths2, vec!["sub/b.ts"]);
 
         // 3. Multi-line inline script inside `cd sub` before `cd /tmp` keeps `sub/` cwd.
         let cmd3 = "cd sub && node -e \"\nconst f = 'c.ts';\nfs.writeFileSync(f, 'x');\n\"\ncd /tmp";
-        let items3 = parse_bash_command_changes(cmd3, &repo_str, &repo_str, "n", "e3");
+        let items3 = parse_bash_command_changes(cmd3, &repo_str, &repo_str, "n", "e3").items;
         let paths3: Vec<&str> = items3.iter().map(|i| i.path.as_str()).collect();
         assert_eq!(paths3, vec!["sub/c.ts"]);
     }

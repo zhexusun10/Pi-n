@@ -231,6 +231,202 @@ mod tests {
     }
 
     #[test]
+    fn direct_bash_reports_unsampled_write_operands_but_not_read_globs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bridge = EvidenceBridge::new(dir.path().to_owned());
+        let root = dir.path().to_str().unwrap();
+        for (command, partial) in [
+            ("ls *.log", false), ("echo '*' > named.txt", false),
+            ("rm named.txt *.log", true), ("black .", true), ("black . > report.txt", true),
+        ] {
+            let args = json!({"command":command});
+            bridge.evidence.begin(dir.path(), "call", "bash", &args);
+            if command.starts_with("echo") {
+                fs::write(dir.path().join("named.txt"), "*\n").unwrap();
+            } else if command.starts_with("rm") {
+                fs::remove_file(dir.path().join("named.txt")).unwrap();
+            }
+            bridge.evidence.finish(dir.path(), "call");
+            let mut end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"call"});
+            bridge.insert_result(&mut end);
+            let rows = parse_jsonl_file_changes(&end.to_string(), "node", "exec", root, root, false);
+            assert_eq!(rows.incomplete, partial, "{command}");
+            if command.starts_with("rm") {
+                assert_eq!(rows.files.len(), 1);
+                assert_eq!((&*rows.files[0].path, &*rows.files[0].status), ("named.txt", "deleted"));
+            }
+        }
+    }
+
+    #[test]
+    fn direct_rm_records_scoped_deletions_and_replays_their_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("generated")).unwrap();
+        for path in ["generated/old.txt", "old.log", "keep.log", "notes.txt"] {
+            fs::write(root.join(path), "before\n").unwrap();
+        }
+        let root_text = root.to_str().unwrap();
+        let args = json!({"command":"rm -r generated *.log"});
+        let mut bridge = EvidenceBridge::new(root.to_owned());
+        bridge.evidence.begin(root, "call", "bash", &args);
+        fs::remove_dir_all(root.join("generated")).unwrap();
+        fs::remove_file(root.join("old.log")).unwrap();
+        for path in ["keep.log", "notes.txt"] {
+            fs::write(root.join(path), "concurrent edit\n").unwrap();
+        }
+        bridge.evidence.finish(root, "call");
+        let start = json!({"type":"tool_execution_start", "toolName":"bash", "toolCallId":"call", "args":args});
+        let mut end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"call"});
+        bridge.insert_result(&mut end);
+        let log = format!("{start}\n{end}\n");
+        let rows = parse_jsonl_file_changes(&log, "node", "exec", root_text, root_text, false);
+        let files: Vec<_> = rows.files.iter().map(|item| (item.path.as_str(), item.status.as_str())).collect();
+        assert_eq!(files, [("generated/old.txt", "deleted"), ("old.log", "deleted")]);
+        assert!(rows.incomplete);
+        let diff = compute_transcript_file_diff(&log, "old.log", root_text, root_text, false, 100).unwrap();
+        assert!(diff.lines.iter().any(|line| line.kind == DiffLineKind::Removed && line.text == "before"));
+    }
+
+    #[test]
+    fn direct_rm_measures_globs_at_the_workspace_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let work = root.to_str().unwrap();
+        let absolute = if cfg!(windows) { work.replace('\\', "/") } else { work.to_owned() };
+        let mut scopes = vec!["*.log".to_owned(), "../project/*.log".to_owned()];
+        // The absolute form is a single unquoted shell operand.
+        if !absolute.contains([' ', '\t', '\n', '\\', '\'', '"', '$', '`', ';', '&', '|', '(', ')', '*', '?', '[', ']', '{', '}']) {
+            scopes.push(format!("{absolute}/*.log"));
+        }
+        for scope in scopes {
+            let mut evidence = ToolEvidence::default();
+            let path = root.join("old.log");
+            fs::write(&path, "before\n").unwrap();
+            evidence.begin(&root, "rm", "bash", &json!({"command": format!("rm {scope}")}));
+            fs::remove_file(&path).unwrap();
+            evidence.finish(&root, "rm");
+            let mut end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"rm"});
+            end[FIELD] = evidence.take("rm").unwrap_or_default();
+            let summary = parse_jsonl_file_changes(&end.to_string(), "node", "exec", work, work, false);
+            let files: Vec<_> = summary.files.iter().map(|item| (item.path.as_str(), item.status.as_str())).collect();
+            assert_eq!(files, [("old.log", "deleted")], "{scope}");
+        }
+    }
+
+    #[test]
+    fn direct_rm_discards_expanded_samples_for_quoted_globs_and_overlapping_tools() {
+        for command in ["rm '*.log'", "rm *.log"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            fs::write(root.join("outside-rm.log"), "before\n").unwrap();
+            let mut bridge = EvidenceBridge::new(root.to_owned());
+            bridge.evidence.begin(root, "rm", "bash", &json!({"command":command}));
+            if command == "rm *.log" {
+                bridge.evidence.begin(root, "other", "bash", &json!({"command":"sh cleanup.sh"}));
+            }
+            fs::remove_file(root.join("outside-rm.log")).unwrap();
+            bridge.evidence.finish(root, "rm");
+            let mut end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"rm"});
+            bridge.insert_result(&mut end);
+            assert!(end[FIELD].get("outside-rm.log").is_none(), "{command}");
+            assert_eq!(end[INCOMPLETE], true, "{command}");
+        }
+    }
+
+    #[test]
+    fn direct_bash_measures_only_the_changed_cd_branch() {
+        for (command, expected) in [
+            ("cd preferred || cd fallback; printf ok > note.txt", "preferred/note.txt"),
+            ("cd missing ||\ncd fallback; printf ok > note.txt", "fallback/note.txt"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            for directory in ["preferred", "fallback"] {
+                fs::create_dir(dir.path().join(directory)).unwrap();
+            }
+            let mut bridge = EvidenceBridge::new(dir.path().to_owned());
+            bridge.evidence.begin(dir.path(), "call", "bash", &json!({"command": command}));
+            fs::write(dir.path().join(expected), "ok").unwrap();
+            bridge.evidence.finish(dir.path(), "call");
+            let mut end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"call"});
+            bridge.insert_result(&mut end);
+            let root = dir.path().to_str().unwrap();
+            let rows = parse_jsonl_file_changes(&end.to_string(), "node", "exec", root, root, false);
+            let paths: Vec<_> = rows.files.iter().map(|item| item.path.as_str()).collect();
+            assert_eq!(paths, [expected], "{command}");
+            assert!(rows.incomplete);
+        }
+    }
+
+    #[test]
+    fn direct_bash_measures_shell_redirections_and_escaped_operands() {
+        let dir = tempfile::tempdir().unwrap();
+        for (command, expected) in [
+            ("true>report.txt", &["report.txt"][..]),
+            ("true>report\u{a0}final.txt", &["report\u{a0}final.txt"]),
+            ("printf 'ready'>report.txt", &["report.txt"]),
+            ("printf '>' 2>error.txt >output.txt", &["error.txt", "output.txt"]),
+            (r"tee file\ name.txt", &["file name.txt"]),
+            ("tee 'a;b.txt' # untouched.txt", &["a;b.txt"]),
+            ("cp source.txt copied.txt >log.txt", &["copied.txt", "log.txt"]),
+            ("mv source.txt moved.txt >move.log", &["move.log", "moved.txt"]),
+            ("printf '%s' '>untouched.txt'", &[]),
+        ] {
+            let mut bridge = EvidenceBridge::new(dir.path().to_owned());
+            fs::write(dir.path().join("source.txt"), "one line\n").unwrap();
+            bridge.evidence.begin(dir.path(), "call", "bash", &json!({"command":command}));
+            for path in expected.iter().copied().chain(["untouched.txt"]) {
+                let contents = if command.starts_with("true") { "" } else { command };
+                fs::write(dir.path().join(path), contents).unwrap();
+            }
+            if command.starts_with("mv") {
+                fs::remove_file(dir.path().join("source.txt")).unwrap();
+            }
+            bridge.evidence.finish(dir.path(), "call");
+            let mut end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"call"});
+            bridge.insert_result(&mut end);
+            let root = dir.path().to_str().unwrap();
+            let summary = parse_jsonl_file_changes(&end.to_string(), "node", "exec", root, root, false);
+            let paths: Vec<_> = summary.files.iter().map(|file| file.path.as_str()).collect();
+            assert_eq!(paths, expected, "{command}");
+            if !command.contains(';') {
+                assert!(!summary.incomplete, "{command}");
+            }
+            if command.starts_with("mv") {
+                assert_eq!(summary.files[1].old_path.as_deref(), Some("source.txt"));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn direct_bash_measures_git_bash_drive_operands_and_cd() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::native::host_path(dir.path());
+        let slash = root.to_str().unwrap().replace('\\', "/");
+        let Some((drive, tail)) = slash.split_once(":/") else { return }; // UNC TEMP has no drive alias
+        let drive = drive.to_ascii_lowercase();
+        for command in [
+            format!("tee '{slash}/file name'"),
+            format!("tee '/{drive}/{tail}/file name'"),
+            format!("tee '/cygdrive/{drive}/{tail}/file name'"),
+            format!("cd /{drive} && tee '{tail}/file name'"),
+        ] {
+            let mut bridge = EvidenceBridge::new(root.clone());
+            let file = root.join("file name");
+            fs::write(&file, "old\n").unwrap();
+            bridge.evidence.begin(&root, "write", "bash", &json!({"command":command}));
+            fs::write(&file, "new\n").unwrap();
+            bridge.evidence.finish(&root, "write");
+            let mut end = json!({"type":"tool_execution_end", "toolName":"bash", "toolCallId":"write"});
+            bridge.insert_result(&mut end);
+            let row = &end[FIELD]["file name"]["item"];
+            assert_eq!((&row["additions"], &row["deletions"]), (&json!(1), &json!(1)), "{command}");
+        }
+    }
+
+    #[test]
     fn discarded_write_cannot_bridge_two_successful_changes() {
         use std::fmt::Write;
         let dir = tempfile::tempdir().unwrap();

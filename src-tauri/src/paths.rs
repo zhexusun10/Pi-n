@@ -1,18 +1,18 @@
 //! Bundled desktop resource discovery, executable validation, Git detection,
 //! and cross-platform PATH construction.
+use crate::sidecar::read_probe_stdout;
 use std::{
     ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
-#[cfg(unix)]
-use std::{
-    io::Read,
-    sync::mpsc,
-    thread,
+    process::Command,
     time::{Duration, Instant},
 };
+#[cfg(unix)]
+use std::{io::Read, process::Stdio, sync::mpsc, thread};
+
+const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const GIT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedRuntimePaths {
@@ -288,50 +288,35 @@ pub fn validate_executable_file(path: &Path, label: &str) -> Result<PathBuf, Str
     Ok(host_path(&canonical))
 }
 
-fn configure_probe_command(command: &mut Command) {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-}
-
 #[cfg(target_os = "macos")]
-fn macos_clt_installed() -> bool {
+fn macos_clt_installed(deadline: Instant) -> bool {
     let mut command = Command::new("/usr/bin/xcode-select");
-    configure_probe_command(&mut command);
-    command
-        .arg("-p")
-        .output()
-        .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
+    read_probe_stdout(command.arg("-p"), deadline).is_ok_and(|stdout| !stdout.is_empty())
 }
 
 pub fn verify_git_executable(candidate: &Path) -> Result<PathBuf, String> {
+    verify_git_before(candidate, Instant::now() + GIT_PROBE_TIMEOUT)
+}
+
+fn verify_git_before(candidate: &Path, deadline: Instant) -> Result<PathBuf, String> {
     let resolved = validate_executable_file(candidate, "Git")?;
     #[cfg(target_os = "macos")]
     if (candidate == Path::new("/usr/bin/git") || resolved == Path::new("/usr/bin/git"))
-        && !macos_clt_installed()
+        && !macos_clt_installed(deadline)
     {
-        return Err("macOS /usr/bin/git is an uninstalled Xcode Command Line Tools shim".into());
+        return Err("macOS /usr/bin/git is an unavailable Xcode Command Line Tools shim".into());
     }
     let mut command = Command::new(&resolved);
-    configure_probe_command(&mut command);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             command.env_remove(key);
         }
     }
-    let output = command
-        .arg("--version")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|error| format!("Cannot execute Git at {}: {error}", resolved.display()))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() || !stdout.to_ascii_lowercase().contains("git version") {
+    command.arg("--version").env("GIT_TERMINAL_PROMPT", "0");
+    let output = read_probe_stdout(&mut command, deadline)
+        .map_err(|error| format!("Cannot verify Git at {}: {error}", resolved.display()))?;
+    let stdout = String::from_utf8_lossy(&output);
+    if !stdout.to_ascii_lowercase().contains("git version") {
         return Err(format!(
             "Git executable at {} failed `--version` verification",
             resolved.display()
@@ -404,10 +389,19 @@ pub fn discover_git_with_path(path_override: Option<&OsStr>) -> Option<PathBuf> 
             candidates.push(candidate);
         }
     }
-    candidates
-        .into_iter()
-        .filter(|candidate| candidate.is_file())
-        .find_map(|candidate| verify_git_executable(&candidate).ok())
+    let deadline = Instant::now() + GIT_DISCOVERY_TIMEOUT;
+    for candidate in candidates {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        if candidate.is_file() {
+            if let Ok(verified) = verify_git_before(&candidate, deadline.min(now + GIT_PROBE_TIMEOUT)) {
+                return Some(verified);
+            }
+        }
+    }
+    None
 }
 
 /// Return the single PATH environment key casing currently present (`Path` vs

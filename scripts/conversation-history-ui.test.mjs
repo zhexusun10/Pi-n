@@ -4663,7 +4663,10 @@ for (const cardsCollapsed of [false, true]) {
 
       let reachedTop = false;
       const stepDeviations = [];
-      for (let step = 0; step < 360; step++) {
+      // A final older-page response can commit just after the gesture reaches
+      // the current window's top. The virtualizer restores the retained row,
+      // so keep the synthetic momentum going through that newly inserted page.
+      for (let step = 0; step < 480; step++) {
         const state = await scroller.evaluate((el, idx) => {
           const rect = el.getBoundingClientRect();
           const allRows = [...el.querySelectorAll("[data-transcript-id]")];

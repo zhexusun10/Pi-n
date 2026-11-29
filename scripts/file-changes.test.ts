@@ -6,6 +6,10 @@ import {
   invalidateFileChangeSummaryCache,
 } from "../src/services/fileChanges.ts";
 import { highlightDiffLines } from "../src/lib/diffSyntax.ts";
+import { summarizeActivityGroup } from "../src/services/activitySummary.ts";
+import { parseTranscriptChunkLines, type ParseTranscriptChunkState } from "../src/services/transcriptParser.ts";
+import { applyPlannerToolExecutionEnd, initialPlannerStream } from "../src/services/plannerStream.ts";
+import { translate } from "../src/i18n/index.ts";
 
 import { fixtureFileChangeSummary } from "./fixtures/current-api.mjs";
 
@@ -24,6 +28,49 @@ test("file-change summary cache is run-scoped and invalidated per Run or globall
   invalidateFileChangeSummaryCache();
   assert.equal(getCachedFileChangeSummary("cache-test:scope-b"), undefined);
   assert.equal(getCachedFileChangeSummary("other-run:scope-a"), undefined);
+});
+
+function replayWrite(result: Record<string, unknown>) {
+  const state: ParseTranscriptChunkState = {
+    source: "output", byteOffset: 0, leadingFragment: false, inTagThinking: false,
+    inFinalResponse: false, finalResponseSuppressed: false, seenFirstUser: false,
+    pendingUserStart: false, assistantStartIndex: 0, userMessageStarts: new Set(), compacting: false,
+  };
+  const { currentItems } = parseTranscriptChunkLines([
+    { type: "tool_execution_start", toolName: "write", toolCallId: "call", args: { path: "requested.txt" } },
+    { type: "tool_execution_end", toolName: "write", toolCallId: "call", ...result },
+  ].map(event => JSON.stringify(event)), [], new Map(), state, { showUserTurns: false, skipFirstUser: false });
+  return summarizeActivityGroup(currentItems, (key, ...values) => translate("en", key, ...values));
+}
+
+test("file activity preserves literal spaces and backslashes in the observed path", () => {
+  const path = " folder\\name.txt ";
+  const row = { path, status: "modified" };
+  for (const evidence of [{ piNFileEvidence: { [path]: { item: row } } }, { piNFileChanges: [row] }]) {
+    assert.equal(replayWrite(evidence).text, `Wrote ${path}`);
+  }
+});
+
+test("file activity creation agrees across raw and compact output", () => {
+  const row = { path: "actual.txt", status: "added" };
+  for (const evidence of [{ piNFileEvidence: { [row.path]: { item: row } } }, { piNFileChanges: [row] }]) {
+    assert.equal(replayWrite(evidence).text, "Created actual.txt");
+    assert.equal(replayWrite({ ...evidence, result: { details: { piNCreatedFile: false } } }).text, "Wrote actual.txt");
+    assert.equal(replayWrite({ ...evidence, piNFileCoverageIncomplete: true }).text, "Wrote actual.txt");
+    assert.equal(replayWrite({ ...evidence, isError: true }).text, "1 error");
+  }
+  assert.equal(replayWrite({ piNFileEvidence: { [row.path]: { item: row }, "noop.txt": null } }).text, "Wrote actual.txt");
+  assert.equal(replayWrite({ piNFileChanges: [row, null] }).text, "Wrote actual.txt");
+});
+
+test("live Planner writes use the same creation status as replay", () => {
+  const result = { details: { piNCreatedFile: true } };
+  const planner = applyPlannerToolExecutionEnd(initialPlannerStream, {
+    toolName: "write", toolCallId: "call", result,
+  }, "ok", null, false, false, { path: "requested.txt" });
+  const live = summarizeActivityGroup(planner.items, (key, ...values) => translate("en", key, ...values));
+  assert.equal(live.text, "Created requested.txt");
+  assert.equal(live.text, replayWrite({ result }).text);
 });
 
 test("highlightDiffLines handles Windows backslash paths and trailing backslash escapes", () => {

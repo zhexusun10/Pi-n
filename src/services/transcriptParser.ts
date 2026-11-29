@@ -13,6 +13,7 @@ import {
 } from "./transcriptNotices";
 import { toolOutputPreview, truncateToolArgs } from "./toolOutput";
 import { findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
+import { settledFileActivity } from "./fileChangeActivity";
 
 function imageContent(content: unknown): ImageAttachment[] | undefined {
   if (!Array.isArray(content)) return undefined;
@@ -57,6 +58,8 @@ export interface TranscriptParseOptions {
   /** Authoritative request IDs for steers rendered inline even if a Pi
    * extension or prompt template rewrites the user message text. */
   userTurnRequestIds?: readonly string[];
+  /** Execution attempt owning tool calls parsed from this transcript. */
+  executionId?: string;
 }
 
 function parseRawRange(value: unknown): [number, number] | undefined {
@@ -145,6 +148,7 @@ export function parseTranscriptChunkLines(
           toolPhase: laterToolPhase(existingInTail.toolPhase, phase),
           status: existingInTail.result !== undefined ? existingInTail.status : status,
           ...(state.source ? { source: state.source } : {}),
+          ...(options.executionId ? { executionId: options.executionId } : {}),
           ...(rawArgsRange ? { rawArgsRange } : {}),
           ...(argsOmitted ? { argsOmitted: true } : { argsOmitted: undefined }),
           ...(bodyOmitted ? { bodyOmitted: true } : {}),
@@ -171,6 +175,7 @@ export function parseTranscriptChunkLines(
           argsTruncated: existing.argsTruncated || argsTruncated || undefined,
           status: existing.result !== undefined ? existing.status : status,
           ...(state.source ? { source: state.source } : {}),
+          ...(options.executionId ? { executionId: options.executionId } : {}),
           ...(rawArgsRange ? { rawArgsRange } : {}),
           ...(argsOmitted ? { argsOmitted: true } : { argsOmitted: undefined }),
           ...(bodyOmitted ? { bodyOmitted: true } : {}) }
@@ -179,6 +184,7 @@ export function parseTranscriptChunkLines(
           type: "tool_call" as const, toolName, toolCallId: toolCallId || undefined, toolContentIndex: contentIndex,
           toolPhase: phase, args, status, timestamp: Date.now(), argsTruncated: argsTruncated || undefined,
           ...(state.source ? { source: state.source } : {}),
+          ...(options.executionId ? { executionId: options.executionId } : {}),
           ...(rawArgsRange ? { rawArgsRange } : {}),
           ...(argsOmitted ? { argsOmitted: true } : {}),
           ...(bodyOmitted ? { bodyOmitted: true } : {}),
@@ -202,6 +208,7 @@ export function parseTranscriptChunkLines(
       truncated?: boolean;
       subcommandWarning?: boolean;
       interruptedOutput?: boolean;
+      fileEvidence?: unknown;
     },
   ) => {
     let matched: TranscriptItem | undefined;
@@ -227,13 +234,16 @@ export function parseTranscriptChunkLines(
     const resultText = preview.text;
     const rawExitCode = result?.details?.exitCode;
     const exitCode = typeof rawExitCode === "number" ? rawExitCode : null;
-    const failed = isError || result?.isError || (exitCode !== null && exitCode !== 0);
+    const failed = Boolean(isError || result?.isError || (exitCode !== null && exitCode !== 0));
+    const resolvedToolName = toolNameUpdate(matched.toolName, toolName);
     const resultOmitted = Boolean(resultMeta?.resultOmitted && !resultText);
     const rawResultRange = resultOmitted ? (matched.rawResultRange ?? resultMeta?.rawResultRange) : undefined;
     const bodyOmitted = Boolean(matched.argsOmitted || resultOmitted);
     const updated = {
       ...matched,
+      toolName: resolvedToolName,
       result: resultText,
+      ...settledFileActivity(matched, resolvedToolName, resultMeta?.fileEvidence, result?.details?.piNCreatedFile, failed),
       exitCode,
       // Only the tool's own truncation (or its visible truncation notice)
       // belongs here. A bounded UI/log preview and the projection's
@@ -287,6 +297,7 @@ export function parseTranscriptChunkLines(
         truncated: Boolean(message.piNTruncated),
         subcommandWarning: Boolean(message.piNSubcommandWarning),
         interruptedOutput: Boolean(message.piNInterrupted),
+        fileEvidence: message,
       });
       return;
     }
@@ -580,6 +591,7 @@ export function parseTranscriptChunkLines(
 
       if (event.type === "tool_execution_end") {
         settleToolCall(event.toolCallId, event.toolName || "tool", event.result, !!event.isError, event.durationMs, {
+          fileEvidence: event,
           rawResultRange: parseRawRange(event.piNRawRange),
           resultOmitted: Boolean(event.piNBodyOmitted),
           truncated: Boolean(event.piNTruncated),

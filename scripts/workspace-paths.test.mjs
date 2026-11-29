@@ -160,6 +160,35 @@ test('POSIX command mapping preserves literal backslashes in filenames', { skip:
   assert.equal(paths.visible(`${sibling}/${filename}`), `${sibling}/${filename}`);
 });
 
+test('Bash preserves external operands that only share a project path prefix', t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-project-prefix-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'project');
+  const workspace = join(root, 'workspace');
+  mkdirSync(source); mkdirSync(workspace);
+  const paths = createWorkspacePaths(workspace, source);
+  const shell = value => process.platform === 'win32' ? value.replaceAll('\\', '/') : value;
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  const backup = `${shell(source)} backup`;
+  for (const command of [
+    `cat ${quote(backup + '/marker')}`,
+    `tool --input=${quote(backup + '/marker')}`,
+    `cat ${quote(backup)}/*.txt`,
+    `cat ${quote(shell(source))}backup/*.txt`,
+    `cat ${quote(shell(source))}\\ backup/$file`,
+    `cat ${quote(shell(source))}\u00a0backup/marker`,
+    `cat "${backup}/$file"`,
+    `cat "$(printf %s "${backup}/marker")"`,
+  ]) assert.equal(paths.command(command), command);
+  assert.equal(paths.command(`cat ${quote(shell(source))}/*.txt`), `cat ${quote(shell(workspace))}/*.txt`);
+  assert.equal(paths.command(`rsync -a ${quote(shell(source) + '/')} out/`),
+    `rsync -a ${quote(shell(workspace) + '/')} out/`);
+  for (const external of [`${backup}/marker`, `path="${backup}/marker"`,
+    `https://example.invalid/download?path=${shell(source)}/marker`]) {
+    assert.equal(paths.visible(external), external);
+  }
+});
+
 test('a quoted dotted Bash operand is mapped as one word, including beside a glob', t => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-dotted-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -285,6 +314,22 @@ test('Windows workspace mapping preserves native and slash paths without requiri
       assert.equal(canonical.command(`cat ${bashSource}-other/marker`), `cat ${bashSource}-other/marker`);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Windows Bash rebases source junction names before resolving physical aliases', { skip: process.platform !== 'win32' }, t => {
+  const parent = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-path-junction-')));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const source = join(parent, 'source');
+  const workspace = join(parent, 'workspace');
+  const external = join(parent, 'external');
+  for (const dir of [source, workspace, external]) mkdirSync(dir);
+  symlinkSync(external, join(source, 'dependencies'), 'junction');
+  mkdirSync(join(workspace, 'dependencies'));
+  const paths = createWorkspacePaths(workspace, source);
+  const sourceFile = join(source, 'dependencies', 'marker');
+  const target = paths.physical(sourceFile);
+  assert.equal(target, join(workspace, 'dependencies', 'marker'));
+  assert.equal(paths.command(`cat '${sourceFile}'`), `cat '${target.replaceAll('\\', '/')}'`);
 });
 
 test('private-execution denials report permission, not a platform errno', { skip: process.platform === 'win32' }, () => {
@@ -528,6 +573,68 @@ test('drive-root mappings preserve child separators in commands, displayed paths
     assert.equal(paths.command(`cat ${pathToFileURL(join(project, 'sample.txt')).href}`),
       `cat ${pathToFileURL(target).href}`);
   } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
+test('Bash resolves complete file URLs before choosing a workspace root', t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-url-operand-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'source');
+  const workspace = join(root, 'private', 'workspace');
+  mkdirSync(source); mkdirSync(workspace, { recursive: true });
+  const paths = createWorkspacePaths(workspace, source);
+  const url = pathToFileURL(source).href;
+  const target = pathToFileURL(join(workspace, 'marker')).href;
+  for (const external of [`${url}/../sibling/marker`, `${url}/%2e%2e/sibling/marker`, `${url}/bad%2Fmarker`]) {
+    const command = `tool '${external}'`;
+    assert.equal(paths.command(command), command);
+    const substitution = `printf %s "$(tool ${external})"`;
+    assert.equal(paths.command(substitution), substitution);
+    const externalQuery = `printf %s "$(tool '${external}?mode=exact&name=test#section')"`;
+    assert.equal(paths.command(externalQuery), externalQuery);
+    assert.equal(paths.command(`tool ${external}?mode=exact`), `tool ${external}?mode=exact`);
+  }
+  for (const untouched of [
+    `printf %s "$(tool "${url}/$name?mode=exact")"`,
+    `printf %s "$(tool ${url}/mark*.txt?mode=exact)"`,
+    `tool ${url}/@(left|right)`,
+    `printf %s "Literal URL=${url}/marker remains text"`,
+  ]) assert.equal(paths.command(untouched), untouched);
+  const localhost = url.replace('file://', 'file://localhost');
+  const query = '?mode=exact&name=test#section';
+  assert.equal(paths.command(`tool --input='${localhost}/folder/../marker${query}'`), `tool --input='${target}${query}'`);
+  assert.equal(paths.command(`tool '${url}/%2e/marker'`), `tool '${target}'`);
+  assert.equal(paths.command(`tool '${url}/'`), `tool '${pathToFileURL(workspace).href}/'`);
+  assert.equal(paths.command(`printf %s "$(tool ${url}/marker)"`), `printf %s "$(tool ${target})"`);
+});
+
+test('Bash maps bare URL queries and literal URLs inside substitutions', t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pi-n-file-url-query-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'source');
+  const workspace = join(root, "work 'space $literal");
+  mkdirSync(source); mkdirSync(workspace);
+  const paths = createWorkspacePaths(workspace, source);
+  const url = pathToFileURL(join(source, 'marker+notes.txt')).href;
+  const target = pathToFileURL(join(workspace, 'marker+notes.txt')).href;
+  const bareQuery = '?mode=exact#section';
+  const quotedQuery = '?mode=exact&name=test#section';
+  const print = "printf '%s\\n'";
+  const input = [
+    `${print} ${url}${bareQuery}`,
+    `${print} --input=${url}${bareQuery}`,
+    `${print} "$(${print} ${url})"`,
+    `${print} "$(${print} '${url}${quotedQuery}')"`,
+    `${print} "$(${print} "${url}${quotedQuery}")"`,
+    // An unquoted '?' still has Bash glob semantics when no local file matches.
+    `shopt -s nullglob; set -- ${url}${bareQuery}; ${print} "$#"`,
+  ].join('\n');
+  const bash = process.platform === 'win32'
+    ? join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe') : 'bash';
+  const output = execFileSync(bash, ['-s'], {
+    input: paths.command(input) + '\n', cwd: workspace, encoding: 'utf8', env: { ...process.env, BASH_ENV: '' },
+  });
+  assert.deepEqual(output.trimEnd().split(/\r?\n/), [target + bareQuery, `--input=${target}${bareQuery}`,
+    target, target + quotedQuery, target + quotedQuery, '0']);
 });
 
 test('command mapping leaves heredoc data untouched, including file URLs', () => {

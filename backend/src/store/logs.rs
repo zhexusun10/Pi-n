@@ -151,6 +151,53 @@ fn execution_log_end(db: &Connection, run: &str, id: &str) -> Result<usize, Stri
         .ok_or_else(|| "Corrupt execution log byte range".into())
 }
 
+fn read_log_range(
+    db: &Connection,
+    run: &str,
+    id: &str,
+    start: usize,
+    offset: usize,
+    end: usize,
+) -> Result<(String, usize), String> {
+    let mut stmt = db.prepare_cached(
+        "SELECT offset,bytes,text FROM execution_logs WHERE execution_id=?1 AND run_id=?2 AND offset>=?3 AND offset<?4 ORDER BY offset",
+    ).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(params![id, run, start, end])
+        .map_err(|e| e.to_string())?;
+    let mut content = String::new();
+    let mut next = offset;
+    let mut expected_start = start;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let block_start = row.get::<_, usize>(0).map_err(|e| e.to_string())?;
+        let bytes = row.get::<_, usize>(1).map_err(|e| e.to_string())?;
+        // SQLite owns the text until the next row. Copy only its page slice.
+        let value = row.get_ref(2).map_err(|e| e.to_string())?;
+        let text = value.as_str().map_err(|e| e.to_string())?;
+        if text.len() != bytes || block_start != expected_start {
+            return Err("Corrupt execution log".into());
+        }
+        expected_start = block_start
+            .checked_add(bytes)
+            .ok_or("Corrupt execution log byte range")?;
+        let from = next.saturating_sub(block_start);
+        let to = floor_boundary(text, end.saturating_sub(block_start));
+        if to < from || !text.is_char_boundary(from) {
+            return Err("Invalid output offset".into());
+        }
+        content.push_str(&text[from..to]);
+        next = block_start + to;
+        if to < bytes {
+            return Ok((content, next));
+        }
+    }
+    // A short page is legitimate at a UTF-8 boundary, but a gap is corruption.
+    if next < end {
+        return Err("Corrupt execution log: missing byte range".into());
+    }
+    Ok((content, next))
+}
+
 impl Store {
     pub fn log_bytes(&self, run: &str, id: &str) -> Result<usize, String> {
         execution_log_end(&self.connection, run, id)
@@ -272,46 +319,7 @@ impl Store {
             params![id, run, offset as i64], |r| r.get(0),
         ).map_err(|e| e.to_string())?;
         let end = offset.saturating_add(limit).min(total);
-        let mut stmt = tx.prepare(
-            "SELECT offset,bytes,text FROM execution_logs WHERE execution_id=?1 AND run_id=?2 AND offset>=?3 AND offset<?4 ORDER BY offset",
-        ).map_err(|e| e.to_string())?;
-        let mut rows = stmt
-            .query(params![id, run, start, end as i64])
-            .map_err(|e| e.to_string())?;
-        let mut content = String::new();
-        let mut next = offset;
-        let mut expected_start = start;
-        let mut boundary_limited = false;
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            let block_start = row.get::<_, usize>(0).map_err(|e| e.to_string())?;
-            let bytes = row.get::<_, usize>(1).map_err(|e| e.to_string())?;
-            let text: String = row.get(2).map_err(|e| e.to_string())?;
-            if text.len() != bytes || block_start != expected_start {
-                return Err("Corrupt execution log".into());
-            }
-            expected_start = block_start
-                .checked_add(bytes)
-                .ok_or("Corrupt execution log byte range")?;
-            let from = next.saturating_sub(block_start);
-            if from > text.len() || !text.is_char_boundary(from) {
-                return Err("Invalid output offset".into());
-            }
-            let to = floor_boundary(&text, end.saturating_sub(block_start));
-            if to < from {
-                return Err("Invalid output offset".into());
-            }
-            content.push_str(&text[from..to]);
-            next = block_start + to;
-            if to < bytes {
-                boundary_limited = true;
-                break;
-            }
-        }
-        // A short page is legitimate only at a UTF-8 boundary within a stored
-        // block, not when missing chunks leave the cursor unable to advance.
-        if next < end && !boundary_limited {
-            return Err("Corrupt execution log: missing byte range".into());
-        }
+        let (content, next) = read_log_range(&tx, run, id, start, offset, end)?;
         Ok(LogPage {
             content,
             start_offset: offset,
@@ -356,44 +364,7 @@ impl Store {
             "SELECT offset FROM execution_logs WHERE execution_id=?1 AND run_id=?2 AND offset<?3 ORDER BY offset DESC LIMIT 1",
             params![id, run, chunk_start as i64], |r| r.get::<_, usize>(0),
         ).optional().map_err(|e| e.to_string())?.unwrap_or(chunk_start);
-        let mut stmt = tx.prepare(
-            "SELECT offset,bytes,text FROM execution_logs WHERE execution_id=?1 AND run_id=?2 AND offset>=?3 AND offset<?4 ORDER BY offset",
-        ).map_err(|e| e.to_string())?;
-        let mut rows = stmt
-            .query(params![id, run, start as i64, end as i64])
-            .map_err(|e| e.to_string())?;
-        let mut content = String::new();
-        let mut next = start;
-        let mut expected_start = start;
-        let mut boundary_limited = false;
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            let block_start = row.get::<_, usize>(0).map_err(|e| e.to_string())?;
-            let bytes = row.get::<_, usize>(1).map_err(|e| e.to_string())?;
-            let text: String = row.get(2).map_err(|e| e.to_string())?;
-            if text.len() != bytes || block_start != expected_start {
-                return Err("Corrupt execution log".into());
-            }
-            expected_start = block_start
-                .checked_add(bytes)
-                .ok_or("Corrupt execution log byte range")?;
-            let from = next.saturating_sub(block_start);
-            if from > text.len() || !text.is_char_boundary(from) {
-                return Err("Invalid output offset".into());
-            }
-            let to = floor_boundary(&text, end.saturating_sub(block_start));
-            if to < from {
-                return Err("Invalid output offset".into());
-            }
-            content.push_str(&text[from..to]);
-            next = block_start + to;
-            if to < bytes {
-                boundary_limited = true;
-                break;
-            }
-        }
-        if next < end && !boundary_limited {
-            return Err("Corrupt execution log: missing byte range".into());
-        }
+        let (content, next) = read_log_range(&tx, run, id, start, start, end)?;
         // Keep the complete byte range, including a possible leading JSONL
         // fragment. Dropping through its newline can drop an entire tool result
         // and can return a non-progressing empty page for a long record.

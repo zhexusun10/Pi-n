@@ -456,10 +456,12 @@ Conda relocation are still outside this contract.
 
 Private Planner switching rebinds the process cwd and the backend-provided
 HOME/cache/project-Git environment together; direct filesystem APIs and Bash do
-not keep using the previous slot. Planner uses host tools, not another node's
-activation hook. Every visited slot is recovered from durable selection events
-and captured after the Planner process tree drains (or by a still-running node's
-own completion). `PlannerWorkspaceSnapshotted` advances code and E/L atomically,
+not keep using the previous slot. Planner accepts backend-discovered absolute
+Playwright browser cache and Rustup/Cargo HOME paths as part of that switch.
+It uses host tools, not another node's activation hook. Every visited slot is
+recovered from durable selection events and captured after the Planner process
+tree drains (or by a still-running node's own completion).
+`PlannerWorkspaceSnapshotted` advances code and E/L atomically,
 including state-only writes, under a distinct writer generation. Its optional
 composite result preserves replay of older code-only events. Only the final cwd
 is a UI selection; it is not the inventory of state needing capture.

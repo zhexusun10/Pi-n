@@ -1634,7 +1634,7 @@ export default function App() {
     setConfirmModal({
       title: t("删除 Conversation"),
       message: t("确定删除对话「{0}」吗？", shortId),
-      detail: t("对话 ID: {0}\n删除后该对话的记录与事件日志将被彻底清除，不会删除源项目代码文件；如果不再被其他对话引用，对应的外置影子仓库也会一并清理。", runId),
+      detail: t("对话 ID: {0}\n删除后该对话的记录与事件日志将被彻底清除，不会删除源项目代码文件。", runId),
       confirmText: t("删除对话"),
       danger: true,
       onConfirm: () => handleDeleteRun(runId),

@@ -70,7 +70,7 @@ export interface FileChangeItem {
   isRunning?: boolean;
   nodes?: string[];
   executionIds?: string[];
-  source?: "git" | "write" | "write-delta" | "edit" | "bash" | "bash-candidate" | "bash-verified";
+  source?: "git" | "write" | "write-delta" | "edit" | "bash" | "bash-candidate" | "bash-verified" | "workspace-snapshot" | "operation";
   contentVersion?: string;
 }
 
@@ -435,6 +435,12 @@ export interface TranscriptItem {
   /** Display preview only: `write`/`edit` arguments can carry whole file bodies. */
   argsTruncated?: boolean;
   result?: string;
+  /** The write call successfully created its target file. */
+  createdFile?: boolean;
+  /** Settled file facts emitted by the shared file-change evidence layer. */
+  fileChanges?: FileChangeItem[];
+  /** Execution attempt owning this transcript tool call. */
+  executionId?: string;
   isError?: boolean;
   /** Consecutive transcript failures folded into this display row. */
   errorItems?: TranscriptItem[];

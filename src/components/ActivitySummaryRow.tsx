@@ -4,6 +4,7 @@ import { TRANSCRIPT_SCROLL_ADJUSTED_EVENT } from "../services/transcriptScroll";
 import {
   AlertCircle,
   ChevronRight,
+  FileCode,
   FileEdit,
   FileText,
   Folder,
@@ -138,9 +139,22 @@ function applyRowAt(row: ActiveTransitionRow, eased: number): boolean {
     return heightChanged;
   }
 
+  const bodyRatio = row.collapsing ? 1 - eased : eased;
+  const headerRatio = 1 - bodyRatio;
+  const headerHeight = row.headerHeight * headerRatio;
+  const bodyHeight = row.bodyHeight * bodyRatio;
+  let nextHeaderH = Math.round(headerHeight);
+  let nextBodyH = Math.round(bodyHeight);
+  if (row.headerTrack && !row.keepBodyOpen) {
+    // Round the combined height so rows below never reverse direction just
+    // because the growing and shrinking tracks hit pixel boundaries on different frames.
+    // Give the larger track the rounding remainder so both tracks stay monotonic.
+    const remainder = Math.round(headerHeight + bodyHeight) - nextHeaderH - nextBodyH;
+    if (row.bodyHeight >= row.headerHeight) nextBodyH += remainder;
+    else nextHeaderH += remainder;
+  }
+
   if (row.headerTrack) {
-    const headerRatio = row.collapsing ? eased : 1 - eased;
-    const nextHeaderH = Math.round(row.headerHeight * headerRatio);
     if (nextHeaderH !== row.lastHeaderHeight) {
       row.headerTrack.style.height = `${nextHeaderH}px`;
       row.lastHeaderHeight = nextHeaderH;
@@ -150,8 +164,6 @@ function applyRowAt(row: ActiveTransitionRow, eased: number): boolean {
   }
 
   if (!row.keepBodyOpen) {
-    const bodyRatio = row.collapsing ? 1 - eased : eased;
-    const nextBodyH = Math.round(row.bodyHeight * bodyRatio);
     if (nextBodyH !== row.lastBodyHeight) {
       row.bodyTrack.style.height = `${nextBodyH}px`;
       row.lastBodyHeight = nextBodyH;
@@ -654,6 +666,8 @@ function renderSummaryIcon(icon: ActivitySummaryIcon, isRunning: boolean) {
       return <Search size={14} strokeWidth={1.85} className="activity-summary-icon" />;
     case "read":
       return <FileText size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+    case "write":
+      return <FileCode size={14} strokeWidth={1.85} className="activity-summary-icon" />;
     case "edit":
       return <FileEdit size={14} strokeWidth={1.85} className="activity-summary-icon" />;
     case "terminal":

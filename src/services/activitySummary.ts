@@ -1,10 +1,12 @@
 import { t } from "../i18n";
 import type { TranscriptItem } from "../types";
+import { fileActivityPathKey, fileToolKind, isConfirmedFileCreation, observedFileActivityPath } from "./fileChangeActivity";
 
 export type ActivitySummaryIcon =
   | "folder"
   | "search"
   | "read"
+  | "write"
   | "edit"
   | "terminal"
   | "web"
@@ -28,9 +30,6 @@ const MAX_INLINE_DETAIL_CHARS = 160;
 
 const LIST_TOOLS = new Set(["ls", "find", "list_dir", "list_files"]);
 const SEARCH_TOOLS = new Set(["grep", "search", "search_files", "rg"]);
-const READ_TOOLS = new Set(["read", "view_file"]);
-const EDIT_TOOLS = new Set(["edit", "write", "patch", "apply_patch", "multi_edit"]);
-const BASH_TOOLS = new Set(["bash", "exec", "shell", "run_command"]);
 const WEB_TOOLS = new Set(["web_search", "web_fetch", "fetch"]);
 
 function compactText(value: unknown): string | undefined {
@@ -40,8 +39,10 @@ function compactText(value: unknown): string | undefined {
   return text.length > MAX_INLINE_DETAIL_CHARS ? `${text.slice(0, MAX_INLINE_DETAIL_CHARS)}…` : text;
 }
 
-function normalizeFileKey(path: string): string {
-  return path.replace(/\\/g, "/").replace(/^\.\//, "");
+function inlineFilePath(item: TranscriptItem): string | undefined {
+  const path = observedFileActivityPath(item);
+  if (path === undefined) return compactText(item.args?.path);
+  return path.length > MAX_INLINE_DETAIL_CHARS ? `${path.slice(0, MAX_INLINE_DETAIL_CHARS)}…` : path;
 }
 
 function webSearchDetail(args: Record<string, unknown>): string | undefined {
@@ -70,6 +71,7 @@ export function summarizeActivityGroup(
   let listCount = 0;
   let searchCount = 0;
   let readCount = 0;
+  let writeCount = 0;
   let editCount = 0;
   let bashCount = 0;
   let webCount = 0;
@@ -79,12 +81,17 @@ export function summarizeActivityGroup(
   let otherToolCount = 0;
   let compactionCount = 0;
   let errorCount = 0;
+  let writeRunning = false;
   let bashRunning = false;
   let isRunning = false;
 
   const readPaths = new Set<string>();
+  const createdPaths = new Set<string>();
+  const writePaths = new Set<string>();
   const editPaths = new Set<string>();
   let readWithoutPathCount = 0;
+  let createdWithoutPathCount = 0;
+  let writeWithoutPathCount = 0;
   let editWithoutPathCount = 0;
 
   let singleTool: TranscriptItem | null = null;
@@ -96,40 +103,56 @@ export function summarizeActivityGroup(
     if (item.type === "tool_call") {
       totalTools += 1;
       singleTool = totalTools === 1 ? item : null;
-      const toolName = (item.toolName || "tool").trim();
-      const normalizedToolName = toolName.toLowerCase();
-      const args = item.args || {};
+      const toolName = (item.toolName || "tool").trim().toLowerCase();
+      const fileTool = fileToolKind(toolName);
+      if ((fileTool === "write" || fileTool === "edit") && (item.isError || item.status === "error")) {
+        errorCount += 1;
+        continue;
+      }
 
-      if (LIST_TOOLS.has(normalizedToolName)) {
+      if (LIST_TOOLS.has(toolName)) {
         listCount += 1;
-      } else if (SEARCH_TOOLS.has(normalizedToolName)) {
+      } else if (SEARCH_TOOLS.has(toolName)) {
         searchCount += 1;
-      } else if (READ_TOOLS.has(normalizedToolName)) {
+      } else if (fileTool === "read") {
         readCount += 1;
         // Generating calls may have empty or partial arguments; wait until the
         // call arguments finalize so file counts stay monotonic (never 2 -> 3 -> 2).
         if (item.toolPhase !== "generating") {
-          const path = compactText(args.path);
-          if (path) readPaths.add(normalizeFileKey(path));
+          const path = fileActivityPathKey(item);
+          if (path) readPaths.add(path);
           else readWithoutPathCount += 1;
         }
-      } else if (EDIT_TOOLS.has(normalizedToolName)) {
+      } else if (fileTool === "write") {
+        const path = item.toolPhase === "generating" ? undefined : fileActivityPathKey(item);
+        if (isConfirmedFileCreation(item)) {
+          if (path) createdPaths.add(path);
+          else createdWithoutPathCount += 1;
+        } else {
+          writeCount += 1;
+          if (item.status === "running") writeRunning = true;
+          if (item.toolPhase !== "generating") {
+            if (path) writePaths.add(path);
+            else writeWithoutPathCount += 1;
+          }
+        }
+      } else if (fileTool === "edit") {
         editCount += 1;
         if (item.toolPhase !== "generating") {
-          const path = compactText(args.path);
-          if (path) editPaths.add(normalizeFileKey(path));
+          const path = fileActivityPathKey(item);
+          if (path) editPaths.add(path);
           else editWithoutPathCount += 1;
         }
-      } else if (BASH_TOOLS.has(normalizedToolName)) {
+      } else if (fileTool === "bash") {
         bashCount += 1;
         if (item.status === "running") bashRunning = true;
-      } else if (WEB_TOOLS.has(normalizedToolName)) {
+      } else if (WEB_TOOLS.has(toolName)) {
         webCount += 1;
-      } else if (normalizedToolName === "route_task") {
+      } else if (toolName === "route_task") {
         routeCount += 1;
-      } else if (normalizedToolName === "read_graph") {
+      } else if (toolName === "read_graph") {
         readGraphCount += 1;
-      } else if (normalizedToolName === "edit_graph") {
+      } else if (toolName === "edit_graph") {
         editGraphCount += 1;
       } else if (item.toolPhase !== "generating") {
         // Generating calls may carry the placeholder name "tool" or a partial
@@ -151,8 +174,8 @@ export function summarizeActivityGroup(
     }
   }
 
-  // Only actual transcript/system errors mark a summary as erroneous; exploratory
-  // tool calls (such as rg/grep/test returning exit code 1) stay neutral.
+  // Failed file writes and transcript errors contribute to the error count.
+  // Exploratory command exit codes (such as rg/grep/test returning 1) stay neutral.
   const hasError = errorCount > 0;
 
   // Single-tool group with no transcript error: surface the concrete
@@ -164,11 +187,12 @@ export function summarizeActivityGroup(
   if (!groupOpen && totalTools === 1 && errorCount === 0 && compactionCount === 0 && singleTool) {
     const toolName = (singleTool.toolName || "tool").trim();
     const normalizedToolName = toolName.toLowerCase();
+    const fileTool = fileToolKind(normalizedToolName);
     const args = singleTool.args || {};
     const toolRunning = singleTool.status === "running";
     const generating = singleTool.toolPhase === "generating";
 
-    if (BASH_TOOLS.has(normalizedToolName)) {
+    if (fileTool === "bash") {
       const command = generating ? undefined : compactText(args.command);
       return {
         icon: "terminal",
@@ -181,8 +205,8 @@ export function summarizeActivityGroup(
       };
     }
 
-    if (READ_TOOLS.has(normalizedToolName)) {
-      const path = generating ? undefined : compactText(args.path);
+    if (fileTool === "read") {
+      const path = generating ? undefined : inlineFilePath(singleTool);
       return {
         icon: "read",
         text: path
@@ -194,21 +218,20 @@ export function summarizeActivityGroup(
       };
     }
 
-    if (EDIT_TOOLS.has(normalizedToolName)) {
-      const path = generating ? undefined : compactText(args.path);
+    if (fileTool === "write") {
+      const path = generating ? undefined : inlineFilePath(singleTool);
       if (path) {
-        const text = normalizedToolName === "write"
-          ? (toolRunning ? tr("正在写入 {0}", path) : tr("已写入 {0}", path))
-          : (toolRunning ? tr("正在编辑 {0}", path) : tr("已编辑 {0}", path));
+        const text = isConfirmedFileCreation(singleTool) ? tr("已新建 {0}", path) : tr("已写入 {0}", path);
+        return { icon: "write", text, isRunning, hasError, itemCount: items.length };
+      }
+    }
+
+    if (fileTool === "edit") {
+      const path = generating ? undefined : inlineFilePath(singleTool);
+      if (path) {
+        const text = toolRunning ? tr("正在编辑 {0}", path) : tr("已编辑 {0}", path);
         return { icon: "edit", text, isRunning, hasError, itemCount: items.length };
       }
-      return {
-        icon: "edit",
-        text: tr("已修改 1 个文件"),
-        isRunning,
-        hasError,
-        itemCount: items.length,
-      };
     }
 
     if (WEB_TOOLS.has(normalizedToolName)) {
@@ -249,6 +272,20 @@ export function summarizeActivityGroup(
       icon: "read",
       label: count === 1 ? tr("已浏览 1 个文件") : tr("已浏览 {0} 个文件", count),
     });
+  }
+  const createdCount = createdPaths.size + createdWithoutPathCount;
+  if (createdCount > 0) {
+    segments.push({
+      icon: "write",
+      label: createdCount === 1 ? tr("已新建 1 个文件") : tr("已新建 {0} 个文件", createdCount),
+    });
+  }
+  if (writeCount > 0) {
+    const count = Math.max(1, writePaths.size + writeWithoutPathCount);
+    const label = writeRunning
+      ? (count === 1 ? tr("正在写入 1 个文件") : tr("正在写入 {0} 个文件", count))
+      : (count === 1 ? tr("已写入 1 个文件") : tr("已写入 {0} 个文件", count));
+    segments.push({ icon: "write", label });
   }
   if (editCount > 0) {
     const count = Math.max(1, editPaths.size + editWithoutPathCount);

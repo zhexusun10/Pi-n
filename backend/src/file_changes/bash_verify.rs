@@ -484,7 +484,9 @@ pub(super) fn freeze_execution(run: &str, exec: &Execution, repository: &str) {
         let Ok(guard) = super::cache().lock() else {
             return;
         };
-        if guard.frozen.contains_key(&key) {
+        if guard.frozen.contains_key(&key)
+            || guard.direct_snapshots.get(&key).is_some_and(|report| report.is_complete())
+        {
             return;
         }
         let Some(log) = guard.log_changes.get(&key) else {
