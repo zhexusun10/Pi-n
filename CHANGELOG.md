@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Return an explicit edit rejection when the workspace binding is invalid or an initial Direct turn is still running/unavailable, so editors retain rejected drafts instead of treating them as accepted.
 - Refresh file diff previews when their owning execution attempts change, even if line counts, node ownership and content fingerprints are otherwise unchanged or unavailable.
 - Preserve revealed diff lines when the same file's patch refreshes instead of collapsing large previews back to the first 300 lines.
 - Restore failed Planner attempts across equivalent Windows drive/UNC path spellings, extended-path prefixes and trailing separators, while keeping distinct workspace bindings isolated.

@@ -35,7 +35,7 @@ export const suites = {
         'desktop-api-transport.test.ts', 'api-protocol.test.ts', 'terminal-transport.test.ts',
       ),
       tsxTests(
-        'model-settings.test.ts', 'transcript-cache.test.ts', 'thinking-transcript.test.ts',
+        'model-settings.test.ts', 'transcript-cache.test.ts', 'thinking-transcript.test.ts', 'conversation-edits.test.ts',
         'markdown-code-copy.test.ts', 'markdown-image-stack.test.ts', 'math-markdown.test.ts', 'markdown-safety.test.ts',
         'transcript-coalescing.test.ts', 'transcript-compaction.test.ts', 'transcript-settle.test.ts',
         'attachment-card.test.ts', 'frontend-performance.test.ts', 'execution-time-took.test.ts',

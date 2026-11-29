@@ -73,7 +73,7 @@ export function useConversationEdits({
     if (!cleanText) return false;
     if (repositoryBlocked) {
       setError(repositoryError || t("正在确认项目绑定，请稍后重试。"));
-      return;
+      return false;
     }
     const currentMergerNode = selectedMergerNode(state.graph, state.mergers, selected, selectedMergerId);
     const mergerExecutionById = targetMsg.executionId ? (state.mergers ?? []).find(m => m.id === targetMsg.executionId) : undefined;
@@ -303,7 +303,7 @@ export function useConversationEdits({
         const first = nodeConversationExecutions(state, node)[0];
         if (!first || !["completed", "failed", "paused"].includes(first.status)) {
           setError(t("请等待当前执行结束后再修改初始消息。"));
-          return;
+          return false;
         }
         return run(async () => {
           if (!await requireEditRepository()) return false;
