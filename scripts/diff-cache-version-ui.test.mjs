@@ -84,7 +84,7 @@ async function openFixture(mode, handlers) {
   return { page, context, errors };
 }
 
-test("same-line-count diffs refresh when content, owning nodes or completion changes", { timeout: 30_000 }, async () => {
+test("same-line-count diffs refresh when content, owning nodes, attempts or completion changes", { timeout: 30_000 }, async () => {
   let stage = {
     contentVersion: "git:base..v1",
     isRunning: false,
@@ -92,6 +92,7 @@ test("same-line-count diffs refresh when content, owning nodes or completion cha
   };
   let diffRequests = 0;
   let owner = "worker";
+  let ownerExecution = "attempt-1";
 
   const { page, context, errors } = await openFixture("serial", {
     getFileChanges: (body) => ({
@@ -108,6 +109,7 @@ test("same-line-count diffs refresh when content, owning nodes or completion cha
           source: "git",
           ...(stage.contentVersion !== undefined ? { contentVersion: stage.contentVersion } : {}),
           nodes: [owner],
+          executionIds: [ownerExecution],
         }],
         totalFiles: 1,
         addedCount: 0,
@@ -167,10 +169,45 @@ test("same-line-count diffs refresh when content, owning nodes or completion cha
     await page.evaluate(() => window.changesAudit.settle());
     await expect(diff).toContainText("reviewer: third");
     assert.ok(diffRequests > runningRequests, "completion must re-fetch updated diff");
+
+    // A new owning attempt can change the patch without changing its line
+    // counts or providing a content fingerprint (e.g. historical fallback).
+    const completedRequests = diffRequests;
+    ownerExecution = "attempt-2";
+    stage = { ...stage, line: "replacement attempt" };
+    await page.evaluate(() => window.changesAudit.update());
+    await expect(diff).toContainText("reviewer: replacement attempt");
+    assert.ok(diffRequests > completedRequests, "new execution ownership must invalidate the diff");
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
   }
+});
+
+test("refreshing a large file diff preserves the lines the reader has revealed", { timeout: 30_000 }, async () => {
+  let version = "initial";
+  const { page, context, errors } = await openFixture("serial&settled=1", {
+    getFileChanges: body => fixtureFileChanges(body, fixtureFileChangeSummary([
+      { path: "large.ts", status: "modified", additions: 420, deletions: 0, contentVersion: version },
+    ])),
+    getFileDiff: body => ({ runId: body.runId, path: body.path, oldPath: null, binary: false,
+      truncated: false, hiddenLines: 0,
+      lines: Array.from({ length: 420 }, (_, i) => ({ kind: "added", text: `${version} line ${i}` })),
+    }),
+  });
+  try {
+    await page.getByTestId("workspace-changes-trigger").click();
+    await page.getByTestId("changed-file-item").locator(".changed-file-row").click();
+    const diff = page.getByTestId("changed-file-diff");
+    await expect(diff.locator(".diff-line")).toHaveCount(300);
+    await diff.locator(".changed-file-diff-more-btn").click();
+    await expect(diff.locator(".diff-line")).toHaveCount(420);
+    version = "updated";
+    await page.evaluate(() => window.changesAudit.update());
+    await expect(diff.locator(".diff-line").first()).toContainText("updated line 0");
+    await expect(diff.locator(".diff-line")).toHaveCount(420);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
 });
 
 test("failed file-change reads back off and reopening requests a fresh projection", { timeout: 30_000 }, async () => {

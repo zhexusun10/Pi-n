@@ -64,9 +64,11 @@ const DiffLinesView = React.memo(function DiffLinesView({
   hiddenLines: number;
 }) {
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_DIFF_LINES);
+  // A refreshed patch for the same file must not fold lines the reader has
+  // already revealed and clamp their scroll position back to the first page.
   useEffect(() => {
     setVisibleCount(INITIAL_VISIBLE_DIFF_LINES);
-  }, [path, lines]);
+  }, [path]);
 
   const shownLines = lines.length > visibleCount ? lines.slice(0, visibleCount) : lines;
   const remainingLocal = Math.max(0, lines.length - shownLines.length);
@@ -128,7 +130,7 @@ const DiffLinesView = React.memo(function DiffLinesView({
   );
 });
 
-function sameNodes(a?: string[], b?: string[]): boolean {
+function sameStringList(a?: string[], b?: string[]): boolean {
   if (a === b) return true;
   if (!a || !b || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -161,7 +163,8 @@ function sameFileRowProps(prev: ChangedFileRowProps, next: ChangedFileRowProps):
     Boolean(a.isRunning) === Boolean(b.isRunning) &&
     a.source === b.source &&
     a.contentVersion === b.contentVersion &&
-    sameNodes(a.nodes, b.nodes)
+    sameStringList(a.nodes, b.nodes) &&
+    sameStringList(a.executionIds, b.executionIds)
   );
 }
 
@@ -187,7 +190,7 @@ export const ChangedFileRow = React.memo(function ChangedFileRow({
 
   const cacheKey = JSON.stringify([
     scopeKey, item.path, item.oldPath, item.status, item.additions, item.deletions,
-    Boolean(item.isRunning), item.source, item.contentVersion, item.nodes ?? [], refreshVersion,
+    Boolean(item.isRunning), item.source, item.contentVersion, item.nodes ?? [], item.executionIds ?? [], refreshVersion,
   ]);
   const [diffState, setDiffState] = useState<{
     status: "idle" | "loading" | "loaded" | "error";
