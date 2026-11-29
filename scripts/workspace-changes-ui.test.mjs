@@ -2774,7 +2774,7 @@ test("expanding a very large card group caps animated height to the viewport for
   } finally { await context.close(); }
 });
 
-test("toggling File changes reflows the reply and user bubble once without clipping", { timeout: 30_000 }, async () => {
+for (const viewportWidth of [1000, 1280]) test(`toggling File changes reflows the reply and user bubble once without clipping at ${viewportWidth}px`, { timeout: 30_000 }, async () => {
   const longProse = Array.from({ length: 8 }, (_, i) =>
     `Paragraph ${i + 1}: Opening the right-hand workspace changes pane should keep conversation text calm and readable rather than snapping wider on frame zero and re-wrapping every line across twenty-seven frames.`
   ).join("\n\n");
@@ -2785,11 +2785,12 @@ test("toggling File changes reflows the reply and user bubble once without clipp
   const userText = "Please review the implementation and explain how the layout handles long messages while the file changes pane opens or closes. ".repeat(3).trim();
   const logBytes = Buffer.from(fullLog);
 
-  const context = await browser.newContext({ viewport: { width: 1000, height: 760 }, locale: "en-US", reducedMotion: "no-preference" });
-  await context.addInitScript(() => {
+  const context = await browser.newContext({ viewport: { width: viewportWidth, height: 760 }, locale: "en-US", reducedMotion: "no-preference" });
+  await context.addInitScript(width => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_collapse_cards_v1", "0");
-  });
+    if (width > 1000) localStorage.setItem("pi_n_changes_split_ratio", "0.6");
+  }, viewportWidth);
   const errors = [];
   let page;
   await context.route("**/api/*", async route => {
@@ -2859,12 +2860,13 @@ test("toggling File changes reflows the reply and user bubble once without clipp
       const intermediate = frames.filter(f => Math.abs(f.paneW - before.paneW) > 20 && Math.abs(f.paneW - settled.paneW) > 20);
       assert.ok(intermediate.length > 0, "the pane moves through intermediate widths");
       if (!opening) {
+        const handoff = frames[reflow - 1] ?? before;
+        assert.ok(Math.abs(frames[reflow].streamLeft - handoff.streamLeft) <= 2,
+          `releasing the width lock must not jump sideways: ${handoff.streamLeft} -> ${frames[reflow].streamLeft}`);
         assert.ok(before.bottomGap <= 2 && frames.every(frame => frame.bottomGap <= 2),
           "a reader following the latest reply stays at the bottom through the reflow");
-        assert.ok(intermediate.some(frame => frame.streamLeft > before.streamLeft + 10),
-          "the still-narrow column moves with the closing sidebar");
-        assert.ok(frames[reflow].opacity < 0.6 && settled.opacity > frames[reflow].opacity,
-          "the full-width layout takes over during the dip in opacity, then brightens");
+        assert.ok(frames.every(frame => frame.opacity >= 0.99),
+          "the conversation stays visible throughout the layout handoff");
         await expect(page.locator(".initial-query-scroll")).toHaveCSS("opacity", "1");
       }
       const narrow = opening ? settled : before;
