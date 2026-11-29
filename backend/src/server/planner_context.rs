@@ -172,6 +172,12 @@ pub(super) fn planner_followup_context_required(snapshot: &Snapshot) -> bool {
         })
 }
 
+pub(super) fn planner_workspace_targets_path(attempt: &std::path::Path) -> PathBuf {
+    attempt
+        .join(crate::native::PLANNER_WORKSPACE_TARGETS_DIR)
+        .join("planner-workspaces.json")
+}
+
 /// Native sandbox grants are fixed at launch. A steering message may refresh
 /// target names, but must not introduce another physical workspace mid-turn.
 pub(super) fn planner_workspace_grants(initial: &std::path::Path, targets: &serde_json::Value) -> Vec<String> {

@@ -290,15 +290,9 @@ pub(crate) fn execution_command_scoped(
         extra.push(target);
     }
     let data = canonical(data)?;
-    let attachment_bucket = data.join(crate::attachment_inputs::BUCKET);
     let mut read_only = Vec::new();
     for path in read_only_data {
-        let target = canonical(path)?;
-        if !target.is_dir() || !target.starts_with(&attachment_bucket) || target == attachment_bucket
-        {
-            return Err("Linux read-only attachment exception must live inside attachment-inputs".into());
-        }
-        read_only.push(target);
+        read_only.push(crate::native::validate_read_only_data_directory(&data, path)?);
     }
     read_only.sort();
     read_only.dedup();

@@ -567,13 +567,11 @@ pub(super) fn plan_goal_internal_with_options(
                             } else {
                                 serde_json::json!({})
                             };
-                            let planner_workspace_targets_file =
-                                directory.join("planner-workspaces.json");
-                            fs::write(
+                            let planner_workspace_targets_file = planner_workspace_targets_path(&directory);
+                            crate::path_safety::write_file_no_follow(
                                 &planner_workspace_targets_file,
-                                planner_workspace_targets.to_string(),
-                            )
-                            .map_err(|e| e.to_string())?;
+                                &serde_json::to_vec(&planner_workspace_targets).map_err(|e| e.to_string())?,
+                            )?;
                             let grants = planner_workspace_grants(
                                 &planner_workspace,
                                 &planner_workspace_targets,

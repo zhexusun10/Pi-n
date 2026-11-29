@@ -329,17 +329,12 @@ fn write_profile(
             quote(data)?,
             quote(session)?
         );
-        let attachment_bucket = data.join(crate::attachment_inputs::BUCKET);
         let mut data_read_only = Vec::new();
         if let Some(objects) = borrowed_objects.as_ref().filter(|p| p.starts_with(data)) {
             data_read_only.push(objects.clone());
         }
         for path in read_only_data {
-            let resolved = canonical_exception(data, path)?;
-            if !resolved.starts_with(&attachment_bucket) || resolved == attachment_bucket {
-                return Err("Read-only attachment exception must live inside attachment-inputs".into());
-            }
-            data_read_only.push(resolved);
+            data_read_only.push(crate::native::validate_read_only_data_directory(data, path)?);
         }
         data_read_only.sort();
         data_read_only.dedup();

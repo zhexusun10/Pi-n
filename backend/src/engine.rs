@@ -1052,7 +1052,7 @@ fn run_pi_with_timeout(
     #[cfg(not(feature = "fixture"))]
     let data_root = crate::workspace::data_root();
     #[cfg(all(not(feature = "fixture"), any(target_os = "macos", target_os = "linux")))]
-    let read_only_attachments = {
+    let read_only_data = {
         let needs_sandbox = !is_source_native_agent(&request)
             && !crate::path_identity::actual_path(Path::new(&config.repository))
                 .ok()
@@ -1069,7 +1069,7 @@ fn run_pi_with_timeout(
                     .map(|(_, id)| id.as_str())
             })
             .flatten();
-        if let Some(run_id) = active_run {
+        let mut directories = if let Some(run_id) = active_run {
             let db = data_root.join("events.sqlite");
             let needs_store = data_root.join(crate::attachment_inputs::BUCKET).is_dir() && db.is_file();
             let store = needs_store
@@ -1082,13 +1082,26 @@ fn run_pi_with_timeout(
             )?
         } else {
             Vec::new()
+        };
+        if needs_sandbox && request.role == PiRole::Planner {
+            if let Some((_, file)) = request
+                .environment
+                .iter()
+                .find(|(key, _)| *key == "PI_N_PLANNER_WORKSPACES_FILE")
+            {
+                let file = crate::path_safety::real_child_path(&data_root, Path::new(file), true)?
+                    .ok_or("Missing Planner workspace targets file")?;
+                let directory = file.parent().ok_or("Missing Planner workspace targets directory")?;
+                directories.push(directory.to_path_buf());
+            }
         }
+        directories
     };
     #[cfg(all(
         not(feature = "fixture"),
         not(any(target_os = "macos", target_os = "linux"))
     ))]
-    let read_only_attachments: Vec<PathBuf> = Vec::new();
+    let read_only_data: Vec<PathBuf> = Vec::new();
     #[cfg(not(feature = "fixture"))]
     let mut command = crate::native::execution_command_scoped(
         request.role,
@@ -1097,7 +1110,7 @@ fn run_pi_with_timeout(
         &data_root,
         request.session_dir,
         &planner_workspaces,
-        &read_only_attachments,
+        &read_only_data,
     )?;
     // Process substitution is exclusively a test capability.
     #[cfg(feature = "fixture")]

@@ -1158,6 +1158,35 @@ pub fn execution_command(
     execution_command_scoped(role, repository, cwd, data, session, &[], &[])
 }
 
+pub(crate) const PLANNER_WORKSPACE_TARGETS_DIR: &str = "workspace-targets";
+
+/// Only backend-owned attachment directories and the current Planner target
+/// directory can be read through the data-root mask.
+pub(crate) fn validate_read_only_data_directory(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let directory = crate::path_safety::real_child_path(root, path, false)?
+        .ok_or("Read-only runtime directory is missing")?;
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let relative = directory
+        .strip_prefix(&root)
+        .map_err(|_| "Read-only runtime directory is outside the data root")?;
+    let attachments = Path::new(crate::attachment_inputs::BUCKET);
+    let is_attachment = relative.starts_with(attachments) && relative != attachments;
+    let is_planner_targets = relative.ends_with(PLANNER_WORKSPACE_TARGETS_DIR)
+        && relative.parent().is_some_and(|attempt| {
+            attempt.parent() == Some(Path::new("planning"))
+                && attempt
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        });
+    if !(is_attachment || is_planner_targets) {
+        return Err(
+            "Read-only runtime directory must contain Run attachments or Planner workspace targets".into(),
+        );
+    }
+    Ok(directory)
+}
+
 /// Describe the private-execution deny set for model-visible diagnostics.
 ///
 /// This value grants no access; the platform profile (macOS Seatbelt) or mount
@@ -2264,6 +2293,12 @@ export default async function () {
             "requestedNode": "target", "actualNode": "target", "executionId": "target-execution",
             "workspace": slots[1], "runtimeEnvironment": workspace_environment(&slots[1]).unwrap(),
         }});
+        let attempt = data.join("planning").join(uuid::Uuid::new_v4().to_string());
+        let targets_dir = attempt.join(PLANNER_WORKSPACE_TARGETS_DIR);
+        let targets_file = targets_dir.join("planner-workspaces.json");
+        crate::path_safety::write_file_no_follow(&targets_file, targets.to_string().as_bytes()).unwrap();
+        let private_log = attempt.join("planner.jsonl");
+        fs::write(&private_log, "private transcript").unwrap();
         let runtime = prepared_runtime().unwrap();
         let probe = base.join("planner-switch.ts");
         fs::write(
@@ -2278,7 +2313,7 @@ export default async function () {
             &data,
             &session,
             &slots[1..2],
-            &[],
+            std::slice::from_ref(&targets_dir),
         )
         .unwrap();
         command
@@ -2301,9 +2336,10 @@ export default async function () {
             .env("PI_N_PLANNER_FOLLOWUP", "true")
             .env("PI_N_PLANNER_WRITE_TOOLS", "true")
             .env("PI_N_PLANNER_WORKSPACES", targets.to_string())
+            .env("PI_N_PLANNER_WORKSPACES_FILE", &targets_file)
+            .env("PI_N_TEST_PRIVATE_LOG", &private_log)
             .env("PI_N_TEST_RUNTIME", runtime)
             .env("PI_N_TEST_DENIED", &slots[2]);
-        command.env_remove("PI_N_PLANNER_WORKSPACES_FILE");
         let output = command.output().unwrap();
         assert!(
             output.status.success(),

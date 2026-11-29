@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Normalize composer send-button glows to centered 8px shadows with 35% opacity for blue and red states and 30% for black states. Set the ordinary Sidebar running pulse glow to 40% for blue and 24% for black, give running white Pins a subtle glow, and use a 6px blur radius with a 2s cycle for Sidebar breathing lights.
 
-- Keep Planner workspace switching working when the backend discovers a host Playwright browser cache or Rustup/Cargo home directories.
+- Keep Planner workspace switching working when the backend discovers a host Playwright browser cache or Rustup/Cargo home directories. Let private Planner turns on macOS and Linux read their own target list through a dedicated read-only directory.
 - Preserve Graph and Planner tool-call arguments during path display and replay. File bodies remain intact, and absolute Bash operands still select the bound workspace after `cd`.
 - Match Graph Bash paths by directory component and resolve file URLs before rebasing them. Keep external lookalike paths unchanged, and preserve source junction names and significant trailing slashes.
 - Map unquoted file URL queries and literal URLs inside Bash command substitutions to the selected workspace without changing query quoting or rebasing external URLs.

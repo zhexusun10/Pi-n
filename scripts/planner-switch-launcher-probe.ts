@@ -33,6 +33,8 @@ export default async function (pi: any) {
   await call('write', { path: 'task.txt', content: 'selected target' });
   if (process.platform !== 'win32') {
     assert.throws(() => readFileSync(join(process.env.PI_N_TEST_DENIED!, 'business.txt')));
+    assert.throws(() => readFileSync(process.env.PI_N_TEST_PRIVATE_LOG!));
+    assert.throws(() => writeFileSync(process.env.PI_N_PLANNER_WORKSPACES_FILE!, '{}'));
   }
   process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'planner-switch-ok' }] } }) + '\n');
   process.exit(0);

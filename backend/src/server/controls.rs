@@ -452,20 +452,17 @@ pub(super) fn control_with_request_id(
         } else {
             serde_json::json!({})
         };
-        let workspace_targets_file = runtime.state.planning.as_ref().map(|planning| {
-            runtime
-                .root
-                .join("planning")
-                .join(&planning.planning_id)
-                .join("planner-workspaces.json")
-        });
-        if let Some(file) = &workspace_targets_file {
-            let grants = fs::read(file.with_file_name("planner-workspace-grants.json"))
+        if let Some(planning) = &runtime.state.planning {
+            let attempt = runtime.root.join("planning").join(&planning.planning_id);
+            let grants = fs::read(attempt.join("planner-workspace-grants.json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
                 .unwrap_or_default();
             restrict_planner_workspace_targets(&mut workspace_targets, &grants);
-            fs::write(file, workspace_targets.to_string()).map_err(|e| e.to_string())?;
+            crate::path_safety::write_file_no_follow(
+                &planner_workspace_targets_path(&attempt),
+                &serde_json::to_vec(&workspace_targets).map_err(|e| e.to_string())?,
+            )?;
         } else {
             workspace_targets = serde_json::json!({});
         }
