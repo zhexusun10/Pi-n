@@ -41,6 +41,9 @@ pub struct FileChangeItem {
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChangeSummary {
+    /// Some tool effects or net counts could not be established.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
     pub files: Vec<FileChangeItem>,
     pub total_files: usize,
     pub added_count: usize,
@@ -57,7 +60,15 @@ pub struct FileChangeSummary {
 
 impl FileChangeSummary {
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && !self.is_running && self.active_file_path.is_none()
+        !self.incomplete
+            && self.files.is_empty()
+            && !self.is_running
+            && self.active_file_path.is_none()
+    }
+
+    fn with_incomplete(mut self, incomplete: bool) -> Self {
+        self.incomplete = incomplete;
+        self
     }
 
     pub fn from_files(
@@ -83,6 +94,7 @@ impl FileChangeSummary {
         }
         let total_files = files.len();
         Self {
+            incomplete: false,
             files,
             total_files,
             added_count,
@@ -187,8 +199,9 @@ struct FileChangesCache {
     live: RunEntries<LiveEntry>,
     /// Same, for streaming Planner turns (writes before any node runs).
     planning_live: RunEntries<LiveEntry>,
-    /// Physical Git OIDs captured before source-direct executions run.
-    direct_baselines: RunEntries<String>,
+    /// Physical Git state captured before source-direct executions run.
+    direct_baselines: RunEntries<DirectBaseline>,
+    direct_previews: RunEntries<Arc<direct_preview::Previews>>,
     /// Runs whose durable sidecar is already loaded into this cache. The
     /// sidecar can be tens of MiB, so it is parsed once per process rather
     /// than on every warm call, and bounded by LRU eviction of clean runs.
@@ -286,6 +299,7 @@ impl FileChangesCache {
         self.planning_changes.remove_run(run_id);
         self.live.remove_run(run_id);
         self.direct_baselines.remove_run(run_id);
+        self.direct_previews.remove_run(run_id);
         self.planning_live.remove_run(run_id);
         self.hydrated_runs.remove(run_id);
         self.hydrated_executions.remove_run(run_id);
@@ -361,6 +375,18 @@ static CACHE: OnceLock<Mutex<FileChangesCache>> = OnceLock::new();
 
 fn cache() -> &'static Mutex<FileChangesCache> {
     CACHE.get_or_init(|| Mutex::new(FileChangesCache::default()))
+}
+
+/// Revisions advance before a live writer publishes its next summary and again
+/// when that summary becomes visible. Eviction gets a separate generation.
+pub(crate) fn query_revision(run: &str) -> (u64, u64, u64) {
+    let guard = cache().lock().unwrap_or_else(|error| error.into_inner());
+    let (epoch, generation) = guard.run_generation(run);
+    (
+        epoch,
+        generation,
+        guard.mutation_seq.get(run).copied().unwrap_or_default(),
+    )
 }
 
 pub fn invalidate_run(run_id: &str) {
@@ -558,65 +584,15 @@ pub fn normalize_workspace_path(raw: &str, worktree: &str, repository: &str) -> 
     Some(cleaned)
 }
 
-/// Line-level added/removed counts only. Patches are never stored or shown,
-/// so this avoids building unified-diff text and its allocations.
+/// Count transcript edit fragments with the same line comparison as measured files.
 pub fn count_line_changes(old_text: &str, new_text: &str) -> (usize, usize) {
-    let old_lines: Vec<&str> = if old_text.is_empty() {
-        Vec::new()
-    } else {
-        old_text.lines().collect()
-    };
-    let new_lines: Vec<&str> = if new_text.is_empty() {
-        Vec::new()
-    } else {
-        new_text.lines().collect()
-    };
-    if old_lines.is_empty() {
-        return (new_lines.len(), 0);
+    if old_text.is_empty() {
+        return (new_text.lines().count(), 0);
     }
-    if new_lines.is_empty() {
-        return (0, old_lines.len());
+    if new_text.is_empty() {
+        return (0, old_text.lines().count());
     }
-    // Trim the unchanged head and tail first; edits usually touch a small span.
-    let mut prefix = 0;
-    while prefix < old_lines.len()
-        && prefix < new_lines.len()
-        && old_lines[prefix] == new_lines[prefix]
-    {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < (old_lines.len() - prefix)
-        && suffix < (new_lines.len() - prefix)
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-    let mid_old = &old_lines[prefix..old_lines.len() - suffix];
-    let mid_new = &new_lines[prefix..new_lines.len() - suffix];
-    // Huge replacements would need a quadratic table; report them as a block.
-    if mid_old.len().saturating_mul(mid_new.len()) > 16_000 {
-        return (mid_new.len(), mid_old.len());
-    }
-    if mid_old.is_empty() {
-        return (mid_new.len(), 0);
-    }
-    if mid_new.is_empty() {
-        return (0, mid_old.len());
-    }
-    let (m, n) = (mid_old.len(), mid_new.len());
-    let mut dp = vec![vec![0u16; n + 1]; m + 1];
-    for i in (0..m).rev() {
-        for j in (0..n).rev() {
-            dp[i][j] = if mid_old[i] == mid_new[j] {
-                dp[i + 1][j + 1] + 1
-            } else {
-                dp[i + 1][j].max(dp[i][j + 1])
-            };
-        }
-    }
-    let lcs = dp[0][0] as usize;
-    (n - lcs, m - lcs)
+    file_diff::operation_diff(old_text.as_bytes(), new_text.as_bytes(), None)
 }
 
 /// Split one shell command into words while honoring quotes. Operators were
@@ -815,6 +791,10 @@ fn git_blob_oid_hex(bytes: &[u8]) -> String {
 /// identically when content is unchanged, and falls back to bounded metadata +
 /// edge sampling for larger files.
 pub(super) fn file_content_fingerprint(path: &Path) -> Option<String> {
+    file_fingerprint(path, true)
+}
+
+fn file_fingerprint(path: &Path, include_mtime: bool) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     const SMALL_LIMIT: u64 = 256 * 1024;
     const EDGE_SAMPLE: usize = 8 * 1024;
@@ -837,10 +817,12 @@ pub(super) fn file_content_fingerprint(path: &Path) -> Option<String> {
         let _ = file.seek(SeekFrom::Start(0));
     }
     let mut hash = fnv1a64(&len.to_le_bytes());
-    if let Ok(modified) = metadata.modified() {
-        if let Ok(elapsed) = modified.duration_since(std::time::UNIX_EPOCH) {
-            hash = fnv1a64_extend(hash, &elapsed.as_nanos().to_le_bytes());
-        }
+    if let Some(elapsed) = include_mtime
+        .then(|| metadata.modified().ok())
+        .flatten()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+    {
+        hash = fnv1a64_extend(hash, &elapsed.as_nanos().to_le_bytes());
     }
     let mut buf = [0u8; EDGE_SAMPLE];
     if let Ok(n) = file.read(&mut buf) {
@@ -1268,6 +1250,9 @@ struct ChangeAccumulator {
     pending: HashMap<String, PendingTool>,
     pending_reads: HashMap<String, String>,
     committed: BTreeMap<String, FileChangeItem>,
+    // A cumulative observation can replace only its own uninterrupted history.
+    measured_from: HashMap<String, String>,
+    incomplete: bool,
     process_alive: bool,
     /// Live output has tool start/end boundaries. Cold transcript parsing does
     /// not, so it must retain the baseline-verification fallback instead.
@@ -1295,6 +1280,7 @@ impl ChangeAccumulator {
     fn pending_overlay_base(&self) -> Option<FileChangeSummary> {
         (self.process_alive && !self.pending.is_empty()).then(|| {
             FileChangeSummary::from_files(self.committed.values().cloned().collect(), false, None)
+                .with_incomplete(self.incomplete)
         })
     }
 
@@ -1359,7 +1345,9 @@ fn capture_operation_snapshot(root: &Path, path: &str, budget: &mut usize) -> Op
     OperationFileSnapshot {
         exists: true,
         file_len: Some(metadata.len()),
-        fingerprint: file_content_fingerprint(&full_path),
+        // A timestamp can invalidate a display cache, but only sampled bytes
+        // and length provide evidence of a command-local content change.
+        fingerprint: file_fingerprint(&full_path, false),
         bytes: None,
     }
 }
@@ -1405,21 +1393,11 @@ fn operation_snapshot_changed(
     }
 }
 
-fn operation_line_counts(before: &[u8], after: &[u8]) -> (usize, usize) {
-    let is_binary = |bytes: &[u8]| bytes.iter().take(8000).any(|byte| *byte == 0);
-    if is_binary(before) || is_binary(after) {
-        return (0, 0);
-    }
-    count_line_changes(
-        &String::from_utf8_lossy(before),
-        &String::from_utf8_lossy(after),
-    )
-}
-
 fn materialize_operation_item(
     mut item: FileChangeItem,
     before: &OperationFileSnapshot,
     after: &OperationFileSnapshot,
+    counts: Option<(usize, usize)>,
 ) -> FileChangeItem {
     item.status = match (before.exists, after.exists) {
         (false, true) => "added",
@@ -1428,8 +1406,8 @@ fn materialize_operation_item(
     }
     .into();
     item.old_path = None;
-    if let (Some(before_bytes), Some(after_bytes)) = (&before.bytes, &after.bytes) {
-        (item.additions, item.deletions) = operation_line_counts(before_bytes, after_bytes);
+    if let Some(counts) = counts {
+        (item.additions, item.deletions) = counts;
         if item.source.as_deref() == Some("write") {
             // Transcript-only writes describe the whole document. Measured
             // writes carry a delta through both live and persisted merges.
@@ -1491,7 +1469,12 @@ fn materialize_pending_tool(
             result.push(item);
         } else if operation_snapshot_changed(before, &after) {
             if !failed || item.status != "deleted" || !after.exists {
-                let mut measured = materialize_operation_item(item, before, &after);
+                let counts = before
+                    .bytes
+                    .as_deref()
+                    .zip(after.bytes.as_deref())
+                    .map(|(old, new)| file_diff::operation_diff(old, new, None));
+                let mut measured = materialize_operation_item(item, before, &after, counts);
                 if failed {
                     measured.source = Some("bash-delta".into());
                 }
@@ -1544,6 +1527,51 @@ fn operation_snapshot_item(item: &FileChangeItem) -> bool {
             && item.old_path.is_none())
 }
 
+/// Precise rows and unresolved Direct leads can share a path. Keep the
+/// precise counts as a fallback until Git can verify the complete span.
+const REVIEW_SOURCE_PREFIX: &str = "bash-review:";
+
+fn review_source(item: &FileChangeItem) -> Option<&str> {
+    item.source.as_deref()?.strip_prefix(REVIEW_SOURCE_PREFIX)
+}
+
+fn merge_operation_item(acc: &mut ChangeAccumulator, item: FileChangeItem) {
+    acc.measured_from.remove(&item.path);
+    if let Some(old) = &item.old_path {
+        acc.measured_from.remove(old);
+    }
+    if !acc.track_operation_snapshots {
+        merge_file_item_into(&mut acc.committed, item);
+        return;
+    }
+    let existing = acc.committed.get_mut(&item.path);
+    if let Some(existing) = existing {
+        if is_candidate(&item) && !is_candidate(existing) {
+            let source = existing.source.as_deref();
+            if let Some(source) = source.filter(|_| review_source(existing).is_none()) {
+                existing.source = Some(format!("{REVIEW_SOURCE_PREFIX}{source}"));
+            }
+            return;
+        }
+        let needs_review =
+            !is_candidate(&item) && (is_candidate(existing) || review_source(existing).is_some());
+        if needs_review {
+            let path = item.path.clone();
+            if let Some(source) = review_source(existing) {
+                existing.source = Some(source.to_owned());
+            }
+            merge_file_item_into(&mut acc.committed, item);
+            if let Some(merged) = acc.committed.get_mut(&path) {
+                if let Some(source) = &merged.source {
+                    merged.source = Some(format!("{REVIEW_SOURCE_PREFIX}{source}"));
+                }
+            }
+            return;
+        }
+    }
+    merge_file_item_into(&mut acc.committed, item);
+}
+
 /// Commit a settled tool call. A failed call contributes nothing except
 /// unverified leads: a trailing `grep -c` that exits 1 must not hide an earlier
 /// `sed -i` that succeeded, and the lead is verified against the tree anyway.
@@ -1557,7 +1585,7 @@ fn commit_items(acc: &mut ChangeAccumulator, items: Vec<FileChangeItem>, failed:
                 removed.path = old.clone();
                 removed.status = "deleted".into();
                 removed.source = Some("bash-delete-candidate".into());
-                merge_file_item_into(&mut acc.committed, removed);
+                merge_operation_item(acc, removed);
                 item.old_path = Some(old);
                 item.source = Some("bash-move-target".into());
                 item.status = "added".into();
@@ -1566,13 +1594,19 @@ fn commit_items(acc: &mut ChangeAccumulator, items: Vec<FileChangeItem>, failed:
             }
         }
         let candidate = is_candidate(&item);
-        if failed && !candidate && item.source.as_deref() != Some("bash-delta") {
+        if failed
+            && !candidate
+            && !matches!(
+                item.source.as_deref(),
+                Some("bash-delta" | operations::SOURCE)
+            )
+        {
             continue;
         }
         if !candidate {
             acc.known_existing.insert(item.path.clone());
         }
-        merge_file_item_into(&mut acc.committed, item);
+        merge_operation_item(acc, item);
     }
 }
 
@@ -1679,27 +1713,56 @@ fn apply_jsonl(
                         acc.known_existing.insert(read_path);
                     }
                 }
-                if let Some(pending) = acc.pending.remove(id) {
-                    let items = materialize_pending_tool(
+                let observations = operations::read(&event);
+                let mut items = if let Some(mut pending) = acc.pending.remove(id) {
+                    // Confirmed observations, including no-ops, supersede the
+                    // asynchronous samples and command-text leads for their paths.
+                    pending
+                        .items
+                        .retain(|item| !observations.contains_key(&item.path));
+                    materialize_pending_tool(
                         pending,
                         worktree,
                         repository,
                         acc.track_operation_snapshots,
                         is_error,
-                    );
-                    commit_items(acc, items, is_error);
+                    )
                 } else {
-                    let tool_name = event["toolName"].as_str().unwrap_or_default();
-                    let items = build_tool_change_items(
-                        tool_name,
+                    build_tool_change_items(
+                        event["toolName"].as_str().unwrap_or_default(),
                         &event["args"],
                         &acc.known_existing,
                         worktree,
                         repository,
                         node,
                         execution_id,
-                    );
-                    commit_items(acc, items, is_error);
+                    )
+                };
+                items.retain(|item| !observations.contains_key(&item.path));
+                commit_items(acc, items, is_error);
+                acc.incomplete |= event[operations::INCOMPLETE] == true;
+                for (path, change) in observations {
+                    let Some(change) = change else { continue };
+                    if let Some(net) = change.net {
+                        if acc.measured_from.get(&path) == Some(&net.first) {
+                            acc.committed.remove(&path);
+                            if let Some(item) = net.item {
+                                acc.committed.insert(
+                                    path,
+                                    operations::attach_owners(item, node, execution_id),
+                                );
+                            }
+                            continue;
+                        }
+                    }
+                    let first = !acc.committed.contains_key(&path)
+                        && !acc.measured_from.contains_key(&path);
+                    acc.incomplete |= !first;
+                    let item = operations::attach_owners(change.item, node, execution_id);
+                    commit_items(acc, vec![item], is_error);
+                    if first {
+                        acc.measured_from.insert(path, id.to_owned());
+                    }
                 }
             }
             "message" | "message_end" => {
@@ -1804,6 +1867,7 @@ fn accumulator_summary(acc: &ChangeAccumulator) -> FileChangeSummary {
     }
     let is_running = acc.process_alive && active_file_path.is_some();
     FileChangeSummary::from_files(files.into_values().collect(), is_running, active_file_path)
+        .with_incomplete(acc.incomplete)
 }
 
 pub fn parse_jsonl_file_changes(
@@ -1832,8 +1896,10 @@ pub fn parse_jsonl_file_changes(
 
 mod bash_candidates;
 mod bash_verify;
+pub(crate) mod direct_preview;
 pub mod file_diff;
 mod git_diff;
+pub(crate) mod operations;
 
 pub use bash_verify::{verify_bash_changes, verify_snapshot_changes, VerifyTarget};
 
@@ -2092,7 +2158,9 @@ pub(crate) fn merge_summaries(
     let mut map: BTreeMap<String, FileChangeItem> = BTreeMap::new();
     let mut active_file_path = None;
     let mut any_running = is_running;
+    let mut incomplete = false;
     for summary in summaries {
+        incomplete |= summary.incomplete;
         any_running |= summary.is_running;
         if summary.active_file_path.is_some() {
             active_file_path = summary.active_file_path;
@@ -2102,6 +2170,7 @@ pub(crate) fn merge_summaries(
         }
     }
     FileChangeSummary::from_files(map.into_values().collect(), any_running, active_file_path)
+        .with_incomplete(incomplete)
 }
 
 /// Default file-change page size. Large Runs can have tens of thousands of
@@ -2152,16 +2221,13 @@ pub fn filter_display_ignored(
         .filter(|item| !is_hidden(&item.path))
         .collect();
     FileChangeSummary::from_files(files, summary.is_running, active_file_path)
+        .with_incomplete(summary.incomplete)
 }
 
 /// Return a page of the ranked file list and an opaque version of its path
 /// order. Independent reads with different versions cannot be joined by offset.
-pub(crate) fn page_summary_files(
-    mut summary: FileChangeSummary,
-    offset: usize,
-    limit: usize,
-) -> (FileChangeSummary, String) {
-    summary.files.sort_unstable_by(|first, second| {
+pub(crate) fn rank_summary_files(files: &mut [FileChangeItem]) -> String {
+    files.sort_unstable_by(|first, second| {
         let lead = |item: &FileChangeItem| matches!(item.status.as_str(), "added" | "deleted");
         let changed = |item: &FileChangeItem| item.additions + item.deletions;
         lead(second)
@@ -2170,10 +2236,18 @@ pub(crate) fn page_summary_files(
             .then_with(|| first.path.cmp(&second.path))
     });
     let mut order = DefaultHasher::new();
-    for item in &summary.files {
+    for item in files {
         item.path.hash(&mut order);
     }
-    let version = format!("{:016x}", order.finish());
+    format!("{:016x}", order.finish())
+}
+
+fn page_summary_files(
+    mut summary: FileChangeSummary,
+    offset: usize,
+    limit: usize,
+) -> (FileChangeSummary, String) {
+    let version = rank_summary_files(&mut summary.files);
     let start = offset.min(summary.files.len());
     summary.files.truncate(start.saturating_add(limit));
     if start != 0 {
@@ -2208,12 +2282,11 @@ pub fn refresh_live_content_versions(summary: &mut FileChangeSummary, state: &Sn
         .as_ref()
         .map(|config| Path::new(&config.repository))
         .filter(|path| !path.as_os_str().is_empty() && path.exists());
-    let exec_worktrees: HashMap<&str, (u64, &Path)> = state
+    let executions: HashMap<_, _> = state
         .executions
         .iter()
         .chain(state.mergers.iter())
-        .filter(|exec| !exec.worktree.is_empty())
-        .map(|exec| (exec.id.as_str(), (exec.started_at, Path::new(&exec.worktree))))
+        .map(|exec| (exec.id.as_str(), exec))
         .collect();
     let all_settled_with_commits = state.publication.is_some()
         || (!state.executions.is_empty()
@@ -2232,16 +2305,24 @@ pub fn refresh_live_content_versions(summary: &mut FileChangeSummary, state: &Sn
                 .content_version
                 .as_deref()
                 .is_some_and(|version| version.starts_with("git:"));
-        if frozen_commit || item.status == "deleted" || !is_safe_relative_path(&item.path) {
+        let owners = || {
+            item.execution_ids
+                .iter()
+                .filter_map(|id| executions.get(id.as_str()).copied())
+        };
+        let settled_direct = owners().any(|exec| exec.before.is_empty())
+            && owners().all(|exec| exec.status != "running");
+        if frozen_commit
+            || settled_direct
+            || item.status == "deleted"
+            || !is_safe_relative_path(&item.path)
+        {
             continue;
         }
-        let item_root = item
-            .execution_ids
-            .iter()
-            .filter_map(|id| exec_worktrees.get(id.as_str()).copied())
-            .filter(|(_, worktree)| worktree.exists())
-            .max_by_key(|(started_at, _)| *started_at)
-            .map(|(_, worktree)| worktree)
+        let item_root = owners()
+            .filter(|exec| !exec.worktree.is_empty() && Path::new(&exec.worktree).exists())
+            .max_by_key(|exec| exec.started_at)
+            .map(|exec| Path::new(&exec.worktree))
             .or(repo);
         let Some(root) = item_root else {
             continue;
@@ -2346,7 +2427,12 @@ pub(crate) fn record_execution_start(run_id: &str, execution: &Execution, reposi
     let Ok(guard) = cache().lock() else { return };
     let generation = guard.run_generation(run_id);
     drop(guard);
-    let Some(baseline) = file_diff::working_tree_baseline(Path::new(repository)) else {
+    let root = PathBuf::from(repository);
+    let Some(Some(baseline)) =
+        bash_verify::within_deadline(bash_verify::BASELINE_DEADLINE, move || {
+            file_diff::working_tree_baseline(&root)
+        })
+    else {
         return;
     };
     if let Ok(mut guard) = cache().lock() {
@@ -2363,7 +2449,38 @@ pub(crate) fn record_execution_start(run_id: &str, execution: &Execution, reposi
     }
 }
 
-fn direct_baseline(run_id: &str, execution_id: &str) -> Option<String> {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum DirectBaseline {
+    Captured {
+        head: String,
+        dirty: Option<HashSet<String>>,
+    },
+    Legacy(String),
+}
+
+impl DirectBaseline {
+    fn head(&self) -> &str {
+        match self {
+            Self::Captured { head, .. } | Self::Legacy(head) => head,
+        }
+    }
+
+    fn can_verify(&self, path: &str) -> bool {
+        match self {
+            Self::Captured {
+                dirty: Some(dirty), ..
+            } => !Path::new(path)
+                .ancestors()
+                .filter_map(Path::to_str)
+                .any(|ancestor| dirty.contains(ancestor)),
+            Self::Captured { dirty: None, .. } => false,
+            Self::Legacy(_) => true,
+        }
+    }
+}
+
+fn direct_baseline(run_id: &str, execution_id: &str) -> Option<DirectBaseline> {
     let guard = cache().lock().ok()?;
     guard.direct_baselines.get(&(run_id.into(), execution_id.into())).cloned()
 }
@@ -2453,6 +2570,7 @@ pub(crate) fn settle_execution(run: &str, exec: &Execution, repository: &str) {
     settle(run, &exec.id);
     if exec.before.is_empty() {
         bash_verify::freeze_execution(run, exec, repository);
+        direct_preview::record(run, exec);
     }
 }
 
@@ -2686,7 +2804,9 @@ struct PersistedRunChanges {
     #[serde(default)]
     planning: BTreeMap<String, FileChangeSummary>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    direct_baselines: BTreeMap<String, String>,
+    direct_baselines: BTreeMap<String, DirectBaseline>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    direct_previews: BTreeMap<String, direct_preview::Previews>,
     #[serde(default)]
     publication: Option<FileChangeSummary>,
 }
@@ -2694,7 +2814,7 @@ struct PersistedRunChanges {
 /// Derived summaries are a cache, not history. Bump this whenever transcript
 /// parsing or artifact-filtering semantics change so an older sidecar cannot
 /// keep stale rows authoritative.
-const PERSISTED_CHANGES_VERSION: u32 = 6;
+const PERSISTED_CHANGES_VERSION: u32 = 7;
 
 fn read_persisted(path: &Path) -> std::io::Result<Option<PersistedRunChanges>> {
     let bytes = match fs::read(path) {
@@ -2771,9 +2891,19 @@ pub fn hydrate_run(root: &Path, run_id: &str) {
     }
     let key_run = run_id.to_string();
     for (id, baseline) in saved.direct_baselines {
-        if matches!(baseline.len(), 40 | 64) && baseline.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            guard.direct_baselines.entry((key_run.clone(), id)).or_insert(baseline);
+        let head = baseline.head();
+        if matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            guard
+                .direct_baselines
+                .entry((key_run.clone(), id))
+                .or_insert(baseline);
         }
+    }
+    for (id, previews) in saved.direct_previews {
+        guard
+            .direct_previews
+            .entry((key_run.clone(), id))
+            .or_insert_with(|| Arc::new(previews));
     }
     for (execution_id, summary) in saved.executions {
         guard

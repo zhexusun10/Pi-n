@@ -1,0 +1,709 @@
+//! Serve API requests, streams and frontend assets.
+use super::*;
+
+// Host is not an authentication mechanism, but an exact loopback authority
+// check prevents DNS rebinding from using a remote hostname to reach this API.
+pub(super) fn is_trusted_host(host: &str, backend_port: u16) -> bool {
+    host == format!("127.0.0.1:{backend_port}") || host == format!("localhost:{backend_port}")
+}
+
+fn is_tauri_desktop_origin(origin: &str) -> bool {
+    matches!(
+        origin,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    )
+}
+
+#[cfg(test)]
+pub(super) fn is_trusted_origin(origin: &str, backend_port: u16) -> bool {
+    is_trusted_origin_for(origin, backend_port, false)
+}
+
+pub(super) fn is_trusted_origin_for(origin: &str, backend_port: u16, allow_desktop_origins: bool) -> bool {
+    let local = ["localhost", "127.0.0.1"];
+    if local.iter().any(|host| {
+        origin == format!("http://{host}:{backend_port}") || origin == format!("http://{host}:1420")
+    }) {
+        return true;
+    }
+    if allow_desktop_origins && is_tauri_desktop_origin(origin) {
+        return true;
+    }
+    // Opt-in for nonstandard frontends only. Never use this to authorize Host.
+    std::env::var("PI_N_ALLOWED_ORIGINS")
+        .is_ok_and(|allowed| origin_matches_allowlist(origin, &allowed))
+}
+
+pub(super) fn origin_matches_allowlist(origin: &str, allowed: &str) -> bool {
+    allowed.split(',').any(|entry| {
+        let entry = entry.trim();
+        if entry == "tauri://localhost" {
+            return origin == "tauri://localhost";
+        }
+        let authority = entry
+            .strip_prefix("http://")
+            .or_else(|| entry.strip_prefix("https://"));
+        authority.is_some_and(|host| {
+            !host.is_empty()
+                && !host
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@'))
+                && entry == origin
+        })
+    })
+}
+
+pub(super) fn static_asset_path(web_root: &std::path::Path, url: &str) -> Option<PathBuf> {
+    let root_metadata = fs::symlink_metadata(web_root).ok()?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return None;
+    }
+    let relative = url.trim_start_matches('/');
+    // Reject Windows separators, drive/UNC/device paths and alternate streams
+    // on every host, before filesystem access (including network shares).
+    if relative.contains(['\\', ':'])
+        || relative.chars().any(char::is_control)
+        || relative.split('/').any(|part| part == "..")
+    {
+        return None;
+    }
+    let path = web_root.join(if relative.is_empty() {
+        "index.html"
+    } else {
+        relative
+    });
+    crate::path_safety::real_child_path(web_root, &path, true)
+        .ok()
+        .flatten()
+}
+
+fn status_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        415 => "Unsupported Media Type",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "OK",
+    }
+}
+
+fn respond_api_json(
+    request: tiny_http::Request,
+    status: u16,
+    body: &serde_json::Value,
+    origin: Option<&str>,
+    request_id: &str,
+    replayed: bool,
+) {
+    let payload = body.to_string();
+    respond_api_json_bytes(
+        request,
+        status,
+        payload.as_bytes(),
+        origin,
+        request_id,
+        replayed,
+    );
+}
+
+fn respond_api_json_bytes(
+    request: tiny_http::Request,
+    status: u16,
+    payload: &[u8],
+    origin: Option<&str>,
+    request_id: &str,
+    replayed: bool,
+) {
+    let mut headers = vec![
+        ("Cache-Control", "no-store"),
+        ("Content-Type", "application/json"),
+        ("X-Pi-N-Events", "1"),
+        ("X-Pi-N-Instance", api_transport::instance()),
+        ("X-Pi-N-Request-Id", request_id),
+        ("X-Pi-N-Replayed", if replayed { "1" } else { "0" }),
+    ];
+    if let Some(origin) = origin {
+        headers.push(("Access-Control-Allow-Origin", origin));
+        headers.push((
+            "Access-Control-Expose-Headers",
+            "X-Pi-N-Events, X-Pi-N-Instance, X-Pi-N-Request-Id, X-Pi-N-Replayed",
+        ));
+    }
+    respond_closed(request, status, &headers, payload);
+}
+
+/// tiny_http 0.12's internal TaskPool checks `waiting_tasks == 0` without
+/// accounting for queued connections, so a burst of parallel keep-alive
+/// sockets (such as initial browser asset loads) can starve waiting sockets
+/// behind idle keep-alive readers for several seconds. `Response::add_header`
+/// also ignores `Connection`, so write `Connection: close` directly to let
+/// loopback clients release the connection immediately after each response.
+pub(super) fn respond_closed(request: tiny_http::Request, status: u16, headers: &[(&str, &str)], body: &[u8]) {
+    let head = request.method() == &tiny_http::Method::Head;
+    let version = if *request.http_version() >= tiny_http::HTTPVersion(1, 1) {
+        "HTTP/1.1"
+    } else {
+        "HTTP/1.0"
+    };
+    let mut writer = request.into_writer();
+    let inline_body = status != 204 && !head && body.len() <= 16 * 1024;
+    let mut buffer = Vec::with_capacity(256 + if inline_body { body.len() } else { 0 });
+    let _ = write!(
+        buffer,
+        "{version} {status} {}\r\nConnection: close\r\n",
+        status_reason(status)
+    );
+    if status != 204 {
+        let _ = write!(buffer, "Content-Length: {}\r\n", body.len());
+    }
+    for (name, value) in headers {
+        if !name.contains(['\r', '\n']) && !value.contains(['\r', '\n']) {
+            let _ = write!(buffer, "{name}: {value}\r\n");
+        }
+    }
+    buffer.extend_from_slice(b"\r\n");
+    if inline_body {
+        buffer.extend_from_slice(body);
+        let _ = writer.write_all(&buffer);
+    } else {
+        let _ = writer.write_all(&buffer);
+        if status != 204 && !head && !body.is_empty() {
+            let _ = writer.write_all(body);
+        }
+    }
+    let _ = writer.flush();
+}
+
+pub(super) fn read_json_request_body(
+    reader: impl std::io::Read,
+    max_bytes: usize,
+) -> (Vec<u8>, Result<serde_json::Value, String>) {
+    let mut raw = Vec::new();
+    let parsed = reader
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|e| e.to_string())
+        .and_then(|_| {
+            if raw.len() > max_bytes {
+                return Err("Request too large".into());
+            }
+            serde_json::from_slice::<serde_json::Value>(&raw).map_err(|e| e.to_string())
+        });
+    (raw, parsed)
+}
+
+#[cfg(test)]
+pub(super) fn handle_http_request(
+    request: tiny_http::Request,
+    service: &Arc<Service>,
+    web_root: &std::path::Path,
+    port: u16,
+) {
+    handle_http_request_with_options(request, service, web_root, port, false);
+}
+
+pub(super) fn handle_http_request_with_options(
+    mut request: tiny_http::Request,
+    service: &Arc<Service>,
+    web_root: &std::path::Path,
+    port: u16,
+    allow_desktop_origins: bool,
+) {
+    let req_origin = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Origin"))
+        .map(|h| h.value.as_str().to_string());
+    let hosts: Vec<_> = request
+        .headers()
+        .iter()
+        .filter(|h| h.field.equiv("Host"))
+        .collect();
+    let origins: Vec<_> = request
+        .headers()
+        .iter()
+        .filter(|h| h.field.equiv("Origin"))
+        .collect();
+    let trusted = hosts.len() == 1
+        && is_trusted_host(hosts[0].value.as_str(), port)
+        && origins.len() <= 1
+        && origins
+            .iter()
+            .all(|h| is_trusted_origin_for(h.value.as_str(), port, allow_desktop_origins));
+    if !trusted {
+        respond_closed(
+            request,
+            403,
+            &[("Content-Type", "text/plain; charset=utf-8")],
+            b"Untrusted origin",
+        );
+        return;
+    }
+    let request_id = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("X-Pi-N-Request-Id"))
+        .map(|h| h.value.as_str())
+        .filter(|id| Uuid::parse_str(id).is_ok())
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let operation_id = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("X-Pi-N-Operation"))
+        .map(|h| h.value.as_str().to_owned());
+    if request.method() == &tiny_http::Method::Options {
+        let mut headers = vec![
+            ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+            (
+                "Access-Control-Allow-Headers",
+                "Content-Type, X-Pi-N-Request-Id, X-Pi-N-Operation",
+            ),
+        ];
+        if let Some(ref origin) = req_origin {
+            headers.push(("Access-Control-Allow-Origin", origin.as_str()));
+        }
+        respond_closed(request, 204, &headers, b"");
+        return;
+    }
+    let url = request.url().split('?').next().unwrap_or("/").to_string();
+    if let Some(command) = url.strip_prefix("/api/") {
+        if command == "events" && request.method() == &tiny_http::Method::Get {
+            let cross_site = request.headers().iter().any(|h| {
+                h.field.equiv("Sec-Fetch-Site")
+                    && h.value.as_str().eq_ignore_ascii_case("cross-site")
+            });
+            // WebKit/WebView2 tag Tauri WebView -> loopback EventSource requests
+            // with Sec-Fetch-Site: cross-site. Allow only when an explicitly
+            // trusted Origin header is present (validated above); continue to
+            // reject origin-less cross-site browser requests.
+            if cross_site && req_origin.is_none() {
+                respond_closed(
+                    request,
+                    403,
+                    &[("Content-Type", "text/plain; charset=utf-8")],
+                    b"Cross-site SSE rejected",
+                );
+                return;
+            }
+            // Run long-lived `/api/events` SSE off the 32-thread short-request
+            // pool (bounded by MAX_SSE_SUBSCRIBERS which evicts oldest clients)
+            // so open EventSource tabs can never starve `stop`/`snapshot`.
+            let stream = subscribe_runtime_events();
+            let origin = req_origin.clone();
+            if thread::Builder::new()
+                .name("pi-n-sse-client".into())
+                .spawn(move || {
+                    let _ = respond_sse(request, stream, origin.as_deref(), false);
+                })
+                .is_err()
+            {
+                eprintln!("[Pi^n] Failed to spawn SSE client thread");
+            }
+            return;
+        }
+        // JSON-only POST + exact Host/Origin checks limit browser access.
+        // This is still an unauthenticated, trusted-user local API.
+        let is_json = request.headers().iter().any(|h| {
+            h.field.equiv("Content-Type")
+                && h.value
+                    .as_str()
+                    .split(';')
+                    .next()
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+        });
+        if request.method() != &tiny_http::Method::Post || !is_json {
+            respond_closed(
+                request,
+                415,
+                &[("Content-Type", "text/plain; charset=utf-8")],
+                b"JSON POST required",
+            );
+            return;
+        }
+
+        const MAX_JSON_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+
+        if command == "plan_goal_stream" {
+            let (_, body_res) =
+                read_json_request_body(request.as_reader(), MAX_JSON_REQUEST_BYTES);
+
+            struct StreamPlanRequest {
+                receipt_body: serde_json::Value,
+                goal: String,
+                config: Config,
+                plan_mode: Option<String>,
+                images: Option<Vec<crate::model::ImageAttachment>>,
+                revision_run_id: Option<String>,
+                continue_planning_id: Option<String>,
+            }
+            let StreamPlanRequest {
+                receipt_body,
+                goal,
+                config,
+                plan_mode,
+                images,
+                revision_run_id,
+                continue_planning_id,
+            } = match body_res.and_then(|body| {
+                let goal: String = argument(&body, "goal")?;
+                let config: Config = argument(&body, "config")?;
+                let plan_mode: Option<String> = argument(&body, "mode").ok();
+                let images: Option<Vec<crate::model::ImageAttachment>> =
+                    argument(&body, "images").ok();
+                let revision_run_id: Option<String> = argument(&body, "revisionRunId").ok();
+                let continue_planning_id: Option<String> =
+                    argument(&body, "continuePlanningId").ok();
+                Ok(StreamPlanRequest {
+                    receipt_body: body,
+                    goal,
+                    config,
+                    plan_mode,
+                    images,
+                    revision_run_id,
+                    continue_planning_id,
+                })
+            }) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    let (status, body) = api_transport::classify(err, &request_id);
+                    respond_api_json(
+                        request,
+                        status,
+                        &body,
+                        req_origin.as_deref(),
+                        &request_id,
+                        false,
+                    );
+                    return;
+                }
+            };
+
+            if let Err(err) = validate_planning_preflight(&config, plan_mode.as_deref()) {
+                let (status, body) = api_transport::classify(err, &request_id);
+                respond_api_json(
+                    request,
+                    status,
+                    &body,
+                    req_origin.as_deref(),
+                    &request_id,
+                    false,
+                );
+                return;
+            }
+
+            static ACTIVE_PLAN_STREAMS: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            const MAX_ACTIVE_PLAN_STREAMS: usize = 8;
+            struct PlanStreamSlot;
+            impl Drop for PlanStreamSlot {
+                fn drop(&mut self) {
+                    ACTIVE_PLAN_STREAMS.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            let acquired = ACTIVE_PLAN_STREAMS
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                    (current < MAX_ACTIVE_PLAN_STREAMS).then_some(current + 1)
+                })
+                .is_ok();
+            if !acquired {
+                let (_, body) = api_transport::error(
+                    crate::api_contract::ErrorCode::CapacityExceeded,
+                    "Too many concurrent planning streams",
+                    true,
+                    &request_id,
+                );
+                respond_api_json(
+                    request,
+                    503,
+                    &body,
+                    req_origin.as_deref(),
+                    &request_id,
+                    false,
+                );
+                return;
+            }
+            let plan_stream_slot = Arc::new(PlanStreamSlot);
+            let stream_receipt = if let Some(token) = &operation_id {
+                match api_transport::begin(token, command, &receipt_body, port, &request_id) {
+                    api_transport::Begin::New(guard) => Some(guard),
+                    api_transport::Begin::Reply(status, body) => {
+                        respond_api_json(
+                            request,
+                            status,
+                            &body,
+                            req_origin.as_deref(),
+                            &request_id,
+                            true,
+                        );
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let (tx, rx) = std::sync::mpsc::sync_channel(512);
+            let service_clone = match revision_run_id.as_deref() {
+                Some(run_id) => service_for_run(service, run_id, false),
+                None => service_for_run(service, &Uuid::new_v4().to_string(), true),
+            };
+            let service_clone = match service_clone {
+                Ok(service) => service,
+                Err(error) => {
+                    let (status, body) = api_transport::classify(error, &request_id);
+                    if let Some(receipt) = stream_receipt {
+                        receipt.finish(status, &body);
+                    }
+                    respond_api_json(
+                        request,
+                        status,
+                        &body,
+                        req_origin.as_deref(),
+                        &request_id,
+                        false,
+                    );
+                    return;
+                }
+            };
+
+            // Hold the concurrency slot across both the planning worker and SSE
+            // writer so early client disconnects cannot bypass the limit.
+            let producer_slot = Arc::clone(&plan_stream_slot);
+            thread::spawn(move || {
+                let _producer_slot = producer_slot;
+                let tx_route = tx.clone();
+                let tx_plan = tx.clone();
+                let result = plan_goal_internal_with_options(
+                    goal,
+                    config,
+                    plan_mode.as_deref(),
+                    images,
+                    revision_run_id,
+                    &service_clone,
+                    false,
+                    continue_planning_id.as_deref(),
+                    |run_id| {
+                        send_sse_event(
+                            &tx,
+                            "run_started",
+                            &serde_json::json!({"runId": run_id}),
+                            false,
+                        )
+                    },
+                    |route| {
+                        send_sse_event(
+                            &tx_route,
+                            "route_decision",
+                            &serde_json::json!({ "planType": route.plan_type }),
+                            false,
+                        );
+                    },
+                    |line| {
+                        let frame = crate::api_contract::PlannerOutputFrame::from_line(line);
+                        if let Ok(value) = serde_json::to_value(frame) {
+                            send_sse_event(&tx_plan, "planner", &value, true);
+                        }
+                    },
+                );
+
+                match result {
+                    Ok(snapshot) => match snapshot_metadata(&snapshot) {
+                        Ok(projected) => {
+                            if let Some(receipt) = stream_receipt {
+                                receipt.finish(
+                                    200,
+                                    &serde_json::json!({"result":{"snapshot":projected}}),
+                                );
+                            }
+                            send_sse_event(
+                                &tx,
+                                "complete",
+                                &serde_json::json!({ "snapshot": projected }),
+                                false,
+                            );
+                        }
+                        Err(error) => {
+                            let (status, body) = api_transport::classify(error, &request_id);
+                            if let Some(receipt) = stream_receipt {
+                                receipt.finish(status, &body);
+                            }
+                            send_sse_event(&tx, "error", &body, false);
+                        }
+                    },
+                    Err((err, summary)) => {
+                        let (status, mut body) = api_transport::classify(err, &request_id);
+                        if let Some(summary) = summary {
+                            body["planningId"] = serde_json::json!(summary.planning_id);
+                            body["summary"] = serde_json::json!(summary);
+                        }
+                        if let Some(receipt) = stream_receipt {
+                            receipt.finish(status, &body);
+                        }
+                        send_sse_event(&tx, "error", &body, false);
+                    }
+                }
+                // Non-blocking EOF marker: if the bounded channel is full due to
+                // a stalled client, dropping `tx` still closes the stream cleanly
+                // without hanging this producer thread.
+                let _ = tx.try_send(Vec::new());
+            });
+
+            let stream = SseStreamReceiver {
+                rx,
+                current: Vec::new(),
+                pos: 0,
+                subscriber_id: None,
+                closed: None,
+            };
+            let origin = req_origin.clone();
+            if thread::Builder::new()
+                .name("pi-n-plan-sse".into())
+                .spawn(move || {
+                    let _slot = plan_stream_slot;
+                    let _ = respond_sse(request, stream, origin.as_deref(), true);
+                })
+                .is_err()
+            {
+                eprintln!("[Pi^n] Failed to spawn planning SSE thread");
+            }
+            return;
+        }
+
+        let (raw_input, parsed) =
+            read_json_request_body(request.as_reader(), MAX_JSON_REQUEST_BYTES);
+        // Raster previews keep the JSON-only POST/Host/Origin boundary. A model
+        // <img src="/api/..."> cannot trigger a filesystem read via a GET.
+        if command == "get_workspace_image" || command == "get_attachment_image" {
+            let result = parsed.and_then(|body| {
+                let scoped = api_service(service, command, &body)?;
+                if command == "get_attachment_image" {
+                    workspace_images::get_attachment_image(&scoped, &body)
+                } else {
+                    workspace_images::get_workspace_image(&scoped, &body)
+                }
+            });
+            let (bytes, mime, status) = match result {
+                Ok((bytes, mime)) => (bytes, mime, 200),
+                Err(error) => (
+                    serde_json::json!({"error": error}).to_string().into_bytes(),
+                    "application/json",
+                    400,
+                ),
+            };
+            let mut headers = vec![
+                ("Content-Type", mime),
+                ("Cache-Control", "no-store"),
+                ("X-Content-Type-Options", "nosniff"),
+            ];
+            if mime == "image/svg+xml" {
+                headers.push(("Content-Security-Policy", "sandbox"));
+            }
+            if let Some(ref origin) = req_origin {
+                headers.push(("Access-Control-Allow-Origin", origin.as_str()));
+            }
+            respond_closed(request, status, &headers, &bytes);
+            return;
+        }
+        let mut receipt = None;
+        let mut replay = None;
+        let result = parsed.and_then(|body| {
+            // Withdrawals already have a durable, requestId-scoped receipt which
+            // also restores large image drafts after a backend restart.
+            let durable_withdrawal = command == "composer_command" && body["operation"] == "withdraw"
+                && body.get("requestId").and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok());
+            if !crate::api_contract::is_read(command, &body) && !durable_withdrawal {
+                if let Some(token) = &operation_id {
+                    match api_transport::begin(token, command, &body, port, &request_id) {
+                        api_transport::Begin::New(guard) => receipt = Some(guard),
+                        api_transport::Begin::Reply(status, body) => {
+                            replay = Some((status, body));
+                            return Ok(serde_json::Value::Null);
+                        }
+                    }
+                }
+            }
+            let scoped = api_service(service, command, &body)?;
+            dispatch(&scoped, command, body)
+        });
+        let replayed = replay.is_some();
+        let (status, body) = replay.unwrap_or_else(|| match result {
+            Ok(value) => (200, serde_json::json!({"result": value})),
+            Err(error) => {
+                let input = std::str::from_utf8(&raw_input).unwrap_or_default();
+                match busy_snapshot_poll(command, input, &error) {
+                    Some(result) => (200, serde_json::json!({"result": result})),
+                    None => api_transport::classify(error, &request_id),
+                }
+            }
+        });
+        let payload = body.to_string();
+        if let Some(receipt) = receipt {
+            receipt.finish_with_size(status, &body, payload.len());
+        }
+        respond_api_json_bytes(
+            request,
+            status,
+            payload.as_bytes(),
+            req_origin.as_deref(),
+            &request_id,
+            replayed,
+        );
+    } else {
+        let Some(path) = static_asset_path(web_root, &url) else {
+            respond_closed(request, 404, &[], b"");
+            return;
+        };
+        let mime = match path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("html") => "text/html; charset=utf-8",
+            Some("js" | "mjs") => "text/javascript; charset=utf-8",
+            Some("css") => "text/css; charset=utf-8",
+            Some("json") => "application/json; charset=utf-8",
+            Some("svg") => "image/svg+xml",
+            Some("png") => "image/png",
+            Some("jpg" | "jpeg") => "image/jpeg",
+            Some("gif") => "image/gif",
+            Some("webp") => "image/webp",
+            Some("ico") => "image/x-icon",
+            Some("woff2") => "font/woff2",
+            Some("woff") => "font/woff",
+            Some("ttf") => "font/ttf",
+            Some("wasm") => "application/wasm",
+            _ => "application/octet-stream",
+        };
+        let cache_control = if url.starts_with("/assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        match fs::read(path) {
+            Ok(bytes) => {
+                respond_closed(
+                    request,
+                    200,
+                    &[("Content-Type", mime), ("Cache-Control", cache_control)],
+                    &bytes,
+                );
+            }
+            Err(_) => {
+                respond_closed(
+                    request,
+                    404,
+                    &[("Content-Type", "text/plain; charset=utf-8")],
+                    b"Run npm run build to build the frontend",
+                );
+            }
+        }
+    }
+}

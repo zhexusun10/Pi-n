@@ -1088,11 +1088,6 @@ fn bash_only_run_lists_verified_changes_that_open_to_content_and_survive_a_commi
     crate::workspace::git(&repo, &["add", "."]).unwrap();
     crate::workspace::git(&repo, &["commit", "-qm", "initial"]).unwrap();
 
-    // What the agent's shell commands did, plus a concurrent edit it never named.
-    fs::write(repo.join("src/main.rs"), "fn main() {\n    println!(\"new\");\n}\n").unwrap();
-    fs::remove_file(repo.join("src/gone.rs")).unwrap();
-    fs::write(repo.join("notes.md"), "hello\n").unwrap();
-    fs::write(repo.join("src/other.rs"), "edited by a parallel agent\n").unwrap();
     let work = repo.to_string_lossy().to_string();
     let command = format!(
         "cd {work} && python3 - <<'EOF'\np='src/main.rs'\nopen(p,'w').write('x')\nEOF\nrm src/gone.rs; cat > notes.md <<'EOF'\nhello\nEOF\nrm scripts/_scratch.mjs; rm -rf node_modules/.vite-shot"
@@ -1145,6 +1140,11 @@ fn bash_only_run_lists_verified_changes_that_open_to_content_and_survive_a_commi
             fresh_restart: false,
         })
         .unwrap();
+    // Apply the shell changes after the execution captures its starting state.
+    fs::write(repo.join("src/main.rs"), "fn main() {\n    println!(\"new\");\n}\n").unwrap();
+    fs::remove_file(repo.join("src/gone.rs")).unwrap();
+    fs::write(repo.join("notes.md"), "hello\n").unwrap();
+    fs::write(repo.join("src/other.rs"), "edited by a parallel agent\n").unwrap();
     let transcript = [
         serde_json::json!({
             "type": "tool_execution_start", "toolCallId": "b1", "toolName": "bash",
@@ -1225,6 +1225,105 @@ fn bash_only_run_lists_verified_changes_that_open_to_content_and_survive_a_commi
     crate::workspace::git(&repo, &["add", "."]).unwrap();
     crate::workspace::git(&repo, &["commit", "-qm", "user commits everything"]).unwrap();
     assert_eq!(list(), expected, "a later commit must not rewrite the history");
+    crate::file_changes::invalidate_run(&run);
+}
+
+#[test]
+fn direct_preview_large_new_file_beside_an_untracked_sibling_remains_visible() {
+    use crate::file_changes::operations::{ToolEvidence, FIELD};
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join("notes")).unwrap();
+    crate::workspace::git(&repo, &["init", "-q"]).unwrap();
+    crate::workspace::git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        ],
+    )
+    .unwrap();
+    fs::write(repo.join("notes/user.txt"), "user file\n").unwrap();
+    let work = repo.to_str().unwrap();
+    let run = Uuid::new_v4().to_string();
+    let mut runtime = Runtime::open(temp.path()).unwrap();
+    runtime.state.run_id = run.clone();
+    runtime
+        .emit(EventKind::Created {
+            graph: Graph {
+                nodes: vec![Node {
+                    id: "task".into(),
+                    task: "write the file".into(),
+                }],
+                ..Graph::default()
+            },
+            config: serde_json::from_value(
+                serde_json::json!({ "repository": work, "model":"test" }),
+            )
+            .unwrap(),
+            planning_id: None,
+            planning: None,
+        })
+        .unwrap();
+    let execution = serde_json::from_value(serde_json::json!({
+        "id":"exec", "node":"task", "revision":1, "attempt":1, "sessionId":"s",
+        "startedAt":1, "worktree":work, "before":"", "status":"running"
+    }))
+    .unwrap();
+    runtime
+        .emit(EventKind::Started {
+            execution,
+            message_sequences: None,
+            fresh_restart: false,
+        })
+        .unwrap();
+    let mut evidence = ToolEvidence::default();
+    let args = serde_json::json!({ "command":"tee notes/agent.txt notes/user.txt" });
+    evidence.begin(&repo, "call", "bash", &args);
+    fs::write(repo.join("notes/agent.txt"), "agent file\n".repeat(60_000)).unwrap();
+    evidence.finish(&repo, "call");
+    let start = serde_json::json!({ "type":"tool_execution_start", "toolCallId":"call", "toolName":"bash", "args":args });
+    let end = serde_json::json!({ "type":"tool_execution_end", "toolCallId":"call", "toolName":"bash", (FIELD):evidence.take("call").unwrap() });
+    runtime
+        .emit(EventKind::Output {
+            execution_id: "exec".into(),
+            text: format!("{start}\n{end}\n"),
+        })
+        .unwrap();
+    runtime
+        .emit(EventKind::Finished {
+            execution_id: "exec".into(),
+            head: String::new(),
+            output: String::new(),
+            output_bytes: 0,
+            metrics: None,
+        })
+        .unwrap();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: PathBuf::new(),
+    });
+    let value = read_changes(|| get_file_changes(&serde_json::json!({ "runId": run }), &service));
+    assert_eq!(value["summary"]["totalFiles"], 1);
+    assert_eq!(value["summary"]["files"][0]["path"], "notes/agent.txt");
+    assert_eq!(value["summary"]["files"][0]["status"], "added");
+    let diff = get_file_diff(
+        &serde_json::json!({ "runId":run, "path":"notes/agent.txt", "status":"added" }),
+        &service,
+    )
+    .unwrap();
+    assert_eq!(diff["snapshotUnavailable"], true);
+    assert_eq!(diff["binary"], false);
     crate::file_changes::invalidate_run(&run);
 }
 

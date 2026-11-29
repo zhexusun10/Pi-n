@@ -580,29 +580,50 @@ rows and write leads (`bash-candidate`: redirects, `tee`, `touch`, `cp`,
 `sed -i`, formatters with `--write`/`--fix`, and quoted paths in a command that
 calls an interpreter's file-write API; here-document bodies are not parsed) are
 verified by [bash_verify.rs](../../backend/src/file_changes/bash_verify.rs).
-During live incremental parsing, named regular files receive bounded command
-boundary snapshots. Up to 64 paths and 2 MiB of small-file content are sampled
-for calls still pending after a log batch and again at completion. Successive
-measured Bash and direct `write` deltas on one file accumulate. When a batch already includes a
-completed call or both samples see the same content, direct tools use their
-transcript evidence. Bash write leads and already-absent deletion targets go to
-baseline verification. Directory leads also use the baseline. When the byte budget prevents a line comparison,
-direct tools keep their transcript counts. A large-file fingerprint change gives
-a Bash write a row with zero provisional line counts. Each row uses its
-execution's baseline, with the `before` snapshot or the real `HEAD` / shadow
-`HEAD` for Serial/source-direct work that has none, through read-only Git
-queries (`-c core.fsmonitor=false`, `--relative`, bounded to 400 paths per
-target with deletions prioritized, a 5-second deadline, and a short TTL cache
-while running). Rows using baseline verification are kept only when Git still
-sees a difference at or below that path. Scratch files created and
-removed in one command, ignored caches and files only another agent or the user
-touched leave no row, so the row's diff always has content. A failed bash call
-still contributes leads, never deletions. Precise `write`/`edit` rows and
-command-local Bash rows win over a verified lead. Once an execution settles, the
-first warm read freezes its verified rows (`bash-verified`) in the cache and
-durable sidecar so later user commits or edits cannot rewrite its history;
-transient Git failures never freeze. Plain folders without a shadow repository
-have no baseline: deletions stay as parsed and leads are dropped.
+For source-direct executions, the Pi RPC host samples named regular files
+before and after each supported tool call. It records the observed changes in
+the execution log. The same in-memory libgit2 comparison produces the summary counts and
+patch, including sparse edits, line endings and the final newline. Each source
+execution retains up to 64 first-touch samples totaling 2 MiB. When the next
+before-image matches the last observed content and existence, the panel can
+show the net change since first touch, including an empty result after a revert.
+The log retains the individual tool patch as well. An opaque script, a sampling
+gap, or a break in continuity can leave the summary incomplete. The panel
+labels this state even when there are zero confirmed paths. Older transcripts
+retain the evidence captured at the time. The sampler checks both
+ends of a named move and records the source path with the target's patch.
+Matching samples suppress command-text leads. Failed Bash calls keep observed
+changes made before the failure. Failed `write` and `edit` calls are excluded.
+The sampler covers up to 64 paths and 2 MiB per sample, with 64 KiB reserved
+for each tool's patch.
+Overlapping calls on the same path, directories, and files outside the budget
+fall back to the existing baseline verifier. Older logs retain their parser
+and Git fallback.
+
+Source-direct work records the real or shadow `HEAD` and the paths Git reports
+as dirty when the execution starts. The baseline records individual untracked
+files so one existing untracked file does not exclude its siblings. Dirty paths
+are relative to the selected workspace, including when it is a subdirectory of
+the checkout. Git fallback
+skips those paths because the starting commit cannot establish what the command
+changed. A path can retain both measured counts and an unresolved Bash lead.
+A verified difference from the starting commit supplies net counts for that
+execution. Otherwise the measured counts remain. Other executions use their own `before` snapshot. Git
+verification checks up to 400 paths per target, prioritizes deletions, and
+uses a five-second deadline and short cache lifetime for live polls. Settled
+executions save verified rows in the run sidecar. A transient Git failure
+leaves verification pending. Plain folders without a Git baseline keep parsed
+deletions and drop unknown write leads.
+
+Direct executions save up to 32 Bash diff previews and 512 KiB per execution
+at settlement for paths with a usable starting baseline. These previews include
+changes committed during the execution and edits left in the working tree.
+Completed Direct sessions show each selected execution's saved patch or tool
+transcript patch in execution order. For long transcripts, a paged read recovers
+measured patches beyond the initial transcript window. If a known change lacks
+a patch, the preview marks the result as partial and displays any available
+patches. When no patch is available, it reports that the snapshot is unavailable.
+The line-display limit has a separate indicator.
 
 Sidecar persistence and display unions capture an owned cache snapshot, then
 release the process-wide display-cache mutex before merging large path sets.
@@ -613,6 +634,15 @@ history or race the shared temporary filename. Unloaded executions remain in the
 existing versioned `changes.json` format. Saves are still synchronous under the
 caller's Run lifecycle lock, not deferred work that can outlive Run deletion;
 this optimization does not move completion, feedback or cleanup boundaries.
+
+The Changes endpoint caches the complete verified and ranked summary by Run,
+execution scope, and file evidence revision. Ordinary assistant output can
+advance the browser snapshot while the cached file summary stays valid. Each
+response copies only the requested rows.
+Concurrent readers of the same scope share the rebuild. A three-second expiry
+triggers a rescan on the next request, so external edits can update counts and
+ranking even if the Run revision stays the same. Requested live rows also
+check a content fingerprint on every read.
 
 The visible conversation revalidates during live work and on durable snapshot
 changes with bounded, non-overlapping reads. Scope changes cancel old readers.

@@ -48,6 +48,7 @@ function sameStringList(a?: string[], b?: string[]): boolean {
 
 function sameSummaryTotals(a: FileChangeSummary, b: FileChangeSummary): boolean {
   return a.totalFiles === b.totalFiles &&
+    Boolean(a.incomplete) === Boolean(b.incomplete) &&
     a.addedCount === b.addedCount &&
     a.modifiedCount === b.modifiedCount &&
     a.deletedCount === b.deletedCount &&

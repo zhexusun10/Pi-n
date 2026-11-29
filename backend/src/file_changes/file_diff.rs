@@ -16,7 +16,8 @@ pub const MAX_DIFF_LINES_PER_FILE: usize = 1_500;
 /// Untracked/newly added files larger than this are marked binary/unpreviewable
 /// without reading megabytes into memory.
 pub const MAX_UNTRACKED_DIFF_BYTES: u64 = 512 * 1024;
-const UNIFIED_CONTEXT_LINES: usize = 3;
+const NO_FINAL_NEWLINE: &str = "No newline at end of file";
+const CRLF_LINE_ENDING: &str = "CRLF line ending";
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
@@ -27,6 +28,7 @@ pub enum DiffLineKind {
     Context,
     Added,
     Removed,
+    Note,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,6 +43,8 @@ pub struct FileDiffLine {
 pub struct FileDiffResult {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub snapshot_unavailable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
     pub run_id: String,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,14 +55,67 @@ pub struct FileDiffResult {
     pub lines: Vec<FileDiffLine>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ParsedFileDiff {
     pub snapshot_unavailable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
     pub old_path: Option<String>,
     pub binary: bool,
     pub truncated: bool,
     pub hidden_lines: usize,
     pub lines: Vec<FileDiffLine>,
+}
+
+impl ParsedFileDiff {
+    pub(crate) fn unavailable() -> Self {
+        Self {
+            snapshot_unavailable: true,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PreviewAccumulator {
+    preview: Option<ParsedFileDiff>,
+    missing: bool,
+}
+
+impl PreviewAccumulator {
+    pub(crate) fn push(&mut self, patch: ParsedFileDiff, max_lines: usize) {
+        self.missing |= patch.snapshot_unavailable || patch.partial;
+        if patch.snapshot_unavailable {
+            return;
+        }
+        let target = self.preview.get_or_insert_with(ParsedFileDiff::default);
+        if patch.old_path.is_some() {
+            target.old_path = patch.old_path;
+        }
+        target.binary |= patch.binary;
+        target.truncated |= patch.truncated;
+        target.hidden_lines += patch.hidden_lines;
+        let keep = patch
+            .lines
+            .len()
+            .min(max_lines.saturating_sub(target.lines.len()));
+        let omitted = patch.lines.len() - keep;
+        target.truncated |= omitted != 0;
+        target.hidden_lines += omitted;
+        target.lines.extend(patch.lines.into_iter().take(keep));
+    }
+
+    pub(crate) fn finish(self) -> Option<ParsedFileDiff> {
+        match self.preview {
+            Some(mut preview) => {
+                preview.partial = self.missing;
+                preview.binary &= preview.lines.is_empty();
+                Some(preview)
+            }
+            None => self.missing.then(ParsedFileDiff::unavailable),
+        }
+    }
 }
 
 pub fn validate_relative_diff_path(path: &str) -> Result<String, String> {
@@ -163,7 +220,9 @@ pub fn parse_unified_diff(output: &str, max_lines: usize) -> ParsedFileDiff {
             b'+' => (DiffLineKind::Added, &line[1..]),
             b'-' => (DiffLineKind::Removed, &line[1..]),
             b' ' => (DiffLineKind::Context, &line[1..]),
-            // "\ No newline at end of file" or unexpected metadata
+            b'\\' if line.strip_prefix("\\ ") == Some(NO_FINAL_NEWLINE) => {
+                (DiffLineKind::Note, NO_FINAL_NEWLINE)
+            }
             _ => continue,
         };
         push_bounded_line(&mut parsed, kind, text, max_lines);
@@ -363,12 +422,59 @@ fn head_base(mode: WorkingTreeGit, repo_or_worktree: &Path) -> Option<String> {
     }
 }
 
-pub(super) fn working_tree_baseline(root: &Path) -> Option<String> {
+pub(super) fn working_tree_baseline(root: &Path) -> Option<super::DirectBaseline> {
     let mode = detect_working_tree_git(root);
-    if mode == WorkingTreeGit::None {
-        return None;
-    }
-    head_base(mode, root)
+    let head = head_base(mode, root)?;
+    let dirty = (|| {
+        // Porcelain v1 uses checkout-relative paths even inside a subdirectory.
+        // Retain literal whitespace and compare the same paths as `diff --relative`.
+        let prefix = if mode == WorkingTreeGit::Direct {
+            let bytes = crate::workspace::git_bytes(root, &["rev-parse", "--show-prefix"], None, None).ok()?;
+            String::from_utf8(bytes.strip_suffix(b"\n")?.to_vec()).ok()?
+        } else {
+            String::new()
+        };
+        let status = run_working_tree_git_mode(
+            mode,
+            root,
+            &[
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--no-renames",
+                "--",
+                ".",
+            ],
+        ).ok()?;
+        let mut dirty = HashSet::new();
+        for record in status.split_terminator('\0') {
+            let Some(path) = record.get(3..)?.strip_prefix(&prefix) else {
+                continue;
+            };
+            dirty.insert(path.to_owned());
+            if dirty.len() > 20_000 {
+                return None;
+            }
+        }
+        Some(dirty)
+    })();
+    Some(super::DirectBaseline::Captured { head, dirty })
+}
+
+pub(super) fn direct_tree_diff(
+    root: &Path,
+    before: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> Option<ParsedFileDiff> {
+    let mode = detect_working_tree_git(root);
+    compute_git_file_diff_with(root, before, None, path, old_path, false, |dir, args| {
+        run_working_tree_git_mode(mode, dir, args)
+    })
 }
 
 /// What Git says about a bounded set of paths relative to a baseline.
@@ -527,13 +633,7 @@ pub fn compute_head_file_diff(
 enum TranscriptOp {
     Write(String),
     Edit(Vec<(String, String)>),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DiffOp<'a> {
-    Context(&'a str),
-    Removed(&'a str),
-    Added(&'a str),
+    Measured(PreviewAccumulator),
 }
 
 fn split_text_lines(text: &str) -> Vec<&str> {
@@ -544,181 +644,22 @@ fn split_text_lines(text: &str) -> Vec<&str> {
     }
 }
 
-fn build_line_diff_ops<'a>(old_lines: &[&'a str], new_lines: &[&'a str]) -> Vec<DiffOp<'a>> {
-    let mut prefix = 0;
-    while prefix < old_lines.len()
-        && prefix < new_lines.len()
-        && old_lines[prefix] == new_lines[prefix]
-    {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < (old_lines.len() - prefix)
-        && suffix < (new_lines.len() - prefix)
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-    let mid_old = &old_lines[prefix..old_lines.len() - suffix];
-    let mid_new = &new_lines[prefix..new_lines.len() - suffix];
-    if mid_old.is_empty() && mid_new.is_empty() {
-        return Vec::new();
-    }
-
-    let mut ops = Vec::with_capacity(old_lines.len().max(new_lines.len()) + 8);
-    for line in &old_lines[..prefix] {
-        ops.push(DiffOp::Context(line));
-    }
-
-    if mid_old.is_empty() {
-        for line in mid_new {
-            ops.push(DiffOp::Added(line));
-        }
-    } else if mid_new.is_empty() {
-        for line in mid_old {
-            ops.push(DiffOp::Removed(line));
-        }
-    } else if mid_old.len().saturating_mul(mid_new.len()) <= 64_000 {
-        let (m, n) = (mid_old.len(), mid_new.len());
-        let mut dp = vec![vec![0u32; n + 1]; m + 1];
-        for i in (0..m).rev() {
-            for j in (0..n).rev() {
-                dp[i][j] = if mid_old[i] == mid_new[j] {
-                    dp[i + 1][j + 1] + 1
-                } else {
-                    dp[i + 1][j].max(dp[i][j + 1])
-                };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < m && j < n {
-            if mid_old[i] == mid_new[j] {
-                ops.push(DiffOp::Context(mid_old[i]));
-                i += 1;
-                j += 1;
-            } else if dp[i + 1][j] >= dp[i][j + 1] {
-                ops.push(DiffOp::Removed(mid_old[i]));
-                i += 1;
-            } else {
-                ops.push(DiffOp::Added(mid_new[j]));
-                j += 1;
-            }
-        }
-        while i < m {
-            ops.push(DiffOp::Removed(mid_old[i]));
-            i += 1;
-        }
-        while j < n {
-            ops.push(DiffOp::Added(mid_new[j]));
-            j += 1;
-        }
-    } else {
-        for line in mid_old {
-            ops.push(DiffOp::Removed(line));
-        }
-        for line in mid_new {
-            ops.push(DiffOp::Added(line));
-        }
-    }
-
-    for line in &old_lines[old_lines.len() - suffix..] {
-        ops.push(DiffOp::Context(line));
-    }
-    ops
-}
-
 fn append_text_diff_hunks(
     parsed: &mut ParsedFileDiff,
     old_text: &str,
     new_text: &str,
     max_lines: usize,
 ) {
-    let old_lines = split_text_lines(old_text);
-    let new_lines = split_text_lines(new_text);
-    let ops = build_line_diff_ops(&old_lines, &new_lines);
-    if ops.is_empty() {
-        return;
-    }
-
-    // Track 1-based line numbers before each op so hunk headers match unified diff format.
-    let mut positions = Vec::with_capacity(ops.len());
-    let (mut old_no, mut new_no) = (1usize, 1usize);
-    for op in &ops {
-        positions.push((old_no, new_no));
-        match op {
-            DiffOp::Context(_) => {
-                old_no += 1;
-                new_no += 1;
-            }
-            DiffOp::Removed(_) => old_no += 1,
-            DiffOp::Added(_) => new_no += 1,
+    let normalize = |text: &str| {
+        let mut bytes = text.as_bytes().to_vec();
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
         }
-    }
-
-    let change_indices: Vec<usize> = ops
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, op)| (!matches!(op, DiffOp::Context(_))).then_some(idx))
-        .collect();
-    if change_indices.is_empty() {
-        return;
-    }
-
-    // Merge nearby changes whose context windows touch or overlap.
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for idx in change_indices {
-        let start = idx.saturating_sub(UNIFIED_CONTEXT_LINES);
-        let end = (idx + UNIFIED_CONTEXT_LINES + 1).min(ops.len());
-        if let Some(last) = ranges.last_mut() {
-            if start <= last.1 {
-                last.1 = last.1.max(end);
-                continue;
-            }
-        }
-        ranges.push((start, end));
-    }
-
-    for (start, end) in ranges {
-        let slice = &ops[start..end];
-        let old_count = slice
-            .iter()
-            .filter(|op| matches!(op, DiffOp::Context(_) | DiffOp::Removed(_)))
-            .count();
-        let new_count = slice
-            .iter()
-            .filter(|op| matches!(op, DiffOp::Context(_) | DiffOp::Added(_)))
-            .count();
-        let (old_start, new_start) = positions[start];
-        let header = format!(
-            "@@ -{},{} +{},{} @@",
-            if old_count == 0 {
-                old_start.saturating_sub(1)
-            } else {
-                old_start
-            },
-            old_count,
-            if new_count == 0 {
-                new_start.saturating_sub(1)
-            } else {
-                new_start
-            },
-            new_count
-        );
-        push_bounded_line(parsed, DiffLineKind::Hunk, &header, max_lines);
-        for op in slice {
-            match op {
-                DiffOp::Context(text) => {
-                    push_bounded_line(parsed, DiffLineKind::Context, text, max_lines)
-                }
-                DiffOp::Removed(text) => {
-                    push_bounded_line(parsed, DiffLineKind::Removed, text, max_lines)
-                }
-                DiffOp::Added(text) => {
-                    push_bounded_line(parsed, DiffLineKind::Added, text, max_lines)
-                }
-            }
-        }
-    }
+        bytes
+    };
+    let old = normalize(old_text);
+    let new = normalize(new_text);
+    compare_buffers(&old, &new, Some(parsed), max_lines, false);
 }
 
 fn append_added_content(parsed: &mut ParsedFileDiff, content: &str, max_lines: usize) {
@@ -735,6 +676,90 @@ fn append_added_content(parsed: &mut ParsedFileDiff, content: &str, max_lines: u
     for line in lines {
         push_bounded_line(parsed, DiffLineKind::Added, line, max_lines);
     }
+}
+
+pub(super) fn operation_preview(before: &[u8], after: &[u8]) -> ((usize, usize), ParsedFileDiff) {
+    let mut parsed = ParsedFileDiff::default();
+    let counts = operation_diff(before, after, Some(&mut parsed));
+    (counts, parsed)
+}
+
+pub(super) fn operation_diff(
+    before: &[u8],
+    after: &[u8],
+    preview: Option<&mut ParsedFileDiff>,
+) -> (usize, usize) {
+    compare_buffers(before, after, preview, MAX_DIFF_LINES_PER_FILE, true)
+}
+
+fn compare_buffers(
+    before: &[u8],
+    after: &[u8],
+    preview: Option<&mut ParsedFileDiff>,
+    max_lines: usize,
+    show_endings: bool,
+) -> (usize, usize) {
+    if before.iter().take(8000).chain(after.iter().take(8000)).any(|byte| *byte == 0) {
+        if let Some(preview) = preview {
+            preview.binary = true;
+        }
+        return (0, 0);
+    }
+    // libgit2's in-memory xdiff uses the same hunk boundaries for the totals
+    // and the preview, including sparse edits far apart in the file.
+    let mut opts = git2::DiffOptions::new();
+    opts.force_text(true);
+    let patch = git2::Patch::from_buffers(before, None, after, None, Some(&mut opts));
+    let Ok(patch) = patch else {
+        if let Some(preview) = preview {
+            *preview = ParsedFileDiff::unavailable();
+        }
+        return (0, 0);
+    };
+    let (_, added, removed) = patch.line_stats().unwrap_or_default();
+    if let Some(preview) = preview {
+        for h in 0..patch.num_hunks() {
+            let Ok((header, count)) = patch.hunk(h) else {
+                continue;
+            };
+            let header = String::from_utf8_lossy(header.header());
+            push_bounded_line(
+                preview,
+                DiffLineKind::Hunk,
+                header.trim_end(),
+                max_lines,
+            );
+            for i in 0..count {
+                let Ok(line) = patch.line_in_hunk(h, i) else {
+                    continue;
+                };
+                let kind = match line.origin() {
+                    '+' => DiffLineKind::Added,
+                    '-' => DiffLineKind::Removed,
+                    ' ' => DiffLineKind::Context,
+                    _ => continue, // libgit2 also emits EOF markers. Use the original bytes below.
+                };
+                let bytes = line.content();
+                let (body, note) = if let Some(body) = bytes.strip_suffix(b"\r\n") {
+                    (body, Some(CRLF_LINE_ENDING))
+                } else if let Some(body) = bytes.strip_suffix(b"\n") {
+                    (body, None)
+                } else {
+                    (bytes, Some(NO_FINAL_NEWLINE))
+                };
+                push_bounded_line(
+                    preview,
+                    kind,
+                    &String::from_utf8_lossy(body),
+                    max_lines,
+                );
+                if let Some(note) = note.filter(|_| show_endings && kind != DiffLineKind::Context) {
+                    push_bounded_line(preview, DiffLineKind::Note, note, max_lines);
+                }
+            }
+        }
+    }
+    (added, removed)
 }
 
 fn extract_tool_op(
@@ -800,6 +825,8 @@ fn extract_tool_op(
 pub struct TranscriptDiffAccumulator {
     target_path: String,
     committed: Vec<TranscriptOp>,
+    has_measured_change: bool,
+    measured_from: Option<(String, usize)>,
 }
 
 impl TranscriptDiffAccumulator {
@@ -807,6 +834,8 @@ impl TranscriptDiffAccumulator {
         Self {
             target_path: target_path.into(),
             committed: Vec::new(),
+            has_measured_change: false,
+            measured_from: None,
         }
     }
 
@@ -817,6 +846,8 @@ impl TranscriptDiffAccumulator {
         repository: &str,
         is_running: bool,
     ) {
+        // Each feed is a separate execution or planner transcript.
+        self.measured_from = None;
         let mut settled_ids = HashSet::<String>::new();
         let mut pending_ops = HashMap::<String, TranscriptOp>::new();
         let mut pending_order = Vec::<String>::new();
@@ -885,8 +916,15 @@ impl TranscriptDiffAccumulator {
                 }
                 "tool_execution_end" => {
                     let id = event["toolCallId"].as_str().unwrap_or_default();
-                    if !id.is_empty() {
-                        settled_ids.insert(id.to_string());
+                    if !id.is_empty() && !settled_ids.insert(id.to_string()) {
+                        continue;
+                    }
+                    if let Some(measured) = super::operations::read_path(&event, &self.target_path) {
+                        pending_ops.remove(id);
+                        if let Some(change) = measured {
+                            self.push_measured(id, change);
+                        }
+                        continue;
                     }
                     let exit_code = event["result"]["details"]["exitCode"].as_i64();
                     let is_error = event["isError"].as_bool().unwrap_or(false)
@@ -976,12 +1014,73 @@ impl TranscriptDiffAccumulator {
         }
     }
 
+    fn push_measured(&mut self, id: &str, change: super::operations::Change) {
+        self.has_measured_change = true;
+        let index = self.committed.len();
+        let continuing = self
+            .measured_from
+            .as_ref()
+            .is_some_and(|(_, at)| at + 1 == index);
+        if !continuing {
+            self.measured_from = Some((id.to_owned(), index));
+            self.committed
+                .push(TranscriptOp::Measured(PreviewAccumulator::default()));
+        }
+        let Some(TranscriptOp::Measured(history)) = self.committed.last_mut() else {
+            unreachable!()
+        };
+        if let Some(net) = change.net.filter(|net| {
+            self.measured_from
+                .as_ref()
+                .is_some_and(|(id, _)| id == &net.first)
+        }) {
+            if net.item.is_none() || net.patch.is_some() {
+                *history = PreviewAccumulator::default();
+                if let Some(patch) = net.patch {
+                    history.push(patch, MAX_DIFF_LINES_PER_FILE);
+                }
+                return;
+            }
+            history.missing = true;
+        }
+        history.push(
+            change.patch.unwrap_or_else(ParsedFileDiff::unavailable),
+            MAX_DIFF_LINES_PER_FILE,
+        );
+    }
+
+    /// Tail records can supersede a net patch from the initial transcript page.
+    pub(crate) fn feed_measured_line(&mut self, line: &str) {
+        if !line.contains(super::operations::FIELD) {
+            return;
+        }
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
+        };
+        if event["type"] != "tool_execution_end" {
+            return;
+        }
+        if let Some(Some(change)) = super::operations::read_path(&event, &self.target_path) {
+            self.push_measured(event["toolCallId"].as_str().unwrap_or_default(), change);
+        }
+    }
+
+    pub(crate) fn finish_measured(self, max_lines: usize) -> Option<ParsedFileDiff> {
+        self.has_measured_change.then(|| self.finish(max_lines)).flatten()
+    }
+
     pub fn finish(self, max_lines: usize) -> Option<ParsedFileDiff> {
         if self.committed.is_empty() {
             return None;
         }
+        let mut previews = PreviewAccumulator::default();
         let mut parsed = ParsedFileDiff::default();
         let mut written_doc: Option<String> = None;
+        let flush = |previews: &mut PreviewAccumulator, parsed: &mut ParsedFileDiff| {
+            if parsed.binary || !parsed.lines.is_empty() || parsed.truncated {
+                previews.push(std::mem::take(parsed), max_lines);
+            }
+        };
 
         for op in self.committed {
             match op {
@@ -990,6 +1089,15 @@ impl TranscriptDiffAccumulator {
                     // path; subsequent edits that match will fold into it.
                     parsed = ParsedFileDiff::default();
                     written_doc = Some(content);
+                }
+                TranscriptOp::Measured(history) => {
+                    if let Some(doc) = written_doc.take() {
+                        append_added_content(&mut parsed, &doc, max_lines);
+                    }
+                    flush(&mut previews, &mut parsed);
+                    if let Some(patch) = history.finish() {
+                        previews.push(patch, max_lines);
+                    }
                 }
                 TranscriptOp::Edit(edits) => {
                     if let Some(mut doc) = written_doc.take() {
@@ -1022,11 +1130,8 @@ impl TranscriptDiffAccumulator {
             append_added_content(&mut parsed, &doc, max_lines);
         }
 
-        if parsed.binary || !parsed.lines.is_empty() {
-            Some(parsed)
-        } else {
-            None
-        }
+        flush(&mut previews, &mut parsed);
+        previews.finish()
     }
 }
 
@@ -1046,6 +1151,21 @@ pub fn compute_transcript_file_diff(
 /// Read an untracked or newly added file safely within `root` and format all
 /// its lines as additions (or mark it binary when NUL bytes / >512 KiB).
 pub fn read_added_file_diff(root: &Path, path: &str) -> Option<ParsedFileDiff> {
+    read_added_preview(root, path, || ParsedFileDiff {
+        binary: true,
+        ..Default::default()
+    })
+}
+
+pub(super) fn direct_added_preview(root: &Path, path: &str) -> Option<ParsedFileDiff> {
+    read_added_preview(root, path, ParsedFileDiff::unavailable)
+}
+
+fn read_added_preview(
+    root: &Path,
+    path: &str,
+    oversized: impl FnOnce() -> ParsedFileDiff,
+) -> Option<ParsedFileDiff> {
     use std::io::Read;
     let target = crate::path_safety::real_child_path(root, &root.join(path), true).ok()??;
     let file = fs::File::open(&target).ok()?;
@@ -1054,10 +1174,7 @@ pub fn read_added_file_diff(root: &Path, path: &str) -> Option<ParsedFileDiff> {
         return None;
     }
     if metadata.len() > MAX_UNTRACKED_DIFF_BYTES {
-        return Some(ParsedFileDiff {
-            binary: true,
-            ..Default::default()
-        });
+        return Some(oversized());
     }
     // Bound reads even if the file grows concurrently after `metadata()`.
     let mut bytes = Vec::new();
@@ -1065,10 +1182,7 @@ pub fn read_added_file_diff(root: &Path, path: &str) -> Option<ParsedFileDiff> {
         .read_to_end(&mut bytes)
         .ok()?;
     if bytes.len() as u64 > MAX_UNTRACKED_DIFF_BYTES {
-        return Some(ParsedFileDiff {
-            binary: true,
-            ..Default::default()
-        });
+        return Some(oversized());
     }
     if bytes.iter().take(8_000).any(|byte| *byte == 0) {
         return Some(ParsedFileDiff {
@@ -1106,16 +1220,23 @@ index 1111111..2222222 100644
         assert!(!full.binary);
         assert!(!full.truncated);
         assert_eq!(full.hidden_lines, 0);
-        assert_eq!(full.lines.len(), 5);
+        assert_eq!(full.lines.len(), 6);
         assert_eq!(full.lines[0].kind, DiffLineKind::Hunk);
         assert_eq!(full.lines[1], FileDiffLine { kind: DiffLineKind::Context, text: "keep".into() });
         assert_eq!(full.lines[2], FileDiffLine { kind: DiffLineKind::Removed, text: "old".into() });
         assert_eq!(full.lines[3], FileDiffLine { kind: DiffLineKind::Added, text: "new1".into() });
         assert_eq!(full.lines[4], FileDiffLine { kind: DiffLineKind::Added, text: "new2".into() });
+        assert_eq!(
+            full.lines[5],
+            FileDiffLine {
+                kind: DiffLineKind::Note,
+                text: NO_FINAL_NEWLINE.into()
+            }
+        );
 
         let capped = parse_unified_diff(raw, 3);
         assert!(capped.truncated);
-        assert_eq!(capped.hidden_lines, 2);
+        assert_eq!(capped.hidden_lines, 3);
         assert_eq!(capped.lines.len(), 3);
     }
 
@@ -1312,6 +1433,22 @@ index 1111111,2222222..0000000
             .lines
             .iter()
             .any(|l| l.kind == DiffLineKind::Added && l.text == "final line"));
+    }
+
+    #[test]
+    fn direct_preview_keeps_end_of_line_changes_in_shared_counts_and_patch() {
+        for (before, expected_note) in [
+            (&b"same"[..], "No newline at end of file"),
+            (&b"same\r\n"[..], "CRLF line ending"),
+        ] {
+            let (counts, patch) = operation_preview(before, b"same\n");
+            assert_eq!(counts, (1, 1));
+            assert_eq!(operation_diff(before, b"same\n", None), counts);
+            assert!(patch
+                .lines
+                .iter()
+                .any(|line| line.kind == DiffLineKind::Note && line.text == expected_note));
+        }
     }
 
     #[test]

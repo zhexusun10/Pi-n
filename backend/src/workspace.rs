@@ -2726,6 +2726,11 @@ pub(crate) fn check_staged_patch(cwd: &Path, paths: &[String]) -> Result<Option<
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static GIT_PROCESSES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 fn run_git_bytes(
     cwd: &Path,
     args: &[&str],
@@ -2857,6 +2862,12 @@ fn run_git_bytes_allowing(
     let mut child = command
         .spawn()
         .map_err(|error| format!("Cannot run git {args:?} in {}: {error}", cwd.display()))?;
+    #[cfg(test)]
+    GIT_PROCESSES.with(|count| {
+        if let Some(value) = count.get() {
+            count.set(Some(value + 1));
+        }
+    });
     let (output, input_result) = std::thread::scope(|scope| {
         let writer = input.map(|bytes| {
             let mut stdin = child.stdin.take().expect("piped Git stdin");

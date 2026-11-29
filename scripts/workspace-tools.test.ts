@@ -6,8 +6,43 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { workspacePathMapper } from '../engine/workspace-tools.ts';
+import { registerToolFileEvidence } from '../engine/tool-file-evidence.ts';
+import type { ExtensionAPI } from '../engine/pi-compat.ts';
 import { createWorkspacePaths } from '../engine/workspace-paths.mjs';
 import { isCaseInsensitive } from '../engine/path-identity.mjs';
+
+test('Direct tool evidence waits for boundary acknowledgements', async () => {
+  const hooks = new Map<string, (...args: any[]) => Promise<void>>();
+  const keys = ['PI_N_MODE', 'PI_N_EXECUTION_KIND'] as const;
+  const previous = keys.map(key => process.env[key]);
+  try {
+    process.env.PI_N_MODE = 'node';
+    process.env.PI_N_EXECUTION_KIND = 'source';
+    registerToolFileEvidence({ on: hooks.set.bind(hooks) } as unknown as ExtensionAPI);
+  } finally {
+    keys.forEach((key, index) => {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    });
+  }
+  const requests: { phase: string; args?: unknown }[] = [];
+  let acknowledge: (ok: boolean) => void = () => {};
+  const ctx = { mode: 'rpc', ui: { confirm: (_title: string, message: string) => {
+    requests.push(JSON.parse(message));
+    return new Promise<boolean>(resolve => { acknowledge = resolve; });
+  } } };
+  const call = { toolName: 'write', toolCallId: 'call', input: { path: 'notes.txt', content: 'private body' } };
+  let ready = false;
+  const before = hooks.get('tool_call')!(call, ctx).then(() => { ready = true; });
+  assert.equal(ready, false);
+  assert.deepEqual(requests[0].args, { path: 'notes.txt' });
+  acknowledge(true);
+  await before;
+  const after = hooks.get('tool_result')!(call, ctx);
+  assert.deepEqual(requests.map(request => request.phase), ['begin', 'finish']);
+  acknowledge(true);
+  await after;
+});
 
 test('file tools map source aliases, file URLs and case/Unicode variants', () => {
   const root = mkdtempSync(join(tmpdir(), 'pi-n-tool-paths-'));

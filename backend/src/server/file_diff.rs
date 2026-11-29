@@ -3,7 +3,8 @@ use crate::{
     file_changes::file_diff::{
         commit_file_diff, compute_git_file_diff, compute_head_file_diff, has_working_tree_git,
         path_exists_in_working_tree_head, read_added_file_diff, validate_relative_diff_path,
-        FileDiffResult, ParsedFileDiff, TranscriptDiffAccumulator, MAX_DIFF_LINES_PER_FILE,
+        FileDiffResult, ParsedFileDiff, PreviewAccumulator, TranscriptDiffAccumulator,
+        MAX_DIFF_LINES_PER_FILE,
     },
     model::Snapshot,
 };
@@ -229,6 +230,7 @@ fn extract_transcript_diff_for_target(
     executions: &[&DiffExecution],
     include_planner: bool,
     target_path: &str,
+    measured_only: bool,
 ) -> Option<ParsedFileDiff> {
     let repo_str = context.repository.to_string_lossy();
     let mut acc = TranscriptDiffAccumulator::new(target_path);
@@ -252,7 +254,11 @@ fn extract_transcript_diff_for_target(
         acc.feed_jsonl(&jsonl, &worktree, &repo_str, exec.status == "running");
     }
 
-    acc.finish(MAX_DIFF_LINES_PER_FILE)
+    if measured_only {
+        acc.finish_measured(MAX_DIFF_LINES_PER_FILE)
+    } else {
+        acc.finish(MAX_DIFF_LINES_PER_FILE)
+    }
 }
 
 fn resolve_transcript_diff(
@@ -282,6 +288,7 @@ fn resolve_transcript_diff(
                 &selected,
                 false,
                 target,
+                false,
             );
         }
 
@@ -305,12 +312,13 @@ fn resolve_transcript_diff(
                 &owned,
                 include_planner,
                 target,
+                false,
             ) {
                 return Some(diff);
             }
         }
 
-        extract_transcript_diff_for_target(context, reader.as_ref(), &active, true, target)
+        extract_transcript_diff_for_target(context, reader.as_ref(), &active, true, target, false)
     };
 
     try_target(path).or_else(|| {
@@ -318,6 +326,146 @@ fn resolve_transcript_diff(
             .filter(|old| !old.is_empty() && *old != path)
             .and_then(try_target)
     })
+}
+
+/// Continue from the last complete line in the transcript prefix. Measured
+/// events are self-contained, so they can be read in bounded pages.
+fn read_measured_diff_tail(
+    reader: &crate::store::Store,
+    run: &str,
+    exec: &DiffExecution,
+    acc: &mut TranscriptDiffAccumulator,
+    mut offset: usize,
+) -> bool {
+    const PAGE_BYTES: usize = 256 * 1024;
+    const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
+    let mut line = String::new();
+    let mut dropping_line = false;
+    while offset < exec.output_bytes {
+        let limit = PAGE_BYTES.min(exec.output_bytes - offset);
+        let page = match reader.execution_log_page(run, &exec.id, offset, limit) {
+            Ok(page) if page.next_offset > offset => page,
+            _ => return false,
+        };
+        for fragment in page.content.split_inclusive('\n') {
+            if !dropping_line {
+                if line.len() + fragment.len() <= MAX_RECORD_BYTES {
+                    line.push_str(fragment);
+                } else {
+                    dropping_line = true;
+                }
+            }
+            if fragment.ends_with('\n') {
+                if !dropping_line {
+                    acc.feed_measured_line(&line);
+                }
+                line.clear();
+                dropping_line = false;
+            }
+        }
+        offset = page.next_offset;
+        if page.complete {
+            break;
+        }
+    }
+    if !dropping_line {
+        acc.feed_measured_line(&line);
+    }
+    offset >= exec.output_bytes
+}
+
+fn read_long_direct_diff(
+    context: &FileDiffContext,
+    reader: &crate::store::Store,
+    exec: &DiffExecution,
+    path: &str,
+) -> Option<ParsedFileDiff> {
+    let prefix = read_execution_transcript(Some(reader), &context.run_id, exec)?;
+    // Re-read an incomplete boundary record with the tail so it cannot be lost or counted twice.
+    let end = prefix.rfind('\n').map_or(0, |newline| newline + 1);
+    let running = exec.status == "running";
+    let mut acc = TranscriptDiffAccumulator::new(path);
+    acc.feed_jsonl(
+        &prefix[..end], &exec.worktree.to_string_lossy(), &context.repository.to_string_lossy(), running,
+    );
+    drop(prefix);
+    let complete = read_measured_diff_tail(reader, &context.run_id, exec, &mut acc, end);
+    let patch = if running {
+        acc.finish_measured(MAX_DIFF_LINES_PER_FILE)
+    } else {
+        acc.finish(MAX_DIFF_LINES_PER_FILE)
+    };
+    if complete {
+        return patch;
+    }
+    Some(match patch {
+        Some(patch) => ParsedFileDiff {
+            partial: true,
+            ..patch
+        },
+        None => ParsedFileDiff::unavailable(),
+    })
+}
+
+fn recorded_direct_diff(
+    context: &FileDiffContext,
+    executions: &[&DiffExecution],
+    path: &str,
+    old_path: Option<&str>,
+) -> Option<ParsedFileDiff> {
+    if !executions.iter().any(|exec| exec.before.is_empty()) {
+        return None;
+    }
+    let running = executions.iter().any(|exec| exec.status == "running");
+    let settled_ids = executions
+        .iter()
+        .filter(|exec| exec.status != "running" && exec.before.is_empty())
+        .map(|exec| exec.id.as_str());
+    let mut saved = crate::file_changes::direct_preview::lookup(
+        &context.store_root, &context.run_id, settled_ids, path,
+    );
+    let db_path = context.store_root.join("events.sqlite");
+    let needs_log = executions
+        .iter()
+        .any(|exec| saved.get(&exec.id).is_none_or(Option::is_none));
+    let reader = (db_path.is_file() && needs_log)
+        .then(|| crate::store::Store::open_reader(&db_path).ok())
+        .flatten();
+    let mut previews = PreviewAccumulator::default();
+    for exec in executions {
+        match saved.remove(&exec.id) {
+            Some(Some(patch)) => {
+                previews.push(patch, MAX_DIFF_LINES_PER_FILE);
+                continue;
+            }
+            Some(None) => previews.push(ParsedFileDiff::unavailable(), MAX_DIFF_LINES_PER_FILE),
+            None => {}
+        }
+        let preview = (|| {
+            if !exec.before.is_empty() {
+                if let Some(diff) = try_execution_diff(exec, &context.repository, path, old_path) {
+                    return Some(diff);
+                }
+            }
+            let for_target = |target| {
+                if exec.before.is_empty() && exec.output_bytes > MAX_TRANSCRIPT_DIFF_LOG_BYTES {
+                    if let Some(reader) = &reader {
+                        return read_long_direct_diff(context, reader, exec, target);
+                    }
+                }
+                extract_transcript_diff_for_target(
+                    context, reader.as_ref(), &[*exec], false, target, exec.status == "running",
+                )
+            };
+            for_target(path).or_else(|| old_path.filter(|old| *old != path).and_then(for_target))
+        })();
+        if let Some(preview) = preview {
+            previews.push(preview, MAX_DIFF_LINES_PER_FILE);
+        }
+    }
+    previews
+        .finish()
+        .or_else(|| (!running).then(ParsedFileDiff::unavailable))
 }
 
 fn resolve_file_diff(
@@ -328,7 +476,7 @@ fn resolve_file_diff(
     old_path: Option<&str>,
     status: Option<&str>,
 ) -> Result<ParsedFileDiff, String> {
-    let unavailable = || ParsedFileDiff { snapshot_unavailable: true, ..Default::default() };
+    let unavailable = ParsedFileDiff::unavailable;
     if let Some(ids) = scope {
         let mut selected: Vec<&DiffExecution> = context
             .executions
@@ -342,6 +490,9 @@ fn resolve_file_diff(
             if let Some(diff) = try_execution_diff(running, &context.repository, path, old_path) {
                 return Ok(diff);
             }
+        }
+        if let Some(diff) = recorded_direct_diff(context, &selected, path, old_path) {
+            return Ok(diff);
         }
         let earliest_before = selected
             .iter()
@@ -411,6 +562,16 @@ fn resolve_file_diff(
                 .unwrap_or_else(unavailable));
         }
 
+        let owners: Vec<_> = active.iter().copied()
+            .filter(|exec| nodes.is_empty() || nodes.contains(&exec.node)).collect();
+        let selected = if owners.is_empty() && !nodes.iter().any(|node| node == "planner") {
+            active.as_slice()
+        } else {
+            owners.as_slice()
+        };
+        if let Some(diff) = recorded_direct_diff(context, selected, path, old_path) {
+            return Ok(diff);
+        }
         // Try executions belonging to the file's owning nodes first, then any active execution.
         if !nodes.is_empty() {
             for exec in active.iter().rev().filter(|exec| nodes.contains(&exec.node)) {
@@ -426,8 +587,7 @@ fn resolve_file_diff(
         }
     }
 
-    // Fallback to safe workspace/repository roots (handles direct edits,
-    // follow-up runs without snapshots, and planner writes).
+    // Live fallback for source-direct runs and planner writes.
     let roots = open_file_roots(&context.open_file, scope, nodes).ok();
     if let Some(roots) = &roots {
         for root in roots {
@@ -539,6 +699,7 @@ pub(super) fn get_file_diff(
 
     let result = FileDiffResult {
         snapshot_unavailable: parsed.snapshot_unavailable,
+        partial: parsed.partial,
         run_id: context.run_id,
         path,
         old_path: parsed.old_path.or(old_path),
@@ -554,7 +715,10 @@ pub(super) fn get_file_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file_changes::file_diff::DiffLineKind;
+    use crate::file_changes::{
+        file_diff::{self, DiffLineKind},
+        operations::{ToolEvidence, FIELD},
+    };
     use std::process::Command;
     use tempfile::TempDir;
 
@@ -587,6 +751,257 @@ mod tests {
             .unwrap();
         assert!(rev.status.success(), "{:?}", rev);
         String::from_utf8_lossy(&rev.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn direct_preview_preserves_rename_and_the_delta_of_a_following_redirect() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        let source = root.join("before.txt");
+        let target = root.join("after.txt");
+        fs::write(&source, "base\n").unwrap();
+        let args =
+            serde_json::json!({ "command": "mv before.txt after.txt; echo second >> after.txt" });
+        let mut evidence = ToolEvidence::default();
+        evidence.begin(root, "move", "bash", &args);
+        fs::rename(&source, &target).unwrap();
+        fs::write(&target, "base\nsecond\n").unwrap();
+        evidence.finish(root, "move");
+        let start = serde_json::json!({ "type":"tool_execution_start", "toolCallId":"move", "toolName":"bash", "args":args });
+        let end = serde_json::json!({ "type":"tool_execution_end", "toolCallId":"move", "toolName":"bash", (FIELD):evidence.take("move").unwrap() });
+        let log = format!("{start}\n{end}\n");
+        let summary =
+            crate::file_changes::parse_jsonl_file_changes(&log, "task", "exec", work, work, false);
+        let [row] = summary.files.as_slice() else {
+            panic!("{:?}", summary.files)
+        };
+        assert_eq!(
+            (
+                row.path.as_str(),
+                row.old_path.as_deref(),
+                row.status.as_str()
+            ),
+            ("after.txt", Some("before.txt"), "renamed")
+        );
+        assert_eq!((row.additions, row.deletions), (1, 0));
+        let diff =
+            file_diff::compute_transcript_file_diff(&log, "after.txt", work, work, false, 100)
+                .unwrap();
+        assert_eq!(diff.old_path, row.old_path);
+        let added: Vec<_> = diff
+            .lines
+            .iter()
+            .filter(|line| line.kind == file_diff::DiffLineKind::Added)
+            .map(|line| line.text.as_str())
+            .collect();
+        assert_eq!(added, ["second"]);
+    }
+
+    #[test]
+    fn direct_preview_keeps_committed_and_uncommitted_bash_diffs_after_reopen() {
+        let temp = TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["init", "-q"]).status().unwrap().success());
+        let work = repo.to_str().unwrap();
+        git_commit(&repo, "notes.txt", "initial\n", "baseline");
+        git_commit(&repo, "pending.txt", "original\n", "sibling");
+        let mut exec: crate::model::Execution = serde_json::from_value(serde_json::json!({
+            "id":"direct", "node":"task", "revision":1, "attempt":1, "sessionId":"s",
+            "startedAt":1, "worktree":work, "before":"", "status":"running"
+        })).unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        crate::file_changes::record_execution_start(&run, &exec, work);
+        git_commit(&repo, "notes.txt", "committed\n", "agent commit");
+        fs::write(repo.join("pending.txt"), "pending\n").unwrap();
+        let log = concat!(r#"{"type":"tool_execution_start","toolCallId":"b","toolName":"bash","args":{"command":"tee notes.txt pending.txt"}}"#, "\n",
+            r#"{"type":"tool_execution_end","toolCallId":"b","toolName":"bash","isError":false}"#, "\n");
+        crate::file_changes::update_from_log_chunk(&run, &exec.id, "task", work, work, log, true);
+        exec.status = "completed".into();
+        crate::file_changes::settle_execution(&run, &exec, work);
+        crate::file_changes::persist_run(temp.path(), &run).unwrap();
+        crate::file_changes::invalidate_run(&run);
+        git_commit(&repo, "notes.txt", "later\n", "later user commit");
+        git_commit(&repo, "pending.txt", "pending\n", "user commits agent change");
+        fs::write(repo.join("notes.txt"), "unrelated working edit\n").unwrap();
+        fs::write(repo.join("pending.txt"), "unrelated pending edit\n").unwrap();
+        fs::write(repo.join("unknown.txt"), "unrelated new file\n").unwrap();
+        let context = build_diff_context(&Snapshot {
+            run_id: run.clone(), executions: vec![exec],
+            config: Some(serde_json::from_value(serde_json::json!({ "repository": work, "model": "test" })).unwrap()),
+            ..Default::default()
+        }, temp.path().into());
+        let ids = [String::from("direct")];
+        for scope in [None, Some(ids.as_slice())] {
+            let diff = resolve_file_diff(&context, scope, &[], "notes.txt", None, Some("modified")).unwrap();
+            let added: Vec<_> = diff.lines.iter().filter(|line| line.kind == DiffLineKind::Added).map(|line| line.text.as_str()).collect();
+            assert_eq!(added, ["committed"]);
+            assert!(diff.lines.iter().any(|line| line.kind == DiffLineKind::Removed && line.text == "initial"));
+        }
+        let pending = resolve_file_diff(&context, None, &[], "pending.txt", None, Some("modified")).unwrap();
+        let added: Vec<_> = pending.lines.iter().filter(|line| line.kind == DiffLineKind::Added).map(|line| line.text.as_str()).collect();
+        assert_eq!(added, ["pending"]);
+        let missing = resolve_file_diff(&context, None, &[], "unknown.txt", None, Some("added")).unwrap();
+        assert!(missing.snapshot_unavailable);
+        assert!(missing.lines.is_empty());
+        crate::file_changes::invalidate_run(&run);
+    }
+
+    #[test]
+    fn direct_preview_combines_saved_and_transcript_patches_across_attempts() {
+        let temp = TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["init", "-q"]).status().unwrap().success());
+        let work = repo.to_str().unwrap();
+        git_commit(&repo, "notes.txt", "base\n", "baseline");
+        let run = uuid::Uuid::new_v4().to_string();
+        let mut executions = Vec::new();
+        for (attempt, line) in [(1, "first"), (2, "second"), (3, "third")] {
+            let id = format!("exec-{attempt}");
+            let mut exec: crate::model::Execution = serde_json::from_value(serde_json::json!({
+                "id": id, "node": "task", "revision": 1, "attempt": attempt, "sessionId": "s",
+                "startedAt": attempt, "worktree": work, "before": "", "status": "running"
+            })).unwrap();
+            crate::file_changes::record_execution_start(&run, &exec, work);
+            let (tool, args) = if attempt < 3 {
+                let contents = fs::read_to_string(repo.join("notes.txt")).unwrap();
+                git_commit(&repo, "notes.txt", &format!("{contents}{line}\n"), line);
+                ("bash", serde_json::json!({"command": "tee notes.txt"}))
+            } else {
+                ("edit", serde_json::json!({"path": "notes.txt", "oldText": "second", "newText": "second\nthird"}))
+            };
+            exec.output = format!("{}\n{}\n", serde_json::json!({
+                "type": "tool_execution_start", "toolCallId": "call", "toolName": tool, "args": args,
+            }), serde_json::json!({"type": "tool_execution_end", "toolCallId": "call", "isError": false}));
+            crate::file_changes::update_from_log_chunk(&run, &id, "task", work, work, &exec.output, true);
+            exec.status = "completed".into();
+            crate::file_changes::settle_execution(&run, &exec, work);
+            executions.insert(0, exec);
+        }
+        crate::file_changes::persist_run(temp.path(), &run).unwrap();
+        crate::file_changes::invalidate_run(&run);
+        let context = build_diff_context(&Snapshot { run_id: run.clone(), executions, ..Default::default() }, temp.path().into());
+        let selected = ["exec-3".into(), "exec-1".into()];
+        for (scope, expected) in [(None, vec!["first", "second", "third"]), (Some(selected.as_slice()), vec!["first", "third"])] {
+            let diff = resolve_file_diff(&context, scope, &[], "notes.txt", None, Some("modified")).unwrap();
+            let added: Vec<_> = diff.lines.iter().filter(|line| line.kind == DiffLineKind::Added).map(|line| line.text.as_str()).collect();
+            assert_eq!(added, expected);
+        }
+        crate::file_changes::invalidate_run(&run);
+    }
+
+    #[test]
+    fn direct_preview_marks_missing_patches_across_attempts() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        let path = root.join("notes.txt");
+        fs::write(&path, "base\n").unwrap();
+        let mut evidence = ToolEvidence::default();
+        let executions = ["visible\n".to_owned(), format!("{}\n", "x".repeat(70_000))]
+            .into_iter().enumerate().map(|(index, contents)| {
+                let args = serde_json::json!({ "command":"tee notes.txt" });
+                evidence.begin(root, "call", "bash", &args);
+                fs::write(&path, contents).unwrap();
+                evidence.finish(root, "call");
+                let end = serde_json::json!({ "type":"tool_execution_end", "toolCallId":"call", "toolName":"bash", (FIELD):evidence.take("call").unwrap() });
+                assert_eq!(end[FIELD]["notes.txt"]["patch"].is_null(), index == 1);
+                let mut exec: crate::model::Execution = serde_json::from_value(serde_json::json!({
+                    "id":format!("exec-{index}"), "node":"task", "revision":1, "attempt":index + 1, "sessionId":"s",
+                    "startedAt":index + 1, "worktree":root, "before":"", "status":"completed"
+                })).unwrap();
+                exec.output = format!("{end}\n");
+                exec
+            }).collect();
+        let context = build_diff_context(
+            &Snapshot {
+                run_id: uuid::Uuid::new_v4().to_string(),
+                executions,
+                ..Default::default()
+            },
+            root.into(),
+        );
+        let diff =
+            resolve_file_diff(&context, None, &[], "notes.txt", None, Some("modified")).unwrap();
+        assert!(diff.partial);
+        assert!(!diff.snapshot_unavailable && !diff.truncated);
+        assert!(diff
+            .lines
+            .iter()
+            .any(|line| line.kind == DiffLineKind::Added && line.text == "visible"));
+        let diff = resolve_file_diff(
+            &context,
+            Some(&["exec-1".into()]),
+            &[],
+            "notes.txt",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(diff.snapshot_unavailable && !diff.partial);
+    }
+
+    #[test]
+    fn direct_preview_reads_measured_edits_past_the_transcript_prefix() {
+        use crate::{model::EventKind, store::Store};
+
+        let temp = TempDir::new().unwrap();
+        let repo = temp.path().join("workspace");
+        fs::create_dir(&repo).unwrap();
+        let path = repo.join("notes.txt");
+        fs::write(&path, "before\n").unwrap();
+        let work = repo.to_str().unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        let mut state = Snapshot {
+            run_id: run.clone(),
+            executions: vec![serde_json::from_value(serde_json::json!({
+                "id": "exec", "node": "task", "revision": 1, "attempt": 1, "sessionId": "s",
+                "startedAt": 1, "worktree": work, "before": "", "status": "running"
+            })).unwrap()],
+            ..Default::default()
+        };
+        let mut evidence = ToolEvidence::default();
+        let mut measured_event = |id: &str, content: &str| {
+            evidence.begin(&repo, id, "bash", &serde_json::json!({"command": "tee notes.txt"}));
+            fs::write(&path, content).unwrap();
+            evidence.finish(&repo, id);
+            let mut event = serde_json::json!({"type": "tool_execution_end", "toolCallId": id, "toolName": "bash"});
+            event[FIELD] = evidence.take(id).unwrap();
+            event
+        };
+        let first = measured_event("first", "intermediate\n");
+        let missing = measured_event("missing", &"x".repeat(70_000));
+        fs::write(&path, "intermediate\n").unwrap();
+        let last = measured_event("last", "after\n");
+        let store = Store::open(&temp.path().join("events.sqlite")).unwrap();
+        // The later measured events follow a long unrelated line.
+        let text = format!(
+            "{first}\n{}\n{missing}\n{last}\n",
+            "x".repeat(MAX_TRANSCRIPT_DIFF_LOG_BYTES + 256 * 1024 - 21)
+        );
+        store
+            .append(
+                &mut state,
+                EventKind::Output {
+                    execution_id: "exec".into(),
+                    text,
+                },
+            )
+            .unwrap();
+        state.executions[0].status = "completed".into();
+        crate::file_changes::settle_execution(&run, &state.executions[0], work);
+        crate::file_changes::persist_run(temp.path(), &run).unwrap();
+        crate::file_changes::invalidate_run(&run);
+        fs::write(&path, "subsequent user edit\n").unwrap();
+
+        let context = build_diff_context(&state, temp.path().into());
+        let diff = resolve_file_diff(&context, None, &[], "notes.txt", None, Some("modified")).unwrap();
+        assert!(diff.partial && !diff.snapshot_unavailable);
+        assert!(diff.lines.iter().any(|line| line.kind == DiffLineKind::Removed && line.text == "before"));
+        let added: Vec<_> = diff.lines.iter().filter(|line| line.kind == DiffLineKind::Added).map(|line| line.text.as_str()).collect();
+        assert_eq!(added, ["intermediate", "after"]);
+        crate::file_changes::invalidate_run(&run);
     }
 
     #[test]

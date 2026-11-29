@@ -338,7 +338,8 @@ h3 {
 
 /* 侧边栏 (悬浮圆角卡片模式) */
 .sidebar {
-  --sidebar-width: clamp(269px, calc(19.4vw + 9px), 315px);
+  /* Start widening around 1280px so medium desktop layouts gain sidebar room earlier. */
+  --sidebar-width: clamp(269px, calc(19.4vw + 21px), 315px);
   --sidebar-content-width: calc(var(--sidebar-width) - 30px);
   --sidebar-scrollbar-offset: var(--scrollbar-size, 10px);
   --sidebar-anim-ease: cubic-bezier(0.22, 1, 0.36, 1);

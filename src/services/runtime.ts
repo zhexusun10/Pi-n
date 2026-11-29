@@ -393,6 +393,7 @@ export const runtimeService = {
     if (!result || result.runId !== runId || result.executionId !== expectedId ||
       (!Array.isArray(execution) && result.executionIds !== null) ||
       (result.orderVersion !== undefined && typeof result.orderVersion !== "string") || !result.summary ||
+      (result.summary.incomplete !== undefined && typeof result.summary.incomplete !== "boolean") ||
       !Array.isArray(result.summary.files) || result.summary.files.some(file =>
         !file || typeof file.path !== "string" || !["added", "modified", "deleted", "renamed"].includes(file.status) ||
         (file.oldPath !== undefined && typeof file.oldPath !== "string") ||

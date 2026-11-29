@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Show net Direct changes for continuously observed edits, including sparse changes, reversions and temporary files. Flag incomplete coverage when a script or concurrent write prevents attribution.
+- Keep failed Direct `write` and `edit` calls out of file-change summaries and diffs. Preserve the observed changes from completed commands within a failed Bash call.
+- Match conversation receipts by request ID before matching repeated instructions by text.
+
+- Reflow user messages and rich-text replies together when the File changes pane opens or finishes closing, keeping message text visible throughout the transition.
+
+- Keep delayed Bash operations in the Direct file-change summary when an earlier operation already has measured counts.
+- Exclude paths with pre-existing uncommitted edits from Direct Bash attribution based only on Git's starting commit, including workspaces opened in a Git subdirectory.
+- Preserve Direct Bash diffs at execution completion and report unavailable previews when historical evidence is missing.
+- Show saved and measured Direct file diffs from the selected executions in order, including measured changes recorded late in long conversations.
+- Map paths inside Bash backtick substitutions using the inner command's quoting rules.
+- Preserve shell quoting when mapping `file://` URLs into workspaces with apostrophes or shell metacharacters in their names.
+- Keep measured moves linked to their source path, retain new files beside untracked user files, and show newline-only edits in Direct file review.
+- Show when a Direct history preview contains only part of the selected changes, including when a patch exceeds the capture budget.
+- Ignore timestamp-only changes when sampling large files for Bash change summaries.
+
+### Changed
+
+- Split Run scheduling, workspace ownership, Planner turns, and HTTP handling into dedicated backend modules. Extract conversation editing, completion notifications, workbench loading, and workbench views into frontend hooks and components.
+- Reuse the full ranked file-change summary across adjacent pages and live polls during ordinary assistant output. Refresh counts after external edits and check content fingerprints on each requested page.
+- Capture Direct tool changes at the execution boundary so the summary and historical diff use the same file observations.
+- Move workspace conversation indexing, workbench conversation matching, Run service lookup, and publication lifecycle into their owning modules.
+- Compute desktop artifact and release-manifest SHA-256 checksums with a reusable 256 KiB buffer.
+- Start the expanded sidebar's responsive width growth around 1280px while preserving its 269–315px range.
+
 ## [2.0.6] - 2026-11-29
 
 ### Fixed

@@ -4,6 +4,7 @@ import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sha256File } from './sha256-file.mjs';
 
 export const DEFAULT_GITHUB_REPOSITORY = 'zhexusun10/pi-n';
 
@@ -687,7 +688,7 @@ export function consolidateReleaseAssets(
       continue;
     }
     if (name === 'latest.json') continue;
-    const digest = createHash('sha256').update(readFileSync(fullPath)).digest('hex');
+    const digest = sha256File(fullPath);
     hashedFiles.push({ name, digest });
   }
 

@@ -421,7 +421,8 @@
   color: var(--text-secondary);
 }
 
-.diff-line-context {
+.diff-line-context,
+.diff-line-note {
   color: var(--text-secondary);
 }
 

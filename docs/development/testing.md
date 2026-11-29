@@ -101,6 +101,7 @@ node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-feat
 | `scan_bench::file_scanning_benchmark`, `scan_bench::snapshot_staging_benchmark` | [scan_bench.rs](../../backend/src/workspace_view/scan_bench.rs) | Parallel file scanning and SHA-1/SHA-256 staging. |
 | `sha256_blob_batching_benchmark` | [sha256_stage_bench.rs](../../backend/src/workspace_view/sha256_stage_bench.rs) | Batched `fast-import` SHA-256 blob staging. |
 | `workspace_cleanup_lock_benchmark` | [cleanup_bench.rs](../../backend/src/cleanup_bench.rs) | Detached out-of-lock cleanup lock-wait vs. sync cleanup. |
+| `file_change_projection_benchmark` | [bench.rs](../../backend/src/server/file_changes/bench.rs) | Multi-page review with 2,000 changed paths. Compares cache reuse with a rebuild per request and reports Git subprocesses, request and continuation P95, and Run mutex hold time. |
 | `file_summary_persistence_benchmark` | [persistence_bench.rs](../../backend/src/file_changes/persistence_bench.rs) | File-change sidecar persistence lock contention. |
 
 ## Broader suites (on demand)

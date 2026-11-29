@@ -13,9 +13,10 @@
 //!   status and line counts, so clicking the row always has content;
 //! - a directory target expands to the files Git reports below it.
 //!
-//! Precise `write`/`edit`/Git rows always win over a verified lead. Without a
-//! usable Git baseline a deletion stays as parsed and a lead is dropped: a
-//! guess is not worth attributing a change to the wrong agent.
+//! Direct Git fallback excludes paths that were already dirty at execution start.
+//! Measured counts survive an unresolved lead. A verified net diff can replace
+//! them when a delayed operation may have changed the same path again. Without
+//! a usable baseline, parsed deletions stay and unverifiable leads are dropped.
 //!
 //! While an execution runs, rows are verified on every read (bounded, deadlined
 //! and briefly cached). Once it settles they are **frozen** exactly once: the
@@ -43,7 +44,7 @@ pub(crate) const VERIFIED_SOURCE: &str = "bash-verified";
 /// are checked first; leads beyond the limit are dropped, deletions kept.
 const MAX_VERIFIED_PATHS: usize = 400;
 /// A wedged repository must not hold a file-change read forever.
-const BASELINE_DEADLINE: Duration = Duration::from_secs(5);
+pub(super) const BASELINE_DEADLINE: Duration = Duration::from_secs(5);
 /// Live polls repeat while a tool runs; identical questions share an answer.
 const LIVE_CACHE_TTL: Duration = Duration::from_secs(2);
 const LIVE_CACHE_ENTRIES: usize = 32;
@@ -57,11 +58,24 @@ pub struct VerifyTarget {
     pub before: String,
     /// Physical checkout OID recorded when a source-direct execution started.
     pub working_tree_base: Option<String>,
+    direct_baseline: Option<super::DirectBaseline>,
     pub after: Option<String>,
+}
+
+impl VerifyTarget {
+    fn can_verify(&self, path: &str) -> bool {
+        self.direct_baseline.as_ref().is_none_or(|base| base.can_verify(path))
+    }
+
+    fn can_verify_item(&self, item: &FileChangeItem) -> bool {
+        self.can_verify(&item.path)
+            && item.old_path.as_deref().is_none_or(|old| self.can_verify(old))
+    }
 }
 
 pub(super) fn target_for(run: &str, exec: &Execution, repository: &Path) -> VerifyTarget {
     let worktree = PathBuf::from(&exec.worktree);
+    let direct_baseline = exec.before.is_empty().then(|| super::direct_baseline(run, &exec.id)).flatten();
     VerifyTarget {
         execution_id: exec.id.clone(),
         root: if !exec.worktree.is_empty() && worktree.exists() {
@@ -70,11 +84,8 @@ pub(super) fn target_for(run: &str, exec: &Execution, repository: &Path) -> Veri
             repository.to_path_buf()
         },
         before: exec.before.clone(),
-        working_tree_base: if exec.before.is_empty() {
-            super::direct_baseline(run, &exec.id)
-        } else {
-            None
-        },
+        working_tree_base: direct_baseline.as_ref().map(|base| base.head().to_owned()),
+        direct_baseline,
         after: exec.after.clone().filter(|sha| !sha.is_empty()),
     }
 }
@@ -85,6 +96,7 @@ fn fallback_target(repository: &Path) -> VerifyTarget {
         root: repository.to_path_buf(),
         before: String::new(),
         working_tree_base: None,
+        direct_baseline: None,
         after: None,
     }
 }
@@ -92,6 +104,7 @@ fn fallback_target(repository: &Path) -> VerifyTarget {
 /// Rows that are still a bash claim rather than Git-confirmed or frozen.
 pub(super) fn is_unverified(item: &FileChangeItem) -> bool {
     is_candidate(item)
+        || super::review_source(item).is_some()
         || (matches!(item.source.as_deref(), Some("bash" | "bash-delta"))
             && item.status == "deleted"
             && item.old_path.is_none())
@@ -118,7 +131,7 @@ const TIMEOUT_BACKOFF: Duration = Duration::from_secs(15);
 
 /// Run `work` on a helper thread with a dedicated `process_control` owner so
 /// any child Git subprocess is terminated if `deadline` elapses.
-fn within_deadline<T: Send + 'static>(
+pub(super) fn within_deadline<T: Send + 'static>(
     deadline: Duration,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
@@ -211,11 +224,15 @@ fn baseline_for(target: &VerifyTarget, paths: &[String], mode: Mode) -> Baseline
     outcome
 }
 
-/// Add verified rows beneath precise ones: a precise row keeps its counts and
-/// only gains provenance.
+/// Unresolved Direct rows can use baseline totals when verified. Other precise
+/// rows keep their counts and gain provenance.
 fn overlay_rows(kept: &mut BTreeMap<String, FileChangeItem>, rows: Vec<FileChangeItem>) {
     for row in rows {
         match kept.get_mut(&row.path) {
+            Some(existing) if super::review_source(existing).is_some()
+                && existing.execution_ids == row.execution_ids => {
+                *existing = row;
+            }
             Some(existing) => {
                 for node in row.nodes {
                     if !existing.nodes.contains(&node) {
@@ -237,6 +254,11 @@ fn overlay_rows(kept: &mut BTreeMap<String, FileChangeItem>, rows: Vec<FileChang
             }
         }
     }
+    for item in kept.values_mut() {
+        if let Some(source) = super::review_source(item) {
+            item.source = Some(source.to_owned());
+        }
+    }
 }
 
 fn verify_inner(
@@ -247,6 +269,7 @@ fn verify_inner(
 ) -> Option<FileChangeSummary> {
     let FileChangeSummary {
         files,
+        incomplete,
         is_running,
         active_file_path,
         ..
@@ -263,15 +286,16 @@ fn verify_inner(
     let mut deletions: HashMap<usize, Vec<String>> = HashMap::new();
     let mut leads: HashMap<usize, Vec<String>> = HashMap::new();
     for item in files.iter().filter(|item| is_unverified(item)) {
+        let index = target_of(item);
+        if !target_at(index).can_verify_item(item) {
+            continue;
+        }
         let bucket = if item.status != "deleted" {
             &mut leads
         } else {
             &mut deletions
         };
-        bucket
-            .entry(target_of(item))
-            .or_default()
-            .push(item.path.clone());
+        bucket.entry(index).or_default().push(item.path.clone());
     }
     let indexes: HashSet<usize> = deletions.keys().chain(leads.keys()).copied().collect();
     let mut checked: HashMap<usize, HashSet<String>> = HashMap::new();
@@ -303,8 +327,15 @@ fn verify_inner(
             merge_file_item_into(&mut kept, item);
             continue;
         }
+        if super::review_source(&item).is_some() {
+            kept.insert(item.path.clone(), item.clone());
+        }
         let index = target_of(&item);
         let target = target_at(index);
+        let can_verify = |path: &str| target.can_verify(path);
+        if !target.can_verify_item(&item) {
+            continue;
+        }
         let baseline = match baselines.get(&index) {
             Some(BaselineOutcome::Ready(baseline))
                 if checked
@@ -318,7 +349,7 @@ fn verify_inner(
         let Some(baseline) = baseline else {
             // No usable Git answer: keep an `rm` as parsed, drop an unverifiable
             // lead. A frozen unverifiable `rm` is final, so it is not rechecked.
-            if !is_candidate(&item) {
+            if !is_candidate(&item) && super::review_source(&item).is_none() {
                 let mut item = item;
                 if mode == Mode::Freeze {
                     item.source = Some(VERIFIED_SOURCE.into());
@@ -330,7 +361,7 @@ fn verify_inner(
         // A failed move can name a pre-existing untracked destination. Only
         // attribute that side when Git also confirms removal at the source.
         if item.source.as_deref() == Some("bash-move-target") && !item.old_path.as_ref().is_some_and(|old| {
-            baseline.changes.iter().any(|(path, change)| covers(old, path) && change.status == "deleted")
+            baseline.changes.iter().any(|(path, change)| can_verify(path) && covers(old, path) && change.status == "deleted")
         }) {
             continue;
         }
@@ -338,7 +369,7 @@ fn verify_inner(
         for (path, change) in baseline
             .changes
             .iter()
-            .filter(|(path, change)| covers(&item.path, path) && match item.source.as_deref() {
+            .filter(|(path, change)| can_verify(path) && covers(&item.path, path) && match item.source.as_deref() {
                 Some("bash-delete-candidate") => change.status == "deleted",
                 Some("bash-move-target") => change.status != "deleted",
                 _ => true,
@@ -358,7 +389,7 @@ fn verify_inner(
         for path in baseline
             .untracked
             .iter()
-            .filter(|path| covers(&item.path, path) && !baseline.changes.contains_key(*path))
+            .filter(|path| can_verify(path) && covers(&item.path, path) && !baseline.changes.contains_key(*path))
         {
             let (additions, content_version) =
                 match untracked_file_stats(&target.root.join(path)) {
@@ -382,11 +413,10 @@ fn verify_inner(
     overlay_rows(&mut kept, verified);
     let active = active_file_path.filter(|path| kept.contains_key(path));
     let running = (is_running && active.is_some()) || kept.values().any(|item| item.is_running);
-    Some(FileChangeSummary::from_files(
-        kept.into_values().collect(),
-        running,
-        active,
-    ))
+    Some(
+        FileChangeSummary::from_files(kept.into_values().collect(), running, active)
+            .with_incomplete(incomplete),
+    )
 }
 
 /// Read-time check for a running execution (and any not yet frozen row).
@@ -427,7 +457,7 @@ pub(super) fn apply_frozen(
     frozen: &[FileChangeItem],
 ) -> FileChangeSummary {
     let mut kept = BTreeMap::new();
-    for item in log.files.iter().filter(|item| !is_unverified(item)) {
+    for item in log.files.iter().filter(|item| !is_unverified(item) || super::review_source(item).is_some()) {
         merge_file_item_into(&mut kept, item.clone());
     }
     overlay_rows(&mut kept, frozen.to_vec());
@@ -440,6 +470,7 @@ pub(super) fn apply_frozen(
         log.is_running && active.is_some(),
         active,
     )
+    .with_incomplete(log.incomplete)
 }
 
 /// Verify a settled execution's bash rows once and keep the answer. A transient
@@ -542,6 +573,7 @@ mod tests {
             root: root.to_path_buf(),
             before: String::new(),
             working_tree_base: None,
+            direct_baseline: None,
             after: None,
         }
     }
@@ -648,6 +680,36 @@ mod tests {
     }
 
     #[test]
+    fn direct_preview_mtime_only_and_interior_edits_to_large_files() {
+        let temp = repo();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        let path = root.join("large.txt");
+        let mut bytes = vec![b'a'; 600 * 1024];
+        fs::write(&path, &bytes).unwrap();
+        git(root, &["add", "large.txt"]);
+        git(root, &["commit", "-qm", "large input"]);
+        let mut acc = super::super::ChangeAccumulator { track_operation_snapshots: true, ..Default::default() };
+        for (id, command) in [("touch", "touch large.txt"), ("edit", "sed -i s/a/b/ large.txt")] {
+            let log = bash_lines(id, command, 0);
+            let (start, end) = log.split_once('\n').unwrap();
+            super::super::apply_jsonl(&mut acc, start, "task", "exec", work, work, true);
+            if id == "touch" {
+                fs::File::options().write(true).open(&path).unwrap()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86400)).unwrap();
+            } else {
+                bytes[300 * 1024] = b'b';
+                fs::write(&path, &bytes).unwrap();
+            }
+            super::super::apply_jsonl(&mut acc, end, "task", "exec", work, work, false);
+            // Freeze bypasses the live poll TTL between the two commands.
+            let summary = verify_inner(super::super::accumulator_summary(&acc), &[], &fallback(root), Mode::Freeze).unwrap();
+            if id == "touch" { assert!(summary.files.is_empty()); }
+            else { assert_eq!(rows(&summary), [("large.txt".into(), "modified".into(), 1, 1)]); }
+        }
+    }
+
+    #[test]
     fn changing_snapshot_budget_does_not_report_an_untouched_file() {
         let temp = repo();
         let root = temp.path();
@@ -713,6 +775,87 @@ mod tests {
             ("src/removed.ts".into(), "deleted".into(), 0, 2),
             ("src/tracked.css".into(), "modified".into(), 1, 0),
         ]);
+        super::super::invalidate_run(&run);
+    }
+
+    #[test]
+    fn direct_preview_counts_measured_and_late_appends_in_either_order() {
+        for delayed_first in [true, false] {
+            let temp = repo();
+            let root = temp.path();
+            let work = root.to_str().unwrap();
+            let run = uuid::Uuid::new_v4().to_string();
+            let mut exec = settled_execution("exec", root);
+            exec.status = "running".into();
+            super::super::record_execution_start(&run, &exec, work);
+            let feed = |chunk: &str| {
+                super::super::update_from_log_chunk(&run, "exec", "task", work, work, chunk, true);
+            };
+            for (index, (text, contents)) in [("d", "a\nb\nc\nd\n"), ("e", "a\nb\nc\nd\ne\n")].into_iter().enumerate() {
+                let log = bash_lines(&index.to_string(), &format!("echo {text} >> src/tracked.css"), 0);
+                let (start, end) = log.split_once('\n').unwrap();
+                let delayed = (index == 0) == delayed_first;
+                if !delayed { feed(start); }
+                fs::write(root.join("src/tracked.css"), contents).unwrap();
+                if delayed { feed(start); }
+                feed(end);
+            }
+            exec.status = "completed".into();
+            super::super::settle_execution(&run, &exec, work);
+            let summary = super::super::get_cached_execution_changes(&run, &exec).unwrap();
+            assert_eq!(rows(&summary), [("src/tracked.css".into(), "modified".into(), 2, 0)]);
+            super::super::invalidate_run(&run);
+        }
+    }
+
+    #[test]
+    fn direct_preview_noop_leaves_initial_user_edits_unclaimed() {
+        let temp = repo();
+        let root = temp.path();
+        let work = root.to_str().unwrap();
+        fs::write(root.join("src/tracked.css"), "user edit\n").unwrap();
+        fs::create_dir(root.join("user-dir")).unwrap();
+        fs::write(root.join("user-dir/untracked.txt"), "user file\n").unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        let mut exec = settled_execution("exec", root);
+        exec.status = "running".into();
+        super::super::record_execution_start(&run, &exec, work);
+        let log = bash_lines("noop", "sed -i s/missing/replacement/ src/tracked.css user-dir/untracked.txt", 0);
+        let (start, end) = log.split_once('\n').unwrap();
+        for chunk in [start, end] {
+            super::super::update_from_log_chunk(&run, "exec", "task", work, work, chunk, true);
+        }
+        exec.status = "completed".into();
+        super::super::settle_execution(&run, &exec, work);
+        assert!(super::super::get_cached_execution_changes(&run, &exec).is_none());
+        super::super::invalidate_run(&run);
+    }
+
+    #[test]
+    fn direct_preview_filters_initial_edits_relative_to_a_git_subdirectory() {
+        let temp = repo();
+        let repo = temp.path();
+        let root = repo.join(" nested workspace");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("user.txt"), "base\n").unwrap();
+        fs::write(root.join("agent.txt"), "base\n").unwrap();
+        git(repo, &["add", "."]);
+        git(repo, &["commit", "-qm", "nested inputs"]);
+        fs::write(root.join("user.txt"), "existing edit\n").unwrap();
+        fs::write(root.join("untracked.txt"), "existing file\n").unwrap();
+
+        let work = root.to_str().unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        let mut exec = settled_execution("exec", &root);
+        exec.status = "running".into();
+        super::super::record_execution_start(&run, &exec, work);
+        fs::write(root.join("agent.txt"), "base\nnew line\n").unwrap();
+        let log = bash_lines("late", "sed -i s/example/replacement/ user.txt untracked.txt agent.txt", 0);
+        super::super::update_from_log_chunk(&run, "exec", "task", work, work, &log, true);
+        exec.status = "completed".into();
+        super::super::settle_execution(&run, &exec, work);
+        let summary = super::super::get_cached_execution_changes(&run, &exec).unwrap();
+        assert_eq!(rows(&summary), [("agent.txt".into(), "modified".into(), 1, 0)]);
         super::super::invalidate_run(&run);
     }
 
@@ -947,6 +1090,7 @@ mod tests {
             root: root.to_path_buf(),
             before: "0123456789abcdef0123456789abcdef01234567".into(),
             working_tree_base: None,
+            direct_baseline: None,
             after: None,
         };
         let summary = || {
@@ -998,6 +1142,7 @@ mod tests {
             root: root.to_path_buf(),
             before: before.clone(),
             working_tree_base: None,
+            direct_baseline: None,
             after: Some(after),
         };
         let verified = verify_bash_changes(summary(), &[settled], &fallback(root));
@@ -1010,6 +1155,7 @@ mod tests {
             root: root.to_path_buf(),
             before,
             working_tree_base: None,
+            direct_baseline: None,
             after: None,
         };
         let live = verify_bash_changes(summary(), &[running], &fallback(root));

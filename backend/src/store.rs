@@ -751,6 +751,16 @@ impl Store {
         Ok(false)
     }
 
+    /// Indexed history stamp used to authorize and version read-side caches.
+    pub(crate) fn run_event_revision(&self, run_id: &str) -> Result<i64, String> {
+        self.connection.query_row(
+            "SELECT sequence FROM events WHERE run_id=?1 ORDER BY sequence DESC LIMIT 1",
+            [run_id],
+            |row| row.get(0),
+        ).optional().map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("Run does not exist: {run_id}"))
+    }
+
     pub fn load(&self, run_id: &str) -> Result<Snapshot, String> {
         let (mut state, log_totals) = {
             // Keep `contains_run`, checkpoint lookup, event replay, and log

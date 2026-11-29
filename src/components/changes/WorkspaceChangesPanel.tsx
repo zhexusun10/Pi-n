@@ -20,7 +20,8 @@ interface WorkspaceChangesTriggerProps {
 export const WorkspaceChangesTrigger = React.memo(function WorkspaceChangesTrigger({
   summary, isLoaded, panelId, isOpen, onToggle,
 }: WorkspaceChangesTriggerProps) {
-  const label = summary.totalFiles > 0 ? t("{0} 个文件变更", summary.totalFiles) : t("暂无文件变更");
+  const label = summary.totalFiles > 0 ? t("{0} 个文件变更", summary.totalFiles)
+    : summary.incomplete ? t("变更记录可能不完整") : t("暂无文件变更");
   return <button
     type="button"
     className={`workspace-details-trigger workspace-changes-trigger ${isOpen ? "is-open" : ""}`}
@@ -213,10 +214,11 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
           </div>
         ) : visibleFiles.length === 0 ? (
           <div className="changes-pane-state changes-panel-empty">
-            {t("当前会话尚未产生文件新增、修改或删除")}
+            {summary.incomplete ? t("部分工具的文件变更无法确认") : t("当前会话尚未产生文件新增、修改或删除")}
           </div>
         ) : (
           <div className="changes-pane-list">
+            {summary.incomplete && <div className="changes-pane-state">{t("变更记录可能不完整")}</div>}
             {visibleFiles.map((item) => (
               <ChangedFileRow
                 key={item.path}

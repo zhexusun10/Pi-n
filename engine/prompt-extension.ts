@@ -2,6 +2,7 @@ import { createWorkspacePaths } from './workspace-paths.mjs';
 import { plannerSteerContext } from './planner-steer.ts';
 import { feedbackInputContext } from './feedback-input.ts';
 import { registerWorkspaceTools } from './workspace-tools.ts';
+import { registerToolFileEvidence } from './tool-file-evidence.ts';
 import { configurePlannerWorkspace, onPlannerWorkspaceChanged, plannerWorkspaceState, switchPlannerWorkspace } from './planner-workspace.ts';
 import { managedLaunch, managedBashOptions, managedBashCommand } from './launch-binding.mjs';
 import {
@@ -29,6 +30,7 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
   return function workspacePolicy(pi: ExtensionAPI) {
   const continuation = process.env.PI_N_CONTINUE_INTERRUPTED === 'true';
   const cwd = process.cwd();
+  registerToolFileEvidence(pi);
   // This is Pi^n's workspace policy: a Pi^n role always carries PI_N_MODE
   // (node/planner/merger/result) and/or PI_N_EXECUTION_KIND. Capture
   // that once at factory time so the shell scrub still applies after any tool-time

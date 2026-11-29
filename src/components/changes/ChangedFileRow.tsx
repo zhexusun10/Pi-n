@@ -88,13 +88,18 @@ const DiffLinesView = React.memo(function DiffLinesView({
               : line.kind === "removed" ? "−"
                 : line.kind === "context" ? " "
                   : "";
+          let text = texts[index];
+          if (line.kind === "note") {
+            if (text === "No newline at end of file") text = t("文件末尾没有换行符");
+            if (text === "CRLF line ending") text = t("CRLF 行尾");
+          }
           return (
             <div key={index} className={`diff-line diff-line-${line.kind}`}>
               <span className="diff-line-sign" aria-hidden="true">{sign}</span>
               <span className="diff-line-code">
-                {line.kind === "hunk"
-                  ? (texts[index] || " ")
-                  : renderHighlightedText(texts[index], highlights[index])}
+                {line.kind === "hunk" || line.kind === "note"
+                  ? (text || " ")
+                  : renderHighlightedText(text, highlights[index])}
               </span>
             </div>
           );
@@ -347,6 +352,9 @@ export const ChangedFileRow = React.memo(function ChangedFileRow({
                     {t("重试")}
                   </button>
                 </div>
+              )}
+              {diffState.viewScopeKey === viewScopeKey && diffState.status === "loaded" && diffState.data?.partial && (
+                <div className="changed-file-diff-message">{t("部分历史变更无法预览")}</div>
               )}
               {diffState.viewScopeKey === viewScopeKey && diffState.status === "loaded" && diffState.data && (
                 diffState.data.snapshotUnavailable ? (

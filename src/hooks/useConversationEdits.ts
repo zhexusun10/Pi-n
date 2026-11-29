@@ -1,0 +1,525 @@
+import { t } from "../i18n";
+import { useCallback, type Dispatch, type RefObject, type SetStateAction } from "react";
+import type { Snapshot, PlanRouteType, PlanMode, ChatMessage, ImageAttachment, FileAttachment, ChatMessageVersion } from "../types";
+import { parseMessageAttachmentsAndText } from "../utils/attachmentUtils";
+import { extractLeadingAttachmentPrefix, prependAttachmentPrefix } from "../utils/attachmentPath";
+import { runtimeService } from "../services/runtime";
+import {
+  applySelectedVersionToEntries, branchEditedMessageEntries, executionIdForMessage,
+  executionIdForVersion, findBranchTargetIndex, nodeConversationExecutions,
+  sessionEntriesAfterNodeEdit, stripNodePrefix,
+} from "../services/conversationBranch";
+import { newExecutionSteer, withoutPlannerSteerIdentity } from "../services/plannerSteers";
+import { selectedMergerNode } from "../lib/graphNodeIdentity";
+import { createUuid } from "../lib/uuid";
+
+interface ConversationEditsOptions {
+  state: Snapshot;
+  routeType: PlanRouteType;
+  selected: string;
+  selectedMergerId: string;
+  setSelectedMergerId: (id: string) => void;
+  sessionEntries: ChatMessage[];
+  effectiveMessages: ChatMessage[];
+  setSessionEntries: Dispatch<SetStateAction<ChatMessage[]>>;
+  setGoal: (goal: string) => void;
+  setError: (error: string) => void;
+  cancelEdit: () => void;
+  handlePlanGoal: (goal: string, options: { displayText?: string; files?: FileAttachment[]; images?: ImageAttachment[] },
+    mode: PlanMode, runId?: string, fresh?: boolean, edited?: ChatMessage) => Promise<boolean>;
+  run: (work: () => Promise<boolean | void>) => Promise<boolean>;
+  requireRepository: (repository: string) => Promise<void>;
+  repository: string;
+  repositoryBlocked: boolean;
+  repositoryError?: string | null;
+  isBootstrapReady: boolean;
+  plannerRunning: boolean;
+  active: boolean;
+  foregroundGeneration: RefObject<number>;
+  applyForegroundSnapshot: (snapshot: Snapshot, generation: number) => boolean;
+}
+
+/** Branch a durable turn and project the selected version into its owning conversation. */
+export function useConversationEdits({
+  state, routeType, selected, selectedMergerId, setSelectedMergerId, sessionEntries, effectiveMessages,
+  setSessionEntries, setGoal, setError, cancelEdit, handlePlanGoal, run, requireRepository, repository,
+  repositoryBlocked, repositoryError, isBootstrapReady, plannerRunning, active, foregroundGeneration, applyForegroundSnapshot,
+}: ConversationEditsOptions) {
+  const handleEditMessageSubmit = useCallback(async (targetMsg: ChatMessage, newText: string, selectedVersion?: number) => {
+    // Editing branches a durable Pi session before starting the replacement
+    // turn. Never branch before settings/bootstrap are ready, or the edited
+    // turn can be cut without a replacement ever being sent.
+    if (!isBootstrapReady) {
+      setError(t("正在加载后端设置，请稍后重试；若加载失败，请在侧边栏重试。"));
+      return false;
+    }
+    const generation = foregroundGeneration.current;
+    const isCurrent = () => generation === foregroundGeneration.current;
+    const requireEditRepository = async () => {
+      await requireRepository(state.config?.repository || repository);
+      return isCurrent();
+    };
+    const acceptNodeEdit = async (snapshot: Snapshot) => {
+      if (!applyForegroundSnapshot(snapshot, generation)) return false;
+      if (!snapshot.paused) return true;
+      const resumed = await runtimeService.control("resume_after_intervention", { runId: snapshot.runId });
+      return applyForegroundSnapshot(resumed, generation);
+    };
+    const reportEditError = (error: unknown) => {
+      if (isCurrent()) setError(String(error));
+      return false;
+    };
+    const cleanText = newText.trim();
+    if (!cleanText) return false;
+    if (repositoryBlocked) {
+      setError(repositoryError || t("正在确认项目绑定，请稍后重试。"));
+      return;
+    }
+    const currentMergerNode = selectedMergerNode(state.graph, state.mergers, selected, selectedMergerId);
+    const mergerExecutionById = targetMsg.executionId ? (state.mergers ?? []).find(m => m.id === targetMsg.executionId) : undefined;
+    const isMergerMessage = Boolean(
+      mergerExecutionById ||
+      (!targetMsg.executionId && currentMergerNode && (targetMsg.node === currentMergerNode || !targetMsg.node))
+    );
+
+    if (!isMergerMessage && (state.phase === "publishing" || state.phase === "merging" || state.phase === "publication_failed")) {
+      setError(t("发布期间不能修改消息，请等待发布结束或处理发布失败。"));
+      return false;
+    }
+
+    const parsedExisting = parseMessageAttachmentsAndText(targetMsg.text, targetMsg.files, targetMsg.images);
+    const cleanExisting = stripNodePrefix(parsedExisting.cleanText);
+    if (selectedVersion === undefined && cleanText === cleanExisting) {
+      cancelEdit();
+      return;
+    }
+
+    const attachmentPrefix = extractLeadingAttachmentPrefix(targetMsg.text);
+    const oldBackendText = prependAttachmentPrefix(attachmentPrefix, cleanExisting);
+    const backendGoal = prependAttachmentPrefix(attachmentPrefix, cleanText);
+
+    const isPlannerHistoryInitial = routeType === "graph" && !targetMsg.node &&
+      targetMsg.piMessageTimestamp === undefined && targetMsg.id.startsWith("planner-history-") &&
+      stripNodePrefix(targetMsg.text) === state.graph.originalGoal.trim();
+    const isInitialGoal = targetMsg.id === "msg-initial-goal" || isPlannerHistoryInitial || (!targetMsg.node && (
+      (sessionEntries.length > 0 && sessionEntries[0].id === targetMsg.id) ||
+      effectiveMessages[0]?.id === targetMsg.id
+    ));
+    if (plannerRunning && !targetMsg.node && routeType !== "serial") {
+      setError(t("请先停止或等待正在运行的 Planner 完成，再修改历史消息。"));
+      return false;
+    }
+
+    // Choosing an existing version activates that Pi tree branch. It must not
+    // be represented as another user edit, otherwise 2/2 would become 3/3.
+    if (selectedVersion !== undefined) {
+      const selectedVersionData = targetMsg.versions?.[selectedVersion];
+      if (!selectedVersionData || selectedVersion < 0 || selectedVersion >= (targetMsg.versions?.length ?? 0)) {
+        setError(t("无法定位要切换的对话版本，请重新加载对话后重试。"));
+        return false;
+      }
+      const selectedText = stripNodePrefix(selectedVersionData.text);
+      if (!selectedText) return false;
+
+      if (isMergerMessage) {
+        const mergerTargetNode = targetMsg.node && (targetMsg.node === "merger" || targetMsg.node.startsWith("merge:"))
+          ? targetMsg.node
+          : (mergerExecutionById?.node ?? currentMergerNode ?? "merger");
+        const targetMerger = mergerExecutionById
+          ?? (state.mergers ?? []).filter(m => m.node === mergerTargetNode).at(-1)
+          ?? (state.mergers ?? []).find(m => m.id === selectedMergerId);
+
+        if (!targetMerger) {
+          setError(t("无法定位这条消息对应的 Pi 会话。请重新加载对话后重试。"));
+          return false;
+        }
+        const running = targetMerger.status === "running";
+        if (!running && targetMerger.node !== "merger" && targetMerger.status !== "failed") {
+          setError(t("merger 已结束，只能查看执行记录"));
+          return false;
+        }
+        let selectedMessage: ChatMessage = withoutPlannerSteerIdentity({
+          ...targetMsg,
+          text: selectedText,
+          images: selectedVersionData.images,
+          currentVersionIndex: selectedVersion,
+          delivery: undefined,
+          executionId: undefined,
+        });
+        if (running) selectedMessage = newExecutionSteer(selectedMessage, targetMerger.id);
+        try {
+          if (!await requireEditRepository()) return false;
+          let snapshot = await runtimeService.control(running ? "steer" : "continue_merger", {
+            runId: state.runId,
+            node: targetMerger.node,
+            executionId: targetMerger.id,
+            instruction: selectedText,
+            images: selectedVersionData.images,
+            requestId: selectedMessage.steerRequestId,
+          });
+          if (snapshot.paused) snapshot = await runtimeService.control("resume_after_intervention", { runId: snapshot.runId });
+          if (!applyForegroundSnapshot(snapshot, generation)) return false;
+          const base = sessionEntries.length > 0 ? sessionEntries : effectiveMessages;
+          setSessionEntries(applySelectedVersionToEntries(
+            base, targetMsg, cleanExisting, selectedMessage, selectedVersionData.subsequentEntries, true
+          ));
+          const nextMerger = (snapshot.mergers ?? []).filter(item => item.node === targetMerger.node).at(-1);
+          if (nextMerger && nextMerger.id !== targetMerger.id) setSelectedMergerId(nextMerger.id);
+          cancelEdit();
+          return true;
+        } catch (error) {
+          return reportEditError(error);
+        }
+      }
+
+      const selectedNode = state.graph.nodes.find((item) => item.id === selected);
+      const selectedNodeName = targetMsg.node || (selectedNode ? selectedNode.id : (
+        routeType === "serial" && state.graph.nodes.length > 0 ? (state.graph.nodes[0]?.id || "task") : undefined
+      ));
+      const selectedExecutionId = selectedVersionData.executionId ||
+        (selectedNodeName ? executionIdForVersion(state, selectedNodeName, selectedText) : undefined);
+      const selectedExecution = selectedExecutionId
+        ? state.executions.find(item => item.id === selectedExecutionId)
+        : undefined;
+      const selectedMessage = withoutPlannerSteerIdentity({
+        ...targetMsg,
+        text: selectedText,
+        images: selectedVersionData.images,
+        currentVersionIndex: selectedVersion,
+      });
+      try {
+        if (!await requireEditRepository()) return false;
+        if (!selectedNodeName) {
+          if (routeType !== "graph" || !state.runId) throw new Error(t("当前没有可回退的 Planner 会话。"));
+          const snap = await runtimeService.editPlanner({ runId: state.runId,
+            oldText: selectedText, instruction: selectedText, versionIndex: selectedVersion });
+          if (!applyForegroundSnapshot(snap, generation)) return false;
+          if (isInitialGoal) {
+            setSessionEntries([selectedMessage]);
+            setGoal(selectedText);
+          } else {
+            setSessionEntries(prev => {
+              const index = prev.findIndex(entry => entry.id === targetMsg.id);
+              return index >= 0 ? prev.slice(0, index) : effectiveMessages.slice(0, 1);
+            });
+          }
+          await handlePlanGoal(selectedText, { images: selectedVersionData.images }, "graph", state.runId, false, selectedMessage);
+          return true;
+        }
+        if (!selectedExecution || selectedExecution.node !== selectedNodeName ||
+            !["completed", "failed", "paused", "running"].includes(selectedExecution.status)) {
+          throw new Error(t("无法定位这条消息对应的 Pi 会话。请重新加载对话后重试。"));
+        }
+        const previousEventSequence = state.events.at(-1)?.sequence ?? Number.NEGATIVE_INFINITY;
+        const preEditIds = new Set(sessionEntries.map(entry => entry.id));
+        const snap = await runtimeService.editNode({
+          runId: state.runId, node: selectedNodeName, executionId: selectedExecution.id,
+          oldText: selectedText, instruction: selectedText, images: selectedVersionData.images,
+          versionIndex: selectedVersion,
+        });
+        if (!await acceptNodeEdit(snap)) return false;
+        if (isInitialGoal) setGoal(selectedText);
+        setSessionEntries(prev => sessionEntriesAfterNodeEdit({
+          entries: prev,
+          snapshot: snap,
+          targetNode: selectedNodeName,
+          targetMsg,
+          updatedMsg: selectedMessage,
+          fallbackEntries: applySelectedVersionToEntries(
+            prev, targetMsg, cleanExisting, selectedMessage, selectedVersionData.subsequentEntries, false
+          ),
+          previousEventSequence,
+          preEditIds,
+        }));
+        cancelEdit();
+        return true;
+      } catch (error) {
+        return reportEditError(error);
+      }
+    }
+
+    if (isInitialGoal && routeType === "graph" && state.runId && state.planningId) {
+      try {
+        if (!await requireEditRepository()) return false;
+        const snap = await runtimeService.editPlanner({
+          runId: state.runId, oldText: oldBackendText, instruction: backendGoal,
+        });
+        if (!applyForegroundSnapshot(snap, generation)) return false;
+        const updated: ChatMessage = { ...targetMsg, text: backendGoal, files: parsedExisting.attachments, runId: state.runId,
+          versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, timestamp: Date.now() }]),
+            { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, timestamp: Date.now() }],
+          currentVersionIndex: (targetMsg.versions?.length ?? 1),
+        };
+        setSessionEntries([updated]);
+        setGoal(cleanText);
+        await handlePlanGoal(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, "graph", state.runId, false, updated);
+        return true;
+      } catch (error) { return reportEditError(error); }
+    }
+    if (!isInitialGoal && routeType === "graph" && state.runId && state.planningId && !targetMsg.node) {
+      const textIdx = findBranchTargetIndex(sessionEntries, targetMsg, cleanExisting);
+      const current = textIdx >= 0 ? sessionEntries[textIdx] : targetMsg;
+      const previous = textIdx >= 0
+        ? sessionEntries.slice(0, textIdx)
+        : (sessionEntries[0] ? [sessionEntries[0]] : []);
+      const previousEntry = previous[previous.length - 1];
+      const versions = [
+        ...(current.versions ?? [{ id: "v1", text: current.text, files: current.files, images: current.images, timestamp: current.timestamp || Date.now() }]),
+        { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: targetMsg.images, timestamp: Date.now(), subsequentEntries: [] },
+      ];
+      const updatedPlannerMessage: ChatMessage = withoutPlannerSteerIdentity({
+        ...current, id: current.id || targetMsg.id, parentId: previousEntry?.id ?? null,
+        text: backendGoal, files: parsedExisting.attachments, images: targetMsg.images, runId: state.runId,
+        piMessageTimestamp: undefined,
+        timestamp: Date.now(), versions, currentVersionIndex: versions.length - 1,
+      });
+      try {
+        if (!await requireEditRepository()) return false;
+        const snap = await runtimeService.editPlanner({
+          runId: state.runId, oldText: oldBackendText, instruction: backendGoal,
+          messageTimestamp: targetMsg.piMessageTimestamp,
+        });
+        if (!applyForegroundSnapshot(snap, generation)) return false;
+        const edit = snap.events.slice().reverse().find(event => event.type === "planner_conversation_edited");
+        const opening = targetMsg.piMessageTimestamp !== undefined && edit?.first_turn &&
+          edit.from_message_timestamp === targetMsg.piMessageTimestamp;
+        if (opening) {
+          updatedPlannerMessage.id = "msg-initial-goal";
+          updatedPlannerMessage.parentId = null;
+          setGoal(cleanText);
+        }
+        // For a follow-up, durable replay owns the replacement row.
+        setSessionEntries(opening ? [updatedPlannerMessage] : previous);
+        await handlePlanGoal(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, "graph", state.runId, false, updatedPlannerMessage);
+        return true;
+      } catch (error) { return reportEditError(error); }
+    }
+
+    if (isInitialGoal) {
+      // Serial's initial prompt is a Pi user turn too: branch before it in the
+      // existing Run instead of pretending a new unrelated Run is a tree edit.
+      if (routeType === "serial" && state.approved && state.graph.nodes.length > 0) {
+        const node = state.graph.nodes[0].id;
+        const first = nodeConversationExecutions(state, node)[0];
+        if (!first || !["completed", "failed", "paused"].includes(first.status)) {
+          setError(t("请等待当前执行结束后再修改初始消息。"));
+          return;
+        }
+        return run(async () => {
+          if (!await requireEditRepository()) return false;
+          const snap = await runtimeService.editNode({
+            runId: state.runId, node, executionId: first.id,
+            oldText: state.graph.originalGoal, instruction: backendGoal, images: targetMsg.images,
+          });
+          if (!await acceptNodeEdit(snap)) return false;
+          setGoal(cleanText);
+          setSessionEntries([{ ...targetMsg, id: "msg-initial-goal", node: undefined, text: backendGoal, files: parsedExisting.attachments,
+            versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, images: targetMsg.images, timestamp: Date.now() }]),
+              { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: targetMsg.images, timestamp: Date.now() }],
+            currentVersionIndex: (targetMsg.versions?.length ?? 1),
+          }]);
+          cancelEdit();
+          return true;
+        });
+      }
+      cancelEdit();
+
+      if (state.runId && active) {
+        try {
+          await runtimeService.control("stop", { runId: state.runId });
+        } catch (error) { return reportEditError(error); }
+        if (!isCurrent()) return false;
+      }
+
+      const currentInitial = sessionEntries[0] || targetMsg;
+      const initialVersion: ChatMessageVersion = {
+        id: "v1",
+        text: currentInitial.text,
+        files: currentInitial.files,
+        images: currentInitial.images,
+        timestamp: currentInitial.timestamp || Date.now(),
+        subsequentEntries: sessionEntries.slice(1),
+      };
+      const newVersion: ChatMessageVersion = {
+        id: `v${Date.now()}`,
+        text: backendGoal,
+        files: parsedExisting.attachments,
+        images: targetMsg.images,
+        timestamp: Date.now(),
+        subsequentEntries: [],
+      };
+      const versions = [...(currentInitial.versions || [initialVersion]), newVersion];
+
+      const updatedInitialMsg: ChatMessage = {
+        id: "msg-initial-goal",
+        parentId: null,
+        role: "user",
+        text: backendGoal,
+        files: parsedExisting.attachments,
+        images: targetMsg.images,
+        timestamp: Date.now(),
+        versions,
+        currentVersionIndex: versions.length - 1,
+      };
+
+      setSessionEntries([updatedInitialMsg]);
+      setGoal(cleanText);
+
+      await handlePlanGoal(
+        backendGoal,
+        { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images },
+        routeType === "graph" ? "graph" : "serial",
+        undefined,
+        true
+      );
+      return;
+    }
+
+    if (isMergerMessage) {
+      const mergerTargetNode = targetMsg.node && (targetMsg.node === "merger" || targetMsg.node.startsWith("merge:"))
+        ? targetMsg.node
+        : (mergerExecutionById?.node ?? currentMergerNode ?? "merger");
+      const targetMerger = mergerExecutionById
+        ?? (state.mergers ?? []).filter(m => m.node === mergerTargetNode).at(-1)
+        ?? (state.mergers ?? []).find(m => m.id === selectedMergerId);
+
+      if (!targetMerger) {
+        setError(t("无法定位这条消息对应的 Pi 会话。请重新加载对话后重试。"));
+        return false;
+      }
+      const running = targetMerger.status === "running";
+      if (!running && targetMerger.node !== "merger" && targetMerger.status !== "failed") {
+        setError(t("merger 已结束，只能查看执行记录"));
+        cancelEdit();
+        return false;
+      }
+
+      const baseEntries = sessionEntries.length > 0 ? sessionEntries : effectiveMessages;
+      const requestId = running ? createUuid() : undefined;
+      const { rolledBackEntries } = branchEditedMessageEntries(
+        baseEntries, targetMsg, cleanExisting, backendGoal, parsedExisting.attachments,
+        msg => running ? newExecutionSteer(msg, targetMerger.id, requestId) : withoutPlannerSteerIdentity({
+          ...msg, delivery: undefined, executionId: undefined,
+        })
+      );
+
+      return run(async () => {
+        try {
+          if (!await requireEditRepository()) return false;
+          let snapshot = await runtimeService.control(running ? "steer" : "continue_merger", {
+            runId: state.runId,
+            node: targetMerger.node,
+            executionId: targetMerger.id,
+            instruction: backendGoal,
+            images: targetMsg.images,
+            requestId,
+          });
+          if (snapshot.paused) snapshot = await runtimeService.control("resume_after_intervention", { runId: snapshot.runId });
+          if (!applyForegroundSnapshot(snapshot, generation)) return false;
+          setSessionEntries(rolledBackEntries);
+          const nextMerger = (snapshot.mergers ?? []).filter(item => item.node === targetMerger.node).at(-1);
+          if (nextMerger && nextMerger.id !== targetMerger.id) setSelectedMergerId(nextMerger.id);
+          cancelEdit();
+          return true;
+        } catch (error) {
+          return reportEditError(error);
+        }
+      });
+    }
+
+    const { updatedMsg, rolledBackEntries, previousEntries } = branchEditedMessageEntries(
+      sessionEntries,
+      targetMsg,
+      cleanExisting,
+      backendGoal,
+      parsedExisting.attachments,
+      msg => withoutPlannerSteerIdentity({
+        ...msg,
+        delivery: state.nodes[targetMsg.node || selected]?.status === "completed" ? undefined : msg.delivery,
+      })
+    );
+
+    const selectedNode = state.graph.nodes.find((item) => item.id === selected);
+    const targetNodeName = targetMsg.node || (selectedNode ? selectedNode.id : (
+      routeType === "serial" && state.graph.nodes.length > 0 ? (state.graph.nodes[0]?.id || "task") : undefined
+    ));
+
+    if (!targetNodeName) {
+      if (routeType !== "graph" || !state.runId) {
+        setError(t("当前没有可回退的 Planner 会话。"));
+        return false;
+      }
+      try {
+        if (!await requireEditRepository()) return false;
+        const snap = await runtimeService.editPlanner({ runId: state.runId,
+          oldText: oldBackendText, instruction: backendGoal });
+        if (!applyForegroundSnapshot(snap, generation)) return false;
+        setSessionEntries([...previousEntries, updatedMsg]);
+        await handlePlanGoal(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, "graph", state.runId, false, updatedMsg);
+        return true;
+      } catch (error) { return reportEditError(error); }
+    }
+    {
+      const eventSequence = targetMsg.id.startsWith("event-")
+        ? Number(targetMsg.id.slice("event-".length)) : NaN;
+      const sourceEvent = Number.isInteger(eventSequence)
+        ? state.events.find((event) => event.sequence === eventSequence)
+        : undefined;
+      const resolvedExecutionId = sourceEvent
+        ? executionIdForMessage(state, sourceEvent) ?? targetMsg.executionId
+        : targetMsg.executionId ?? executionIdForVersion(state, targetNodeName, cleanExisting);
+      const execution = state.executions.find((item) => item.id === resolvedExecutionId);
+      if (!execution || execution.node !== targetNodeName ||
+          !["completed", "failed", "paused", "running"].includes(execution.status) ||
+          (state.supersededExecutionIds?.includes(execution.id) && targetMsg.userTurnOffset === undefined &&
+            !nodeConversationExecutions(state, targetNodeName).some(item => item.id === execution.id && item.historyEndOffset !== undefined))) {
+        setError(t("无法定位这条消息对应的 Pi 会话。请重新加载对话后重试。"));
+        return false;
+      }
+      const previousEventSequence = state.events.at(-1)?.sequence ?? Number.NEGATIVE_INFINITY;
+      const preEditIds = new Set(sessionEntries.map(entry => entry.id));
+      const dropTargetNodeEntries = targetMsg.userTurnOffset !== undefined || targetMsg.id === `task-${targetNodeName}`;
+      return run(async () => {
+        if (!await requireEditRepository()) return false;
+        const snap = await runtimeService.editNode({
+          runId: state.runId, node: targetNodeName, executionId: execution.id,
+          oldText: oldBackendText, instruction: backendGoal, images: targetMsg.images,
+          userTurnOffset: targetMsg.userTurnOffset,
+        });
+        if (!await acceptNodeEdit(snap)) return false;
+        // Cursor edits are projected from durable events and retained log
+        // prefixes, never from a text-matched optimistic version of that row.
+        setSessionEntries(prev => sessionEntriesAfterNodeEdit({
+          entries: prev,
+          snapshot: snap,
+          targetNode: targetNodeName,
+          targetMsg,
+          updatedMsg,
+          fallbackEntries: rolledBackEntries,
+          previousEventSequence,
+          preEditIds,
+          dropTargetNodeEntries,
+        }));
+        cancelEdit();
+        return true;
+      });
+    }
+  }, [
+    repositoryBlocked, repositoryError, state, sessionEntries, effectiveMessages, routeType, selected,
+    selectedMergerId, plannerRunning, isBootstrapReady, active, repository, handlePlanGoal, requireRepository,
+    applyForegroundSnapshot, run, foregroundGeneration, cancelEdit, setGoal, setError, setSessionEntries, setSelectedMergerId,
+  ]);
+
+  const handleSwitchMessageVersion = useCallback((message: ChatMessage, index: number) => {
+    const version = message.versions?.[index];
+    if (!version || index === message.currentVersionIndex) return;
+    const execution = version.executionId
+      ? (state.executions.find(item => item.id === version.executionId)
+         ?? (state.mergers ?? []).find(item => item.id === version.executionId))
+      : undefined;
+    void handleEditMessageSubmit({ ...message, images: version.images,
+      executionId: execution?.id ?? message.executionId }, version.text, index);
+  }, [handleEditMessageSubmit, state.executions, state.mergers]);
+
+  return { handleEditMessageSubmit, handleSwitchMessageVersion };
+}

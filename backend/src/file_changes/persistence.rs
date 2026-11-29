@@ -7,7 +7,8 @@ use std::sync::{Arc, Weak};
 pub(super) struct CacheSnapshot {
     executions: BTreeMap<String, Vec<FileChangeSummary>>,
     planning: BTreeMap<String, FileChangeSummary>,
-    direct_baselines: BTreeMap<String, Option<String>>,
+    direct_baselines: BTreeMap<String, Option<DirectBaseline>>,
+    direct_previews: BTreeMap<String, Arc<direct_preview::Previews>>,
     publication: Option<FileChangeSummary>,
 }
 
@@ -51,6 +52,9 @@ impl CacheSnapshot {
                 captured.direct_baselines.insert(id.clone(), needs_base.then(|| base.clone()));
             }
         }
+        if let Some(previews) = cache.direct_previews.for_run(run) {
+            captured.direct_previews.extend(previews.iter().map(|(id, previews)| (id.clone(), Arc::clone(previews))));
+        }
         captured.publication = cache.publication_changes.get(run).cloned();
         captured
     }
@@ -76,6 +80,9 @@ impl CacheSnapshot {
                 merged.direct_baselines.remove(&id);
             }
         }
+        for (id, previews) in self.direct_previews {
+            merged.direct_previews.entry(id).or_insert_with(|| (*previews).clone());
+        }
         if self.publication.is_some() {
             merged.publication = self.publication;
         }
@@ -88,6 +95,7 @@ impl PersistedRunChanges {
         !self.executions.is_empty()
             || !self.planning.is_empty()
             || !self.direct_baselines.is_empty()
+            || !self.direct_previews.is_empty()
             || self.publication.is_some()
     }
 }

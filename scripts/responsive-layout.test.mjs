@@ -304,9 +304,9 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     assert.equal(await page.locator(".graph-pane").isVisible(), false);
     assert.equal(await page.locator(".graph-canvas .react-flow__node").first().isVisible(), false,
       "React Flow's inline node visibility cannot expose the hidden graph");
-    assert.equal(Math.round((await page.locator(".sidebar").boundingBox()).width), 260,
-      "expanded sidebar keeps its 260px width at 900px instead of shrinking early");
-    assert.ok((await page.locator(".conversation-pane").boundingBox()).width > 600);
+    assert.equal(Math.round((await page.locator(".sidebar").boundingBox()).width), 269,
+      "expanded sidebar keeps its 269px minimum width at 900px");
+    assert.ok((await page.locator(".conversation-pane").boundingBox()).width > 580);
     assert.ok((await page.locator(".pane-bottom-chat .prompt-box-container").boundingBox()).width < 680,
       "composer narrows to fit the 900px single-pane conversation");
     await expectConversationCentered(page, "single-pane layout");
@@ -425,9 +425,9 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       position: getComputedStyle(document.querySelector(".sidebar")).position,
       sidebar: Math.round(document.querySelector(".sidebar").getBoundingClientRect().width),
       main: document.querySelector(".main").getBoundingClientRect().width,
-    })), { message: "overlay sidebar expands to 260px" }).toMatchObject({
+    })), { message: "overlay sidebar expands to 269px" }).toMatchObject({
       position: "absolute",
-      sidebar: 260,
+      sidebar: 269,
     });
     const overlayMain = await page.locator(".main").evaluate(element => element.getBoundingClientRect().width);
     assert.ok(overlayMain >= mainWidth, "opening the overlay must not squeeze the workspace");

@@ -326,7 +326,7 @@ export function highlightDiffLines(path: string, lines: FileDiffLine[], texts: s
   for (let i = 0; i < lines.length; i++) {
     const kind = lines[i].kind;
     const text = texts[i];
-    if (kind === "hunk") {
+    if (kind === "hunk" || kind === "note") {
       places[i] = null;
     } else if (kind === "context") {
       oldParts.push(text);

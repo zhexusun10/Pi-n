@@ -27,6 +27,7 @@ use std::{
 
 pub mod composer;
 mod context_stats;
+mod file_evidence;
 pub(crate) mod feedback_input;
 mod output_buffer;
 mod source_write_gate;
@@ -1646,7 +1647,7 @@ fn run_pi_with_timeout(
         parked,
     };
     let outcome = run_turn(
-        request.role,
+        &request,
         rpc_agent,
         rpc_agent && !cfg!(feature = "fixture"),
         resuming_existing_session,
@@ -1795,7 +1796,7 @@ fn source_write_tracker(request: &PiRequest<'_>) -> Option<source_write_gate::So
 
 #[allow(clippy::too_many_arguments)]
 fn run_turn(
-    _role: PiRole,
+    request: &PiRequest<'_>,
     rpc_agent: bool,
     report_context: bool,
     resuming_existing_session: bool,
@@ -1819,6 +1820,8 @@ fn run_turn(
     let mut timed_out = false;
     let mut agent_ended = None::<Instant>;
     let mut first_output_ms = None;
+    let mut file_evidence = (rpc_agent && is_source_native_agent(request))
+        .then(|| file_evidence::EvidenceBridge::new(request.cwd.to_owned()));
     let mut tool_output = tool_output::ToolOutputProjection::default();
     let mut output_buffer = output_buffer::OutputBuffer::default();
     let mut context_stats = context_stats::ContextStats::new(report_context);
@@ -1923,6 +1926,9 @@ fn run_turn(
                     }
                 }
                 if let Some(current) = event.as_ref() {
+                    if file_evidence::handle_request(file_evidence.as_mut(), current, channels.rpc_sender.as_ref()) {
+                        continue;
+                    }
                     if let Some(response) =
                         context_stats.response(current, channels.rpc_sender.as_ref())
                     {
@@ -2098,6 +2104,13 @@ fn run_turn(
                 // outbound display log is projected; Pi's session/tool context
                 // is untouched and old persisted byte ranges are not rewritten.
                 if let Some(event) = event.as_mut() {
+                    if let Some(object) = event.as_object_mut() {
+                        object.remove(crate::file_changes::operations::FIELD);
+                        object.remove(crate::file_changes::operations::INCOMPLETE);
+                    }
+                    if let Some(bridge) = file_evidence.as_mut() {
+                        bridge.insert_result(event);
+                    }
                     feedback_input::project_event(event);
                     if !tool_output.project(event) {
                         continue;
@@ -2482,7 +2495,7 @@ fn run_resumed(
     let started = Instant::now();
     let mut rpc_guard = Some(rpc_guard);
     let outcome = match run_turn(
-        request.role,
+        request,
         true,
         true,
         true,
@@ -3035,6 +3048,50 @@ print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[
         .unwrap();
         assert!(claim_warm_node(&config, &repository, &session_dir, &session_id).is_none());
         invalidate_warm_node();
+    }
+
+    #[cfg(feature = "fixture")]
+    #[test]
+    fn tool_file_evidence_uses_the_rpc_stream_without_forwarding_internal_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("file-evidence-rpc.py");
+        fs::write(&script, r#"import json, sys
+from pathlib import Path
+
+def emit(**event): print(json.dumps(event), flush=True)
+
+def observe(phase):
+    emit(type='extension_ui_request', method='confirm', title='pi-n:tool-file-evidence:v1',
+         id=phase, message=json.dumps({'phase':phase,'id':'tool','tool':'bash','args':args}))
+    assert json.loads(sys.stdin.readline()) == {'type':'extension_ui_response','confirmed':True,'id':phase}
+
+prompt = json.loads(sys.stdin.readline())
+emit(type='response', id=prompt['id'], success=True)
+args = {'command':'echo new >> file.txt'}
+observe('begin')
+Path('file.txt').write_text('old\nnew\n', encoding='utf-8')
+observe('finish')
+emit(type='tool_execution_end', toolCallId='tool', toolName='bash')
+emit(type='message_end', message={'role':'assistant','content':[{'type':'text','text':'Done'}]})
+emit(type='agent_settled')
+sys.stdin.read()
+"#).unwrap();
+        fs::write(temp.path().join("file.txt"), "old\n").unwrap();
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "repository": temp.path(), "model": "mock/model", "piCommand": test_python(),
+            "piArgs": ["-u", script.to_str().unwrap()],
+        })).unwrap();
+        let mut output = String::new();
+        run_pi(PiRequest {
+            role: PiRole::NodeAgent, config: &config, cwd: temp.path(), task: "test",
+            session_dir: &temp.path().join("session"), extension: None, tools: None,
+            session_id: None, extra_args: vec![], system_prompt: None, images: None,
+            environment: vec![("PI_N_TEST_NODE_RPC", "1".into()), ("PI_N_AGENT_KIND", "serial".into())],
+        }, |line| output.push_str(&line)).unwrap();
+        assert!(!output.contains("extension_ui_request"));
+        let root = temp.path().to_str().unwrap();
+        let summary = crate::file_changes::parse_jsonl_file_changes(&output, "worker", "exec", root, root, false);
+        assert_eq!((summary.total_files, summary.total_additions), (1, 1));
     }
 
     #[cfg(feature = "fixture")]

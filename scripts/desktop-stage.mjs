@@ -2,7 +2,7 @@
 // and matching pinned Node.js runtime into `src-tauri/resources/` for Tauri v2
 // desktop bundling (macOS arm64/x64 and Windows x64).
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { sha256File } from './sha256-file.mjs';
 import {
   chmodSync,
   cpSync,
@@ -100,9 +100,7 @@ export function hostTargetMatches(target, platform = process.platform, arch = pr
   return target.platform === platform && target.arch === arch;
 }
 
-export function sha256File(filePath) {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
-}
+export { sha256File };
 
 export function assertMinimumNodeVersion(versionText, minMajor = 22, minMinor = 19) {
   const cleaned = versionText.trim().replace(/^v/i, '');

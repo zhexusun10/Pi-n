@@ -2,18 +2,15 @@ import { t, localizeError } from "./i18n";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AlertTriangle, X } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-
 import {
-  defaultConfig, emptyGraph, emptySnapshot, normalizeMaxFeedback, normalizeMaxParallel,
-  type Config, type Graph, type HostPreflight, type ManualNodeRequest, type PinDotColor, type ProjectItem, type WorkspaceDirectory,
-  type Snapshot, type PlanRouteType,
-  type RuntimeActivity,
-  type PlanningSummary, type PlanMode, type ChatMessage,
-  type ImageAttachment, type FileAttachment, type ChatMessageVersion,
-  type ConversationModelConfig, type OpenWorkspaceFileRequest, type RoleModelConfig
+  defaultConfig, emptyGraph, emptySnapshot, normalizeMaxFeedback, normalizeMaxParallel, type Config,
+  type Graph, type HostPreflight, type ManualNodeRequest, type PinDotColor, type ProjectItem, type
+  WorkspaceDirectory, type Snapshot, type PlanRouteType, type RuntimeActivity, type PlanningSummary,
+  type PlanMode, type ChatMessage, type ImageAttachment, type FileAttachment, type
+  ConversationModelConfig, type OpenWorkspaceFileRequest,
 } from "./types";
 import { parseMessageAttachmentsAndText } from "./utils/attachmentUtils";
-import { extractLeadingAttachmentPrefix, prependAttachmentPrefix, stripManagedAttachmentMentions, truncateRunLabel } from "./utils/attachmentPath";
+import { stripManagedAttachmentMentions, truncateRunLabel } from "./utils/attachmentPath";
 import { tokens } from "./tokens";
 import { RunNotFoundError, runtimeService } from "./services/runtime";
 import {
@@ -22,11 +19,7 @@ import {
   type GitBootstrapStatus,
 } from "./services/gitBootstrap";
 import {
-  DesktopBackendError,
-  getDesktopBackendState,
-  invalidateBackendBaseUrl,
-  isTauriDesktop,
-  resolveBackendBaseUrl,
+  DesktopBackendError, getDesktopBackendState, invalidateBackendBaseUrl, resolveBackendBaseUrl,
   subscribeDesktopBackendState,
 } from "./services/apiBase";
 import { DesktopTitlebar, useDesktopTitlebar } from "./components/layout/DesktopTitlebar";
@@ -39,16 +32,10 @@ import { applyModelConfig, modelRoles, planningModelRoles, providerIdForModel, r
 import { useRepositoryStatus } from "./hooks/useRepositoryStatus";
 import { useConfigPersistence } from "./hooks/useConfigPersistence";
 import { deduceRouteType } from "./services/executionRoute";
-import { loadWorkbench, preloadWorkbench } from "./services/workbenchLoader";
 import { createPlanningRecovery, hasCurrentPlanningRun, planningRecoveryDelay, recoveredPlanningForDisplay, runningPlanningFromSnapshot } from "./services/planningRecovery";
-import {
-  applySelectedVersionToEntries, branchEditedMessageEntries, executionIdForMessage,
-  executionIdForVersion, findBranchTargetIndex, nodeConversationExecutions,
-  sessionEntriesAfterNodeEdit, stripNodePrefix,
-} from "./services/conversationBranch";
 import { closeThinkingItems, splitThinkingTagDelta } from "./services/thinkingTranscript";
 import { plannerContentSteerId } from "./services/plannerText";
-import { newExecutionSteer, plannerSteerOwner, withoutPlannerSteerIdentity } from "./services/plannerSteers";
+import { plannerSteerOwner } from "./services/plannerSteers";
 import {
   appendPlannerError,
   applyPlannerAssistantMessageEnd, applyPlannerEdgeEditsToState, applyPlannerNodeEditsToState, applyPlannerExtensionError,
@@ -63,7 +50,6 @@ import { useConversationTranscriptCache } from "./hooks/useConversationTranscrip
 import { useFrameBatchedState } from "./hooks/useFrameBatchedState";
 import { useStableCallback } from "./hooks/useStableCallback";
 import { resetPresentedCardIds } from "./services/cardAnimations";
-
 import { graphEdgeId, useGraphElements } from "./hooks/useGraphElements";
 import { selectedMergerNode } from "./lib/graphNodeIdentity";
 import type { ConversationSearchMatch } from "./services/apiContract.generated";
@@ -78,7 +64,6 @@ import { useAppUpdater } from "./hooks/useAppUpdater";
 import { Sidebar } from "./components/layout/Sidebar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import {
-  bindRunToWorkspace,
   normalizeWorkspacePath,
   orderProjects,
   pinRunInWorkspace,
@@ -92,22 +77,18 @@ import {
   workspaceKey,
 } from "./services/workspaceConversations";
 import { landingDraftKey, loadLandingDraft, saveLandingDraft, clearLandingDraft } from "./services/landingDraft";
-import { applyAccentColor, useAccentColor, useCompletionNotifications, useCompletionNotificationSound, useLandingBackground } from "./services/displayPreferences";
-import {
-  formatNotificationBody,
-  isCompletionNotificationPhase,
-  isWindowUnfocused,
-  requestBrowserNotificationPermission,
-  resolveFinalAgentOutput,
-  sendCompletionNotification,
-  subscribeDesktopNotificationClicks,
-} from "./services/completionNotifications";
+import { applyAccentColor, useAccentColor, useCompletionNotifications, useLandingBackground } from "./services/displayPreferences";
+import { requestBrowserNotificationPermission, subscribeDesktopNotificationClicks } from "./services/completionNotifications";
 import { STORAGE_KEYS, readStorageJson, readStorageString, writeStorageJson, writeStorageString } from "./services/appStorage";
 import { LandingView } from "./components/views/LandingView";
 import { FloatingPathsBackground } from "./components/ui/floating-paths";
 import { WorkspaceTerminalHost } from "./components/terminal/WorkspaceTerminalHost";
 import { WorkspaceTerminalContext, useWorkspaceTerminals } from "./hooks/useWorkspaceTerminals";
+import { useWorkspaceRunIndex } from "./hooks/useWorkspaceRunIndex";
 import type { ConfirmModalState } from "./components/modals/ConfirmModal";
+import { useConversationEdits } from "./hooks/useConversationEdits";
+import { useRunCompletionNotifications } from "./hooks/useRunCompletionNotifications";
+import { useWorkbenchLoading } from "./hooks/useWorkbenchLoading";
 
 const ApprovalModal = lazy(() => import("./components/modals/ApprovalModal"));
 const ConfirmModal = lazy(() =>
@@ -117,9 +98,6 @@ const SettingsModal = lazy(() => import("./components/modals/SettingsModal"));
 const EditorModal = lazy(() => import("./components/modals/EditorModal"));
 const SearchModal = lazy(() => import("./components/modals/SearchModal"));
 
-type WorkbenchComponent = typeof import("./components/views/AppGraphWorkbench").AppGraphWorkbench;
-type WorkbenchLoadKind = "initial" | "navigation";
-const WORKBENCH_LOAD_NOTICE_DELAY_MS = 500;
 
 // A conversation without an explicit override keeps the model composition it
 // was created with. Snapshots always describe their own Run, never whichever
@@ -140,9 +118,6 @@ export default function App() {
   const landingBackground = useLandingBackground();
   const accentColor = useAccentColor();
   const completionNotifications = useCompletionNotifications();
-  const completionNotificationSound = useCompletionNotificationSound();
-  const completionNotificationSoundRef = useRef(completionNotificationSound);
-  completionNotificationSoundRef.current = completionNotificationSound;
   const openNotificationRunRef = useRef<(runId: string) => void>(() => {});
   useEffect(() => {
     applyAccentColor(accentColor);
@@ -247,14 +222,11 @@ export default function App() {
   useEffect(() => () => historyPrefetchRef.current?.abort(), []);
   const busyOperations = useRef(0);
   const [loadingRunId, setLoadingRunId] = useState<string | null>(null);
-  // Wait for the backend's data-directory identity and authoritative index.
-  const [workspaceRuns, setWorkspaceRuns] = useState<Record<string, string[]>>({});
   const [archivedRunIds, setArchivedRunIds] = useState<string[]>(() => readStorageJson(STORAGE_KEYS.archivedRuns) ?? []);
   const archivedRunIdSet = useMemo(() => new Set(archivedRunIds), [archivedRunIds]);
   const [pinnedRuns, setPinnedRuns] = useState<Record<string, PinDotColor>>(() => readStorageJson(STORAGE_KEYS.pinnedRuns) ?? {});
   const pinnedRunsRef = useRef(pinnedRuns);
   pinnedRunsRef.current = pinnedRuns;
-  const workspaceRunOrderRef = useRef<Record<string, string[]>>({});
   const [openedProjectSeq, setOpenedProjectSeq] = useState(0);
   // Current cache IDs only suppress re-entry motion after the index validates a
   // card; they never render a card or trigger a history read before bootstrap.
@@ -282,6 +254,8 @@ export default function App() {
   const [runLabels, setRunLabels] = useState<Record<string, string>>({});
   const [runModes, setRunModes] = useState<Record<string, PlanMode>>({});
   const deletedRunIdsRef = useRef(new Set<string>());
+  const { workspaceRuns, setWorkspaceRuns, workspaceRunOrderRef, syncWorkspaceRunOrder, recordRunToWorkspace } =
+    useWorkspaceRunIndex(pinnedRunsRef, deletedRunIdsRef);
 
   const [recentlyAddedEdgeIds, setRecentlyAddedEdgeIds] = useState<Set<string>>(new Set());
   // Newly created topology nodes keep a short-lived entrance class, mirroring
@@ -341,163 +315,10 @@ export default function App() {
     syncRunLabelFromSnapshot(snapshot);
   }, [observeRunSnapshot, syncRunLabelFromSnapshot]);
 
-  const prevRunWorkingRef = useRef(new Map<string, boolean>());
-  const runLabelsRef = useRef(runLabels);
-  runLabelsRef.current = runLabels;
-  const viewedSnapshotRef = useRef(state);
-  viewedSnapshotRef.current = state;
-
-  useEffect(() => {
-    const prevMap = prevRunWorkingRef.current;
-    const completedRuns: Array<{ runId: string; phase: string }> = [];
-
-    for (const [runId, indicator] of Object.entries(runIndicators)) {
-      if (!runId || runId.startsWith("pending-")) continue;
-      const wasWorking = prevMap.get(runId) === true;
-      const nowWorking = Boolean(indicator.working);
-      prevMap.set(runId, nowWorking);
-      if (wasWorking && !nowWorking) {
-        completedRuns.push({ runId, phase: indicator.phase });
-      }
-    }
-    for (const existingId of prevMap.keys()) {
-      if (!(existingId in runIndicators)) {
-        prevMap.delete(existingId);
-      }
-    }
-
-    if (!completionNotifications || completedRuns.length === 0) return;
-    // In browser mode, skip output reads immediately while the tab is focused.
-    // In Tauri desktop, the native Rust command checks authoritative OS focus.
-    if (!isTauriDesktop() && !isWindowUnfocused()) return;
-
-    for (const { runId, phase } of completedRuns) {
-      if (deletedRunIdsRef.current.has(runId)) continue;
-      const cached =
-        latestSnapshotsRef.current.get(runId)
-        ?? (viewedSnapshotRef.current.runId === runId ? viewedSnapshotRef.current : null)
-        ?? null;
-      if (!isCompletionNotificationPhase(phase, cached)) continue;
-
-      void (async () => {
-        try {
-          let snapshot = cached;
-          if (!snapshot || snapshot.phase !== phase || runHasLiveWork(snapshot.phase, snapshot)) {
-            const fresh = await runtimeService.snapshotForRun(runId).catch(() => null);
-            if (fresh && !deletedRunIdsRef.current.has(runId)) {
-              rememberLatestSnapshot(fresh);
-              snapshot = fresh;
-            }
-          }
-          const effectivePhase = snapshot?.phase ?? phase;
-          if (!isCompletionNotificationPhase(effectivePhase, snapshot)) return;
-          const finalOutput = await resolveFinalAgentOutput(runId, snapshot);
-          const fallbackBody = effectivePhase === "awaiting_approval"
-            ? t("方案已生成，等待确认。")
-            : t("对话已完成");
-          const rawTitle =
-            runLabelsRef.current[runId]
-            || snapshot?.title
-            || snapshot?.graph?.originalGoal
-            || "Pi^n";
-          const title = formatNotificationBody(rawTitle, 80) || "Pi^n";
-          await sendCompletionNotification({
-            title,
-            body: finalOutput || fallbackBody,
-            runId,
-            sound: completionNotificationSoundRef.current,
-            onClick: (clickedRunId) => {
-              if (clickedRunId) openNotificationRunRef.current(clickedRunId);
-            },
-          });
-        } catch (error) {
-          console.warn("Failed to deliver completion notification:", runId, error);
-        }
-      })();
-    }
-  }, [runIndicators, completionNotifications, rememberLatestSnapshot]);
-
-  const activeNotificationRunIdsKey = useMemo(
-    () => Object.entries(runIndicators)
-      .filter(([id, indicator]) => indicator.working && !!id && !id.startsWith("pending-"))
-      .map(([id]) => id)
-      .sort()
-      .join("\u0000"),
-    [runIndicators],
-  );
-
-  // Regular snapshot polling and SSE pause while the document is hidden
-  // (e.g. macOS window hidden on close, minimized, or another Space). While
-  // completion notifications are enabled and a conversation is still working,
-  // check only those active runs on a light cadence so completions still fire.
-  useEffect(() => {
-    if (!completionNotifications || !isBootstrapReady || !activeNotificationRunIdsKey) return;
-    if (typeof document === "undefined") return;
-    const ids = activeNotificationRunIdsKey.split("\u0000");
-    const versions = new Map<string, string>();
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let inFlight = false;
-    const controller = new AbortController();
-
-    const clearTimer = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
-
-    const pollOnce = async () => {
-      if (cancelled || !document.hidden || inFlight) return;
-      inFlight = true;
-      try {
-        for (const id of ids) {
-          if (cancelled || !document.hidden) break;
-          try {
-            const response = await runtimeService.snapshotIfChanged(
-              versions.get(id) ?? null,
-              controller.signal,
-              id,
-            );
-            if (!cancelled && response.version) {
-              versions.set(id, response.version);
-            }
-            if (!cancelled && response.snapshot?.runId === id) {
-              observePolledSnapshot(response.snapshot);
-            }
-          } catch {
-            // Transient failures retry on the next hidden poll tick.
-          }
-        }
-      } finally {
-        inFlight = false;
-        if (!cancelled && document.hidden) {
-          timer = setTimeout(() => { void pollOnce(); }, 2500);
-        }
-      }
-    };
-
-    const onVisibilityChange = () => {
-      if (document.hidden) {
-        clearTimer();
-        timer = setTimeout(() => { void pollOnce(); }, 2500);
-      } else {
-        clearTimer();
-      }
-    };
-
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    if (document.hidden) {
-      timer = setTimeout(() => { void pollOnce(); }, 2500);
-    }
-
-    return () => {
-      cancelled = true;
-      clearTimer();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      controller.abort();
-    };
-  }, [completionNotifications, isBootstrapReady, activeNotificationRunIdsKey, observePolledSnapshot]);
+  const activeWorkingRunIds = useRunCompletionNotifications({
+    state, runLabels, runIndicators, completionNotifications, isBootstrapReady, deletedRunIdsRef,
+    latestSnapshotsRef, rememberLatestSnapshot, openNotificationRunRef, observePolledSnapshot,
+  });
   const allRunIdsKey = useMemo(
     () => [...new Set(Object.values(workspaceRuns).flat().filter(id => !!id && !id.startsWith("pending-")))].sort().join("\u0000"),
     [workspaceRuns],
@@ -537,44 +358,12 @@ export default function App() {
     if (summary) setSelected("");
   }));
 
-  const syncWorkspaceRunOrder = (owner: string, ids: readonly string[], force = false) => {
-    if (!owner) return;
-    const previous = workspaceRunOrderRef.current[owner];
-    if (!force && !previous) return;
-    const durable = ids.filter(id => !id.startsWith("pending-"));
-    if (previous?.length === durable.length && previous.every((id, idx) => id === durable[idx])) return;
-    const next = { ...workspaceRunOrderRef.current, [owner]: durable };
-    workspaceRunOrderRef.current = next;
-    writeStorageJson(STORAGE_KEYS.workspaceRunOrder, next);
-  };
-
-  const recordRunToWorkspace = (runId: string, repo: string) => {
-    if (deletedRunIdsRef.current.has(runId)) return;
-    const pinnedSet = new Set(Object.keys(pinnedRunsRef.current));
-    setWorkspaceRuns((prev) => {
-      const updated = bindRunToWorkspace(prev, runId, repo, undefined, pinnedSet);
-      if (updated === prev) return prev;
-      writeStorageJson(STORAGE_KEYS.workspaceRuns, updated);
-      const owner = workspaceKey(repo);
-      if (owner && updated[owner]) syncWorkspaceRunOrder(owner, updated[owner]);
-      return updated;
-    });
-  };
-
   const replaceProvisionalRunId = (oldId: string, newId: string, label: string, repository: string) => {
     transferLocalWork(oldId, newId);
     // Keep the sidebar card keyed by the provisional ID so adopting the durable
     // Run ID reuses the same node instead of replaying its entrance/exit.
     setRunCardKeys((prev) => (prev[newId] === oldId ? prev : { ...prev, [newId]: oldId }));
-    const pinnedSet = new Set(Object.keys(pinnedRunsRef.current));
-    setWorkspaceRuns((prev) => {
-      const updated = bindRunToWorkspace(prev, newId, repository, oldId, pinnedSet);
-      if (updated === prev) return prev;
-      writeStorageJson(STORAGE_KEYS.workspaceRuns, updated);
-      const owner = workspaceKey(repository);
-      if (owner && updated[owner]) syncWorkspaceRunOrder(owner, updated[owner]);
-      return updated;
-    });
+    recordRunToWorkspace(newId, repository, oldId);
 
     setRunLabels((prev) => {
       const copy = { ...prev };
@@ -782,10 +571,6 @@ export default function App() {
   // Initial live planning carries its provisional Run identity.
   const transcriptRunId = state.runId || plannerStream.runId || recoveredPlanning?.runId || failedPlanning?.runId || state.planning?.runId || "";
   useConversationTranscriptCache(transcriptRunId);
-  const activeWorkingRunIds = useMemo(
-    () => (activeNotificationRunIdsKey ? activeNotificationRunIdsKey.split("\u0000") : []),
-    [activeNotificationRunIdsKey],
-  );
   const { setBackendStatus, suspendRunPolling } = useSnapshotPolling(setState, observePolledSnapshot, observeActivity, allRunIds, state.runId, state.phase, hasActiveExecutions,
     // While a live Planner SSE stream owns this Run's draft topology, durable
     // snapshot polls must not clobber the incrementally assembled graph.
@@ -1859,7 +1644,7 @@ export default function App() {
   // A new conversation is only a view change. The backend may still be
   // executing the previous Run; never reset or terminate it from this button.
   const handleNewConversation = () => {
-    setWorkbenchLoadKind("initial");
+    beginNewConversation();
     detachForeground(config.repository);
     setConfig(prev => applyModelConfig(prev, defaultSettings));
     resetSessionMessages();
@@ -2573,504 +2358,13 @@ export default function App() {
     return accepted ? completion : Promise.resolve(false);
   };
 
-  const handleEditMessageSubmit = useCallback(async (targetMsg: ChatMessage, newText: string, selectedVersion?: number) => {
-    // Editing branches a durable Pi session before starting the replacement
-    // turn. Never branch before settings/bootstrap are ready, or the edited
-    // turn can be cut without a replacement ever being sent.
-    if (!isBootstrapReady) {
-      setError(t("正在加载后端设置，请稍后重试；若加载失败，请在侧边栏重试。"));
-      return false;
-    }
-    const generation = foregroundGeneration.current;
-    const isCurrent = () => generation === foregroundGeneration.current;
-    const requireEditRepository = async () => {
-      await requireRepository(state.config?.repository || config.repository);
-      return isCurrent();
-    };
-    const acceptNodeEdit = async (snapshot: Snapshot) => {
-      if (!applyForegroundSnapshot(snapshot, generation)) return false;
-      if (!snapshot.paused) return true;
-      const resumed = await runtimeService.control("resume_after_intervention", { runId: snapshot.runId });
-      return applyForegroundSnapshot(resumed, generation);
-    };
-    const reportEditError = (error: unknown) => {
-      if (isCurrent()) setError(String(error));
-      return false;
-    };
-    const cleanText = newText.trim();
-    if (!cleanText) return false;
-    if (repositoryBlocked) {
-      setError(repositoryStatus?.error || t("正在确认项目绑定，请稍后重试。"));
-      return;
-    }
-    const currentMergerNode = selectedMergerNode(state.graph, state.mergers, selected, selectedMergerId);
-    const mergerExecutionById = targetMsg.executionId ? (state.mergers ?? []).find(m => m.id === targetMsg.executionId) : undefined;
-    const isMergerMessage = Boolean(
-      mergerExecutionById ||
-      (!targetMsg.executionId && currentMergerNode && (targetMsg.node === currentMergerNode || !targetMsg.node))
-    );
-
-    if (!isMergerMessage && (state.phase === "publishing" || state.phase === "merging" || state.phase === "publication_failed")) {
-      setError(t("发布期间不能修改消息，请等待发布结束或处理发布失败。"));
-      return false;
-    }
-
-    const parsedExisting = parseMessageAttachmentsAndText(targetMsg.text, targetMsg.files, targetMsg.images);
-    const cleanExisting = stripNodePrefix(parsedExisting.cleanText);
-    if (selectedVersion === undefined && cleanText === cleanExisting) {
-      setEditingMessage(null);
-      setEditPrefillText("");
-      return;
-    }
-
-    const attachmentPrefix = extractLeadingAttachmentPrefix(targetMsg.text);
-    const oldBackendText = prependAttachmentPrefix(attachmentPrefix, cleanExisting);
-    const backendGoal = prependAttachmentPrefix(attachmentPrefix, cleanText);
-
-    const isPlannerHistoryInitial = routeType === "graph" && !targetMsg.node &&
-      targetMsg.piMessageTimestamp === undefined && targetMsg.id.startsWith("planner-history-") &&
-      stripNodePrefix(targetMsg.text) === state.graph.originalGoal.trim();
-    const isInitialGoal = targetMsg.id === "msg-initial-goal" || isPlannerHistoryInitial || (!targetMsg.node && (
-      (sessionEntries.length > 0 && sessionEntries[0].id === targetMsg.id) ||
-      effectiveMessages[0]?.id === targetMsg.id
-    ));
-    if ((isPlanning || backendPlanning || recoveredPlanning?.status === "running") && !targetMsg.node && routeType !== "serial") {
-      setError(t("请先停止或等待正在运行的 Planner 完成，再修改历史消息。"));
-      return false;
-    }
-
-    // Choosing an existing version activates that Pi tree branch. It must not
-    // be represented as another user edit, otherwise 2/2 would become 3/3.
-    if (selectedVersion !== undefined) {
-      const selectedVersionData = targetMsg.versions?.[selectedVersion];
-      if (!selectedVersionData || selectedVersion < 0 || selectedVersion >= (targetMsg.versions?.length ?? 0)) {
-        setError(t("无法定位要切换的对话版本，请重新加载对话后重试。"));
-        return false;
-      }
-      const selectedText = stripNodePrefix(selectedVersionData.text);
-      if (!selectedText) return false;
-
-      if (isMergerMessage) {
-        const mergerTargetNode = targetMsg.node && (targetMsg.node === "merger" || targetMsg.node.startsWith("merge:"))
-          ? targetMsg.node
-          : (mergerExecutionById?.node ?? currentMergerNode ?? "merger");
-        const targetMerger = mergerExecutionById
-          ?? (state.mergers ?? []).filter(m => m.node === mergerTargetNode).at(-1)
-          ?? (state.mergers ?? []).find(m => m.id === selectedMergerId);
-
-        if (!targetMerger) {
-          setError(t("无法定位这条消息对应的 Pi 会话。请重新加载对话后重试。"));
-          return false;
-        }
-        const running = targetMerger.status === "running";
-        if (!running && targetMerger.node !== "merger" && targetMerger.status !== "failed") {
-          setError(t("merger 已结束，只能查看执行记录"));
-          return false;
-        }
-        let selectedMessage: ChatMessage = withoutPlannerSteerIdentity({
-          ...targetMsg,
-          text: selectedText,
-          images: selectedVersionData.images,
-          currentVersionIndex: selectedVersion,
-          delivery: undefined,
-          executionId: undefined,
-        });
-        if (running) selectedMessage = newExecutionSteer(selectedMessage, targetMerger.id);
-        try {
-          if (!await requireEditRepository()) return false;
-          let snapshot = await runtimeService.control(running ? "steer" : "continue_merger", {
-            runId: state.runId,
-            node: targetMerger.node,
-            executionId: targetMerger.id,
-            instruction: selectedText,
-            images: selectedVersionData.images,
-            requestId: selectedMessage.steerRequestId,
-          });
-          if (snapshot.paused) snapshot = await runtimeService.control("resume_after_intervention", { runId: snapshot.runId });
-          if (!applyForegroundSnapshot(snapshot, generation)) return false;
-          const base = sessionEntries.length > 0 ? sessionEntries : effectiveMessages;
-          setSessionEntries(applySelectedVersionToEntries(
-            base, targetMsg, cleanExisting, selectedMessage, selectedVersionData.subsequentEntries, true
-          ));
-          const nextMerger = (snapshot.mergers ?? []).filter(item => item.node === targetMerger.node).at(-1);
-          if (nextMerger && nextMerger.id !== targetMerger.id) setSelectedMergerId(nextMerger.id);
-          setEditingMessage(null);
-          setEditPrefillText("");
-          return true;
-        } catch (error) {
-          return reportEditError(error);
-        }
-      }
-
-      const selectedNode = state.graph.nodes.find((item) => item.id === selected);
-      const selectedNodeName = targetMsg.node || (selectedNode ? selectedNode.id : (
-        routeType === "serial" && state.graph.nodes.length > 0 ? (state.graph.nodes[0]?.id || "task") : undefined
-      ));
-      const selectedExecutionId = selectedVersionData.executionId ||
-        (selectedNodeName ? executionIdForVersion(state, selectedNodeName, selectedText) : undefined);
-      const selectedExecution = selectedExecutionId
-        ? state.executions.find(item => item.id === selectedExecutionId)
-        : undefined;
-      const selectedMessage = withoutPlannerSteerIdentity({
-        ...targetMsg,
-        text: selectedText,
-        images: selectedVersionData.images,
-        currentVersionIndex: selectedVersion,
-      });
-      try {
-        if (!await requireEditRepository()) return false;
-        if (!selectedNodeName) {
-          if (routeType !== "graph" || !state.runId) throw new Error(t("当前没有可回退的 Planner 会话。"));
-          const snap = await runtimeService.editPlanner({ runId: state.runId,
-            oldText: selectedText, instruction: selectedText, versionIndex: selectedVersion });
-          if (!applyForegroundSnapshot(snap, generation)) return false;
-          if (isInitialGoal) {
-            setSessionEntries([selectedMessage]);
-            setGoal(selectedText);
-          } else {
-            setSessionEntries(prev => {
-              const index = prev.findIndex(entry => entry.id === targetMsg.id);
-              return index >= 0 ? prev.slice(0, index) : effectiveMessages.slice(0, 1);
-            });
-          }
-          await handlePlanGoal(selectedText, { images: selectedVersionData.images }, "graph", state.runId, false, selectedMessage);
-          return true;
-        }
-        if (!selectedExecution || selectedExecution.node !== selectedNodeName ||
-            !["completed", "failed", "paused", "running"].includes(selectedExecution.status)) {
-          throw new Error(t("无法定位这条消息对应的 Pi 会话。请重新加载对话后重试。"));
-        }
-        const previousEventSequence = state.events.at(-1)?.sequence ?? Number.NEGATIVE_INFINITY;
-        const preEditIds = new Set(sessionEntries.map(entry => entry.id));
-        const snap = await runtimeService.editNode({
-          runId: state.runId, node: selectedNodeName, executionId: selectedExecution.id,
-          oldText: selectedText, instruction: selectedText, images: selectedVersionData.images,
-          versionIndex: selectedVersion,
-        });
-        if (!await acceptNodeEdit(snap)) return false;
-        if (isInitialGoal) setGoal(selectedText);
-        setSessionEntries(prev => sessionEntriesAfterNodeEdit({
-          entries: prev,
-          snapshot: snap,
-          targetNode: selectedNodeName,
-          targetMsg,
-          updatedMsg: selectedMessage,
-          fallbackEntries: applySelectedVersionToEntries(
-            prev, targetMsg, cleanExisting, selectedMessage, selectedVersionData.subsequentEntries, false
-          ),
-          previousEventSequence,
-          preEditIds,
-        }));
-        setEditingMessage(null);
-        setEditPrefillText("");
-        return true;
-      } catch (error) {
-        return reportEditError(error);
-      }
-    }
-
-    if (isInitialGoal && routeType === "graph" && state.runId && state.planningId) {
-      try {
-        if (!await requireEditRepository()) return false;
-        const snap = await runtimeService.editPlanner({
-          runId: state.runId, oldText: oldBackendText, instruction: backendGoal,
-        });
-        if (!applyForegroundSnapshot(snap, generation)) return false;
-        const updated: ChatMessage = { ...targetMsg, text: backendGoal, files: parsedExisting.attachments, runId: state.runId,
-          versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, timestamp: Date.now() }]),
-            { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, timestamp: Date.now() }],
-          currentVersionIndex: (targetMsg.versions?.length ?? 1),
-        };
-        setSessionEntries([updated]);
-        setGoal(cleanText);
-        await handlePlanGoal(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, "graph", state.runId, false, updated);
-        return true;
-      } catch (error) { return reportEditError(error); }
-    }
-    if (!isInitialGoal && routeType === "graph" && state.runId && state.planningId && !targetMsg.node) {
-      const textIdx = findBranchTargetIndex(sessionEntries, targetMsg, cleanExisting);
-      const current = textIdx >= 0 ? sessionEntries[textIdx] : targetMsg;
-      const previous = textIdx >= 0
-        ? sessionEntries.slice(0, textIdx)
-        : (sessionEntries[0] ? [sessionEntries[0]] : []);
-      const previousEntry = previous[previous.length - 1];
-      const versions = [
-        ...(current.versions ?? [{ id: "v1", text: current.text, files: current.files, images: current.images, timestamp: current.timestamp || Date.now() }]),
-        { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: targetMsg.images, timestamp: Date.now(), subsequentEntries: [] },
-      ];
-      const updatedPlannerMessage: ChatMessage = withoutPlannerSteerIdentity({
-        ...current, id: current.id || targetMsg.id, parentId: previousEntry?.id ?? null,
-        text: backendGoal, files: parsedExisting.attachments, images: targetMsg.images, runId: state.runId,
-        piMessageTimestamp: undefined,
-        timestamp: Date.now(), versions, currentVersionIndex: versions.length - 1,
-      });
-      try {
-        if (!await requireEditRepository()) return false;
-        const snap = await runtimeService.editPlanner({
-          runId: state.runId, oldText: oldBackendText, instruction: backendGoal,
-          messageTimestamp: targetMsg.piMessageTimestamp,
-        });
-        if (!applyForegroundSnapshot(snap, generation)) return false;
-        const edit = snap.events.slice().reverse().find(event => event.type === "planner_conversation_edited");
-        const opening = targetMsg.piMessageTimestamp !== undefined && edit?.first_turn &&
-          edit.from_message_timestamp === targetMsg.piMessageTimestamp;
-        if (opening) {
-          updatedPlannerMessage.id = "msg-initial-goal";
-          updatedPlannerMessage.parentId = null;
-          setGoal(cleanText);
-        }
-        // For a follow-up, durable replay owns the replacement row.
-        setSessionEntries(opening ? [updatedPlannerMessage] : previous);
-        await handlePlanGoal(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, "graph", state.runId, false, updatedPlannerMessage);
-        return true;
-      } catch (error) { return reportEditError(error); }
-    }
-
-    if (isInitialGoal) {
-      // Serial's initial prompt is a Pi user turn too: branch before it in the
-      // existing Run instead of pretending a new unrelated Run is a tree edit.
-      if (routeType === "serial" && state.approved && state.graph.nodes.length > 0) {
-        const node = state.graph.nodes[0].id;
-        const first = nodeConversationExecutions(state, node)[0];
-        if (!first || !["completed", "failed", "paused"].includes(first.status)) {
-          setError(t("请等待当前执行结束后再修改初始消息。"));
-          return;
-        }
-        return run(async () => {
-          if (!await requireEditRepository()) return false;
-          const snap = await runtimeService.editNode({
-            runId: state.runId, node, executionId: first.id,
-            oldText: state.graph.originalGoal, instruction: backendGoal, images: targetMsg.images,
-          });
-          if (!await acceptNodeEdit(snap)) return false;
-          setGoal(cleanText);
-          setSessionEntries([{ ...targetMsg, id: "msg-initial-goal", node: undefined, text: backendGoal, files: parsedExisting.attachments,
-            versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, images: targetMsg.images, timestamp: Date.now() }]),
-              { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: targetMsg.images, timestamp: Date.now() }],
-            currentVersionIndex: (targetMsg.versions?.length ?? 1),
-          }]);
-          setEditingMessage(null);
-          setEditPrefillText("");
-          return true;
-        });
-      }
-      setEditingMessage(null);
-      setEditPrefillText("");
-
-      if (state.runId && (active || isPlanning || backendPlanning)) {
-        try {
-          await runtimeService.control("stop", { runId: state.runId });
-        } catch (error) { return reportEditError(error); }
-        if (!isCurrent()) return false;
-      }
-
-      const currentInitial = sessionEntries[0] || targetMsg;
-      const initialVersion: ChatMessageVersion = {
-        id: "v1",
-        text: currentInitial.text,
-        files: currentInitial.files,
-        images: currentInitial.images,
-        timestamp: currentInitial.timestamp || Date.now(),
-        subsequentEntries: sessionEntries.slice(1),
-      };
-      const newVersion: ChatMessageVersion = {
-        id: `v${Date.now()}`,
-        text: backendGoal,
-        files: parsedExisting.attachments,
-        images: targetMsg.images,
-        timestamp: Date.now(),
-        subsequentEntries: [],
-      };
-      const versions = [...(currentInitial.versions || [initialVersion]), newVersion];
-
-      const updatedInitialMsg: ChatMessage = {
-        id: "msg-initial-goal",
-        parentId: null,
-        role: "user",
-        text: backendGoal,
-        files: parsedExisting.attachments,
-        images: targetMsg.images,
-        timestamp: Date.now(),
-        versions,
-        currentVersionIndex: versions.length - 1,
-      };
-
-      setSessionEntries([updatedInitialMsg]);
-      setGoal(cleanText);
-
-      await handlePlanGoal(
-        backendGoal,
-        { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images },
-        routeType === "graph" ? "graph" : "serial",
-        undefined,
-        true
-      );
-      return;
-    }
-
-    if (isMergerMessage) {
-      const mergerTargetNode = targetMsg.node && (targetMsg.node === "merger" || targetMsg.node.startsWith("merge:"))
-        ? targetMsg.node
-        : (mergerExecutionById?.node ?? currentMergerNode ?? "merger");
-      const targetMerger = mergerExecutionById
-        ?? (state.mergers ?? []).filter(m => m.node === mergerTargetNode).at(-1)
-        ?? (state.mergers ?? []).find(m => m.id === selectedMergerId);
-
-      if (!targetMerger) {
-        setError(t("无法定位这条消息对应的 Pi 会话。请重新加载对话后重试。"));
-        return false;
-      }
-      const running = targetMerger.status === "running";
-      if (!running && targetMerger.node !== "merger" && targetMerger.status !== "failed") {
-        setError(t("merger 已结束，只能查看执行记录"));
-        setEditingMessage(null);
-        setEditPrefillText("");
-        return false;
-      }
-
-      const baseEntries = sessionEntries.length > 0 ? sessionEntries : effectiveMessages;
-      const requestId = running ? createUuid() : undefined;
-      const { rolledBackEntries } = branchEditedMessageEntries(
-        baseEntries, targetMsg, cleanExisting, backendGoal, parsedExisting.attachments,
-        msg => running ? newExecutionSteer(msg, targetMerger.id, requestId) : withoutPlannerSteerIdentity({
-          ...msg, delivery: undefined, executionId: undefined,
-        })
-      );
-
-      return run(async () => {
-        try {
-          if (!await requireEditRepository()) return false;
-          let snapshot = await runtimeService.control(running ? "steer" : "continue_merger", {
-            runId: state.runId,
-            node: targetMerger.node,
-            executionId: targetMerger.id,
-            instruction: backendGoal,
-            images: targetMsg.images,
-            requestId,
-          });
-          if (snapshot.paused) snapshot = await runtimeService.control("resume_after_intervention", { runId: snapshot.runId });
-          if (!applyForegroundSnapshot(snapshot, generation)) return false;
-          setSessionEntries(rolledBackEntries);
-          const nextMerger = (snapshot.mergers ?? []).filter(item => item.node === targetMerger.node).at(-1);
-          if (nextMerger && nextMerger.id !== targetMerger.id) setSelectedMergerId(nextMerger.id);
-          setEditingMessage(null);
-          setEditPrefillText("");
-          return true;
-        } catch (error) {
-          return reportEditError(error);
-        }
-      });
-    }
-
-    const { updatedMsg, rolledBackEntries, previousEntries } = branchEditedMessageEntries(
-      sessionEntries,
-      targetMsg,
-      cleanExisting,
-      backendGoal,
-      parsedExisting.attachments,
-      msg => withoutPlannerSteerIdentity({
-        ...msg,
-        delivery: state.nodes[targetMsg.node || selected]?.status === "completed" ? undefined : msg.delivery,
-      })
-    );
-
-    const selectedNode = state.graph.nodes.find((item) => item.id === selected);
-    const targetNodeName = targetMsg.node || (selectedNode ? selectedNode.id : (
-      routeType === "serial" && state.graph.nodes.length > 0 ? (state.graph.nodes[0]?.id || "task") : undefined
-    ));
-
-    if (!targetNodeName) {
-      if (routeType !== "graph" || !state.runId) {
-        setError(t("当前没有可回退的 Planner 会话。"));
-        return false;
-      }
-      try {
-        if (!await requireEditRepository()) return false;
-        const snap = await runtimeService.editPlanner({ runId: state.runId,
-          oldText: oldBackendText, instruction: backendGoal });
-        if (!applyForegroundSnapshot(snap, generation)) return false;
-        setSessionEntries([...previousEntries, updatedMsg]);
-        await handlePlanGoal(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, "graph", state.runId, false, updatedMsg);
-        return true;
-      } catch (error) { return reportEditError(error); }
-    }
-    {
-      const eventSequence = targetMsg.id.startsWith("event-")
-        ? Number(targetMsg.id.slice("event-".length)) : NaN;
-      const sourceEvent = Number.isInteger(eventSequence)
-        ? state.events.find((event) => event.sequence === eventSequence)
-        : undefined;
-      const resolvedExecutionId = sourceEvent
-        ? executionIdForMessage(state, sourceEvent) ?? targetMsg.executionId
-        : targetMsg.executionId ?? executionIdForVersion(state, targetNodeName, cleanExisting);
-      const execution = state.executions.find((item) => item.id === resolvedExecutionId);
-      if (!execution || execution.node !== targetNodeName ||
-          !["completed", "failed", "paused", "running"].includes(execution.status) ||
-          (state.supersededExecutionIds?.includes(execution.id) && targetMsg.userTurnOffset === undefined &&
-            !nodeConversationExecutions(state, targetNodeName).some(item => item.id === execution.id && item.historyEndOffset !== undefined))) {
-        setError(t("无法定位这条消息对应的 Pi 会话。请重新加载对话后重试。"));
-        return false;
-      }
-      const previousEventSequence = state.events.at(-1)?.sequence ?? Number.NEGATIVE_INFINITY;
-      const preEditIds = new Set(sessionEntries.map(entry => entry.id));
-      const dropTargetNodeEntries = targetMsg.userTurnOffset !== undefined || targetMsg.id === `task-${targetNodeName}`;
-      return run(async () => {
-        if (!await requireEditRepository()) return false;
-        const snap = await runtimeService.editNode({
-          runId: state.runId, node: targetNodeName, executionId: execution.id,
-          oldText: oldBackendText, instruction: backendGoal, images: targetMsg.images,
-          userTurnOffset: targetMsg.userTurnOffset,
-        });
-        if (!await acceptNodeEdit(snap)) return false;
-        // Cursor edits are projected from durable events and retained log
-        // prefixes, never from a text-matched optimistic version of that row.
-        setSessionEntries(prev => sessionEntriesAfterNodeEdit({
-          entries: prev,
-          snapshot: snap,
-          targetNode: targetNodeName,
-          targetMsg,
-          updatedMsg,
-          fallbackEntries: rolledBackEntries,
-          previousEventSequence,
-          preEditIds,
-          dropTargetNodeEntries,
-        }));
-        setEditingMessage(null);
-        setEditPrefillText("");
-        return true;
-      });
-    }
-  }, [
-    repositoryBlocked,
-    repositoryStatus,
-    state,
-    sessionEntries,
-    effectiveMessages,
-    routeType,
-    selected,
-    selectedMergerId,
-    isPlanning,
-    isBootstrapReady,
-    active,
-    config,
-    plannerStream.runId,
-    recoveredPlanning?.status,
-    handlePlanGoal,
-    requireRepository,
-    applyForegroundSnapshot,
-    run,
-  ]);
-
-  const handleSwitchMessageVersion = useCallback((message: ChatMessage, index: number) => {
-    const version = message.versions?.[index];
-    if (!version || index === message.currentVersionIndex) return;
-    const execution = version.executionId
-      ? (state.executions.find(item => item.id === version.executionId)
-         ?? (state.mergers ?? []).find(item => item.id === version.executionId))
-      : undefined;
-    void handleEditMessageSubmit({ ...message, images: version.images,
-      executionId: execution?.id ?? message.executionId }, version.text, index);
-  }, [handleEditMessageSubmit, state.executions, state.mergers]);
+  const { handleEditMessageSubmit, handleSwitchMessageVersion } = useConversationEdits({
+    state, routeType, selected, selectedMergerId, setSelectedMergerId, sessionEntries, effectiveMessages,
+    setSessionEntries, setGoal, setError, cancelEdit: handleCancelEditMessage, handlePlanGoal, run,
+    requireRepository, repository: config.repository, repositoryBlocked, repositoryError: repositoryStatus?.error,
+    isBootstrapReady, plannerRunning: isPlanning || backendPlanning || recoveredPlanning?.status === "running",
+    active: active || isPlanning || backendPlanning, foregroundGeneration, applyForegroundSnapshot,
+  });
 
   const initialize = useCallback(async () => {
     setError("");
@@ -3349,45 +2643,8 @@ export default function App() {
     !recoveredPlanning &&
     !failedPlanning &&
     state.phase !== "planning_failed";
-  const [Workbench, setWorkbench] = useState<WorkbenchComponent | null>(null);
-  const [workbenchLoadFailed, setWorkbenchLoadFailed] = useState(false);
-  const [workbenchLoadKind, setWorkbenchLoadKind] = useState<WorkbenchLoadKind>("initial");
-  useEffect(() => {
-    if (isLandingView || Workbench) return;
-    let active = true;
-    // A new conversation loads quietly behind its retained composer; the
-    // navigation handler marks existing conversations before starting a read.
-    setWorkbenchLoadFailed(false);
-    void loadWorkbench().then(module => {
-      if (active) setWorkbench(() => module.AppGraphWorkbench);
-    }).catch(error => {
-      if (active) {
-        console.error("Could not load conversation view", error);
-        setWorkbenchLoadFailed(true);
-      }
-    });
-    return () => { active = false; };
-  }, [isLandingView, Workbench]);
-  // Keep the existing, opaque composer on screen until the destination is
-  // ready; switching to an empty Suspense fallback would break its handoff.
-  // This retained landing input is only a disabled placeholder, not a Stop
-  // control for the running conversation whose workbench is still loading.
-  const waitingForWorkbench = !isLandingView && !Workbench;
-  const waitingForConversation = navigationPending || waitingForWorkbench;
-  const showLandingView = isLandingView || waitingForWorkbench;
-  // A warm cache resolves in a frame; announce the wait only once it is real.
-  const [showLoadNotice, setShowLoadNotice] = useState(false);
-  useEffect(() => {
-    if (!waitingForConversation) {
-      setShowLoadNotice(false);
-      return;
-    }
-    const timer = setTimeout(() => setShowLoadNotice(true), WORKBENCH_LOAD_NOTICE_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, [waitingForConversation]);
-
-  const showWorkbenchLoadStatus = workbenchLoadFailed ||
-    (showLoadNotice && workbenchLoadKind === "navigation");
+  const { Workbench, workbenchLoadFailed, beginNavigation, beginNewConversation, waitingForConversation, showLandingView, showWorkbenchLoadStatus } =
+    useWorkbenchLoading(isLandingView, navigationPending);
 
   const handleCopyRunPrompt = async (runId: string, provisionalPrompt?: string) => {
     const request = ++copyPromptRequestRef.current;
@@ -3468,11 +2725,8 @@ export default function App() {
   };
   const handleLoadRun = useStableCallback((id: string, allowUnlisted = false) => {
     if (!allowUnlisted && !runs.includes(id)) return;
-    setWorkbenchLoadKind("navigation");
-    // Download the view while its authoritative snapshot is in flight, without
-    // mounting it or speculatively reading any transcript bytes.
-    setWorkbenchLoadFailed(false);
-    preloadWorkbench();
+    // Download the view concurrently with the authoritative snapshot.
+    beginNavigation();
     if (id.startsWith("pending-")) {
       // The backend has not assigned a durable Run ID yet, so there is no
       // snapshot to fetch. Reopen the local provisional conversation instead of

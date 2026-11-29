@@ -75,6 +75,7 @@ export interface FileChangeItem {
 }
 
 export interface FileChangeSummary {
+  incomplete?: boolean;
   files: FileChangeItem[];
   totalFiles: number;
   addedCount: number;
@@ -97,7 +98,7 @@ export interface OpenWorkspaceFileRequest {
   nodes?: string[];
 }
 
-export type DiffLineKind = "hunk" | "context" | "added" | "removed";
+export type DiffLineKind = "hunk" | "context" | "added" | "removed" | "note";
 
 export interface FileDiffLine {
   kind: DiffLineKind;
@@ -106,6 +107,7 @@ export interface FileDiffLine {
 
 export interface FileDiffResult {
   snapshotUnavailable?: boolean;
+  partial?: boolean;
   runId: string;
   path: string;
   oldPath?: string | null;

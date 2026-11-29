@@ -1,7 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { activeLocalNodeMessages, activeNodeConversationEvents, activeNodeExecutions, applySelectedVersionToEntries, branchEditedMessageEntries, buildConversationTurns, findBranchTargetIndex, localMessagesAfterEdit, localMessagesAfterEdits, nodeConversationExecutions, nodeConversationLineage, executionIdForMessage, executionIdForVersion, executionIdForEdit, sessionEntriesAfterNodeEdit, versionsForEdit } from '../src/services/conversationBranch.ts';
+import { activeLocalNodeMessages, activeNodeConversationEvents, activeNodeExecutions, applySelectedVersionToEntries, branchEditedMessageEntries, buildConversationTurns, claimRecordedTurns, findBranchTargetIndex, localMessagesAfterEdit, localMessagesAfterEdits, nodeConversationExecutions, nodeConversationLineage, executionIdForMessage, executionIdForVersion, executionIdForEdit, sessionEntriesAfterNodeEdit, versionsForEdit } from '../src/services/conversationBranch.ts';
 import { emptySnapshot, type ChatMessage, type GraphEvent, type Snapshot } from '../src/types.ts';
+
+test('same-text steer receipts preserve request identity and anonymous order', () => {
+  const text = 'repeat this instruction';
+  const local: ChatMessage[] = [
+    { id: 'anonymous-first', role: 'user', text, delivery: 'steered', executionId: 'old', steerOrdinal: 0 },
+    { id: 'anonymous-second', role: 'user', text, delivery: 'steered', executionId: 'old', steerOrdinal: 1 },
+    { id: 'identified', role: 'user', text, delivery: 'steered', executionId: 'new', steerRequestId: 'request' },
+  ];
+  const receipt = (sequence: number, execution_id: string, request_id?: string): GraphEvent => ({
+    type: 'steered', sequence, timestamp: 1, instruction: text, execution_id, request_id,
+  });
+  const events = [receipt(1, 'old'), receipt(2, 'new', 'request'), receipt(3, 'old'), receipt(4, 'new')];
+  const matched = claimRecordedTurns(local, events);
+  assert.deepEqual(events.map(event => matched.get(event.sequence)?.id), [
+    'anonymous-first', 'identified', 'anonymous-second', undefined,
+  ]);
+  assert.deepEqual(local, []);
+});
 
 test('editing a completed turn hides the abandoned node branch but preserves earlier turns', () => {
   const state: Snapshot = {

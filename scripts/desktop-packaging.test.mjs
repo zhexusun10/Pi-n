@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   cpSync,
@@ -448,6 +449,14 @@ test('ensureBundleableGitMetadata materializes a valid ref so bundlers preserve 
     readFileSync(join(piDir, '.git', 'refs', 'heads', 'pi-n-baseline'), 'utf8'),
     `${commit}\n`,
   );
+});
+
+test('desktop checksums include the final partial chunk and empty inputs', t => {
+  const path = join(tempDir(t), 'artifact');
+  for (const bytes of [Buffer.alloc(0), Buffer.alloc(1024 * 1024 + 7, 0xaf)]) {
+    writeFileSync(path, bytes);
+    assert.equal(sha256File(path), createHash('sha256').update(bytes).digest('hex'));
+  }
 });
 
 test('desktop exports preserve other targets and retire stale updater files', t => {

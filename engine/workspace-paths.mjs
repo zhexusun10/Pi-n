@@ -117,6 +117,16 @@ function ansiQuotedPart(text, start) {
   return ansiQuotedPattern.exec(text);
 }
 
+// Legacy substitutions end at the first unescaped backtick. The inner
+// command interprets its own quotes after the closing backtick is found.
+function backtickEnd(text, start) {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '`') return i;
+  }
+  return -1;
+}
+
 function shellWords(text, opaqueRanges) {
   const words = [];
   let nextRange = 0;
@@ -175,6 +185,11 @@ function shellWords(text, opaqueRanges) {
           continue;
         }
       }
+      if (c === '`' && quote !== "'") {
+        const end = backtickEnd(text, i);
+        literal = false;
+        if (end >= 0) { i = end; continue; }
+      }
       if (c === "'" || c === '"') {
         if (!quote) { quoteStart = value.length; quote = c; continue; }
         if (quote === c) { protect(quoteStart, value.length); quote = null; continue; }
@@ -188,6 +203,12 @@ function shellWords(text, opaqueRanges) {
 }
 const toShellPath = value => process.platform === 'win32' ? value.replaceAll('\\', '/') : value;
 const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+function shellFragment(value, quote) {
+  if (quote === 'ansi') return value.replace(/['\\]/g, '\\$&');
+  if (quote === "'") return value.replaceAll("'", "'\\''");
+  if (quote === '"') return value.replace(/[\\$`"]/g, '\\$&');
+  return shellQuote(value);
+}
 // Quote the mapped root and preserve the shell's original quote boundaries
 // in the suffix, so a quoted bracket or wildcard stays literal beside a glob.
 function windowsGlobSuffix(word, start) {
@@ -277,6 +298,10 @@ function opaqueShellRanges(text) {
     if (c === '\\' && quote !== "'") {
       if (text[++i] !== '\n') wordStart = false;
       continue;
+    }
+    if (c === '`' && quote !== "'") {
+      const end = backtickEnd(text, i);
+      if (end >= 0) { i = end; wordStart = false; continue; }
     }
     if ((c === '"' || c === "'") && (!quote || quote === c)) {
       quote = quote ? null : c;
@@ -654,7 +679,9 @@ export function createWorkspacePaths(
       const url = pathStart && (c === 'f' || c === 'F') ? sourceFileUrlAt(text, i) : undefined;
       if (url && !remoteOrFileUrlBefore(text, i)) {
         const end = i + url.length;
-        result += text[end] === '/' ? workspacePrefix : workspaceUrl;
+        const replacement = text[end] === '/' ? workspacePrefix : workspaceUrl;
+        // URL encoding leaves characters such as apostrophes and $ literal.
+        result += /[^A-Za-z0-9%/:._~-]/.test(replacement) ? shellFragment(replacement, quote) : replacement;
         i = end - 1;
         continue;
       }
@@ -685,8 +712,7 @@ export function createWorkspacePaths(
           continue;
         }
         const shellPath = match.trailingSep && !commandRoot.endsWith('/') ? commandRoot + '/' : commandRoot;
-        if (quote === 'ansi') result += shellPath.replace(/['\\]/g, '\\$&');
-        else result += quote === "'" ? shellPath.replaceAll("'", "'\\''") : quote === '"' ? shellPath.replace(/[\\$`"]/g, '\\$&') : shellQuote(shellPath);
+        result += shellFragment(shellPath, quote);
         i = end - 1;
         continue;
       }
@@ -698,6 +724,19 @@ export function createWorkspacePaths(
       }
       if (!quote && text.startsWith("$'", i)) {
         quote = 'ansi'; result += "$'"; i++; continue;
+      }
+      // Bash strips the legacy escape layer before parsing the inner script.
+      if (c === '`' && quote !== "'") {
+        const end = backtickEnd(text, i);
+        if (end >= 0) {
+          const escapes = quote === '"' ? /\\([\\$`"])/g : /\\([\\$`])/g;
+          const inner = text.slice(i + 1, end).replace(escapes, '$1');
+          const mapped = command(inner);
+          result += mapped === inner ? text.slice(i, end + 1)
+            : '`' + mapped.replace(/[\\$`]/g, '\\$&') + '`';
+          i = end;
+          continue;
+        }
       }
       // $(...) has its own shell quoting context even inside double quotes.
       if (quote !== "'" && c === '$' && text[i + 1] === '(') {

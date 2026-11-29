@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatMessageVersion, Execution, FileAttachment, GraphEvent, Snapshot } from "../types";
+import { nodeInstructionText } from "../lib/pendingSteers";
 import { withoutPlannerSteerIdentity } from "./plannerSteers";
 
 export function stripNodePrefix(text: string): string {
@@ -531,6 +532,60 @@ export function nodeConversationExecutions(state: Snapshot, node: string): Conve
 export function activeNodeExecutions(state: Snapshot, node: string) {
   const superseded = new Set(state.supersededExecutionIds ?? []);
   return state.executions.filter((execution) => execution.node === node && !superseded.has(execution.id));
+}
+
+/** Repeated steers share an instruction. Give each durable Steered event its
+ * chronological occurrence so an older event cannot claim the newer optimistic
+ * copy the user just sent for the same execution. */
+function steerEventOrdinals(events: readonly GraphEvent[]): Map<number, number> {
+  const counts = new Map<string, number>();
+  const ordinals = new Map<number, number>();
+  for (const event of events) {
+    // Attachment steers use a separate inline ordinal (see numberSteers), so
+    // ordinal matching only applies to text-only instructions.
+    if (event.type !== "steered" || event.images?.length) continue;
+    const key = `${event.execution_id ?? ""}\u0000${nodeInstructionText(event.instruction ?? "")}`;
+    const ordinal = counts.get(key) ?? 0;
+    ordinals.set(event.sequence, ordinal);
+    counts.set(key, ordinal + 1);
+  }
+  return ordinals;
+}
+
+/** Match an optimistic turn to its durable request receipt. For anonymous
+ * Steers, occurrence matching keeps repeated current SDK input distinct. */
+function matchesRecordedTurn(message: ChatMessage, event: GraphEvent, ordinal: number | undefined): boolean {
+  if (message.steerRequestId && event.request_id) {
+    return message.steerRequestId === event.request_id &&
+      (event.type !== "steered" || !message.executionId || message.executionId === event.execution_id);
+  }
+  if (message.text.replace(/^\[@[^\]]+\]\s*/, "").trim() !== (event.instruction ?? "").trim()) return false;
+  if (ordinal === undefined || message.delivery !== "steered") return true;
+  if (event.execution_id && message.executionId && message.executionId !== event.execution_id) return false;
+  if (message.images?.length || message.files?.length || event.images?.length) return true;
+  return message.steerOrdinal === undefined || message.steerOrdinal === ordinal;
+}
+
+/** Claim exact request receipts first so a later anonymous turn with the same
+ * text cannot take a message from its identified receipt. */
+export function claimRecordedTurns(localRemaining: ChatMessage[], events: readonly GraphEvent[]): Map<number, ChatMessage> {
+  const matched = new Map<number, ChatMessage>();
+  const ordinals = steerEventOrdinals(events);
+  for (const exact of [true, false]) {
+    for (let eventIndex = events.length - 1; eventIndex >= 0 && localRemaining.length > 0; eventIndex--) {
+      const event = events[eventIndex];
+      if (matched.has(event.sequence) || (exact && !event.request_id)) continue;
+      const ordinal = ordinals.get(event.sequence);
+      for (let index = localRemaining.length - 1; index >= 0; index--) {
+        const message = localRemaining[index];
+        if (exact && !message.steerRequestId) continue;
+        if (!matchesRecordedTurn(message, event, ordinal)) continue;
+        matched.set(event.sequence, localRemaining.splice(index, 1)[0]);
+        break;
+      }
+    }
+  }
+  return matched;
 }
 
 export interface ConversationTurnShape {

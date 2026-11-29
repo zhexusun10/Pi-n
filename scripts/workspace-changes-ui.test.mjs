@@ -133,6 +133,18 @@ test("conversation defaults to no changes and updates when the first read finds 
   } finally { release(); await context.close(); }
 });
 
+test("incomplete Direct evidence stays visible with zero confirmed files", async () => {
+  const result = changesResult([]);
+  result.summary.incomplete = true;
+  const { page, context } = await fixture("node&metadata=1&settled=1", undefined, async () => result);
+  try {
+    const trigger = page.getByTestId("workspace-changes-trigger");
+    await expect(trigger).toHaveText("File changes may be incomplete");
+    await trigger.click();
+    await expect(page.getByTestId("workspace-changes-panel")).toContainText("Some tool changes could not be verified");
+  } finally { await context.close(); }
+});
+
 test("running empty node reveals immediately and shows the result after a slow read", { timeout: 30_000 }, async () => {
   let release;
   const response = new Promise(resolve => { release = resolve; });
@@ -571,6 +583,23 @@ test("expanding a file row lazy-loads its unified diff, caches re-expansions, an
     await panel.locator('[data-file-path="src/components/Button.tsx"] .changed-file-row').click();
     await expect.poll(() => diffRequests.length).toBeGreaterThan(beforeDiffReads);
     assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("partial historical diffs keep the available patch visible", { timeout: 30_000 }, async () => {
+  const { page, context } = await fixture("node&metadata=1&settled=1", undefined,
+    () => changesResult(["notes.txt"]), undefined, "domcontentloaded", body => ({
+      ...defaultDiffFor(body), partial: true,
+      lines: [{ kind: "added", text: "Recorded text" }, { kind: "note", text: "No newline at end of file" }],
+    }));
+  try {
+    await page.getByTestId("workspace-changes-trigger").click();
+    const row = page.getByTestId("changed-file-item");
+    await row.locator(".changed-file-row").click();
+    await expect(row).toContainText("Some historical changes are unavailable");
+    const patch = row.getByTestId("changed-file-diff");
+    await expect(patch).toContainText("Recorded text");
+    await expect(patch).toContainText("No newline at end of file");
   } finally { await context.close(); }
 });
 
@@ -2715,17 +2744,18 @@ test("expanding a very large card group caps animated height to the viewport for
   } finally { await context.close(); }
 });
 
-test("toggling File changes keeps conversation prose at its target width without per-frame reflow", { timeout: 30_000 }, async () => {
-  const longProse = Array.from({ length: 14 }, (_, i) =>
+test("toggling File changes reflows the reply and user bubble once without clipping", { timeout: 30_000 }, async () => {
+  const longProse = Array.from({ length: 2 }, (_, i) =>
     `Paragraph ${i + 1}: Opening the right-hand workspace changes pane should keep conversation text calm and readable rather than snapping wider on frame zero and re-wrapping every line across twenty-seven frames.`
   ).join("\n\n");
   const fullLog = JSON.stringify({
     type: "message_end",
     message: { role: "assistant", content: [{ type: "text", text: longProse }] },
   }) + "\n";
+  const userText = "Please review the implementation and explain how the layout handles long messages while the file changes pane opens or closes. ".repeat(3).trim();
   const logBytes = Buffer.from(fullLog);
 
-  const context = await browser.newContext({ viewport: { width: 1200, height: 760 }, locale: "en-US", reducedMotion: "no-preference" });
+  const context = await browser.newContext({ viewport: { width: 1000, height: 760 }, locale: "en-US", reducedMotion: "no-preference" });
   await context.addInitScript(() => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_collapse_cards_v1", "0");
@@ -2753,7 +2783,7 @@ test("toggling File changes keeps conversation prose at its target width without
   page = await context.newPage();
   page.on("pageerror", error => errors.push(String(error)));
   try {
-    await page.goto(`${origin}/__changes?mode=serial&settled=1&bytes=${logBytes.length}`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${origin}/__changes?mode=serial&settled=1&bytes=${logBytes.length}&goal=${encodeURIComponent(userText)}`, { waitUntil: "domcontentloaded" });
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
 
     await page.locator(".serial-execution-body p").first().waitFor();
@@ -2761,11 +2791,15 @@ test("toggling File changes keeps conversation prose at its target width without
       const pane = document.querySelector(".conversation-pane");
       const stream = pane.querySelector(".chat-messages-stream");
       const paragraph = stream.querySelector(".serial-execution-body p");
+      const bubble = stream.querySelector(".chat-bubble-user");
       const sample = () => ({
         paneW: pane.getBoundingClientRect().width,
         streamW: stream.getBoundingClientRect().width,
-        left: stream.getBoundingClientRect().left,
         paraH: paragraph.getBoundingClientRect().height,
+        userW: bubble.getBoundingClientRect().width,
+        userH: bubble.getBoundingClientRect().height,
+        userRight: bubble.getBoundingClientRect().right,
+        paneRight: pane.getBoundingClientRect().right,
       });
       const frames = [sample()];
       button.click();
@@ -2777,23 +2811,24 @@ test("toggling File changes keeps conversation prose at its target width without
       return frames;
     });
 
-    let fullWidth;
+    const wrapsLike = (frame, layout) => frame.paraH === layout.paraH && frame.userH === layout.userH;
     for (const opening of [true, false]) {
       const [before, ...frames] = await sampleToggle(opening ? "workspace-changes-trigger" : "workspace-changes-close");
       const settled = frames.at(-1);
-      if (opening) fullWidth = before.streamW;
-      else assert.equal(settled.streamW, fullWidth, "closing restores the full prose width");
-      assert.ok(Math.abs(before.streamW - settled.streamW) > 20);
-      assert.ok(frames.some(f => Math.abs(f.paneW - before.paneW) > 20 && Math.abs(f.paneW - settled.paneW) > 20),
-        "the pane moves through intermediate widths");
-      let previousLeft = before.left;
-      for (const frame of frames) {
-        assert.ok(Math.abs(frame.streamW - settled.streamW) <= 1,
-          `prose width during ${opening ? "open" : "close"}: ${frame.streamW}, expected ${settled.streamW}`);
-        assert.equal(frame.paraH, settled.paraH, "paragraph wrapping stays stable");
-        assert.ok(opening ? frame.left <= previousLeft + 1 : frame.left >= previousLeft - 1,
-          "the text column moves towards its new position");
-        previousLeft = frame.left;
+      assert.notEqual(before.paraH, settled.paraH, "the reply wraps differently in split and full width");
+      assert.notEqual(before.userH, settled.userH, "the user message wraps differently in split and full width");
+      const reflow = frames.findIndex(frame => wrapsLike(frame, settled));
+      assert.ok(frames.every((frame, index) => wrapsLike(frame, index < reflow ? before : settled)),
+        "both messages switch to the new wrapping together and only once");
+      assert.ok(frames.every(frame => frame.userRight <= frame.paneRight + 1), "the pane does not clip the user's text");
+
+      const intermediate = frames.filter(f => Math.abs(f.paneW - before.paneW) > 20 && Math.abs(f.paneW - settled.paneW) > 20);
+      assert.ok(intermediate.length > 0, "the pane moves through intermediate widths");
+      const narrow = opening ? settled : before;
+      for (const frame of intermediate) {
+        assert.ok(wrapsLike(frame, narrow), "wrapping stays stable at intermediate pane widths");
+        assert.ok(Math.abs(frame.streamW - narrow.streamW) <= 1, "the transcript width stays stable");
+        assert.ok(Math.abs(frame.userW - narrow.userW) <= 1, "the user bubble width stays stable");
       }
     }
     assert.deepEqual(errors, []);

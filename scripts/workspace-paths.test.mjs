@@ -52,6 +52,10 @@ test('literal shell mapping preserves quoting, external paths and opaque content
       `cat < ${source}/marker`,
       `cat ${source}/mark*`,
       `cat "$(printf %s ${source})/marker"`,
+      `cat "\`printf %s ${source}\`/marker"`,
+      `cat "\`printf %s "${source}"\`/marker"`,
+      `cat "\`printf %s \"\\\`printf %s ${source}\\\`\"\`/marker"`,
+      `cat "\`printf %s ${source} # 'keep comment syntax'\n\`/marker"`,
       `env PROJECT=${source} sh -c 'cat "$PROJECT/marker"'`,
       `bash -lc ${quote(`cat '${source}/marker'`)}`,
       `cat "${source}/marker"`,
@@ -84,8 +88,13 @@ test('literal shell mapping preserves quoting, external paths and opaque content
     const fileUrl = pathToFileURL(join(workspace, 'marker')).href;
     assert.equal(paths.visible(fileUrl).endsWith('/marker'), true);
     assert.equal(paths.visible(fileUrl).startsWith('file:'), true);
-    const mappedUrl = paths.command(`cat ${pathToFileURL(join(source, 'marker')).href}`);
-    assert.equal(mappedUrl.startsWith('cat file:'), true);
+    const sourceUrl = pathToFileURL(join(source, 'marker')).href;
+    for (const word of [sourceUrl, `'${sourceUrl}'`, `"${sourceUrl}"`, `$'${sourceUrl}'`]) {
+      const mapped = paths.command(`printf %s ${word}`);
+      assert.equal(execFileSync('bash', ['-c', mapped], { encoding: 'utf8' }), fileUrl);
+    }
+    const mappedUrl = paths.command(`cat ${sourceUrl}`);
+    assert.equal(mappedUrl.startsWith('cat '), true);
     assert.equal(mappedUrl.includes("file://'"), false);
     assert.equal(mappedUrl.includes("file:/'"), false);
     const otherUrl = pathToFileURL(source + '-other/marker').href;
