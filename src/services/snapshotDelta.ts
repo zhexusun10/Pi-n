@@ -40,6 +40,8 @@ export function applySnapshotDelta(base: Snapshot, baseVersion: string, version:
   // Object spread defines own data properties, including a literal __proto__ key.
   const next = { ...base, ...delta.set } as unknown as Record<string, unknown>;
   for (const key of delta.removed) delete next[key];
-  next.events = [...base.events, ...delta.events];
+  // Output counters and other metadata often change without new durable events.
+  // Reuse that immutable history so downstream sharing also skips its traversal.
+  next.events = delta.events.length ? [...base.events, ...delta.events] : base.events;
   return validateSnapshot(next);
 }

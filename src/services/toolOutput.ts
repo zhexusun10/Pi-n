@@ -57,23 +57,27 @@ export function truncateToolArgs<T extends Record<string, unknown> | undefined>(
       return preview.text;
     }
     if (Array.isArray(value)) {
-      let changed = false;
-      const next = value.map(item => {
-        const boundedItem = bound(item);
-        if (boundedItem !== item) changed = true;
-        return boundedItem;
-      });
-      return changed ? next : value;
+      let next = value;
+      for (let index = 0; index < value.length; index++) {
+        const boundedItem = bound(value[index]);
+        if (boundedItem === value[index]) continue;
+        if (next === value) next = value.slice();
+        next[index] = boundedItem;
+      }
+      return next;
     }
     if (value && typeof value === "object") {
-      let changed = false;
-      const next: Record<string, unknown> = {};
-      for (const [key, item] of Object.entries(value)) {
-        const boundedItem = bound(item);
-        if (boundedItem !== item) changed = true;
+      const original = value as Record<string, unknown>;
+      let next = original;
+      for (const key of Object.keys(original)) {
+        const boundedItem = bound(original[key]);
+        if (boundedItem === original[key]) continue;
+        // Spread preserves literal __proto__ keys as own data properties.
+        // Copy only changed containers; unchanged argument subtrees stay shared.
+        if (next === original) next = { ...original };
         next[key] = boundedItem;
       }
-      return changed ? next : value;
+      return next;
     }
     return value;
   };

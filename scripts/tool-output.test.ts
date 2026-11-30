@@ -57,3 +57,23 @@ test("tool arguments bound each large value while preserving keys, shape and ide
   }
   assert.ok(!JSON.stringify(result.args).includes("x".repeat(TOOL_OUTPUT_PREVIEW_BYTES + 1)));
 });
+
+test("argument truncation preserves literal prototype keys and untouched siblings", () => {
+  const args = JSON.parse('{"__proto__":{"literal":true},"nested":{"__proto__":"short"},"list":[{"keep":true}]}');
+  args.content = "x".repeat(TOOL_OUTPUT_PREVIEW_BYTES + 1);
+  args.nested.__proto__ = args.content;
+  Object.freeze(args.list[0]); Object.freeze(args.list);
+  Object.freeze(args.nested); Object.freeze(args);
+  const { args: bounded, truncated } = truncateToolArgs(args);
+  assert.equal(truncated, true);
+  assert.equal(Object.getPrototypeOf(bounded), Object.prototype);
+  assert.equal(Object.hasOwn(bounded, "__proto__"), true);
+  assert.equal(bounded.__proto__, args.__proto__);
+  assert.equal(Object.getPrototypeOf(bounded.nested), Object.prototype);
+  assert.equal(Object.hasOwn(bounded.nested, "__proto__"), true);
+  assert.equal(bounded.nested.__proto__, bounded.content);
+  assert.equal(args.nested.__proto__, args.content);
+  assert.equal(bounded.list, args.list);
+  assert.equal(args.content.length, TOOL_OUTPUT_PREVIEW_BYTES + 1);
+  assert.ok(bounded.content.length < args.content.length);
+});
