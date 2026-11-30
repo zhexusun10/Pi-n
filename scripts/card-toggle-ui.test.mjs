@@ -111,9 +111,11 @@ test("summary label and icon paint in place during both footer toggles at fracti
     await page.clock.install();
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 400));
     const header = page.getByTestId("activity-summary-trigger").first();
-    const { x, y, width } = await header.boundingBox();
-    // Compare a slice that remains visible as the track clips vertically.
-    const clip = { x: Math.floor(x), y: Math.ceil(y + 7), width: Math.floor(width), height: 6 };
+    const { x, y } = await header.boundingBox();
+    const label = await header.locator(".activity-summary-text").boundingBox();
+    // Compare the label and activity icon where the track remains visible.
+    // Exclude the disclosure chevron's fractional-DPI SVG edge rasterization.
+    const clip = { x: Math.floor(x), y: Math.ceil(y + 7), width: Math.floor(label.x + label.width - x), height: 6 };
     const settled = await page.screenshot({ clip });
     for (const expanding of [true, false]) {
       await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
@@ -301,5 +303,59 @@ test("a summary strip stays anchored while its live cards change and the toggle 
       return tops;
     });
     assert.ok(Math.max(...samples) - Math.min(...samples) <= 2, JSON.stringify(samples));
+  } finally { await context.close(); }
+});
+
+test("expanded card shadows paint before the transition hands off to ordinary rows", async () => {
+  const { page, context } = await fixture(900, 1.25);
+  try {
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+    for (let i = 0; i < 35; i++) {
+      await page.clock.runFor(16);
+      if (await page.locator(".activity-summary-body-track").last().evaluate(el => el.getBoundingClientRect().height === el.firstElementChild.getBoundingClientRect().height)) break;
+      assert.ok(i < 34, "reach the final animation frame");
+    }
+    const rect = await page.locator(".tool-call-card").last().boundingBox();
+    const clip = { x: Math.ceil(rect.x + 20), y: Math.ceil(rect.y + rect.height), width: 100, height: 8 };
+    const animated = await page.screenshot({ clip });
+    await page.clock.runFor(180);
+    const settled = await page.screenshot({ clip });
+    assert.ok(animated.equals(settled), "the last card's bottom shadow must not pop in after expansion");
+  } finally { await context.close(); }
+});
+
+test("text above activity summaries moves monotonically during footer toggles", async () => {
+  const { page, context } = await fixture(660, 1.25);
+  try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems([
+      { id: "text_upper", type: "text", role: "assistant", content: "Visible context above the summary. ".repeat(12), status: "success" },
+      ...Array.from({ length: 4 }, (_, i) => ({ id: `tool_middle_${i}`, type: "tool_call", toolName: "bash", args: { command: `echo ${i}` }, result: "ok", status: "success" })),
+      { id: "text_lower", type: "text", role: "assistant", content: "Final reply below the summary.", status: "success" },
+    ]));
+    await page.locator('[data-transcript-id="text_lower"]').waitFor();
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+    for (const height of [900, 660, 530]) {
+      await page.setViewportSize({ width: 1280, height });
+      await page.clock.runFor(200);
+      for (const expanding of [true, false]) {
+        await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+        const positions = [];
+        const ink = [];
+        for (let i = 0; i < 40; i++) {
+          await page.clock.runFor(16);
+          if (height === 900 && i % 4 === 0) {
+            const rect = await page.locator('[data-transcript-id="text_upper"]').boundingBox();
+            ink.push(await page.screenshot({ clip: { x: Math.ceil(rect.x + 15), y: Math.ceil(rect.y + 5), width: 300, height: 10 } }));
+          }
+          positions.push(await page.locator('[data-transcript-id="text_upper"]').evaluate(el => el.getBoundingClientRect().top));
+        }
+        assert.ok(ink.every(image => image.equals(ink[0])), `upper text ink moved: ${expanding}`);
+        const direction = Math.sign(positions.at(-1) - positions[0]);
+        assert.ok(positions.slice(1).every((top, i) => direction === 0 ? top === positions[i] : (top - positions[i]) * direction >= 0), JSON.stringify({ height, expanding, positions }));
+      }
+    }
   } finally { await context.close(); }
 });
