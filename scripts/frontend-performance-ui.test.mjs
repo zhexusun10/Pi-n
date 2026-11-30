@@ -47,6 +47,29 @@ const scroll = (page, target) => page.locator("[data-shared-scroll]").evaluate((
   element.scrollTop = target === "bottom" ? element.scrollHeight : target;
 }, target);
 
+test("push wakes cannot bypass failed snapshot backoff or delay healthy Runs", { timeout: 15_000 }, async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+    await page.goto(`${origin}/__performance?case=polling`);
+    await page.waitForFunction(() => !!window.performanceAudit.wake);
+    await page.evaluate(() => window.performanceAudit.wake());
+    await page.clock.runFor(1);
+    assert.equal(await page.evaluate(() => window.performanceAudit.calls.retry), 1);
+    for (let i = 0; i < 4; i++) {
+      await page.evaluate(() => window.performanceAudit.wake());
+      await page.clock.runFor(100);
+    }
+    const calls = await page.evaluate(() => window.performanceAudit.calls);
+    assert.equal(calls.retry, 1, "push traffic must respect the failed Run's retry deadline");
+    assert.ok(calls.healthy >= 4, "healthy Runs still service their own pushes");
+    await page.clock.runFor(750);
+    assert.equal(await page.evaluate(() => window.performanceAudit.calls.retry), 2, "failed Runs retry without another push");
+  } finally { await context.close(); }
+});
+
 for (const live of [false, true]) {
   test(`${live ? "live" : "saved"} Planner windows a shared scroll area and retains expansion/edit/reading state`, { timeout: 45_000 }, async () => {
     const { context, page, errors } = await fixture(`case=transcript${live ? "&live=1" : ""}`);

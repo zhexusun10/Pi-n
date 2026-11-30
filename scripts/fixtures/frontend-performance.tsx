@@ -8,6 +8,9 @@ import { useFrameBatchedState } from "../../src/hooks/useFrameBatchedState";
 import { useSnapshotState } from "../../src/hooks/useSnapshotState";
 import { useGraphElements } from "../../src/hooks/useGraphElements";
 import { useStableCallback } from "../../src/hooks/useStableCallback";
+import { useSnapshotPolling } from "../../src/hooks/useSnapshotPolling";
+import { RunSnapshotStore } from "../../src/services/runSnapshotStore";
+import { runtimeService } from "../../src/services/runtime";
 import { emptySnapshot, type ChatMessage, type Execution, type Snapshot, type TranscriptItem } from "../../src/types";
 import "../../src/styles.css";
 import "../../src/styles-planning.css";
@@ -97,6 +100,23 @@ function ProjectionFixture() {
 function LogFixture() {
   return <ExecutionTranscript runId="log-run" execution={{ id: "log-exec", status: "running", output: "", outputBytes: 100 } as Execution} />;
 }
-const cases: Record<string, React.ComponentType> = { transcript: TranscriptFixture, frame: FrameFixture, projection: ProjectionFixture, log: LogFixture };
+function PollingRetryFixture() {
+  const [store] = useState(() => new RunSnapshotStore({ ...emptySnapshot, runId: "retry", phase: "running" }));
+  const [ids] = useState(["retry", "healthy"]);
+  useEffect(() => {
+    const original = runtimeService.snapshotIfChanged;
+    const calls: Record<string, number> = {};
+    Object.assign(audit, { calls, wake: () => { store.push("retry"); store.push("healthy"); } });
+    runtimeService.snapshotIfChanged = async (_version, _signal, id) => {
+      calls[id!] = (calls[id!] ?? 0) + 1;
+      if (id === "retry") throw new Error("temporary failure");
+      return { version: "healthy", snapshot: { ...emptySnapshot, runId: id!, phase: "running" } };
+    };
+    return () => { runtimeService.snapshotIfChanged = original; };
+  }, [store]);
+  useSnapshotPolling(store, ids, "retry", "running");
+  return <output>Polling retry</output>;
+}
+const cases: Record<string, React.ComponentType> = { transcript: TranscriptFixture, frame: FrameFixture, projection: ProjectionFixture, log: LogFixture, polling: PollingRetryFixture };
 const Component = cases[queries.get("case") || "transcript"];
 createRoot(document.getElementById("root")!).render(<React.StrictMode><Component /></React.StrictMode>);

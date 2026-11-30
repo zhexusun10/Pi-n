@@ -133,6 +133,35 @@ test("stale poll responses back off only their own Run and never acknowledge a n
   assert.equal(store.beginPoll("a", next)?.version, "newer-push");
 });
 
+test("failed polls retain their base and pushes, cap retries, and ignore superseded failures", () => {
+  const snapshot = { ...emptySnapshot, runId: "retry", phase: "running" };
+  const store = new RunSnapshotStore(snapshot);
+  store.finishPoll(store.beginPoll("retry", 0)!, { version: "base", snapshot }, "", 0);
+  let now = 100;
+  for (const delay of [750, 1500, 3000, 6000, 8000, 8000]) {
+    const ticket = store.beginPoll("retry", now)!;
+    assert.equal(ticket.version, "base");
+    assert.equal(ticket.base?.snapshot, snapshot);
+    store.push("retry", "newer");
+    store.failPoll(ticket, now);
+    store.push("retry", "latest");
+    assert.equal(store.status("retry").pending?.version, "latest");
+    assert.equal(store.status("retry").retryAt, now + delay);
+    assert.equal(store.beginPoll("retry", now + delay - 1), null);
+    assert.ok(store.beginPoll("healthy", now));
+    now += delay;
+  }
+  const ticket = store.beginPoll("retry", now)!;
+  store.finishPoll(ticket, { version: "latest", snapshot }, "", now);
+  assert.equal(store.status("retry").pending, null);
+  const stale = store.beginPoll("retry", now)!;
+  store.commit(snapshot);
+  store.failPoll(stale, now);
+  assert.equal(store.status("retry").retryAt, 0, "an accepted action supersedes the failed read");
+  store.failPoll(store.beginPoll("retry", now)!, now);
+  assert.equal(store.status("retry").retryAt, now + 750, "successful reads reset the retry series");
+});
+
 test("a held Planner view is never the delta base and a push during its read stays pending", () => {
   const durable = { ...emptySnapshot, runId: "planner", title: "durable" };
   const store = new RunSnapshotStore(durable);

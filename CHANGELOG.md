@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve per-Run snapshot retry backoff across push wakes and polling resubscriptions, retaining pending updates and the acknowledged delta base without delaying healthy Runs.
 - Let Enter activate the focused clear button or search result when navigating workspace search with Tab.
 - Move keyboard focus into the workbench when opening a workspace search result so the sidebar search icon loses its focus ring.
 - Show selectable workspace search results only for the current query and repository, including when a subsequent search fails.
@@ -16,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Bound retained file-change summaries by an estimated 8 MiB budget as well as 64 scopes, refreshing LRU recency on reads and leaving oversized summaries owned by the mounted view.
 - Remove per-line CRLF annotations from file change previews, including saved previews.
 - Skip graph layout sorting for layers with fewer than two nodes.
 
