@@ -145,6 +145,7 @@ test("failed polls retain their base and pushes, cap retries, and ignore superse
     store.push("retry", "newer");
     store.failPoll(ticket, now);
     store.push("retry", "latest");
+    store.seedSummaries([{ runId: "retry", phase: "running", repository: "/repo", title: "Updated" }], store.capture());
     assert.equal(store.status("retry").pending?.version, "latest");
     assert.equal(store.status("retry").retryAt, now + delay);
     assert.equal(store.beginPoll("retry", now + delay - 1), null);

@@ -838,8 +838,8 @@ session; an unavailable index hint or missing poll target only suspends polling
 until an authoritative open or summary. A rejected stale projection retains
 pending updates and retries a full read with per-Run backoff. Transport failures
 use the same 750 ms–8 s exponential backoff but retain the acknowledged delta
-base. Push wakes and polling resubscriptions respect each Run's retry deadline;
-successful reads reset it, and failed Runs do not delay healthy Runs. Foreground opens
+base. Push wakes, conversation index refreshes and polling resubscriptions respect
+each Run's retry deadline. Successful reads reset it, and failed Runs do not delay healthy Runs. Foreground opens
 that lose an ordering race and have no cached replacement retry once without
 releasing navigation ownership. Planner previews are view-only and never
 become delta bases. Run-wide and per-node

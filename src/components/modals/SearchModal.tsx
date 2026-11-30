@@ -162,17 +162,16 @@ export function SearchModal({
     [onClose, onSelectMatch],
   );
 
-  const handleKeyDown = (event: React.KeyboardEvent) => {
+  const handleKeyDown = (event: React.KeyboardEvent, focusedIndex?: number) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "ArrowDown") {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       if (matches.length === 0) return;
       event.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % matches.length);
-    } else if (event.key === "ArrowUp") {
-      if (matches.length === 0) return;
-      event.preventDefault();
-      setActiveIndex((prev) => (prev - 1 + matches.length) % matches.length);
-    } else if (event.key === "Enter") {
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const next = ((focusedIndex ?? activeIndex) + step + matches.length) % matches.length;
+      setActiveIndex(next);
+      if (focusedIndex !== undefined) itemRefs.current[next]?.focus();
+    } else if (event.key === "Enter" && focusedIndex === undefined) {
       if (!trimmedQuery || !hasRepository) return;
       event.preventDefault();
       // Never navigate to a stale result from an earlier query prefix.
@@ -308,6 +307,8 @@ export function SearchModal({
                     role="option"
                     aria-selected={isActive}
                     className={`workspace-search-item${isActive ? " is-active" : ""}`}
+                    onFocus={() => setActiveIndex(index)}
+                    onKeyDown={(event) => handleKeyDown(event, index)}
                     onMouseEnter={() => setActiveIndex(index)}
                     onClick={() => handleSelect(match)}
                   >

@@ -398,6 +398,12 @@ test("Enter activates the tabbable clear button and the focused search result", 
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     assert.ok(await second.evaluate(el => el === document.activeElement));
+    assert.equal(await second.getAttribute("aria-selected"), "true");
+    await second.press("ArrowUp");
+    const first = page.getByRole("option").first();
+    assert.ok(await first.evaluate(el => el === document.activeElement));
+    await first.press("ArrowDown");
+    assert.ok(await second.evaluate(el => el === document.activeElement));
     await page.keyboard.press("Enter");
     await page.locator('[data-run-id="run-search-1"].chosen').waitFor();
   } finally { await context.close(); }

@@ -143,8 +143,10 @@ export class RunSnapshotStore {
       shard.phase = summary.phase;
       shard.writer = Boolean(summary.hasActiveExecutions);
       shard.suspended = false;
-      shard.ticket = shard.version = null;
-      shard.retryAt = shard.failedPolls = 0;
+      shard.ticket = null;
+      // A conversation index read can update status without acknowledging a snapshot.
+      if (shard.failedPolls) continue;
+      shard.version = null;
       if (shard.writer || runHasLiveWork(shard.phase)) this.push(summary.runId);
     }
     this.indicators.seed(accepted);

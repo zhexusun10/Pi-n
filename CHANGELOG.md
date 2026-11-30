@@ -7,10 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.12] - 2026-11-30
+
 ### Fixed
 
-- Preserve per-Run snapshot retry backoff across push wakes and polling resubscriptions, retaining pending updates and the acknowledged delta base without delaying healthy Runs.
-- Let Enter activate the focused clear button or search result when navigating workspace search with Tab.
+- Preserve per-Run snapshot retry backoff across push wakes, conversation index refreshes and polling resubscriptions, retaining pending updates and the acknowledged delta base without delaying healthy Runs.
+- Let Enter activate the focused clear button or search result. Keep the selected result in sync when using Tab or the arrow keys.
 - Move keyboard focus into the workbench when opening a workspace search result so the sidebar search icon loses its focus ring.
 - Show selectable workspace search results only for the current query and repository, including when a subsequent search fails.
 - Yield search index warmup between individual log reads when an interactive query is waiting.
@@ -1473,7 +1475,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.11...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.12...HEAD
+[2.0.12]: https://github.com/zhexusun10/pi-n/compare/v2.0.11...v2.0.12
 [2.0.11]: https://github.com/zhexusun10/pi-n/compare/v2.0.10...v2.0.11
 [2.0.10]: https://github.com/zhexusun10/pi-n/compare/v2.0.9...v2.0.10
 [2.0.9]: https://github.com/zhexusun10/pi-n/compare/v2.0.8...v2.0.9
