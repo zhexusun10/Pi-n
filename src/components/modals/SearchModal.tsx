@@ -43,21 +43,26 @@ export function SearchModal({
   const requestSeqRef = useRef(0);
   const debounceTimerRef = useRef<number | null>(null);
   const activeControllerRef = useRef<AbortController | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const dialogRef = useDialogFocus<HTMLElement>({
+    returnFocusRef,
     open: true,
     onClose,
     initialFocus: ".workspace-search-input",
   });
 
   const [query, setQuery] = useState("");
-  const [matches, setMatches] = useState<ConversationSearchMatch[]>([]);
-  const [settledQuery, setSettledQuery] = useState("");
+  const [result, setResult] = useState<{
+    repository: string; query: string; matches: ConversationSearchMatch[]; error?: string;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
 
   const hasRepository = Boolean(repository.trim());
   const trimmedQuery = query.trim();
+  const currentResult = result?.repository === repository && result.query === trimmedQuery ? result : null;
+  const matches = currentResult?.matches ?? [];
+  const error = currentResult?.error;
   const shortcutLabel = useMemo(() => (isMacPlatform() ? "⌘G" : "Ctrl+G"), []);
 
   // Pre-warm the backend workspace search index as soon as the dialog opens so
@@ -85,16 +90,7 @@ export function SearchModal({
   const executeSearch = useCallback(
     async (nextQuery: string, signal: AbortSignal) => {
       const seq = ++requestSeqRef.current;
-      if (!nextQuery || !hasRepository) {
-        setMatches([]);
-        setSettledQuery("");
-        setLoading(false);
-        setError("");
-        setActiveIndex(0);
-        return;
-      }
       setLoading(true);
-      setError("");
       try {
         const result = await runtimeService.searchConversations(
           repository,
@@ -112,28 +108,24 @@ export function SearchModal({
             conversations.push(item);
           }
         }
-        setMatches(conversations);
-        setSettledQuery(nextQuery);
+        setResult({ repository, query: nextQuery, matches: conversations });
         setActiveIndex(0);
         setLoading(false);
       } catch (err) {
         if (signal.aborted || seq !== requestSeqRef.current) return;
         setLoading(false);
-        setSettledQuery(nextQuery);
-        setError(localizeError(err instanceof Error ? err.message : String(err)));
+        setResult({ repository, query: nextQuery, matches: [], error: localizeError(err instanceof Error ? err.message : String(err)) });
       }
     },
-    [hasRepository, repository],
+    [repository],
   );
 
   useEffect(() => {
     cancelPendingSearch();
+    setResult(null);
     if (!trimmedQuery || !hasRepository) {
       requestSeqRef.current += 1;
-      setMatches([]);
-      setSettledQuery("");
       setLoading(false);
-      setError("");
       setActiveIndex(0);
       return;
     }
@@ -163,6 +155,7 @@ export function SearchModal({
 
   const handleSelect = useCallback(
     (match: ConversationSearchMatch) => {
+      returnFocusRef.current = document.querySelector("main");
       onSelectMatch(match);
       onClose();
     },
@@ -183,7 +176,7 @@ export function SearchModal({
       if (!trimmedQuery || !hasRepository) return;
       event.preventDefault();
       // Never navigate to a stale result from an earlier query prefix.
-      if (settledQuery !== trimmedQuery) {
+      if (!currentResult) {
         if (debounceTimerRef.current !== null) {
           cancelPendingSearch();
           const controller = new AbortController();
@@ -199,10 +192,7 @@ export function SearchModal({
     }
   };
 
-  const showPanel = useMemo(
-    () => !hasRepository || Boolean(error) || (Boolean(trimmedQuery) && (matches.length > 0 || settledQuery === trimmedQuery)),
-    [hasRepository, error, trimmedQuery, matches.length, settledQuery],
-  );
+  const showPanel = !hasRepository || Boolean(currentResult);
 
   const dialogMotion = largeDialogMotion(reduceMotion);
   const veilMotion = dialogVeilMotion(reduceMotion);
@@ -224,7 +214,6 @@ export function SearchModal({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        onKeyDown={handleKeyDown}
         {...dialogMotion}
       >
         <h2 id={titleId} className="sr-only">
@@ -242,6 +231,7 @@ export function SearchModal({
             type="text"
             className="workspace-search-input"
             value={query}
+            onKeyDown={handleKeyDown}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={
               hasRepository

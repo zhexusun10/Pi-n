@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { useIsPresent } from "motion/react";
 
 interface DialogScope {
@@ -23,10 +23,12 @@ export function useDialogFocus<T extends HTMLElement>({
   open,
   onClose,
   initialFocus,
+  returnFocusRef,
 }: {
   open: boolean;
   onClose: (() => void) | null;
   initialFocus?: string;
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const dialogRef = useRef<T>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -100,14 +102,15 @@ export function useDialogFocus<T extends HTMLElement>({
       if (!wasTop) return;
       queueMicrotask(() => {
         const parent = topScope();
-        if (opener && canFocus(opener) && (!parent || parent.element.contains(opener))) {
-          opener.focus({ preventScroll: true });
+        const target = returnFocusRef?.current ?? opener;
+        if (target && canFocus(target) && (!parent || parent.element.contains(target))) {
+          target.focus({ preventScroll: true });
         } else {
           parent?.focus();
         }
       });
     };
-  }, [open, isPresent, initialFocus]);
+  }, [open, isPresent, initialFocus, returnFocusRef]);
 
   return dialogRef;
 }

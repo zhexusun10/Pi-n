@@ -2073,7 +2073,7 @@ export default function App() {
             }
           />
 
-          <main className={`main${workspaceTerminals.hasDockedTerminal ? " has-docked-terminal" : ""}`}>
+          <main tabIndex={-1} className={`main${workspaceTerminals.hasDockedTerminal ? " has-docked-terminal" : ""}`}>
             {/* 全局悬浮横幅 (居中于工作区主体，排除侧边栏) */}
             <div className="floating-error-banner-container">
               {desktopBackend.isDesktop && modal !== "settings" && desktopBackend.phase === "error" && (

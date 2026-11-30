@@ -587,8 +587,9 @@ fn warm_workspace_index(root: &Path, repository: &str) -> Result<(), String> {
         return Ok(());
     }
     let (index_arc, waiting) = search_index_entry_for(&db_path)?;
+    let query_waiting = || waiting.load(Ordering::Acquire) > 0;
     let db_changed = {
-        if waiting.load(Ordering::Acquire) > 0 {
+        if query_waiting() {
             return Ok(());
         }
         let mut index = index_arc.lock().map_err(|e| e.to_string())?;
@@ -596,30 +597,41 @@ fn warm_workspace_index(root: &Path, repository: &str) -> Result<(), String> {
     };
     let planning_root = root.join("planning").canonicalize().ok();
     for summary in &workspace_runs {
-        // Yield immediately if an interactive search query is waiting on the index.
-        if waiting.load(Ordering::Acquire) > 0 {
+        if query_waiting() {
             break;
         }
         let mut index = index_arc.lock().map_err(|e| e.to_string())?;
         let Some(run_data) = index.run_data(&summary.run_id)? else {
             continue;
         };
-        for exec in &run_data.executions {
-            let _ = index.execution_texts(
-                &summary.run_id,
-                &exec.execution_id,
-                exec.end_offset,
-            );
-        }
-        if let Some(planning_root) = planning_root.as_deref() {
-            let check_disk =
-                db_changed || summary.phase == "planning" || summary.has_active_executions;
-            for (planning_id, _) in &run_data.planning_ids {
-                let _ = index.planner_texts(planning_root, planning_id, check_disk);
-            }
-        }
+        let check_disk = db_changed || summary.phase == "planning" || summary.has_active_executions;
+        warm_run_logs(&mut index, &summary.run_id, &run_data, planning_root.as_deref(), check_disk, query_waiting);
     }
     Ok(())
+}
+
+fn warm_run_logs(
+    index: &mut SearchIndex,
+    run_id: &str,
+    data: &RunSearchData,
+    planning_root: Option<&Path>,
+    check_disk: bool,
+    mut query_waiting: impl FnMut() -> bool,
+) {
+    for exec in &data.executions {
+        if query_waiting() {
+            return;
+        }
+        index.execution_texts(run_id, &exec.execution_id, exec.end_offset);
+    }
+    if let Some(root) = planning_root {
+        for (planning_id, _) in &data.planning_ids {
+            if query_waiting() {
+                return;
+            }
+            index.planner_texts(root, planning_id, check_disk);
+        }
+    }
 }
 
 fn search_workspace_root(
@@ -2117,6 +2129,32 @@ mod tests {
             "completedAt": completed_at
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn warmup_yields_between_logs_in_one_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let db = root.join("events.sqlite");
+        let _store = Store::open(&db).unwrap();
+        let mut index = SearchIndex::open(&db).unwrap();
+        let data = RunSearchData {
+            user_messages: vec![],
+            executions: ["first", "second"].map(|id| ExecSearchTarget {
+                execution_id: id.into(), source_kind: "node", node: None,
+                end_offset: None, timestamp: None,
+            }).into(),
+            planning_ids: vec![("plan-a".into(), None), ("plan-b".into(), None)],
+        };
+        for (id, _) in &data.planning_ids {
+            fs::create_dir(root.join(id)).unwrap();
+            fs::write(root.join(id).join("planner.jsonl"), "").unwrap();
+        }
+        for (allowed, executions, planners) in [(1, 1, 0), (3, 2, 1), (4, 2, 2)] {
+            let mut remaining = 0..allowed;
+            warm_run_logs(&mut index, "run", &data, Some(root), true, || remaining.next().is_none());
+            assert_eq!((index.executions.len(), index.planners.len()), (executions, planners));
+        }
     }
 
     #[test]

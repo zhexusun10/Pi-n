@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Let Enter activate the focused clear button or search result when navigating workspace search with Tab.
+- Move keyboard focus into the workbench when opening a workspace search result so the sidebar search icon loses its focus ring.
+- Show selectable workspace search results only for the current query and repository, including when a subsequent search fails.
+- Yield search index warmup between individual log reads when an interactive query is waiting.
+
+### Changed
+
+- Skip graph layout sorting for layers with fewer than two nodes.
+
 ## [2.0.11] - 2026-11-30
 
 ### Changed

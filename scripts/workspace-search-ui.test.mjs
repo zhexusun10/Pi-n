@@ -140,7 +140,7 @@ after(async () => {
   await server?.close();
 });
 
-async function openSearchHarness({ failSearch = false } = {}) {
+async function openSearchHarness({ failureGate } = {}) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
     locale: "en-US",
@@ -174,7 +174,8 @@ async function openSearchHarness({ failSearch = false } = {}) {
         });
       }
       searchRequests.push(body);
-      if (failSearch) {
+      if (failureGate && body.query === "unavailable") {
+        await failureGate;
         return route.fulfill({ status: 500, json: { error: "Search index unavailable" } });
       }
       const query = body.query;
@@ -357,6 +358,7 @@ test("Cmd+G / Ctrl+G toggles minimalist search, flushes Enter during debounce, a
     await page.keyboard.press("Enter");
     await modal.waitFor({ state: "detached" });
     await page.locator('[data-run-id="run-search-1"].chosen').waitFor();
+    assert.equal(await page.locator("main").evaluate(el => el === document.activeElement), true);
 
     // Archived conversation is tagged and opens directly on click
     await page.keyboard.press("Meta+g");
@@ -378,15 +380,47 @@ test("Cmd+G / Ctrl+G toggles minimalist search, flushes Enter during debounce, a
   }
 });
 
+test("Enter activates the tabbable clear button and the focused search result", async () => {
+  const { context, page } = await openSearchHarness();
+  try {
+    await page.keyboard.press("Control+g");
+    const input = page.locator(".workspace-search-input");
+    const second = page.getByRole("option").nth(1);
+    await input.fill("index");
+    await second.waitFor();
+    await input.press("Tab");
+    await page.keyboard.press("Enter");
+    assert.equal(await input.inputValue(), "");
+
+    await input.fill("index");
+    await second.waitFor();
+    await input.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.ok(await second.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Enter");
+    await page.locator('[data-run-id="run-search-1"].chosen').waitFor();
+  } finally { await context.close(); }
+});
+
 test("workspace search surfaces backend failures cleanly as an alert", { timeout: 30_000 }, async () => {
-  const { context, page, errors } = await openSearchHarness({ failSearch: true });
+  const failure = Promise.withResolvers();
+  const { context, page, errors } = await openSearchHarness({ failureGate: failure.promise });
   const modal = page.locator(".workspace-search-modal");
 
   try {
     await page.keyboard.press("Meta+g");
     await modal.waitFor();
-    await modal.locator(".workspace-search-input").fill("anything");
+    const input = modal.locator(".workspace-search-input");
+    await input.fill("index");
+    await modal.getByRole("option").first().waitFor();
+    await input.fill("unavailable");
+    assert.equal(await modal.getByRole("option").count(), 0);
+    failure.resolve();
     await modal.getByRole("alert").filter({ hasText: "Search index unavailable" }).waitFor();
+    await input.press("Enter");
+    await input.fill("archived");
+    await modal.getByRole("option").filter({ hasText: "Archived legacy migration" }).waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

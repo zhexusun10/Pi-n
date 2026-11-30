@@ -61,6 +61,7 @@ function orderGraphLayers(layers: string[][], edges: readonly GraphEdge[]): stri
     return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
   };
   const sweep = (layerIndex: number, neighbors: Map<string, string[]>) => {
+    if (ordered[layerIndex].length < 2) return;
     const indexes = indexOf();
     ordered[layerIndex].sort((left, right) => {
       const leftNeighbors = (neighbors.get(left) ?? [])

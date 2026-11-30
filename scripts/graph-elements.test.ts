@@ -161,6 +161,8 @@ test("visual layer ordering follows dependency medians", () => {
     { from: "p2", to: "q1", feedback: false },
   ] as Graph["edges"];
   assert.deepEqual(orderGraphLayers(layered, edges), [["p1", "p2"], ["q2", "q1"]]);
+  assert.deepEqual(orderGraphLayers([["start"], ...layered, ["end"]], edges),
+    [["start"], ["p1", "p2"], ["q2", "q1"], ["end"]]);
   assert.deepEqual(orderGraphLayers(layered, [...edges, { from: "q2", to: "p1", feedback: true }]),
     [["p1", "p2"], ["q2", "q1"]], "feedback edges do not disturb dependency ordering");
 });
