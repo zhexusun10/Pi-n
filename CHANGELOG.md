@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.10] - 2026-11-30
+
 ### Changed
 
 - Reuse unchanged event arrays in metadata-only snapshot deltas and copy tool-argument containers only when a preview value is truncated.
@@ -1439,7 +1441,9 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.8...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.10...HEAD
+[2.0.10]: https://github.com/zhexusun10/pi-n/compare/v2.0.9...v2.0.10
+[2.0.9]: https://github.com/zhexusun10/pi-n/compare/v2.0.8...v2.0.9
 [2.0.8]: https://github.com/zhexusun10/pi-n/compare/v2.0.7...v2.0.8
 [2.0.7]: https://github.com/zhexusun10/pi-n/compare/v2.0.6...v2.0.7
 [2.0.6]: https://github.com/zhexusun10/pi-n/compare/v2.0.5...v2.0.6
