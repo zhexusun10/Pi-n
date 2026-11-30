@@ -100,6 +100,25 @@ for (const live of [false, true]) {
   });
 }
 
+test("width-only resizes skip layout reads for measured transcript rows", async () => {
+  const { page, context } = await fixture("case=transcript&live=1");
+  try {
+    const row = page.locator('[data-transcript-id="tool-2"]');
+    const { before, after, reads } = await row.evaluate(async element => {
+      const rect = element.getBoundingClientRect.bind(element);
+      const before = rect();
+      let reads = 0;
+      element.getBoundingClientRect = () => { reads++; return rect(); };
+      element.closest("[data-shared-scroll]").style.width = "750px";
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { before: before.toJSON(), after: rect().toJSON(), reads };
+    });
+    assert.ok(after.width < before.width);
+    assert.equal(after.height, before.height);
+    assert.equal(reads, 0);
+  } finally { await context.close(); }
+});
+
 test("acceptance compares mounted Planner rows with the unwindowed inline layout", { timeout: 45_000 }, async () => {
   const measurements = [];
   for (const baseline of [true, false]) {

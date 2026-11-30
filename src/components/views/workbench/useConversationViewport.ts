@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
-import type { Snapshot, PlanRouteType, Execution, PlanningSummary, ChatMessage } from "../../../types";
+import type { Snapshot, PlanRouteType, Execution, ChatMessage } from "../../../types";
 import { captureViewScrollState, resolveViewScroll, CONVERSATION_BOTTOM_THRESHOLD, type ViewScrollState } from "../../../services/conversationScroll";
 import {
   beginCardsTransitionAnchor, cancelCardsTransitionAnchor, finishCardsTransitionAnchor,
@@ -26,7 +26,7 @@ interface ConversationViewportOptions {
   hasSelectedNode: boolean;
   isUnrunNode: boolean;
   isPlanning: boolean;
-  failedPlanning?: PlanningSummary | null;
+  failureNoticeKey: string;
   hidePlannerResultCards: boolean;
   plannerStream: Pick<PlannerStreamState, "plannerText" | "plannerThinking" | "items">;
   effectiveMessages: readonly ChatMessage[];
@@ -41,12 +41,12 @@ interface ConversationViewportOptions {
   readySavedPlannerViewKey: string;
   extendsReadyPlannerHistory: boolean;
   cardsCollapsed: boolean;
-  layout: Pick<Parameters<typeof useConversationPaneReflow>[0], "showRightPane" | "workbenchRef" | "isResizing" | "splitRatio" | "reduceMotion">;
+  layout: Pick<Parameters<typeof useConversationPaneReflow>[0], "showRightPane" | "isResizing" | "reduceMotion">;
 }
 
 export function useConversationViewport({
   state, conversationViewKey, currentRunKey, selected, hasSelectedNode, isUnrunNode, isPlanning,
-  failedPlanning, hidePlannerResultCards, plannerStream, effectiveMessages, execution,
+  failureNoticeKey, hidePlannerResultCards, plannerStream, effectiveMessages, execution,
   foregroundExecution, routeType, showExecutionRecords, showExecutionOverview, savedPlannerCount,
   savedPlannerKey, useSavedPlanner, readySavedPlannerViewKey, extendsReadyPlannerHistory, cardsCollapsed,
   layout,
@@ -366,9 +366,6 @@ export function useConversationViewport({
   // turn reports instead of being left at the top of a conversation whose live
   // rows were replaced by a shorter durable replay. A reader who deliberately
   // scrolled away keeps their position.
-  const failureNoticeKey = failedPlanning && !isPlanning &&
-    (failedPlanning.error || failedPlanning.status === "failed")
-    ? `${failedPlanning.planningId}:${failedPlanning.error ?? ""}` : "";
   useLayoutEffect(() => {
     if (!failureNoticeKey) return;
     const el = chatScrollRef.current;
@@ -787,8 +784,8 @@ export function useConversationViewport({
     lastScrollTopRef.current = scroll.scrollTop;
     prevScrollHeightRef.current = scroll.scrollHeight;
   }, []);
-  const conversationPaneRef = useConversationPaneReflow({
-    ...layout, currentRunKey, chatScrollRef, isFollowingLayout, recordPosition,
+  const { conversationPaneRef, captureInstantPaneAnchor } = useConversationPaneReflow({
+    ...layout, conversationViewKey, chatScrollRef, isFollowingLayout, recordPosition,
   });
 
   const prevMsgCountRef = useRef(effectiveMessages.length);
@@ -1081,7 +1078,7 @@ export function useConversationViewport({
   }, [cardsCollapsed, reduceMotion, releaseCardsScrollSuppression, setUserScrolledUp, shouldFollowOutput]);
 
   return {
-    loadingExecutionIds, followSubmittedMessage, chatScrollRef, conversationPaneRef, handleChatScroll,
+    loadingExecutionIds, followSubmittedMessage, chatScrollRef, conversationPaneRef, captureInstantPaneAnchor, handleChatScroll,
     wasLivePlanning, conversationRevealStyle, isConversationReady, initialFillPending, isUserScrolledUpRef,
     foregroundExecutionId, foregroundExecutionReady, collapsedAttemptIds, openedAttemptIds,
     isAttemptExpanded, handleToggleAttempt, handleExpandableContentChange, handleExecutionOutputReady,

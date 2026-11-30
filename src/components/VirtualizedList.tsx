@@ -15,7 +15,7 @@ export function scrollParent(element: HTMLElement | null): HTMLElement | null {
 }
 
 const MeasuredListRow = memo(function MeasuredListRow({ id, measureElement, rowElements, children }: {
-  id: string; measureElement: (id: string, element: HTMLElement, sync?: boolean) => void;
+  id: string; measureElement: (id: string, element: HTMLElement, entry?: ResizeObserverEntry) => void;
   rowElements: React.MutableRefObject<Map<string, HTMLElement>>; children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -23,7 +23,7 @@ const MeasuredListRow = memo(function MeasuredListRow({ id, measureElement, rowE
     const element = ref.current!;
     rowElements.current.set(id, element);
     measureElement(id, element);
-    const unobserve = observeElementResize(element, () => measureElement(id, element, true));
+    const unobserve = observeElementResize(element, entry => measureElement(id, element, entry));
     return () => {
       unobserve();
       if (rowElements.current.get(id) === element) rowElements.current.delete(id);
@@ -170,12 +170,16 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       }
     });
   }, []);
-  const measureElement = useCallback((id: string, element: HTMLElement, sync = false) => {
+  const measureElement = useCallback((id: string, element: HTMLElement, entry?: ResizeObserverEntry) => {
     if (transitionPhaseRef.current !== "idle") return;
+    // Divider animation resizes every mounted row. Read live geometry only for
+    // new heights so wrapping text still gets same-frame scroll compensation.
+    const observedHeight = entry?.borderBoxSize?.[0]?.blockSize;
+    if (observedHeight !== undefined && observedHeight === heights.current.get(id)) return;
     const rect = element.getBoundingClientRect();
     const height = rect.height > 0 ? rect.height : element.offsetHeight;
     if (height <= 0) return;
-    if (!sync) {
+    if (!entry) {
       measure(id, height, false, false, false);
       return;
     }
@@ -668,7 +672,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
         restoredScrollTop.current = parent.scrollTop;
       }
       // The caller already compensated `scrollTop` for whatever layout shift
-      // just happened (e.g. locking column width when opening a right pane).
+      // just happened (e.g. a column resizing when opening a right pane).
       // Adopt current row heights silently so ResizeObserver does not treat
       // the same shift as a second live resize and double-adjust `scrollTop`.
       pendingResizeDeltasRef.current.clear();

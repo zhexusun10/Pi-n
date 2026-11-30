@@ -324,6 +324,12 @@
   min-height: 0;
 }
 
+.initial-query-scroll::after {
+  content: "";
+  display: block;
+  height: var(--cards-transition-tail-room, 0px);
+}
+
 .initial-query-scroll > * + * {
   margin-top: 16px;
 }

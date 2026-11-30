@@ -11,7 +11,6 @@ import {
   Folder,
   Globe,
   Layers,
-  Loader2,
   Network,
   Search,
   Sparkles,
@@ -119,8 +118,11 @@ type CardsTransitionAnchor = {
   trigger: HTMLElement | null;
   pinToBottom: boolean;
   targetTop: number;
+  carriedRoom: number;
+  tailRoom: number;
   cleanup: () => void;
 };
+const TAIL_ROOM = "--cards-transition-tail-room";
 let activeTransitionAnchor: CardsTransitionAnchor | null = null;
 
 function applyRowAt(row: ActiveTransitionRow, eased: number): boolean {
@@ -182,12 +184,59 @@ function applyRowAt(row: ActiveTransitionRow, eased: number): boolean {
   return heightChanged;
 }
 
+function projectScrollRange(overflow: number) {
+  let from = overflow, to = overflow;
+  for (const row of activeTransitionRows) {
+    if (row.skipHeaderCollapse || row.snapCollapsed) continue;
+    if (row.headerTrack) {
+      from += row.startHeaderHeight - row.lastHeaderHeight;
+      to += (row.collapsing ? row.headerHeight : 0) - row.lastHeaderHeight;
+    }
+    if (!row.keepBodyOpen) {
+      from += row.startBodyHeight - row.lastBodyHeight;
+      to += (row.collapsing ? 0 : row.bodyHeight) - row.lastBodyHeight;
+    }
+  }
+  return { from, to };
+}
+
+// scrollHeight bottoms out at clientHeight. When only one endpoint fits, a
+// hard bottom pin starts/stops scrolling partway through the reveal, making
+// replies reverse direction. Reserve enough range to interpolate scrollTop
+// on the tracks' own clock without changing either settled layout.
+function prepareTransitionTailRoom() {
+  const anchor = activeTransitionAnchor;
+  if (!anchor?.pinToBottom) return;
+  const { scroller } = anchor;
+  const viewport = scroller.clientHeight;
+  const measured = scroller.scrollHeight - viewport;
+  let overflow = measured - anchor.carriedRoom;
+  if (!measured) {
+    // Measure the unclamped content extent without resizing the scroller itself.
+    scroller.style.setProperty(TAIL_ROOM, `${viewport}px`);
+    overflow = scroller.scrollHeight - 2 * viewport;
+  }
+  const { from, to } = projectScrollRange(overflow);
+  if (anchor.carriedRoom || Math.max(from, to) > 0) {
+    anchor.tailRoom = Math.max(anchor.carriedRoom, -from, -to);
+  }
+  if (anchor.tailRoom) scroller.style.setProperty(TAIL_ROOM, `${anchor.tailRoom}px`);
+  else scroller.style.removeProperty(TAIL_ROOM);
+}
+
 function syncTransitionAnchorScroll(emitEvent = true) {
   const anchor = activeTransitionAnchor;
   if (!anchor || !anchor.scroller.isConnected) return;
   const { scroller, trigger, pinToBottom, targetTop } = anchor;
   if (pinToBottom) {
-    const target = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    let target = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    if (anchor.tailRoom) {
+      // Use live geometry, not a cached end offset: streaming can add rows
+      // and change the target height while the toggle is in flight.
+      const { from, to } = projectScrollRange(target - anchor.tailRoom);
+      const start = Math.max(0, from + anchor.carriedRoom);
+      target = Math.round(start + (Math.max(0, to) - start) * lastAppliedEased);
+    }
     if (Math.abs(scroller.scrollTop - target) >= 0.5) {
       scroller.scrollTop = target;
       if (emitEvent) scroller.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
@@ -499,6 +548,8 @@ export function syncCardsTransitionAnchorScroll() {
 export function finishCardsTransitionAnchor() {
   const anchor = activeTransitionAnchor;
   if (!anchor) return;
+  anchor.tailRoom = 0;
+  anchor.scroller.style.removeProperty(TAIL_ROOM);
   syncTransitionAnchorScroll(true);
   queueMicrotask(() => {
     if (activeTransitionAnchor !== anchor) return;
@@ -522,6 +573,9 @@ export function beginCardsTransitionAnchor(
   onComplete?: () => void,
   onUserInterrupt?: () => void,
 ) {
+  const previous = activeTransitionAnchor;
+  const carriedRoom = pinToBottom && scroller && previous?.scroller === scroller && previous.tailRoom
+    ? Math.max(0, scroller.scrollTop - (scroller.scrollHeight - scroller.clientHeight - previous.tailRoom)) : 0;
   cancelCardsTransitionAnchor();
   transitionStartedAt = 0;
   awaitingFirstPaint = true;
@@ -532,13 +586,17 @@ export function beginCardsTransitionAnchor(
     // User scroll/touch/pointer interrupts only the scroll anchor so the user
     // immediately regains scroll control while the 260ms row transition still
     // finishes cleanly instead of freezing half-open until the fallback timer.
-    const cancel = () => {
+    if (carriedRoom) scroller.style.setProperty(TAIL_ROOM, `${carriedRoom}px`);
+    const cancel = (event: Event) => {
+      // Clicking the same footer reverses the transition; keep its displayed
+      // scroll range intact between pointerdown and the next click handler.
+      if (event.type === "pointerdown" && event.target instanceof Node && trigger?.contains(event.target)) return;
       detachCardsTransitionAnchor();
       onUserInterrupt?.();
     };
     scroller.addEventListener("wheel", cancel, { passive: true, once: true });
-    scroller.addEventListener("touchstart", cancel, { passive: true, once: true });
-    scroller.addEventListener("pointerdown", cancel, { passive: true, once: true });
+    scroller.addEventListener("touchmove", cancel, { passive: true, once: true });
+    scroller.addEventListener("pointerdown", cancel, { passive: true });
     // Live streaming output (assistant text wraps, new rows, growing cards) can
     // resize the conversation between animation frames while GraphWorkbench's
     // own auto-scroll is suppressed. Compensate synchronously before paint so
@@ -555,10 +613,13 @@ export function beginCardsTransitionAnchor(
       trigger,
       pinToBottom,
       targetTop: trigger?.getBoundingClientRect().top ?? 0,
+      carriedRoom,
+      tailRoom: carriedRoom,
       cleanup: () => {
+        scroller.style.removeProperty(TAIL_ROOM);
         observer?.disconnect();
         scroller.removeEventListener("wheel", cancel);
-        scroller.removeEventListener("touchstart", cancel);
+        scroller.removeEventListener("touchmove", cancel);
         scroller.removeEventListener("pointerdown", cancel);
       },
     };
@@ -586,6 +647,7 @@ function tickCardsTransition(now: number) {
     // Let the browser finish Frame 0's style/layout/paint before starting the
     // animation clock so newly mounted cards never skip the start of the curve.
     awaitingFirstPaint = false;
+    prepareTransitionTailRoom();
     syncTransitionAnchorScroll(false);
     transitionRafId = requestAnimationFrame(tickCardsTransition);
     return;
@@ -688,8 +750,7 @@ export function NoticeTransitionRow({ transitionPhase = "idle", ...props }: Reac
   </div>;
 }
 
-function renderSummaryIcon(icon: ActivitySummaryIcon, isRunning: boolean) {
-  if (isRunning) return <Loader2 size={14} strokeWidth={1.9} className="activity-summary-icon spin" />;
+function renderSummaryIcon(icon: ActivitySummaryIcon) {
   switch (icon) {
     case "folder":
       return <Folder size={14} strokeWidth={1.85} className="activity-summary-icon" />;
@@ -874,7 +935,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
       aria-expanded={isExpanded}
     >
       <span className="activity-summary-icon-wrap" aria-hidden="true">
-        {renderSummaryIcon(summary.icon, summary.isRunning)}
+        {renderSummaryIcon(summary.icon)}
       </span>
       <span className="activity-summary-text">{summary.text}</span>
       {isExpanded ? <ChevronDown
@@ -889,7 +950,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
     </button>
   );
 
-  const cardsList = (
+  const renderCards = () => (
     <div className="activity-summary-cards" data-testid="activity-summary-cards">
       {items.map((child) => (child.type !== "notice" || isGlobalTransition) && (
         <SummaryChildCard
@@ -944,7 +1005,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
             durationMs={isGlobalTransition || wasGlobalTransition ? 0 : CARDS_TRANSITION_DURATION_MS}
             clampToViewport={true}
           >
-            {() => cardsList}
+            {renderCards}
           </CollapsibleCardBody>
         </div>
       </div>

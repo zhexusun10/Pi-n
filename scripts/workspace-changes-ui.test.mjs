@@ -2022,6 +2022,9 @@ test("live collapsed summary strip stays compact without stretching horizontally
     const trigger = page.getByTestId("activity-summary-trigger").first();
     await expect(trigger).toBeVisible();
     await expect(trigger).toContainText("Running 1 command");
+    const icon = trigger.locator(".activity-summary-icon");
+    const runningIcon = await icon.evaluateHandle(el => el);
+    assert.equal(await icon.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
     await trigger.click();
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
     const expandedPosition = await trigger.evaluate(el => {
@@ -2040,12 +2043,14 @@ test("live collapsed summary strip stays compact without stretching horizontally
     currentLog = step3;
     await page.evaluate(() => window.changesAudit.update());
     await expect(trigger).toContainText("Ran 1 command");
+    assert.ok(await icon.evaluate((el, initial) => el === initial, runningIcon), "finishing a tool keeps the same icon");
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
     const w3 = await trigger.evaluate(el => Math.round(el.getBoundingClientRect().width));
 
     currentLog = step4;
     await page.evaluate(() => window.changesAudit.update());
     await expect(trigger).toContainText("Ran 2 commands");
+    assert.ok(await icon.evaluate((el, initial) => el === initial, runningIcon), "the next command keeps the same icon");
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
     const afterPosition = await trigger.evaluate(el => {
       const rect = el.getBoundingClientRect();
@@ -2775,9 +2780,9 @@ test("expanding a very large card group caps animated height to the viewport for
   } finally { await context.close(); }
 });
 
-for (const viewportWidth of [1000, 1280]) test(`toggling File changes reflows the reply and user bubble once without clipping at ${viewportWidth}px`, { timeout: 30_000 }, async () => {
+for (const viewportWidth of [1000, 1280]) test(`toggling File changes resizes the reply and user bubble with the divider at ${viewportWidth}px`, { timeout: 30_000 }, async () => {
   const longProse = Array.from({ length: 8 }, (_, i) =>
-    `Paragraph ${i + 1}: Opening the right-hand workspace changes pane should keep conversation text calm and readable rather than snapping wider on frame zero and re-wrapping every line across twenty-seven frames.`
+    `Paragraph ${i + 1}: Opening the right-hand workspace changes pane should keep conversation text calm and readable while its column narrows, and let it grow with the divider when returning to the full conversation.`
   ).join("\n\n");
   const fullLog = JSON.stringify({
     type: "message_end",
@@ -2819,6 +2824,7 @@ for (const viewportWidth of [1000, 1280]) test(`toggling File changes reflows th
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
 
     await page.locator(".serial-execution-body p").first().waitFor();
+    await expect(page.locator(".initial-query-scroll")).toHaveCSS("opacity", "1");
     const sampleToggle = testId => page.getByTestId(testId).evaluate(async button => {
       const pane = document.querySelector(".conversation-pane");
       const stream = pane.querySelector(".chat-messages-stream");
@@ -2837,64 +2843,55 @@ for (const viewportWidth of [1000, 1280]) test(`toggling File changes reflows th
         userRight: bubble.getBoundingClientRect().right,
         paneRight: pane.getBoundingClientRect().right,
       });
+      // ResizeObserver restores the reading position after layout, before paint.
+      const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
       const frames = [sample()];
       button.click();
       const start = performance.now();
       do {
-        await new Promise(requestAnimationFrame);
+        await nextPaint();
         frames.push(sample());
       } while (performance.now() - start < 600);
       return frames;
     });
 
-    const wrapsLike = (frame, layout) => frame.paraH === layout.paraH && frame.userH === layout.userH;
     for (const opening of [true, false]) {
       const [before, ...frames] = await sampleToggle(opening ? "workspace-changes-trigger" : "workspace-changes-close");
       const settled = frames.at(-1);
       assert.notEqual(before.paraH, settled.paraH, "the reply wraps differently in split and full width");
       assert.notEqual(before.userH, settled.userH, "the user message wraps differently in split and full width");
-      const reflow = frames.findIndex(frame => wrapsLike(frame, settled));
-      assert.ok(frames.every((frame, index) => wrapsLike(frame, index < reflow ? before : settled)),
-        "both messages switch to the new wrapping together and only once");
-      assert.ok(frames.every(frame => frame.userRight <= frame.paneRight + 1), "the pane does not clip the user's text");
-
-      const intermediate = frames.filter(f => Math.abs(f.paneW - before.paneW) > 20 && Math.abs(f.paneW - settled.paneW) > 20);
-      assert.ok(intermediate.length > 0, "the pane moves through intermediate widths");
-      if (!opening) {
-        const handoff = frames[reflow - 1] ?? before;
-        assert.ok(Math.abs(frames[reflow].streamLeft - handoff.streamLeft) <= 2,
-          `releasing the width lock must not jump sideways: ${handoff.streamLeft} -> ${frames[reflow].streamLeft}`);
-        assert.ok(before.bottomGap <= 2 && frames.every(frame => frame.bottomGap <= 2),
-          "a reader following the latest reply stays at the bottom through the reflow");
-        assert.ok(frames.every(frame => frame.opacity >= 0.99),
-          "the conversation stays visible throughout the layout handoff");
-        await expect(page.locator(".initial-query-scroll")).toHaveCSS("opacity", "1");
-      }
       const narrow = opening ? settled : before;
-      for (const frame of intermediate) {
-        assert.ok(wrapsLike(frame, narrow), "wrapping stays stable at intermediate pane widths");
-        assert.ok(Math.abs(frame.streamW - narrow.streamW) <= 1, "the transcript width stays stable");
-        assert.ok(Math.abs(frame.userW - narrow.userW) <= 1, "the user bubble width stays stable");
-      }
+      const wide = opening ? before : settled;
+      const inset = narrow.paneW - narrow.streamW;
+      assert.ok(frames.every(frame => Math.abs(frame.streamW - Math.min(wide.streamW, frame.paneW - inset)) <= 2),
+        "the transcript follows the available pane width on every frame");
+      assert.ok(frames.every(frame => Math.abs(frame.streamLeft + frame.streamW / 2 - (frame.paneRight - frame.paneW / 2)) <= 2),
+        "the transcript stays centered throughout the transition");
+      assert.ok(frames.some(frame => frame.userW > narrow.userW + 2 && frame.userW < wide.userW - 2),
+        "the user bubble also passes through intermediate widths");
+      assert.ok(frames.every(frame => frame.userRight <= frame.paneRight + 1 && frame.opacity >= 0.99),
+        "the text stays visible and unclipped");
+      assert.ok(before.bottomGap <= 2 && frames.every(frame => frame.bottomGap <= 2),
+        `a reader following the latest reply stays at the bottom: ${frames.map(frame => frame.bottomGap)}`);
     }
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
 
-test("toggling File changes while reading a tall virtualized conversation keeps the anchored row steady", { timeout: 30_000 }, async () => {
+for (const reducedMotion of ["no-preference", "reduce"]) test(`toggling File changes while reading a tall virtualized conversation keeps the anchored row steady (${reducedMotion})`, { timeout: 30_000 }, async () => {
   const fullLog = Array.from({ length: 60 }, (_, i) => JSON.stringify({
     type: "message",
     message: {
       role: "assistant",
       content: [
         { type: "thinking", thinking: `Thinking step ${i}: reviewing layout changes.` },
-        { type: "text", text: `Paragraph ${i}: Opening the right-hand workspace changes pane while scrolled up in a virtualized transcript must not double-compensate scrollTop after locking the conversation width.` },
+        { type: "text", text: `Paragraph ${i}: Opening the right-hand workspace changes pane while scrolled up in a virtualized transcript must not double-compensate scrollTop as the conversation changes width.` },
       ],
     },
   })).join("\n") + "\n";
   const logBytes = Buffer.from(fullLog);
 
-  const context = await browser.newContext({ viewport: { width: 1000, height: 850 }, locale: "en-US", reducedMotion: "no-preference" });
+  const context = await browser.newContext({ viewport: { width: 1000, height: 850 }, locale: "en-US", reducedMotion });
   await context.addInitScript(() => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_collapse_cards_v1", "1");
@@ -2925,7 +2922,7 @@ test("toggling File changes while reading a tall virtualized conversation keeps 
     await page.goto(`${origin}/__changes?mode=serial&settled=1&bytes=${logBytes.length}`, { waitUntil: "domcontentloaded" });
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
     await page.mouse.move(400, 300);
-    await page.mouse.wheel(0, -200);
+    await page.mouse.wheel(0, -1800);
     await page.waitForTimeout(200);
 
     const before = await page.evaluate(() => {
@@ -2946,7 +2943,7 @@ test("toggling File changes while reading a tall virtualized conversation keeps 
         const frames = [];
         const start = performance.now();
         do {
-          await new Promise(requestAnimationFrame);
+          await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
           const row = document.querySelector(`[data-transcript-id="${visId}"]`);
           frames.push(row?.getBoundingClientRect().top ?? null);
         } while (performance.now() - start < 600);
@@ -2955,6 +2952,12 @@ test("toggling File changes while reading a tall virtualized conversation keeps 
       assert.ok(samples.every(top => top !== null && Math.abs(top - before.visTop) <= 4),
         `anchored row drifted from ${before.visTop}px on ${testId}: ${JSON.stringify(samples)}`);
     }
+    // A deliberate scroll partway through the next open must own the viewport.
+    await page.getByTestId("workspace-changes-trigger").evaluate(button => button.click());
+    await page.mouse.wheel(0, -160);
+    await page.locator(".conversation-pane").evaluate(pane => Promise.allSettled(pane.getAnimations().map(a => a.finished)));
+    const movedTop = await page.locator(`[data-transcript-id="${before.visId}"]`).evaluate(el => el.getBoundingClientRect().top);
+    assert.ok(movedTop > before.visTop + 50, "the width transition must not undo a reader's wheel gesture");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

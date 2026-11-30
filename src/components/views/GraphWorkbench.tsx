@@ -1,14 +1,14 @@
+import { planningErrorForDisplay } from "../../services/planningRecovery";
 import { t, localizeError } from "../../i18n";
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { GraphCanvas } from "../graph/GraphCanvas";
 import { useGraphViewport } from "../../hooks/useGraphViewport";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
-  Code2, ArrowLeft, Play, Pause, Compass, ArrowDown, Clock, Loader2, ChevronsDownUp, ChevronsUpDown,
+  ArrowLeft, Compass, ArrowDown, Clock, Loader2, ChevronsDownUp, ChevronsUpDown,
   AlertCircle, ChevronLeft, Plus,
 } from "lucide-react";
-import { motion, AnimatePresence, useReducedMotion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import {
   Snapshot, PlanRouteType, PlanMode, WorkspaceDirectory, Config, ManualNodeRequest, Execution,
   PlanningSummary, TranscriptItem, ChatMessage, ImageAttachment, RuntimeActivity,
@@ -26,7 +26,7 @@ import { NodeTaskCard } from "./NodeTaskCard";
 import { CreateNodeForm } from "./CreateNodeForm";
 import { getMergerSystemPrompt } from "../../services/mergerPrompt";
 import { runtimeService } from "../../services/runtime";
-import { getDesktopTitlebarInset, isMacosPlatform } from "../../services/apiBase";
+import { getDesktopTitlebarInset } from "../../services/apiBase";
 import { deduceRouteType, shouldShowRouteBadge } from "../../services/executionRoute";
 import { activeLocalNodeMessages, activeNodeConversationEvents, buildConversationTurns, claimRecordedTurns, nodeConversationExecutions, executionIdForMessage, versionIndexForEdit, versionsForEdit, type ConversationExecution } from "../../services/conversationBranch";
 import { isNodeWorking, nodeDependenciesCompleted } from "../../lib/nodeWorking";
@@ -38,17 +38,16 @@ import { ActivitySummaryRow } from "../ActivitySummaryRow";
 import { useCollapseCards } from "../../services/displayPreferences";
 import { ExecutionTimeTookText, formatSessionStartTime } from "../ExecutionTimeTook";
 import { SessionTokenUsage } from "../SessionTokenUsage";
-import { formatTokenCount, formatCacheHitRate, consumedTokenCount, attemptSessionContext, sessionContext, sessionTokenUsage } from "../../utils/tokenUsage";
+import { attemptSessionContext, sessionContext, sessionTokenUsage } from "../../utils/tokenUsage";
 import { ExecutionTranscript, ExecutionTranscriptPlaceholder } from "../ExecutionTranscript";
 import { settleInterruptedItems } from "../../services/transcriptSettle";
 import { activePlannerOutput, plannerConversationEdits, plannerHistoryIds, plannerOutputStartsAtActiveGoal, reviewPlanningIds } from "../../lib/plannerOutput";
 import { cachedPlanningOutput } from "../../services/transcriptCache";
 import { shouldDeferOlderExecutions } from "../../services/transcriptPaging";
 import { firstPlannerUserIsSteer, plannerHistoryMessageSources, plannerUserTurns, skipsFirstPersistedTurn, withoutLiveFirstTurn } from "../../services/plannerUserTurns";
-import { plannerSteerRows, planningOutputSteerIds, type PlannerSteerRow } from "../../services/plannerSteers";
+import { plannerSteerRows, planningOutputSteerIds } from "../../services/plannerSteers";
 import { executionSessionTiming, executionSessionUsageThrough, mergePlannerTurns, plannerTurnSummaries } from "../../services/sessionMetrics";
 import { PlanningActivity } from "../PlanningActivity";
-import { phaseText } from "../graph/TaskNode";
 import { useAnimatedNodes } from "../../hooks/useAnimatedNodes";
 import {
   CHANGES_SPLIT_RATIO_STORAGE_KEY,
@@ -57,90 +56,25 @@ import {
   SPLIT_RATIO_STORAGE_KEY,
   useWorkbenchResizer,
 } from "../../hooks/useWorkbenchResizer";
-import { graphFeedbackEnabled } from "../../hooks/useGraphElements";
 import { PlannerTranscript } from "../PlannerTranscript";
 import { resolveExecutionModelAndThinking, resolveRetryModelAndThinking } from "../../modelConfig";
 import { AnimatedUserTurn } from "../AnimatedUserTurn";
 import { useFileReviewPane } from "./workbench/useFileReviewPane";
-import { WorkspaceChangesPane, WorkspaceChangesTrigger } from "../changes/WorkspaceChangesPanel";
+import { WorkspaceChangesTrigger } from "../changes/WorkspaceChangesPanel";
 import { useExecutionOverview } from "../../services/displayPreferences";
-import { GraphPanePresence, ChangesOverlayPresence, FooterStatusLabel, FooterControlsGroup, FooterProgressLabel } from "./workbench/PaneMotion";
 import { NodeErrorPanel, ExecutionRecordHeader } from "./workbench/ExecutionRecord";
 import { WorkspaceDetailsPanel } from "./workbench/WorkspaceDetailsPanel";
 import { useSerialConversation } from "./workbench/useSerialConversation";
 import { PlannerSessionDetails } from "./workbench/PlannerSessionDetails";
 import { ExecutionOverview } from "./workbench/ExecutionOverview";
+import { GraphRightPane } from "./workbench/GraphRightPane";
 import { useConversationViewport } from "./workbench/useConversationViewport";
+import { activityStatusText, nodeCompletionStatusText, plannerSteerLabel, publicationActivityStatusText, steerShortcutHint } from "./workbench/workbenchLabels";
 
 /** Stable default so an omitted rollback set never invalidates the memos. */
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 /** Stable empty transcript window so a view switch cannot invalidate memos. */
 const EMPTY_INLINE_USER_TURNS: Record<string, InlineUserTurnWindow> = {};
-
-function steerShortcutHint(): string {
-  const modifier = isMacosPlatform() ? "Option" : "Alt";
-  return t("{0} + Q 撤回排队消息 · {0} + S 打断工具并发送", modifier);
-}
-
-function plannerSteerLabel(row: PlannerSteerRow): string {
-  switch (row.status) {
-    case "submitting": return t("正在提交消息…");
-    case "submitted": return t("已提交，等待 Planner 确认…");
-    case "queued": return t("已排队，等待当前步骤结束");
-    case "accepted": return t("Planner 已接收，等待处理");
-    case "consumed": return t("Planner 已取出，正在显示对话…");
-    case "handled": return t("已由扩展处理，未必进入对话");
-    case "failed": return row.error ? t("提交失败：{0}", localizeError(row.error)) : t("提交失败");
-    case "unknown": return t("送达状态未知；请检查对话后再重试");
-    // A newer backend may report a state this build does not name yet; never
-    // leave the status line silently blank.
-    default: return t("送达状态未知；请检查对话后再重试");
-  }
-}
-
-function nodeCompletionStatusText(activity: RuntimeActivity[], node?: string): string | undefined {
-  const completion = activity.find(item => item.kind === "node_finalize" &&
-    (!node || item.nodes.includes(node)));
-  if (!completion) return undefined;
-  switch (completion.phase) {
-    case "snapshot": return t("正在保存节点快照");
-    case "environment": return t("正在保存节点运行环境");
-    default: return t("正在保存节点结果");
-  }
-}
-
-function publicationActivityStatusText(activity: RuntimeActivity[]): string | undefined {
-  switch (activity.find(item => item.kind === "publication")?.phase) {
-    case "capture": return t("正在准备发布用的源快照");
-    case "compose": return t("正在合并节点结果以发布");
-    case "verify_source": return t("正在核对源目录以发布");
-    case "write": return t("正在写回工作文件夹");
-    case "verify_result": return t("正在验证发布结果");
-  }
-}
-
-/** Transient I/O status takes precedence over the durable phase copy. */
-function activityStatusText(activity: RuntimeActivity[]): string | null {
-  if (!activity.length) return null;
-  const byKind = (kind: string) => activity.find(item => item.kind === kind);
-  const prepare = byKind("workspace_prepare");
-  if (prepare) {
-    // Preparation also covers reused workspaces, validation and environments.
-    // Missing/unknown phases (including mixed concurrent stages) do not imply
-    // copying. Keep the label generic unless the backend names a specific step.
-    switch (prepare.phase) {
-      case "copy":
-        return t("正在复制节点工作区");
-      case "conflict":
-        return t("正在准备节点工作区（解决合并冲突）");
-      default:
-        return t("正在准备节点工作区");
-    }
-  }
-  if (byKind("source_materialize")) return t("正在建立临时 Git 快照（首次收录项目文件）");
-  if (byKind("source_capture")) return t("正在记录 Git 源快照");
-  return nodeCompletionStatusText(activity) ?? null;
-}
 
 /** Planner positions persist within a Conversation; Node views reopen at the
  * newest output, reusing recent bounded byte windows when available. */
@@ -936,7 +870,8 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
   const graphPaneNeedsFocus = useRef(false);
   const graphPaneRef = useRef<HTMLDivElement>(null);
   const graphResizerRef = useRef<HTMLDivElement | null>(null);
-  const collapseGraphPane = useCallback(() => {
+  const collapseGraphPane = useStableCallback((): void => {
+    captureInstantPaneAnchor();
     // Keep the exiting canvas at its actual width, including after a drag to
     // the minimum; the shrinking aperture clips it rather than refitting it.
     const pane = graphPaneRef.current;
@@ -950,11 +885,12 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     }
     graphPaneNeedsFocus.current = true;
     setGraphPane(current => ({ ...current, collapsed: true }));
-  }, []);
-  const expandGraphPane = useCallback(() => {
+  });
+  const expandGraphPane = useStableCallback((): void => {
+    captureInstantPaneAnchor();
     graphPaneNeedsFocus.current = true;
     setGraphPane(current => ({ ...current, collapsed: false }));
-  }, []);
+  });
   const focusGraphPaneToggle = useCallback((control: HTMLElement | null) => {
     if (control && graphPaneNeedsFocus.current) {
       control.focus({ preventScroll: true });
@@ -1121,7 +1057,6 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
       : state.approved && !publicationWorking ? "execution"
         : "none";
   const reduceMotion = useReducedMotion();
-  const footerMotion = reduceMotion ? { duration: 0 } : { duration: 0.24, ease: [0.22, 1, 0.36, 1] as const };
   // Each conversation owns a fresh ReactFlow store and measured viewport.
   const hasRightPane = hasGraphPane || changesPaneOpen;
   const showRightPane = hasRightPane && !graphPaneCollapsed;
@@ -1133,8 +1068,11 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     if (showRightPane) focusGraphPaneToggle(graphResizerRef.current);
   }, [showRightPane, focusGraphPaneToggle]);
 
+  const planningFailure = !isPlanning && failedPlanning
+    ? planningErrorForDisplay(failedPlanning.error || (failedPlanning.status === "failed" ? t("规划阶段异常中断") : ""))
+    : "";
   const {
-    loadingExecutionIds, followSubmittedMessage, chatScrollRef, conversationPaneRef, handleChatScroll,
+    loadingExecutionIds, followSubmittedMessage, chatScrollRef, conversationPaneRef, captureInstantPaneAnchor, handleChatScroll,
     wasLivePlanning, conversationRevealStyle, isConversationReady, initialFillPending, isUserScrolledUpRef,
     foregroundExecutionId, foregroundExecutionReady, collapsedAttemptIds, openedAttemptIds,
     isAttemptExpanded, handleToggleAttempt, handleExpandableContentChange, handleExecutionOutputReady,
@@ -1144,11 +1082,12 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     setPlannerHistoryLoading, savedPlannerViewKey, failureNoticeRef,
   } = useConversationViewport({
     state, conversationViewKey, currentRunKey, selected, hasSelectedNode: Boolean(selectedNode), isUnrunNode, isPlanning,
-    failedPlanning, hidePlannerResultCards, plannerStream, effectiveMessages, execution,
+    failureNoticeKey: planningFailure ? `${failedPlanning?.planningId}:${planningFailure}` : "",
+    hidePlannerResultCards, plannerStream, effectiveMessages, execution,
     foregroundExecution: routeType === "serial" ? serialExecutions.at(-1) : attempts.at(-1),
     routeType, showExecutionRecords, showExecutionOverview, savedPlannerCount: savedPlannerIds.length,
     savedPlannerKey, useSavedPlanner, readySavedPlannerViewKey, extendsReadyPlannerHistory, cardsCollapsed,
-    layout: { showRightPane, workbenchRef, isResizing, splitRatio, reduceMotion },
+    layout: { showRightPane, isResizing, reduceMotion },
   });
 
   const handleSendMessageWithScroll = useCallback(async (val: string, options?: PromptBoxSubmitOptions) => {
@@ -1266,13 +1205,14 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
   const closeChangesPane = useCallback(() => {
     setChangesOverlaySettled(false);
     if (!hasGraphPaneRef.current) {
+      captureInstantPaneAnchor();
       const pane = graphPaneRef.current;
       if (pane) pane.style.setProperty("--graph-exit-width", `${pane.getBoundingClientRect().width}px`);
       if (!reduceMotion) setRightPaneClosingRunKey(currentRunKeyRef.current);
       setNarrowGraphVisible(false);
     }
     setChangesPaneRunKey(null);
-  }, [reduceMotion]);
+  }, [captureInstantPaneAnchor, reduceMotion]);
 
   const handleChangesOverlayEntered = useCallback(() => {
     setChangesOverlaySettled(true);
@@ -1283,6 +1223,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
       closeChangesPane();
       return;
     }
+    if (!showRightPane) captureInstantPaneAnchor();
     setRightPaneClosingRunKey(null);
     setChangesOverlaySettled(Boolean(reduceMotion));
     setChangesPaneRunKey(currentRunKey);
@@ -1293,7 +1234,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     if (stageWidth <= 720) {
       setNarrowGraphVisible(true);
     }
-  }, [changesPaneOpen, graphPaneCollapsed, closeChangesPane, currentRunKey, reduceMotion, workbenchRef]);
+  }, [changesPaneOpen, graphPaneCollapsed, closeChangesPane, currentRunKey, reduceMotion, workbenchRef, showRightPane, captureInstantPaneAnchor]);
 
   const changesTrigger = <WorkspaceChangesTrigger
     summary={fileReview.summary}
@@ -2066,10 +2007,10 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
               </div>
 
               {/* 规划失败提示 */}
-              {failedPlanning && !isPlanning && (failedPlanning.error || failedPlanning.status === "failed") && (
+              {planningFailure && (
                 <div ref={failureNoticeRef} className="planning-error-notice">
                   <AlertCircle size={14} />
-                  <span>{t("规划未通过：")}{localizeError(failedPlanning.error || t("规划阶段异常中断"))}</span>
+                  <span>{t("规划未通过：")}{localizeError(planningFailure)}</span>
                 </div>
               )}
 
@@ -2180,221 +2121,41 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
           </button>
         </div>, document.body,
       )}
-      {/* A newly opened Conversation paints both panes immediately. Only later
-          graph expansion/collapse animates the pane; history fades separately. */}
-      <AnimatePresence mode="wait" initial={false} onExitComplete={() => {
-        setRightPaneClosingRunKey(null);
-        setGraphPane(current => current.collapsed ? { ...current, generation: current.generation + 1 } : current);
-      }}>
-        {showRightPane && (
-          <GraphPanePresence key={graphViewportKey}>
-            <motion.div
-              className={`workbench-resizer ${isResizing ? "active" : ""}`}
-              initial={reduceMotion ? false : { opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: reduceMotion ? 0 : 0.45, ease: [0.22, 1, 0.36, 1] }}
-              ref={setGraphResizerRef}
-              role="separator"
-              tabIndex={0}
-              aria-orientation="vertical"
-              aria-label={showingChangesPane && !hasGraphPane ? t("调整文件变更面板宽度") : t("调整执行拓扑图宽度")}
-              aria-description={t("左右拖动调整宽度，继续向右拖动可收起；双击恢复默认，Enter 收起")}
-              aria-valuenow={Math.round((1 - splitRatio) * 100)}
-              onPointerDown={handleStartResize}
-              onKeyDown={handleResizeKeyDown}
-              onDoubleClick={handleResetResizer}
-            >
-              <div className="resizer-handle" />
-            </motion.div>
-
-            <div className="graph-pane-aperture">
-            <motion.div
-              ref={graphPaneRef}
-              className="graph-pane"
-              initial={reduceMotion ? false : { opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: reduceMotion ? 0 : 0.45, ease: [0.22, 1, 0.36, 1] }}
-            >
-              {hasGraphPane ? (
-                <>
-                  <div
-                    className={`graph-view-layer ${showingChangesPane && (reduceMotion || changesOverlaySettled) ? "is-obscured" : ""}`}
-                    inert={showingChangesPane || undefined}
-                    aria-hidden={showingChangesPane || undefined}
-                  >
-                    <div className="graph-toolbar">
-                      <div className="toolbar-left">
-                        <strong>{t("执行拓扑图")}</strong>
-                      </div>
-                      <div className="toolbar-right">
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label={t("编辑 Graph IR")}
-                          title={t("编辑 Graph IR")}
-                          onClick={onOpenEditor}
-                        >
-                          <Code2 size={16} />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="graph-canvas" ref={graphCanvasRef}>
-                      <GraphCanvas runKey={graphViewportKey} ready={isGraphReadyForRun}
-                        nodes={animatedNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} tokens={tokens}
-                        onInit={centerGraph} onSelect={selectGraphNode} onLayout={synchronizeGraph} onFitStart={manualGraphFit} onPaneContextMenu={openGraphMenu} />
-
-                      {state.graph.nodes.length > 0 && graphFeedbackEnabled(state, config.feedbackEnabled ?? false) && (
-                        <motion.div
-                          className="graph-note"
-                          initial={reduceMotion ? false : { opacity: 0, y: 4 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: reduceMotion ? 0 : 0.3, ease: [0.22, 1, 0.36, 1] }}
-                        >
-                          <span className="note-line" />{t("依赖前进")}<span className="note-line feedback" />{t("执行反馈")}</motion.div>
-                      )}
-                    </div>
-
-                    {state.graph.nodes.length > 0 && (
-                      // Fade the footer itself in when the first node opens the pane.
-                      // Opacity only: a transform here would move the pinned geometry
-                      // the resize and short-window tests measure against the workbench.
-                      <motion.div
-                        className="graph-bottom"
-                        initial={reduceMotion ? false : { opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        transition={{ duration: reduceMotion ? 0 : 0.3, ease: [0.22, 1, 0.36, 1] }}
-                      >
-                        <div className="progress-label">
-                          <FooterProgressLabel token={String(completed)} disabled={reduceMotion}>
-                            {completed} / {state.graph.nodes.length}{t(" 节点完成")}
-                          </FooterProgressLabel>
-                        </div>
-                        <div className="progress-track" role="progressbar"
-                          aria-label={t("节点完成进度")}
-                          aria-valuemin={0} aria-valuemax={state.graph.nodes.length} aria-valuenow={completed}>
-                          <motion.div
-                            initial={false}
-                            animate={{ width: `${(completed / Math.max(1, state.graph.nodes.length)) * 100}%` }}
-                            transition={{ duration: reduceMotion ? 0 : 0.5, ease: [0.22, 1, 0.36, 1] }}
-                          />
-                        </div>
-
-                        <div className="approval-row">
-                          <FooterStatusLabel
-                            token={footerStatusKey}
-                            disabled={reduceMotion}
-                            title={publicationTarget ? `${t("目标目录：")}${publicationTarget}` : undefined}
-                          >
-                            {activityStatus ? (
-                              <><span className="progress-dot" />{activityStatus}</>
-                            ) : publicationFailedNow ? (
-                              <><AlertCircle size={12} aria-hidden="true" />{t("回写失败，需要处理")}</>
-                            ) : publicationWorking ? (
-                              <><Loader2 size={12} className="spin" aria-hidden="true" />{publicationMerging ? t("merger 正在修复冲突") : t("正在写回工作文件夹")}</>
-                            ) : graphPhase === "planning" ? t("规划中")
-                              : graphPhase === "running" ? t("确定性运行时正在推进")
-                                : graphPhase === "followup" ? t("源目录直改中（无快照）")
-                                  : graphPhase === "needs_attention" ? t("执行已停止，请检查失败或阻塞节点")
-                                    : graphPhase === "pausing" ? t("正在停止运行中的节点…")
-                                      : graphPhase === "paused" ? (resumingPausedWork
-                                        ? (hasOtherFailures ? t("继续将先恢复暂停的任务；其他失败节点可稍后重试。") : t("执行已暂停，点击继续可恢复"))
-                                        : t("执行已停止，点击继续恢复失败节点（不会追加消息）"))
-                                        : graphPhase === "completed" ? t("运行已完成 - 本次消耗 Token:{0} Cached:{1}",
-                                          // Task tokens exclude cache reads but include
-                                          // one-time cache writes; reasoning is inside
-                                          // output. The percentage is the prompt cache-hit rate.
-                                          formatTokenCount(consumedTokenCount(state.runMetrics?.totalUsage)),
-                                          formatCacheHitRate(state.runMetrics?.totalUsage))
-                                          : phaseText[graphPhase] ?? (state.approved ? graphPhase : "")}
-                          </FooterStatusLabel>
-                          <FooterControlsGroup token={footerControlKey} disabled={reduceMotion}>
-                            {publicationFailedNow ? (
-                              <button key="retry-publication-btn" type="button" className="primary" disabled={locked || controlPending !== null} onClick={retryPublication}>
-                                {t("重试回写")}
-                              </button>
-                            ) : graphPhase === "awaiting_approval" ? (
-                              <>
-                                <button key="reject-btn" type="button" className="text-button" disabled={locked} onClick={() => onControl("reject")}>
-                                  {t("拒绝")}
-                                </button>
-                                <button key="approve-btn" type="button" className="primary" disabled={locked} onClick={onOpenApproval}>
-                                  <Play size={13} fill="currentColor" aria-hidden="true" />{t("批准")}
-                                </button>
-                              </>
-                            ) : state.approved && !publicationWorking ? (
-                              <button
-                                key="execution-control-btn"
-                                type="button"
-                                className="primary graph-execution-control"
-                                // A settled run with nothing running or paused has no
-                                // pause/resume semantics: pausing is a no-op and the
-                                // following 继续 would just un-pause it without
-                                // continuing any node. The backend recovery hint
-                                // identifies failed attempts that Continue can retry.
-                                // Planner turns use their composer's Stop, not this control.
-                                disabled={isPlanning || locked || controlPending !== null || publishing || publicationFailed || (state.phase === "completed" && !canContinue) || graphPhase === "pausing"
-                                  || (graphPhase === "needs_attention" && !canContinue)}
-                                title={graphPhase === "needs_attention" && !canContinue ? t("执行已停止；请在失败节点的对话中发送介入指令以继续") : undefined}
-                                onClick={() => {
-                                  const action = canContinue ? "resume" : "pause";
-                                  if (action === "pause") restoreUncommittedSteerDrafts();
-                                  setControlPending(action);
-                                  onControl(action);
-                                }}
-                              >
-                                {controlPending ? <Loader2 size={13} className="spin" /> : canContinue ? <Play size={13} /> : <Pause size={13} />}
-                                {controlPending === "pause" || graphPhase === "pausing" ? t("正在暂停")
-                                  : controlPending === "resume" ? t("正在继续")
-                                    : canContinue ? t("继续") : t("暂停")}
-                              </button>
-                            ) : null}
-                          </FooterControlsGroup>
-                        </div>
-                        {publicationErrorText && (
-                          <motion.p
-                            className="publication-failure"
-                            role="alert"
-                            initial={reduceMotion ? false : { opacity: 0, y: -4 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={footerMotion}
-                          >{localizeError(publicationErrorText)}</motion.p>
-                        )}
-                      </motion.div>
-                    )}
-                  </div>
-                  <AnimatePresence initial={false}>
-                    {showingChangesPane && (
-                      <ChangesOverlayPresence
-                        key="changes-overlay"
-                        reduceMotion={reduceMotion}
-                        onEntered={handleChangesOverlayEntered}
-                      >
-                        <WorkspaceChangesPane
-                          {...fileReview}
-                          hasGraphPane={hasGraphPane}
-                          onSelectGraph={closeChangesPane}
-                          onClose={closeChangesPane}
-                        />
-                      </ChangesOverlayPresence>
-                    )}
-                  </AnimatePresence>
-                </>
-              ) : (
-                <WorkspaceChangesPane
-                  {...fileReview}
-                  hasGraphPane={false}
-                  onSelectGraph={closeChangesPane}
-                  onClose={closeChangesPane}
-                />
-              )}
-            </motion.div>
-            </div>
-          </GraphPanePresence>
-        )}
-      </AnimatePresence>
+      <GraphRightPane
+        layout={{ showRightPane, hasGraphPane, showingChangesPane, isResizing, splitRatio,
+          reduceMotion, graphViewportKey, changesOverlaySettled }}
+        graph={{
+          state, draftFeedbackEnabled: config.feedbackEnabled ?? false,
+          paneRef: graphPaneRef, canvasRef: graphCanvasRef, onOpenEditor,
+          canvas: {
+            ready: isGraphReadyForRun, nodes: animatedNodes, edges, nodeTypes, edgeTypes, tokens,
+            onInit: centerGraph, onSelect: selectGraphNode, onLayout: synchronizeGraph,
+            onFitStart: manualGraphFit, onPaneContextMenu: openGraphMenu,
+          },
+        }}
+        changes={{ review: fileReview, onClose: closeChangesPane, onEntered: handleChangesOverlayEntered }}
+        footer={{
+          completed, activityStatus, publicationWorking, publicationMerging, publicationFailedNow,
+          publicationErrorText, publicationTarget, graphPhase, footerStatusKey, footerControlKey,
+          resumingPausedWork, hasOtherFailures, canContinue, controlPending, locked, isPlanning,
+          publishing, publicationFailed, onRetryPublication: retryPublication, onOpenApproval,
+          onReject: () => onControl("reject"),
+          onToggleExecution: () => {
+            const action = canContinue ? "resume" : "pause";
+            if (action === "pause") restoreUncommittedSteerDrafts();
+            setControlPending(action);
+            onControl(action);
+          },
+        }}
+        setGraphResizerRef={setGraphResizerRef}
+        onStartResize={handleStartResize}
+        onResizeKeyDown={handleResizeKeyDown}
+        onResetResizer={handleResetResizer}
+        onExitComplete={() => {
+          setRightPaneClosingRunKey(null);
+          setGraphPane(current => current.collapsed ? { ...current, generation: current.generation + 1 } : current);
+        }}
+      />
     </section>
     </WorkspaceImageProvider>
   );

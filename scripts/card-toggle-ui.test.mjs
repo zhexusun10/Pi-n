@@ -37,8 +37,8 @@ after(async () => {
   await server?.close();
 });
 
-async function fixture() {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 760 }, reducedMotion: "no-preference" });
+async function fixture(height = 760) {
+  const context = await browser.newContext({ viewport: { width: 1280, height }, reducedMotion: "no-preference" });
   await context.addInitScript(() => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_collapse_cards_v1", "1");
@@ -51,7 +51,7 @@ async function fixture() {
 }
 
 for (const reversals of [3, 4]) test(`global card toggles preserve the displayed height when reversed mid-animation (${reversals} reversals)`, async () => {
-  const { page, context } = await fixture();
+  const { page, context } = await fixture(reversals === 3 ? 530 : 760);
   try {
     const samples = await page.evaluate(async reversals => {
       const toggle = document.querySelector('[data-testid="collapse-cards-trigger"]');
@@ -61,20 +61,52 @@ for (const reversals of [3, 4]) test(`global card toggles preserve the displayed
         await new Promise(resolve => setTimeout(resolve, 100));
         const tracks = [...document.querySelectorAll('.activity-summary-body-track')];
         const before = tracks.map(track => ({ height: track.getBoundingClientRect().height, opacity: Number(getComputedStyle(track).opacity) }));
+        const reply = document.querySelector('[data-transcript-id="p-text-1"]');
+        const top = reply.getBoundingClientRect().top;
+        for (const type of ["pointerdown", "pointerup"]) toggle.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse" }));
         toggle.click();
         await new Promise(requestAnimationFrame);
+        const textShift = reply.getBoundingClientRect().top - top;
         samples.push(...tracks.map((track, index) => ({
           before: before[index], after: { height: track.getBoundingClientRect().height, opacity: Number(getComputedStyle(track).opacity) },
-          reversal,
+          reversal, textShift,
         })));
       }
       return samples;
     }, reversals);
     assert.ok(samples.length > 0);
     assert.ok(samples.every(s => Math.abs(s.before.height - s.after.height) <= 1 && Math.abs(s.before.opacity - s.after.opacity) <= 0.02), JSON.stringify(samples));
+    assert.ok(samples.every(s => Math.abs(s.textShift) <= 1), JSON.stringify(samples));
     await page.waitForFunction(() => !document.querySelector('.activity-summary-row[data-transition]'));
     assert.equal(await page.getByTestId("collapse-cards-trigger").getAttribute("aria-pressed"), String(reversals % 2 === 1));
     assert.equal(await page.getByTestId("activity-summary-row").count(), reversals % 2 === 1 ? 2 : 0);
+  } finally { await context.close(); }
+});
+
+test("replies do not reverse direction when a global card toggle crosses the scroll threshold", async () => {
+  const { page, context } = await fixture(530);
+  try {
+    const scroller = page.locator(".initial-query-scroll");
+    const overflows = () => scroller.evaluate(el => el.scrollHeight > el.clientHeight);
+    assert.equal(await overflows(), false);
+    for (const expanding of [true, false]) {
+      const tops = await page.getByTestId("collapse-cards-trigger").evaluate(async toggle => {
+        const reply = document.querySelector('[data-transcript-id="p-text-1"] .chat-message-row');
+        const tops = [reply.getBoundingClientRect().top];
+        toggle.click();
+        const start = performance.now();
+        do {
+          await new Promise(requestAnimationFrame);
+          tops.push(reply.getBoundingClientRect().top);
+        } while (performance.now() - start < 550);
+        return tops;
+      });
+      assert.equal(await overflows(), expanding);
+      const direction = Math.sign(tops.at(-1) - tops[0]);
+      assert.ok(tops.slice(1).every((top, i) => (top - tops[i]) * direction >= -1), JSON.stringify(tops));
+      assert.ok(Math.min(...tops) >= Math.min(tops[0], tops.at(-1)) - 1 &&
+        Math.max(...tops) <= Math.max(tops[0], tops.at(-1)) + 1, JSON.stringify(tops));
+    }
   } finally { await context.close(); }
 });
 

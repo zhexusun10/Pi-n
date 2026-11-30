@@ -52,33 +52,6 @@
   box-sizing: border-box;
 }
 
-@keyframes conversation-content-slide-left {
-  from {
-    margin-left: var(--conversation-content-start-margin-left, 0px);
-  }
-  to {
-    margin-left: var(--conversation-content-end-margin-left, 0px);
-  }
-}
-
-.conversation-pane[data-content-width-locking] .initial-query-scroll > div {
-  margin-left: 0;
-  margin-right: auto;
-  animation: conversation-content-slide-left var(--workbench-pane-duration) cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-/* Match the final wide column's left edge while wrapping stays locked to the
-   split width. Centering the narrow column itself would jump at lock release. */
-.conversation-pane[data-content-width-locking="closing"] .initial-query-scroll > div {
-  --conversation-content-end-margin-left: max(0px, calc((100% - 860px) / 2));
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .conversation-pane[data-content-width-locking] .initial-query-scroll > div {
-    animation: none;
-  }
-}
-
 .conversation-pane.full-width .pane-bottom-chat {
   padding-left: 18px;
   padding-right: 18px;

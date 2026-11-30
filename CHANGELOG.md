@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Hide the empty-graph diagnostic (E001) in the planning failure notice.
+
+- Let replies and user messages resize with the File changes divider instead of snapping to the narrow layout on open or waiting until close finishes to widen.
+- Skip redundant height measurements for virtualized conversation rows when resizing the File changes pane only changes their width.
+- Collapsed activity summaries show a static activity icon throughout tool execution and build their child cards on expansion.
+- The expanded sidebar grows from 269px to 310px as the window widens from 1200px to 1440px.
+- Extract the graph and File changes right pane into `GraphRightPane.tsx` and move workbench status labels and shortcut hints from `GraphWorkbench.tsx` into `workbenchLabels.ts`.
+
+### Fixed
+
+- Keep the visible history row in place when File changes opens or closes with reduced motion enabled.
+- Keep conversation text from moving one way and then back when the footer’s Expand/Collapse cards toggle takes the transcript across the scrolling threshold.
+
 ## [2.0.9] - 2026-11-29
 
 ### Changed

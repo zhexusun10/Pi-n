@@ -338,8 +338,8 @@ h3 {
 
 /* 侧边栏 (悬浮圆角卡片模式) */
 .sidebar {
-  /* Start widening around 1280px so medium desktop layouts gain sidebar room earlier. */
-  --sidebar-width: clamp(269px, calc(19.4vw + 21px), 315px);
+  /* Grow from 269px at 1200px to 310px at 1440px. */
+  --sidebar-width: clamp(269px, calc(17.0833333vw + 64px), 310px);
   --sidebar-content-width: calc(var(--sidebar-width) - 30px);
   --sidebar-scrollbar-offset: var(--scrollbar-size, 10px);
   --sidebar-anim-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -3003,7 +3003,6 @@ h3 {
 :root.window-inactive .run-dot.running-pulse,
 :root.window-inactive .run-dot.run-pin-dot.is-working,
 :root.window-inactive .thinking-icon-box.pulse,
-:root.window-inactive .activity-summary-icon.spin,
 :root.window-inactive .react-flow__edge.animated path,
 :root.window-inactive .sidebar-skeleton-item::after,
 :root.window-inactive .thinking-streaming-cursor,

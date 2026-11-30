@@ -1,0 +1,305 @@
+import type { ComponentProps, KeyboardEvent, PointerEvent, RefObject } from "react";
+import { Code2, Loader2, Pause, Play, AlertCircle } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { t, localizeError } from "../../../i18n";
+import type { Snapshot } from "../../../types";
+import { graphFeedbackEnabled } from "../../../hooks/useGraphElements";
+import { GraphCanvas } from "../../graph/GraphCanvas";
+import { WorkspaceChangesPane } from "../../changes/WorkspaceChangesPanel";
+import { ChangesOverlayPresence, FooterControlsGroup, FooterProgressLabel, FooterStatusLabel, GraphPanePresence } from "./PaneMotion";
+import type { useFileReviewPane } from "./useFileReviewPane";
+import { formatCacheHitRate, formatTokenCount, consumedTokenCount } from "../../../utils/tokenUsage";
+import { phaseText } from "../../graph/TaskNode";
+
+type FileReviewPane = ReturnType<typeof useFileReviewPane>;
+
+type GraphRightPaneProps = {
+  layout: {
+    showRightPane: boolean;
+    hasGraphPane: boolean;
+    showingChangesPane: boolean;
+    isResizing: boolean;
+    splitRatio: number;
+    reduceMotion: boolean | null;
+    graphViewportKey: string;
+    changesOverlaySettled: boolean;
+  };
+  graph: {
+    state: Pick<Snapshot, "graph" | "config" | "approved" | "phase" | "runMetrics">;
+    draftFeedbackEnabled: boolean;
+    paneRef: RefObject<HTMLDivElement | null>;
+    canvasRef: RefObject<HTMLDivElement | null>;
+    canvas: Omit<ComponentProps<typeof GraphCanvas>, "runKey">;
+    onOpenEditor: () => void;
+  };
+  changes: {
+    review: FileReviewPane;
+    onClose: () => void;
+    onEntered: () => void;
+  };
+  footer: {
+    completed: number;
+    activityStatus: string | null;
+    publicationWorking: boolean;
+    publicationMerging: boolean;
+    publicationFailedNow: boolean;
+    locked: boolean;
+    isPlanning: boolean;
+    publishing: boolean;
+    publicationFailed: boolean;
+    publicationErrorText: string;
+    publicationTarget?: string;
+    graphPhase: string;
+    footerStatusKey: string;
+    footerControlKey: string;
+    resumingPausedWork: boolean;
+    hasOtherFailures: boolean;
+    canContinue: boolean;
+    controlPending: "pause" | "resume" | null;
+    onReject: () => void;
+    onRetryPublication: () => boolean | void | Promise<boolean | void>;
+    onOpenApproval: () => void;
+    onToggleExecution: () => void;
+  };
+  setGraphResizerRef: (control: HTMLDivElement | null) => void;
+  onStartResize: (event: PointerEvent<HTMLDivElement>) => void;
+  onResizeKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+  onResetResizer: () => void;
+  onExitComplete: () => void;
+};
+
+export function GraphRightPane({
+  layout,
+  graph,
+  changes,
+  footer,
+  setGraphResizerRef,
+  onStartResize,
+  onResizeKeyDown,
+  onResetResizer,
+  onExitComplete,
+}: GraphRightPaneProps) {
+  const { state, draftFeedbackEnabled } = graph;
+  const { review, onClose, onEntered } = changes;
+  const {
+    completed, activityStatus, publicationWorking, publicationMerging,
+    publicationFailedNow, locked, isPlanning, publishing, publicationFailed, publicationErrorText, publicationTarget,
+    graphPhase, footerStatusKey, footerControlKey, resumingPausedWork, hasOtherFailures, canContinue, controlPending,
+    onReject, onRetryPublication, onOpenApproval, onToggleExecution,
+  } = footer;
+  const {
+    showRightPane, hasGraphPane, showingChangesPane, isResizing,
+    splitRatio, reduceMotion, graphViewportKey, changesOverlaySettled,
+  } = layout;
+
+  const footerMotion = reduceMotion ? { duration: 0 } : { duration: 0.24, ease: [0.22, 1, 0.36, 1] as const };
+
+  // A newly opened Conversation paints both panes immediately. Only later
+  // graph expansion/collapse animates the pane; history fades separately.
+  return (
+    <AnimatePresence mode="wait" initial={false} onExitComplete={onExitComplete}>
+      {showRightPane && (
+        <GraphPanePresence key={graphViewportKey}>
+          <motion.div
+            className={`workbench-resizer ${isResizing ? "active" : ""}`}
+            initial={reduceMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: reduceMotion ? 0 : 0.45, ease: [0.22, 1, 0.36, 1] }}
+            ref={setGraphResizerRef}
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label={showingChangesPane && !hasGraphPane ? t("调整文件变更面板宽度") : t("调整执行拓扑图宽度")}
+            aria-description={t("左右拖动调整宽度，继续向右拖动可收起；双击恢复默认，Enter 收起")}
+            aria-valuenow={Math.round((1 - splitRatio) * 100)}
+            onPointerDown={onStartResize}
+            onKeyDown={onResizeKeyDown}
+            onDoubleClick={onResetResizer}
+          >
+            <div className="resizer-handle" />
+          </motion.div>
+
+          <div className="graph-pane-aperture">
+            <motion.div
+              ref={graph.paneRef}
+              className="graph-pane"
+              initial={reduceMotion ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: reduceMotion ? 0 : 0.45, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {hasGraphPane ? (
+                <>
+                  <div
+                    className={`graph-view-layer ${showingChangesPane && (reduceMotion || changesOverlaySettled) ? "is-obscured" : ""}`}
+                    inert={showingChangesPane || undefined}
+                    aria-hidden={showingChangesPane || undefined}
+                  >
+                    <div className="graph-toolbar">
+                      <div className="toolbar-left">
+                        <strong>{t("执行拓扑图")}</strong>
+                      </div>
+                      <div className="toolbar-right">
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={t("编辑 Graph IR")}
+                          title={t("编辑 Graph IR")}
+                          onClick={graph.onOpenEditor}
+                        >
+                          <Code2 size={16} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="graph-canvas" ref={graph.canvasRef}>
+                      <GraphCanvas runKey={graphViewportKey} {...graph.canvas} />
+
+                      {state.graph.nodes.length > 0 && graphFeedbackEnabled(state, draftFeedbackEnabled) && (
+                        <motion.div
+                          className="graph-note"
+                          initial={reduceMotion ? false : { opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: reduceMotion ? 0 : 0.3, ease: [0.22, 1, 0.36, 1] }}
+                        >
+                          <span className="note-line" />{t("依赖前进")}<span className="note-line feedback" />{t("执行反馈")}
+                        </motion.div>
+                      )}
+                    </div>
+
+                    {state.graph.nodes.length > 0 && (
+                      // Fade the footer itself in when the first node opens the pane.
+                      // Opacity only: a transform here would move the pinned geometry
+                      // the resize and short-window tests measure against the workbench.
+                      <motion.div
+                        className="graph-bottom"
+                        initial={reduceMotion ? false : { opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ duration: reduceMotion ? 0 : 0.3, ease: [0.22, 1, 0.36, 1] }}
+                      >
+                        <div className="progress-label">
+                          <FooterProgressLabel token={String(completed)} disabled={reduceMotion}>
+                            {completed} / {state.graph.nodes.length}{t(" 节点完成")}
+                          </FooterProgressLabel>
+                        </div>
+                        <div className="progress-track" role="progressbar"
+                          aria-label={t("节点完成进度")}
+                          aria-valuemin={0} aria-valuemax={state.graph.nodes.length} aria-valuenow={completed}>
+                          <motion.div
+                            initial={false}
+                            animate={{ width: `${(completed / Math.max(1, state.graph.nodes.length)) * 100}%` }}
+                            transition={{ duration: reduceMotion ? 0 : 0.5, ease: [0.22, 1, 0.36, 1] }}
+                          />
+                        </div>
+
+                        <div className="approval-row">
+                          <FooterStatusLabel
+                            token={footerStatusKey}
+                            disabled={reduceMotion}
+                            title={publicationTarget ? `${t("目标目录：")}${publicationTarget}` : undefined}
+                          >
+                            {activityStatus ? (
+                              <><span className="progress-dot" />{activityStatus}</>
+                            ) : publicationFailedNow ? (
+                              <><AlertCircle size={12} aria-hidden="true" />{t("回写失败，需要处理")}</>
+                            ) : publicationWorking ? (
+                              <><Loader2 size={12} className="spin" aria-hidden="true" />{publicationMerging ? t("merger 正在修复冲突") : t("正在写回工作文件夹")}</>
+                            ) : graphPhase === "planning" ? t("规划中")
+                              : graphPhase === "running" ? t("确定性运行时正在推进")
+                                : graphPhase === "followup" ? t("源目录直改中（无快照）")
+                                  : graphPhase === "needs_attention" ? t("执行已停止，请检查失败或阻塞节点")
+                                    : graphPhase === "pausing" ? t("正在停止运行中的节点…")
+                                      : graphPhase === "paused" ? (resumingPausedWork
+                                        ? (hasOtherFailures ? t("继续将先恢复暂停的任务；其他失败节点可稍后重试。") : t("执行已暂停，点击继续可恢复"))
+                                        : t("执行已停止，点击继续恢复失败节点（不会追加消息）"))
+                                        : graphPhase === "completed" ? t("运行已完成 - 本次消耗 Token:{0} Cached:{1}",
+                                          // Task tokens exclude cache reads but include
+                                          // one-time cache writes; reasoning is inside
+                                          // output. The percentage is the prompt cache-hit rate.
+                                          formatTokenCount(consumedTokenCount(state.runMetrics?.totalUsage)),
+                                          formatCacheHitRate(state.runMetrics?.totalUsage))
+                                          : phaseText[graphPhase] ?? (state.approved ? graphPhase : "")}
+                          </FooterStatusLabel>
+                          <FooterControlsGroup token={footerControlKey} disabled={reduceMotion}>
+                            {publicationFailedNow ? (
+                              <button key="retry-publication-btn" type="button" className="primary" disabled={locked || controlPending !== null} onClick={onRetryPublication}>
+                                {t("重试回写")}
+                              </button>
+                            ) : graphPhase === "awaiting_approval" ? (
+                              <>
+                                <button key="reject-btn" type="button" className="text-button" disabled={locked} onClick={onReject}>
+                                  {t("拒绝")}
+                                </button>
+                                <button key="approve-btn" type="button" className="primary" disabled={locked} onClick={onOpenApproval}>
+                                  <Play size={13} fill="currentColor" aria-hidden="true" />{t("批准")}
+                                </button>
+                              </>
+                            ) : state.approved && !publicationWorking ? (
+                              <button
+                                key="execution-control-btn"
+                                type="button"
+                                className="primary graph-execution-control"
+                                // A settled run with nothing running or paused has no
+                                // pause/resume semantics: pausing is a no-op and the
+                                // following 继续 would just un-pause it without
+                                // continuing any node. The backend recovery hint
+                                // identifies failed attempts that Continue can retry.
+                                // Planner turns use their composer's Stop, not this control.
+                                disabled={isPlanning || locked || controlPending !== null || publishing || publicationFailed || (state.phase === "completed" && !canContinue) || graphPhase === "pausing"
+                                  || (graphPhase === "needs_attention" && !canContinue)}
+                                title={graphPhase === "needs_attention" && !canContinue ? t("执行已停止；请在失败节点的对话中发送介入指令以继续") : undefined}
+                                onClick={onToggleExecution}
+                              >
+                                {controlPending ? <Loader2 size={13} className="spin" /> : canContinue ? <Play size={13} /> : <Pause size={13} />}
+                                {controlPending === "pause" || graphPhase === "pausing" ? t("正在暂停")
+                                  : controlPending === "resume" ? t("正在继续")
+                                    : canContinue ? t("继续") : t("暂停")}
+                              </button>
+                            ) : null}
+                          </FooterControlsGroup>
+                        </div>
+                        {publicationErrorText && (
+                          <motion.p
+                            className="publication-failure"
+                            role="alert"
+                            initial={reduceMotion ? false : { opacity: 0, y: -4 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={footerMotion}
+                          >{localizeError(publicationErrorText)}</motion.p>
+                        )}
+                      </motion.div>
+                    )}
+                  </div>
+                  <AnimatePresence initial={false}>
+                    {showingChangesPane && (
+                      <ChangesOverlayPresence
+                        key="changes-overlay"
+                        reduceMotion={reduceMotion}
+                        onEntered={onEntered}
+                      >
+                        <WorkspaceChangesPane
+                          {...review}
+                          hasGraphPane={hasGraphPane}
+                          onSelectGraph={onClose}
+                          onClose={onClose}
+                        />
+                      </ChangesOverlayPresence>
+                    )}
+                  </AnimatePresence>
+                </>
+              ) : (
+                <WorkspaceChangesPane
+                  {...review}
+                  hasGraphPane={false}
+                  onSelectGraph={onClose}
+                  onClose={onClose}
+                />
+              )}
+            </motion.div>
+          </div>
+        </GraphPanePresence>
+      )}
+    </AnimatePresence>
+  );
+}

@@ -1,137 +1,91 @@
-import React, { useRef, useEffect, useLayoutEffect, useCallback } from "react";
-import { TRANSCRIPT_SCROLL_ADJUSTED_EVENT } from "../../../services/transcriptScroll";
+import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import { FOLLOW_LATEST_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT } from "../../../services/transcriptScroll";
 
 interface PaneLayout {
-  currentRunKey: string;
+  conversationViewKey: string;
   showRightPane: boolean;
   isResizing: boolean;
   reduceMotion: boolean | null;
-  splitRatio: number;
-  workbenchRef: React.RefObject<HTMLDivElement | null>;
-  chatScrollRef: React.RefObject<HTMLDivElement | null>;
+  chatScrollRef: RefObject<HTMLDivElement | null>;
   isFollowingLayout: () => boolean;
   recordPosition: (scroll: HTMLElement) => void;
 }
 
-export function useConversationPaneReflow({ currentRunKey, showRightPane, isResizing, reduceMotion,
-  splitRatio, workbenchRef, chatScrollRef, isFollowingLayout, recordPosition }: PaneLayout) {
-  // Reflow the shared transcript once per toggle. On close, keep the split
-  // layout until the wider viewport can show the entire right-aligned bubble.
+type RowAnchor = { row: HTMLElement; offset: number };
+
+function visibleRowAnchor(scroll: HTMLElement): RowAnchor | undefined {
+  const top = scroll.getBoundingClientRect().top + scroll.clientTop;
+  const bottom = top + scroll.clientHeight;
+  let partial: RowAnchor | undefined;
+  for (const row of scroll.querySelectorAll<HTMLElement>("[data-transcript-id], .chat-message-row")) {
+    const rect = row.getBoundingClientRect();
+    if (rect.top >= top - 4 && rect.top < bottom) return { row, offset: rect.top - top };
+    if (!partial && rect.top < top && rect.bottom > top) partial = { row, offset: rect.top - top };
+  }
+  return partial;
+}
+
+export function useConversationPaneReflow({ conversationViewKey, showRightPane, isResizing, reduceMotion,
+  chatScrollRef, isFollowingLayout, recordPosition }: PaneLayout) {
   const conversationPaneRef = useRef<HTMLDivElement>(null);
-  const prevPaneTransitionRef = useRef<{ runKey: string; showRightPane: boolean }>({
-    runKey: currentRunKey,
-    showRightPane,
-  });
-  const contentWidthLockCleanupRef = useRef<(() => void) | null>(null);
-  const releaseContentWidthLock = useCallback(() => {
-    contentWidthLockCleanupRef.current?.();
-    contentWidthLockCleanupRef.current = null;
-    const pane = conversationPaneRef.current;
-    if (pane) {
-      delete pane.dataset.contentWidthLocking;
-      pane.style.removeProperty("--conversation-content-max-width");
-      pane.style.removeProperty("--conversation-content-start-margin-left");
-    }
-  }, []);
-  useEffect(() => {
-    if (isResizing) releaseContentWidthLock();
-  }, [isResizing, releaseContentWidthLock]);
-  useEffect(() => () => {
-    contentWidthLockCleanupRef.current?.();
-    contentWidthLockCleanupRef.current = null;
-  }, []);
+  const previous = useRef({ conversationViewKey, showRightPane });
+  const instantAnchor = useRef<RowAnchor | undefined>(undefined);
+  const captureInstantPaneAnchor = useCallback(() => {
+    // With reduced motion the DOM already has its final width in the layout
+    // effect. Capture the reading position while the old width is still live.
+    const scroll = chatScrollRef.current;
+    instantAnchor.current = reduceMotion && scroll && !isFollowingLayout() ? visibleRowAnchor(scroll) : undefined;
+  }, [reduceMotion, chatScrollRef, isFollowingLayout]);
   useLayoutEffect(() => {
-    const prev = prevPaneTransitionRef.current;
-    prevPaneTransitionRef.current = { runKey: currentRunKey, showRightPane };
-    if (prev.runKey !== currentRunKey || prev.showRightPane === showRightPane || reduceMotion || isResizing) {
-      releaseContentWidthLock();
-      return;
-    }
-    const wb = workbenchRef.current;
+    const captured = instantAnchor.current;
+    instantAnchor.current = undefined;
+    const before = previous.current;
+    previous.current = { conversationViewKey, showRightPane };
+    if (before.conversationViewKey !== conversationViewKey || before.showRightPane === showRightPane ||
+      isResizing || isFollowingLayout() || (reduceMotion && !captured)) return;
+
+    // Let the column follow the actual CSS divider, including reversals. The
+    // normal viewport observer already keeps a following reader at the bottom.
     const pane = conversationPaneRef.current;
     const scroll = chatScrollRef.current;
-    if (!wb || !pane || !scroll) return;
-    const wbWidth = wb.clientWidth;
-    if (wbWidth <= 720) return;
-
-    const targetPaneWidth = showRightPane
-      ? Math.max(280, Math.min(wbWidth * splitRatio, wbWidth * 0.85, wbWidth - 320))
-      : wbWidth;
-    const paneRect = pane.getBoundingClientRect();
-    const scrollStyle = getComputedStyle(scroll);
-    const padX = (parseFloat(scrollStyle.paddingLeft) || 0) + (parseFloat(scrollStyle.paddingRight) || 0);
-    const currentInnerWidth = scroll.clientWidth - padX;
-    const totalInset = Math.max(0, paneRect.width - currentInnerWidth);
-    const stream = scroll.querySelector<HTMLElement>(".chat-messages-stream");
-    if (!stream) return;
-    const targetContentWidth = Math.min(860, Math.max(200, Math.round((targetPaneWidth - totalInset) * 100) / 100));
-    const currentContentWidth = stream.getBoundingClientRect().width;
-    if (!contentWidthLockCleanupRef.current && Math.abs(targetContentWidth - currentContentWidth) <= 1) return;
-    const startMarginLeft = parseFloat(getComputedStyle(stream).marginLeft) || 0;
-
-    const preserveScrollPosition = (updateLayout: () => void) => {
-      const distanceFromBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
-      const pinBottom = distanceFromBottom <= 4 || isFollowingLayout();
-      let anchorRow: HTMLElement | null = null;
-      let anchorTop = 0;
-      if (!pinBottom) {
-        const scrollRect = scroll.getBoundingClientRect();
-        const scrollTopEdge = scrollRect.top + scroll.clientTop;
-        const scrollBottomEdge = scrollTopEdge + scroll.clientHeight;
-        const rows = scroll.querySelectorAll<HTMLElement>("[data-transcript-id], .chat-message-row");
-        for (const row of rows) {
-          const rect = row.getBoundingClientRect();
-          if (rect.top >= scrollTopEdge - 4 && rect.top < scrollBottomEdge) {
-            anchorRow = row;
-            anchorTop = rect.top;
-            break;
-          }
-          if (!anchorRow && rect.bottom > scrollTopEdge + 4) {
-            anchorRow = row;
-            anchorTop = rect.top;
-          }
-        }
-      }
-
-      updateLayout();
-      if (pinBottom) {
-        scroll.scrollTop = scroll.scrollHeight;
-      } else if (anchorRow?.isConnected) {
-        const delta = anchorRow.getBoundingClientRect().top - anchorTop;
-        if (Math.abs(delta) >= 0.5) scroll.scrollTop += delta;
-      }
+    if (!pane || !scroll) return;
+    const transitions = reduceMotion ? [] : pane.getAnimations().filter(animation => "transitionProperty" in animation &&
+      (animation.transitionProperty === "width" || animation.transitionProperty === "max-width"));
+    if (!transitions.length && !captured) return;
+    const anchor = captured ?? visibleRowAnchor(scroll);
+    if (!anchor || !scroll.contains(anchor.row)) return;
+    const { row } = anchor;
+    const top = scroll.getBoundingClientRect().top + scroll.clientTop + anchor.offset;
+    const controller = new AbortController();
+    let notifying = false;
+    const sync = () => {
+      if (notifying || controller.signal.aborted || !row.isConnected || chatScrollRef.current !== scroll) return;
+      const delta = row.getBoundingClientRect().top - top;
+      if (Math.abs(delta) < 0.5) return;
+      const before = scroll.scrollTop;
+      scroll.scrollTop += delta;
+      if (scroll.scrollTop === before) return;
       recordPosition(scroll);
-      scroll.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
+      notifying = true;
+      try { scroll.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT)); }
+      finally { notifying = false; }
     };
-
-    // A quick reversal takes ownership of the previous transition's cleanup.
-    contentWidthLockCleanupRef.current?.();
-    preserveScrollPosition(() => {
-      const lockedWidth = showRightPane ? targetContentWidth : currentContentWidth;
-      pane.style.setProperty("--conversation-content-max-width", `${lockedWidth}px`);
-      pane.style.setProperty("--conversation-content-start-margin-left", `${startMarginLeft}px`);
-      pane.dataset.contentWidthLocking = showRightPane ? "opening" : "closing";
-    });
-
-    const settle = () => {
-      if (showRightPane || chatScrollRef.current !== scroll) releaseContentWidthLock();
-      else preserveScrollPosition(releaseContentWidthLock);
-    };
-    const onTransitionEnd = (event: TransitionEvent) => {
-      if (event.target === pane && (event.propertyName === "width" || event.propertyName === "max-width")) {
-        settle();
-      }
-    };
-    const onWindowResize = () => releaseContentWidthLock();
-    const timer = setTimeout(settle, 520);
-    pane.addEventListener("transitionend", onTransitionEnd);
-    window.addEventListener("resize", onWindowResize);
-    contentWidthLockCleanupRef.current = () => {
-      clearTimeout(timer);
-      pane.removeEventListener("transitionend", onTransitionEnd);
-      window.removeEventListener("resize", onWindowResize);
-    };
-  }, [currentRunKey, showRightPane, reduceMotion, isResizing, splitRatio, releaseContentWidthLock, isFollowingLayout, recordPosition]);
-
-  return conversationPaneRef;
+    if (!transitions.length) {
+      sync();
+      return;
+    }
+    // Read the animated layout before paint; resizing many history rows can
+    // also clamp scrollTop or trigger another virtual-list commit in this frame.
+    let frame = 0;
+    const tick = () => { frame = requestAnimationFrame(tick); sync(); };
+    frame = requestAnimationFrame(tick);
+    scroll.addEventListener(TRANSCRIPT_SCROLL_ADJUSTED_EVENT, sync, { signal: controller.signal });
+    const stop = () => { cancelAnimationFrame(frame); controller.abort(); };
+    for (const event of ["wheel", "touchmove", "pointerdown", "keydown", FOLLOW_LATEST_EVENT]) {
+      scroll.addEventListener(event, stop, { passive: true, signal: controller.signal });
+    }
+    void Promise.allSettled(transitions.map(animation => animation.finished)).then(() => { sync(); stop(); });
+    return stop;
+  }, [conversationViewKey, showRightPane, isResizing, reduceMotion, chatScrollRef, isFollowingLayout, recordPosition]);
+  return { conversationPaneRef, captureInstantPaneAnchor };
 }

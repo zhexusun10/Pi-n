@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { activePlannerOutput, plannerConversationEdits, plannerHistoryIds, plannerTurnIds, reviewPlanningIds } from '../src/lib/plannerOutput.ts';
-import { createPlanningRecovery, recoveredPlanningForDisplay, runningPlanningFromSnapshot } from '../src/services/planningRecovery.ts';
+import { createPlanningRecovery, planningErrorForDisplay, recoveredPlanningForDisplay, runningPlanningFromSnapshot } from '../src/services/planningRecovery.ts';
 import { defaultConfig, emptySnapshot, type PlanningSummary, type Snapshot } from '../src/types.ts';
 
 const source = (id: string) => JSON.stringify({ type: 'pi_n_planning_source', planningId: id });
 const user = (text: string) => JSON.stringify({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text }] } });
+
+test('planning notice omits the empty graph diagnostic', () => {
+  const empty = { code: 'E001', message: 'Graph must contain at least one node' };
+  const other = { code: 'E204', message: 'Unknown endpoint' };
+  assert.equal(planningErrorForDisplay(JSON.stringify([empty])), '');
+  assert.deepEqual(JSON.parse(planningErrorForDisplay(JSON.stringify([empty, other]))), [other]);
+  assert.equal(planningErrorForDisplay('Provider disconnected'), 'Provider disconnected');
+});
 
 for (const [saved, selected, belongs] of [
   ['\\\\?\\C:\\Work\\Project', 'c:/work/project/', true],

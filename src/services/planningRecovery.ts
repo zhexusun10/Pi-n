@@ -2,6 +2,19 @@ import type { PlanningSummary, Snapshot } from "../types";
 import { workspaceKey } from "./workspaceConversations";
 import { deduceRouteType } from "./executionRoute";
 
+export function planningErrorForDisplay(error: string): string {
+  if (!error.trimStart().startsWith("[")) return error;
+  try {
+    const diagnostics = JSON.parse(error);
+    if (!Array.isArray(diagnostics)) return error;
+    const visible = diagnostics.filter(item => item?.code !== "E001");
+    if (visible.length === diagnostics.length) return error;
+    return visible.length ? JSON.stringify(visible) : "";
+  } catch {
+    return error;
+  }
+}
+
 export function hasCurrentPlanningRun(snapshot: Snapshot, repository: string) {
   if (!snapshot.runId || !snapshot.config?.repository || !repository) return false;
   return (
