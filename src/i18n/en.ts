@@ -640,7 +640,6 @@ export const en: Record<string, string> = {
   "历史快照不可用": "Historical snapshot unavailable",
   "部分历史变更无法预览": "Some historical changes are unavailable",
   "文件末尾没有换行符": "No newline at end of file",
-  "CRLF 行尾": "CRLF line ending",
   "无文本变更": "No text changes",
   "文件已删除，无可显示内容": "File deleted, no diff available",
   "还有 {0} 行未显示": "{0} more lines not shown",

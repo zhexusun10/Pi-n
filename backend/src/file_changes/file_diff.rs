@@ -17,7 +17,6 @@ pub const MAX_DIFF_LINES_PER_FILE: usize = 1_500;
 /// without reading megabytes into memory.
 pub const MAX_UNTRACKED_DIFF_BYTES: u64 = 512 * 1024;
 const NO_FINAL_NEWLINE: &str = "No newline at end of file";
-const CRLF_LINE_ENDING: &str = "CRLF line ending";
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
@@ -741,7 +740,7 @@ fn compare_buffers(
                 };
                 let bytes = line.content();
                 let (body, note) = if let Some(body) = bytes.strip_suffix(b"\r\n") {
-                    (body, Some(CRLF_LINE_ENDING))
+                    (body, None)
                 } else if let Some(body) = bytes.strip_suffix(b"\n") {
                     (body, None)
                 } else {
@@ -1511,16 +1510,17 @@ index 1111111,2222222..0000000
     #[test]
     fn direct_preview_keeps_end_of_line_changes_in_shared_counts_and_patch() {
         for (before, expected_note) in [
-            (&b"same"[..], "No newline at end of file"),
-            (&b"same\r\n"[..], "CRLF line ending"),
+            (&b"same"[..], Some(NO_FINAL_NEWLINE)),
+            (&b"same\r\n"[..], None),
         ] {
             let (counts, patch) = operation_preview(before, b"same\n");
             assert_eq!(counts, (1, 1));
             assert_eq!(operation_diff(before, b"same\n", None), counts);
-            assert!(patch
-                .lines
-                .iter()
-                .any(|line| line.kind == DiffLineKind::Note && line.text == expected_note));
+            let notes: Vec<_> = patch.lines.iter()
+                .filter(|line| line.kind == DiffLineKind::Note)
+                .map(|line| line.text.as_str())
+                .collect();
+            assert_eq!(notes, expected_note.as_slice());
         }
     }
 

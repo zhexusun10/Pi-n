@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Remove per-line CRLF annotations from file change previews, including saved previews.
 - Skip graph layout sorting for layers with fewer than two nodes.
 
 ## [2.0.11] - 2026-11-30

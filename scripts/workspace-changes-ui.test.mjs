@@ -662,7 +662,7 @@ test("large file diffs render progressively in chunks to keep DOM cost low", { t
     binary: false,
     truncated: false,
     hiddenLines: 0,
-    lines: largeLines,
+    lines: [{ kind: "note", text: "CRLF line ending" }, ...largeLines],
   }));
   try {
     await page.getByTestId("workspace-changes-trigger").click();

@@ -54,7 +54,7 @@ function renderHighlightedText(text: string, spans: SyntaxSpan[]): React.ReactNo
 
 const DiffLinesView = React.memo(function DiffLinesView({
   path,
-  lines,
+  lines: savedLines,
   truncated,
   hiddenLines,
 }: {
@@ -63,6 +63,8 @@ const DiffLinesView = React.memo(function DiffLinesView({
   truncated: boolean;
   hiddenLines: number;
 }) {
+  // Older saved previews include a CRLF annotation after each changed line.
+  const lines = useMemo(() => savedLines.filter(line => line.kind !== "note" || line.text !== "CRLF line ending"), [savedLines]);
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_DIFF_LINES);
   // A refreshed patch for the same file must not fold lines the reader has
   // already revealed and clamp their scroll position back to the first page.
@@ -91,10 +93,7 @@ const DiffLinesView = React.memo(function DiffLinesView({
                 : line.kind === "context" ? " "
                   : "";
           let text = texts[index];
-          if (line.kind === "note") {
-            if (text === "No newline at end of file") text = t("文件末尾没有换行符");
-            if (text === "CRLF line ending") text = t("CRLF 行尾");
-          }
+          if (line.kind === "note" && text === "No newline at end of file") text = t("文件末尾没有换行符");
           return (
             <div key={index} className={`diff-line diff-line-${line.kind}`}>
               <span className="diff-line-sign" aria-hidden="true">{sign}</span>
