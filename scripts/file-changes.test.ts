@@ -30,6 +30,33 @@ test("file-change summary cache is run-scoped and invalidated per Run or globall
   assert.equal(getCachedFileChangeSummary("other-run:scope-a"), undefined);
 });
 
+test("file-change summaries bound retained payloads and keep recently read scopes", () => {
+  invalidateFileChangeSummaryCache();
+  const small = fixtureFileChangeSummary([{ path: "kept.ts", status: "added", additions: 1, deletions: 0 }]);
+  // Real reviews may contain generated trees with long paths and many owners.
+  const huge = fixtureFileChangeSummary(Array.from({ length: 20_000 }, (_, i) => ({
+    path: `${"directory/".repeat(50)}${i}.ts`, status: "modified", additions: 1, deletions: 1,
+    nodes: ["worker"], executionIds: ["attempt"],
+  })));
+  try {
+    cacheFileChangeSummary("huge", "run", huge);
+    assert.ok(getCachedFileChangeSummary("huge") === undefined, "oversized reviews remain view-owned, not globally pinned");
+    const large = fixtureFileChangeSummary(huge.files.slice(0, 4_000));
+    cacheFileChangeSummary("large-first", "run", large);
+    assert.equal(getCachedFileChangeSummary("large-first"), large);
+    cacheFileChangeSummary("large-second", "run", large);
+    assert.ok(getCachedFileChangeSummary("large-first") === undefined, "aggregate payload pressure evicts older scopes");
+    assert.equal(getCachedFileChangeSummary("large-second"), large);
+    invalidateFileChangeSummaryCache();
+    cacheFileChangeSummary("active", "run", small);
+    for (let i = 0; i < 80; i++) {
+      assert.equal(getCachedFileChangeSummary("active"), small);
+      cacheFileChangeSummary(`other-${i}`, "run", small);
+    }
+    assert.equal(getCachedFileChangeSummary("active"), small, "reads refresh recency");
+  } finally { invalidateFileChangeSummaryCache(); }
+});
+
 function replayWrite(result: Record<string, unknown>) {
   const state: ParseTranscriptChunkState = {
     source: "output", byteOffset: 0, leadingFragment: false, inTagThinking: false,

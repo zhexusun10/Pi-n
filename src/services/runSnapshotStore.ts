@@ -7,11 +7,11 @@ import { shareJson } from "./structuralSharing";
 import { RunIndicators } from "./runIndicators";
 
 const noActivity: RuntimeActivity[] = [];
-const stalePollDelay = (attempt: number) => Math.min(8_000, 750 * 2 ** Math.min(attempt - 1, 4));
+const failedPollDelay = (attempt: number) => Math.min(8_000, 750 * 2 ** Math.min(attempt - 1, 4));
 const newShard = () => ({
   revision: 0, sequence: -1, phase: "", writer: false, activity: noActivity,
   suspended: false, version: null as string | null, pending: null as { version?: string } | null,
-  ticket: null as symbol | null, retryAt: 0, stalePolls: 0,
+  ticket: null as symbol | null, retryAt: 0, failedPolls: 0,
 });
 type Shard = ReturnType<typeof newShard>;
 type ViewPolicy = "select" | "if-viewed" | "background";
@@ -102,7 +102,7 @@ export class RunSnapshotStore {
     shard.phase = snapshot.phase;
     shard.writer = runHasActiveExecutions(snapshot) || snapshot.planning?.status === "running";
     shard.suspended = false;
-    shard.retryAt = shard.stalePolls = 0;
+    shard.retryAt = shard.failedPolls = 0;
     this.projections.set(snapshot.runId, { snapshot, version: poll?.result.version ?? null,
       bytes: projectionBytes(snapshot, poll?.ticket.base, poll?.result.delta) });
     if (this.view.runId === snapshot.runId) this.viewedDurable = snapshot;
@@ -144,7 +144,7 @@ export class RunSnapshotStore {
       shard.writer = Boolean(summary.hasActiveExecutions);
       shard.suspended = false;
       shard.ticket = shard.version = null;
-      shard.retryAt = shard.stalePolls = 0;
+      shard.retryAt = shard.failedPolls = 0;
       if (shard.writer || runHasLiveWork(shard.phase)) this.push(summary.runId);
     }
     this.indicators.seed(accepted);
@@ -152,7 +152,7 @@ export class RunSnapshotStore {
   suspend = (id: string) => {
     const shard = this.shard(id);
     Object.assign(shard, { suspended: true, phase: "", writer: false, activity: noActivity, version: null, ticket: null, pending: null,
-      retryAt: 0, stalePolls: 0, revision: ++this.clock });
+      retryAt: 0, failedPolls: 0, revision: ++this.clock });
     if (id === this.view.runId) this.viewListeners.forEach(listener => listener());
   };
   remove = (id: string) => {
@@ -181,6 +181,16 @@ export class RunSnapshotStore {
       base: base?.version === shard.version ? base : undefined };
   }
   current(ticket: PollTicket) { return this.shards.get(ticket.id)?.ticket === ticket.token; }
+  private deferPoll(shard: Shard, now: number) {
+    shard.ticket = null;
+    shard.pending ??= {};
+    shard.retryAt = now + failedPollDelay(++shard.failedPolls);
+  }
+  /** A push or lane resubscription cannot bypass this Run's failure backoff.
+   * Keep its last acknowledged base and any newer push until a successful read. */
+  failPoll(ticket: PollTicket, now = performance.now()) {
+    if (this.current(ticket)) this.deferPoll(this.shard(ticket.id), now);
+  }
   finishPoll(ticket: PollTicket, result: SnapshotPollResponse, heldId = "", now = performance.now()) {
     if (!this.current(ticket)) return;
     const { id } = ticket;
@@ -189,7 +199,7 @@ export class RunSnapshotStore {
     shard.ticket = null;
     if (result.busy) {
       shard.pending ??= {};
-      if (shard.stalePolls) shard.retryAt = now + stalePollDelay(shard.stalePolls);
+      if (shard.failedPolls) shard.retryAt = now + failedPollDelay(shard.failedPolls);
       this.setActivity(id, result.activity);
       return;
     }
@@ -201,9 +211,8 @@ export class RunSnapshotStore {
       if (!this.publish(snapshot, { since: ticket.since, holdDraft: held }, { ticket, result })) {
         // An obsolete projection cannot acknowledge a push. Re-read in full,
         // but keep the retry fence even when a push wakes this lane early.
-        shard.pending ??= {};
         shard.version = null;
-        shard.retryAt = now + stalePollDelay(++shard.stalePolls);
+        this.deferPoll(shard, now);
         return;
       }
       if (!id) {
@@ -211,7 +220,7 @@ export class RunSnapshotStore {
         owner.version = owner.ticket = null;
       }
     }
-    shard.retryAt = shard.stalePolls = 0;
+    shard.retryAt = shard.failedPolls = 0;
     shard.version = held ? null : result.version;
     if (shard.pending === ticket.pending || shard.pending?.version === result.version) shard.pending = null;
     this.setActivity(snapshot?.runId || id, result.activity);

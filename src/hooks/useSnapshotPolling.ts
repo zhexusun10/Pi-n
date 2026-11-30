@@ -63,7 +63,6 @@ export function useSnapshotPolling(store: RunSnapshotStore, runIds: string[], vi
         if (document.hidden) return hiddenNotifications && working.current.has(id);
         return pending || foreground || active(id) || (!isRuntimeEventsConnected() && livePhases.has(phase));
       });
-      let retryDelay = 0;
       // Reserve one slot for the foreground, even when a background batch stalls.
       await mapWithConcurrency(targets, foreground ? 1 : 3, async id => {
         if (abort.signal.aborted) return;
@@ -79,12 +78,12 @@ export function useSnapshotPolling(store: RunSnapshotStore, runIds: string[], vi
             // or authoritative status. Only a confirmed user deletion is permanent.
             store.suspend(id);
           } else {
-            retryDelay = 750;
+            store.failPoll(ticket);
             console.warn("Snapshot poll error:", id, error);
           }
         }
       });
-      return abort.signal.aborted ? null : Math.max(retryDelay, nextDelay(foreground));
+      return abort.signal.aborted ? null : nextDelay(foreground);
     };
     const startLane = (foreground: boolean) => {
       const now = performance.now();

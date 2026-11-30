@@ -556,6 +556,10 @@ restart the sweep. Explicit refresh and settlement revalidate the full loaded pr
 settlement also invalidates cached diffs. A multi-page rebuild is published
 only when pages agree on order, totals and running state. Older backends without
 `orderVersion` retain prefix reads up to their supported limit.
+The browser retains summaries in an LRU capped at 64 scopes and an estimated
+8 MiB of strings, ownership lists and row overhead. Reads refresh recency;
+oversized summaries remain visible in their mounted view without entering the
+shared cache. These limits affect reuse after navigation, not backend pagination.
 Empty log results are cached by byte cursor and running/terminal state. Scoped
 requests do not warm unrelated executions. Freshness tokens are captured together
 with the Snapshot under the Run mutex, so a reader that captured an older state
@@ -832,7 +836,10 @@ or sidebar indicators. Hidden completion checks share the same Run cursor and
 request fence as visible reads. A confirmed deletion retires the shard for the
 session; an unavailable index hint or missing poll target only suspends polling
 until an authoritative open or summary. A rejected stale projection retains
-pending updates and retries a full read with per-Run backoff. Foreground opens
+pending updates and retries a full read with per-Run backoff. Transport failures
+use the same 750 ms–8 s exponential backoff but retain the acknowledged delta
+base. Push wakes and polling resubscriptions respect each Run's retry deadline;
+successful reads reset it, and failed Runs do not delay healthy Runs. Foreground opens
 that lose an ordering race and have no cached replacement retry once without
 releasing navigation ownership. Planner previews are view-only and never
 become delta bases. Run-wide and per-node

@@ -1,4 +1,5 @@
 import type { FileChangeSummary, FileDiffResult } from "../types";
+import { BoundedLruCache } from "../lib/BoundedLruCache";
 
 export const emptyFileChangeSummary: FileChangeSummary = {
   files: [],
@@ -13,7 +14,10 @@ export const emptyFileChangeSummary: FileChangeSummary = {
 };
 
 const MAX_CACHED_FILE_CHANGE_SUMMARIES = 64;
-const fileChangeSummaryCache = new Map<string, { runId: string; summary: FileChangeSummary }>();
+const MAX_CACHED_FILE_CHANGE_SUMMARY_BYTES = 8 * 1024 * 1024;
+const fileChangeSummaryCache = new BoundedLruCache<string, { runId: string; summary: FileChangeSummary; bytes: number }>(
+  entry => entry.bytes, MAX_CACHED_FILE_CHANGE_SUMMARIES, MAX_CACHED_FILE_CHANGE_SUMMARY_BYTES,
+);
 const MAX_CACHED_FILE_DIFFS = 32;
 const MAX_CACHED_FILE_DIFF_CHARS = 4 * 1024 * 1024;
 const fileDiffCache = new Map<string, { runId: string; diff: FileDiffResult; chars: number }>();
@@ -32,12 +36,18 @@ export function getCachedFileChangeSummary(key: string): FileChangeSummary | und
 }
 
 export function cacheFileChangeSummary(key: string, runId: string, summary: FileChangeSummary): void {
-  fileChangeSummaryCache.delete(key);
-  fileChangeSummaryCache.set(key, { runId, summary });
-  if (fileChangeSummaryCache.size > MAX_CACHED_FILE_CHANGE_SUMMARIES) {
-    const oldest = fileChangeSummaryCache.keys().next().value;
-    if (oldest !== undefined) fileChangeSummaryCache.delete(oldest);
+  // Account for UTF-16 strings, row/array overhead and ownership lists without
+  // serializing a potentially enormous review. Oversized summaries stay in
+  // their mounted view but are not retained globally after navigation.
+  let bytes = 256 + 2 * (key.length + runId.length + (summary.activeFilePath?.length ?? 0));
+  for (const file of summary.files) {
+    bytes += 256 + 2 * (file.path.length + (file.oldPath?.length ?? 0) + file.status.length +
+      (file.source?.length ?? 0) + (file.contentVersion?.length ?? 0));
+    for (const id of file.nodes ?? []) bytes += 8 + 2 * id.length;
+    for (const id of file.executionIds ?? []) bytes += 8 + 2 * id.length;
+    if (bytes > MAX_CACHED_FILE_CHANGE_SUMMARY_BYTES) break;
   }
+  fileChangeSummaryCache.set(key, { runId, summary, bytes });
 }
 
 export function getCachedFileDiff(key: string): FileDiffResult | undefined {
