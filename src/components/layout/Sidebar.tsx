@@ -1190,6 +1190,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             role="menuitem"
             tabIndex={-1}
             className="context-menu-item"
+            disabled={isMenuRunPending}
             onClick={() => {
               onCancelPendingPromptCopy();
               void copyTextToClipboard(runContextMenu.runId);
@@ -1197,7 +1198,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             }}
           >
             <Copy size={14} />
-            <span>{t("复制快照 ID")}</span>
+            <span>{t("复制对话ID")}</span>
           </button>
           <button
             type="button"

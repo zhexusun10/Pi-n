@@ -1526,7 +1526,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                   onAfterToggle={handleWorkspaceDetailsAfterToggle}
                 >
                   <p>Workspace: {execution?.worktree || config.repository || "preparing workspace…"}</p>
-                  <p>Session id: {execution?.sessionId || "waiting for initialization…"}</p>
+                  <p>Session ID: {execution?.sessionId || "waiting for initialization…"}</p>
                   <p>
                     Commit:{" "}
                     {execution
@@ -1534,19 +1534,11 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                       : "pending"}
                   </p>
                   <div className="session-details-row">
-                    <p>Start time: {formatSessionStartTime(executionSession.startedAt ?? execution?.startedAt)}</p>
-                    <p>Time took: <ExecutionTimeTookText execution={execution} priorDurationSeconds={executionSession.priorDurationSeconds} /></p>
+                    <p>Start Time: {formatSessionStartTime(executionSession.startedAt ?? execution?.startedAt)}</p>
+                    <p>Time Took: <ExecutionTimeTookText execution={execution} priorDurationSeconds={executionSession.priorDurationSeconds} /></p>
                   </div>
-                  {(showExecutionTokenUsage || executionContext) && (
-                    <SessionTokenUsage usage={executionUsage} context={executionContext}
-                      showTokens={showExecutionTokenUsage} />
-                  )}
-                  {snapshotModelInfo && (
-                    <div className="session-details-row">
-                      <p>Model: {snapshotModelInfo.model}</p>
-                      <p>Thinking level: {snapshotModelInfo.thinkingLevel}</p>
-                    </div>
-                  )}
+                  <SessionTokenUsage usage={executionUsage} context={executionContext}
+                    modelInfo={snapshotModelInfo} showTokens={showExecutionTokenUsage} />
                   {retryModelInfo && (
                     <div className="session-details-row">
                       <p>{t("重试时使用的模型：{0}", retryModelInfo.model)}</p>
@@ -1753,21 +1745,12 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                       onBeforeToggle={handleWorkspaceDetailsBeforeToggle}
                       onAfterToggle={handleWorkspaceDetailsAfterToggle}
                     >
-                      <p>Session id: {serialExecution?.sessionId || "waiting for initialization…"}</p>
                       <div className="session-details-row">
-                        <p>Start time: {formatSessionStartTime(serialSession.startedAt ?? serialExecution?.startedAt)}</p>
-                        <p>Time took: <ExecutionTimeTookText execution={serialExecution} priorDurationSeconds={serialSession.priorDurationSeconds} /></p>
+                        <p>Start Time: {formatSessionStartTime(serialSession.startedAt ?? serialExecution?.startedAt)}</p>
+                        <p>Time Took: <ExecutionTimeTookText execution={serialExecution} priorDurationSeconds={serialSession.priorDurationSeconds} /></p>
                       </div>
-                      {(showSerialTokenUsage || serialContext) && (
-                        <SessionTokenUsage usage={serialUsage} context={serialContext}
-                          showTokens={showSerialTokenUsage} />
-                      )}
-                      {serialModelInfo && (
-                        <div className="session-details-row">
-                          <p>Model: {serialModelInfo.model}</p>
-                          <p>Thinking level: {serialModelInfo.thinkingLevel}</p>
-                        </div>
-                      )}
+                      <SessionTokenUsage usage={serialUsage} context={serialContext}
+                        modelInfo={serialModelInfo} showTokens={showSerialTokenUsage} />
                       {serialRetryModelInfo && (
                         <div className="session-details-row">
                           <p>{t("重试时使用的模型：{0}", serialRetryModelInfo.model)}</p>

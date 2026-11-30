@@ -1049,7 +1049,9 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       if (bottomPinnedNow && parent) {
         pendingResizeDeltasRef.current.clear();
         if (before !== offsets) {
-          parent.scrollTop = Math.max(0, parent.scrollHeight - parent.clientHeight);
+          // Use the same browser-clamped bottom as the footer transition. The
+          // integer client dimensions lose the last fraction of a CSS pixel.
+          parent.scrollTop = parent.scrollHeight;
           syncLiveTop(parent);
           rebaseGestureAnchor(parent);
           // A follower's own pin is not the reader scrolling back down. Report it

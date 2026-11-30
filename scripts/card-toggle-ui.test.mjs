@@ -37,8 +37,8 @@ after(async () => {
   await server?.close();
 });
 
-async function fixture(height = 760) {
-  const context = await browser.newContext({ viewport: { width: 1280, height }, reducedMotion: "no-preference" });
+async function fixture(height = 760, deviceScaleFactor = 1) {
+  const context = await browser.newContext({ viewport: { width: 1280, height }, deviceScaleFactor, reducedMotion: "no-preference" });
   await context.addInitScript(() => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_collapse_cards_v1", "1");
@@ -49,6 +49,82 @@ async function fixture(height = 760) {
   await page.locator(".initial-query-scroll.conversation-ready").waitFor();
   return { page, context };
 }
+
+test("card interiors and reply text stay aligned at desktop display scaling", async () => {
+  const { page, context } = await fixture(535, 1.5);
+  try {
+    await page.setViewportSize({ width: 1281, height: 535 });
+    await page.getByRole("separator").first().press("Enter");
+    await page.locator(".graph-pane").waitFor({ state: "detached" });
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 160));
+    const measure = () => page.evaluate(() => {
+      const rects = [...document.querySelectorAll(".tool-expand-chevron, .tool-badge, .chat-message-assistant .markdown-content p")].map(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const { left, top, right, bottom } = element instanceof SVGElement ? element.getBoundingClientRect() : range.getBoundingClientRect();
+        return { left, top, right, bottom };
+      });
+      return { rects, opacity: document.querySelector(".activity-summary-header-track")?.style.opacity };
+    });
+    await page.getByTestId("collapse-cards-trigger").evaluate(toggle => toggle.click());
+    let frame;
+    const positions = [];
+    for (let i = 0; i < 35; i++) {
+      await page.clock.runFor(16);
+      frame = await measure();
+      positions.push(frame.rects.map(rect => rect.left));
+      if (frame.opacity === "0") break;
+    }
+    assert.equal(frame.opacity, "0", "capture the final track frame before the normal transcript mounts");
+    assert.equal(frame.rects.length, 10, "four tool icons and labels, two replies");
+    // Compare painted glyphs at the same screen coordinates. Matching DOM
+    // rectangles alone misses a shift caused by changing raster layers.
+    const clips = frame.rects.map(({ left, top, right, bottom }) => ({
+      x: Math.floor(left) - 1, y: Math.floor(top) - 1,
+      width: Math.ceil(right) - Math.floor(left) + 2, height: Math.ceil(bottom) - Math.floor(top) + 2,
+    }));
+    const capture = async () => {
+      const images = [];
+      for (const clip of clips) images.push(await page.screenshot({ clip }));
+      return images;
+    };
+    const before = await capture();
+    await page.clock.runFor(180);
+    const settled = await measure();
+    assert.equal(settled.opacity, undefined);
+    assert.deepEqual(frame.rects, settled.rects);
+    for (const xs of positions) assert.deepEqual(xs, settled.rects.map(rect => rect.left));
+    const after = await capture();
+    assert.ok(before.every((image, index) => image.equals(after[index])), "card interiors and replies must paint at identical pixels across the handoff");
+  } finally { await context.close(); }
+});
+
+test("the last visible cards hold their position through the end of a virtualized expansion", async () => {
+  const { page, context } = await fixture(754, 1.5);
+  try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems(Array.from({ length: 84 }, (_, i) => ({
+      id: `tool_${i}`, type: "tool_call", toolName: "bash", args: { command: `echo ${i}` }, result: "ok", status: "success",
+    }))));
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+    const frames = [];
+    for (let f = 0; f < 40; f++) {
+      await page.clock.runFor(16);
+      frames.push(await page.evaluate(() => {
+        const track = document.querySelector(".activity-summary-header-track");
+        const cards = [...document.querySelectorAll(".tool-call-card")].slice(-3);
+        return { phase: track ? track.style.opacity : "idle", tops: cards.map(card => card.getBoundingClientRect().top) };
+      }));
+    }
+    const lastAnimated = frames.findIndex(frame => frame.phase === "0");
+    assert.ok(lastAnimated >= 0 && frames.at(-1).phase === "idle");
+    const { tops } = frames[lastAnimated];
+    assert.equal(tops.length, 3);
+    for (const frame of frames.slice(lastAnimated + 1)) assert.deepEqual(frame.tops, tops);
+  } finally { await context.close(); }
+});
 
 for (const reversals of [3, 4]) test(`global card toggles preserve the displayed height when reversed mid-animation (${reversals} reversals)`, async () => {
   const { page, context } = await fixture(reversals === 3 ? 530 : 760);
@@ -75,8 +151,8 @@ for (const reversals of [3, 4]) test(`global card toggles preserve the displayed
       return samples;
     }, reversals);
     assert.ok(samples.length > 0);
-    assert.ok(samples.every(s => Math.abs(s.before.height - s.after.height) <= 1 && Math.abs(s.before.opacity - s.after.opacity) <= 0.02), JSON.stringify(samples));
-    assert.ok(samples.every(s => Math.abs(s.textShift) <= 1), JSON.stringify(samples));
+    assert.ok(samples.every(s => s.before.height === s.after.height && Math.abs(s.before.opacity - s.after.opacity) <= 0.02), JSON.stringify(samples));
+    assert.ok(samples.every(s => s.textShift === 0), JSON.stringify(samples));
     await page.waitForFunction(() => !document.querySelector('.activity-summary-row[data-transition]'));
     assert.equal(await page.getByTestId("collapse-cards-trigger").getAttribute("aria-pressed"), String(reversals % 2 === 1));
     assert.equal(await page.getByTestId("activity-summary-row").count(), reversals % 2 === 1 ? 2 : 0);
@@ -84,7 +160,7 @@ for (const reversals of [3, 4]) test(`global card toggles preserve the displayed
 });
 
 test("replies do not reverse direction when a global card toggle crosses the scroll threshold", async () => {
-  const { page, context } = await fixture(530);
+  const { page, context } = await fixture(530, 1.5);
   try {
     const scroller = page.locator(".initial-query-scroll");
     const overflows = () => scroller.evaluate(el => el.scrollHeight > el.clientHeight);
@@ -103,9 +179,9 @@ test("replies do not reverse direction when a global card toggle crosses the scr
       });
       assert.equal(await overflows(), expanding);
       const direction = Math.sign(tops.at(-1) - tops[0]);
-      assert.ok(tops.slice(1).every((top, i) => (top - tops[i]) * direction >= -1), JSON.stringify(tops));
-      assert.ok(Math.min(...tops) >= Math.min(tops[0], tops.at(-1)) - 1 &&
-        Math.max(...tops) <= Math.max(tops[0], tops.at(-1)) + 1, JSON.stringify(tops));
+      assert.ok(tops.slice(1).every((top, i) => (top - tops[i]) * direction >= 0), JSON.stringify(tops));
+      assert.ok(Math.min(...tops) >= Math.min(tops[0], tops.at(-1)) &&
+        Math.max(...tops) <= Math.max(tops[0], tops.at(-1)), JSON.stringify(tops));
     }
   } finally { await context.close(); }
 });
@@ -119,7 +195,7 @@ test("streaming updates do not move the footer during global card expansion and 
     await page.waitForTimeout(150);
     for (let i = 0; i < 2; i++) {
       const samples = await page.getByTestId("collapse-cards-trigger").evaluate(async toggle => {
-        const tops = [];
+        const tops = [toggle.getBoundingClientRect().top];
         let frame = 0;
         toggle.click();
         const start = performance.now();
@@ -134,8 +210,7 @@ test("streaming updates do not move the footer during global card expansion and 
         } while (performance.now() - start < 650);
         return tops;
       });
-      
-      assert.ok(Math.max(...samples) - Math.min(...samples) <= 2, JSON.stringify(samples));
+      assert.ok(samples.every(top => top === samples[0]), JSON.stringify(samples));
     }
   } finally { await context.close(); }
 });

@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { SessionTokenUsage } from "../src/components/SessionTokenUsage.tsx";
 import { addTokenUsage, executionSessionUsageThrough, plannerResolvedSessionId, plannerSessionTiming, plannerSessionUsageThrough } from "../src/services/sessionMetrics.ts";
 import type { Execution, PlanningSummary, SessionContext, TokenUsage } from "../src/types.ts";
-import { attemptSessionContext, consumedTokenCount, formatCacheHitRate, formatContextUsed, formatContextWindow, formatTokenCount, sessionContext, sessionTokenUsage } from "../src/utils/tokenUsage.ts";
+import { attemptSessionContext, consumedTokenCount, formatCacheHitRate, formatContextUsed, formatTokenCount, sessionContext, sessionTokenUsage } from "../src/utils/tokenUsage.ts";
 import { translate } from "../src/i18n/index.ts";
 
 const usage: TokenUsage = {
@@ -14,34 +14,29 @@ const usage: TokenUsage = {
 };
 const render = (value?: TokenUsage | null, context?: SessionContext | null) =>
   renderToStaticMarkup(createElement(SessionTokenUsage, { usage: value, context }));
-const counters = [
-  "Cumulative tokens", "Input", "Output", "Cache read", "Cache write", "Reasoning",
-  "Context window", "Current context",
-];
+const rows = (html: string) => Array.from(html.matchAll(/<div[^>]*>(.*?)<\/div>/g), ([, row]) =>
+  Array.from(row.matchAll(/<p>(.*?)<\/p>/g), ([, field]) => field));
 
-test("session details show cumulative tokens and current context without a provider total", () => {
-  const html = render(usage, { tokens: 8_000, peak: 9_000, window: 100_000 });
-  for (const [label, value] of [
-    ["Cumulative tokens", "14k"], ["Input", "12k"], ["Output", "1.8k"],
-    ["Cache read", "4k"], ["Cache write", "0.2k"], ["Reasoning", "0.6k"],
-    ["Context window", "100k"], ["Current context", "8k (8%)"],
-  ]) assert.ok(html.includes(`${label}: ${value}</p>`), html);
-  // The high-water mark is recorded for diagnostics, not shown beside the window.
-  assert.ok(!html.includes("peak:"), html);
-  // Cache re-reads are shown per category; the summed provider total is gone.
-  assert.ok(!html.includes("provider total"), html);
-  assert.deepEqual(usage, { input: 12_000, output: 1_800, cacheRead: 4_000, cacheWrite: 200, reasoning: 600, totalTokens: 18_000 });
+test("session details separate model output, cache usage, and current context", () => {
+  const html = renderToStaticMarkup(createElement(SessionTokenUsage, {
+    usage, context: { tokens: 8_000, peak: 9_000, window: 100_000 },
+    modelInfo: { model: "test/model", thinkingLevel: "high" },
+  }));
+  assert.deepEqual(rows(html), [
+    ["Uncached Input: 12k", "Output: 1.8k (0.6k Reasoning)"],
+    ["Cached Input: 4k", "Output: 0.2k", "Hit Rate: 25%"],
+    ["Model: test/model", "Thinking Level: high", "Context Used: 8k / 100k (8%)"],
+  ]);
 });
 
 test("a compacted prompt never renders a peak or a zero context", () => {
   // After compaction the newest prompt shrank; only the current reading shows.
   const html = render(usage, { tokens: 8_000, peak: 40_000, window: 100_000 });
-  assert.ok(html.includes("Context window: 100k</p>"), html);
-  assert.ok(html.includes("Current context: 8k (8%)</p>"), html);
-  assert.ok(!html.includes("peak:"), html);
+  assert.ok(html.includes("Context Used: 8k / 100k (8%)</p>"), html);
+  assert.ok(!html.includes("40k"), html);
   // A zero or missing prompt is unknown, never "0k".
   for (const context of [{ tokens: 0, peak: 40_000 }, { tokens: 0, peak: 0 }, undefined]) {
-    assert.ok(render(usage, context).includes("Current context: —</p>"), JSON.stringify(context));
+    assert.ok(render(usage, context).includes("Context Used: —</p>"), JSON.stringify(context));
   }
 });
 
@@ -53,39 +48,28 @@ test("token counts use only k or M, with at most two decimals and automatic prom
     [1_234_567, "1.23M"], [1_000_000_000, "1000M"],
   ] as const) assert.equal(formatTokenCount(count), expected);
   const html = render(usage, { tokens: 1_234_567, peak: 1_234_567, window: 2_000_000 });
-  assert.ok(html.includes("Context window: 2M</p>"), html);
-  assert.ok(html.includes("Current context: 1.23M (62%)</p>"), html);
+  assert.ok(html.includes("Context Used: 1.23M / 2M (62%)</p>"), html);
 });
 
 test("context window is the model capacity and current context is the full latest prompt", () => {
-  assert.equal(formatContextWindow({ tokens: 87_323, peak: 87_323, window: 922_000 }), "922k");
-  assert.equal(formatContextUsed({ tokens: 87_323, peak: 87_323, window: 922_000 }), "87.32k (9%)");
-  assert.equal(formatContextUsed({ tokens: 922_000, peak: 922_000, window: 922_000 }), "922k (100%)");
-  assert.equal(formatContextUsed({ tokens: 0, peak: 0, window: 922_000 }), "—");
+  assert.equal(formatContextUsed({ tokens: 87_323, peak: 87_323, window: 922_000 }), "87.32k / 922k (9%)");
+  assert.equal(formatContextUsed({ tokens: 922_000, peak: 922_000, window: 922_000 }), "922k / 922k (100%)");
   // An unknown or nonsensical window keeps the reading but omits its share.
-  assert.equal(formatContextWindow({ tokens: 5_000, peak: 5_000 }), "—");
-  assert.equal(formatContextUsed({ tokens: 5_000, peak: 5_000 }), "5k");
   for (const window of [null, undefined, 0, -1, Number.NaN, 1.5]) {
-    assert.equal(formatContextWindow({ tokens: 5_000, peak: 5_000, window: window as number }), "—");
     assert.equal(formatContextUsed({ tokens: 5_000, peak: 5_000, window: window as number }), "5k");
   }
-  for (const tokens of [undefined, Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
-    assert.equal(formatContextUsed({ tokens: tokens as number, peak: 0, window: 100_000 }), "—");
+  for (const tokens of [undefined, 0, Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
+    assert.equal(formatContextUsed({ tokens: tokens as number, peak: 0, window: 100_000 }), "— / 100k");
   }
-  assert.equal(formatContextWindow(undefined), "—");
   assert.equal(formatContextUsed(undefined), "—");
 });
 
 test("task total is uncached input plus cache writes plus output", () => {
-  const html = render(usage);
-  assert.ok(html.includes("Cumulative tokens: 14k</p>"));
   assert.equal(consumedTokenCount({ ...usage, cacheRead: 999_999 }), 14_000);
   assert.equal(consumedTokenCount({ ...usage, cacheWrite: 4_000 }), 17_800);
 });
 
 test("backend consumedTokens is preferred, with a fallback for legacy zeroes", () => {
-  const html = render({ ...usage, consumedTokens: 20_000 });
-  assert.ok(html.includes("Cumulative tokens: 20k</p>"), html);
   assert.equal(consumedTokenCount({ ...usage, consumedTokens: 20_000 }), 20_000);
   assert.equal(consumedTokenCount({ ...usage, consumedTokens: 0 }), 14_000);
   assert.equal(consumedTokenCount({ ...usage, consumedTokens: Number.NaN }), 14_000);
@@ -94,32 +78,28 @@ test("backend consumedTokens is preferred, with a fallback for legacy zeroes", (
 
 test("missing usage remains unknown rather than implying a zero-token session", () => {
   for (const value of [undefined, null]) {
-    const html = render(value);
-    for (const label of counters) assert.ok(html.includes(`${label}: —</p>`), html);
+    assert.deepEqual(rows(render(value)), [
+      ["Uncached Input: —", "Output: —"], ["Cached Input: —", "Output: —", "Hit Rate: —"], ["Context Used: —"],
+    ]);
   }
 });
 
 test("reported zero counts remain visible as zero", () => {
   const html = render({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 0 }, { tokens: 0, peak: 0, window: 100_000 });
-  for (const label of counters.slice(0, 6)) assert.ok(html.includes(`${label}: 0k</p>`), html);
-  assert.ok(html.includes("Context window: 100k</p>"), html);
-  assert.ok(html.includes("Current context: —</p>"), html);
+  assert.deepEqual(rows(html), [
+    ["Uncached Input: 0k", "Output: 0k"], ["Cached Input: 0k", "Output: 0k", "Hit Rate: 0%"], ["Context Used: — / 100k"],
+  ]);
 });
 
-test("legacy partial usage keeps available input/output and leaves unknown totals unknown", () => {
-  const html = render({ input: 1_200, output: 300 } as TokenUsage);
-  assert.ok(html.includes("Cumulative tokens: 1.5k</p>"));
-  assert.ok(html.includes("Input: 1.2k</p>"));
-  assert.ok(html.includes("Output: 0.3k</p>"));
-  for (const label of ["Cache read", "Cache write", "Reasoning", "Context window", "Current context"]) {
-    assert.ok(html.includes(`${label}: —</p>`), html);
-  }
+test("legacy partial usage keeps input and output without assuming a reasoning breakdown", () => {
+  assert.deepEqual(rows(render({ input: 1_200, output: 300 } as TokenUsage)), [
+    ["Uncached Input: 1.2k", "Output: 0.3k"], ["Cached Input: —", "Output: —", "Hit Rate: —"], ["Context Used: —"],
+  ]);
 });
 
 test("invalid counters never render NaN, infinity, negative or fractional token counts", () => {
   for (const value of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
-    const html = render({ ...usage, totalTokens: value });
-    assert.ok(html.includes("Cumulative tokens: 14k</p>"), html);
+    assert.deepEqual(rows(render({ ...usage, output: value, reasoning: value }))[0], ["Uncached Input: 12k", "Output: —"]);
   }
   for (const value of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, Number.MAX_SAFE_INTEGER]) {
     assert.equal(consumedTokenCount({ ...usage, input: value, output: 1 }), undefined);
@@ -163,11 +143,11 @@ test("session details show the whole session, so a resumed turn keeps prior usag
   const sessionUsage = { "session-a": resumed, "session-b": forked };
 
   const html = render(sessionTokenUsage(sessionUsage, "session-a"), sessionContext({ "session-a": { tokens: 9_000, peak: 9_000, window: 200_000 } }, "session-a"));
-  assert.ok(html.includes("Cumulative tokens: 17.5k</p>"), html);
-  assert.ok(html.includes("Input: 15k</p>"), html);
-  assert.ok(html.includes("Output: 2.3k</p>"), html);
-  assert.ok(html.includes("Context window: 200k</p>"), html);
-  assert.ok(html.includes("Current context: 9k (5%)</p>"), html);
+  assert.deepEqual(rows(html), [
+    ["Uncached Input: 15k", "Output: 2.3k (0.7k Reasoning)"],
+    ["Cached Input: 14k", "Output: 0.2k", "Hit Rate: 48%"],
+    ["Context Used: 9k / 200k (5%)"],
+  ]);
   assert.equal(sessionTokenUsage(sessionUsage, "session-b"), forked);
 });
 
@@ -309,11 +289,7 @@ test("an unknowable usage prefix hides token rows but keeps a known context", ()
   const html = renderToStaticMarkup(createElement(SessionTokenUsage, {
     context: { tokens: 8_000, peak: 9_000 }, showTokens: false,
   }));
-  assert.ok(html.includes("Context window: —</p>"), html);
-  assert.ok(html.includes("Current context: 8k</p>"), html);
-  assert.ok(!html.includes("peak:"), html);
-  assert.ok(!html.includes("Cumulative tokens:"), html);
-  assert.ok(!html.includes("Cache read:"), html);
+  assert.deepEqual(rows(html), [["Context Used: 8k"]]);
   // Nothing known at all means the section does not reserve blank rows.
   assert.equal(renderToStaticMarkup(createElement(SessionTokenUsage, { showTokens: false })), "");
 });

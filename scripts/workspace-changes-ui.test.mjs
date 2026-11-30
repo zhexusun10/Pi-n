@@ -1391,7 +1391,7 @@ test("collapsing and expanding cards in a tall virtualized conversation has zero
           const rowRect = trigger?.closest('[data-testid="activity-summary-row"]')?.getBoundingClientRect();
           const footerRect = button.getBoundingClientRect();
           window.__motionSamples.push({
-            lastB: lastText ? Math.round(lastText.getBoundingClientRect().bottom) : null,
+            lastB: lastText?.getBoundingClientRect().bottom ?? null,
             prevB: prevText?.getBoundingClientRect().bottom ?? null,
             trigW: trigRect ? Math.round(trigRect.width) : null,
             overflowX: trigRect && rowRect ? Math.round(trigRect.right - rowRect.right) : 0,
@@ -1409,30 +1409,30 @@ test("collapsing and expanding cards in a tall virtualized conversation has zero
     // Expand cards: bottom button and text stay locked with zero subpixel jitter, previous text moves strictly upward, no horizontal overflow.
     const expandSamples = await sampleMotion();
     const expandFooterTops = expandSamples.map(s => s.footerTop).filter(v => v !== null);
-    assert.ok(Math.max(...expandFooterTops) - Math.min(...expandFooterTops) <= 0.5,
+    assert.ok(Math.max(...expandFooterTops) === Math.min(...expandFooterTops),
       `expand footer button jittered vertically: ${JSON.stringify(expandFooterTops)}`);
     assert.ok(expandSamples.every(s => s.lastB !== null && s.prevB !== null), "bottom text disappeared during expansion");
     const expandLastBs = expandSamples.map(s => s.lastB);
-    assert.ok(Math.max(...expandLastBs) - Math.min(...expandLastBs) <= 2, `expand lastBottom jittered: ${JSON.stringify(expandLastBs)}`);
+    assert.ok(Math.max(...expandLastBs) === Math.min(...expandLastBs), `expand lastBottom jittered: ${JSON.stringify(expandLastBs)}`);
     const expandPrevBs = expandSamples.map(s => s.prevB);
     assert.ok(expandPrevBs[0] - expandPrevBs.at(-1) > 20, "expansion should move the preceding reply upward");
     for (let i = 1; i < expandPrevBs.length; i++) {
-      assert.ok(expandPrevBs[i] <= expandPrevBs[i - 1] + 0.5, `expand prevText jumped down: ${JSON.stringify(expandPrevBs)}`);
+      assert.ok(expandPrevBs[i] <= expandPrevBs[i - 1], `expand prevText jumped down: ${JSON.stringify(expandPrevBs)}`);
     }
     assert.ok(expandSamples.every(s => s.overflowX <= 1), `expand summary bar overflowed horizontally: ${JSON.stringify(expandSamples)}`);
 
     // Collapse cards: bottom button and text stay locked with zero subpixel jitter, previous text moves strictly downward, summary bar width stays constant.
     const collapseSamples = await sampleMotion();
     const collapseFooterTops = collapseSamples.map(s => s.footerTop).filter(v => v !== null);
-    assert.ok(Math.max(...collapseFooterTops) - Math.min(...collapseFooterTops) <= 0.5,
+    assert.ok(Math.max(...collapseFooterTops) === Math.min(...collapseFooterTops),
       `collapse footer button jittered vertically: ${JSON.stringify(collapseFooterTops)}`);
     assert.ok(collapseSamples.every(s => s.lastB !== null && s.prevB !== null), "bottom text disappeared during collapse");
     const collapseLastBs = collapseSamples.map(s => s.lastB);
-    assert.ok(Math.max(...collapseLastBs) - Math.min(...collapseLastBs) <= 2, `collapse lastBottom jittered: ${JSON.stringify(collapseLastBs)}`);
+    assert.ok(Math.max(...collapseLastBs) === Math.min(...collapseLastBs), `collapse lastBottom jittered: ${JSON.stringify(collapseLastBs)}`);
     const collapsePrevBs = collapseSamples.map(s => s.prevB);
     assert.ok(collapsePrevBs.at(-1) - collapsePrevBs[0] > 20, "collapse should move the preceding reply downward");
     for (let i = 1; i < collapsePrevBs.length; i++) {
-      assert.ok(collapsePrevBs[i] >= collapsePrevBs[i - 1] - 0.5, `collapse prevText jumped up: ${JSON.stringify(collapsePrevBs)}`);
+      assert.ok(collapsePrevBs[i] >= collapsePrevBs[i - 1], `collapse prevText jumped up: ${JSON.stringify(collapsePrevBs)}`);
     }
     const collapseTrigWs = collapseSamples.map(s => s.trigW).filter(v => v !== null);
     assert.ok(collapseTrigWs.length > 0 && Math.max(...collapseTrigWs) - Math.min(...collapseTrigWs) <= 2,

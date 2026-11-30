@@ -264,7 +264,7 @@ for (const scenario of ["stable", "changed", "updated", "same totals", "legacy",
   const seenOffsets = [];
   let orderVersion = scenario === "legacy" ? undefined : "initial";
   let shortPage = false;
-  let changeBetweenPages = scenario === "multi-page";
+  let changeBetweenPages = false;
   let summaryRunning = scenario === "settled on expansion";
 
   const { page, context, errors } = await openFixture("serial&settled=1", {
@@ -286,7 +286,7 @@ for (const scenario of ["stable", "changed", "updated", "same totals", "legacy",
           modifiedCount: allFiles.length,
           deletedCount: 0,
           renamedCount: 0,
-          totalAdditions: allFiles.reduce((total, file) => total + file.additions, 0) + Number(offset > 0 && changeBetweenPages),
+          totalAdditions: allFiles.reduce((total, file) => total + file.additions, 0) + Number(offset >= 500 && changeBetweenPages),
           totalDeletions: 0,
           isRunning: summaryRunning,
         },
@@ -309,6 +309,10 @@ for (const scenario of ["stable", "changed", "updated", "same totals", "legacy",
         await more.click();
         await expect(rows).toHaveCount(count);
       }
+      assert.ok(seenOffsets.some(request => request.offset === 420 && request.limit === 60));
+      assert.ok(seenOffsets.every(request => request.limit <= 60), "stable expansion never re-reads the growing prefix");
+      orderVersion = "reordered";
+      changeBetweenPages = true;
       const tail = page.waitForResponse(response => response.url().endsWith("/api/get_file_changes") &&
         response.request().postDataJSON().offset === 500);
       await more.click();
@@ -364,10 +368,53 @@ for (const scenario of ["stable", "changed", "updated", "same totals", "legacy",
     if (expectUpdatedDiff) {
       await expect(firstRow.getByTestId("changed-file-diff")).toContainText("new content");
     }
-    assert.deepEqual(seenOffsets.filter(entry => entry.offset > 0 || entry.limit > 60),
-      Array.from({ length: scenario === "short page" ? 2 : 1 }, () => ({ offset: 0, limit: 120 })));
+    const expanded = seenOffsets.filter(entry => entry.offset > 0 || entry.limit > 60);
+    const nextPage = { offset: 60, limit: 60 };
+    const rebuilt = { offset: 0, limit: 120 };
+    assert.deepEqual(expanded, scenario === "legacy" ? [rebuilt] :
+      [nextPage, ...(["changed", "updated", "settled on expansion"].includes(scenario) ? [rebuilt] :
+        scenario === "short page" ? [nextPage] : [])]);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
   }
+});
+
+test("live file-change polling sweeps bounded pages without losing loaded rows or stale tail diffs", { timeout: 30_000 }, async () => {
+  const files = Array.from({ length: 2000 }, (_, i) => ({ path: `file-${String(i).padStart(4, "0")}.ts`,
+    status: "modified", additions: 2 * (2000 - i), deletions: 0, contentVersion: `v${i}` }));
+  const totals = fixtureFileChangeSummary(files, true);
+  const requests = [];
+  const { page, context, errors } = await openFixture("serial", {
+    getFileChanges: body => {
+      const { offset, limit } = body;
+      requests.push({ offset, limit });
+      return { ...fixtureFileChanges(body, { ...totals, files: files.slice(offset, offset + limit) }), offset, limit, orderVersion: "same" };
+    },
+    getFileDiff: body => ({ runId: body.runId, path: body.path, lines: [{ kind: "added", text: files[510].contentVersion }] }),
+  });
+  try {
+    await page.clock.install();
+    await page.getByTestId("workspace-changes-trigger").click();
+    const rows = page.getByTestId("changed-file-item");
+    await expect(rows).toHaveCount(60);
+    for (let count = 120; count <= 540; count += 60) {
+      await page.getByTestId("workspace-changes-load-more").click();
+      await expect(rows).toHaveCount(count);
+    }
+    const row = rows.filter({ hasText: "file-0510.ts" });
+    await row.locator(".changed-file-row").click();
+    await expect(row.getByTestId("changed-file-diff")).toContainText("v510");
+    files[510] = { ...files[510], additions: files[510].additions + 1, contentVersion: "fresh tail" };
+    totals.totalAdditions++;
+    requests.length = 0;
+    await page.clock.runFor(2_100);
+    await expect.poll(() => requests.length).toBe(1);
+    await page.clock.runFor(2_100);
+    await expect(row.getByTestId("changed-file-diff")).toContainText("fresh tail");
+    await expect(row.locator(".diff-stat-add")).toHaveText(`+${files[510].additions}`);
+    assert.deepEqual(requests, [{ offset: 0, limit: 500 }, { offset: 500, limit: 40 }]);
+    await expect(rows).toHaveCount(540);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
 });

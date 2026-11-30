@@ -81,12 +81,6 @@ export function attemptSessionContext(
 const knownCount = (value?: number): value is number =>
   value != null && Number.isSafeInteger(value) && value > 0;
 
-/** The model's context window for the turn, when the catalog knows it. */
-export function formatContextWindow(context?: SessionContext | null): string {
-  const windowTokens = context?.window;
-  return knownCount(windowTokens) ? formatTokenCount(windowTokens) : "—";
-}
-
 /**
  * Pi's estimate of the retained session context, including trailing messages
  * and context edits. Older logs only have the last model call's usage. This is
@@ -94,9 +88,9 @@ export function formatContextWindow(context?: SessionContext | null): string {
  */
 export function formatContextUsed(context?: SessionContext | null): string {
   const tokens = context?.tokens;
-  if (!knownCount(tokens)) return "—";
-  const used = formatTokenCount(tokens);
   const windowTokens = context?.window;
+  const used = knownCount(tokens) ? formatTokenCount(tokens) : "—";
   if (!knownCount(windowTokens)) return used;
-  return `${used} (${Math.round(tokens / windowTokens * 100)}%)`;
+  const size = `${used} / ${formatTokenCount(windowTokens)}`;
+  return knownCount(tokens) ? `${size} (${Math.round(tokens / windowTokens * 100)}%)` : size;
 }

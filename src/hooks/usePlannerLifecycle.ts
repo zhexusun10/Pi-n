@@ -324,8 +324,8 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
                 recordRunToWorkspace(event.snapshot.runId, event.snapshot.config?.repository || targetRepo);
                 rememberRunMode(event.snapshot!.runId, effectiveMode);
               }
-              endLocalWork(scope);
               snapshots.commit(event.snapshot, { view: "background" });
+              endLocalWork(scope);
             } else if (event.type === "error") endLocalWork(scope);
             return;
           }
@@ -441,8 +441,8 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
             if (event.error) setPlannerStream(previous => appendPlannerError(previous, event.error!));
             void planningRecovery.finish(scope, event.summary, event.planningId);
           } else if (event.type === "complete" && event.snapshot) {
-            endLocalWork(scope);
             const applied = applyForegroundSnapshot(event.snapshot, foregroundGeneration.current);
+            endLocalWork(scope);
             setIsPlanning(false);
             if (applied) setRouteType(deduceRouteType(event.snapshot));
             const planningId = event.snapshot.planningId;

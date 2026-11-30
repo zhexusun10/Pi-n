@@ -409,3 +409,140 @@ test("clicking bottom Expand cards while a live CoT card is streaming in summary
   assert.match(slow.finalText, /Step 16: Analyzing live reasoning smoothly\./);
   assert.deepEqual(slow.errors, []);
 });
+
+test("footer toggles keep the live transcript pinned without rendering offscreen cards in a long burst", { timeout: 15_000 }, async () => {
+  const line = event => JSON.stringify(event) + "\n";
+  let log = [
+    { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Earlier output.\n\n".repeat(26) }] } },
+    ...Array.from({ length: 96 }, (_, i) => [
+      { type: "tool_execution_start", toolCallId: `tool-${i}`, toolName: "bash", args: { command: `echo burst-${i}` } },
+      { type: "tool_execution_end", toolCallId: `tool-${i}`, toolName: "bash" },
+    ]).flat(),
+    { type: "message_start", message: { role: "assistant", content: [] } },
+    { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Live answer" } },
+  ].map(line).join("");
+  const context = await browser.newContext({ viewport: { width: 1280, height: 750 }, reducedMotion: "no-preference" });
+  try {
+    await context.addInitScript(() => localStorage.setItem("pi_n_collapse_cards_v1", "1"));
+    await context.route("**/api/*", route => {
+      const body = route.request().postDataJSON() ?? {};
+      const startOffset = body.tail ? 0 : body.offset ?? 0;
+      const result = route.request().url().endsWith("/get_execution_output") ? {
+        runId: body.runId, executionId: body.executionId, content: log.slice(startOffset),
+        startOffset, nextOffset: log.length, totalBytes: log.length, complete: true, status: "running",
+      } : {};
+      return route.fulfill({ json: { result } });
+    });
+    const page = await context.newPage();
+    await page.goto(`${origin}/__changes?mode=serial&bytes=${log.length}`);
+    await page.locator(".initial-query-scroll.conversation-ready").waitFor();
+    await page.getByTestId("activity-summary-row").waitFor();
+    const toggle = page.getByTestId("collapse-cards-trigger");
+    for (const expanding of [true, false]) {
+      // Hold each sample from the click through the switch back to the normal list.
+      await toggle.evaluate(button => {
+        const scroll = button.closest(".initial-query-scroll");
+        const footerTop = button.getBoundingClientRect().top;
+        const column = scroll.querySelector(".chat-messages-stream");
+        const start = column.getBoundingClientRect();
+        window.transitionFrames = new Promise(resolve => {
+          const frames = [];
+          function sample() {
+            const track = scroll.querySelector(".activity-summary-body-track");
+            const cards = (track ?? scroll).querySelectorAll('[data-testid="tool-call-card"]');
+            const tail = cards[cards.length - 1]?.getBoundingClientRect();
+            const distance = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+            const tailBottom = tail && (!track || track.getBoundingClientRect().top <= tail.top) ? tail.bottom : null;
+            const bounds = column.getBoundingClientRect();
+            frames.push({ count: track ? cards.length : 0, distance, tailBottom,
+              dx: bounds.left - start.left, dw: bounds.width - start.width, dy: button.getBoundingClientRect().top - footerTop });
+            if (!track && frames.some(frame => frame.count)) requestAnimationFrame(() => resolve(frames));
+            else requestAnimationFrame(sample);
+          }
+          button.click();
+          requestAnimationFrame(sample);
+        });
+      });
+      await page.locator(".activity-summary-body-track").waitFor({ state: "attached" });
+      const delta = expanding ? " keeps" : " flowing.";
+      log += line({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta } });
+      await page.evaluate(async totalBytes => {
+        const { dispatchOutputAvailableForTest } = await import("/src/services/runtimeEvents.ts");
+        dispatchOutputAvailableForTest({ runId: "changes-run", executionId: "execution", totalBytes, settled: false });
+      }, log.length);
+      const frames = await page.evaluate(() => window.transitionFrames);
+      const peak = Math.max(...frames.map(frame => frame.count));
+      assert.ok(peak > 8 && peak < 36, `${expanding ? "expand" : "collapse"} mounted ${peak} cards for one viewport`);
+      assert.ok(frames.every(({ distance, dx, dw, dy }) => distance === 0 && dx === 0 && dw === 0 && dy === 0), `live footer jumped: ${JSON.stringify(frames)}`);
+      const bottoms = frames.map(frame => frame.tailBottom).filter(bottom => bottom !== null);
+      assert.ok(bottoms.length > 1 && Math.max(...bottoms) === Math.min(...bottoms),
+        `visible tail card moved during ${expanding ? "expand" : "collapse"}: ${JSON.stringify(bottoms)}`);
+      await page.getByText(`Live answer keeps${expanding ? "" : " flowing."}`, { exact: true }).waitFor();
+      if (expanding) await page.getByTestId("tool-call-card").filter({ hasText: "echo burst-95" }).waitFor();
+      else await page.getByTestId("activity-summary-row").waitFor();
+    }
+  } finally { await context.close(); }
+});
+
+test("card icons hold their horizontal position when expanding cards during live output", { timeout: 15_000 }, async () => {
+  const toolStart = id => JSON.stringify({
+    type: "tool_execution_start", toolCallId: id, toolName: "bash", args: { command: `echo ${id}` },
+  }) + "\n";
+  let log = toolStart("first");
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "no-preference" });
+  try {
+    await context.addInitScript(() => localStorage.setItem("pi_n_collapse_cards_v1", "1"));
+    await context.route("**/api/*", route => {
+      const body = route.request().postDataJSON() ?? {};
+      const startOffset = body.tail ? 0 : body.offset ?? 0;
+      const result = route.request().url().endsWith("/get_execution_output") ? {
+        runId: body.runId, executionId: body.executionId, content: log.slice(startOffset),
+        startOffset, nextOffset: log.length, totalBytes: log.length, complete: true, status: "running",
+      } : {};
+      return route.fulfill({ json: { result } });
+    });
+    const page = await context.newPage();
+    await page.goto(`${origin}/__changes?mode=serial&bytes=${log.length}`);
+    await page.locator(".initial-query-scroll.conversation-ready").waitFor();
+    const summary = page.getByTestId("activity-summary-row");
+    await summary.waitFor();
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => {
+      window.cardIconFrames = new Promise(resolve => {
+        const frames = [[], []];
+        let nextCardAt;
+        function sample(now) {
+          const cards = document.querySelectorAll('[data-testid="tool-call-card"]');
+          cards.forEach((card, index) => {
+            const icons = card.querySelectorAll(".tool-icon, .tool-copy-btn svg");
+            frames[index].push([...icons].map(icon => icon.getBoundingClientRect().left));
+          });
+          if (cards.length === 2) nextCardAt ??= now;
+          if (nextCardAt !== undefined && now - nextCardAt >= 350) resolve(frames);
+          else requestAnimationFrame(sample);
+        }
+        button.click();
+        requestAnimationFrame(sample);
+      });
+    });
+
+    // The next tool arrives from the still-running execution at the handoff to expanded mode.
+    await summary.waitFor({ state: "detached" });
+    log += toolStart("next");
+    await page.evaluate(async totalBytes => {
+      const { dispatchOutputAvailableForTest } = await import("/src/services/runtimeEvents.ts");
+      dispatchOutputAvailableForTest({ runId: "changes-run", executionId: "execution", totalBytes, settled: false });
+    }, log.length);
+    await page.getByTestId("tool-call-card").nth(1).waitFor();
+    const frames = await page.evaluate(() => window.cardIconFrames);
+    for (const [index, samples] of frames.entries()) {
+      assert.ok(samples.length > 1 && samples.every(sample => sample.length === 2));
+      for (const icon of [0, 1]) {
+        const xs = samples.map(sample => sample[icon]);
+        const drift = Math.max(...xs) - Math.min(...xs);
+        assert.ok(drift < 0.5, `tool ${index + 1}, icon ${icon + 1} drifted ${drift}px while appearing`);
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});

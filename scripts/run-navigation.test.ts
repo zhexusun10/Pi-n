@@ -51,6 +51,34 @@ test("only notification navigation may adopt a validated foreign workspace, usin
   assert.equal(store.getView().runId, "foreign");
 });
 
+test("an evicted newer projection triggers a single fresh navigation read", async () => {
+  for (const catchesUp of [true, false]) {
+    const { navigation, reads, store, loading } = fixture();
+    const stale = snapshot("chosen");
+    const fresh: Snapshot = { ...stale, events: [{ type: "status", sequence: 1, timestamp: 1 }] };
+    let error: string | undefined;
+    const open = navigation.open("chosen", { repository: "/here", onSelect: () => {}, onError: message => { error = message; } });
+    const first = reads.get("chosen")!;
+    store.commit(fresh);
+    for (let i = 0; i < 64; i++) store.commit(snapshot(`other-${i}`));
+    assert.equal(store.latest("chosen"), undefined);
+
+    first.resolve(stale);
+    await Promise.resolve();
+    const retry = reads.get("chosen")!;
+    assert.notEqual(retry, first);
+    assert.equal(retry.signal, first.signal);
+    assert.deepEqual(loading, ["chosen"]);
+    retry.resolve(catchesUp ? fresh : stale);
+    await open;
+    assert.equal(reads.get("chosen"), retry, "a stale backend does not cause a third read");
+    assert.deepEqual(loading, ["chosen", null]);
+    assert.equal(store.getView().runId, catchesUp ? "chosen" : "initial");
+    if (catchesUp) assert.equal(error, undefined);
+    else assert.ok(error, "the retained view must not hide the failed selection");
+  }
+});
+
 test("leaving the view retires an obsolete not-found error without pruning the card", async () => {
   const { navigation, reads, store } = fixture();
   const open = navigation.open("old", { repository: "/here", onSelect: () => assert.fail(), onMissing: store.remove });

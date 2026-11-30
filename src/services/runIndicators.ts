@@ -1,9 +1,14 @@
 import type { ConversationSummary, Execution, Snapshot } from "../types";
 import { runHasLiveWork } from "../lib/runPhase";
 import { snapshotEventSequence } from "./snapshotOrdering";
+import { runCompletionEvidence, type RunCompletionEvidence } from "./runCompletion";
 
-export interface RunIndicator { unread: boolean; phase: string; working: boolean }
-interface Entry extends RunIndicator { durableWorking: boolean }
+export interface RunIndicator { unread: boolean; phase: string; working: boolean; completion?: string }
+interface Entry extends RunIndicator {
+  durableWorking: boolean;
+  latestCompletion?: RunCompletionEvidence;
+  observedSequence?: number;
+}
 type Entries = Record<string, Entry>;
 type Summary = Pick<ConversationSummary, "runId" | "phase" | "hasActiveExecutions">;
 
@@ -16,7 +21,7 @@ export function mergeSummaryIndicators(previous: Entries, summaries: Iterable<Su
     const current = next[runId];
     if (current?.phase === phase && current.durableWorking === durableWorking && current.working === working) continue;
     if (next === previous) next = { ...previous };
-    next[runId] = { unread: current?.unread ?? false, phase, durableWorking, working };
+    next[runId] = { ...current, unread: current?.unread ?? false, phase, durableWorking, working };
   }
   return next;
 }
@@ -55,9 +60,25 @@ export class RunIndicators {
     this.activity.set(id, key);
     const prev = this.entries[id];
     const unread = !viewed && Boolean(prev?.unread || (priorKey !== undefined && priorKey !== key));
-    const durableWorking = runHasLiveWork(snapshot.phase, snapshot), working = durableWorking || this.hasLocal(id);
-    if (prev?.phase === snapshot.phase && prev.working === working && prev.durableWorking === durableWorking && prev.unread === unread) return;
-    this.set({ ...this.entries, [id]: { phase: snapshot.phase, unread, durableWorking, working } });
+    const local = this.hasLocal(id), durableWorking = runHasLiveWork(snapshot.phase, snapshot), working = durableWorking || local;
+    const evidence = durableWorking ? undefined : runCompletionEvidence(snapshot);
+    const priorCompletion = prev?.latestCompletion;
+    // Superseding a result can expose an older success in the event log. Do
+    // not treat that as another completion, or forget the prior watermark.
+    const advanced = evidence && evidence.key !== priorCompletion?.key && evidence.sequence >= (priorCompletion?.sequence ?? 0);
+    const latestCompletion = advanced ? evidence : priorCompletion;
+    const observedSequence = snapshotEventSequence(snapshot);
+    // The first read of a historical Run is a baseline. A fresh Planner or a
+    // fast retry can settle before we poll its running snapshot.
+    const fastLocalTurn = local && (prev?.observedSequence === undefined
+      ? prev?.phase === "planning"
+      : evidence && evidence.sequence > prev.observedSequence);
+    const completion = advanced && (prev?.durableWorking || priorCompletion || fastLocalTurn)
+      ? evidence.key : prev?.completion;
+    if (prev?.phase === snapshot.phase && prev.working === working && prev.durableWorking === durableWorking &&
+      prev.unread === unread && prev.observedSequence === observedSequence &&
+      prev.latestCompletion === latestCompletion && prev.completion === completion) return;
+    this.set({ ...this.entries, [id]: { phase: snapshot.phase, unread, durableWorking, working, latestCompletion, completion, observedSequence } });
   }
   clearRunUnread = (id: string) => {
     if (this.entries[id]?.unread) this.set({ ...this.entries, [id]: { ...this.entries[id], unread: false } });

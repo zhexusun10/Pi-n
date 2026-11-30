@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { useCallback, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import type { Snapshot, PlanRouteType, PlanMode, ChatMessage, ImageAttachment, FileAttachment, ChatMessageVersion } from "../types";
 import { parseMessageAttachmentsAndText } from "../utils/attachmentUtils";
 import { extractLeadingAttachmentPrefix, prependAttachmentPrefix } from "../utils/attachmentPath";
@@ -13,6 +13,17 @@ import { newExecutionSteer, withoutPlannerSteerIdentity } from "../services/plan
 import { selectedMergerNode } from "../lib/graphNodeIdentity";
 import { createUuid } from "../lib/uuid";
 
+type PlannerInput = { displayText?: string; files?: FileAttachment[]; images?: ImageAttachment[] };
+interface PlannerReplacement {
+  runId: string;
+  generation: number;
+  planningId: Snapshot["planningId"];
+  goal: string;
+  options: PlannerInput;
+  edited: ChatMessage;
+  prepare: () => void;
+}
+
 interface ConversationEditsOptions {
   state: Snapshot;
   routeType: PlanRouteType;
@@ -25,8 +36,8 @@ interface ConversationEditsOptions {
   setGoal: (goal: string) => void;
   setError: (error: string) => void;
   cancelEdit: () => void;
-  handlePlanGoal: (goal: string, options: { displayText?: string; files?: FileAttachment[]; images?: ImageAttachment[] },
-    mode: PlanMode, runId?: string, fresh?: boolean, edited?: ChatMessage) => Promise<boolean>;
+  startPlanGoal: (goal: string, options: PlannerInput, mode: PlanMode, runId?: string, fresh?: boolean, edited?: ChatMessage) =>
+    { accepted: boolean; completion: Promise<boolean> };
   run: (work: () => Promise<boolean | void>) => Promise<boolean>;
   requireRepository: (repository: string) => Promise<void>;
   repository: string;
@@ -36,15 +47,35 @@ interface ConversationEditsOptions {
   plannerRunning: boolean;
   active: boolean;
   foregroundGeneration: RefObject<number>;
-  applyForegroundSnapshot: (snapshot: Snapshot, generation: number) => boolean;
+  acceptConversationSnapshot: (snapshot: Snapshot, runId: string, generation: number) => boolean;
+  resumeAcceptedConversation: (receipt: Snapshot, generation: number) => Promise<Snapshot>;
 }
 
 /** Branch a durable turn and project the selected version into its owning conversation. */
 export function useConversationEdits({
   state, routeType, selected, selectedMergerId, setSelectedMergerId, sessionEntries, effectiveMessages,
-  setSessionEntries, setGoal, setError, cancelEdit, handlePlanGoal, run, requireRepository, repository,
-  repositoryBlocked, repositoryError, isBootstrapReady, plannerRunning, active, foregroundGeneration, applyForegroundSnapshot,
+  setSessionEntries, setGoal, setError, cancelEdit, startPlanGoal, run, requireRepository, repository,
+  repositoryBlocked, repositoryError, isBootstrapReady, plannerRunning, active, foregroundGeneration,
+  acceptConversationSnapshot, resumeAcceptedConversation,
 }: ConversationEditsOptions) {
+  const [pendingReplacement, setPendingReplacement] = useState<PlannerReplacement | null>(null);
+  const startReplacement = useCallback((replacement: PlannerReplacement) => {
+    const { generation, runId, goal, options, edited, prepare } = replacement;
+    if (generation !== foregroundGeneration.current) return;
+    const launch = startPlanGoal(goal, options, "graph", runId, false, edited);
+    if (launch.accepted) {
+      setPendingReplacement(null);
+      prepare();
+    } else {
+      // The edit is already durable. Retry a local preflight rejection without
+      // branching again; stream failures still use Planner recovery.
+      setPendingReplacement(replacement);
+    }
+  }, [foregroundGeneration, startPlanGoal]);
+  const retryPlannerReplacement = pendingReplacement && !plannerRunning &&
+    pendingReplacement.generation === foregroundGeneration.current && pendingReplacement.runId === state.runId &&
+    pendingReplacement.planningId === state.planningId ? () => startReplacement(pendingReplacement) : undefined;
+
   const handleEditMessageSubmit = useCallback(async (targetMsg: ChatMessage, newText: string, selectedVersion?: number) => {
     // Editing branches a durable Pi session before starting the replacement
     // turn. Never branch before settings/bootstrap are ready, or the edited
@@ -59,11 +90,16 @@ export function useConversationEdits({
       await requireRepository(state.config?.repository || repository);
       return isCurrent();
     };
+    const acceptReceipt = (snapshot: Snapshot) => acceptConversationSnapshot(snapshot, state.runId, generation);
     const acceptNodeEdit = async (snapshot: Snapshot) => {
-      if (!applyForegroundSnapshot(snapshot, generation)) return false;
-      if (!snapshot.paused) return true;
-      const resumed = await runtimeService.control("resume_after_intervention", { runId: snapshot.runId });
-      return applyForegroundSnapshot(resumed, generation);
+      if (!acceptReceipt(snapshot)) return false;
+      await resumeAcceptedConversation(snapshot, generation);
+      return isCurrent();
+    };
+    const replacePlannerTurn = (goal: string, options: PlannerInput, edited: ChatMessage, prepare: () => void) => {
+      startReplacement({ runId: state.runId, generation, planningId: state.planningId, goal, options, edited, prepare });
+      cancelEdit();
+      return true;
     };
     const reportEditError = (error: unknown) => {
       if (isCurrent()) setError(String(error));
@@ -149,7 +185,7 @@ export function useConversationEdits({
         if (running) selectedMessage = newExecutionSteer(selectedMessage, targetMerger.id);
         try {
           if (!await requireEditRepository()) return false;
-          let snapshot = await runtimeService.control(running ? "steer" : "continue_merger", {
+          const receipt = await runtimeService.control(running ? "steer" : "continue_merger", {
             runId: state.runId,
             node: targetMerger.node,
             executionId: targetMerger.id,
@@ -157,8 +193,9 @@ export function useConversationEdits({
             images: selectedVersionData.images,
             requestId: selectedMessage.steerRequestId,
           });
-          if (snapshot.paused) snapshot = await runtimeService.control("resume_after_intervention", { runId: snapshot.runId });
-          if (!applyForegroundSnapshot(snapshot, generation)) return false;
+          if (!acceptReceipt(receipt)) return false;
+          const snapshot = await resumeAcceptedConversation(receipt, generation);
+          if (!isCurrent()) return false;
           const base = sessionEntries.length > 0 ? sessionEntries : effectiveMessages;
           setSessionEntries(applySelectedVersionToEntries(
             base, targetMsg, cleanExisting, selectedMessage, selectedVersionData.subsequentEntries, true
@@ -193,18 +230,18 @@ export function useConversationEdits({
           if (routeType !== "graph" || !state.runId) throw new Error(t("当前没有可回退的 Planner 会话。"));
           const snap = await runtimeService.editPlanner({ runId: state.runId,
             oldText: selectedText, instruction: selectedText, versionIndex: selectedVersion });
-          if (!applyForegroundSnapshot(snap, generation)) return false;
-          if (isInitialGoal) {
-            setSessionEntries([selectedMessage]);
-            setGoal(selectedText);
-          } else {
-            setSessionEntries(prev => {
-              const index = prev.findIndex(entry => entry.id === targetMsg.id);
-              return index >= 0 ? prev.slice(0, index) : effectiveMessages.slice(0, 1);
-            });
-          }
-          await handlePlanGoal(selectedText, { images: selectedVersionData.images }, "graph", state.runId, false, selectedMessage);
-          return true;
+          if (!acceptReceipt(snap)) return false;
+          return replacePlannerTurn(selectedText, { images: selectedVersionData.images }, selectedMessage, () => {
+            if (isInitialGoal) {
+              setSessionEntries([selectedMessage]);
+              setGoal(selectedText);
+            } else {
+              setSessionEntries(prev => {
+                const index = prev.findIndex(entry => entry.id === targetMsg.id);
+                return index >= 0 ? prev.slice(0, index) : effectiveMessages.slice(0, 1);
+              });
+            }
+          });
         }
         if (!selectedExecution || selectedExecution.node !== selectedNodeName ||
             !["completed", "failed", "paused", "running"].includes(selectedExecution.status)) {
@@ -244,16 +281,16 @@ export function useConversationEdits({
         const snap = await runtimeService.editPlanner({
           runId: state.runId, oldText: oldBackendText, instruction: backendGoal,
         });
-        if (!applyForegroundSnapshot(snap, generation)) return false;
+        if (!acceptReceipt(snap)) return false;
         const updated: ChatMessage = { ...targetMsg, text: backendGoal, files: parsedExisting.attachments, runId: state.runId,
           versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, timestamp: Date.now() }]),
             { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, timestamp: Date.now() }],
           currentVersionIndex: (targetMsg.versions?.length ?? 1),
         };
-        setSessionEntries([updated]);
-        setGoal(cleanText);
-        await handlePlanGoal(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, "graph", state.runId, false, updated);
-        return true;
+        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, updated, () => {
+          setSessionEntries([updated]);
+          setGoal(cleanText);
+        });
       } catch (error) { return reportEditError(error); }
     }
     if (!isInitialGoal && routeType === "graph" && state.runId && state.planningId && !targetMsg.node) {
@@ -279,19 +316,19 @@ export function useConversationEdits({
           runId: state.runId, oldText: oldBackendText, instruction: backendGoal,
           messageTimestamp: targetMsg.piMessageTimestamp,
         });
-        if (!applyForegroundSnapshot(snap, generation)) return false;
+        if (!acceptReceipt(snap)) return false;
         const edit = snap.events.slice().reverse().find(event => event.type === "planner_conversation_edited");
         const opening = targetMsg.piMessageTimestamp !== undefined && edit?.first_turn &&
           edit.from_message_timestamp === targetMsg.piMessageTimestamp;
         if (opening) {
           updatedPlannerMessage.id = "msg-initial-goal";
           updatedPlannerMessage.parentId = null;
-          setGoal(cleanText);
         }
-        // For a follow-up, durable replay owns the replacement row.
-        setSessionEntries(opening ? [updatedPlannerMessage] : previous);
-        await handlePlanGoal(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, "graph", state.runId, false, updatedPlannerMessage);
-        return true;
+        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, updatedPlannerMessage, () => {
+          if (opening) setGoal(cleanText);
+          // For a follow-up, durable replay owns the replacement row.
+          setSessionEntries(opening ? [updatedPlannerMessage] : previous);
+        });
       } catch (error) { return reportEditError(error); }
     }
 
@@ -365,13 +402,13 @@ export function useConversationEdits({
       setSessionEntries([updatedInitialMsg]);
       setGoal(cleanText);
 
-      await handlePlanGoal(
+      await startPlanGoal(
         backendGoal,
         { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images },
         routeType === "graph" ? "graph" : "serial",
         undefined,
         true
-      );
+      ).completion;
       return;
     }
 
@@ -406,7 +443,7 @@ export function useConversationEdits({
       return run(async () => {
         try {
           if (!await requireEditRepository()) return false;
-          let snapshot = await runtimeService.control(running ? "steer" : "continue_merger", {
+          const receipt = await runtimeService.control(running ? "steer" : "continue_merger", {
             runId: state.runId,
             node: targetMerger.node,
             executionId: targetMerger.id,
@@ -414,8 +451,9 @@ export function useConversationEdits({
             images: targetMsg.images,
             requestId,
           });
-          if (snapshot.paused) snapshot = await runtimeService.control("resume_after_intervention", { runId: snapshot.runId });
-          if (!applyForegroundSnapshot(snapshot, generation)) return false;
+          if (!acceptReceipt(receipt)) return false;
+          const snapshot = await resumeAcceptedConversation(receipt, generation);
+          if (!isCurrent()) return false;
           setSessionEntries(rolledBackEntries);
           const nextMerger = (snapshot.mergers ?? []).filter(item => item.node === targetMerger.node).at(-1);
           if (nextMerger && nextMerger.id !== targetMerger.id) setSelectedMergerId(nextMerger.id);
@@ -453,10 +491,9 @@ export function useConversationEdits({
         if (!await requireEditRepository()) return false;
         const snap = await runtimeService.editPlanner({ runId: state.runId,
           oldText: oldBackendText, instruction: backendGoal });
-        if (!applyForegroundSnapshot(snap, generation)) return false;
-        setSessionEntries([...previousEntries, updatedMsg]);
-        await handlePlanGoal(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, "graph", state.runId, false, updatedMsg);
-        return true;
+        if (!acceptReceipt(snap)) return false;
+        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, updatedMsg,
+          () => setSessionEntries([...previousEntries, updatedMsg]));
       } catch (error) { return reportEditError(error); }
     }
     {
@@ -506,8 +543,8 @@ export function useConversationEdits({
     }
   }, [
     repositoryBlocked, repositoryError, state, sessionEntries, effectiveMessages, routeType, selected,
-    selectedMergerId, plannerRunning, isBootstrapReady, active, repository, handlePlanGoal, requireRepository,
-    applyForegroundSnapshot, run, foregroundGeneration, cancelEdit, setGoal, setError, setSessionEntries, setSelectedMergerId,
+    selectedMergerId, plannerRunning, isBootstrapReady, active, repository, startPlanGoal, startReplacement, requireRepository,
+    acceptConversationSnapshot, resumeAcceptedConversation, run, foregroundGeneration, cancelEdit, setGoal, setError, setSessionEntries, setSelectedMergerId,
   ]);
 
   const handleSwitchMessageVersion = useCallback((message: ChatMessage, index: number) => {
@@ -521,5 +558,5 @@ export function useConversationEdits({
       executionId: execution?.id ?? message.executionId }, version.text, index);
   }, [handleEditMessageSubmit, state.executions, state.mergers]);
 
-  return { handleEditMessageSubmit, handleSwitchMessageVersion };
+  return { handleEditMessageSubmit, handleSwitchMessageVersion, retryPlannerReplacement };
 }

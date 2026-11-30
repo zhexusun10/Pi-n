@@ -21,25 +21,7 @@ function normalizeNotificationPermission(raw: unknown): NotificationPermissionSt
   return "unsupported";
 }
 
-/**
- * Returns true when a settled Run phase represents a completed conversation
- * turn that should notify a user whose window is unfocused.
- *
- * Serial runs pass briefly through `awaiting_approval` before auto-approving,
- * so `awaiting_approval` only notifies for non-serial, non-auto-approve runs.
- */
-export function isCompletionNotificationPhase(
-  phase: string,
-  snapshot?: Pick<Snapshot, "planType" | "config"> | null,
-): boolean {
-  if (phase === "completed" || phase === "followup") return true;
-  if (phase === "awaiting_approval") {
-    if (snapshot?.planType === "serial") return false;
-    if (snapshot?.config?.autoApprove) return false;
-    return true;
-  }
-  return false;
-}
+export { isCompletionNotificationPhase } from "./runCompletion";
 
 /**
  * Parses a JSONL or plain-text transcript chunk and returns the final visible

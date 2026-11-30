@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.11] - 2026-11-30
+
+### Changed
+
+- Rename the sidebar action to Copy conversation ID; it copies the saved Run’s ID. Remove the ID row from Direct session details, and group usage, cache statistics, and model/context details into three rows. Show reasoning within Output instead of as a separate total.
+- Append stable File changes pages without downloading the existing prefix; live refresh sweeps one bounded slice at a time so large reviews keep their loaded rows.
+
+### Fixed
+
+- Keep card header icons horizontally aligned when new output arrives as the Workbench expands cards.
+- Keep bottom-pinned cards in place after expansion as the virtualized transcript measures its rows at fractional display scaling.
+- Avoid stalling the Workbench transcript during footer card toggles by keeping offscreen cards out of oversized bottom-pinned transitions.
+- Reveal Workbench cards by clipping their height so labels and icons keep their pixel positions at fractional display scaling. Preserve fractional card heights when restoring the transcript to prevent a final one-pixel jump in replies.
+- Clear submitted node instructions after a successful response even if polling has already observed newer state, so they are not accidentally sent again. A subsequent resume failure no longer restores the accepted message to the composer.
+- Start the replacement Planner turn after a saved history edit even when a newer snapshot arrived first. If local preflight blocks launch, retry the replacement without branching the history again.
+- Send completion notifications only for a new durable successful result, including a fast retry that completes before the next poll.
+- Back off stale snapshot polls per Run without dropping pending updates.
+
 ## [2.0.10] - 2026-11-30
 
 ### Changed
@@ -1441,7 +1459,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.10...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.11...HEAD
+[2.0.11]: https://github.com/zhexusun10/pi-n/compare/v2.0.10...v2.0.11
 [2.0.10]: https://github.com/zhexusun10/pi-n/compare/v2.0.9...v2.0.10
 [2.0.9]: https://github.com/zhexusun10/pi-n/compare/v2.0.8...v2.0.9
 [2.0.8]: https://github.com/zhexusun10/pi-n/compare/v2.0.7...v2.0.8

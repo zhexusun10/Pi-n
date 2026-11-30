@@ -15,7 +15,8 @@ import {
   subscribeDesktopNotificationClicks,
   type DesktopNotificationClickPayload,
 } from '../src/services/completionNotifications.ts';
-import type { Execution, Snapshot } from '../src/types.ts';
+import { RunSnapshotStore } from '../src/services/runSnapshotStore.ts';
+import { emptySnapshot, type Execution, type Snapshot } from '../src/types.ts';
 
 function makeExecution(overrides: Partial<Execution> = {}): Execution {
   return {
@@ -83,6 +84,42 @@ function withDesktopGlobal<T>(
     else delete host.__TAURI_INTERNALS__;
   });
 }
+
+test('only a new durable successful turn changes the notification marker', () => {
+  const store = new RunSnapshotStore(emptySnapshot);
+  const past = makeSnapshot({ events: [{ type: 'finished', sequence: 1, timestamp: 1, execution_id: 'old' }] });
+  const id = past.runId;
+  store.commit(past);
+  const token = Symbol();
+  store.indicators.beginLocalWork(token, id);
+  assert.equal(store.indicators.get()[id].working, true);
+  store.indicators.endLocalWork(token);
+  assert.equal(store.indicators.get()[id].completion, undefined, 'a rejected optimistic request does not complete a turn');
+
+  const next = makeSnapshot({ ...past, events: [...past.events, { type: 'merger_finished', sequence: 2, timestamp: 2, execution_id: 'new' }] });
+  store.commit(next);
+  const completed = store.indicators.get()[id].completion;
+  assert.ok(completed, 'a fast new turn still notifies without a running snapshot');
+  store.commit({ ...next, events: [...next.events, { type: 'conversation_renamed', sequence: 3, timestamp: 3 }] });
+  assert.equal(store.indicators.get()[id].completion, completed);
+  store.commit({ ...next, events: [...next.events, { type: 'merger_failed', sequence: 4, timestamp: 4, execution_id: 'failed' }] });
+  assert.equal(store.indicators.get()[id].completion, completed, 'a failed merger does not reuse a previous reply as a new completion');
+  store.commit({ ...next, supersededExecutionIds: ['new'], events: [...next.events, { type: 'invalidated', sequence: 5, timestamp: 5 }] });
+  assert.equal(store.indicators.get()[id].completion, completed, 'exposing an older success cannot announce it again');
+});
+
+test('a fast local retry announces its first successful result after failure', () => {
+  const failed = { type: 'failed', sequence: 2, timestamp: 2, execution_id: 'failed' };
+  const past = makeSnapshot({ phase: 'needs_attention', events: [failed] });
+  const store = new RunSnapshotStore(past);
+  const token = Symbol();
+  store.indicators.beginLocalWork(token, past.runId);
+  store.commit({ ...past, events: [failed, { type: 'conversation_renamed', sequence: 3, timestamp: 3 }] });
+  assert.equal(store.indicators.get()[past.runId].completion, undefined);
+  store.commit({ ...past, phase: 'followup', events: [failed, { type: 'finished', sequence: 4, timestamp: 4, execution_id: 'retry' }] });
+  store.indicators.endLocalWork(token);
+  assert.equal(store.indicators.get()[past.runId].completion, 'event:4');
+});
 
 test('isCompletionNotificationPhase distinguishes completed turns from transient or paused phases', () => {
   assert.equal(isCompletionNotificationPhase('completed'), true);

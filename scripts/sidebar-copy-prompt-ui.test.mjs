@@ -495,7 +495,7 @@ test("copy menu items remain legible while hovered", { timeout: 30_000 }, async 
     const menu = page.locator(".context-menu");
     await menu.evaluate(element => Promise.allSettled(element.getAnimations().map(animation => animation.finished)));
 
-    for (const label of ["Copy snapshot ID", "Copy prompt"]) {
+    for (const label of ["Copy conversation ID", "Copy prompt"]) {
       const item = page.getByRole("menuitem", { name: label, exact: true });
       await page.mouse.move(1000, 650);
       await page.waitForTimeout(150);
@@ -556,7 +556,6 @@ test("copies the selected Run's complete current prompt without opening it", { t
     await page.locator(".context-menu").evaluate(menu => Promise.allSettled(menu.getAnimations().map(animation => animation.finished)));
     const bounds = await page.locator(".context-menu").boundingBox();
     assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 1280 && bounds.y + bounds.height <= 720, JSON.stringify(bounds));
-    assert.equal(await page.getByRole("menuitem", { name: "Copy snapshot ID", exact: true }).count(), 1);
     assert.equal(await page.getByRole("menuitem", { name: "Delete this history entry", exact: true }).count(), 1);
     assert.equal(calls.filter(call => call.command === "history").length, 0, "opening a menu does not load histories");
     await page.getByRole("menuitem", { name: "Copy prompt", exact: true }).click();
@@ -567,14 +566,23 @@ test("copies the selected Run's complete current prompt without opening it", { t
     assert.equal(calls.filter(call => call.command === "load_run").length, 0);
     assert.deepEqual(calls.filter(call => call.command === "history").map(call => call.body.runId), ["b"]);
 
-    await page.locator('.run-item[data-run-id="a"]').click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Copy snapshot ID", exact: true }).click();
-    assert.deepEqual(await page.evaluate(() => window.copiedTexts), [prompt, "a"]);
     // Older clipboard implementations still support the writeText fallback.
     await page.evaluate(() => { delete navigator.clipboard.write; });
     await copyPrompt(page, "a");
-    await page.waitForFunction(() => window.copiedTexts.length === 3);
-    assert.deepEqual(await page.evaluate(() => window.copiedTexts), [prompt, "a", "Prompt a"]);
+    await page.waitForFunction(() => window.copiedTexts.length === 2);
+    assert.deepEqual(await page.evaluate(() => window.copiedTexts), [prompt, "Prompt a"]);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("copies the conversation ID without loading the Run", { timeout: 30_000 }, async () => {
+  const { context, page, calls, errors } = await openApp(async () => false);
+  try {
+    await page.locator('.run-item[data-run-id="b"]').click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Copy conversation ID", exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => window.copiedTexts), ["b"]);
+    assert.equal(await page.locator(".run-item.chosen").count(), 0);
+    assert.equal(calls.some(call => ["history", "snapshot", "load_run"].includes(call.command) && call.body?.runId === "b"), false);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -645,7 +653,7 @@ test("a slow copy cannot overwrite a newer prompt selection", { timeout: 30_000 
     await copyPrompt(page, "a");
     while (calls.filter(call => call.command === "history" && call.body.runId === "a").length < 2) await page.waitForTimeout(10);
     await page.locator('.run-item[data-run-id="b"]').click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Copy snapshot ID", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Copy conversation ID", exact: true }).click();
     response = page.waitForResponse(item => item.url().endsWith("/api/history") && item.request().postDataJSON().runId === "a");
     releaseSlow();
     await response;
@@ -675,11 +683,11 @@ test("a provisional conversation keeps its prompt when the durable ID arrives", 
     await pending.waitFor();
     await pending.click({ button: "right" });
     assert.equal(await page.getByRole("menuitem", { name: "删除此条历史", exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole("menuitem", { name: "复制对话ID", exact: true }).isDisabled(), true);
     await page.keyboard.press("End");
-    assert.equal(await page.getByRole("menuitem", { name: "复制提示词", exact: true }).evaluate(item => item === document.activeElement), true,
-      "keyboard navigation skips the disabled delete action");
     await page.keyboard.press("ArrowDown");
-    assert.equal(await page.getByRole("menuitem", { name: "复制快照 ID", exact: true }).evaluate(item => item === document.activeElement), true);
+    assert.equal(await page.getByRole("menuitem", { name: "复制提示词", exact: true }).evaluate(item => item === document.activeElement), true,
+      "keyboard navigation skips actions that require a saved conversation");
     await page.getByRole("menuitem", { name: "复制提示词", exact: true }).click();
     await page.waitForFunction(() => window.copiedTexts.length === 1);
     assert.deepEqual(await page.evaluate(() => window.copiedTexts), [prompt]);

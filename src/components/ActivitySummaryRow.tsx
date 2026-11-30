@@ -43,6 +43,9 @@ interface ActivitySummaryRowProps {
 export const CARDS_TRANSITION_DURATION_MS = 260;
 export const CARDS_TRANSITION_MAX_DURATION_MS = 320;
 const VIEWPORT_BUDGET_MARGIN_PX = 28;
+// A conservative lower bound for a full header plus the list gap. Keep enough
+// cards to cover the entire clipped track even when all their bodies are folded.
+const MIN_TRANSITION_CARD_STRIDE_PX = 24;
 
 function resolveCardsTransitionDuration(totalAnimatedPx: number): number {
   if (totalAnimatedPx <= 260) return CARDS_TRANSITION_DURATION_MS;
@@ -96,7 +99,6 @@ type ActiveTransitionRow = {
   startHeaderHeight: number;
   startBodyHeight: number;
   startHeaderOpacity: number;
-  startBodyOpacity: number;
 };
 
 const pendingTransitionRows = new Set<PendingTransitionRow>();
@@ -108,6 +110,7 @@ let transitionCompleteRafId: number | null = null;
 let transitionStartedAt = 0;
 let transitionDurationMs = CARDS_TRANSITION_DURATION_MS;
 let transitionSoftness = 0;
+let transitionTailCardLimit: number | null = null;
 let awaitingFirstPaint = false;
 let lastAppliedEased = 0;
 let transitionGeneration = 0;
@@ -120,19 +123,35 @@ type CardsTransitionAnchor = {
   targetTop: number;
   carriedRoom: number;
   tailRoom: number;
+  startScroll: number;
+  startBias: number;
   cleanup: () => void;
 };
 const TAIL_ROOM = "--cards-transition-tail-room";
 let activeTransitionAnchor: CardsTransitionAnchor | null = null;
 
-function applyRowAt(row: ActiveTransitionRow, eased: number): boolean {
-  let heightChanged = false;
+// Round edges in one coordinate space, not individual track heights. The
+// rounded position of a reply must not be the sum of several rounding errors.
+function roundTrackEdges(start = 0, direction = 1, fromStart = false) {
+  const step = scrollPixelStep();
+  const snap = fromStart ? Math.trunc : Math.round;
+  let edge = start / step;
+  return (height: number, initial: number) => {
+    const previous = edge;
+    edge += direction * (fromStart ? height - initial : height) / step;
+    return (fromStart ? initial : 0) + direction * (snap(edge) - snap(previous)) * step;
+  };
+}
+
+function applyRowAt(row: ActiveTransitionRow, eased: number, roundHeight = roundTrackEdges(), fromBottom = false) {
+  // Match the intrinsic layout on the handoff frame and preserve the exact
+  // displayed height on reversal. CSS heights can be fractional at desktop DPI.
+  const trackHeight = eased === 0 || eased === 1 ? (height: number) => height : roundHeight;
   if (row.skipHeaderCollapse || row.snapCollapsed) {
     if (row.headerTrack) {
       if (row.headerHeight !== row.lastHeaderHeight) {
         row.headerTrack.style.height = `${row.headerHeight}px`;
         row.lastHeaderHeight = row.headerHeight;
-        heightChanged = true;
       }
       row.headerTrack.style.opacity = "1";
     }
@@ -140,48 +159,57 @@ function applyRowAt(row: ActiveTransitionRow, eased: number): boolean {
       if (row.lastBodyHeight !== 0) {
         row.bodyTrack.style.height = "0px";
         row.lastBodyHeight = 0;
-        heightChanged = true;
       }
-      row.bodyTrack.style.opacity = "0";
     }
-    return heightChanged;
+    return;
   }
 
   const headerTarget = row.collapsing ? row.headerHeight : 0;
   const bodyTarget = row.collapsing ? 0 : row.bodyHeight;
   const headerRatio = row.startHeaderOpacity + ((row.collapsing ? 1 : 0) - row.startHeaderOpacity) * eased;
-  const bodyRatio = row.startBodyOpacity + ((row.collapsing ? 0 : 1) - row.startBodyOpacity) * eased;
   const headerHeight = row.startHeaderHeight + (headerTarget - row.startHeaderHeight) * eased;
   const bodyHeight = row.startBodyHeight + (bodyTarget - row.startBodyHeight) * eased;
-  let nextHeaderH = Math.round(headerHeight);
-  let nextBodyH = Math.round(bodyHeight);
-  if (row.headerTrack && !row.keepBodyOpen) {
-    // Round the combined height so rows below never reverse direction just
-    // because the growing and shrinking tracks hit pixel boundaries on different frames.
-    // Give the larger track the rounding remainder so both tracks stay monotonic.
-    const remainder = Math.round(headerHeight + bodyHeight) - nextHeaderH - nextBodyH;
-    if (row.bodyHeight >= row.headerHeight) nextBodyH += remainder;
-    else nextHeaderH += remainder;
-  }
-
-  if (row.headerTrack) {
-    if (nextHeaderH !== row.lastHeaderHeight) {
-      row.headerTrack.style.height = `${nextHeaderH}px`;
-      row.lastHeaderHeight = nextHeaderH;
-      heightChanged = true;
+  const applyHeader = () => {
+    if (!row.headerTrack) return;
+    const height = trackHeight(headerHeight, row.startHeaderHeight);
+    if (height !== row.lastHeaderHeight) {
+      row.headerTrack.style.height = `${height}px`;
+      row.lastHeaderHeight = height;
     }
     row.headerTrack.style.opacity = `${headerRatio}`;
-  }
-
-  if (!row.keepBodyOpen) {
-    if (nextBodyH !== row.lastBodyHeight) {
-      row.bodyTrack.style.height = `${nextBodyH}px`;
-      row.lastBodyHeight = nextBodyH;
-      heightChanged = true;
+  };
+  const applyBody = () => {
+    if (row.keepBodyOpen) return;
+    const height = trackHeight(bodyHeight, row.startBodyHeight);
+    if (height !== row.lastBodyHeight) {
+      row.bodyTrack.style.height = `${height}px`;
+      row.lastBodyHeight = height;
     }
-    row.bodyTrack.style.opacity = `${bodyRatio}`;
+  };
+  if (fromBottom) {
+    applyBody();
+    applyHeader();
+  } else {
+    applyHeader();
+    applyBody();
   }
-  return heightChanged;
+}
+
+// scrollHeight is reported in whole CSS pixels, while a desktop WebView
+// scrolls in device pixels. Use edges representable on both grids (e.g.
+// 2 CSS pixels at 150%, 4 at 125%) so scroll and track deltas agree.
+function scrollPixelStep() {
+  const scale = window.devicePixelRatio || 1;
+  for (let css = 1; css <= 16; css++) {
+    if (Math.abs(css * scale - Math.round(css * scale)) < 0.00001) return css;
+  }
+  return 1 / scale;
+}
+
+function clippedBodyHeight(fullHeight: number, limit: number) {
+  if (fullHeight <= limit) return fullHeight;
+  const step = scrollPixelStep();
+  return Math.max(0, fullHeight - Math.ceil((fullHeight - limit) / step) * step);
 }
 
 function projectScrollRange(overflow: number) {
@@ -220,8 +248,20 @@ function prepareTransitionTailRoom() {
   if (anchor.carriedRoom || Math.max(from, to) > 0) {
     anchor.tailRoom = Math.max(anchor.carriedRoom, -from, -to);
   }
-  if (anchor.tailRoom) scroller.style.setProperty(TAIL_ROOM, `${anchor.tailRoom}px`);
-  else scroller.style.removeProperty(TAIL_ROOM);
+  if (anchor.tailRoom) {
+    anchor.tailRoom = Math.ceil(anchor.tailRoom / scrollPixelStep()) * scrollPixelStep();
+    scroller.style.setProperty(TAIL_ROOM, `${anchor.tailRoom}px`);
+    if (anchor.trigger) scroller.scrollTop += anchor.trigger.getBoundingClientRect().top - anchor.targetTop;
+    anchor.startScroll = scroller.scrollTop;
+    const range = projectScrollRange(scroller.scrollHeight - viewport - anchor.tailRoom);
+    anchor.startBias = anchor.startScroll - Math.max(0, range.from + anchor.carriedRoom);
+  } else scroller.style.removeProperty(TAIL_ROOM);
+}
+
+function interpolatedScrollTop(anchor: CardsTransitionAnchor, overflow: number, eased: number) {
+  const { from, to } = projectScrollRange(overflow - anchor.tailRoom);
+  const start = Math.max(0, from + anchor.carriedRoom) + anchor.startBias;
+  return start + (Math.max(0, to) - start) * eased;
 }
 
 function syncTransitionAnchorScroll(emitEvent = true) {
@@ -229,14 +269,24 @@ function syncTransitionAnchorScroll(emitEvent = true) {
   if (!anchor || !anchor.scroller.isConnected) return;
   const { scroller, trigger, pinToBottom, targetTop } = anchor;
   if (pinToBottom) {
-    let target = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    if (anchor.tailRoom) {
-      // Use live geometry, not a cached end offset: streaming can add rows
-      // and change the target height while the toggle is in flight.
-      const { from, to } = projectScrollRange(target - anchor.tailRoom);
-      const start = Math.max(0, from + anchor.carriedRoom);
-      target = Math.round(start + (Math.max(0, to) - start) * lastAppliedEased);
+    if (!anchor.tailRoom || lastAppliedEased === 1) {
+      // scrollHeight and clientHeight are integer CSS pixels. Let the browser
+      // clamp to its real (possibly fractional) limit on the final paint,
+      // before switching to the ordinary virtualized rows.
+      if (anchor.tailRoom) {
+        anchor.tailRoom = 0;
+        scroller.style.removeProperty(TAIL_ROOM);
+      }
+      const previousTop = scroller.scrollTop;
+      scroller.scrollTop = scroller.scrollHeight;
+      if (emitEvent && scroller.scrollTop !== previousTop) scroller.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
+      return;
     }
+    // Use live geometry: streaming can add rows while the toggle is in flight.
+    const overflow = scroller.scrollHeight - scroller.clientHeight;
+    const step = scrollPixelStep();
+    const delta = interpolatedScrollTop(anchor, overflow, lastAppliedEased) - anchor.startScroll;
+    const target = anchor.startScroll + Math.trunc(delta / step) * step;
     if (Math.abs(scroller.scrollTop - target) >= 0.5) {
       scroller.scrollTop = target;
       if (emitEvent) scroller.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
@@ -287,10 +337,8 @@ function flushPendingTransitionRows(syncAnchor = true) {
   };
   const measured: MeasuredRow[] = [];
   for (const entry of batch) {
-    const headerHeight = entry.headerInner
-      ? Math.round(entry.headerInner.offsetHeight || entry.headerInner.getBoundingClientRect().height)
-      : 0;
-    const fullBodyHeight = Math.round(entry.bodyInner.offsetHeight || entry.bodyInner.getBoundingClientRect().height);
+    const headerHeight = entry.headerInner?.getBoundingClientRect().height ?? 0;
+    const fullBodyHeight = entry.bodyInner.getBoundingClientRect().height;
     const bodyRect = entry.bodyTrack.getBoundingClientRect();
     measured.push({
       entry,
@@ -400,8 +448,7 @@ function flushPendingTransitionRows(syncAnchor = true) {
       item.skipHeaderCollapse = previous.maxBodyHeight === 0 && !item.entry.collapsing;
       item.snapCollapsed = previous.maxBodyHeight === 0 && item.entry.collapsing;
     }
-    const bodyHeight = item.maxBodyHeight === Infinity
-      ? item.fullBodyHeight
+    const bodyHeight = item.bottomAlign ? clippedBodyHeight(item.fullBodyHeight, item.maxBodyHeight)
       : Math.min(item.fullBodyHeight, item.maxBodyHeight);
     const active: ActiveTransitionRow = {
       headerTrack: item.entry.headerTrack,
@@ -424,12 +471,10 @@ function flushPendingTransitionRows(syncAnchor = true) {
       startHeaderHeight: parseFloat(item.entry.headerTrack?.style.height ?? "") || 0,
       startBodyHeight: parseFloat(item.entry.bodyTrack.style.height) || 0,
       startHeaderOpacity: parseFloat(item.entry.headerTrack?.style.opacity ?? ""),
-      startBodyOpacity: parseFloat(item.entry.bodyTrack.style.opacity),
     };
     if (!item.entry.headerTrack?.style.height) active.startHeaderHeight = active.collapsing ? 0 : active.headerHeight;
     if (!item.entry.bodyTrack.style.height) active.startBodyHeight = active.collapsing ? active.bodyHeight : 0;
     if (!Number.isFinite(active.startHeaderOpacity)) active.startHeaderOpacity = active.collapsing ? 0 : 1;
-    if (!Number.isFinite(active.startBodyOpacity)) active.startBodyOpacity = active.collapsing ? 1 : 0;
     if (active.bottomAlign && !active.keepBodyOpen) {
       active.bodyTrack.style.display = "flex";
       active.bodyTrack.style.flexDirection = "column";
@@ -441,7 +486,6 @@ function flushPendingTransitionRows(syncAnchor = true) {
     }
     if (active.keepBodyOpen) {
       active.bodyTrack.style.height = "";
-      active.bodyTrack.style.opacity = "1";
     }
     applyRowAt(active, initialEased);
     item.entry.active = active;
@@ -535,6 +579,7 @@ export function cancelCardsTransitionAnchor() {
   transitionStartedAt = 0;
   transitionDurationMs = CARDS_TRANSITION_DURATION_MS;
   transitionSoftness = 0;
+  transitionTailCardLimit = null;
   awaitingFirstPaint = false;
   lastAppliedEased = 0;
   detachCardsTransitionAnchor();
@@ -574,6 +619,7 @@ export function beginCardsTransitionAnchor(
   onUserInterrupt?: () => void,
 ) {
   const previous = activeTransitionAnchor;
+  const targetTop = trigger?.getBoundingClientRect().top ?? 0;
   const carriedRoom = pinToBottom && scroller && previous?.scroller === scroller && previous.tailRoom
     ? Math.max(0, scroller.scrollTop - (scroller.scrollHeight - scroller.clientHeight - previous.tailRoom)) : 0;
   cancelCardsTransitionAnchor();
@@ -582,6 +628,12 @@ export function beginCardsTransitionAnchor(
   lastAppliedEased = 0;
   transitionOnComplete = onComplete ?? null;
   transitionGeneration += 1;
+  // Only a bottom-pinned transition is guaranteed to show the tail of an
+  // oversized group. Hold this limit for the whole animation even if a reader
+  // gesture releases the scroll anchor partway through it.
+  if (pinToBottom && scroller?.clientHeight) {
+    transitionTailCardLimit = 1 + Math.ceil((scroller.clientHeight + VIEWPORT_BUDGET_MARGIN_PX) / MIN_TRANSITION_CARD_STRIDE_PX);
+  }
   if (scroller) {
     // User scroll/touch/pointer interrupts only the scroll anchor so the user
     // immediately regains scroll control while the 260ms row transition still
@@ -612,9 +664,11 @@ export function beginCardsTransitionAnchor(
       scroller,
       trigger,
       pinToBottom,
-      targetTop: trigger?.getBoundingClientRect().top ?? 0,
+      targetTop,
       carriedRoom,
       tailRoom: carriedRoom,
+      startScroll: scroller.scrollTop,
+      startBias: 0,
       cleanup: () => {
         scroller.style.removeProperty(TAIL_ROOM);
         observer?.disconnect();
@@ -666,18 +720,38 @@ function tickCardsTransition(now: number) {
   for (const row of activeTransitionRows) {
     if (row.skipHeaderCollapse || row.snapCollapsed) continue;
     if (!row.collapsing && !row.keepBodyOpen) {
-      const liveBodyH = Math.round(row.bodyInner.offsetHeight || row.bodyInner.getBoundingClientRect().height);
-      const boundedBodyH = row.maxBodyHeight === Infinity ? liveBodyH : Math.min(liveBodyH, row.maxBodyHeight);
+      const liveBodyH = row.bodyInner.getBoundingClientRect().height;
+      const boundedBodyH = row.bottomAlign ? clippedBodyHeight(liveBodyH, row.maxBodyHeight) : Math.min(liveBodyH, row.maxBodyHeight);
       if (boundedBodyH > 0) row.bodyHeight = boundedBodyH;
     } else if (row.collapsing && row.headerInner) {
-      const liveHeaderH = Math.round(row.headerInner.offsetHeight || row.headerInner.getBoundingClientRect().height);
+      const liveHeaderH = row.headerInner.getBoundingClientRect().height;
       if (liveHeaderH > 0) row.headerHeight = liveHeaderH;
     }
   }
 
-  // Pass 2 (WRITE ONLY): update every animated track together, then sync scroll.
-  for (const row of activeTransitionRows) {
-    applyRowAt(row, eased);
+  const rows = [...activeTransitionRows].sort((a, b) =>
+    a.bodyTrack.compareDocumentPosition(b.bodyTrack) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+  const anchor = activeTransitionAnchor;
+  if (anchor && !anchor.pinToBottom && anchor.trigger?.isConnected) {
+    // The footer is fixed for a reader away from the bottom. Round edges
+    // outward from it, so offsets on either side use the same fixed origin.
+    const trigger = anchor.trigger;
+    const below = rows.findIndex(row => trigger.compareDocumentPosition(row.bodyTrack) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const split = below === -1 ? rows.length : below;
+    const roundUp = roundTrackEdges(0, -1);
+    for (let i = split - 1; i >= 0; i--) applyRowAt(rows[i], eased, roundUp, true);
+    const roundDown = roundTrackEdges();
+    for (let i = split; i < rows.length; i++) applyRowAt(rows[i], eased, roundDown);
+  } else {
+    // Use the scroll phase before rounding it to a browser scroll position.
+    // In viewport coordinates each edge then rounds once, even when the
+    // tracks and scrollTop are moving in opposite directions.
+    const overflow = anchor?.pinToBottom ? anchor.scroller.scrollHeight - anchor.scroller.clientHeight : 0;
+    const scrollTop = anchor && (anchor.tailRoom > 0 || overflow > 0) ? interpolatedScrollTop(anchor, overflow, eased) : 0;
+    const roundHeight = anchor?.tailRoom
+      ? roundTrackEdges(anchor.startScroll - scrollTop, 1, true)
+      : roundTrackEdges(-scrollTop);
+    for (const row of rows) applyRowAt(row, eased, roundHeight);
   }
   syncTransitionAnchorScroll(false);
 
@@ -737,13 +811,12 @@ export function NoticeTransitionRow({ transitionPhase = "idle", ...props }: Reac
     return () => {
       unregister();
       bodyTrack.style.height = "";
-      bodyTrack.style.opacity = "";
       bodyTrack.style.display = "";
       bodyTrack.style.flexDirection = "";
       bodyTrack.style.justifyContent = "";
     };
   }, [transitionPhase, transitioning]);
-  return <div ref={trackRef} inert={transitioning} style={transitioning ? { overflow: "hidden" } : undefined}>
+  return <div ref={trackRef} inert={transitioning} style={transitioning ? { overflow: "clip" } : undefined}>
     <div ref={innerRef} style={{ flexShrink: 0 }}>
       <TranscriptNoticeCard {...props} animateAppear={transitioning ? false : props.animateAppear} />
     </div>
@@ -884,7 +957,6 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
       }
       if (bodyTrack) {
         bodyTrack.style.height = "";
-        bodyTrack.style.opacity = "";
         bodyTrack.style.display = "";
         bodyTrack.style.flexDirection = "";
         bodyTrack.style.justifyContent = "";
@@ -950,9 +1022,13 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
     </button>
   );
 
-  const renderCards = () => (
-    <div className="activity-summary-cards" data-testid="activity-summary-cards">
-      {items.map((child) => (child.type !== "notice" || isGlobalTransition) && (
+  const renderCards = () => {
+    // The transition track clips the leading portion of a tall group. Avoid
+    // remounting and measuring all those offscreen cards just to clip them again.
+    const visibleCards = isGlobalTransition && !keepBodyExpanded && transitionTailCardLimit !== null
+      && items.length > transitionTailCardLimit ? items.slice(-transitionTailCardLimit) : items;
+    return <div className="activity-summary-cards" data-testid="activity-summary-cards">
+      {visibleCards.map((child) => (child.type !== "notice" || isGlobalTransition) && (
         <SummaryChildCard
           key={child.id}
           item={child}
@@ -963,8 +1039,8 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
           onExpandedChange={handleChildExpanded}
         />
       ))}
-    </div>
-  );
+    </div>;
+  };
 
   return (
     <div
@@ -996,7 +1072,9 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
         ref={bodyTrackRef}
         className={isGlobalTransition ? "activity-summary-body-track" : undefined}
         style={isGlobalTransition
-          ? { width: "100%", minWidth: 0, overflow: "hidden", contain: "layout style" }
+          // Clip the already-laid-out cards. Fading the entire track rasterizes
+          // its glyphs on a separate pixel grid during the reveal at fractional DPI.
+          ? { width: "100%", minWidth: 0, overflow: "clip" }
           : { width: "100%", minWidth: 0 }}
       >
         <div ref={bodyInnerRef} style={{ width: "100%", minWidth: 0, flexShrink: 0 }}>

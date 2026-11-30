@@ -547,13 +547,15 @@ accepts either one `executionId`, an explicit `executionIds` scope (including an
 empty list), or no scope for the Run aggregate. The backend unions complete
 per-execution paths before paging by `offset` and `limit`, preserving totals
 and ranking the rows consistently across page sizes. Each response includes an
-opaque `orderVersion` for the ordered list of paths. Loading more requests the
-expanded prefix to refresh the fingerprints and counts of previously loaded
-rows. The backend caps each page at 500 rows. Larger prefixes are published
-only when the pages agree on the order version, totals and running state.
-Both polling and loading more invalidate cached diffs when the summary settles.
-Older backends without `orderVersion` can still serve a prefix up to their
-supported limit.
+opaque `orderVersion` for the ordered list of paths. Loading more appends the
+next page and refreshes a small first page for current fingerprints. It rebuilds
+the prefix only if the new page disagrees with the existing order or summary.
+Live refresh rotates through the already loaded rows, one slice of at most 500
+per tick while the path order is unchanged. New totals and active paths do not
+restart the sweep. Explicit refresh and settlement revalidate the full loaded prefix;
+settlement also invalidates cached diffs. A multi-page rebuild is published
+only when pages agree on order, totals and running state. Older backends without
+`orderVersion` retain prefix reads up to their supported limit.
 Empty log results are cached by byte cursor and running/terminal state. Scoped
 requests do not warm unrelated executions. Freshness tokens are captured together
 with the Snapshot under the Run mutex, so a reader that captured an older state
@@ -760,6 +762,13 @@ receipt is unavailable, the stream error retains its operation ID for lookup.
 Snapshot-bearing
 replays revalidate current Run state rather than overwriting it with an older
 receipt snapshot. Aborted/deadline-expired owners do not start recovery reads.
+A successful node-instruction receipt still settles its composer submission if
+polling has already adopted a newer projection for the same Run or a following
+resume request fails. A committed Planner history edit similarly owns the
+replacement launch independently of projection ordering. Local preflight
+rejection can retry only the launch. Completion notification markers describe
+new successful results in accepted durable snapshots, not the sidebar's local
+working hints.
 
 Receipts are bounded process-local transport evidence: tokens expire after 15
 minutes, at most 4096 are retained, and cached responses use at most 8 MiB, with a
@@ -822,7 +831,10 @@ accepts operation responses and poll results before updating the viewed projecti
 or sidebar indicators. Hidden completion checks share the same Run cursor and
 request fence as visible reads. A confirmed deletion retires the shard for the
 session; an unavailable index hint or missing poll target only suspends polling
-until an authoritative open or summary. Planner previews are view-only and never
+until an authoritative open or summary. A rejected stale projection retains
+pending updates and retries a full read with per-Run backoff. Foreground opens
+that lose an ordering race and have no cached replacement retry once without
+releasing navigation ownership. Planner previews are view-only and never
 become delta bases. Run-wide and per-node
 recovery hints share [one indexed pass](../../backend/src/model/recovery_hints.rs)
 over executions, supersession, preparation/failure events, dependencies and

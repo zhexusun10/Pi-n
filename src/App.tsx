@@ -197,6 +197,7 @@ export default function App() {
   const [modal, setModal] = useState<"settings" | "editor" | "approval" | "search" | null>(null);
   const [settingsFocus, setSettingsFocus] = useState<"updates" | null>(null);
   const [error, setError] = useState("");
+  const [pendingResume, setPendingResume] = useState<{ runId: string; generation: number; error: string } | null>(null);
   const [hostPreflight, setHostPreflight] = useState<HostPreflight | null>(null);
   const [recheckingHostPreflight, setRecheckingHostPreflight] = useState(false);
   const [gitBootstrap, setGitBootstrap] = useState<GitBootstrapStatus | null>(null);
@@ -542,21 +543,49 @@ export default function App() {
     activeWorkingRunIds, completionNotifications);
 
   const setComposerSnapshot = (snapshot: Snapshot) => snapshots.commit(snapshot, { holdDraft: !!planningAbortControllerRef.current });
+  const commitOperationSnapshot = (snapshot: Snapshot, generation: number, composerMutation = false) => {
+    const ownsView = generation === foregroundGeneration.current && !snapshots.isDeleted(snapshot.runId) &&
+      snapshotBelongsToWorkspace(snapshot, config.repository);
+    const published = snapshots.commit(snapshot, { view: ownsView ? "select" : "background", holdDraft: composerMutation && !!planningAbortControllerRef.current });
+    if (published && snapshot.runId && snapshot.config?.repository) recordRunToWorkspace(snapshot.runId, snapshot.config.repository);
+    return { ownsView, published };
+  };
   const applyForegroundSnapshot = (snapshot: Snapshot, generation: number, composerMutation = false) => {
-    const foreground = generation === foregroundGeneration.current && snapshotBelongsToWorkspace(snapshot, config.repository);
-    if (!snapshots.commit(snapshot, { view: foreground ? "select" : "background", holdDraft: composerMutation && !!planningAbortControllerRef.current })) return false;
-    if (snapshot.runId && snapshot.config?.repository) recordRunToWorkspace(snapshot.runId, snapshot.config.repository);
-    return foreground;
+    const { ownsView, published } = commitOperationSnapshot(snapshot, generation, composerMutation);
+    return ownsView && published;
   };
 
-  const run = async (work: () => Promise<boolean | void>): Promise<boolean> => {
+  const acceptConversationSnapshot = (snapshot: Snapshot, runId: string, generation: number) => {
+    if (snapshot.runId !== runId) throw new Error(t("执行记录与请求不匹配"));
+    return commitOperationSnapshot(snapshot, generation).ownsView;
+  };
+  const resumeAcceptedConversation = async (receipt: Snapshot, generation: number) => {
+    const runId = receipt.runId;
+    const stillPaused = () => generation === foregroundGeneration.current &&
+      snapshots.getView().runId === runId && snapshots.getView().paused;
+    if (!receipt.paused || !stillPaused()) return receipt;
+    try {
+      const resumed = await runtimeService.control("resume_after_intervention", { runId });
+      if (acceptConversationSnapshot(resumed, runId, generation)) setPendingResume(null);
+      return resumed;
+    } catch (error) {
+      if (stillPaused()) {
+        const message = t("消息已保存，但尚未恢复执行：{0}", localizeError(error instanceof Error ? error.message : String(error)));
+        setPendingResume({ runId, generation, error: message });
+        setError(message);
+      }
+      return receipt;
+    }
+  };
+
+  const run = async (work: () => Promise<boolean | void>, { acceptWhenDetached = false } = {}): Promise<boolean> => {
     const generation = foregroundGeneration.current;
     busyOperations.current += 1;
     setBusy(true);
     setError("");
     try {
       const result = await work();
-      return generation === foregroundGeneration.current && result !== false;
+      return (acceptWhenDetached || generation === foregroundGeneration.current) && result !== false;
     } catch (err) {
       if (generation === foregroundGeneration.current) {
         setError(err instanceof Error ? err.message : typeof err === "string" ? err : JSON.stringify(err));
@@ -681,33 +710,30 @@ export default function App() {
       try {
         await requireRepository(state.config?.repository || config.repository);
         if (!isCurrent()) { removeMessage(message); return false; }
-        let snapshot = await runtimeService.control(options?.interrupt && action === "steer" ? "interrupt_steer" : action, {
+        const receipt = await runtimeService.control(options?.interrupt && action === "steer" ? "interrupt_steer" : action, {
           runId: state.runId, node: resolvedNode, executionId, instruction: text, images: options?.images,
           requestId: message.steerRequestId,
         });
-        // Passive input for waiting/dirty nodes must not wake the Run. Use the
-        // backend's disposition, not the browser's potentially stale status.
-        const accepted = [...snapshot.events].reverse().find(event => event.request_id === message.steerRequestId)
-          ?? snapshot.events.at(-1);
-        const queuedOnly = accepted?.type === "node_messaged" && accepted.queued;
-        if (snapshot.paused && !queuedOnly) snapshot = await runtimeService.control("resume_after_intervention", { runId: snapshot.runId });
-        const applied = applyForegroundSnapshot(snapshot, generation);
-        if (applied) {
-          onAccepted?.(snapshot);
-        } else {
-          // A snapshot this conversation did not accept is not a delivered
-          // message: return it to the composer instead of leaving a card beside
-          // the restored draft.
+        if (!acceptConversationSnapshot(receipt, state.runId, generation)) {
+          // The old composer may clear its accepted draft, but only the new
+          // foreground owns view callbacks and automatic resume.
           removeMessage(message);
+          return true;
         }
-        return applied;
+        // Passive input must not wake a paused Run. For other instructions,
+        // resume is best-effort: failure cannot undo the accepted message.
+        const accepted = [...receipt.events].reverse().find(event => event.request_id === message.steerRequestId) ?? receipt.events.at(-1);
+        const queuedOnly = accepted?.type === "node_messaged" && accepted.queued;
+        const snapshot = queuedOnly ? receipt : await resumeAcceptedConversation(receipt, generation);
+        if (isCurrent()) onAccepted?.(snapshot);
+        return true;
       } catch (error) {
         removeMessage(message);
         throw error;
       } finally {
         if (workToken) endLocalWork(workToken);
       }
-    });
+    }, { acceptWhenDetached: true });
 
     if (selectedMerger) {
       const running = selectedMerger.status === "running";
@@ -1531,6 +1557,7 @@ export default function App() {
       if (nextId) await runNavigation.open(nextId, {
         repository: config.repository,
         stillRelevant: () => planningRecovery.current(scope),
+        onError: setError,
         onSelect(snapshot, switched) {
           showSelectedRun(snapshot, switched);
           void planningRecovery.restore(scope, snapshot);
@@ -1650,12 +1677,12 @@ export default function App() {
     requireRepository, run, cancelNavigation: runNavigation.cancel,
   });
 
-  const { handleEditMessageSubmit, handleSwitchMessageVersion } = useConversationEdits({
+  const { handleEditMessageSubmit, handleSwitchMessageVersion, retryPlannerReplacement } = useConversationEdits({
     state, routeType, selected, selectedMergerId, setSelectedMergerId, sessionEntries, effectiveMessages,
-    setSessionEntries, setGoal, setError, cancelEdit: handleCancelEditMessage, handlePlanGoal, run,
+    setSessionEntries, setGoal, setError, cancelEdit: handleCancelEditMessage, startPlanGoal, run,
     requireRepository, repository: config.repository, repositoryBlocked, repositoryError: repositoryStatus?.error,
     isBootstrapReady, plannerRunning: isPlanning || backendPlanning || recoveredPlanning?.status === "running",
-    active: active || isPlanning || backendPlanning, foregroundGeneration, applyForegroundSnapshot,
+    active: active || isPlanning || backendPlanning, foregroundGeneration, acceptConversationSnapshot, resumeAcceptedConversation,
   });
 
   const initialize = useCallback(async () => {
@@ -1845,7 +1872,7 @@ export default function App() {
           throw new Error(loadError);
         }
       }
-      // A slower request must not overwrite a newer prompt selection.
+      // A slower request must not overwrite a newer copy selection.
       if (request !== copyPromptRequestRef.current) throw new Error("Copy superseded");
       if (!prompt) throw new Error(emptyError);
       return prompt;
@@ -2142,6 +2169,22 @@ export default function App() {
                     </div>
                     <div className="floating-error-content">
                       <span className="floating-error-text">{localizeError(error)}</span>
+                      {retryPlannerReplacement && (
+                        <button type="button" className="floating-error-retry" onClick={retryPlannerReplacement}>
+                          {t("重试启动替换回合")}
+                        </button>
+                      )}
+                      {pendingResume?.error === error && pendingResume.runId === state.runId && state.paused &&
+                        pendingResume.generation === foregroundGeneration.current && (
+                          <button type="button" className="floating-error-retry" disabled={busy}
+                            onClick={() => void run(async () => {
+                              const receipt = snapshots.getView();
+                              if (receipt.runId !== pendingResume.runId) return false;
+                              await resumeAcceptedConversation(receipt, pendingResume.generation);
+                            })}>
+                            {t("重试恢复执行")}
+                          </button>
+                        )}
                     </div>
                     <button
                       type="button"

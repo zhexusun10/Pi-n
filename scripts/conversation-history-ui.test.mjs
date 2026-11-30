@@ -777,9 +777,8 @@ for (const [mode, language] of [["graph", "en"], ["planner", "zh-CN"], ["merger"
           : (mode === "planner" ? "规划会话信息" : "工作区与会话信息");
         await page.getByRole("button", { name, exact: true }).click();
         const details = page.locator(".workspace-details");
-        await details.getByText("Cumulative tokens: —", { exact: true }).waitFor();
-        await details.getByText("Context window: —", { exact: true }).waitFor();
-        await details.getByText("Current context: —", { exact: true }).waitFor();
+        await details.getByText("Uncached Input: —", { exact: true }).waitFor();
+        await details.getByText("Context Used: —", { exact: true }).waitFor();
         assert.equal(await page.locator(".workspace-details[title], .workspace-details [title]").count(), 0);
         assert.deepEqual(errors, []);
       } finally { await context.close(); }
@@ -830,27 +829,26 @@ for (const [mode, language] of [["graph", "en"], ["serial", "zh-CN"], ["planner"
           : (mode === "planner" ? "规划会话信息" : mode === "serial" ? "会话信息" : "工作区与会话信息");
         await page.getByRole("button", { name, exact: true }).click();
         const details = page.locator(".workspace-details-body");
-        await details.getByText("Current context: —", { exact: true }).waitFor();
+        await details.getByText("Context Used: —", { exact: true }).waitFor();
         const labels = (await details.locator("p").allTextContents()).map(text => text.split(":")[0]);
-        for (const label of labels) assert.match(label, /^[A-Z]/, `${mode}: ${label}`);
+        for (const label of labels) assert.match(label, /^[A-Z]\w*(?: [A-Z]\w*)*$/, `${mode}: ${label}`);
         for (const label of [
           ...(mode === "serial" ? [] : ["Workspace"]),
-          ...(mode === "planner" ? [] : ["Session id"]),
-          ...(mode === "graph" ? ["Commit"] : []),
-          "Start time", "Time took",
-          "Cumulative tokens", "Input", "Output", "Cache read", "Cache write", "Reasoning", "Context window", "Current context",
-          // Model settings sit on the last row, after token usage.
-          "Model", "Thinking level",
+          ...(mode === "graph" ? ["Session ID", "Commit"] : []),
+          "Start Time", "Time Took",
+          "Uncached Input", "Output", "Cached Input", "Hit Rate", "Model", "Thinking Level", "Context Used",
         ]) assert.ok(labels.includes(label), `${mode}: missing ${label}`);
         if (mode === "serial") {
+          assert.equal(labels[0], "Start Time");
           assert.ok(!labels.includes("Workspace"), "serial: should not show Workspace row");
+          assert.equal(await details.getByText(/^Session ID:/i).count(), 0);
         } else {
           await details.getByText("Workspace: /mock", { exact: true }).waitFor();
         }
         await details.getByText("Model: test/model", { exact: true }).waitFor();
-        await details.getByText(`Thinking level: ${mode === "planner" ? "high" : "low"}`, { exact: true }).waitFor();
-        if (mode !== "planner") await details.getByText("Session id: session", { exact: true }).waitFor();
+        await details.getByText(`Thinking Level: ${mode === "planner" ? "high" : "low"}`, { exact: true }).waitFor();
         if (mode === "graph") {
+          await details.getByText("Session ID: session", { exact: true }).waitFor();
           await details.getByText("Commit: not snapshotted → direct modification (no snapshot)", { exact: true }).waitFor();
         }
         assert.deepEqual(errors, []);
@@ -1171,7 +1169,7 @@ test("completed topology reports task token totals and cache percentage only aft
 });
 
 for (const mode of ["serial", "planner", "merger"]) {
-  test(`${mode}: session token usage derives task totals from backend metrics without retaining stale counts`, { timeout: 30_000 }, async () => {
+  test(`${mode}: session usage and context share three rows without retaining stale counts`, { timeout: 30_000 }, async () => {
     const { context, page, errors } = await newPage(route => route.fulfill({ json: {
       result: route.request().url().endsWith("/get_merger_prompt") ? { prompt: "Merge the completed work." } : {},
     } }));
@@ -1181,8 +1179,17 @@ for (const mode of ["serial", "planner", "merger"]) {
       if (mode !== "planner") await page.evaluate(() => { window.audit.startExecution(); window.audit.finish(); });
       await page.getByRole("button", { name: mode === "planner" ? "Planning session details" : mode === "serial" ? "Session details" : "Workspace and session details", exact: true }).click();
       const details = page.locator(".workspace-details-body");
-      const labels = ["Cumulative tokens", "Input", "Output", "Cache read", "Cache write", "Reasoning", "Context window", "Current context"];
-      for (const label of labels) await details.getByText(`${label}: —`, { exact: true }).waitFor();
+      const rowFor = label => details.locator(".session-details-row").filter({ has: page.getByText(new RegExp(`^${label}:`)) });
+      const usageRow = rowFor("Uncached Input"), cacheRow = rowFor("Cached Input"), modelRow = rowFor("Context Used");
+      const expectUsage = async (input, output, cached, written, hitRate, contextUsed) => {
+        for (const [row, texts] of [
+          [usageRow, [`Uncached Input: ${input}`, `Output: ${output}`]],
+          [cacheRow, [`Cached Input: ${cached}`, `Output: ${written}`, `Hit Rate: ${hitRate}`]],
+          [modelRow, [`Context Used: ${contextUsed}`]],
+        ]) for (const text of texts) await row.getByText(text, { exact: true }).waitFor();
+      };
+      const expectUnknown = () => expectUsage("—", "—", "—", "—", "—", "—");
+      await expectUnknown();
       const update = (usage, context) => page.evaluate(({ mode, usage, context }) => {
         const metrics = {
           durationSeconds: 1, assistantMessages: 1, tools: 0, toolErrors: 0, usage,
@@ -1196,51 +1203,38 @@ for (const mode of ["serial", "planner", "merger"]) {
         else window.audit.setExecutionMetrics(usage || context ? metrics : null);
       }, { mode, usage, context });
       // Legacy Planner summaries without a session id have no model window.
-      const contextWindow = mode === "planner" ? "—" : "100k";
-      const contextPercent = mode === "planner" ? "" : " (8%)";
       await update({ totalTokens: 18_000, input: 12_000, output: 1_800, cacheRead: 4_000, cacheWrite: 200, reasoning: 600, consumedTokens: 14_000 }, { tokens: 8_000, peak: 8_000 });
-      for (const [index, value] of ["14k", "12k", "1.8k", "4k", "0.2k", "0.6k", contextWindow, `8k${contextPercent}`].entries()) {
-        await details.getByText(`${labels[index]}: ${value}`, { exact: true }).waitFor();
-      }
-      // The provider total mixes cached re-reads and is no longer shown.
-      assert.equal(await details.getByText(/provider total/).count(), 0);
+      await expectUsage("12k", "1.8k (0.6k Reasoning)", "4k", "0.2k", "25%", mode === "planner" ? "8k" : "8k / 100k (8%)");
       const heavy = { totalTokens: 1_234_567, input: 1_000_000, output: 200_000, cacheRead: 30_000, cacheWrite: 4_000, reasoning: 567, consumedTokens: 1_204_000 };
-      await update(heavy, { tokens: 40_000, peak: 40_000 });
-      for (const [index, value] of ["1.2M", "1M", "200k", "30k", "4k", "0.57k", contextWindow, mode === "planner" ? "40k" : "40k (40%)"].entries()) {
-        await details.getByText(`${labels[index]}: ${value}`, { exact: true }).waitFor();
-      }
-      // After compaction only the smaller current prompt is shown; the
-      // session's high-water mark is not part of the panel.
       await update(heavy, { tokens: 40_000, peak: 90_000 });
-      await details.getByText(`Context window: ${contextWindow}`, { exact: true }).waitFor();
-      await details.getByText(`Current context: ${mode === "planner" ? "40k" : "40k (40%)"}`, { exact: true }).waitFor();
-      assert.equal(await details.getByText(/^peak:/).count(), 0);
-      await update(heavy, { tokens: 40_000, peak: 40_000 });
-      const positions = await details.locator("p").evaluateAll(elements => elements.map(element => {
-        const rect = element.getBoundingClientRect();
-        return { text: element.textContent, top: rect.top, left: rect.left, right: rect.right };
-      }));
+      await expectUsage("1M", "200k (0.57k Reasoning)", "30k", "4k", "3%", mode === "planner" ? "40k" : "40k / 100k (40%)");
+      assert.equal(await details.getByText(/Cumulative Tokens|90k/).count(), 0);
       let previousTop = -Infinity;
-      for (const group of [["Start time", "Time took"], labels.slice(0, 3), labels.slice(3, 6), labels.slice(6)]) {
-        const fields = group.map(label => positions.find(item => item.text.startsWith(`${label}: `)));
-        assert.ok(fields.every(Boolean), `missing session fields: ${group.join(", ")}`);
-        assert.ok(fields[0].top > previousTop, "timing, totals and cache details occupy successive rows");
+      for (const [row, labels] of [
+        [rowFor("Start Time"), ["Start Time", "Time Took"]],
+        [usageRow, ["Uncached Input", "Output"]],
+        [cacheRow, ["Cached Input", "Output", "Hit Rate"]],
+        [modelRow, ["Model", "Thinking Level", "Context Used"]],
+      ]) {
+        const fields = await row.locator("p").evaluateAll(elements => elements.map(element => {
+          const { top, left, right } = element.getBoundingClientRect();
+          return { label: element.textContent.split(":")[0], top, left, right };
+        }));
+        assert.deepEqual(fields.map(field => field.label), labels);
+        assert.ok(fields[0].top > previousTop, "the groups occupy successive rows");
         previousTop = fields[0].top;
         for (let index = 1; index < fields.length; index++) {
-          assert.ok(Math.abs(fields[index].top - fields[0].top) <= 1, `${group.join(", ")} must share a row`);
-          assert.ok(fields[index].left > fields[index - 1].right, `${group[index]} must be to the right of ${group[index - 1]}`);
+          assert.ok(Math.abs(fields[index].top - fields[0].top) <= 1, `${labels.join(", ")} must share a row`);
+          assert.ok(fields[index].left > fields[index - 1].right, `${labels[index]} must be to the right of ${labels[index - 1]}`);
         }
       }
       await page.setViewportSize({ width: 600, height: 900 });
       const overflows = await details.evaluate(element => element.scrollWidth > element.clientWidth);
       assert.equal(overflows, false, "narrow session panels wrap fields instead of overflowing horizontally");
       await update({ totalTokens: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, consumedTokens: 0 });
-      for (const label of labels.slice(0, 6)) await details.getByText(`${label}: 0k`, { exact: true }).waitFor();
-      // No context counters means unknown, not a zero-token prompt.
-      await details.getByText("Context window: —", { exact: true }).waitFor();
-      await details.getByText("Current context: —", { exact: true }).waitFor();
+      await expectUsage("0k", "0k", "0k", "0k", "0%", "—");
       await update(null);
-      for (const label of labels) await details.getByText(`${label}: —`, { exact: true }).waitFor();
+      await expectUnknown();
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });
@@ -1267,9 +1261,9 @@ test("a resumed session keeps earlier attempts in the session token totals", { t
     await page.getByRole("button", { name: "Session details", exact: true }).click();
     const details = page.locator(".workspace-details-body");
     for (const text of [
-      "Cumulative tokens: 17.2k", "Input: 15k", "Output: 2k", "Cache read: 19k",
+      "Uncached Input: 15k", "Output: 2k (0.64k Reasoning)", "Cached Input: 19k", "Hit Rate: 56%",
       // Context follows the newest turn of the resumed session, not the sum.
-      "Context window: 100k", "Current context: 19k (19%)",
+      "Context Used: 19k / 100k (19%)",
     ]) await details.getByText(text, { exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
@@ -1301,8 +1295,8 @@ test("the Planner session keeps its first start and accumulates time took across
     }, { firstStart, secondStart });
     await page.getByRole("button", { name: "Planning session details", exact: true }).click();
     const details = page.locator(".workspace-details-body");
-    await details.getByText(`Start time: ${sessionStamp(firstStart)}`, { exact: true }).waitFor();
-    await details.getByText("Time took: 1m 30s", { exact: true }).waitFor();
+    await details.getByText(`Start Time: ${sessionStamp(firstStart)}`, { exact: true }).waitFor();
+    await details.getByText("Time Took: 1m 30s", { exact: true }).waitFor();
     // An edited Planner conversation forks the Pi session: the new branch does
     // not inherit the abandoned branch's clock.
     await page.evaluate(({ secondStart }) => {
@@ -1314,8 +1308,8 @@ test("the Planner session keeps its first start and accumulates time took across
       window.audit.setPlannerRoles({ planner: role("old-session", secondStart + 60_000, 5) }, 0);
       window.audit.setPlannerRoles({ planner: role("planner-session", secondStart, 30) }, 1);
     }, { secondStart });
-    await details.getByText(`Start time: ${sessionStamp(secondStart)}`, { exact: true }).waitFor();
-    await details.getByText("Time took: 30s", { exact: true }).waitFor();
+    await details.getByText(`Start Time: ${sessionStamp(secondStart)}`, { exact: true }).waitFor();
+    await details.getByText("Time Took: 30s", { exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1339,7 +1333,7 @@ test("Planner usage without a session ID is not merged into a tracked session", 
     });
     await page.getByRole("button", { name: "Planning session details", exact: true }).click();
     const details = page.locator(".workspace-details-body");
-    await details.getByText("Cumulative tokens: 3k", { exact: true }).waitFor();
+    await details.getByText("Uncached Input: 3k", { exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1364,18 +1358,16 @@ test("an older attempt shows usage only through that attempt", { timeout: 30_000
     });
     await page.getByRole("button", { name: "Workspace and session details", exact: true }).click();
     const details = page.locator(".workspace-details-body");
-    // The newest attempt keeps the whole resumed session's total.
-    await details.getByText("Cumulative tokens: 3.3k", { exact: true }).waitFor();
+    // The newest attempt keeps the whole resumed session's usage.
+    await details.getByText("Uncached Input: 3k", { exact: true }).waitFor();
     // Selecting the first attempt must not inherit the later attempt's usage.
     await page.evaluate(() => window.audit.selectMerger("previous"));
-    await details.getByText("Cumulative tokens: 1.1k", { exact: true }).waitFor();
-    assert.equal(await details.getByText("Cumulative tokens: 3.3k", { exact: true }).count(), 0);
-    // A missing attempt usage makes the prefix unknowable; show no token row
-    // rather than a partial or whole-session total.
+    await details.getByText("Uncached Input: 1k", { exact: true }).waitFor();
+    assert.equal(await details.getByText("Uncached Input: 3k", { exact: true }).count(), 0);
+    // When the usage prefix is unknowable, omit both usage rows.
     await page.evaluate(() => window.audit.setExecutionMetrics(null, "previous"));
-    await page.waitForTimeout(100);
-    assert.equal(await details.getByText(/Cumulative tokens:/).count(), 0);
-    assert.equal(await details.getByText(/^Input:/).count(), 0);
+    await details.getByText(/^Uncached Input:/).waitFor({ state: "detached" });
+    assert.equal(await details.getByText(/^Cached Input:/).count(), 0);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1398,8 +1390,8 @@ test("a resumed node session keeps its first start and accumulates time took", {
     }, { firstStart, secondStart });
     await page.getByRole("button", { name: "Session details", exact: true }).click();
     const details = page.locator(".workspace-details-body");
-    await details.getByText(`Start time: ${sessionStamp(firstStart)}`, { exact: true }).waitFor();
-    await details.getByText("Time took: 1m 30s", { exact: true }).waitFor();
+    await details.getByText(`Start Time: ${sessionStamp(firstStart)}`, { exact: true }).waitFor();
+    await details.getByText("Time Took: 1m 30s", { exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -4192,7 +4184,7 @@ test("an edited Planner follow-up keeps its turn and the failure notice", { time
   const empty = { runId: "", config: null, graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {},
     plan: null, executions: [], events: [], approved: false, paused: false, phase: "draft", base: "", feedbackCounts: {} };
   const reason = Array.from({ length: 40 }, (_, index) => `EDIT_REASONING_${index} ` + "detail ".repeat(12)).join("\n\n");
-  const current = { ...empty, runId: "edit-run", config, planType: "graph", phase: "completed", approved: true,
+  let current = { ...empty, runId: "edit-run", config, planType: "graph", phase: "completed", approved: true,
     planningId: "follow-plan",
     planning: { planningId: "follow-plan", status: "success", createdAt: 2, repository: config.repository, runId: "edit-run",
       roles: { planner: { sessionId: "planner-session", sessionStart: 1 } } },
@@ -4219,6 +4211,9 @@ test("an edited Planner follow-up keeps its turn and the failure notice", { time
   };
   let edited = null;
   let editTarget;
+  let editRequests = 0;
+  let configured = true;
+  const editResponse = Promise.withResolvers();
   onPlanStream = (body, res) => {
     edited = body;
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
@@ -4238,13 +4233,21 @@ test("an edited Planner follow-up keeps its turn and the failure notice", { time
       case "bootstrap": result = { config, snapshot: empty, runs: [current.runId], conversations: fixtureSummaries([current]), repositoryInfo: { path: config.repository, name: "Edit failure", branch: "main", head: "", clean: true }, dataPath: "/mock" }; break;
       case "get_file_changes": result = fixtureFileChanges(body); break;
       case "load_run": case "snapshot": case "history": result = current; break;
-      case "snapshot_if_changed": result = { version: "fixed", snapshot: current }; break;
+      case "snapshot_if_changed": result = { version: String(current.events.length), snapshot: current }; break;
       case "repository_status": result = { repository: body.repository, valid: true, error: null }; break;
       case "list_plannings": result = []; break;
       case "list_files": result = { files: [] }; break;
       case "list_skills": result = { skills: [] }; break;
-      case "provider_auth": result = { providers: [{ id: "test", name: "Test", configured: true, methods: [] }], models: [], warning: null }; break;
-      case "edit_planner": editTarget = body; result = current; break;
+      case "provider_auth": result = { providers: [{ id: "test", name: "Test", configured, methods: [] }], models: [], warning: null }; break;
+      case "edit_planner":
+        editRequests++;
+        editTarget = body;
+        result = { ...current, events: [...current.events, { type: "planner_conversation_edited", sequence: 3, timestamp: 3,
+          instruction: body.instruction, old_instruction: body.oldText, first_turn: false, from_message_timestamp: body.messageTimestamp }] };
+        current = { ...result, title: "Newer projection after edit", events: [...result.events,
+          { type: "conversation_renamed", sequence: 4, timestamp: 4, title: "Newer projection after edit" }] };
+        await editResponse.promise;
+        break;
       case "get_planning_output": {
         const content = outputs[body.planningId] ?? "";
         result = { planningId: body.planningId, role: "planner", content: body.offset ? "" : content,
@@ -4268,7 +4271,19 @@ test("an edited Planner follow-up keeps its turn and the failure notice", { time
     const editor = page.locator(".chat-bubble-edit-textarea");
     await editor.fill("EDITED FOLLOW UP");
     await editor.press("Enter");
+    await page.locator('[data-run-id="edit-run"]').getByText("Newer projection after edit").waitFor();
+    const refreshCatalog = () => page.evaluate(async () => (await import("/src/services/providerAuth.ts")).providerAuth.catalog(true));
+    configured = false;
+    await refreshCatalog();
+    editResponse.resolve();
+    const settings = page.locator(".settings-modal");
+    await settings.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(edited, null, "failed local preflight has not contacted the Planner");
+    configured = true;
+    await refreshCatalog();
+    await page.getByRole("button", { name: "Retry starting the replacement turn" }).click();
     await page.locator(".planning-error-notice").waitFor();
+    assert.equal(editRequests, 1, "retry starts only the replacement, not another history edit");
     const liveFailure = page.locator(".planner-transcript").getByTestId("transcript-error-card");
     await liveFailure.getByText(failure.error, { exact: true }).waitFor();
     await page.waitForTimeout(1200);
@@ -4290,14 +4305,15 @@ test("an edited Planner follow-up keeps its turn and the failure notice", { time
     assert.ok(view.editedTurn.includes("EDITED FOLLOW UP"),
       `the failed replacement turn stays visible: ${JSON.stringify(view)}`);
     assert.ok(view.liveError, `the live failure row stays visible: ${JSON.stringify(view)}`);
-    assert.ok(view.priorTurn.includes("FIRST FOLLOW UP"),
-      `earlier Planner turns stay replayed: ${JSON.stringify(view)}`);
+    assert.ok(view.priorTurn.includes("OLD TURN ANSWER") && !view.priorTurn.includes("FIRST FOLLOW UP"),
+      `earlier turns stay replayed, but the replaced branch is no longer active: ${JSON.stringify(view)}`);
     assert.ok(view.height > view.client + 1,
       `the conversation must not collapse to its top: ${JSON.stringify(view)}`);
     assert.ok(view.notice && view.notice.top >= view.pane.top && view.notice.bottom <= view.pane.bottom,
       `the failure notice must be visible: ${JSON.stringify(view)}`);
     assert.deepEqual(errors, []);
   } finally {
+    editResponse.resolve();
     onPlanStream = undefined;
     await context.close();
   }

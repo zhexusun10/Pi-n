@@ -1182,11 +1182,11 @@ test("saving a Node Agent model synchronizes the failed Run before explicit Cont
     assert.equal(current.config.model, "test/old", "the original Run config remains historical evidence");
     await page.locator('.graph-canvas .react-flow__node[data-id="task"]').click();
     await page.getByText("Model: test/old", { exact: true }).waitFor();
-    await page.getByText("Model for retry: test/new", { exact: true }).waitFor();
-    await page.getByText("Reasoning level for retry: low", { exact: true }).waitFor();
+    await page.getByText("Model For Retry: test/new", { exact: true }).waitFor();
+    await page.getByText("Reasoning Level For Retry: low", { exact: true }).waitFor();
     await continueButton.click(); await until(() => resumes === 1);
     await page.getByText("Model: test/new", { exact: true }).waitFor();
-    assert.equal(await page.getByText("Model for retry: test/new", { exact: true }).count(), 0);
+    assert.equal(await page.getByText("Model For Retry: test/new", { exact: true }).count(), 0);
     assert.equal(calls.filter(call => call.command === "detect_repository").length, 0);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
@@ -1220,7 +1220,7 @@ test("serial failure displays the saved retry model without rewriting the failed
     await openSettings(page); await nodeModel(page).selectOption("test/new");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    await page.getByText("Model for retry: test/new", { exact: true }).waitFor();
+    await page.getByText("Model For Retry: test/new", { exact: true }).waitFor();
     await page.getByText("Model: test/old", { exact: true }).waitFor();
     assert.equal(current.executions.length, 1);
     assert.deepEqual(errors, []);
@@ -1396,7 +1396,10 @@ test("serial continuation waits for writer drain and targets only its agent", { 
   } finally { await context.close(); }
 });
 
-test("a paused node intervention does not automatically retry an unrelated unknown failure", { timeout: 30_000 }, async () => {
+for (const rejectResume of [false, true]) test(
+  rejectResume ? "a paused node intervention stays submitted when automatic resume fails" :
+    "a paused node intervention does not automatically retry an unrelated unknown failure",
+  { timeout: 30_000 }, async () => {
   const execution = (id, node, status) => ({ id, node, revision: 1, attempt: 1, sessionId: id,
     worktree: "/workspace", before: "base", after: null, status, output: "", outputBytes: 0, startedAt: 1, completedAt: 2 });
   let current = { ...empty, runId: "fast", config, planType: "graph", approved: true, paused: true, phase: "paused", canResume: true,
@@ -1417,6 +1420,10 @@ test("a paused node intervention does not automatically retry an unrelated unkno
         current = { ...current, nodes: { ...current.nodes, task: { ...current.nodes.task, status: "dirty", error: null } } };
       } else {
         assert.equal(body.action, "resume_after_intervention");
+        if (rejectResume && actions.length === 2) {
+          await route.fulfill({ status: 400, json: { error: "Wait for paused executions to stop before continuing" } });
+          return true;
+        }
         current = { ...current, paused: false, canResume: false, phase: "running",
           nodes: { ...current.nodes, task: { ...current.nodes.task, status: "running" } },
           executions: [...current.executions, { ...execution("retry", "task", "running"), attempt: 2, completedAt: null }] };
@@ -1435,6 +1442,16 @@ test("a paused node intervention does not automatically retry an unrelated unkno
     await composer.fill("Continue this node"); await composer.press("Enter");
     await until(() => actions.length === 2);
     assert.deepEqual(actions, ["intervene", "resume_after_intervention"]);
+    if (rejectResume) {
+      const retry = page.getByRole("button", { name: "Retry resuming execution" });
+      await retry.waitFor();
+      await until(() => composer.isEnabled());
+      assert.equal(await composer.inputValue(), "", "a resume error must not restore the accepted instruction");
+      assert.equal(current.paused, true);
+      await retry.click();
+      await until(() => !current.paused);
+      assert.deepEqual(actions, ["intervene", "resume_after_intervention", "resume_after_intervention"]);
+    }
     assert.equal(current.nodes.other.status, "failed");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
@@ -1495,6 +1512,52 @@ test("queued input for waiting or feedback-dirty nodes never resumes the Run or 
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   }
+});
+
+test("a successful node instruction clears the composer after a newer poll arrives first", { timeout: 30_000 }, async () => {
+  let current = { ...empty, runId: "fast", config, planType: "graph", approved: true, paused: true, phase: "paused",
+    graph: { originalGoal: "Wait for upstream", nodes: [{ id: "parent", task: "Parent" }, { id: "task", task: "Task" }],
+      edges: [{ from: "parent", to: "task", feedback: false }] },
+    plan: { executionBatches: [["parent"], ["task"]], roots: ["parent"], terminals: ["task"], warnings: [] },
+    nodes: { parent: { status: "dirty", revision: 1 }, task: { status: "waiting", revision: 1, pendingMessages: [] } } };
+  const reply = Promise.withResolvers();
+  const { context, page, errors } = await app(async (route, command, body) => {
+    let result;
+    if (command === "bootstrap") result = recoveryBootstrap(current);
+    else if (command === "snapshot") result = current;
+    else if (command === "snapshot_if_changed") result = { version: String(current.events.length), snapshot: current };
+    else if (command === "control") {
+      assert.equal(body.action, "intervene");
+      const receipt = { ...current, nodes: { ...current.nodes, task: { ...current.nodes.task,
+        pendingMessages: [{ sequence: 1, instruction: body.instruction }] } },
+        events: [{ type: "node_messaged", sequence: 1, timestamp: 1, node: "task", instruction: body.instruction,
+          queued: true, request_id: body.requestId }] };
+      current = { ...receipt, title: "Newer Run title", events: [...receipt.events,
+        { type: "conversation_renamed", sequence: 2, timestamp: 2, title: "Newer Run title" }] };
+      await reply.promise;
+      result = receipt;
+    } else return false;
+    await route.fulfill({ json: { result } });
+    return true;
+  });
+  try {
+    const card = page.locator('[data-run-id="fast"]');
+    await card.click();
+    await page.locator('.task-node[data-node-id="task"]').click();
+    const composer = page.locator(".pane-bottom-chat textarea");
+    await composer.fill("Additional constraint");
+    await composer.press("Enter");
+    await until(() => current.events.length === 2);
+    await page.clock.runFor(3_000);
+    const newTitle = card.getByText("Newer Run title");
+    await newTitle.waitFor();
+    assert.equal(await composer.isDisabled(), true, "the newer poll arrived before the submit response");
+    reply.resolve();
+    await until(() => composer.isEnabled());
+    assert.equal(await composer.inputValue(), "", "a settled submission must not restore the accepted draft");
+    assert.equal(await newTitle.count(), 1, "the successful receipt must not roll back the newer view");
+    assert.deepEqual(errors, []);
+  } finally { reply.resolve(); await context.close(); }
 });
 
 test("Graph and Serial replay place the shared response after all pre-dispatch queued messages", { timeout: 45_000 }, async () => {

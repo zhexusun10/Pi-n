@@ -21,9 +21,10 @@ function fixture(overrides: Partial<Options>) {
       setSelectedMergerId: () => { effects.push("merger"); },
       setSessionEntries: () => { effects.push("messages"); }, setGoal: () => { effects.push("goal"); },
       cancelEdit: () => { effects.push("cancel"); }, setError: error => { errors.push(error); },
-      handlePlanGoal: async () => { effects.push("plan"); return true; },
+      startPlanGoal: () => { effects.push("plan"); return { accepted: true, completion: Promise.resolve(true) }; },
       requireRepository: async () => { effects.push("repository"); },
-      applyForegroundSnapshot: () => { effects.push("snapshot"); return true; },
+      acceptConversationSnapshot: () => { effects.push("snapshot"); return true; },
+      resumeAcceptedConversation: async receipt => { effects.push("resume"); return receipt; },
       run: async work => { effects.push("run"); return (await work()) !== false; },
       ...overrides,
     });

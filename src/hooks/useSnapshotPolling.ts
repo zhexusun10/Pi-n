@@ -39,16 +39,28 @@ export function useSnapshotPolling(store: RunSnapshotStore, runIds: string[], vi
     const nextDelay = (foreground: boolean) => {
       const targets = lane(foreground);
       if (document.hidden) return hiddenNotifications && targets.some(id => working.current.has(id)) ? 2500 : Infinity;
-      if (!targets.length) return Infinity;
-      if (targets.some(id => store.status(id).pending)) return 50;
-      const hasActive = targets.some(id => active(id) || (foreground && store.status(id).phase === "needs_attention"));
-      if (isRuntimeEventsConnected()) return hasActive ? RUNTIME_EVENTS_WATCHDOG_MS : foreground ? 10_000 : 30_000;
-      return hasActive ? 750 : 2500;
+      const now = performance.now();
+      let deferred = Infinity;
+      const ready = targets.filter(id => {
+        const { retryAt } = store.status(id);
+        if (retryAt <= now) return true;
+        deferred = Math.min(deferred, retryAt - now);
+        return false;
+      });
+      if (!ready.length) return deferred;
+      if (ready.some(id => store.status(id).pending)) return Math.min(50, deferred);
+      const hasActive = ready.some(id => active(id) || (foreground && store.status(id).phase === "needs_attention"));
+      const cadence = isRuntimeEventsConnected()
+        ? hasActive ? RUNTIME_EVENTS_WATCHDOG_MS : foreground ? 10_000 : 30_000
+        : hasActive ? 750 : 2500;
+      return Math.min(cadence, deferred);
     };
     const poll = async (foreground: boolean) => {
+      const now = performance.now();
       const targets = lane(foreground).filter(id => {
+        const { pending, phase, retryAt } = store.status(id);
+        if (now < retryAt) return false;
         if (document.hidden) return hiddenNotifications && working.current.has(id);
-        const { pending, phase } = store.status(id);
         return pending || foreground || active(id) || (!isRuntimeEventsConnected() && livePhases.has(phase));
       });
       let retryDelay = 0;
@@ -74,9 +86,15 @@ export function useSnapshotPolling(store: RunSnapshotStore, runIds: string[], vi
       });
       return abort.signal.aborted ? null : Math.max(retryDelay, nextDelay(foreground));
     };
-    const startLane = (foreground: boolean) => startVisibilityPolling(() => poll(foreground),
-      lane(foreground).some(id => store.status(id).pending) ? 0 : nextDelay(foreground), document,
-      hiddenNotifications ? 2500 : Infinity);
+    const startLane = (foreground: boolean) => {
+      const now = performance.now();
+      const pending = lane(foreground).some(id => {
+        const status = store.status(id);
+        return status.pending && status.retryAt <= now;
+      });
+      return startVisibilityPolling(() => poll(foreground), pending ? 0 : nextDelay(foreground), document,
+        hiddenNotifications ? 2500 : Infinity);
+    };
     const front = startLane(true), back = startLane(false);
     const wakeRun = (id: string) => { if (retained.has(id)) (id === viewedRunId ? front : back).wake(); };
     wake.current = wakeRun;

@@ -9,8 +9,9 @@ const store = new RunSnapshotStore(emptySnapshot);
 let sequence = 0;
 const commit = (id: string, running: boolean) => store.commit({
   ...emptySnapshot, runId: "run", phase: running ? "running" : "completed",
-  events: [{ sequence: ++sequence, timestamp: sequence, type: "status" }],
-  executions: [{ id, node: "task", startedAt: sequence, status: running ? "running" : "completed", output: "" } as Execution],
+  events: [{ sequence: ++sequence, timestamp: sequence, type: running ? "started" : "finished", execution_id: id }],
+  executions: [{ id, node: "task", startedAt: sequence, completedAt: running ? undefined : sequence,
+    status: running ? "running" : "completed", output: "" } as Execution],
 });
 commit("first", true);
 
@@ -27,5 +28,6 @@ const root = createRoot(document.getElementById("root")!);
 (window as any).notificationsAudit = { commit, remove: () => store.remove("run"), unmount: () => root.unmount(),
   startLocal: () => store.indicators.beginLocalWork("local", "run"),
   finishLocal: () => { store.indicators.endLocalWork("local"); commit("second", false); },
+  rejectLocal: () => store.indicators.endLocalWork("local"),
 };
 root.render(<Notifications />);

@@ -2338,6 +2338,17 @@ button.session-label-toggle:focus-visible {
   letter-spacing: -0.01em;
 }
 
+.floating-error-retry {
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .floating-error-close,
 .error-banner button {
   display: flex;

@@ -89,16 +89,10 @@ export function PlannerSessionDetails({ state, failedPlanning, config, envOverri
   return <>
     <p>Workspace: {plannerWorkspace || config.repository || "preparing workspace…"}</p>
     <div className="session-details-row">
-      <p>Start time: {formatSessionStartTime(plannerStartTime)}</p>
-      <p>Time took: <PlannerTimeTookText isPlanning={isPlanning} startedAt={plannerLiveTurnStart} durationSeconds={plannerRole?.durationSeconds} priorDurationSeconds={plannerSession.priorDurationSeconds} /></p>
+      <p>Start Time: {formatSessionStartTime(plannerStartTime)}</p>
+      <p>Time Took: <PlannerTimeTookText isPlanning={isPlanning} startedAt={plannerLiveTurnStart} durationSeconds={plannerRole?.durationSeconds} priorDurationSeconds={plannerSession.priorDurationSeconds} /></p>
     </div>
-    {(showPlannerTokenUsage || displayedPlannerContext) && (
-      <SessionTokenUsage usage={plannerUsage} context={displayedPlannerContext}
-        showTokens={showPlannerTokenUsage} />
-    )}
-    <div className="session-details-row">
-      <p>Model: {plannerModelInfo.model}</p>
-      <p>Thinking level: {plannerModelInfo.thinkingLevel}</p>
-    </div>
+    <SessionTokenUsage usage={plannerUsage} context={displayedPlannerContext}
+      modelInfo={plannerModelInfo} showTokens={showPlannerTokenUsage} />
   </>;
 }

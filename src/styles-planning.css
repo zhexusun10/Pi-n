@@ -45,7 +45,7 @@
 .conversation-pane .chat-messages-stream,
 .conversation-pane .initial-query-scroll>div:not(.chat-messages-stream),
 .conversation-pane .plan-summary-card {
-  max-width: var(--conversation-content-max-width, 860px);
+  max-width: 860px;
   margin-left: auto;
   margin-right: auto;
   width: 100%;
@@ -159,16 +159,17 @@
   border: 1px solid #0f172a;
 }
 
-/* Shared entrance effect; exactly matches text message entrance animation. */
+/* Keep the entrance vertical: scaling a wide card from its center shifts
+   its header icons sideways if the next streamed card arrives after Expand cards. */
 @keyframes transcript-card-appear {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.98);
+    transform: translateY(8px);
   }
 
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 

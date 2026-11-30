@@ -107,6 +107,32 @@ test("Run shards fence actions, equal-sequence navigation reads and deleted back
   assert.equal(store.getView(), emptySnapshot);
 });
 
+test("stale poll responses back off only their own Run and never acknowledge a newer push", () => {
+  const older = { ...emptySnapshot, runId: "a", phase: "running" };
+  const newer: Snapshot = { ...older, phase: "completed", events: [{ type: "status", sequence: 1, timestamp: 1 }] };
+  const store = new RunSnapshotStore(newer);
+  store.finishPoll(store.beginPoll("a", 100)!, { version: "accepted", snapshot: newer, activity: [] }, "", 100);
+  store.push("a", "stale");
+  const ticket = store.beginPoll("a", 200)!;
+  store.push("a", "newer-push");
+  const result = { version: "stale", snapshot: older, activity: [] };
+  store.finishPoll(ticket, result, "", 200);
+  const retryAt = store.status("a").retryAt;
+  assert.equal(store.getView().phase, "completed");
+  assert.ok(retryAt > 250, "a rejected snapshot cannot run at the dirty cadence");
+  assert.equal(store.beginPoll("a", retryAt - 1), null);
+  assert.ok(store.beginPoll("other", retryAt - 1), "another Run is not delayed");
+  const retry = store.beginPoll("a", retryAt)!;
+  assert.equal(retry.version, null);
+  assert.equal(retry.pending?.version, "newer-push");
+  store.finishPoll(retry, result, "", retryAt);
+  const next = store.status("a").retryAt;
+  assert.ok(next - retryAt > retryAt - 200, "repeated stale reads increase backoff");
+  store.finishPoll(store.beginPoll("a", next)!, { ...result, version: "newer-push", snapshot: newer }, "", next);
+  assert.equal(store.status("a").pending, null);
+  assert.equal(store.beginPoll("a", next)?.version, "newer-push");
+});
+
 test("a held Planner view is never the delta base and a push during its read stays pending", () => {
   const durable = { ...emptySnapshot, runId: "planner", title: "durable" };
   const store = new RunSnapshotStore(durable);

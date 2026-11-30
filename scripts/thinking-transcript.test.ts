@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ActivitySummaryRow } from "../src/components/ActivitySummaryRow.tsx";
 import { ThinkingCard } from "../src/components/ThinkingCard.tsx";
 import { ToolCallCard } from "../src/components/ToolCallCard.tsx";
 import { parseTranscriptChunkLines } from "../src/services/transcriptParser.ts";
@@ -457,6 +458,21 @@ test("consecutive transcript errors render as a compact counted card with full e
   }));
   assert.match(expanded, /FIRST_FULL_ERROR_DETAIL/);
   assert.match(expanded, /LATEST_ERROR_PREVIEW/);
+});
+
+test("live activity summary bars show activity icons instead of a spinner", () => {
+  const activities: Array<[TranscriptItem, string, string]> = [
+    [{ id: "thought", type: "thinking", role: "assistant", status: "running" }, "sparkles", "正在思考…"],
+    [{ id: "command", type: "tool_call", role: "assistant", toolName: "bash", status: "running" }, "square-terminal", "正在运行 1 条命令"],
+  ];
+  for (const [child, icon, label] of activities) {
+    const html = renderToStaticMarkup(createElement(ActivitySummaryRow, {
+      item: { id: "summary", type: "activity_summary", role: "assistant", status: "running", summaryItems: [child] },
+    }));
+    assert.ok(html.includes(t(label)), "the bar still reports ongoing activity");
+    assert.match(html, new RegExp(`lucide-${icon}\\b`));
+    assert.doesNotMatch(html, /\bspin\b|lucide-loader/);
+  }
 });
 
 test("chain of thought stays folded while watching when the display option is disabled", () => {

@@ -20,7 +20,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); server?.httpServer?.closeAllConnections?.(); await server?.close(); });
 
-for (const interruption of ["restart", "batched restart", "local restart", "disable", "delete", "unmount"]) {
+for (const interruption of ["restart", "batched restart", "local restart", "rejected local request", "disable", "delete", "unmount"]) {
   test(`a delayed completion notification is retired on ${interruption}`, { timeout: 15_000 }, async () => {
     const context = await browser.newContext();
     await context.addInitScript(() => {
@@ -53,7 +53,7 @@ for (const interruption of ["restart", "batched restart", "local restart", "disa
         const audit = window.notificationsAudit;
         if (interruption === "restart") audit.commit("second", true);
         else if (interruption === "batched restart") { audit.commit("second", true); audit.commit("second", false); }
-        else if (interruption === "local restart") audit.startLocal();
+        else if (interruption === "local restart" || interruption === "rejected local request") audit.startLocal();
         else if (interruption === "disable") audit.setEnabled(false);
         else if (interruption === "delete") audit.remove();
         else audit.unmount();
@@ -64,7 +64,8 @@ for (const interruption of ["restart", "batched restart", "local restart", "disa
         if (interruption === "restart") await page.evaluate(() => window.notificationsAudit.commit("second", false));
         if (interruption === "local restart") await page.evaluate(() => window.notificationsAudit.finishLocal());
         await page.waitForFunction(() => window.sentNotifications.includes("second"));
-      } else if (interruption === "disable") await page.evaluate(() => window.notificationsAudit.setEnabled(true));
+      } else if (interruption === "rejected local request") await page.evaluate(() => window.notificationsAudit.rejectLocal());
+      else if (interruption === "disable") await page.evaluate(() => window.notificationsAudit.setEnabled(true));
       release.resolve(); await delivered.promise;
       await page.waitForTimeout(100);
       assert.deepEqual(await page.evaluate(() => window.sentNotifications), interruption.includes("restart") ? ["second"] : []);
