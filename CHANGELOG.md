@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Update the conversation deletion confirmation to say that conversation records and local event logs will be permanently deleted.
+
+### Fixed
+
+- Keep the stop icon centred in the composer's expanded right-side hit target, and use the error colour on hover without shifting the glyph.
+- Stop card-transition/scroll-anchor competition during live output: while a Run is streaming, the global Expand/Collapse cards toggle applies immediately instead of animating heights against the moving transcript; the ResizeObserver no longer writes a second bottom scroll position alongside the animation frame. This targets the especially visible text → summary strip → streaming text layout (`src/components/views/workbench/useConversationViewport.ts`, `src/components/ActivitySummaryRow.tsx`, `scripts/card-toggle-ui.test.mjs`).
+- Opening a workspace search result with Enter no longer focuses the entire Workbench or draws a frame around it; dismissing search with Escape still restores the previous focus.
+
 ## [2.0.12] - 2026-11-30
 
 ### Fixed

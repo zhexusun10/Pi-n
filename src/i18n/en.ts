@@ -157,7 +157,7 @@ export const en: Record<string, string> = {
   "工作区仍有正在进行的任务，请先停止并等待结束。": "This workspace still has active tasks. Stop them and wait for them to finish first.",
   "删除 Conversation": "Delete Conversation",
   "确定删除对话「{0}」吗？": "Delete conversation \"{0}\"?",
-  "对话 ID: {0}\n删除后该对话的记录与事件日志将被彻底清除，不会删除源项目代码文件。": "Conversation ID: {0}\nRecords and event logs for this conversation will be permanently deleted. Source project files will not be deleted.",
+  "对话 ID: {0}\n删除后该对话的记录与本地事件日志将被彻底清除": "Conversation ID: {0}\nRecords and local event logs for this conversation will be permanently deleted.",
   "删除对话": "Delete conversation",
   "删除历史": "Delete history",
   "确定清空当前工作区的所有历史运行记录吗？": "Clear all run history for the current workspace?",

@@ -1575,7 +1575,7 @@ export default function App() {
     setConfirmModal({
       title: t("删除 Conversation"),
       message: t("确定删除对话「{0}」吗？", shortId),
-      detail: t("对话 ID: {0}\n删除后该对话的记录与事件日志将被彻底清除，不会删除源项目代码文件。", runId),
+      detail: t("对话 ID: {0}\n删除后该对话的记录与本地事件日志将被彻底清除", runId),
       confirmText: t("删除对话"),
       danger: true,
       onConfirm: () => handleDeleteRun(runId),
@@ -2073,7 +2073,7 @@ export default function App() {
             }
           />
 
-          <main tabIndex={-1} className={`main${workspaceTerminals.hasDockedTerminal ? " has-docked-terminal" : ""}`}>
+          <main className={`main${workspaceTerminals.hasDockedTerminal ? " has-docked-terminal" : ""}`}>
             {/* 全局悬浮横幅 (居中于工作区主体，排除侧边栏) */}
             <div className="floating-error-banner-container">
               {desktopBackend.isDesktop && modal !== "settings" && desktopBackend.phase === "error" && (

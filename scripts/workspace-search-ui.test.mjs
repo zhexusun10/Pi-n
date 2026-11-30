@@ -358,7 +358,28 @@ test("Cmd+G / Ctrl+G toggles minimalist search, flushes Enter during debounce, a
     await page.keyboard.press("Enter");
     await modal.waitFor({ state: "detached" });
     await page.locator('[data-run-id="run-search-1"].chosen').waitFor();
-    assert.equal(await page.locator("main").evaluate(el => el === document.activeElement), true);
+    // Enter on the default (first) result navigates without focusing the whole
+    // workbench, even briefly during dialog exit, or returning to the search icon.
+    const searchButton = page.getByRole("button", { name: "Search workspace conversations (⌘G / Ctrl+G)" });
+    await searchButton.click();
+    await input.fill("index");
+    await options.first().waitFor();
+    await page.evaluate(() => {
+      window.workbenchFocused = false;
+      document.addEventListener("focusin", event => {
+        if (event.target.matches("main, .workbench")) window.workbenchFocused = true;
+      });
+    });
+    await input.press("Enter");
+    await modal.waitFor({ state: "detached" });
+    await page.locator('[data-run-id="run-search-2"].chosen').waitFor();
+    assert.equal(await page.evaluate(() => window.workbenchFocused), false);
+    assert.equal(await searchButton.evaluate(button => button === document.activeElement), false);
+
+    await searchButton.click();
+    await input.press("Escape");
+    await modal.waitFor({ state: "detached" });
+    assert.ok(await searchButton.evaluate(button => button === document.activeElement));
 
     // Archived conversation is tagged and opens directly on click
     await page.keyboard.press("Meta+g");

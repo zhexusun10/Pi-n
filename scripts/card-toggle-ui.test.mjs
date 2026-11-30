@@ -45,7 +45,7 @@ async function fixture(height = 760, deviceScaleFactor = 1) {
   });
   await context.route("**/api/*", route => route.fulfill({ json: { result: {} } }));
   const page = await context.newPage();
-  await page.goto(`${origin}/__changes?mode=planner&cards=1`, { waitUntil: "networkidle" });
+  await page.goto(`${origin}/__changes?mode=planner&cards=1&settled=1`, { waitUntil: "networkidle" });
   await page.locator(".initial-query-scroll.conversation-ready").waitFor();
   return { page, context };
 }
@@ -65,38 +65,68 @@ test("card interiors and reply text stay aligned at desktop display scaling", as
         const { left, top, right, bottom } = element instanceof SVGElement ? element.getBoundingClientRect() : range.getBoundingClientRect();
         return { left, top, right, bottom };
       });
-      return { rects, opacity: document.querySelector(".activity-summary-header-track")?.style.opacity };
+      const headers = [...document.querySelectorAll(".activity-summary-header-track")];
+      const bodies = [...document.querySelectorAll(".activity-summary-body-track")];
+      return { rects, finalFrame: headers.length > 0 && headers.every(el => el.getBoundingClientRect().height === 0) };
     });
+    // Compare painted glyphs at the same screen coordinates. Matching DOM
+    // rectangles alone misses a shift caused by changing raster layers.
+    const capture = async rects => {
+      const images = [];
+      for (const { left, top, right, bottom } of rects) images.push(await page.screenshot({ clip: {
+        x: Math.floor(left) - 1, y: Math.floor(top) - 1,
+        width: Math.ceil(right) - Math.floor(left) + 2, height: Math.ceil(bottom) - Math.floor(top) + 2,
+      } }));
+      return images;
+    };
     await page.getByTestId("collapse-cards-trigger").evaluate(toggle => toggle.click());
-    let frame;
+    let frame, before;
     const positions = [];
     for (let i = 0; i < 35; i++) {
       await page.clock.runFor(16);
-      frame = await measure();
+      const next = await measure();
+      if (next.rects.length === 0) break;
+      frame = next;
       positions.push(frame.rects.map(rect => rect.left));
-      if (frame.opacity === "0") break;
+      if (frame.finalFrame) before = await capture(frame.rects);
     }
-    assert.equal(frame.opacity, "0", "capture the final track frame before the normal transcript mounts");
+    assert.ok(before, "capture the final track frame before the normal transcript mounts");
     assert.equal(frame.rects.length, 10, "four tool icons and labels, two replies");
-    // Compare painted glyphs at the same screen coordinates. Matching DOM
-    // rectangles alone misses a shift caused by changing raster layers.
-    const clips = frame.rects.map(({ left, top, right, bottom }) => ({
-      x: Math.floor(left) - 1, y: Math.floor(top) - 1,
-      width: Math.ceil(right) - Math.floor(left) + 2, height: Math.ceil(bottom) - Math.floor(top) + 2,
-    }));
-    const capture = async () => {
-      const images = [];
-      for (const clip of clips) images.push(await page.screenshot({ clip }));
-      return images;
-    };
-    const before = await capture();
     await page.clock.runFor(180);
     const settled = await measure();
-    assert.equal(settled.opacity, undefined);
+    assert.equal(settled.finalFrame, false);
     assert.deepEqual(frame.rects, settled.rects);
     for (const xs of positions) assert.deepEqual(xs, settled.rects.map(rect => rect.left));
-    const after = await capture();
+    const after = await capture(settled.rects);
     assert.ok(before.every((image, index) => image.equals(after[index])), "card interiors and replies must paint at identical pixels across the handoff");
+  } finally { await context.close(); }
+});
+
+test("summary label and icon paint in place during both footer toggles at fractional DPI", async () => {
+  const { page, context } = await fixture(900, 1.25);
+  try {
+    await page.setViewportSize({ width: 1281, height: 900 });
+    await page.getByRole("separator").first().press("Enter");
+    await page.locator(".graph-pane").waitFor({ state: "detached" });
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 400));
+    const header = page.getByTestId("activity-summary-trigger").first();
+    const { x, y, width } = await header.boundingBox();
+    // Compare a slice that remains visible as the track clips vertically.
+    const clip = { x: Math.floor(x), y: Math.ceil(y + 7), width: Math.floor(width), height: 6 };
+    const settled = await page.screenshot({ clip });
+    for (const expanding of [true, false]) {
+      await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+      const track = page.locator(".activity-summary-header-track").first();
+      for (let i = 0; i < 30; i++) {
+        await page.clock.runFor(16);
+        const height = (await track.boundingBox())?.height;
+        if (height >= 15 && height <= 23) break;
+        assert.ok(i < 29, "sample a partially clipped header");
+      }
+      assert.ok(settled.equals(await page.screenshot({ clip })), `summary ink shifted during ${expanding ? "expand" : "collapse"}`);
+      await page.clock.runFor(400);
+    }
   } finally { await context.close(); }
 });
 
@@ -115,10 +145,10 @@ test("the last visible cards hold their position through the end of a virtualize
       frames.push(await page.evaluate(() => {
         const track = document.querySelector(".activity-summary-header-track");
         const cards = [...document.querySelectorAll(".tool-call-card")].slice(-3);
-        return { phase: track ? track.style.opacity : "idle", tops: cards.map(card => card.getBoundingClientRect().top) };
+        return { phase: track ? track.getBoundingClientRect().height : "idle", tops: cards.map(card => card.getBoundingClientRect().top) };
       }));
     }
-    const lastAnimated = frames.findIndex(frame => frame.phase === "0");
+    const lastAnimated = frames.findLastIndex(frame => frame.phase === 0);
     assert.ok(lastAnimated >= 0 && frames.at(-1).phase === "idle");
     const { tops } = frames[lastAnimated];
     assert.equal(tops.length, 3);
@@ -211,6 +241,31 @@ test("streaming updates do not move the footer during global card expansion and 
         return tops;
       });
       assert.ok(samples.every(top => top === samples[0]), JSON.stringify(samples));
+    }
+  } finally { await context.close(); }
+});
+
+test("the global cards toggle applies immediately for the text-summary-streaming-text layout", async () => {
+  const { page, context } = await fixture(660, 1.25);
+  try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems([
+      { id: "text_upper", type: "text", role: "assistant", content: `Reply above the activity strip. ${"Preserve this visible context. ".repeat(12)}`, status: "success" },
+      { id: "tool_middle_1", type: "tool_call", toolName: "bash", args: { command: "echo first" }, result: "first result\\n".repeat(15), status: "success" },
+      { id: "tool_middle_2", type: "tool_call", toolName: "bash", args: { command: "echo second" }, result: "second result\\n".repeat(15), status: "success" },
+      { id: "text_lower", type: "text", role: "assistant", content: "Streaming final reply below the activity strip.", status: "running" },
+    ]));
+    await page.locator('[data-transcript-id="text_lower"]').waitFor();
+    const toggle = page.getByTestId("collapse-cards-trigger");
+    for (const collapsed of [false, true]) {
+      await toggle.click();
+      await page.waitForFunction(expected => document.querySelector('[data-testid="collapse-cards-trigger"]')
+        ?.getAttribute("aria-pressed") === String(expected), collapsed);
+      assert.equal(await page.locator('.activity-summary-row[data-transition]').count(), 0,
+        "a streaming layout changes immediately rather than animating heights and shaking adjacent text");
+      assert.equal(await page.locator('[data-transcript-id="text_upper"]').count(), 1);
+      assert.equal(await page.locator('[data-transcript-id="text_lower"]').count(), 1);
+      if (collapsed) assert.equal(await page.getByTestId("activity-summary-row").count(), 1);
+      else assert.equal(await page.getByTestId("activity-summary-row").count(), 0);
     }
   } finally { await context.close(); }
 });

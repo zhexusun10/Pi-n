@@ -23,12 +23,13 @@ export function useDialogFocus<T extends HTMLElement>({
   open,
   onClose,
   initialFocus,
-  returnFocusRef,
+  restoreOpenerRef,
 }: {
   open: boolean;
   onClose: (() => void) | null;
   initialFocus?: string;
-  returnFocusRef?: RefObject<HTMLElement | null>;
+  /** Navigation may replace the opener rather than dismiss back to it. */
+  restoreOpenerRef?: RefObject<boolean>;
 }) {
   const dialogRef = useRef<T>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -102,15 +103,14 @@ export function useDialogFocus<T extends HTMLElement>({
       if (!wasTop) return;
       queueMicrotask(() => {
         const parent = topScope();
-        const target = returnFocusRef?.current ?? opener;
-        if (target && canFocus(target) && (!parent || parent.element.contains(target))) {
-          target.focus({ preventScroll: true });
+        if (restoreOpenerRef?.current !== false && opener && canFocus(opener) && (!parent || parent.element.contains(opener))) {
+          opener.focus({ preventScroll: true });
         } else {
           parent?.focus();
         }
       });
     };
-  }, [open, isPresent, initialFocus, returnFocusRef]);
+  }, [open, isPresent, initialFocus, restoreOpenerRef]);
 
   return dialogRef;
 }

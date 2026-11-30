@@ -1019,6 +1019,8 @@ export function useConversationViewport({
     }
   }, [cardsTransition, releaseCardsScrollSuppression]);
   const effectiveCardsCollapsed = cardsCollapsed || cardsTransition === "expanding";
+  const hasStreamingOutput = state.phase === "running" || isPlanning || execution?.status === "running" ||
+    foregroundExecution?.status === "running" || plannerStream.items.some(item => item.status === "running");
   const toggleCardsCollapsed = useCallback((event?: React.MouseEvent<HTMLButtonElement>) => {
     const clickedTrigger = event?.currentTarget ?? null;
     const nextCollapsed = !cardsCollapsed;
@@ -1044,7 +1046,7 @@ export function useConversationViewport({
         clearTimeout(cardsTransitionTimerRef.current);
         cardsTransitionTimerRef.current = null;
       }
-      if (!reduceMotion) {
+      if (!reduceMotion && !hasStreamingOutput) {
         suppressAutoScrollRef.current = true;
         cardsSuppressingScrollRef.current = true;
         const finish = () => {
@@ -1075,7 +1077,7 @@ export function useConversationViewport({
       }
     }
     commitToggle();
-  }, [cardsCollapsed, reduceMotion, releaseCardsScrollSuppression, setUserScrolledUp, shouldFollowOutput]);
+  }, [cardsCollapsed, hasStreamingOutput, reduceMotion, releaseCardsScrollSuppression, setUserScrolledUp, shouldFollowOutput]);
 
   return {
     loadingExecutionIds, followSubmittedMessage, chatScrollRef, conversationPaneRef, captureInstantPaneAnchor, handleChatScroll,

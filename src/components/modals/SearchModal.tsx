@@ -43,9 +43,9 @@ export function SearchModal({
   const requestSeqRef = useRef(0);
   const debounceTimerRef = useRef<number | null>(null);
   const activeControllerRef = useRef<AbortController | null>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const restoreOpenerRef = useRef(true);
   const dialogRef = useDialogFocus<HTMLElement>({
-    returnFocusRef,
+    restoreOpenerRef,
     open: true,
     onClose,
     initialFocus: ".workspace-search-input",
@@ -155,7 +155,9 @@ export function SearchModal({
 
   const handleSelect = useCallback(
     (match: ConversationSearchMatch) => {
-      returnFocusRef.current = document.querySelector("main");
+      // Opening a result is navigation, not a dismissal back to Search.
+      // Let focus leave with the dialog instead of focusing the whole workbench.
+      restoreOpenerRef.current = false;
       onSelectMatch(match);
       onClose();
     },

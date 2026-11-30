@@ -98,7 +98,6 @@ type ActiveTransitionRow = {
   lastBodyHeight: number;
   startHeaderHeight: number;
   startBodyHeight: number;
-  startHeaderOpacity: number;
 };
 
 const pendingTransitionRows = new Set<PendingTransitionRow>();
@@ -153,7 +152,6 @@ function applyRowAt(row: ActiveTransitionRow, eased: number, roundHeight = round
         row.headerTrack.style.height = `${row.headerHeight}px`;
         row.lastHeaderHeight = row.headerHeight;
       }
-      row.headerTrack.style.opacity = "1";
     }
     if (!row.keepBodyOpen) {
       if (row.lastBodyHeight !== 0) {
@@ -166,7 +164,6 @@ function applyRowAt(row: ActiveTransitionRow, eased: number, roundHeight = round
 
   const headerTarget = row.collapsing ? row.headerHeight : 0;
   const bodyTarget = row.collapsing ? 0 : row.bodyHeight;
-  const headerRatio = row.startHeaderOpacity + ((row.collapsing ? 1 : 0) - row.startHeaderOpacity) * eased;
   const headerHeight = row.startHeaderHeight + (headerTarget - row.startHeaderHeight) * eased;
   const bodyHeight = row.startBodyHeight + (bodyTarget - row.startBodyHeight) * eased;
   const applyHeader = () => {
@@ -176,7 +173,6 @@ function applyRowAt(row: ActiveTransitionRow, eased: number, roundHeight = round
       row.headerTrack.style.height = `${height}px`;
       row.lastHeaderHeight = height;
     }
-    row.headerTrack.style.opacity = `${headerRatio}`;
   };
   const applyBody = () => {
     if (row.keepBodyOpen) return;
@@ -434,7 +430,7 @@ function flushPendingTransitionRows(syncAnchor = true) {
     }
   }
 
-  // Pass 2 (WRITE ONLY): apply initial frame heights/opacities for every row together.
+  // Pass 2 (WRITE ONLY): apply initial frame heights for every row together.
   const initialEased = lastAppliedEased;
   for (const item of measured) {
     const previous = previousTransitionRows.get(item.entry.bodyTrack);
@@ -470,11 +466,9 @@ function flushPendingTransitionRows(syncAnchor = true) {
       // continue from it instead of snapping to the opposite endpoint.
       startHeaderHeight: parseFloat(item.entry.headerTrack?.style.height ?? "") || 0,
       startBodyHeight: parseFloat(item.entry.bodyTrack.style.height) || 0,
-      startHeaderOpacity: parseFloat(item.entry.headerTrack?.style.opacity ?? ""),
     };
     if (!item.entry.headerTrack?.style.height) active.startHeaderHeight = active.collapsing ? 0 : active.headerHeight;
     if (!item.entry.bodyTrack.style.height) active.startBodyHeight = active.collapsing ? active.bodyHeight : 0;
-    if (!Number.isFinite(active.startHeaderOpacity)) active.startHeaderOpacity = active.collapsing ? 0 : 1;
     if (active.bottomAlign && !active.keepBodyOpen) {
       active.bodyTrack.style.display = "flex";
       active.bodyTrack.style.flexDirection = "column";
@@ -654,7 +648,13 @@ export function beginCardsTransitionAnchor(
     // own auto-scroll is suppressed. Compensate synchronously before paint so
     // the anchored footer/trigger never drops for a frame and snaps back.
     const observer = typeof ResizeObserver === "function"
-      ? new ResizeObserver(() => syncTransitionAnchorScroll(true))
+      ? new ResizeObserver(() => {
+        // The animation clock already updates a bottom-pinned scroll position
+        // once per frame. A second ResizeObserver writer can run before/after
+        // that frame and alternate between two scrollHeight snapshots, making
+        // text around a summary row visibly shake while output streams.
+        if (!activeTransitionAnchor?.pinToBottom) syncTransitionAnchorScroll(true);
+      })
       : null;
     if (observer) {
       observer.observe(scroller);
@@ -953,7 +953,6 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
     if (!isGlobalTransition) {
       if (headerTrack) {
         headerTrack.style.height = "";
-        headerTrack.style.opacity = "";
       }
       if (bodyTrack) {
         bodyTrack.style.height = "";
@@ -1053,7 +1052,9 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
         ref={headerTrackRef}
         className={isGlobalTransition ? "activity-summary-header-track" : undefined}
         style={isGlobalTransition
-          ? { width: "100%", minWidth: 0, overflow: "hidden", contain: "layout style", pointerEvents: "none" }
+          // Clip without fading or promoting the summary to a different raster
+          // layer: its label and icon must keep their settled pixel origin.
+          ? { width: "100%", minWidth: 0, overflow: "clip", pointerEvents: "none" }
           : { width: "100%", minWidth: 0 }}
       >
         <div

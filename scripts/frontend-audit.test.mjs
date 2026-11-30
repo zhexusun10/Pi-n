@@ -2540,6 +2540,12 @@ test("focusing an older reasoning card keeps keyboard navigation in place during
     const header = page.locator(".thinking-card-header");
     await page.waitForTimeout(300);
     await header.evaluate(el => el.focus({ preventScroll: true }));
+    const focusStyle = await header.evaluate(el => {
+      const style = getComputedStyle(el);
+      return { outlineStyle: style.outlineStyle, outlineOffset: style.outlineOffset };
+    });
+    assert.deepEqual(focusStyle, { outlineStyle: "solid", outlineOffset: "-2px" },
+      "collapsed card focus outlines must stay inside the clipped card");
     await page.waitForTimeout(80);
     await page.evaluate(() => window.audit.appendToolEvents([{
       type: "message_update", assistantMessageEvent: { type: "text_delta", delta: " FOCUS_WITHOUT_SCROLL" },
