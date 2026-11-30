@@ -472,3 +472,15 @@ test('ApiRequestError stringifies with standard Error prefix so UI error localiz
   assert.equal(err.name, 'ApiRequestError');
   assert.equal(String(err), 'Error: Catalog refresh unavailable');
 });
+
+test('metadata-only deltas reuse the immutable event history', () => {
+  const base = { ...emptySnapshot, runId: 'metadata-only',
+    events: [{ sequence: 1, timestamp: 1, type: 'started' }] };
+  Object.freeze(base.events[0]); Object.freeze(base.events); Object.freeze(base);
+  const next = applySnapshotDelta(base, 'v1', 'v2', {
+    baseVersion: 'v1', version: 'v2', set: { title: 'Renamed' }, removed: [], afterSequence: 1, events: [],
+  });
+  assert.equal(next.title, 'Renamed');
+  assert.equal(next.events, base.events);
+  assert.equal(next.graph, base.graph);
+});
