@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep card expansion animated during live output, preserving the transition anchor while streaming text or tool output changes the transcript. Freeze the collapsing summary projection for the short transition window and hide fully collapsed tracks unconditionally so clipped card contents cannot paint at the viewport edge. Final card positions and shadows stay stable when the animated summary rows hand off to ordinary cards.
 - Handle an empty Planner stream when checking for live output, restoring the frontend language-rendering CI checks.
 - Preserve card shadows throughout the footer Expand/Collapse animation without changing transcript layout; fully collapsed tracks stay hidden so shadow overflow cannot reveal card fragments.
 - Keep the stop icon centred in the composer's expanded right-side hit target, and use the error colour on hover without shifting the glyph.

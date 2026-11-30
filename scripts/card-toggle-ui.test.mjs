@@ -247,7 +247,7 @@ test("streaming updates do not move the footer during global card expansion and 
   } finally { await context.close(); }
 });
 
-test("the global cards toggle applies immediately for the text-summary-streaming-text layout", async () => {
+test("the global cards toggle animates through the text-summary-streaming-text layout", async () => {
   const { page, context } = await fixture(660, 1.25);
   try {
     await page.evaluate(() => window.changesAudit.setPlannerItems([
@@ -259,11 +259,32 @@ test("the global cards toggle applies immediately for the text-summary-streaming
     await page.locator('[data-transcript-id="text_lower"]').waitFor();
     const toggle = page.getByTestId("collapse-cards-trigger");
     for (const collapsed of [false, true]) {
-      await toggle.click();
+      const samples = await toggle.evaluate(async toggle => {
+        const upper = document.querySelector('[data-transcript-id="text_upper"]');
+        const lower = document.querySelector('[data-transcript-id="text_lower"]');
+        const frames = [];
+        toggle.click();
+        const start = performance.now();
+        do {
+          await new Promise(requestAnimationFrame);
+          frames.push({
+            upper: upper.getBoundingClientRect().top,
+            lower: lower.getBoundingClientRect().top,
+            transitioning: Boolean(document.querySelector('.activity-summary-row[data-transition]')),
+          });
+        } while (performance.now() - start < 420);
+        return frames;
+      });
+      assert.ok(samples.some(frame => frame.transitioning), "streaming output must keep the card transition visible");
+      for (const key of ["upper", "lower"]) {
+        const positions = samples.map(frame => frame[key]);
+        const direction = Math.sign(positions.at(-1) - positions[0]);
+        assert.ok(positions.slice(1).every((position, index) => direction
+          ? (position - positions[index]) * direction >= 0
+          : position === positions[index]), `${key} moved in both directions: ${JSON.stringify(positions)}`);
+      }
       await page.waitForFunction(expected => document.querySelector('[data-testid="collapse-cards-trigger"]')
         ?.getAttribute("aria-pressed") === String(expected), collapsed);
-      assert.equal(await page.locator('.activity-summary-row[data-transition]').count(), 0,
-        "a streaming layout changes immediately rather than animating heights and shaking adjacent text");
       assert.equal(await page.locator('[data-transcript-id="text_upper"]').count(), 1);
       assert.equal(await page.locator('[data-transcript-id="text_lower"]').count(), 1);
       if (collapsed) assert.equal(await page.getByTestId("activity-summary-row").count(), 1);
@@ -318,10 +339,19 @@ test("expanded card shadows paint before the transition hands off to ordinary ro
       assert.ok(i < 34, "reach the final animation frame");
     }
     const rect = await page.locator(".tool-call-card").last().boundingBox();
+    const animatedBoxes = await page.locator(".tool-call-card").evaluateAll(cards => cards.slice(-4).map(card => {
+      const box = card.getBoundingClientRect();
+      return { top: box.top, bottom: box.bottom };
+    }));
     const clip = { x: Math.ceil(rect.x + 20), y: Math.ceil(rect.y + rect.height), width: 100, height: 8 };
     const animated = await page.screenshot({ clip });
     await page.clock.runFor(180);
     const settled = await page.screenshot({ clip });
+    const settledBoxes = await page.locator(".tool-call-card").evaluateAll(cards => cards.slice(-4).map(card => {
+      const box = card.getBoundingClientRect();
+      return { top: box.top, bottom: box.bottom };
+    }));
+    assert.deepEqual(settledBoxes, animatedBoxes, "expanded cards must keep their final painted positions at handoff");
     assert.ok(animated.equals(settled), "the last card's bottom shadow must not pop in after expansion");
   } finally { await context.close(); }
 });

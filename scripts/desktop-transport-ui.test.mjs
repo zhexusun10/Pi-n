@@ -557,6 +557,31 @@ test("Windows startup stops retrying persistent window IPC failures without unha
   }
 });
 
+test("Windows layout focus does not leave a full-workbench frame after Enter", async () => {
+  const { context, page, pageErrors } = await setupContext({
+    tauriMode: true,
+    platformOverride: { platform: "Win32", uaPlatform: "Windows", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+  });
+  try {
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => window.__TEST_EVENT_SOURCES__.some(es => es.readyState === 1));
+    await page.locator('[data-run-id="run-desktop-1"]').first().click();
+    await page.locator(".initial-query-scroll").waitFor();
+    const scroll = page.locator(".initial-query-scroll");
+    await scroll.evaluate(element => {
+      element.tabIndex = -1;
+      element.focus();
+    });
+    await page.keyboard.press("Enter");
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), "BODY");
+    assert.equal(await page.locator(".main").evaluate(element => getComputedStyle(element).outlineStyle), "none");
+    assert.equal(await page.locator(".workbench").evaluate(element => getComputedStyle(element).outlineStyle), "none");
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await context.close();
+  }
+});
+
 test("Tauri mode surfaces closed backend feedback with Retry recovery and reconnects SSE to a rotated backend URL", async () => {
   const firstOrigin = "http://127.0.0.1:45124";
   const rotatedOrigin = "http://127.0.0.1:45125";

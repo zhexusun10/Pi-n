@@ -154,11 +154,9 @@ function applyRowAt(row: ActiveTransitionRow, eased: number, roundHeight = round
       }
     }
     if (!row.keepBodyOpen) {
-      if (row.lastBodyHeight !== 0) {
-        row.bodyTrack.style.height = "0px";
-        row.bodyTrack.style.visibility = "hidden";
-        row.lastBodyHeight = 0;
-      }
+      row.bodyTrack.style.height = "0px";
+      row.bodyTrack.style.visibility = "hidden";
+      row.lastBodyHeight = 0;
     }
     return;
   }
@@ -180,9 +178,9 @@ function applyRowAt(row: ActiveTransitionRow, eased: number, roundHeight = round
     const height = trackHeight(bodyHeight, row.startBodyHeight);
     if (height !== row.lastBodyHeight) {
       row.bodyTrack.style.height = `${height}px`;
-      row.bodyTrack.style.visibility = height > 0 ? "" : "hidden";
       row.lastBodyHeight = height;
     }
+    row.bodyTrack.style.visibility = height > 0 ? "" : "hidden";
   };
   if (fromBottom) {
     applyBody();
@@ -925,12 +923,26 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
   const reduceMotion = useReducedMotion();
   const [localExpanded, setLocalExpanded] = useState(false);
   const [childExpanded, setChildExpanded] = useState<Map<string, boolean>>(() => new Map());
+  const collapseSnapshotRef = useRef<{ items: readonly TranscriptItem[]; summaryOpen?: boolean } | null>(null);
+  const collapseSnapshotPhaseRef = useRef<CardsTransitionPhase>("idle");
+  if (transitionPhase === "collapsing" && collapseSnapshotPhaseRef.current !== "collapsing") {
+    collapseSnapshotRef.current = { items: item.summaryItems ?? [], summaryOpen: item.summaryOpen };
+    collapseSnapshotPhaseRef.current = "collapsing";
+  }
+  const transitionSnapshot = transitionPhase === "collapsing" ? collapseSnapshotRef.current : null;
+  useLayoutEffect(() => {
+    if (transitionPhase !== "collapsing") {
+      collapseSnapshotRef.current = null;
+      collapseSnapshotPhaseRef.current = transitionPhase;
+    }
+  }, [transitionPhase]);
   const isExpanded = expanded ?? localExpanded;
 
-  const items = item.summaryItems ?? [];
+  const items = transitionSnapshot?.items ?? item.summaryItems ?? [];
+  const summaryOpen = transitionSnapshot?.summaryOpen ?? item.summaryOpen;
   const summary = useMemo(
-    () => summarizeActivityGroup(items, undefined, { isOpen: item.summaryOpen }),
-    [items, item.summaryOpen],
+    () => summarizeActivityGroup(items, undefined, { isOpen: summaryOpen }),
+    [items, summaryOpen],
   );
   const isGlobalTransition = !reduceMotion && (transitionPhase === "collapsing" || transitionPhase === "expanding");
   const isCollapsingTransition = transitionPhase === "collapsing";

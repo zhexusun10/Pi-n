@@ -324,6 +324,27 @@
   min-height: 0;
 }
 
+/* WebView2 can use a clicked scroll surface as the focus host. Layout
+   containers must not receive a browser focus frame. */
+.main:focus,
+.main:focus-visible,
+.main-view-stage:focus,
+.main-view-stage:focus-visible,
+.workspace-view-wrapper:focus,
+.workspace-view-wrapper:focus-visible,
+.workbench:focus,
+.workbench:focus-visible,
+.initial-query-scroll:focus,
+.initial-query-scroll:focus-visible {
+  outline: 0 !important;
+  -webkit-focus-ring-color: transparent;
+}
+
+.initial-query-scroll:focus,
+.initial-query-scroll:focus-visible {
+  box-shadow: none;
+}
+
 .initial-query-scroll::after {
   content: "";
   display: block;

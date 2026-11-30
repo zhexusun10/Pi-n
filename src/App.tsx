@@ -1,5 +1,5 @@
 import { t, localizeError } from "./i18n";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { AlertTriangle, X } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -106,6 +106,21 @@ function snapshotModelConfig(snapshot: Snapshot | null | undefined, repository: 
     thinkingLevel: config.thinkingLevel,
     roleModels: config.roleModels,
   };
+}
+
+const layoutFocusContainerSelector = ".main, .main-view-stage, .workspace-view-wrapper, .workbench, .initial-query-scroll";
+
+function handleLayoutEnterKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+  if (event.key !== "Enter" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  if (target.closest("button, input, textarea, select, a[href], [contenteditable='true']")) return;
+  if (!target.closest(layoutFocusContainerSelector)) return;
+  // WebView2 can promote a clicked scroll surface to the layout focus host.
+  // Enter has no action there, and leaving that focus active paints a frame
+  // around the whole workspace in the native client.
+  event.preventDefault();
+  (document.activeElement instanceof HTMLElement ? document.activeElement : target).blur();
 }
 
 export default function App() {
@@ -2073,7 +2088,10 @@ export default function App() {
             }
           />
 
-          <main className={`main${workspaceTerminals.hasDockedTerminal ? " has-docked-terminal" : ""}`}>
+          <main
+            className={`main${workspaceTerminals.hasDockedTerminal ? " has-docked-terminal" : ""}`}
+            onKeyDownCapture={handleLayoutEnterKeyDown}
+          >
             {/* 全局悬浮横幅 (居中于工作区主体，排除侧边栏) */}
             <div className="floating-error-banner-container">
               {desktopBackend.isDesktop && modal !== "settings" && desktopBackend.phase === "error" && (
