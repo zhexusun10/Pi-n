@@ -156,6 +156,7 @@ function applyRowAt(row: ActiveTransitionRow, eased: number, roundHeight = round
     if (!row.keepBodyOpen) {
       if (row.lastBodyHeight !== 0) {
         row.bodyTrack.style.height = "0px";
+        row.bodyTrack.style.visibility = "hidden";
         row.lastBodyHeight = 0;
       }
     }
@@ -179,6 +180,7 @@ function applyRowAt(row: ActiveTransitionRow, eased: number, roundHeight = round
     const height = trackHeight(bodyHeight, row.startBodyHeight);
     if (height !== row.lastBodyHeight) {
       row.bodyTrack.style.height = `${height}px`;
+      row.bodyTrack.style.visibility = height > 0 ? "" : "hidden";
       row.lastBodyHeight = height;
     }
   };
@@ -480,6 +482,7 @@ function flushPendingTransitionRows(syncAnchor = true) {
     }
     if (active.keepBodyOpen) {
       active.bodyTrack.style.height = "";
+      active.bodyTrack.style.visibility = "";
     }
     applyRowAt(active, initialEased);
     item.entry.active = active;
@@ -811,6 +814,7 @@ export function NoticeTransitionRow({ transitionPhase = "idle", ...props }: Reac
     return () => {
       unregister();
       bodyTrack.style.height = "";
+      bodyTrack.style.visibility = "";
       bodyTrack.style.display = "";
       bodyTrack.style.flexDirection = "";
       bodyTrack.style.justifyContent = "";
@@ -956,6 +960,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
       }
       if (bodyTrack) {
         bodyTrack.style.height = "";
+        bodyTrack.style.visibility = "";
         bodyTrack.style.display = "";
         bodyTrack.style.flexDirection = "";
         bodyTrack.style.justifyContent = "";
@@ -1075,7 +1080,9 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
         style={isGlobalTransition
           // Clip the already-laid-out cards. Fading the entire track rasterizes
           // its glyphs on a separate pixel grid during the reveal at fractional DPI.
-          ? { width: "100%", minWidth: 0, overflow: "clip" }
+          // Keep the card shadow inside the reveal's paint bounds without
+          // adding layout height (which would shift neighbouring replies).
+          ? { width: "100%", minWidth: 0, overflow: "clip", overflowClipMargin: "6px" }
           : { width: "100%", minWidth: 0 }}
       >
         <div ref={bodyInnerRef} style={{ width: "100%", minWidth: 0, flexShrink: 0 }}>

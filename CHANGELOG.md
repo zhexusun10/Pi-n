@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Handle an empty Planner stream when checking for live output, restoring the frontend language-rendering CI checks.
+- Preserve card shadows throughout the footer Expand/Collapse animation without changing transcript layout; fully collapsed tracks stay hidden so shadow overflow cannot reveal card fragments.
 - Keep the stop icon centred in the composer's expanded right-side hit target, and use the error colour on hover without shifting the glyph.
 - Stop card-transition/scroll-anchor competition during live output: while a Run is streaming, the global Expand/Collapse cards toggle applies immediately instead of animating heights against the moving transcript; the ResizeObserver no longer writes a second bottom scroll position alongside the animation frame. This targets the especially visible text → summary strip → streaming text layout (`src/components/views/workbench/useConversationViewport.ts`, `src/components/ActivitySummaryRow.tsx`, `scripts/card-toggle-ui.test.mjs`).
 - Opening a workspace search result with Enter no longer focuses the entire Workbench or draws a frame around it; dismissing search with Escape still restores the previous focus.
