@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.15] - 2026-12-02
+
 ### Changed
 
 - Lighten the blue theme’s user message and active sidebar card outlines.
@@ -17,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Stop rendering the `NodeErrorPanel` ("执行失败 / 复制错误") banner for user-paused nodes (`status === "paused"`) in both Graph and Direct (serial) conversation views, while keeping the backend pause classification intact for resuming (`src/components/views/GraphWorkbench.tsx`, `src/components/views/workbench/ExecutionRecord.tsx`, `src/styles-workbench.css`).
-- Fix embedded workspace terminal block-character alignment and box-drawing gaps (such as the Pi half-block startup logo and horizontal dividers) without introducing WebGL resize flicker: prioritize `"Cascadia Mono"` / `"SF Mono"` in the terminal font stack and set integer `fontSize: 13` with `lineHeight: 1.0` (`src/components/terminal/XtermSurface.tsx`).
+- Fix embedded workspace terminal block-character alignment (such as the Pi half-block startup logo) and make maximize/restore transitions smoother: set integer `fontSize: 13` with `lineHeight: 1.0` on the native DOM renderer, pre-fit the terminal grid once at maximize start so PTY/ConPTY redraws overlap with the expand animation instead of snapping afterward, isolate xterm layout/paint with `contain: layout paint style`, and skip `ResizeObserver` fit scheduling during card height animations (`src/components/terminal/XtermSurface.tsx`, `src/components/terminal/WorkspaceTerminalHost.tsx`, `src/components/terminal/workspace-terminal.css`).
 - Pin `minimatch` to `11.0.10` in the root package overrides and Pi dependency profile (`GHSA-cf2h-pxjq-68xw`, `GHSA-c859-jr93-m5j4`, `GHSA-hqmv-qgp3-jx75`) and update locked `ws` to `8.23.1` in `engine/pi-dependencies` (`GHSA-37g9-w4hg-h9qr`) so the `pi:setup` and `npm audit` gates pass (`package.json`, `package-lock.json`, `scripts/pi-dependencies.mjs`, `engine/pi-dependencies/package.json`, `engine/pi-dependencies/package-lock.json`).
 - Fix browser/CLI (`npm run dev` / `npm start`) startup and Direct-mode error visibility when targeting the Pi^n checkout itself:
   - Default `workspace::data_root()` (when `PI_N_DATA_DIR` is unset) to an external OS user-data directory (`%APPDATA%\Pi-n\data` on Windows, `~/Library/Application Support/Pi-n/data` on macOS, `${XDG_DATA_HOME:-~/.local/share}/pi-n/data` on Linux) instead of `<installation_root>/.pi-n`, keeping runtime data outside the source checkout and separate from both caches and the desktop app's `io.github.zhexusun10.pi-n/data` lock (`backend/src/workspace.rs`, `docs/architecture/storage.md`, `docs/user-guide.md`, `.env.example`, `scripts/package-release.mjs`, `scripts/release-launchers.test.mjs`).
@@ -1533,7 +1535,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.14...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.15...HEAD
+[2.0.15]: https://github.com/zhexusun10/pi-n/compare/v2.0.14...v2.0.15
 [2.0.14]: https://github.com/zhexusun10/pi-n/compare/v2.0.13...v2.0.14
 [2.0.13]: https://github.com/zhexusun10/pi-n/compare/v2.0.12...v2.0.13
 [2.0.12]: https://github.com/zhexusun10/pi-n/compare/v2.0.11...v2.0.12

@@ -11,6 +11,7 @@ interface XtermSurfaceProps {
   visible: boolean;
   animating: boolean;
   focusNonce: number;
+  fitHandleRef?: React.MutableRefObject<(() => void) | null>;
   onData: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
   attachOutputListener: (instanceId: number, listener: (chunk: Uint8Array) => void) => () => void;
@@ -47,6 +48,7 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
   visible,
   animating,
   focusNonce,
+  fitHandleRef,
   onData,
   onResize,
   attachOutputListener,
@@ -54,6 +56,8 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<XtermTerminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const fitEnabledRef = useRef(visible && !animating);
   // Keep the screen/PTY grid stable while its enclosing card is clipped or
   // expanded. Fitting each animation frame clears/reflows xterm repeatedly and
@@ -71,11 +75,12 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
   const conptyRef = useRef(conpty);
   conptyRef.current = conpty;
 
-  const fitAndNotify = useRef(() => {
+  const fitAndNotify = useRef((force = false) => {
     const host = hostRef.current;
     const term = terminalRef.current;
     const fitAddon = fitAddonRef.current;
-    if (!host || !term || !fitAddon || !fitEnabledRef.current) return;
+    if (!host || !term || !fitAddon) return;
+    if (force ? !visibleRef.current : !fitEnabledRef.current) return;
     const rect = host.getBoundingClientRect();
     if (rect.width < 24 || rect.height < 24) return;
     try {
@@ -92,6 +97,14 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
     }
   });
 
+  useLayoutEffect(() => {
+    if (!fitHandleRef) return;
+    fitHandleRef.current = () => fitAndNotify.current(true);
+    return () => {
+      fitHandleRef.current = null;
+    };
+  }, [fitHandleRef]);
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -99,12 +112,11 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
     const term = new XtermTerminal({
       cursorBlink: true,
       cursorStyle: "bar",
-      // Prefer fonts with exact block-element and box-drawing metrics (Cascadia Mono
-      // on Windows, SF Mono / Menlo on macOS) and lineHeight: 1.0 so half-block logos
-      // and horizontal dividers align flush across rows in the DOM renderer without
-      // WebGL resize/compositor flicker.
+      // Integer fontSize with lineHeight: 1.0 keeps half-block logos (such as Pi's)
+      // aligned across rows in the lightweight native DOM renderer without WebGL
+      // flicker or variable-font layout overhead.
       fontFamily:
-        '"Cascadia Mono", "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, ui-monospace, "Liberation Mono", "Courier New", monospace',
+        'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
       fontSize: 13,
       lineHeight: 1.0,
       letterSpacing: 0,
@@ -166,6 +178,7 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
     const resizeObserver =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
+            if (!fitEnabledRef.current) return;
             scheduleFit();
           })
         : null;
@@ -194,11 +207,8 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
 
   useEffect(() => {
     if (!visible || animating) return;
-    const rafId = requestAnimationFrame(() => {
-      fitAndNotify.current();
-      terminalRef.current?.focus();
-    });
-    return () => cancelAnimationFrame(rafId);
+    fitAndNotify.current();
+    terminalRef.current?.focus();
   }, [visible, animating, focusNonce]);
 
   return (

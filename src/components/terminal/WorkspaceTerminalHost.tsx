@@ -71,6 +71,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
   }) => {
     const dockRef = useRef<HTMLElement | null>(null);
     const cardRef = useRef<HTMLDivElement | null>(null);
+    const fitHandleRef = useRef<(() => void) | null>(null);
     const dockAnimRef = useRef<Animation | null>(null);
     const cardAnimRef = useRef<Animation | null>(null);
     const lastCardHeightRef = useRef<number>(Math.max(150, entry.height - 10));
@@ -248,7 +249,14 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
       if (prev && entry.mode !== prev.mode) {
         const toHeight = cardEl.getBoundingClientRect().height;
         if (Math.abs(toHeight - fromCardHeight) > 1) {
-          if (entry.mode === "open") dockEl.classList.add("is-restoring-from-max");
+          if (entry.mode === "maximized") {
+            // Pre-fit once to the settled maximized grid before starting the
+            // expand animation so the PTY/ConPTY repaints in parallel with the
+            // card expanding instead of showing blank space then snapping after.
+            fitHandleRef.current?.();
+          } else if (entry.mode === "open") {
+            dockEl.classList.add("is-restoring-from-max");
+          }
           cardEl.style.flex = "0 0 auto";
           setAnimating(true);
           const animation = cardEl.animate(
@@ -396,6 +404,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
                 visible={isInteractive}
                 animating={animating}
                 focusNonce={focusNonce}
+                fitHandleRef={fitHandleRef}
                 onData={(data) => onWriteInput(entry.key, data)}
                 onResize={(cols, rows) => onResize(entry.key, cols, rows)}
                 attachOutputListener={attachOutputListener}
