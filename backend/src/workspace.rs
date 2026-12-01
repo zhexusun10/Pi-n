@@ -2703,6 +2703,19 @@ pub(crate) fn git_bytes(
 
 /// Git reports patch-check diagnostics with exit 2; all other failures remain
 /// infrastructure errors, rather than instructions for an agent to bypass Git.
+fn run_patch_check(cwd: &Path, args: &[&str]) -> Result<Option<String>, String> {
+    let (output, code) = run_git_bytes_allowing(cwd, args, None, None, false, &[2])?;
+    if code == Some(2) {
+        let diagnostic = String::from_utf8_lossy(&output).trim().to_string();
+        if diagnostic.is_empty() {
+            return Err("Git patch check failed without diagnostics".into());
+        }
+        Ok(Some(diagnostic))
+    } else {
+        Ok(None)
+    }
+}
+
 pub(crate) fn check_staged_patch(cwd: &Path, paths: &[String]) -> Result<Option<String>, String> {
     let mut args = vec![
         "--literal-pathspecs",
@@ -2714,16 +2727,27 @@ pub(crate) fn check_staged_patch(cwd: &Path, paths: &[String]) -> Result<Option<
         "--",
     ];
     args.extend(paths.iter().map(String::as_str));
-    let (output, code) = run_git_bytes_allowing(cwd, &args, None, None, false, &[2])?;
-    if code == Some(2) {
-        let diagnostic = String::from_utf8_lossy(&output).trim().to_string();
-        if diagnostic.is_empty() {
-            return Err("Git patch check failed without diagnostics".into());
-        }
-        Ok(Some(diagnostic))
-    } else {
-        Ok(None)
-    }
+    run_patch_check(cwd, &args)
+}
+
+pub(crate) fn check_committed_patch(
+    cwd: &Path,
+    base: &str,
+    head: &str,
+) -> Result<Option<String>, String> {
+    run_patch_check(
+        cwd,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "--check",
+            "--no-ext-diff",
+            "--no-textconv",
+            base,
+            head,
+            "--",
+        ],
+    )
 }
 
 #[cfg(test)]

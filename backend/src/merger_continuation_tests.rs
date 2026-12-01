@@ -229,6 +229,47 @@ fn merger_continuation_stale_or_duplicate_completion_does_not_revive_nodes() {
 }
 
 #[test]
+fn retry_publication_rejects_concurrent_running_merger_and_stale_node_merger_is_rejected() {
+    let (_temp, service, run, previous, source) = setup("merger");
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        runtime
+            .emit(EventKind::PublicationStarted {
+                repository: source.to_string_lossy().into(),
+                heads: vec!["h1".into()],
+            })
+            .unwrap();
+        runtime
+            .emit(EventKind::PublicationFailed {
+                error: "conflict".into(),
+            })
+            .unwrap();
+        let mut active_merger = previous.clone();
+        active_merger.id = Uuid::new_v4().to_string();
+        active_merger.status = "running".into();
+        runtime
+            .emit(EventKind::MergerStarted {
+                execution: active_merger,
+            })
+            .unwrap();
+        assert!(runtime
+            .retry_publication()
+            .unwrap_err()
+            .contains("active executions or mergers"));
+    }
+
+    let (_temp2, service2, run2, prev2, _source2) = setup("merge:task");
+    {
+        let mut runtime = service2.runtime.lock().unwrap();
+        runtime.state.nodes.get_mut("task").unwrap().status = "completed".into();
+    }
+    assert!(continue_with(&service2, &run2, &prev2, "late repair".into())
+        .unwrap_err()
+        .contains("no longer needs merge repair"));
+    let _ = run;
+}
+
+#[test]
 fn merger_continuation_worker_start_failure_is_terminal_after_restart() {
     let (_temp, service, run, previous, _source) =
         setup_with_command("merge:task", "pi-n-nonexistent-fixture-process");

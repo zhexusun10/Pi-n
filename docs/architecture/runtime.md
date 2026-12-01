@@ -39,8 +39,7 @@ would invalidate, using the same Runtime calculation as commit. This is an
 advisory preview, not approval or a scheduling guarantee: active nodes can
 finish later, and commit re-evaluates the current state. An unavailable runtime
 snapshot fails the call without changing the graph. Older compilers may omit
-impact warnings; absence of a warning does not prove there is no impact. Unapproved drafts do not run revision
-invalidation. Focused evidence:
+impact warnings; absence of a warning does not prove there is no impact. Fresh drafts have no results to invalidate. A post-review draft can retain completed results: Planner edits, Graph IR saves and manual insertions preserve unaffected results and invalidate changed work and its consumers, even before reapproval. Focused evidence:
 [Runtime revision](../../backend/src/runtime_tests.rs) and
 [Planner extension](../../scripts/check-pi-extension.ts).
 

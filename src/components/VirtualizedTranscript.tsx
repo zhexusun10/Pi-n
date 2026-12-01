@@ -1352,7 +1352,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       const viewportTopRow = rowAt(prev, relativeTop);
       // Compute how much the offset of that row shifted
       if (viewportTopRow < offsets.length - 1 && viewportTopRow < prev.length - 1) {
-        const delta = offsets[viewportTopRow] - prev[viewportTopRow];
+        const delta = Math.round(offsets[viewportTopRow] - prev[viewportTopRow]);
         if (delta !== 0) {
           scrollParent.scrollTop += delta;
         }

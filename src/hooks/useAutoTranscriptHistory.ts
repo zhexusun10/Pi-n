@@ -84,8 +84,9 @@ export function useAutoTranscriptHistory(ref: RefObject<HTMLElement | null>, has
       // A short initial tail cannot fill the viewport even at the bottom. Do
       // not push the reader there: it would turn an in-flight background fill
       // back into bottom-following and lose their visible-row anchor.
-      if (parent.scrollTop + overshoot > parent.scrollHeight - parent.clientHeight + 1) return;
-      parent.scrollTop += overshoot;
+      const clamped = Math.ceil(overshoot);
+      if (parent.scrollTop + clamped > parent.scrollHeight - parent.clientHeight + 1) return;
+      parent.scrollTop += clamped;
       parent.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
       if (!busyRef.current && !holdingOlderRef.current) load(true);
     };

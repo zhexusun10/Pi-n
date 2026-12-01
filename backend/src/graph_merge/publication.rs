@@ -613,6 +613,40 @@ fn publish_once(
                 // below; preparing it here first would repeat the evidence pass.
                 workspace::prepare_composition(repository, &path, &input, &[])?;
             }
+            // Repositories with chained alternates or promisor packs do not
+            // share the host object store via alternates; fetch any missing
+            // composition inputs (including rebaseline inputs on retry).
+            let private_git = workspace::private_git_dir(&path).unwrap_or_else(|| path.join(".git"));
+            if !private_git.join("objects/info/alternates").is_file() {
+                let missing: Vec<&String> = inputs
+                    .iter()
+                    .filter(|head| {
+                        git(&path, &["cat-file", "-e", &format!("{head}^{{commit}}")]).is_err()
+                    })
+                    .collect();
+                if !missing.is_empty() {
+                    let lock = workspace::host_ref_lock(repository)?;
+                    let _guard = lock.lock().map_err(|e| e.to_string())?;
+                    let source_git = workspace::shadow_repo_if_exists(repository)?
+                        .unwrap_or_else(|| repository.to_path_buf());
+                    let url = workspace::git_file_url(&source_git)?;
+                    for head in missing {
+                        let pin = format!("refs/pi-n/heads/{head}");
+                        repository_git(repository, &["update-ref", &pin, head])?;
+                        git(
+                            &path,
+                            &[
+                                "fetch",
+                                "-q",
+                                "--no-tags",
+                                "--no-write-fetch-head",
+                                &url,
+                                &format!("+{pin}:refs/pi-n/parents/{head}"),
+                            ],
+                        )?;
+                    }
+                }
+            }
             let result =
                 compose_graph_scoped(&path, repository, &inputs, exclusions, fresh, || {
                     resolve(&path)
@@ -1195,6 +1229,59 @@ mod tests {
         assert!(!source.join("result.txt").exists());
         assert_eq!(git(&source, &["rev-parse", "HEAD"]).unwrap(), source_head);
         crate::path_safety::remove_directory_link(&path);
+    }
+
+    #[test]
+    fn materialized_publication_fetches_inputs_for_chained_alternates_repositories() {
+        crate::ensure_test_data_root();
+        let temp = tempfile::tempdir().unwrap();
+        let upstream = temp.path().join("upstream");
+        fs::create_dir(&upstream).unwrap();
+        git(&upstream, &["init", "-q"]).unwrap();
+        fs::write(upstream.join("shared.txt"), "base\n").unwrap();
+        git(&upstream, &["add", "-A"]).unwrap();
+        git(&upstream, &["commit", "-qm", "base"]).unwrap();
+
+        // Create a source repo that borrows objects via objects/info/alternates.
+        let source = temp.path().join("source");
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "-q",
+                "--shared",
+                upstream.to_str().unwrap(),
+                source.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        let base = workspace::snapshot_repository(&source).unwrap();
+        let left = temp.path().join("left");
+        let right = temp.path().join("right");
+        let run_id = uuid::Uuid::new_v4().to_string();
+        workspace::prepare(&source, &left, &base, &[]).unwrap();
+        fs::write(left.join("shared.txt"), "left\n").unwrap();
+        let h_left = workspace::snapshot_node_for_run(&left, &source, "left", Some(&run_id)).unwrap();
+        workspace::prepare(&source, &right, &base, &[]).unwrap();
+        fs::write(right.join("shared.txt"), "right\n").unwrap();
+        let h_right = workspace::snapshot_node_for_run(&right, &source, "right", Some(&run_id)).unwrap();
+
+        let pub_path = temp
+            .path()
+            .join(".pi-n-worktrees")
+            .join(&run_id)
+            .join("publication");
+        let delivered = publish(&source, &[h_left, h_right], &[], Some(&pub_path), |private| {
+            fs::write(private.join("shared.txt"), "left+right\n").unwrap();
+            git(private, &["add", "shared.txt"])?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!delivered.is_empty());
+        assert_eq!(
+            fs::read_to_string(source.join("shared.txt")).unwrap().replace("\r\n", "\n"),
+            "left+right\n"
+        );
     }
 
     #[test]

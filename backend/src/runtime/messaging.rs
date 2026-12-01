@@ -244,6 +244,15 @@ impl Runtime {
         ) {
             return Err("Publication has its own lifecycle; wait for it to finish or retry failed publication".into());
         }
+        if self.state.phase == "launching_result"
+            || self
+                .state
+                .result_execution
+                .as_ref()
+                .is_some_and(|execution| execution.status == "running")
+        {
+            return Err("Wait for the published result execution to finish".into());
+        }
         if !self.state.approved {
             return Err("Approve the graph first".into());
         }

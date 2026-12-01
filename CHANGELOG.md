@@ -7,7 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.14] - 2026-12-02
+
+### Fixed
+
+- Preserve unaffected Graph results across post-review Planner and Graph IR edits; rerun changed tasks and their consumers only after approval, keep published nodes unremovable even while reworked, and supersede removed nodes' executions so re-added IDs cannot inherit old conversations.
+- Drain already-admitted Graph workers before halting on a later dispatch failure. Stopping a Planner revision no longer waits for an affected node to finish.
+- Keep feedback budgets separate for literal node IDs containing `->`, and bind historical publication Merger links to the heads delivered at launch instead of the current graph terminals.
+- Reject empty `<FEEDBACK>` verdicts during protocol repair by prompting the reviewer node with `Feedback cannot be empty.` plus the feedback-format rule (and failing closed if repairs are exhausted), and block Pause/Continue from clobbering `phase = "launching_result"` while a published result execution is running.
+- Fix publication and Merger safety issues: pass full dynamic runtime exclusions into publication Merger resolution, block `retry_publication` while a Merger continuation is active, guard `continue_merger` against Run switches, stale/resolved node targets, and worker panics, always emit `MergerFailed` if post-resolution `HEAD` lookup fails, validate self-committed Merger commits for conflict markers (`git diff --check`), fall back to `latest_source_head` when computing publication diffs after plain-folder shadow reclamation, and fetch composition inputs into materialized publication checkouts for repositories using chained alternates/promisor packs.
+- Eliminate card-interior subpixel shift and fractional-pixel scroll/layout drift at fractional display scaling: anchor expand quantization (`quantizeTargetStep`) and bottom-anchored standalone row height splits to each row's settled endpoint instead of absorbing `delta % step` on the final frame, round fallback track heights / negative flex-gap margins / composer flow heights / conversation `scrollTop` compensations to integer CSS pixels, and replace fractional unitless `line-height`s in conversation stream elements (`.transcript-error-title`, `.route-decision-pill`, `.node-task-content`, `.working-indicator`, inline/block markdown code, `.chat-bubble-user`, `.error-banner`) with explicit integer pixel heights (`src/components/ActivitySummaryRow.tsx`, `src/components/VirtualizedList.tsx`, `src/components/VirtualizedTranscript.tsx`, `src/components/ExecutionTranscript.tsx`, `src/components/ui/chatgpt-prompt-input.tsx`, `src/components/views/workbench/useConversationViewport.ts`, `src/components/views/workbench/useRecordExpansion.ts`, `src/components/views/workbench/useConversationPaneReflow.ts`, `src/hooks/useAutoTranscriptHistory.ts`, `src/services/smoothConversationScroll.ts`, `src/styles-planning.css`, `src/styles-workbench.css`, `scripts/card-toggle-ui.test.mjs`).
+
 ## [2.0.13] - 2026-12-01
+
 
 ### Changed
 
@@ -1496,7 +1508,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.13...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.14...HEAD
+[2.0.14]: https://github.com/zhexusun10/pi-n/compare/v2.0.13...v2.0.14
 [2.0.13]: https://github.com/zhexusun10/pi-n/compare/v2.0.12...v2.0.13
 [2.0.12]: https://github.com/zhexusun10/pi-n/compare/v2.0.11...v2.0.12
 [2.0.11]: https://github.com/zhexusun10/pi-n/compare/v2.0.10...v2.0.11

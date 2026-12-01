@@ -790,3 +790,73 @@ test("global expand interrupts an in-flight local summary expand without leaving
     assert.ok(result.cardsHeight > 120, `expanded cards should occupy full intrinsic height, got ${result.cardsHeight}`);
   } finally { await context.close(); }
 });
+
+test("expanding summaries with non-step-aligned error cards preserves device-pixel card interior alignment at fractional DPI", async () => {
+  const { context, page } = await fixture(640, 1.25);
+  try {
+    await page.evaluate(() => {
+      const makeBash = (id, n) => ({
+        id,
+        type: "tool_call",
+        toolName: "bash",
+        args: { command: `echo step ${n}` },
+        result: "ok",
+        status: "success",
+      });
+      window.changesAudit.setPlannerItems([
+        { id: "intro", type: "text", role: "assistant", status: "success", content: Array.from({ length: 12 }, (_, i) => `Intro paragraph ${i + 1}.`).join("\n\n") },
+        makeBash("t1", 1),
+        makeBash("t2", 2),
+        { id: "mid", type: "text", role: "assistant", status: "success", content: "Middle reply" },
+        makeBash("t3", 3),
+        {
+          id: "err-bottom",
+          type: "error",
+          error: "The ChatGPT user has reached their Subscription Sharing usage limit. Please try again later or upgrade the account plan.",
+        },
+      ]);
+    });
+    await page.locator('[data-testid="activity-summary-row"]').nth(1).waitFor();
+    await page.waitForTimeout(100);
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+
+    await page.getByTestId("collapse-cards-trigger").evaluate(b => b.click());
+    const frames = [];
+    for (let i = 0; i < 30; i++) {
+      await page.clock.runFor(16);
+      frames.push(await page.evaluate(() => {
+        const trans = Boolean(document.querySelector(".activity-summary-row[data-transition]"));
+        const cards = [...document.querySelectorAll(".tool-call-card, .thinking-card")].map((c, idx) => ({
+          idx,
+          top: c.getBoundingClientRect().top,
+          h: c.getBoundingClientRect().height,
+        }));
+        return { trans, cards };
+      }));
+    }
+    await page.clock.runFor(300);
+    const settled = await page.evaluate(() =>
+      [...document.querySelectorAll(".tool-call-card, .thinking-card")].map((c, idx) => ({
+        idx,
+        top: c.getBoundingClientRect().top,
+        h: c.getBoundingClientRect().height,
+      })),
+    );
+
+    const lastTransIdx = frames.findLastIndex(f => f.trans);
+    assert.ok(lastTransIdx >= 5, `expected multi-frame expand transition, got ${lastTransIdx}`);
+    const phaseErrors = [];
+    for (let f = 1; f <= lastTransIdx; f++) {
+      for (const s of settled) {
+        const cur = frames[f].cards[s.idx];
+        if (!cur || cur.top < 0 || cur.top > 560) continue;
+        const devDelta = (cur.top - s.top) * 1.25;
+        if (Math.abs(devDelta - Math.round(devDelta)) > 0.05) {
+          phaseErrors.push({ f, idx: s.idx, curTop: cur.top, settledTop: s.top, devDelta });
+        }
+      }
+    }
+    assert.deepEqual(phaseErrors, [], `expected all visible cards to match settled device-pixel phase during expand: ${JSON.stringify(phaseErrors.slice(0, 6))}`);
+  } finally { await context.close(); }
+});

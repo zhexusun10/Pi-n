@@ -123,7 +123,7 @@ export function useRecordExpansion({
           { top: cardBounds.top, bottom: cardBounds.top + targetHeight },
           viewport.top, viewport.bottom,
         );
-        if (delta > 0) scroll.scrollTop += delta;
+        if (delta > 0.5) scroll.scrollTop += Math.ceil(delta);
       };
       const observer = new ResizeObserver(reveal);
       observer.observe(card);
@@ -195,8 +195,8 @@ export function useRecordExpansion({
         const viewport = getConversationViewport(scrollEl);
         const bounds = panelEl.getBoundingClientRect();
         const delta = bounds.bottom - viewport.bottom + 16;
-        if (delta > 0) {
-          scrollEl.scrollTop += delta;
+        if (delta > 0.5) {
+          scrollEl.scrollTop += Math.ceil(delta);
           lastScrollTopRef.current = scrollEl.scrollTop;
         }
       }

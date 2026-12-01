@@ -317,6 +317,47 @@ test("a batch handoff merger replaces delivered producers' downstream connection
   assert.equal(completed.edges.find(edge => edge.source === card.id && edge.target === 'b')!.animated, true);
 });
 
+test('historical final publication merger does not claim the revised terminal', () => {
+  const state = publicationMergerState();
+  state.nodes.b.status = 'waiting';
+  state.executions = [{ ...state.mergers![0], id: 'first', node: 'a', after: 'ha', completedAt: 1 }];
+  state.events = [
+    { sequence: 1, timestamp: 1, type: 'publication_started', heads: ['ha'] },
+    { sequence: 2, timestamp: 2, type: 'merger_started', execution: { id: 'publish-merger', node: 'merger' } },
+    { sequence: 3, timestamp: 3, type: 'publication_completed' },
+    { sequence: 4, timestamp: 4, type: 'graph_revised' },
+  ];
+  const inputs = projectGraph(state, '').edges.filter(edge => edge.target === 'merger:publication');
+  assert.deepEqual(inputs.map(edge => edge.source), ['a']);
+});
+
+test('publication merger links only the terminal producer on lineage-shared chains and falls back when publication_started is absent', () => {
+  const inherited = publicationMergerState();
+  inherited.nodes.a.head = 'hb';
+  inherited.nodes.b.head = 'hb';
+  inherited.executions = [
+    { ...inherited.mergers![0], id: 'exec-a', node: 'a', after: 'ha', completedAt: 1 },
+    { ...inherited.mergers![0], id: 'exec-b', node: 'b', after: 'hb', completedAt: 2 },
+  ];
+  inherited.events = [
+    { sequence: 1, timestamp: 1, type: 'publication_started', heads: ['hb'] },
+    { sequence: 2, timestamp: 2, type: 'merger_started', execution: { id: 'publish-merger', node: 'merger' } },
+  ];
+  assert.deepEqual(
+    projectGraph(inherited, '').edges.filter(edge => edge.target === 'merger:publication').map(edge => edge.source),
+    ['b'],
+  );
+
+  const withoutStart = publicationMergerState();
+  withoutStart.events = [
+    { sequence: 1, timestamp: 1, type: 'merger_started', execution: { id: 'publish-merger', node: 'merger' } },
+  ];
+  assert.deepEqual(
+    projectGraph(withoutStart, '').edges.filter(edge => edge.target === 'merger:publication').map(edge => edge.source),
+    ['b'],
+  );
+});
+
 test('historical batch merger stays attached to its producers after publication clears and nodes advance', () => {
   const state = publicationMergerState();
   state.phase = 'running';

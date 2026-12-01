@@ -111,6 +111,61 @@ if (process.env.PI_N_MODE === 'planner') {
 }
 
 #[test]
+fn after_review_graph_edits_preserve_results_until_inputs_change() {
+    for planner in [false, true] {
+        let (_temp, _repo, service) = setup(false, false);
+        let mut rt = service.runtime.lock().unwrap();
+        let first = rt.jobs().unwrap().remove(0);
+        rt.finish(&first.execution, Ok((String::new(), "done".into()))).unwrap();
+        let mut next = rt.state.graph.clone();
+        next.nodes.push(Node { id: "next".into(), task: "next".into() });
+        next.edges.push(Edge { from: "first".into(), to: "next".into(), feedback: false });
+        rt.revise_graph(next.clone(), Default::default()).unwrap();
+        rt.emit(EventKind::PlannerReviewFinished { planning: Default::default(), approval_required: true }).unwrap();
+        let config = rt.state.config.clone().unwrap();
+        rt.edit_draft_graph(next.clone(), config.clone()).unwrap();
+        assert_eq!(rt.state.nodes["first"].status, "completed");
+        next.nodes[0].task = "updated input".into();
+        if planner {
+            rt.update_draft_graph(next, "followup".into(), Default::default()).unwrap();
+        } else {
+            rt.edit_draft_graph(next, config).unwrap();
+        }
+        let replay = rt.store.load(&rt.state.run_id).unwrap();
+        assert!(!replay.approved);
+        assert_eq!(replay.nodes["first"].status, "dirty");
+        assert!(replay.superseded_execution_ids.contains(&first.execution.id));
+        rt.approve().unwrap();
+        let jobs = rt.jobs().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].task, "updated input");
+    }
+}
+
+#[test]
+fn partial_graph_dispatch_drains_the_committed_worker_before_pausing() {
+    let (_temp, repo, service) = setup(false, false);
+    {
+        let mut rt = service.runtime.lock().unwrap();
+        let mut next = rt.state.graph.clone();
+        next.nodes.push(Node { id: "sibling".into(), task: "sibling".into() });
+        rt.revise_graph(next, Default::default()).unwrap();
+        rusqlite::Connection::open(rt.root.join("events.sqlite")).unwrap().execute_batch(
+            "CREATE TRIGGER fail_second BEFORE INSERT ON events WHEN NEW.kind='started' AND EXISTS(SELECT 1 FROM events WHERE kind='started' AND run_id=NEW.run_id) BEGIN SELECT RAISE(ABORT,'second dispatch failed'); END;"
+        ).unwrap();
+    }
+    drive(service.clone());
+    wait_for_driver_exit(&service);
+    let rt = service.runtime.lock().unwrap();
+    let replay = rt.store.load(&rt.state.run_id).unwrap();
+    assert!(replay.paused);
+    assert_eq!(replay.executions.len(), 1);
+    assert_eq!(replay.executions[0].status, "completed");
+    assert_eq!(replay.nodes["sibling"].status, "waiting");
+    assert_eq!(fs::read_to_string(repo.join("first.txt")).unwrap(), "published");
+}
+
+#[test]
 fn planner_review_freezes_run_feedback_setting_when_global_settings_change() {
     for frozen_enabled in [true, false] {
         let (temp, repo, service) = setup(true, true);

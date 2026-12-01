@@ -2551,6 +2551,7 @@ fn run_resumed(
 /// feedback budget cap.
 pub(crate) const FEEDBACK_REPAIR_PROMPT: &str =
     "Feedback Protocol Error: final line must be exactly <ACCEPT> or <FEEDBACK>.";
+pub(crate) const EMPTY_FEEDBACK_REPAIR_PROMPT: &str = "Feedback cannot be empty.\nEnd your response with exactly one standalone final line:\n<ACCEPT>\nor\n<FEEDBACK>\nIf sending <FEEDBACK>, clearly describe the additional instruction for the target before the marker.";
 pub(crate) const FEEDBACK_REPAIR_ATTEMPTS: usize = 2;
 
 fn request_agent_kind<'a>(request: &'a PiRequest<'_>) -> Option<&'a str> {
@@ -2716,6 +2717,18 @@ pub fn feedback(output: &str) -> Result<bool, String> {
 /// node only restates its verdict; it never repeats the task. Exhausted
 /// repairs propagate the original protocol error so completion still fails
 /// closed.
+fn is_empty_feedback(output: &str) -> bool {
+    feedback(output) == Ok(true)
+        && feedback_body(output).is_ok_and(|body| body.trim().is_empty())
+}
+
+fn validate_feedback_verdict(output: &str) -> Result<(), String> {
+    if is_empty_feedback(output) {
+        return Err("Feedback cannot be empty.".into());
+    }
+    feedback(output).map(|_| ())
+}
+
 pub fn repair_feedback_verdict(
     run_id: &str,
     config: &Config,
@@ -2728,18 +2741,29 @@ pub fn repair_feedback_verdict(
 ) -> Result<String, String> {
     let mut output = output;
     for attempt in 1..=FEEDBACK_REPAIR_ATTEMPTS {
-        if feedback(&output).is_ok() {
+        if validate_feedback_verdict(&output).is_ok() {
             return Ok(output);
         }
-        eprintln!(
-            "[Pi^n] [Execution] Node '{}' did not end with a standalone <ACCEPT>/<FEEDBACK> line; pushing protocol repair to its session ({attempt}/{FEEDBACK_REPAIR_ATTEMPTS})",
-            execution.node
-        );
+        process_control::check_current_owner_stop()?;
+        let empty = is_empty_feedback(&output);
+        let prompt = if empty {
+            eprintln!(
+                "[Pi^n] [Execution] Node '{}' sent <FEEDBACK> with empty body; pushing protocol repair to its session ({attempt}/{FEEDBACK_REPAIR_ATTEMPTS})",
+                execution.node
+            );
+            EMPTY_FEEDBACK_REPAIR_PROMPT
+        } else {
+            eprintln!(
+                "[Pi^n] [Execution] Node '{}' did not end with a standalone <ACCEPT>/<FEEDBACK> line; pushing protocol repair to its session ({attempt}/{FEEDBACK_REPAIR_ATTEMPTS})",
+                execution.node
+            );
+            FEEDBACK_REPAIR_PROMPT
+        };
         output = execute(
             run_id,
             config,
             execution,
-            FEEDBACK_REPAIR_PROMPT,
+            prompt,
             true,
             agent_kind,
             resume_execution_id,
@@ -2750,7 +2774,7 @@ pub fn repair_feedback_verdict(
             &mut *on_output,
         )?;
     }
-    feedback(&output).map(|_| output)
+    validate_feedback_verdict(&output).map(|_| output)
 }
 
 #[cfg(test)]
@@ -2764,6 +2788,24 @@ mod tests {
         ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[test]
+    fn empty_feedback_verdict_is_rejected_and_uses_rule_prompt() {
+        assert_eq!(
+            validate_feedback_verdict("<FEEDBACK>").unwrap_err(),
+            "Feedback cannot be empty."
+        );
+        assert_eq!(
+            validate_feedback_verdict("   \n  <FEEDBACK>  \n").unwrap_err(),
+            "Feedback cannot be empty."
+        );
+        assert!(validate_feedback_verdict("<ACCEPT>").is_ok());
+        assert!(validate_feedback_verdict("Fix auth.rs.\n<FEEDBACK>").is_ok());
+        assert!(EMPTY_FEEDBACK_REPAIR_PROMPT.starts_with("Feedback cannot be empty.\n"));
+        assert!(EMPTY_FEEDBACK_REPAIR_PROMPT.contains(
+            "End your response with exactly one standalone final line:\n<ACCEPT>\nor\n<FEEDBACK>\nIf sending <FEEDBACK>, clearly describe the additional instruction for the target before the marker."
+        ));
     }
 
     #[test]

@@ -31,6 +31,26 @@ impl Runtime {
         allow_publication: bool,
         pending_sources: &[&str],
     ) -> Result<Vec<Job>, String> {
+        let mut jobs = Vec::new();
+        if let Err(error) = self.collect_jobs(allow_publication, pending_sources, &mut jobs) {
+            if jobs.is_empty() {
+                return Err(error);
+            }
+            // Synchronous callers must service the committed prefix first.
+            // Unadmitted nodes remain ready for a subsequent scheduling pass.
+            eprintln!("Partial dispatch; remaining nodes not admitted: {error}");
+        }
+        Ok(jobs)
+    }
+
+    /// A job is handed to the caller as soon as its Started transaction commits.
+    /// A later admission error must never drop reservations that already exist.
+    pub(crate) fn collect_jobs(
+        &mut self,
+        allow_publication: bool,
+        pending_sources: &[&str],
+        jobs: &mut Vec<Job>,
+    ) -> Result<(), String> {
         let publishing = matches!(self.state.phase.as_str(), "publishing" | "merging");
         if !self.state.approved
             || self.state.paused
@@ -39,7 +59,7 @@ impl Runtime {
                 "publication_failed" | "completed"
             )
         {
-            return Ok(Vec::new());
+            return Ok(());
         }
         self.require_current_file_contract()?;
         if !publishing {
@@ -223,7 +243,7 @@ impl Runtime {
             Ok(pending) => pending,
             // The driver owns live completion channels. Do not unwind it over
             // an admission error before unrelated workers have been settled.
-            Err(_) if self.active() => return Ok(Vec::new()),
+            Err(_) if self.active() => return Ok(()),
             Err(error) => return Err(error),
         };
         let resolved_repository = match resolved_repository {
@@ -232,7 +252,7 @@ impl Runtime {
                 .prepare_execution_batch(&ready, allow_publication && pending_sources.is_empty())?
             {
                 Some(repository) => repository,
-                None => return Ok(Vec::new()),
+                None => return Ok(()),
             },
         };
         let shared_source = !publishing && self.shared_source_workspace();
@@ -241,7 +261,6 @@ impl Runtime {
             // Retain private E/L evidence in the Run, but never bind it to source.
             config.environment = None;
         }
-        let mut jobs = Vec::new();
         let source_direct_run = shared_source
             || (!batch_workspaces
                 && (self.state.phase == "followup"
@@ -1564,7 +1583,7 @@ impl Runtime {
                 self.emit(EventKind::Settled)?;
             }
         }
-        Ok(jobs)
+        Ok(())
     }
 
     #[cfg(not(feature = "fixture"))]

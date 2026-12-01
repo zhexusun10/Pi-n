@@ -61,9 +61,9 @@ export function useConversationPaneReflow({ conversationViewKey, showRightPane, 
     const sync = () => {
       if (notifying || controller.signal.aborted || !row.isConnected || chatScrollRef.current !== scroll) return;
       const delta = row.getBoundingClientRect().top - top;
-      if (Math.abs(delta) < 0.5) return;
+      if (Math.abs(delta) <= 0.5) return;
       const before = scroll.scrollTop;
-      scroll.scrollTop += delta;
+      scroll.scrollTop += Math.round(delta);
       if (scroll.scrollTop === before) return;
       recordPosition(scroll);
       notifying = true;

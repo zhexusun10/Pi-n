@@ -772,18 +772,8 @@ pub(super) fn plan_goal_internal_with_options(
                                 .as_ref()
                                 .and_then(|run_id| {
                                     let runtime = service.runtime.lock().ok()?;
-                                    (runtime.state.run_id == *run_id
-                                        && runtime.state.approved
-                                        && runtime.state.published_head.is_some())
-                                    .then(|| {
-                                        runtime
-                                            .state
-                                            .nodes
-                                            .iter()
-                                            .filter(|(_, node)| node.status == "completed")
-                                            .map(|(name, _)| name.clone())
-                                            .collect::<Vec<_>>()
-                                    })
+                                    (runtime.state.run_id == *run_id)
+                                        .then(|| runtime.published_node_ids())
                                 })
                                 .unwrap_or_default();
                             // Each attempt retains its own stream/metrics for recovery;
@@ -1121,10 +1111,12 @@ pub(super) fn plan_goal_internal_with_options(
                             // Reject an unauthorized addition before pausing any
                             // existing workers for the proposed graph revision.
                             runtime.validate_feedback_revision(&graph)?;
+                            runtime.validate_published_nodes(&graph)?;
                             compiler::compile(&graph, true).map_err(|errors| {
                                 serde_json::to_string(&errors).unwrap_or_default()
                             })?;
                             loop {
+                                check_planning_cancelled(&owner)?;
                                 let affected = runtime.revision_affected(&graph);
                                 let busy = runtime.state.executions.iter().any(|execution| {
                                     execution.status == "running"

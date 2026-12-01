@@ -586,6 +586,9 @@ impl Store {
             .ok()
             .filter(|state| {
                 state.run_id == run_id
+                    // Old ambiguous budget keys cannot be split reliably. Replay
+                    // the authoritative Feedback events with their literal endpoints.
+                    && !state.feedback_counts.keys().any(|key| key.matches("->").nth(1).is_some())
                     && (state.events.is_empty()
                         || state.events.last().map(|e| e.sequence) == Some(sequence))
             })

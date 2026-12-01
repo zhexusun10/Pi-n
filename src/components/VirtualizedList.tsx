@@ -575,7 +575,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
               const expectedTop = gesture.visualTop - (parent.scrollTop - gesture.scrollTop);
               const delta = row.getBoundingClientRect().top - expectedTop;
               if (Math.abs(delta) > 1) {
-                parent.scrollTop += delta;
+                parent.scrollTop += Math.round(delta);
                 if (ref.current) {
                   liveTopRef.current = Math.round(parent.getBoundingClientRect().top + parent.clientTop - ref.current.getBoundingClientRect().top);
                 }
@@ -992,7 +992,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
         .find(item => item.dataset.transcriptId === restore.id);
       if (row) {
         const delta = row.getBoundingClientRect().top - parent.getBoundingClientRect().top - restore.top;
-        if (Math.abs(delta) > 0.5) parent.scrollTop += delta;
+        if (Math.abs(delta) > 0.5) parent.scrollTop += Math.round(delta);
         syncLiveTop(parent);
         rebaseGestureAnchor(parent);
         pendingResizeDeltasRef.current.clear();
@@ -1023,8 +1023,8 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       pendingResizeDeltasRef.current.clear();
       if (row && row.isConnected) {
         const visualDelta = row.getBoundingClientRect().top - retained.visualTop;
-        if (Math.abs(visualDelta) >= 0.5) {
-          parent.scrollTop += visualDelta;
+        if (Math.abs(visualDelta) > 0.5) {
+          parent.scrollTop += Math.round(visualDelta);
           syncLiveTop(parent);
           rebaseGestureAnchor(parent);
           dispatchScrollAdjusted(parent);
@@ -1074,8 +1074,8 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       } else if (!followingLatestNow && parent && ref.current && aboveViewportBottom !== null && parent.scrollTop > 0) {
         const preRenderResizeDelta = consumePendingResizeDelta(Infinity);
         const shift = (ref.current.getBoundingClientRect().bottom - aboveViewportBottom) + preRenderResizeDelta;
-        if (Math.abs(shift) >= 0.5) {
-          parent.scrollTop += shift;
+        if (Math.abs(shift) > 0.5) {
+          parent.scrollTop += Math.round(shift);
           syncLiveTop(parent);
           rebaseGestureAnchor(parent);
           dispatchScrollAdjusted(parent);
@@ -1098,8 +1098,8 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
         const preRenderResizeDelta = anchoredIndex >= 0 ? consumePendingResizeDelta(anchoredIndex) : 0;
         if (anchoredRow && anchoredRow.isConnected) {
           const shift = (anchoredRow.getBoundingClientRect().top - rangePrependAnchor.visualTop) + preRenderResizeDelta;
-          if (Math.abs(shift) >= 0.5) {
-            parent.scrollTop += shift;
+          if (Math.abs(shift) > 0.5) {
+            parent.scrollTop += Math.round(shift);
             syncLiveTop(parent);
             rebaseGestureAnchor(parent);
             dispatchScrollAdjusted(parent);
@@ -1149,7 +1149,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
               const expectedTop = gesture.visualTop - (parent.scrollTop - gesture.scrollTop);
               const delta = row.getBoundingClientRect().top - expectedTop;
               if (Math.abs(delta) > 1) {
-                parent.scrollTop += delta;
+                parent.scrollTop += Math.round(delta);
                 syncLiveTop(parent);
                 dispatchScrollAdjusted(parent);
                 if (transitionPhase === "idle") updateViewport();
@@ -1180,8 +1180,8 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
               // `rangePrependAnchor` on Commit #1, double-shifting scrollTop.
               const delta = consumePendingResizeDelta(strictlyAbove ? Infinity : index);
               const distFromBottom = parent.scrollHeight - parent.scrollTop - parent.clientHeight;
-              if (Math.abs(delta) >= 0.5 && distFromBottom > CONVERSATION_BOTTOM_THRESHOLD) {
-                parent.scrollTop += delta;
+              if (Math.abs(delta) > 0.5 && distFromBottom > CONVERSATION_BOTTOM_THRESHOLD) {
+                parent.scrollTop += Math.round(delta);
                 syncLiveTop(parent);
                 dispatchScrollAdjusted(parent);
                 if (transitionPhase === "idle") updateViewport();

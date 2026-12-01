@@ -210,29 +210,29 @@ export function useGraphElements(
     let start = -1;
     for (let index = state.events.length - 1; index >= 0; index--) {
       const event = state.events[index];
-      if (event.type === "merger_started" && event.execution?.id === publicationMerger?.id) {
+      if (event.type === "merger_started" && publicationMerger && event.execution?.id === publicationMerger.id) {
         start = index;
         break;
       }
     }
-    if (start < 0) return { batch: !!state.batchHandoff, heads: state.publication?.heads ?? [] };
+    if (start < 0) return { recorded: false, batch: !!state.batchHandoff, heads: state.publication?.heads ?? [] };
     let heads: string[] | undefined;
     for (let index = start - 1; index >= 0; index--) {
       const event = state.events[index];
       if (event.type === "publication_started") heads ??= event.heads;
-      if (event.type === "batch_handoff_requested") return { batch: true, heads: heads ?? [] };
+      if (event.type === "batch_handoff_requested") return { recorded: !!heads?.length, batch: true, heads: heads ?? [] };
       if (["publication_completed", "execution_batch_started", "created"].includes(event.type)) break;
     }
-    return { batch: false, heads: heads ?? [] };
+    return { recorded: !!heads?.length, batch: false, heads: heads ?? [] };
   }, [state.events, state.batchHandoff, state.publication, publicationMerger?.id]);
   const publicationTargets = useMemo(() => {
     const names = new Set(state.graph.nodes.map((node) => node.id));
-    if (publicationContext.batch) {
+    if (publicationContext.recorded || publicationContext.batch) {
       const heads = new Set(publicationContext.heads);
       const producers = new Set(state.executions.filter(execution => execution.after && heads.has(execution.after))
         .map(execution => execution.node));
-      return new Set(Array.from(names).filter(name => producers.has(name) ||
-        (!!state.nodes[name]?.head && heads.has(state.nodes[name].head!))));
+      if (producers.size > 0) return new Set(Array.from(names).filter(name => producers.has(name)));
+      return new Set(Array.from(names).filter(name => !!state.nodes[name]?.head && heads.has(state.nodes[name].head!)));
     }
     const planned = (state.plan?.terminals ?? []).filter((name) => names.has(name));
     if (planned.length) return new Set(planned);

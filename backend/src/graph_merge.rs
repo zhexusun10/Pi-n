@@ -164,13 +164,24 @@ fn finish_merge_checked(
             }
             crate::process_control::check_current_owner_stop()?;
             git(repository, &["commit", "--no-edit"])?;
-        } else if git(repository, &["diff", "--cached", "--name-only"])?.is_empty()
-            && workspace::has_tracked_scoped(repository, exclusions)?
-        {
-            // A Merger that committed the merge itself still must not carry a
-            // managed scope. Amend its commit; the live files stay in place.
-            workspace::unstage_scoped(repository, exclusions)?;
-            git(repository, &["commit", "--amend", "--no-edit"])?;
+        } else {
+            if git(repository, &["diff", "--cached", "--name-only"])?.is_empty()
+                && workspace::has_tracked_scoped(repository, exclusions)?
+            {
+                // A Merger that committed the merge itself still must not carry a
+                // managed scope. Amend its commit; the live files stay in place.
+                workspace::unstage_scoped(repository, exclusions)?;
+                git(repository, &["commit", "--amend", "--no-edit"])?;
+            }
+            // A Merger that committed the merge itself must not bypass conflict
+            // marker validation. Check the committed merge against its first parent.
+            if git(repository, &["rev-parse", "--verify", "HEAD^1"]).is_ok() {
+                if let Some(diagnostic) = workspace::check_committed_patch(repository, "HEAD^1", "HEAD")? {
+                    return Err(ResolutionError::Repair(format!(
+                        "Merge commit failed git diff --check:\n{diagnostic}"
+                    )));
+                }
+            }
         }
     }
     if git(repository, &["merge-base", "--is-ancestor", head, "HEAD"]).is_err() {
@@ -401,6 +412,30 @@ pub fn resolve_with_merger(
     .map(|_| ())
 }
 
+pub(crate) fn resolve_with_merger_scoped(
+    repository: &Path,
+    query: &str,
+    config: &Config,
+    root: &Path,
+    attempt: usize,
+    exclusions: &[String],
+    emit: impl FnMut(EventKind) -> Result<(), String>,
+) -> Result<(), String> {
+    resolve_with_merger_for_node_revision(
+        repository,
+        query,
+        config,
+        root,
+        1,
+        attempt,
+        "merger",
+        MergerConflicts::GIT,
+        exclusions,
+        emit,
+    )
+    .map(|_| ())
+}
+
 /// Resolve an in-progress Git merge in either the publication checkout or a DAG node checkout.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_with_merger_for_node(
@@ -587,15 +622,15 @@ pub(crate) fn resolve_with_merger_for_node_revision(
             Ok(())
         },
     );
+    let result = result.and_then(|()| git(repository, &["rev-parse", "HEAD"]));
     match &result {
-        Ok(()) => {
-            let head = git(repository, &["rev-parse", "HEAD"])?;
+        Ok(head) => {
             eprintln!(
                 "[Pi^n] [Merger] Finished resolving conflicts for '{node}' (HEAD: {head})"
             );
             emit(EventKind::MergerFinished {
                 execution_id: id.clone(),
-                head,
+                head: head.clone(),
                 output_bytes: 0,
                 metrics: None,
             })?
@@ -610,11 +645,15 @@ pub(crate) fn resolve_with_merger_for_node_revision(
             })?
         }
     }
-    fs::write(directory.join("result.json"), serde_json::to_vec_pretty(&serde_json::json!({
+    if let Ok(bytes) = serde_json::to_vec_pretty(&serde_json::json!({
         "id": id, "name": "merger", "node": node, "cwd": repository,
         "status": if result.is_ok() { "completed" } else { "failed" }, "error": result.as_ref().err(),
-    })).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    result
+    })) {
+        if let Err(error) = fs::write(directory.join("result.json"), bytes) {
+            eprintln!("[Pi^n] [Merger] Cannot write auxiliary result.json for '{node}': {error}");
+        }
+    }
+    result.map(|_| ())
 }
 
 /// Continue a settled publication Merger conversation. The new execution keeps
@@ -813,18 +852,20 @@ pub(crate) fn continue_merger_for_node_scoped(
             }
         },
     );
+    let result = result.and_then(|()| {
+        if git_backed {
+            git(repository, &["rev-parse", "HEAD"])
+        } else {
+            // No Git snapshot exists for this source-direct continuation.
+            Ok(String::new())
+        }
+    });
     match &result {
-        Ok(()) => {
-            let head = if git_backed {
-                git(repository, &["rev-parse", "HEAD"])?
-            } else {
-                // No Git snapshot exists for this source-direct continuation.
-                String::new()
-            };
+        Ok(head) => {
             eprintln!("[Pi^n] [Merger] Continued publication repair (HEAD: {head})");
             emit(EventKind::MergerFinished {
                 execution_id: id,
-                head,
+                head: head.clone(),
                 output_bytes: 0,
                 metrics: None,
             })?;
@@ -839,7 +880,7 @@ pub(crate) fn continue_merger_for_node_scoped(
             })?;
         }
     }
-    result
+    result.map(|_| ())
 }
 
 #[cfg(test)]
@@ -927,6 +968,38 @@ mod tests {
             "merge commit carried a managed scope: {tree}"
         );
         assert!(repo.join(".agent-home/AppData/config.json").is_file());
+    }
+
+    #[test]
+    fn finish_merge_rejects_self_committed_conflict_markers() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        let git = |args: &[&str]| crate::workspace::git(repo, args).unwrap();
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("shared.txt"), "base\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        git(&["checkout", "-qb", "incoming"]);
+        std::fs::write(repo.join("shared.txt"), "incoming\n").unwrap();
+        git(&["commit", "-qam", "incoming"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "-"]);
+        std::fs::write(repo.join("shared.txt"), "main\n").unwrap();
+        git(&["commit", "-qam", "main"]);
+        assert!(crate::workspace::merge_graph_head(repo, &head).is_err());
+        // A Merger that commits unresolved conflict markers itself must still fail validation.
+        git(&["add", "shared.txt"]);
+        git(&["commit", "--no-edit"]);
+        let error = super::finish_merge_checked(
+            repo,
+            &head,
+            &[],
+            true,
+            super::ResolutionIndex::Collect,
+        )
+        .unwrap_err();
+        assert!(matches!(error, super::ResolutionError::Repair(_)));
+        assert!(error.to_string().contains("diff --check"));
     }
 
     #[test]

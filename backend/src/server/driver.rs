@@ -84,6 +84,7 @@ pub(super) fn drive(service: Arc<Service>) {
             let (completed_tx, completed_rx) = std::sync::mpsc::channel();
             let mut in_flight = 0usize;
             let mut publication_in_flight = false;
+            let mut halt = None;
             loop {
                 let observed = *service.drive_signal.0.lock().map_err(|e| e.to_string())?;
                 // Pending verdicts are durable. The scheduler applies them
@@ -95,23 +96,22 @@ pub(super) fn drive(service: Arc<Service>) {
                     // Drain the selected writer before Planner borrows its worktree.
                     // Dispatch new work only after the turn records its selected
                     // workspace snapshot and graph.
-                    let jobs = if service.planning.load(Ordering::SeqCst) {
-                        Vec::new()
-                    } else {
-                        runtime.jobs_with_pending_feedback(true, &[])?
-                    };
+                    let mut jobs = Vec::new();
+                    if halt.is_none() && !service.planning.load(Ordering::SeqCst) {
+                        halt = runtime.collect_jobs(true, &[], &mut jobs).err();
+                    }
                     let parents: Vec<_> = jobs
                         .iter()
                         .map(|job| runtime.parents(&job.execution.node))
                         .collect();
                     (jobs, runtime.root.clone(), parents)
                 };
-                if !publication_in_flight && in_flight == 0 && !service.planning.load(Ordering::SeqCst) {
+                if halt.is_none() && !publication_in_flight && in_flight == 0 && !service.planning.load(Ordering::SeqCst) {
                     // PublicationStarted is durable before any user files change.
-                    let publication = {
+                    let publication = (|| -> Result<Option<_>, String> {
                         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
                         if runtime.state.phase == "publishing" {
-                            Some((
+                            Ok(Some((
                                 // Like node dispatch and Merger continuations,
                                 // publication captures this Run's latest model selection.
                                 runtime.state.effective_config().ok_or("Missing config")?,
@@ -121,8 +121,15 @@ pub(super) fn drive(service: Arc<Service>) {
                                     .publication
                                     .clone()
                                     .ok_or("Missing publication state")?,
-                            ))
+                            )))
                         } else {
+                            Ok(None)
+                        }
+                    })();
+                    let publication = match publication {
+                        Ok(publication) => publication,
+                        Err(error) => {
+                            halt.get_or_insert(error);
                             None
                         }
                     };
@@ -131,7 +138,7 @@ pub(super) fn drive(service: Arc<Service>) {
                         let run_id = run_id.clone();
                         let root = root.clone();
                         let completed_tx = completed_tx.clone();
-                        thread::Builder::new().name("pi-n-publication".into()).spawn(move || {
+                        let spawned = thread::Builder::new().name("pi-n-publication".into()).spawn(move || {
                             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
                                 publication_driver::publish_batch(&service, &root, &run_id, config, query, publication)
                             )).unwrap_or_else(|_| Err("Publication worker panicked".into()));
@@ -140,18 +147,19 @@ pub(super) fn drive(service: Arc<Service>) {
                                 *generation += 1;
                                 service.drive_signal.1.notify_one();
                             }
-                        }).map_err(|error| format!("Cannot start publication worker: {error}"))?;
-                        // Keep the same driver and completion/output channels
-                        // alive; disjoint private continuations can now dispatch
-                        // while this worker delivers its immutable input set.
-                        publication_in_flight = true;
-                        in_flight += 1;
-                        if jobs.is_empty() {
-                            continue;
+                        });
+                        match spawned {
+                            Ok(_) => {
+                                publication_in_flight = true;
+                                in_flight += 1;
+                                if jobs.is_empty() { continue; }
+                            }
+                            Err(error) => halt = Some(format!("Cannot start publication worker: {error}")),
                         }
                     }
                 }
                 if jobs.is_empty() && in_flight == 0 {
+                    if let Some(error) = halt.take() { return Err(error); }
                     if service.planning.load(Ordering::SeqCst) {
                         thread::sleep(std::time::Duration::from_millis(50));
                         continue;
@@ -316,8 +324,10 @@ pub(super) fn drive(service: Arc<Service>) {
                             // Started was persisted when the batch was scheduled.
                             // Fail this node explicitly rather than leaving it running
                             // or losing the entire drive loop to a spawn panic.
-                            spawn_service.runtime.lock().map_err(|e| e.to_string())?
-                                .finish(&execution, Err(format!("Cannot start node worker: {error}")))?;
+                            if let Err(error) = spawn_service.runtime.lock().map_err(|e| e.to_string())?
+                                .finish(&execution, Err(format!("Cannot start node worker: {error}"))) {
+                                halt.get_or_insert(error);
+                            }
                         }
                     }
                 }
@@ -373,45 +383,9 @@ pub(super) fn drive(service: Arc<Service>) {
                                 }
                             };
                             if let Err(error) = step_result {
-                                // Drain all remaining in-flight completions so their
-                                // terminal events are never lost by dropping completed_rx.
-                                while in_flight > 0 {
-                                    match completed_rx.recv() {
-                                        Ok(DriverCompletion::Node(exec, res)) => {
-                                            in_flight -= 1;
-                                            let reclaim = service
-                                                .runtime
-                                                .lock()
-                                                .ok()
-                                                .and_then(|mut rt| {
-                                                    rt.finish_deferring_slot_reclaim(&exec, res)
-                                                        .ok()
-                                                })
-                                                .and_then(|(_, plan)| plan);
-                                            if let Some(plan) = reclaim {
-                                                let _ = plan.execute();
-                                            }
-                                        }
-                                        Ok(DriverCompletion::Publication(Err(pub_err))) => {
-                                            in_flight -= 1;
-                                            if let Ok(mut rt) = service.runtime.lock() {
-                                                if matches!(
-                                                    rt.state.phase.as_str(),
-                                                    "publishing" | "merging"
-                                                ) {
-                                                    let _ = rt.emit(EventKind::PublicationFailed {
-                                                        error: pub_err,
-                                                    });
-                                                }
-                                            }
-                                        }
-                                        Ok(DriverCompletion::Publication(Ok(()))) => {
-                                            in_flight -= 1;
-                                        }
-                                        Err(_) => break,
-                                    }
-                                }
-                                return Err(error);
+                                // Stop admitting work, but keep servicing the original
+                                // completion/output channels until every worker drains.
+                                halt.get_or_insert(error);
                             }
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => {

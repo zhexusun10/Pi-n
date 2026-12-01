@@ -897,7 +897,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
 
       // Reserve the settled flow height before measuring targetRect so the
       // landing flex layout already reflects the real composer height.
-      const initialHeight = box.getBoundingClientRect().height;
+      const initialHeight = Math.round(box.getBoundingClientRect().height);
       if (flowRef.current && initialHeight > 0) {
         const reserved = `${initialHeight}px`;
         if (flowRef.current.style.height !== reserved) flowRef.current.style.height = reserved;
@@ -964,7 +964,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         if (animateBox) {
           // Lock the flow placeholder to the settled target height so animated
           // box heights do not shift centered landing layouts during handoff.
-          if (flowRef.current) flowRef.current.style.height = `${targetRect.height}px`;
+          if (flowRef.current) flowRef.current.style.height = `${Math.round(targetRect.height)}px`;
           if (animateHeight) box.setAttribute("data-resizing", "");
           const animation = box.animate([fromFrame, toFrame], {
             duration: PROMPT_BOX_RESIZE_DURATION * 1000,
@@ -979,7 +979,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
               box.removeAttribute("data-resizing");
             }
             if (flowRef.current && box.isConnected) {
-              const settledHeight = `${box.getBoundingClientRect().height}px`;
+              const settledHeight = `${Math.round(box.getBoundingClientRect().height)}px`;
               if (flowRef.current.style.height !== settledHeight) {
                 flowRef.current.style.height = settledHeight;
               }
@@ -1097,7 +1097,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       if (!layoutId || !box || !flow) return;
       const reserveHeight = () => {
         if (handoffAnimationRef.current) return;
-        const height = `${box.getBoundingClientRect().height}px`;
+        const height = `${Math.round(box.getBoundingClientRect().height)}px`;
         if (flow.style.height !== height) flow.style.height = height;
       };
       reserveHeight();

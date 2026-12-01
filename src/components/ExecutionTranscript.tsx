@@ -177,8 +177,11 @@ function ViewportExecutionHistory(props: Props) {
       // anchors visible rows directly.
       const prevBottom = rect.top + (nextHeight - delta);
       if (prevBottom <= scrollerTop + 2) {
-        scroller.scrollTop += delta;
-        scroller.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
+        const roundedDelta = Math.round(delta);
+        if (roundedDelta !== 0) {
+          scroller.scrollTop += roundedDelta;
+          scroller.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
+        }
       }
     });
   }, []);

@@ -1428,6 +1428,53 @@ fn verdict_runtime(names: &[&str], script_body: &str) -> (TempDir, Runtime) {
 }
 
 #[test]
+fn empty_feedback_verdict_pushes_non_empty_repair_prompt_with_feedback_rule() {
+    let (_temp, mut runtime) = verdict_runtime(
+        &["owner", "review"],
+        r##"task=$(cat)
+if [ "$task" = owner ]; then
+  echo initial > owner.txt
+  printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Completed"}]}}'
+  exit 0
+fi
+echo turn >> .launches
+if printf '%s' "$task" | grep -q 'Feedback cannot be empty.' && printf '%s' "$task" | grep -q 'clearly describe the additional instruction'; then
+  printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Add error check in owner.txt\n<FEEDBACK>"}]}}'
+else
+  printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"<FEEDBACK>"}]}}'
+fi
+"##,
+    );
+    let owner = runtime.jobs().unwrap().remove(0);
+    execute(&mut runtime, &owner);
+    let review = runtime.jobs().unwrap().remove(0);
+    let root_dir = runtime.root.clone();
+    let (head, output) = perform(
+        &review,
+        &root_dir,
+        &[],
+        |_| {},
+        |head| {
+            runtime.emit(EventKind::Prepared {
+                execution_id: review.execution.id.clone(),
+                head,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(output, "Add error check in owner.txt\n<FEEDBACK>");
+    runtime
+        .finish(&review.execution, Ok((head, output)))
+        .unwrap();
+    let launches =
+        fs::read_to_string(Path::new(&review.execution.worktree).join(".launches")).unwrap();
+    assert_eq!(launches.lines().count(), 2);
+    let repair = runtime.jobs().unwrap().remove(0);
+    assert_eq!(repair.execution.node, "owner");
+    assert_eq!(repair.task, "Feedback:\nAdd error check in owner.txt");
+}
+
+#[test]
 fn malformed_feedback_verdict_pushes_a_synchronous_repair_turn_instead_of_failing() {
     let (_temp, mut runtime) = verdict_runtime(
         &["owner", "review"],

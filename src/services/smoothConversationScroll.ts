@@ -39,8 +39,11 @@ export function smoothScrollToLatest(element: HTMLElement, onComplete: () => voi
     previousEase = ease;
     const target = Math.max(0, element.scrollHeight - element.clientHeight);
     const remaining = target - element.scrollTop;
-    if (Math.abs(remaining) > 1) {
-      element.scrollTop += remaining * fraction;
+    if (!reducedMotion && Math.abs(remaining) > 1) {
+      const stepDelta = remaining > 0
+        ? Math.max(1, Math.round(remaining * fraction))
+        : Math.min(-1, Math.round(remaining * fraction));
+      element.scrollTop += stepDelta;
       settledFrames = 0;
     } else {
       element.scrollTop = target;

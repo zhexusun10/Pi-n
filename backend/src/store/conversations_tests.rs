@@ -128,7 +128,7 @@ fn sidebar_order_stays_at_creation_order_when_appending_to_older_conversation() 
     .unwrap();
     fixture
         .store
-        .append(&mut first, EventKind::DraftEdited { graph, config })
+        .append(&mut first, EventKind::DraftEdited { graph, config, invalidated: None })
         .unwrap();
     let _second = fixture.create("second", "/repo", "Second");
     assert_eq!(
@@ -184,6 +184,7 @@ fn sidebar_cache_refreshes_after_commits_from_another_store_and_deletion() {
                     ..Default::default()
                 },
                 config,
+                invalidated: None,
             },
         )
         .unwrap();
@@ -212,7 +213,7 @@ fn sidebar_status_matches_reducer_including_standalone_mergers_and_dirty_nodes()
     .unwrap();
     let config = state.config.clone().unwrap();
     for kind in [
-        EventKind::DraftEdited { graph, config },
+        EventKind::DraftEdited { graph, config, invalidated: None },
         EventKind::Approved {
             base: "base".into(),
         },
@@ -293,7 +294,7 @@ fn sidebar_title_edits_use_the_canonical_reducer() {
     .unwrap();
     fixture
         .store
-        .append(&mut state, EventKind::DraftEdited { graph, config })
+        .append(&mut state, EventKind::DraftEdited { graph, config, invalidated: None })
         .unwrap();
     fixture
         .store

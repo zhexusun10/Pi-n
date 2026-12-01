@@ -101,6 +101,7 @@ fn graph_ids_roundtrip_through_events_and_checkpoints() {
         EventKind::DraftEdited {
             graph: graph.clone(),
             config,
+            invalidated: None,
         },
         EventKind::GraphRevised {
             graph: Some(graph.clone()),

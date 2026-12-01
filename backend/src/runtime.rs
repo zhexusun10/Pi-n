@@ -251,7 +251,7 @@ pub struct PlannerRevisionContext {
 
 impl PlannerRevisionContext {
     pub fn invalidated_completed(&self, graph: &Graph) -> Vec<String> {
-        if !self.approved {
+        if self.completed_nodes.is_empty() {
             return Vec::new();
         }
         Runtime::revision_invalidated_between(&self.graph, graph)

@@ -2094,24 +2094,18 @@ console.log(JSON.stringify({ type: 'message_end', message: {
         &service,
     )
     .unwrap();
-    service
-        .runtime
-        .lock()
-        .unwrap()
-        .finish(&running.execution, Err("node interrupted by test".into()))
-        .unwrap();
-    planner.join().unwrap();
     assert!(
-        result_rx.recv().unwrap().is_some(),
+        result_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap().is_some(),
         "Stop must abort the revision before it commits"
     );
+    planner.join().unwrap();
     let runtime = service.runtime.lock().unwrap();
     assert!(
         !runtime.state.paused,
         "Planner conversation Stop must undo the internal drain pause"
     );
     assert!(!runtime.state.stop_requested);
-    assert_eq!(runtime.state.nodes["root"].status, "failed");
+    assert_eq!(runtime.state.nodes["root"].status, "running");
     drop(runtime);
     assert!(!service.planning.load(Ordering::SeqCst));
     assert!(!planner_conversation_stopped(&run_id).unwrap());

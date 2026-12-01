@@ -207,7 +207,7 @@ impl Runtime {
                     count: self
                         .state
                         .feedback_counts
-                        .get(&format!("{}->{}", member.from, member.to))
+                        .get(&crate::model::feedback_key(&member.from, &member.to))
                         .copied()
                         .unwrap_or(0),
                     limit: self
@@ -326,7 +326,7 @@ impl Runtime {
             .unwrap_or(0);
         self.state
             .feedback_counts
-            .get(&format!("{}->{}", edge.from, edge.to))
+            .get(&crate::model::feedback_key(&edge.from, &edge.to))
             .copied()
             .unwrap_or(0)
             < limit

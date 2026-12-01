@@ -112,7 +112,8 @@ impl Runtime {
         if self.state.isolated_workspaces.is_none() {
             crate::native::require_graph_execution()?;
         }
-        self.emit(EventKind::DraftEdited { graph, config })
+        let invalidated = Some(self.draft_revision_invalidations(&graph)?);
+        self.emit(EventKind::DraftEdited { graph, config, invalidated })
     }
 
     pub fn update_draft_graph(
@@ -132,12 +133,13 @@ impl Runtime {
         )?;
         compile(&graph, true)
             .map_err(|errors| serde_json::to_string(&errors).unwrap_or_default())?;
+        let invalidated = self.draft_revision_invalidations(&graph)?;
         let graph = (graph != self.state.graph).then_some(graph);
         self.emit(EventKind::GraphRevised {
             graph,
             planning_id,
             planning,
-            invalidated: vec![],
+            invalidated,
             source_head: None,
         })
     }
@@ -323,8 +325,7 @@ impl Runtime {
                 return self
                     .edit_draft_graph(graph, self.state.config.clone().ok_or("Missing config")?);
             }
-            // Post-task review can revoke approval while retaining completed
-            // work. DraftEdited would reset every node and discard those heads.
+            // Post-review manual insertions retain their confirmation and edit history.
         }
         let invalidated = affected
             .into_iter()
@@ -448,6 +449,49 @@ impl Runtime {
         Self::retained_revision_affected(graph, Self::revision_affected_between(previous, graph))
     }
 
+    /// Nodes whose workspace results have already been published to source in
+    /// this Run. They may be reworked (task/input edits), never removed — even
+    /// while a rework is pending (`dirty`).
+    pub(crate) fn published_node_ids(&self) -> Vec<String> {
+        if self.state.published_head.is_none() {
+            return Vec::new();
+        }
+        self.state
+            .nodes
+            .iter()
+            .filter(|(id, node)| {
+                node.status == "completed"
+                    || self.state.executions.iter().any(|execution| {
+                        (execution.node == **id
+                            || execution.workspace_lineage.iter().any(|member| member == *id))
+                            && execution.after.as_ref().is_some_and(|head| {
+                                !head.is_empty() && self.state.published_heads.contains(head)
+                            })
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub(crate) fn validate_published_nodes(&self, graph: &Graph) -> Result<(), String> {
+        let published = self.published_node_ids();
+        if !published.is_empty() {
+            let names: BTreeSet<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
+            if published.iter().any(|id| !names.contains(id.as_str())) {
+                return Err("Cannot remove already published nodes from this run".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn draft_revision_invalidations(&self, graph: &Graph) -> Result<Vec<String>, String> {
+        self.validate_published_nodes(graph)?;
+        if self.state.executions.is_empty() || self.state.graph == *graph {
+            return Ok(Vec::new());
+        }
+        Ok(Self::revision_invalidated_between(&self.state.graph, graph).into_iter().collect())
+    }
+
     /// Apply a planner revision without discarding unrelated work. The caller
     /// must wait for any affected in-flight execution before replacing the graph.
     pub fn revise_graph(&mut self, graph: Graph, planning: PlanningSummary) -> Result<(), String> {
@@ -470,16 +514,7 @@ impl Runtime {
         self.validate_feedback_revision(&graph)?;
         compile(&graph, true)
             .map_err(|errors| serde_json::to_string(&errors).unwrap_or_default())?;
-        let previous = &self.state.graph;
-        let names: BTreeSet<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
-        if self.state.published_head.is_some()
-            && previous.nodes.iter().any(|node| {
-                !names.contains(node.id.as_str())
-                    && self.state.nodes[&node.id].status == "completed"
-            })
-        {
-            return Err("Cannot remove already published nodes from this run".into());
-        }
+        self.validate_published_nodes(&graph)?;
         let affected = self.revision_affected(&graph);
         if self
             .state

@@ -377,9 +377,9 @@ export function useConversationViewport({
         const pane = el.getBoundingClientRect();
         const noticeBox = notice.getBoundingClientRect();
         if (noticeBox.top >= pane.top && noticeBox.bottom <= pane.bottom) return;
-        el.scrollTop += noticeBox.bottom > pane.bottom
+        el.scrollTop += Math.round(noticeBox.bottom > pane.bottom
           ? noticeBox.bottom - pane.bottom + 12
-          : noticeBox.top - pane.top - 12;
+          : noticeBox.top - pane.top - 12);
         lastScrollTopRef.current = el.scrollTop;
         prevScrollHeightRef.current = el.scrollHeight;
       });

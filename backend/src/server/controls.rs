@@ -723,6 +723,27 @@ pub(super) fn control_with_request_id(
                     "Only failed node mergers can be re-run with a follow-up message".into(),
                 );
             }
+            if let Some(target_name) = previous.node.strip_prefix("merge:") {
+                let Some(target) = runtime.state.nodes.get(target_name) else {
+                    return Err("Target node no longer exists in this graph".into());
+                };
+                if matches!(target.status.as_str(), "completed" | "running") {
+                    return Err(
+                        "Target node no longer needs merge repair; its merge is already resolved or running"
+                            .into(),
+                    );
+                }
+                if runtime
+                    .state
+                    .mergers
+                    .iter()
+                    .rev()
+                    .find(|m| m.node == previous.node)
+                    .is_some_and(|latest| latest.id != previous.id)
+                {
+                    return Err("A newer merger attempt already exists for this node".into());
+                }
+            }
             // The publication writer/materializer owns the source directory
             // while its phase is active; never start a second writer there.
             if previous.node == "merger"
@@ -803,6 +824,9 @@ pub(super) fn control_with_request_id(
         let run_id = run_id.ok_or("Missing run identity")?;
         {
             let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+            if runtime.state.run_id != run_id {
+                return Err("Run changed while messaging the merger".into());
+            }
             // Re-check under the Run lock: publication may have started and a
             // scheduled execution may have claimed the workspace meanwhile.
             if previous.node == "merger"
@@ -815,11 +839,16 @@ pub(super) fn control_with_request_id(
             }
             // Pin the target generation, not the original Merger's revision:
             // a successful repair must not revive a subsequently revised node.
-            if let Some(target) = previous
-                .node
-                .strip_prefix("merge:")
-                .and_then(|name| runtime.state.nodes.get(name))
-            {
+            if let Some(target_name) = previous.node.strip_prefix("merge:") {
+                let Some(target) = runtime.state.nodes.get(target_name) else {
+                    return Err("Target node no longer exists in this graph".into());
+                };
+                if matches!(target.status.as_str(), "completed" | "running") {
+                    return Err(
+                        "Target node no longer needs merge repair; its merge is already resolved or running"
+                            .into(),
+                    );
+                }
                 execution.revision = target.revision;
             }
             runtime.emit(EventKind::MergerStarted {
@@ -830,6 +859,9 @@ pub(super) fn control_with_request_id(
         // needs a terminal event, including errors before a worker is spawned.
         let prepared = (|| -> Result<Snapshot, String> {
             let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+            if runtime.state.run_id != run_id {
+                return Err("Run changed while messaging the merger".into());
+            }
             runtime.emit(EventKind::Steered {
                 execution_id: id.clone(),
                 node: previous.node.clone(),
@@ -842,14 +874,16 @@ pub(super) fn control_with_request_id(
         let snapshot = match prepared {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                service.runtime.lock().map_err(|e| e.to_string())?.emit(
-                    EventKind::MergerFailed {
-                        execution_id: id,
-                        error: error.clone(),
-                        output_bytes: 0,
-                        metrics: None,
-                    },
-                )?;
+                if let Ok(mut runtime) = service.runtime.lock() {
+                    if runtime.state.run_id == run_id {
+                        let _ = runtime.emit(EventKind::MergerFailed {
+                            execution_id: id,
+                            error: error.clone(),
+                            output_bytes: 0,
+                            metrics: None,
+                        });
+                    }
+                }
                 return Err(error);
             }
         };
@@ -863,34 +897,39 @@ pub(super) fn control_with_request_id(
             .name("pi-n-merger".into())
             .spawn(move || {
                 crate::process_control::with_owner(&run_id, || {
-                    let result = crate::graph_merge::continue_merger_for_node_scoped(
-                        &worker_previous,
-                        &worker_execution,
-                        &worker_instruction,
-                        worker_images.as_deref(),
-                        &worker_config,
-                        &session_dir,
-                        Some(&run_id),
-                        &exclusions,
-                        |event| {
-                            worker_service
-                                .runtime
-                                .lock()
-                                .map_err(|e| e.to_string())?
-                                .emit(event)
-                        },
-                    );
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        crate::graph_merge::continue_merger_for_node_scoped(
+                            &worker_previous,
+                            &worker_execution,
+                            &worker_instruction,
+                            worker_images.as_deref(),
+                            &worker_config,
+                            &session_dir,
+                            Some(&run_id),
+                            &exclusions,
+                            |event| {
+                                let mut runtime =
+                                    worker_service.runtime.lock().map_err(|e| e.to_string())?;
+                                if runtime.state.run_id != run_id {
+                                    return Err("Run changed during merger continuation".into());
+                                }
+                                runtime.emit(event)
+                            },
+                        )
+                    }))
+                    .unwrap_or_else(|_| Err("Merger continuation worker panicked".into()));
                     if let Err(error) = result {
                         eprintln!("[Pi^n] [Merger] Continuation worker failed: {error}");
-                        // An early filesystem error may return before the model
+                        // An early filesystem error or panic may return before the model
                         // turn recorded its terminal event; never leave a running
                         // merger behind without a native process.
                         if let Ok(mut runtime) = worker_service.runtime.lock() {
-                            if runtime
-                                .state
-                                .mergers
-                                .iter()
-                                .any(|m| m.id == worker_execution.id && m.status == "running")
+                            if runtime.state.run_id == run_id
+                                && runtime
+                                    .state
+                                    .mergers
+                                    .iter()
+                                    .any(|m| m.id == worker_execution.id && m.status == "running")
                             {
                                 let _ = runtime.emit(EventKind::MergerFailed {
                                     execution_id: worker_execution.id.clone(),

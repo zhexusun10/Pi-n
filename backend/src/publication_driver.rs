@@ -170,19 +170,17 @@ pub(super) fn publish_batch(
             return Err("Unsupported batch recovery handoff format".into());
         }
     }
-    let (preflight, base_commit) = {
+    let (preflight, base_commit, fallback_base) = {
         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        let latest = runtime.latest_source_head().to_owned();
         let base = if !runtime.state.base.is_empty() {
-            runtime.state.base.as_str()
+            runtime.state.base.clone()
+        } else if !latest.is_empty() {
+            latest.clone()
         } else {
-            let latest = runtime.latest_source_head();
-            if latest.is_empty() {
-                runtime.state.publication_base()
-            } else {
-                latest
-            }
+            runtime.state.publication_base().to_owned()
         };
-        (runtime.publication_environment_input(), base.to_owned())
+        (runtime.publication_environment_input(), base, latest)
     };
     {
         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
@@ -216,20 +214,23 @@ pub(super) fn publish_batch(
                     .map_err(|e| e.to_string())?
                     .state
                     .mergers
-                    .len()
+                    .iter()
+                    .filter(|merger| merger.node == "merger")
+                    .count()
                     + 1;
-                crate::graph_merge::resolve_with_merger(
+                crate::graph_merge::resolve_with_merger_scoped(
                     publication_workspace,
                     &query,
                     &config,
                     root,
                     attempt,
+                    &exclusions,
                     |event| {
-                        service
-                            .runtime
-                            .lock()
-                            .map_err(|e| e.to_string())?
-                            .emit(event)
+                        let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+                        if runtime.state.run_id != run_id {
+                            return Err("Stale publication worker cannot emit merger events to another Run".into());
+                        }
+                        runtime.emit(event)
                     },
                 )
             },
@@ -252,7 +253,20 @@ pub(super) fn publish_batch(
         Ok::<_, String>((head, descriptor))
     })?;
     // Read immutable objects outside the Run mutex while publication still owns them.
+    // A plain folder's earlier base commit may have been reclaimed after a prior
+    // publication; fall back to the latest source snapshot when available.
     let summary = crate::file_changes::compute_git_changes(&repository, &base_commit, Some(&head), "", "")
+        .or_else(|| {
+            (!fallback_base.is_empty() && fallback_base != base_commit).then(|| {
+                crate::file_changes::compute_git_changes(
+                    &repository,
+                    &fallback_base,
+                    Some(&head),
+                    "",
+                    "",
+                )
+            })?
+        })
         .ok_or("Files delivered. Could not read the publication diff. Retry publication to finish saving the change summary.")?;
     let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
     if runtime.state.run_id != run_id

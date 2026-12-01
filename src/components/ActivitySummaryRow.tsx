@@ -157,9 +157,12 @@ let activeTransitionAnchor: CardsTransitionAnchor | null = null;
 
 // Quantize a monotonic travel delta onto multiples of `step` (both integer CSS
 // pixels and integer device pixels) without ever overshooting `delta`. During
-// expand (`allowEndpoint = false`), hold one step below `delta` until `eased === 1`
-// so all rows reach their final endpoint together; during collapse, allow
-// reaching `delta` smoothly so tracks never linger on a 1px slit.
+// collapse (`collapsing = true`), anchor to the starting phase so visible cards
+// shrink without shifting their glyphs and allow reaching `delta` smoothly so
+// tracks never linger on a 1px slit. During expand (`collapsing = false`),
+// anchor to the final endpoint (`delta - k * step`) so every visible frame
+// matches the settled device-pixel phase instead of absorbing `delta % step` on
+// the final frame (which flips subpixel alignment inside every card).
 function quantizeStep(delta: number, eased: number, step: number, allowEndpoint = false): number {
   if (eased <= 0 || delta === 0) return 0;
   if (eased >= 1) return delta;
@@ -167,6 +170,20 @@ function quantizeStep(delta: number, eased: number, step: number, allowEndpoint 
   const maxSteps = Math.max(0, Math.floor((abs + (allowEndpoint ? 1e-4 : -1e-4)) / step));
   const steps = Math.min(maxSteps, Math.round((abs * eased) / step));
   return Math.sign(delta) * steps * step;
+}
+
+function quantizeTargetStep(delta: number, eased: number, step: number): number {
+  if (eased <= 0 || delta === 0) return 0;
+  if (eased >= 1) return delta;
+  const abs = Math.abs(delta);
+  const maxRemSteps = Math.floor((abs + 1e-4) / step);
+  if (maxRemSteps <= 0) return delta;
+  const remSteps = Math.min(maxRemSteps, Math.max(1, Math.round((abs * (1 - eased)) / step)));
+  return Math.sign(delta) * (abs - remSteps * step);
+}
+
+function quantizeTransitionStep(delta: number, eased: number, step: number, collapsing: boolean): number {
+  return collapsing ? quantizeStep(delta, eased, step, true) : quantizeTargetStep(delta, eased, step);
 }
 
 function noticeGapTarget(root: HTMLElement): HTMLElement {
@@ -252,7 +269,7 @@ function writeRowHeights(row: ActiveTransitionRow, nextHeader: number, nextBody:
   if (row.root && row.collapseGap > 0 && row.gapSide) {
     const safeGap = Math.min(row.collapseGap, Math.max(0, nextGapOffset));
     if (safeGap !== row.lastGapOffset) {
-      const marginPx = -(row.collapseGap - safeGap);
+      const marginPx = Math.round(-(row.collapseGap - safeGap));
       if (row.gapSide === "top") {
         row.root.style.marginTop = marginPx ? `${marginPx}px` : "";
         row.root.style.marginBottom = "";
@@ -291,15 +308,30 @@ function applyRowAt(
   }
 
   const rowTotalDelta = (headerTarget + bodyTarget + gapTarget) - (row.startHeaderHeight + bodyStart + row.startGapOffset);
-  const appliedDelta = totalDelta ?? quantizeStep(rowTotalDelta, eased, step, row.collapsing);
+  const appliedDelta = totalDelta ?? quantizeTransitionStep(rowTotalDelta, eased, step, row.collapsing);
 
   if (!row.headerTrack) {
     const targetTotal = Math.max(0, row.startBodyHeight + row.startGapOffset + appliedDelta);
     if (row.collapseGap > 0) {
-      const nextGap = Math.min(row.collapseGap, Math.max(0, Math.round(row.startGapOffset + (gapTarget - row.startGapOffset) * eased)));
-      const clampedGap = Math.min(nextGap, targetTotal);
-      const nextBody = Math.min(row.bodyHeight, Math.max(0, targetTotal - clampedGap));
-      writeRowHeights(row, 0, nextBody, targetTotal - nextBody);
+      if (!row.collapsing && anchorBottom) {
+        const prevB = row.lastBodyHeight >= 0 ? row.lastBodyHeight : row.startBodyHeight;
+        const prevG = row.lastGapOffset >= 0 ? row.lastGapOffset : row.startGapOffset;
+        const bHi = Math.min(row.bodyHeight, targetTotal - prevG);
+        const bLo = Math.min(bHi, Math.max(prevB, targetTotal - row.collapseGap));
+        const remExact = Math.max(0, (row.bodyHeight - row.startBodyHeight) * (1 - eased));
+        const remSteps = Math.round(remExact / step);
+        const kMin = Math.ceil((row.bodyHeight - bHi - 1e-6) / step);
+        const kMax = Math.floor((row.bodyHeight - bLo + 1e-6) / step);
+        const nextBody = kMin <= kMax
+          ? row.bodyHeight - Math.min(kMax, Math.max(kMin, remSteps)) * step
+          : Math.min(bHi, Math.max(bLo, Math.round(row.bodyHeight - remExact)));
+        writeRowHeights(row, 0, nextBody, targetTotal - nextBody);
+      } else {
+        const nextGap = Math.min(row.collapseGap, Math.max(0, Math.round(row.startGapOffset + (gapTarget - row.startGapOffset) * eased)));
+        const clampedGap = Math.min(nextGap, targetTotal);
+        const nextBody = Math.min(row.bodyHeight, Math.max(0, targetTotal - clampedGap));
+        writeRowHeights(row, 0, nextBody, targetTotal - nextBody);
+      }
     } else {
       writeRowHeights(row, 0, targetTotal, 0);
     }
@@ -331,7 +363,7 @@ function applyRowAt(
         const k = Math.min(kMax, Math.max(kMin, remSteps));
         nextB = bodyTarget - k * step;
       } else {
-        nextB = Math.min(bHi, Math.max(bLo, bodyTarget - remExact));
+        nextB = Math.min(bHi, Math.max(bLo, Math.round(bodyTarget - remExact)));
       }
       nextH = targetTotal - nextB;
     } else {
@@ -345,7 +377,7 @@ function applyRowAt(
         const k = Math.min(kMax, Math.max(kMin, hSteps));
         nextH = headerTarget + k * step;
       } else {
-        nextH = Math.min(hHi, Math.max(hLo, hExact));
+        nextH = Math.min(hHi, Math.max(hLo, Math.round(hExact)));
       }
       nextB = targetTotal - nextH;
     }
@@ -361,7 +393,7 @@ function applyRowAt(
         const k = Math.min(kMax, Math.max(kMin, shrinkSteps));
         nextB = row.startBodyHeight - k * step;
       } else {
-        nextB = Math.min(bHi, Math.max(bLo, row.startBodyHeight - shrinkExact));
+        nextB = Math.min(bHi, Math.max(bLo, Math.round(row.startBodyHeight - shrinkExact)));
       }
       nextH = targetTotal - nextB;
     } else {
@@ -375,7 +407,7 @@ function applyRowAt(
         const k = Math.min(kMax, Math.max(kMin, growSteps));
         nextH = row.startHeaderHeight + k * step;
       } else {
-        nextH = Math.min(hHi, Math.max(hLo, row.startHeaderHeight + growExact));
+        nextH = Math.min(hHi, Math.max(hLo, Math.round(row.startHeaderHeight + growExact)));
       }
       nextB = targetTotal - nextH;
     }
@@ -444,7 +476,7 @@ function prepareTransitionTailRoom() {
   if (anchor.tailRoom) {
     anchor.tailRoom = Math.ceil(anchor.tailRoom / scrollPixelStep()) * scrollPixelStep();
     scroller.style.setProperty(TAIL_ROOM, `${anchor.tailRoom}px`);
-    if (anchor.trigger) scroller.scrollTop += anchor.trigger.getBoundingClientRect().top - anchor.targetTop;
+    if (anchor.trigger) scroller.scrollTop += Math.round(anchor.trigger.getBoundingClientRect().top - anchor.targetTop);
     anchor.startScroll = scroller.scrollTop;
     anchor.targetScroll = anchor.startScroll;
     const range = projectScrollRange(scroller.scrollHeight - viewport - anchor.tailRoom);
@@ -501,8 +533,8 @@ function syncTransitionAnchorScroll(emitEvent = true) {
   }
   if (trigger && trigger.isConnected) {
     const delta = trigger.getBoundingClientRect().top - targetTop;
-    if (Math.abs(delta) >= 0.5) {
-      scroller.scrollTop += delta;
+    if (Math.abs(delta) > 0.5) {
+      scroller.scrollTop += Math.round(delta);
       if (emitEvent) scroller.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
     }
   }
@@ -1045,28 +1077,28 @@ function tickCardsTransition(now: number) {
         const endAbs = Math.abs(acc + d);
         const pivotAbs = Math.abs(pivotScroll);
         if (endAbs <= pivotAbs) {
-          const q = quantizeStep(d, eased, step, row.collapsing);
+          const q = quantizeTransitionStep(d, eased, step, row.collapsing);
           applyRowAt(row, eased, q, true, step);
           scrollAccum += q;
         } else if (startAbs >= pivotAbs) {
-          const q = quantizeStep(d, eased, step, row.collapsing);
+          const q = quantizeTransitionStep(d, eased, step, row.collapsing);
           applyRowAt(row, eased, q, false, step);
         } else {
           const wScroll = pivotScroll - acc;
           const wBottom = (acc + d) - pivotScroll;
-          const qScroll = quantizeStep(wScroll, eased, step, row.collapsing);
-          const qBottom = quantizeStep(wBottom, eased, step, row.collapsing);
+          const qScroll = quantizeTransitionStep(wScroll, eased, step, row.collapsing);
+          const qBottom = quantizeTransitionStep(wBottom, eased, step, row.collapsing);
           applyRowAt(row, eased, qScroll + qBottom, Math.abs(wScroll) >= Math.abs(wBottom), step);
           scrollAccum += qScroll;
         }
         acc += d;
       } else {
-        const q = quantizeStep(d, eased, step, row.collapsing);
+        const q = quantizeTransitionStep(d, eased, step, row.collapsing);
         applyRowAt(row, eased, q, Math.abs(acc) < Math.abs(pivotScroll), step);
       }
     }
     const extraScroll = scrollDeltaTotal - pivotScroll;
-    scrollAccum += quantizeStep(extraScroll, eased, step, rows.every(row => row.collapsing));
+    scrollAccum += quantizeTransitionStep(extraScroll, eased, step, rows.every(row => row.collapsing));
     anchor.targetScroll = anchor.startScroll + scrollAccum;
   } else {
     if (anchor) anchor.targetScroll = null;

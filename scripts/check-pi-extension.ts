@@ -1729,9 +1729,9 @@ fn main() {
     '- "review"',
   ].join("\n")]);
   writeFileSync(process.env.PI_N_GRAPH_PATH, JSON.stringify(committed));
-  revisionContext(undefined, false);
+  revisionContext([], false);
   const draftEdit = graphResult(await edge({ from: "review", to: "build", feedback: true, delete: true }));
-  assert.equal(draftEdit.warnings, undefined, "Unapproved drafts do not invalidate completed nodes");
+  assert.equal(draftEdit.warnings, undefined, "A fresh draft has no completed nodes to invalidate");
 
 
   writeFileSync(contextPath, JSON.stringify({ toolCallId: "other", revisionContext: {

@@ -3790,12 +3790,13 @@ fn planner_revision_warning_matches_runtime_invalidation() {
     assert_eq!(original, vec!["consumer"]);
 
     // A fresh Runtime snapshot reflects a node that finished after planning
-    // began; unapproved draft edits do not run revision invalidation.
+    // began. Revoking approval does not discard retained completed work.
     let mut earlier = context.clone();
     earlier.completed_nodes.remove("consumer");
     assert_eq!(earlier.invalidated_completed(&candidate), vec!["review"]);
     earlier.approved = false;
-    assert!(earlier.invalidated_completed(&candidate).is_empty());
+    assert_eq!(earlier.invalidated_completed(&candidate), vec!["review"]);
+    earlier.completed_nodes.clear();
     let (updated, original) = earlier.invalidated_completed_by_task(&candidate);
     assert!(updated.is_empty() && original.is_empty());
 
@@ -3820,6 +3821,95 @@ fn planner_revision_warning_matches_runtime_invalidation() {
     assert_eq!(runtime.state.nodes["consumer"].status, "dirty");
     assert_eq!(runtime.state.nodes["build"].status, "completed");
     assert_eq!(runtime.state.nodes["unrelated"].status, "completed");
+}
+
+#[test]
+fn removed_node_executions_stay_superseded_and_published_nodes_stay_unremovable_after_rework() {
+    let graph = Graph {
+        original_goal: "lifecycle".into(),
+        nodes: vec![
+            Node { id: "alpha".into(), task: "initial".into() },
+            Node { id: "beta".into(), task: "keep".into() },
+        ],
+        edges: vec![],
+    };
+    let (_temp, source, mut runtime) = setup(true, graph.clone());
+    runtime.approve().unwrap();
+    let jobs = runtime.jobs().unwrap();
+    let mut alpha_exec = None;
+    for mut job in jobs {
+        attach(&mut runtime, &mut job);
+        let path = Path::new(&job.execution.worktree);
+        workspace::prepare(&source, path, &job.execution.before, &[]).unwrap();
+        fs::write(path.join(format!("{}.txt", job.execution.node)), &job.execution.node).unwrap();
+        let head = workspace::snapshot_node(path, &source, &job.execution.node).unwrap();
+        if job.execution.node == "alpha" {
+            alpha_exec = Some(job.execution.clone());
+        }
+        runtime.finish(&job.execution, Ok((head, "ok".into()))).unwrap();
+    }
+    let alpha_exec = alpha_exec.unwrap();
+
+    // Removing a node supersedes its history so a later node with the same ID
+    // never inherits the deleted node's conversation.
+    let without_alpha = Graph {
+        original_goal: "lifecycle".into(),
+        nodes: vec![Node { id: "beta".into(), task: "keep".into() }],
+        edges: vec![],
+    };
+    runtime.revise_graph(without_alpha, PlanningSummary::default()).unwrap();
+    assert!(runtime.state.superseded_execution_ids.contains(&alpha_exec.id));
+    let readded = Graph {
+        original_goal: "lifecycle".into(),
+        nodes: vec![
+            Node { id: "alpha".into(), task: "brand new".into() },
+            Node { id: "beta".into(), task: "keep".into() },
+        ],
+        edges: vec![],
+    };
+    runtime.revise_graph(readded.clone(), PlanningSummary::default()).unwrap();
+    assert!(runtime.latest_node_execution("alpha").is_none());
+
+    // Once beta is published, reworking beta to dirty must not make it removable.
+    let beta_head = runtime.state.nodes["beta"].head.clone().unwrap();
+    runtime.emit(EventKind::PublicationStarted {
+        repository: source.to_string_lossy().into(),
+        heads: vec![beta_head.clone()],
+    }).unwrap();
+    runtime.emit(EventKind::PublicationCompleted { head: beta_head }).unwrap();
+    let mut rework_beta = readded;
+    rework_beta.nodes[1].task = "reworked beta".into();
+    runtime.revise_graph(rework_beta, PlanningSummary::default()).unwrap();
+    assert_eq!(runtime.state.nodes["beta"].status, "dirty");
+    assert!(runtime.published_node_ids().contains(&"beta".to_string()));
+    let drop_beta = Graph {
+        original_goal: "lifecycle".into(),
+        nodes: vec![Node { id: "alpha".into(), task: "brand new".into() }],
+        edges: vec![],
+    };
+    assert!(runtime.revise_graph(drop_beta, PlanningSummary::default()).unwrap_err().contains("published"));
+}
+
+#[test]
+fn feedback_budgets_isolate_literal_arrow_node_ids() {
+    let mut graph = Graph {
+        original_goal: "arrow".into(),
+        nodes: ["a", "b->c", "a->b", "c"]
+            .into_iter()
+            .map(|id| Node { id: id.into(), task: id.into() })
+            .collect(),
+        edges: Vec::new(),
+    };
+    for (from, to) in [("a", "b->c"), ("a->b", "c")] {
+        graph.edges.push(Edge { from: to.into(), to: from.into(), feedback: false });
+        graph.edges.push(Edge { from: from.into(), to: to.into(), feedback: true });
+    }
+    let (_temp, _source, mut runtime) = setup(true, graph);
+    for (from, to) in [("a", "b->c"), ("a->b", "c")] {
+        runtime.emit(EventKind::Feedback { from: from.into(), to: to.into(), accepted: false }).unwrap();
+    }
+    let replay = runtime.store.load(&runtime.state.run_id).unwrap();
+    assert_eq!(replay.feedback_counts.values().copied().collect::<Vec<_>>(), vec![1, 1]);
 }
 
 #[test]

@@ -31,6 +31,16 @@ pub struct Edge {
     pub feedback: bool,
 }
 
+/// Preserve ordinary public keys. Encode ambiguous pairs as JSON without a
+/// literal arrow, so their namespace cannot overlap an ordinary `from->to`.
+pub(crate) fn feedback_key(from: &str, to: &str) -> String {
+    if from.contains("->") || to.contains("->") {
+        serde_json::to_string(&(from, to)).expect("string pair").replace('>', "\\u003e")
+    } else {
+        format!("{from}->{to}")
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Graph {
@@ -1164,6 +1174,9 @@ pub enum EventKind {
     DraftEdited {
         graph: Graph,
         config: Config,
+        // Absent in historical reset-style edits; replay their original semantics.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invalidated: Option<Vec<String>>,
     },
     /// User-assigned display title for the sidebar conversation card.
     ConversationRenamed {
@@ -1798,6 +1811,77 @@ fn merge_recorded_model(metrics: &mut ExecutionMetrics, previous: Option<&Execut
 }
 
 impl Snapshot {
+    /// Reconcile the committed graph independently of who authored the edit.
+    /// Approval gates dispatch, not the validity of retained work.
+    fn apply_graph_revision(&mut self, graph: Option<&Graph>, invalidated: &[String], source_head: Option<&str>) {
+        if let Some(head) = source_head.filter(|head| !head.is_empty()) {
+            self.latest_source_base = head.into();
+        }
+        self.preview_graph = None;
+        let changed = graph.is_some_and(|next| self.graph != *next);
+        if let Some(graph) = graph {
+            if changed {
+                self.graph = graph.clone();
+            }
+            if changed || self.plan.is_none() {
+                self.plan = crate::compiler::compile(graph, true).ok();
+            }
+            let ids: BTreeSet<_> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+            let mut removed = Vec::new();
+            self.nodes.retain(|id, _| {
+                let keep = ids.contains(id.as_str());
+                if !keep {
+                    removed.push(id.clone());
+                }
+                keep
+            });
+            for name in &removed {
+                for execution in &self.executions {
+                    if execution.node == *name
+                        && !self.superseded_execution_ids.contains(&execution.id)
+                    {
+                        self.superseded_execution_ids.push(execution.id.clone());
+                    }
+                }
+            }
+            for node in &graph.nodes {
+                self.nodes.entry(node.id.clone()).or_default();
+            }
+            if !self.feedback_counts.is_empty() {
+                let keys: BTreeSet<_> = graph.edges.iter().filter(|e| e.feedback)
+                    .map(|e| feedback_key(&e.from, &e.to)).collect();
+                self.feedback_counts.retain(|key, _| keys.contains(key));
+            }
+        }
+        for name in invalidated {
+            for execution in &self.executions {
+                if execution.node == *name && !self.superseded_execution_ids.contains(&execution.id) {
+                    self.superseded_execution_ids.push(execution.id.clone());
+                }
+            }
+            let Some(node) = self.nodes.get_mut(name) else {
+                continue;
+            };
+            node.status = if matches!(node.status.as_str(), "waiting" | "failed" | "blocked") { "waiting" } else { "dirty" }.into();
+            node.head = None;
+            node.result = None;
+            node.error = None;
+            node.clear_turn_directive();
+            node.feedback_workspace = None;
+            node.baseline_head = None;
+            node.continuation = false;
+            node.source_direct_recovery = false;
+            node.shared_workspace = false;
+            if node.status == "dirty" { node.revision += 1; }
+        }
+        if !self.approved {
+            self.phase = if self.graph.nodes.is_empty() { "completed" } else { "awaiting_approval" }.into();
+        } else if changed {
+            self.publication = None;
+            self.phase = if self.paused { "paused" } else { "running" }.into();
+        }
+    }
+
     /// Effective source baseline commit for publication-level file changes and
     /// diffs: prefers the immutable approval `base`, then `latest_source_base`
     /// from lazy `SourceSnapshotted`, then the earliest active execution's
@@ -2814,142 +2898,14 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             state.stop_requested = false;
             state.planning_id = Some(planning_id.clone());
             state.planning = Some(planning.clone());
-            if let Some(head) = source_head.as_deref().filter(|head| !head.is_empty()) {
-                state.latest_source_base = head.to_string();
-            }
-            let changed = graph.as_ref().is_some_and(|next| state.graph != *next);
-            state.preview_graph = None;
-            if let Some(graph) = graph {
-                // Undelivered batch membership is not a disposable graph preview.
-                // Keep the barrier across edits; Runtime reconciles surviving
-                // members, new peers and prerequisites against the revised graph.
-                state.graph = graph.clone();
-                state.plan = crate::compiler::compile(graph, true).ok();
-                state
-                    .nodes
-                    .retain(|name, _| graph.nodes.iter().any(|node| node.id == *name));
-                for node in &graph.nodes {
-                    state.nodes.entry(node.id.clone()).or_default();
-                }
-                state.feedback_counts.retain(|key, _| {
-                    graph
-                        .edges
-                        .iter()
-                        .any(|edge| edge.feedback && key == &format!("{}->{}", edge.from, edge.to))
-                });
-            }
-            for name in invalidated {
-                // A reworked node starts a fresh session: its prior executions stay
-                // in the record for audit, but they are no longer part of the
-                // active conversation, so clients drop them exactly like
-                // superseded edits. A node with no prior execution has nothing
-                // to supersede.
-                for execution in &state.executions {
-                    if execution.node == *name
-                        && !state.superseded_execution_ids.contains(&execution.id)
-                    {
-                        state.superseded_execution_ids.push(execution.id.clone());
-                    }
-                }
-                let node = state.nodes.get_mut(name).unwrap();
-                // A node with no prior execution has no result to invalidate.
-                node.status = if matches!(node.status.as_str(), "waiting" | "failed" | "blocked") {
-                    "waiting"
-                } else {
-                    "dirty"
-                }
-                .into();
-                node.head = None;
-                node.error = None;
-                node.clear_turn_directive();
-                node.feedback_workspace = None;
-                node.baseline_head = None;
-                // A changed task must not resurrect the discarded session through
-                // pending recovery, nor attach to a superseded shared workspace.
-                node.continuation = false;
-                node.source_direct_recovery = false;
-                node.shared_workspace = false;
-                if node.status == "dirty" {
-                    node.revision += 1;
-                }
-            }
-            if !state.approved {
-                // Draft revisions must stay approvable, including after Reject.
-                // No Approved event means there can be no execution.
-                // An empty graph has nothing to approve or execute, so it settles cleanly.
-                state.phase = if state.graph.nodes.is_empty() {
-                    "completed"
-                } else {
-                    "awaiting_approval"
-                }
-                .into();
-            } else if changed {
-                state.publication = None;
-                state.phase = if state.paused { "paused" } else { "running" }.into();
-            }
+            state.apply_graph_revision(graph.as_ref(), invalidated, source_head.as_deref());
         }
         EventKind::ManualGraphRevised {
             graph,
             invalidated,
             source_head,
         } => {
-            if let Some(head) = source_head.as_deref().filter(|head| !head.is_empty()) {
-                state.latest_source_base = head.to_string();
-            }
-            let changed = state.graph != *graph;
-            state.graph = graph.clone();
-            state.preview_graph = None;
-            state.plan = crate::compiler::compile(graph, true).ok();
-            state
-                .nodes
-                .retain(|name, _| graph.nodes.iter().any(|node| node.id == *name));
-            for node in &graph.nodes {
-                state.nodes.entry(node.id.clone()).or_default();
-            }
-            for name in invalidated {
-                for execution in &state.executions {
-                    if execution.node == *name
-                        && !state.superseded_execution_ids.contains(&execution.id)
-                    {
-                        state.superseded_execution_ids.push(execution.id.clone());
-                    }
-                }
-                let node = state.nodes.get_mut(name).unwrap();
-                node.status = if matches!(node.status.as_str(), "waiting" | "failed" | "blocked") {
-                    "waiting"
-                } else {
-                    "dirty"
-                }
-                .into();
-                node.head = None;
-                node.error = None;
-                node.clear_turn_directive();
-                node.feedback_workspace = None;
-                node.baseline_head = None;
-                node.continuation = false;
-                node.source_direct_recovery = false;
-                node.shared_workspace = false;
-                if node.status == "dirty" {
-                    node.revision += 1;
-                }
-            }
-            state.feedback_counts.retain(|key, _| {
-                graph
-                    .edges
-                    .iter()
-                    .any(|edge| edge.feedback && key == &format!("{}->{}", edge.from, edge.to))
-            });
-            if !state.approved {
-                state.phase = if state.graph.nodes.is_empty() {
-                    "completed"
-                } else {
-                    "awaiting_approval"
-                }
-                .into();
-            } else if changed {
-                state.publication = None;
-                state.phase = if state.paused { "paused" } else { "running" }.into();
-            }
+            state.apply_graph_revision(Some(graph), invalidated, source_head.as_deref());
         }
         EventKind::NodeTaskUpdated { node, task } => {
             if let Some(target) = state.graph.nodes.iter_mut().find(|item| item.id == *node) {
@@ -2957,7 +2913,12 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             }
             state.plan = crate::compiler::compile(&state.graph, true).ok();
         }
-        EventKind::DraftEdited { graph, config } => {
+        EventKind::DraftEdited { graph, config, invalidated: Some(invalidated) } => {
+            state.config = Some(config.clone());
+            state.plan_type = Some("graph".into());
+            state.apply_graph_revision(Some(graph), invalidated, None);
+        }
+        EventKind::DraftEdited { graph, config, invalidated: None } => {
             state.graph = graph.clone();
             state.preview_graph = None;
             state.config = Some(config.clone());
@@ -3770,7 +3731,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             if !accepted {
                 *state
                     .feedback_counts
-                    .entry(format!("{from}->{to}"))
+                    .entry(feedback_key(from, to))
                     .or_default() += 1;
             }
         }

@@ -62,6 +62,12 @@ impl Runtime {
 
     pub fn retry_publication(&mut self) -> Result<(), String> {
         self.require_current_file_contract()?;
+        if self.active() {
+            return Err(
+                "Wait for active executions or mergers to finish before retrying publication"
+                    .into(),
+            );
+        }
         if self.state.phase != "publication_failed" {
             return Err("Only failed publication can be retried".into());
         }
