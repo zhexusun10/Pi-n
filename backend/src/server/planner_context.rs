@@ -219,6 +219,30 @@ pub(super) fn restrict_planner_workspace_targets(targets: &mut serde_json::Value
     }
 }
 
+/// Expose `switch_workspace` only when at least one OTHER valid workspace
+/// exists (within `grants`, if already fixed at launch). Once switching is
+/// available, include the current/initial workspace in the target table too so
+/// Planner can switch back to it later in the same turn.
+pub(super) fn planner_switchable_workspace_targets(
+    runtime: &Runtime,
+    current_node: Option<&str>,
+    current_workspace: &std::path::Path,
+    grants: Option<&[String]>,
+) -> Result<serde_json::Value, String> {
+    let mut other = runtime.planner_workspace_targets(current_node, current_workspace)?;
+    if let Some(grants) = grants {
+        restrict_planner_workspace_targets(&mut other, grants);
+    }
+    if other.as_object().is_none_or(|items| items.is_empty()) {
+        return Ok(serde_json::json!({}));
+    }
+    let mut all = runtime.planner_workspace_targets(None, current_workspace)?;
+    if let Some(grants) = grants {
+        restrict_planner_workspace_targets(&mut all, grants);
+    }
+    Ok(all)
+}
+
 pub(super) fn planner_workspace_requested_id(result: &serde_json::Value) -> Option<&str> {
     result["requestedId"].as_str()
 }

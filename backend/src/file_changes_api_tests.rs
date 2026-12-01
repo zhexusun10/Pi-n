@@ -1876,3 +1876,284 @@ fn file_changes_api_paginates_all_files_deterministically() {
     assert_ne!(updated["orderVersion"], full["orderVersion"]);
     crate::file_changes::invalidate_run(&run);
 }
+
+#[test]
+fn multi_batch_published_run_file_diff_resolves_earlier_publication_and_direct_batches() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("plain-repo");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(repo.join("src/prep.rs"), "pub fn prep_v0() {}\n").unwrap();
+    fs::write(repo.join("src/batch1.rs"), "pub fn b1_v0() {}\n").unwrap();
+    fs::write(repo.join("src/batch2.rs"), "pub fn b2_v0() {}\n").unwrap();
+
+    // Batch 1 (shared-source): `prep` modifies `src/prep.rs`.
+    fs::write(repo.join("src/prep.rs"), "pub fn prep_v1() {}\n").unwrap();
+    // Batch 2 (private publication 1): `s1 -> pub1` modifies `src/batch1.rs`.
+    let s1 = crate::workspace::snapshot_repository(&repo).unwrap();
+    fs::write(repo.join("src/batch1.rs"), "pub fn b1_v1() {}\n").unwrap();
+    let pub1 = crate::workspace::snapshot_repository(&repo).unwrap();
+    // Batch 3 (private publication 2): `s2 -> pub2` modifies `src/batch2.rs`.
+    let s2 = crate::workspace::snapshot_repository(&repo).unwrap();
+    fs::write(repo.join("src/batch2.rs"), "pub fn b2_v1() {}\n").unwrap();
+    let pub2 = crate::workspace::snapshot_repository(&repo).unwrap();
+
+    let run = Uuid::new_v4().to_string();
+    let mut runtime = Runtime::open(temp.path()).unwrap();
+    runtime.state.run_id = run.clone();
+    runtime
+        .emit(EventKind::Created {
+            graph: Graph {
+                original_goal: "multi-batch diff".into(),
+                nodes: vec![
+                    Node { id: "prep".into(), task: "prep".into() },
+                    Node { id: "b1".into(), task: "b1".into() },
+                    Node { id: "b2".into(), task: "b2".into() },
+                ],
+                edges: vec![],
+            },
+            config: serde_json::from_value(serde_json::json!({
+                "repository": repo, "model": "test", "maxParallel": 2
+            }))
+            .unwrap(),
+            planning_id: None,
+            planning: None,
+        })
+        .unwrap();
+    runtime.emit(EventKind::Approved { base: String::new() }).unwrap();
+
+    // Shared-source Batch 1 execution (`before == ""`) with transcript diff.
+    let prep_output = format!(
+        "{}\n{}\n",
+        serde_json::json!({
+            "type": "tool_execution_start",
+            "toolCallId": "prep-edit",
+            "toolName": "edit",
+            "args": {
+                "path": "src/prep.rs",
+                "oldText": "pub fn prep_v0() {}",
+                "newText": "pub fn prep_v1() {}"
+            }
+        }),
+        serde_json::json!({
+            "type": "tool_execution_end",
+            "toolCallId": "prep-edit",
+            "isError": false
+        }),
+    );
+    let prep_exec = Execution {
+        id: "exec-prep".into(),
+        node: "prep".into(),
+        attempt: 1,
+        session_id: "sess-prep".into(),
+        worktree: repo.to_string_lossy().into_owned(),
+        before: String::new(),
+        after: None,
+        status: "running".into(),
+        started_at: 1,
+        completed_at: None,
+        output: String::new(),
+        output_bytes: 0,
+        revision: 0,
+        pid: None,
+        input: None,
+        result: None,
+        metrics: None,
+        workspace_lineage: vec![],
+    };
+    runtime
+        .emit(EventKind::Started {
+            execution: prep_exec.clone(),
+            fresh_restart: false,
+            message_sequences: None,
+        })
+        .unwrap();
+    runtime
+        .emit(EventKind::Output {
+            execution_id: prep_exec.id.clone(),
+            text: prep_output.clone(),
+        })
+        .unwrap();
+    runtime
+        .emit(EventKind::Finished {
+            execution_id: prep_exec.id.clone(),
+            head: String::new(),
+            output: String::new(),
+            output_bytes: prep_output.len(),
+            metrics: None,
+        })
+        .unwrap();
+
+    // Private Batch 2 publication (`s1..pub1`).
+    runtime
+        .emit(EventKind::SourceSnapshotted { head: s1 })
+        .unwrap();
+    runtime
+        .emit(EventKind::PublicationStarted {
+            repository: repo.to_string_lossy().into_owned(),
+            heads: vec![pub1.clone()],
+        })
+        .unwrap();
+    runtime
+        .emit(EventKind::PublicationCompleted { head: pub1 })
+        .unwrap();
+
+    // Private Batch 3 publication (`s2..pub2`).
+    runtime
+        .emit(EventKind::SourceSnapshotted { head: s2 })
+        .unwrap();
+    runtime
+        .emit(EventKind::PublicationStarted {
+            repository: repo.to_string_lossy().into_owned(),
+            heads: vec![pub2.clone()],
+        })
+        .unwrap();
+    runtime
+        .emit(EventKind::PublicationCompleted { head: pub2 })
+        .unwrap();
+
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: PathBuf::new(),
+    });
+
+    // Latest publication diff (`s2..pub2`).
+    let diff_b2 = get_file_diff(
+        &serde_json::json!({"runId": run, "path": "src/batch2.rs", "nodes": ["b2"]}),
+        &service,
+    )
+    .unwrap();
+    assert!(
+        diff_b2["lines"].as_array().unwrap().iter().any(|l| l["text"] == "pub fn b2_v1() {}"),
+        "expected batch2 diff, got {diff_b2}"
+    );
+
+    // Earlier private publication diff (`s1..pub1`).
+    let diff_b1 = get_file_diff(
+        &serde_json::json!({"runId": run, "path": "src/batch1.rs", "nodes": ["b1"]}),
+        &service,
+    )
+    .unwrap();
+    assert!(
+        diff_b1["lines"].as_array().unwrap().iter().any(|l| l["text"] == "pub fn b1_v1() {}"),
+        "expected batch1 diff from earlier publication, got {diff_b1}"
+    );
+
+    // Earlier shared-source batch diff (`prep`).
+    let diff_prep = get_file_diff(
+        &serde_json::json!({"runId": run, "path": "src/prep.rs", "nodes": ["prep"]}),
+        &service,
+    )
+    .unwrap();
+    assert!(
+        diff_prep["lines"].as_array().unwrap().iter().any(|l| l["text"] == "pub fn prep_v1() {}"),
+        "expected prep diff from earlier direct batch, got {diff_prep}"
+    );
+
+    // After shadow reclamation, private batch diffs report snapshotUnavailable
+    // without leaking later manual edits, while earlier direct-batch diffs stay
+    // readable from recorded transcript/preview evidence.
+    fs::write(repo.join("src/batch2.rs"), "pub fn later_manual() {}\n").unwrap();
+    crate::workspace::remove_shadow_repo(&repo).unwrap();
+    let reclaimed_b2 = get_file_diff(
+        &serde_json::json!({"runId": run, "path": "src/batch2.rs", "nodes": ["b2"]}),
+        &service,
+    )
+    .unwrap();
+    assert_eq!(reclaimed_b2["snapshotUnavailable"], true);
+    let persisted_prep = get_file_diff(
+        &serde_json::json!({"runId": run, "path": "src/prep.rs", "nodes": ["prep"]}),
+        &service,
+    )
+    .unwrap();
+    assert!(
+        persisted_prep["lines"].as_array().unwrap().iter().any(|l| l["text"] == "pub fn prep_v1() {}"),
+        "expected prep diff to survive shadow reclamation, got {persisted_prep}"
+    );
+    crate::file_changes::invalidate_run(&run);
+}
+
+#[test]
+fn file_diff_tracks_prior_publication_base_from_graph_revision_source_head() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(repo.join("src/a.rs"), "pub fn a0() {}\n").unwrap();
+    fs::write(repo.join("src/b.rs"), "pub fn b0() {}\n").unwrap();
+
+    let s1 = crate::workspace::snapshot_repository(&repo).unwrap();
+    fs::write(repo.join("src/a.rs"), "pub fn a1() {}\n").unwrap();
+    let pub1 = crate::workspace::snapshot_repository(&repo).unwrap();
+
+    let s2 = pub1.clone();
+    fs::write(repo.join("src/b.rs"), "pub fn b1() {}\n").unwrap();
+    let pub2 = crate::workspace::snapshot_repository(&repo).unwrap();
+
+    let graph = Graph {
+        original_goal: "revise then publish".into(),
+        nodes: vec![
+            Node { id: "a".into(), task: "edit a".into() },
+            Node { id: "b".into(), task: "edit b".into() },
+        ],
+        edges: vec![],
+    };
+    let mut runtime = Runtime::open(temp.path()).unwrap();
+    let run = Uuid::new_v4().to_string();
+    runtime.state.run_id = run.clone();
+    runtime
+        .emit(EventKind::Created {
+            graph: graph.clone(),
+            config: serde_json::from_value(serde_json::json!({
+                "repository": repo, "model": "test", "maxParallel": 4
+            }))
+            .unwrap(),
+            planning_id: None,
+            planning: None,
+        })
+        .unwrap();
+    runtime.emit(EventKind::Approved { base: String::new() }).unwrap();
+    // Batch 1 baseline comes from ManualGraphRevised.source_head rather than SourceSnapshotted.
+    runtime
+        .emit(EventKind::ManualGraphRevised {
+            graph,
+            invalidated: vec![],
+            source_head: Some(s1),
+        })
+        .unwrap();
+    runtime
+        .emit(EventKind::PublicationStarted {
+            repository: repo.to_string_lossy().into_owned(),
+            heads: vec![pub1.clone()],
+        })
+        .unwrap();
+    runtime.emit(EventKind::PublicationCompleted { head: pub1 }).unwrap();
+
+    runtime.emit(EventKind::SourceSnapshotted { head: s2 }).unwrap();
+    runtime
+        .emit(EventKind::PublicationStarted {
+            repository: repo.to_string_lossy().into_owned(),
+            heads: vec![pub2.clone()],
+        })
+        .unwrap();
+    runtime.emit(EventKind::PublicationCompleted { head: pub2 }).unwrap();
+
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: PathBuf::new(),
+    });
+    let diff_a = get_file_diff(
+        &serde_json::json!({"runId": run, "path": "src/a.rs", "nodes": ["a"]}),
+        &service,
+    )
+    .unwrap();
+    assert!(
+        diff_a["lines"].as_array().unwrap().iter().any(|l| l["text"] == "pub fn a1() {}"),
+        "expected earlier publication diff using ManualGraphRevised source_head, got {diff_a}"
+    );
+    crate::file_changes::invalidate_run(&run);
+}

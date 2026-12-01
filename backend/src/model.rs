@@ -1338,6 +1338,8 @@ pub enum EventKind {
         first_turn: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         selected_version: Option<usize>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        source_direct: bool,
     },
     /// The Planner shares a Pi session across revisions. Preserve the old
     /// branch while replaying a replacement turn in the same Run.
@@ -1836,6 +1838,76 @@ impl Snapshot {
                 _ => [].iter().copied(),
             })
             .collect()
+    }
+
+    /// Feedback sender executions whose verdicts were resolved (`applied`,
+    /// `accepted`, or `exhausted`). Their `node.head` may have been cleared by
+    /// `Invalidated` before batch delivery, yet their completed private commit
+    /// still belongs to the pending handoff until published.
+    pub(crate) fn resolved_feedback_sender_ids(&self) -> BTreeSet<&str> {
+        self.events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                EventKind::FeedbackResolved {
+                    execution_id,
+                    disposition,
+                } if matches!(disposition.as_str(), "applied" | "accepted" | "exhausted") => {
+                    Some(execution_id.as_str())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Current undelivered private node commits eligible for batch handoff:
+    /// each completed node's latest non-superseded completed execution (never
+    /// older pre-followup commits or non-sender descendants invalidated by
+    /// feedback), plus resolved feedback senders whose commits have not yet
+    /// been published.
+    pub(crate) fn undelivered_private_heads(
+        &self,
+        batch_filter: Option<&[String]>,
+        repository: Option<&std::path::Path>,
+    ) -> BTreeSet<String> {
+        let in_scope = |node: &str| {
+            batch_filter.is_none_or(|batch| batch.is_empty() || batch.iter().any(|n| n == node))
+        };
+        let is_source = |worktree: &str| {
+            repository.is_some_and(|repo| {
+                crate::path_identity::same_path(std::path::Path::new(worktree), repo)
+            })
+        };
+        let feedback_senders = self.resolved_feedback_sender_ids();
+        let mut heads = BTreeSet::new();
+        for (name, node) in &self.nodes {
+            if !in_scope(name) {
+                continue;
+            }
+            let latest = self.executions.iter().rev().find(|execution| {
+                execution.node == *name
+                    && execution.status == "completed"
+                    && !self.superseded_execution_ids.contains(&execution.id)
+            });
+            let Some(execution) = latest else {
+                continue;
+            };
+            if is_source(&execution.worktree) {
+                continue;
+            }
+            let eligible =
+                node.status == "completed" || feedback_senders.contains(execution.id.as_str());
+            if !eligible {
+                continue;
+            }
+            if let Some(head) = execution
+                .after
+                .as_ref()
+                .filter(|head| !head.is_empty() && !self.published_heads.contains(head))
+            {
+                heads.insert(head.clone());
+            }
+        }
+        heads
     }
 
     fn record_planning_turn(&mut self, planning: &PlanningSummary) {
@@ -2697,7 +2769,8 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                         node.pending_messages
                             .first()
                             .is_some_and(|message| message.source_direct)
-                            || node.continuation && node.source_direct_recovery
+                            || (node.continuation || node.edit_execution_id.is_some())
+                                && node.source_direct_recovery
                     })
                 });
             state.isolated_workspaces = Some(*isolated);
@@ -3003,7 +3076,8 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             fresh_restart,
         } => {
             let node = state.nodes.get_mut(&execution.node).unwrap();
-            let source_direct = (node.continuation && node.source_direct_recovery)
+            let source_direct = ((node.continuation || node.edit_execution_id.is_some())
+                && node.source_direct_recovery)
                 || node.pending_messages.iter().any(|message| {
                     message.source_direct
                         && message_sequences
@@ -3576,6 +3650,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             images,
             from_execution_id,
             first_turn,
+            source_direct,
             ..
         } => {
             state.stop_requested = false;
@@ -3598,7 +3673,9 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                     state.superseded_execution_ids.push(execution.id.clone());
                 }
             }
-            state.publication = None;
+            if !*source_direct {
+                state.publication = None;
+            }
             if *first_turn {
                 if state.plan_type.as_deref() == Some("serial") {
                     state.graph.original_goal = instruction.clone();
@@ -3615,12 +3692,16 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                 node.feedback_workspace = None;
                 node.feedback_continuation = None;
                 node.continuation = false;
-                node.source_direct_recovery = false;
+                node.source_direct_recovery = *source_direct && name == target;
                 node.shared_workspace = false;
                 node.pending_messages.clear();
                 if name == target {
-                    node.baseline_head = node.head.clone();
-                    node.head = Some(anchor.before.clone());
+                    node.baseline_head = (!*source_direct).then(|| node.head.clone()).flatten();
+                    node.head = Some(if *source_direct {
+                        String::new()
+                    } else {
+                        anchor.before.clone()
+                    });
                     node.instruction = instruction.clone();
                     node.instruction_images = images.clone();
                     node.human_instruction = true;
@@ -3631,7 +3712,14 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                     node.clear_turn_directive();
                 }
             }
-            state.phase = if state.paused { "paused" } else { "running" }.into();
+            state.phase = if state.paused {
+                "paused"
+            } else if *source_direct {
+                "followup"
+            } else {
+                "running"
+            }
+            .into();
         }
         EventKind::PlannerConversationEdited {
             instruction,

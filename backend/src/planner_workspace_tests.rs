@@ -2116,3 +2116,198 @@ console.log(JSON.stringify({ type: 'message_end', message: {
     assert!(!service.planning.load(Ordering::SeqCst));
     assert!(!planner_conversation_stopped(&run_id).unwrap());
 }
+
+#[test]
+fn planner_can_switch_back_to_initial_workspace_in_the_same_turn() {
+    let (temp, _repo, service, mut config) = setup(false);
+    let (left, right) = {
+        let mut runtime = service.runtime.lock().unwrap();
+        let root = runtime.jobs().unwrap().remove(0);
+        complete(&mut runtime, root);
+        let mut jobs = runtime.jobs().unwrap();
+        let right = complete(&mut runtime, jobs.pop().unwrap());
+        let left = complete(&mut runtime, jobs.pop().unwrap());
+        (left, right)
+    };
+    let script = temp.path().join("planner-roundtrip.mjs");
+    fs::write(
+        &script,
+        r#"import fs from 'node:fs';
+const targets = JSON.parse(fs.readFileSync(process.env.PI_N_PLANNER_WORKSPACES_FILE, 'utf8'));
+if (!targets.left || !targets.right) {
+  throw new Error(`Expected both initial and sibling targets, got: ${Object.keys(targets).join(',')}`);
+}
+console.log(JSON.stringify({type:'tool_execution_end',toolName:'switch_workspace',isError:false,result:{content:[{type:'text',text:JSON.stringify({requestedId:'right',actualId:'right'})}]}}));
+console.log(JSON.stringify({type:'tool_execution_end',toolName:'switch_workspace',isError:false,result:{content:[{type:'text',text:JSON.stringify({requestedId:'left',actualId:'left'})}]}}));
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'roundtrip ok'}]}}));
+"#,
+    )
+    .unwrap();
+    config.pi_command = crate::native::trusted_node()
+        .unwrap()
+        .to_string_lossy()
+        .into();
+    config.pi_args = vec![script.to_string_lossy().into()];
+
+    let snapshot = turn(&service, &config).unwrap();
+    let planning = snapshot.planning.as_ref().unwrap();
+    assert_eq!(
+        planning.workspace_execution_id.as_deref(),
+        Some(left.id.as_str()),
+        "Planner must be able to switch away to right and back to initial left in one turn"
+    );
+    let attempt = temp.path().join("runtime/planning").join(&planning.planning_id);
+    let refreshed: serde_json::Value = serde_json::from_slice(
+        &fs::read(planner_workspace_targets_path(&attempt)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(refreshed["left"]["executionId"], left.id);
+    assert_eq!(refreshed["right"]["executionId"], right.id);
+}
+
+#[test]
+fn edit_node_is_rejected_while_planner_is_active_or_in_planning_phase() {
+    let (_temp, _repo, service, _config) = setup(false);
+    let (run_id, root) = {
+        let mut runtime = service.runtime.lock().unwrap();
+        let root = runtime.jobs().unwrap().remove(0);
+        let root = complete(&mut runtime, root);
+        (runtime.state.run_id.clone(), root)
+    };
+    service.planning.store(true, Ordering::SeqCst);
+    let error = edit_node(
+        "root".into(),
+        root.id.clone(),
+        "root".into(),
+        "edited".into(),
+        run_id.clone(),
+        None,
+        None,
+        None,
+        &service,
+    )
+    .unwrap_err();
+    assert!(error.contains("planning"), "{error}");
+    service.planning.store(false, Ordering::SeqCst);
+
+    let mut runtime = service.runtime.lock().unwrap();
+    runtime.state.phase = "planning".into();
+    let error = runtime
+        .edit_node_message("root", &root.id, "root", "edited", None)
+        .unwrap_err();
+    assert!(error.contains("planning"), "{error}");
+}
+
+#[test]
+fn planner_revision_clears_planning_flag_before_waking_running_driver() {
+    let (temp, _repo, service, mut config) = setup(false);
+    let hold_flag = temp.path().join("hold-root");
+    let release_flag = temp.path().join("release-root");
+    let root_started = temp.path().join("root-started");
+    let extra_ran = temp.path().join("extra-ran");
+    fs::write(&hold_flag, "1").unwrap();
+    let worker_script = temp.path().join("worker.mjs");
+    fs::write(
+        &worker_script,
+        format!(
+            r#"import fs from 'node:fs';
+let input = '';
+for await (const chunk of process.stdin) input += chunk;
+if (input.includes('root')) {{
+  fs.writeFileSync({root_started:?}, '1');
+  const deadline = Date.now() + 10000;
+  while (!fs.existsSync({release_flag:?}) && Date.now() < deadline) {{
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }}
+}} else if (input.includes('extra')) {{
+  fs.writeFileSync({extra_ran:?}, '1');
+}}
+console.log(JSON.stringify({{type:'message_end',message:{{role:'assistant',content:[{{type:'text',text:'ok'}}]}}}}));
+"#
+        ),
+    )
+    .unwrap();
+    let planner_script = temp.path().join("planner-add.mjs");
+    fs::write(
+        &planner_script,
+        r#"import fs from 'node:fs';
+const graph = JSON.parse(fs.readFileSync(process.env.PI_N_GRAPH_PATH, 'utf8'));
+graph.nodes.push({ id: 'extra', task: 'extra task' });
+fs.writeFileSync(process.env.PI_N_GRAPH_PATH, JSON.stringify(graph));
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'added extra'}]}}));
+"#,
+    )
+    .unwrap();
+    let node_bin = crate::native::trusted_node()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        let cfg = runtime.state.config.as_mut().unwrap();
+        cfg.pi_command = node_bin.clone();
+        cfg.pi_args = vec![worker_script.to_string_lossy().into()];
+        cfg.isolate_parallel_nodes = false;
+        runtime.state.isolated_workspaces = Some(false);
+    }
+    config.pi_command = node_bin;
+    config.pi_args = vec![planner_script.to_string_lossy().into()];
+
+    service.driving.store(false, Ordering::SeqCst);
+    drive(service.clone());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !root_started.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(root_started.exists(), "root worker never started");
+
+    // Planner revises the graph while `root` is still in-flight (in_flight == 1).
+    let revised = turn(&service, &config).unwrap();
+    assert!(revised.nodes.contains_key("extra"));
+    assert!(!service.planning.load(Ordering::SeqCst));
+
+    // `extra` must start and finish while `root` is STILL held — proving the
+    // driver wake-up did not fire while `service.planning` was still true.
+    let extra_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !extra_ran.exists() && std::time::Instant::now() < extra_deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let extra_dispatched_while_root_held = extra_ran.exists();
+    fs::write(&release_flag, "1").unwrap();
+    let settle_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while service.driving.load(Ordering::SeqCst) && std::time::Instant::now() < settle_deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        extra_dispatched_while_root_held,
+        "driver missed wake-up after Planner revision while another worker was in-flight"
+    );
+}
+
+#[test]
+fn save_config_does_not_auto_approve_draft_while_planner_is_active() {
+    let (_temp, _repo, service, mut config) = setup(false);
+    let run_id = {
+        let mut runtime = service.runtime.lock().unwrap();
+        runtime.state.approved = false;
+        runtime.state.phase = "awaiting_approval".into();
+        runtime.state.plan_type = Some("graph".into());
+        runtime.state.run_id.clone()
+    };
+    config.auto_approve = true;
+
+    // While a Planner revision turn is active on an unapproved draft, saving
+    // Auto Approve must persist the default setting without prematurely
+    // approving the unrevised draft.
+    service.planning.store(true, Ordering::SeqCst);
+    let saved = save_config_projection(config.clone(), Some(run_id.clone()), &service, false).unwrap();
+    assert_eq!(saved.snapshot["approved"], false);
+    assert_eq!(saved.snapshot["phase"], "awaiting_approval");
+    assert_eq!(saved_auto_approve(&service.runtime.lock().unwrap()), Some(true));
+
+    // Once planning settles, saving Auto Approve approves the draft normally.
+    service.planning.store(false, Ordering::SeqCst);
+    let approved = save_config_projection(config, Some(run_id), &service, false).unwrap();
+    assert_eq!(approved.snapshot["approved"], true);
+    assert_eq!(approved.snapshot["phase"], "running");
+}

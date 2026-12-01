@@ -27,13 +27,31 @@ impl Runtime {
     /// Recycling a slot and visiting it with Planner are different rights.
     /// Retain failed partial work against allocation without hiding it from repair.
     pub(super) fn allocation_workspace_reserved(&self, path: &Path, owner: Option<&str>) -> bool {
+        let feedback_senders = self.state.resolved_feedback_sender_ids();
         (self.batch_workspaces()
             && self.state.executions.iter().any(|execution| {
-                (execution.status == "failed"
-                    || (execution.status == "completed"
-                        && execution.after.as_ref().is_some_and(|head| {
-                            !head.is_empty() && !self.state.published_heads.contains(head)
-                        })))
+                let is_latest_completed = execution.status == "completed"
+                    && self
+                        .state
+                        .executions
+                        .iter()
+                        .rev()
+                        .find(|candidate| {
+                            candidate.node == execution.node
+                                && candidate.status == "completed"
+                                && !self.state.superseded_execution_ids.contains(&candidate.id)
+                        })
+                        .is_some_and(|latest| latest.id == execution.id);
+                let unpublished_active = is_latest_completed
+                    && execution.after.as_ref().is_some_and(|head| {
+                        !head.is_empty()
+                            && !self.state.published_heads.contains(head)
+                            && (self.state.nodes.get(&execution.node).is_some_and(|node| {
+                                node.status == "completed"
+                                    || node.head.as_deref() == Some(head.as_str())
+                            }) || feedback_senders.contains(execution.id.as_str()))
+                    });
+                (execution.status == "failed" || unpublished_active)
                     && Some(execution.node.as_str()) != owner
                     && !self.state.superseded_execution_ids.contains(&execution.id)
                     && self.state.nodes.get(&execution.node).is_some_and(|node| {
@@ -482,27 +500,10 @@ impl Runtime {
             }
             return Ok(None);
         }
-        let mut heads = BTreeSet::new();
-        for execution in &self.state.executions {
-            // Source results have empty heads. Check that cheap evidence before
-            // resolving any physical workspace identity in historical records.
-            let Some(head) = execution
-                .after
-                .as_ref()
-                .filter(|head| !head.is_empty() && !self.state.published_heads.contains(head))
-            else {
-                continue;
-            };
-            if execution.status == "completed"
-                && self.state.nodes.contains_key(&execution.node)
-                && (self.state.private_batch.is_empty()
-                    || self.state.private_batch.contains(&execution.node))
-                && !self.state.superseded_execution_ids.contains(&execution.id)
-                && !Self::same_workspace_path(Path::new(&execution.worktree), &repository)
-            {
-                heads.insert(head.clone());
-            }
-        }
+        let mut heads = self.state.undelivered_private_heads(
+            (!self.state.private_batch.is_empty()).then_some(self.state.private_batch.as_slice()),
+            Some(&repository),
+        );
         // A business entry is a separate writer: its accepted result advances
         // current code without rewriting any node execution's historical `after`.
         if let Some(result) = self

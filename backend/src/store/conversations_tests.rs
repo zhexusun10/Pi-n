@@ -332,6 +332,7 @@ fn sidebar_title_edits_use_the_canonical_reducer() {
                     old_instruction: "Original".into(),
                     first_turn,
                     selected_version: None,
+                    source_direct: false,
                 },
             )
             .unwrap();

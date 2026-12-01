@@ -30,6 +30,11 @@ impl Runtime {
         }
         for event in self.state.events[..index].iter().rev() {
             match &event.kind {
+                EventKind::ConversationEdited {
+                    target,
+                    source_direct: true,
+                    ..
+                } if target == &execution.node => return true,
                 EventKind::RecoveryQueued {
                     nodes,
                     continuation_nodes,
@@ -418,24 +423,32 @@ impl Runtime {
         if instruction.trim().is_empty() {
             return Err("Enter a replacement message".into());
         }
-        // Completed conversations run in the source directory: the replacement
-        // message becomes a new source-direct execution, not a worktree replay.
-        if self.source_direct_context(node) {
+        // Completed conversations edit in the source directory: branch the Pi
+        // session and record ConversationEdited without rewinding project files
+        // or requiring a reclaimed shadow snapshot.
+        let source_direct = self.source_direct_context(node);
+        if source_direct {
             self.require_current_file_contract()?;
-            self.sync_failed_node_models(Some(&[node.to_string()]))?;
-            return self.emit(EventKind::Invalidated {
-                nodes: vec![node.into()],
-                target: node.into(),
-                instruction: instruction.trim().into(),
-                human: true,
-                request_id: None,
-                images,
-                workspace: None,
-                shared_workspace: false,
-                source_direct: true,
-            });
+            if self
+                .state
+                .result_execution
+                .as_ref()
+                .is_some_and(|e| e.status == "running")
+            {
+                return Err("Wait for the native result writer or recover its interrupted execution before editing nodes".into());
+            }
+            if self.state.phase == "planning" {
+                return Err("Wait for planning to finish".into());
+            }
+            if !self.state.approved {
+                return Err("Approve the graph before updating a node".into());
+            }
+            if !self.state.nodes.contains_key(node) {
+                return Err("Select a node".into());
+            }
+        } else {
+            self.validate_invalidation(node, false)?;
         }
-        self.validate_invalidation(node, false)?;
         let anchor = self
             .state
             .executions
@@ -450,7 +463,7 @@ impl Runtime {
         // Batch selection decides whether this edit needs private E/L evidence.
         // Source execution must not load a dormant private environment just to
         // branch a conversation; private admission validates it at dispatch.
-        let historical_environment = if self.batch_workspaces() {
+        let historical_environment = if source_direct || self.batch_workspaces() {
             None
         } else {
             self.environments()?
@@ -705,6 +718,7 @@ impl Runtime {
             old_instruction: old_text.into(),
             first_turn,
             selected_version,
+            source_direct,
         }) {
             return Err(match branch {
                 Some(branch) => match branch.rollback() {
@@ -775,13 +789,14 @@ impl Runtime {
     /// Post-publication conversations with a completed node edit the user's source
     /// directory directly instead of rebuilding a Graph worktree.
     fn source_direct_context(&self, node: &str) -> bool {
-        if self
-            .state
-            .nodes
-            .get(node)
-            .and_then(|state| state.pending_messages.first())
-            .is_some_and(|message| message.source_direct)
-        {
+        if self.state.nodes.get(node).is_some_and(|state| {
+            state
+                .pending_messages
+                .first()
+                .is_some_and(|message| message.source_direct)
+                || ((state.continuation || state.edit_execution_id.is_some())
+                    && state.source_direct_recovery)
+        }) {
             return true;
         }
         !self.is_serial()
@@ -792,12 +807,23 @@ impl Runtime {
                     .as_ref()
                     .and_then(|config| config.environment.as_ref())
                     .is_none())
-            && matches!(self.state.phase.as_str(), "completed" | "followup")
-            && self
-                .state
-                .nodes
-                .get(node)
-                .is_some_and(|state| state.status == "completed")
+            && match self.state.phase.as_str() {
+                "completed" => self
+                    .state
+                    .nodes
+                    .get(node)
+                    .is_some_and(|state| state.status == "completed"),
+                // A running node in `followup` is already executing a
+                // source-direct turn; editing it must stay source-direct so it
+                // preserves the completed publication and avoids rewinding to a
+                // reclaimed private snapshot.
+                "followup" => self
+                    .state
+                    .nodes
+                    .get(node)
+                    .is_some_and(|state| matches!(state.status.as_str(), "completed" | "running")),
+                _ => false,
+            }
     }
 
     /// Refuses an update while a downstream node is still running, because a
@@ -815,6 +841,9 @@ impl Runtime {
             .is_some_and(|e| e.status == "running")
         {
             return Err("Wait for the native result writer or recover its interrupted execution before editing nodes".into());
+        }
+        if self.state.phase == "planning" {
+            return Err("Wait for planning to finish".into());
         }
         if matches!(
             self.state.phase.as_str(),
@@ -904,8 +933,9 @@ impl Runtime {
         };
         // Reject missing/discarded history before staging or committing a repair.
         workspace::verify_prepared_ancestor(path, &base)?;
+        let exclusions = self.exclusions()?;
         if crate::workspace_view::is_bound(path) {
-            crate::graph_merge::finish_project_resolution(path, &self.exclusions()?)?;
+            crate::graph_merge::finish_project_resolution(path, &exclusions)?;
         }
         // Managed environment scopes are untracked by design; ignore them when
         // checking whether the user finished committing the resolution.
@@ -917,8 +947,13 @@ impl Runtime {
         let config = self.state.config.as_ref().ok_or("Missing config")?;
         let repository = resolve_repository(&self.root, config)?;
         workspace::verify_prepared_ancestor(path, &base)?;
-        let head =
-            workspace::snapshot_node_for_run(path, &repository, node, Some(&self.state.run_id))?;
+        let head = workspace::snapshot_node_scoped(
+            path,
+            &repository,
+            node,
+            Some(&self.state.run_id),
+            &exclusions,
+        )?;
         // This was a preparation failure, not a completed node task. Commit
         // the resolved inputs without emitting a fictitious Finished event.
         self.emit(EventKind::WorkspaceResolved {

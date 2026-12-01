@@ -633,6 +633,36 @@ pub fn continue_merger_for_node(
     images: Option<&[ImageAttachment]>,
     config: &Config,
     session_dir: &Path,
+    emit: impl FnMut(EventKind) -> Result<(), String>,
+) -> Result<(), String> {
+    let exclusions = config
+        .environment
+        .as_ref()
+        .map(|e| e.exclusions())
+        .unwrap_or_default();
+    continue_merger_for_node_scoped(
+        previous,
+        execution,
+        instruction,
+        images,
+        config,
+        session_dir,
+        None,
+        &exclusions,
+        emit,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn continue_merger_for_node_scoped(
+    previous: &Execution,
+    execution: &Execution,
+    instruction: &str,
+    images: Option<&[ImageAttachment]>,
+    config: &Config,
+    session_dir: &Path,
+    run_id: Option<&str>,
+    exclusions: &[String],
     mut emit: impl FnMut(EventKind) -> Result<(), String>,
 ) -> Result<(), String> {
     let _operation = crate::process_control::OperationControl::begin()?;
@@ -640,6 +670,13 @@ pub fn continue_merger_for_node(
         .canonicalize()
         .map_err(|e| e.to_string())?;
     let repository = canonical.as_path();
+    let run_id = run_id.or_else(|| {
+        repository
+            .parent()?
+            .file_name()?
+            .to_str()
+            .filter(|id| Uuid::parse_str(id).is_ok())
+    });
     // A resumed Merger conversation may target a composition workspace that was
     // never prepared for an agent (publication materializes the composed view
     // only after its merges). Materialize the conflict view first; a workspace
@@ -647,15 +684,10 @@ pub fn continue_merger_for_node(
     if !crate::path_identity::same_path(repository, Path::new(&config.repository))
         && !crate::workspace_view::is_bound(repository)
     {
-        let exclusions = config
-            .environment
-            .as_ref()
-            .map(|e| e.exclusions())
-            .unwrap_or_default();
         crate::workspace_view::prepare_conflicts_scoped(
             Path::new(&config.repository),
             repository,
-            &exclusions,
+            exclusions,
         )?;
     }
     let _git_view = if crate::path_identity::same_path(repository, Path::new(&config.repository)) {
@@ -744,17 +776,12 @@ pub fn continue_merger_for_node(
             if !git_backed {
                 return Ok(());
             }
-            let exclusions = config
-                .environment
-                .as_ref()
-                .map(|e| e.exclusions())
-                .unwrap_or_default();
-            crate::workspace_view::import_resolution_scoped(repository, &exclusions)?;
+            crate::workspace_view::import_resolution_scoped(repository, exclusions)?;
             if let Some(head) = &incoming {
                 finish_merge_checked(
                     repository,
                     head,
-                    &exclusions,
+                    exclusions,
                     true,
                     ResolutionIndex::Imported,
                 )?;
@@ -762,7 +789,7 @@ pub fn continue_merger_for_node(
                     crate::workspace_view::seal_prepared_scoped(
                         repository,
                         Path::new(&config.repository),
-                        &exclusions,
+                        exclusions,
                         None,
                     )?;
                 }
@@ -772,12 +799,12 @@ pub fn continue_merger_for_node(
                     repository,
                     Path::new(&config.repository),
                     &execution.node,
-                    None,
-                    &exclusions,
+                    run_id,
+                    exclusions,
                 )
                 .map(|_| ())
                 .map_err(ResolutionError::from)
-            } else if !workspace::repository_status(repository, &exclusions)?.is_empty() {
+            } else if !workspace::repository_status(repository, exclusions)?.is_empty() {
                 Err(ResolutionError::Repair(
                     "Merger left uncommitted changes; commit or discard them".into(),
                 ))
@@ -1062,5 +1089,90 @@ mod tests {
         );
         crate::workspace_view::validate_ready(&target_dir, &source)
             .expect("continued merger must advance project-ready to the sealed HEAD");
+    }
+
+    #[cfg(feature = "fixture")]
+    #[test]
+    fn continue_merger_in_bound_workspace_without_merge_head_snapshots_with_run_id() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| crate::workspace::git(dir, args).unwrap();
+        git(&source, &["init", "-q"]);
+        git(&source, &["config", "user.email", "graph@test"]);
+        git(&source, &["config", "user.name", "Graph"]);
+        fs::write(source.join("f.txt"), "base\n").unwrap();
+        git(&source, &["add", "-A"]);
+        git(&source, &["commit", "-q", "-m", "base"]);
+
+        let base = crate::workspace::snapshot_repository(&source).unwrap();
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let target_dir = temp.path().join(".pi-n-worktrees").join(&run_id).join("merger");
+        crate::workspace::prepare(&source, &target_dir, &base, &[]).unwrap();
+        assert!(crate::workspace_view::is_bound(&target_dir));
+        assert!(super::pending(&target_dir).is_none());
+
+        let script = temp.path().join("followup.sh");
+        fs::write(
+            &script,
+            "cat >/dev/null\nprintf 'followup fix\\n' > f.txt\nprintf '%s\\n' '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"fixed\"}]}}'\n",
+        )
+        .unwrap();
+        let config: crate::model::Config = serde_json::from_value(serde_json::json!({
+            "repository": source,
+            "model": "fixture",
+            "maxParallel": 1,
+            "piCommand": "/bin/sh",
+            "piArgs": [script],
+        }))
+        .unwrap();
+        let before = crate::workspace::git(&target_dir, &["rev-parse", "HEAD"]).unwrap();
+        let prev_id = uuid::Uuid::new_v4().to_string();
+        let next_id = uuid::Uuid::new_v4().to_string();
+        let session_dir = temp.path().join("mergers").join(&prev_id);
+        fs::create_dir_all(&session_dir).unwrap();
+        let make_exec = |id: &str| crate::model::Execution {
+            id: id.into(),
+            node: "merger".into(),
+            revision: 1,
+            attempt: 1,
+            session_id: prev_id.clone(),
+            worktree: target_dir.to_string_lossy().into_owned(),
+            before: before.clone(),
+            workspace_lineage: vec![],
+            after: None,
+            input: None,
+            result: None,
+            status: "running".into(),
+            output: String::new(),
+            output_bytes: 0,
+            pid: None,
+            started_at: crate::model::now(),
+            completed_at: None,
+            metrics: None,
+        };
+        let previous = make_exec(&prev_id);
+        let execution = make_exec(&next_id);
+        let mut finished_head = None;
+        super::continue_merger_for_node(
+            &previous,
+            &execution,
+            "fix remaining file",
+            None,
+            &config,
+            &session_dir,
+            |event| {
+                if let crate::model::EventKind::MergerFinished { head, .. } = event {
+                    finished_head = Some(head);
+                }
+                Ok(())
+            },
+        )
+        .expect("bound Merger follow-up without MERGE_HEAD must snapshot with Run identity");
+
+        let resolved_head = finished_head.expect("MergerFinished must report snapshot HEAD");
+        assert_ne!(resolved_head, before);
+        assert!(crate::workspace_view::has_record(&source, &resolved_head));
     }
 }

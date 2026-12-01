@@ -60,13 +60,16 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
   const prevExpandedRef = useRef(expanded);
   const lastChildrenRef = useRef<ReactNode>(null);
   const [rendered, setRendered] = useState(expanded);
+  const instantCollapse = !expanded && (reduceMotion || durationMs <= 0);
 
   if (expanded && !rendered) {
     setRendered(true);
+  } else if (instantCollapse && rendered) {
+    setRendered(false);
   }
   if (expanded) {
     lastChildrenRef.current = children();
-  } else if (!rendered) {
+  } else if (!rendered || instantCollapse) {
     lastChildrenRef.current = null;
   }
 
@@ -78,17 +81,14 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
   }, []);
 
   useLayoutEffect(() => {
-    if (expanded === prevExpandedRef.current) return;
     const outer = outerRef.current;
     const inner = innerRef.current;
-    const wasAnimating = rafIdRef.current !== null;
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-    prevExpandedRef.current = expanded;
-
     if (reduceMotion || durationMs <= 0) {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      prevExpandedRef.current = expanded;
       if (outer) {
         outer.style.height = "";
         outer.style.opacity = "";
@@ -99,6 +99,13 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
       if (!expanded) setRendered(false);
       return;
     }
+    if (expanded === prevExpandedRef.current) return;
+    const wasAnimating = rafIdRef.current !== null;
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    prevExpandedRef.current = expanded;
 
     if (!outer || !inner) {
       if (!expanded) setRendered(false);

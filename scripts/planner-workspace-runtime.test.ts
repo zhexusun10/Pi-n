@@ -321,3 +321,38 @@ test('graph feedback rule handles customPrompt without pre-initialized sections 
     Object.assign(process.env, previous);
   }
 });
+
+test('switchPlannerWorkspace retains the initial workspace root and supports switching back', () => {
+  const original = process.cwd();
+  const previous = { ...process.env };
+  const root = mkdtempSync(join(tmpdir(), 'pi-n-planner-roundtrip-'));
+  try {
+    const project = join(root, 'project');
+    const wsA = join(root, 'ws-a');
+    const wsB = join(root, 'ws-b');
+    mkdirSync(project);
+    mkdirSync(wsA);
+    mkdirSync(wsB);
+    const targetsFile = join(root, 'planner-workspaces.json');
+    writeFileSync(targetsFile, JSON.stringify({
+      a: { requestedNode: 'a', actualNode: 'a', executionId: 'exec-a', workspace: wsA },
+      b: { requestedNode: 'b', actualNode: 'b', executionId: 'exec-b', workspace: wsB },
+    }));
+    process.env.PI_N_EXECUTION_KIND = 'source';
+    process.env.PI_N_PLANNER_WORKSPACES_FILE = targetsFile;
+    configurePlannerWorkspace(wsA, project, project, JSON.stringify({
+      b: { requestedNode: 'b', actualNode: 'b', executionId: 'exec-b', workspace: wsB },
+    }));
+    switchPlannerWorkspace('b');
+    assert.equal(plannerWorkspaceState().workspace, realpathSync.native(wsB));
+    // Even if a subsequent targets file omits `a`, `wsA` stays in workspaceRoots.
+    assert.equal(plannerWorkspaceState().paths.visible(join(wsA, 'src/index.ts')), './src/index.ts');
+    switchPlannerWorkspace('a');
+    assert.equal(plannerWorkspaceState().workspace, realpathSync.native(wsA));
+  } finally {
+    process.chdir(original);
+    for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
+    Object.assign(process.env, previous);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

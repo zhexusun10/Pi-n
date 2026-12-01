@@ -100,6 +100,7 @@ pub(super) fn plan_goal_internal_with_options(
     let service = service.clone();
     let cleanup = service.clone();
     let mut resume_after = false;
+    let mut drive_after_commit = false;
     let owner = match service.runtime.lock() {
         Ok(runtime) => {
             if revision_run_id.is_none()
@@ -556,14 +557,14 @@ pub(super) fn plan_goal_internal_with_options(
                                         .unwrap_or_else(|| repository.clone())
                                 });
                             let planner_workspace_targets = if planner_context_required {
-                                service
-                                    .runtime
-                                    .lock()
-                                    .map_err(|e| e.to_string())?
-                                    .planner_workspace_targets(
-                                        selected.as_ref().map(|execution| execution.node.as_str()),
-                                        &planner_workspace,
-                                    )?
+                                let runtime =
+                                    service.runtime.lock().map_err(|e| e.to_string())?;
+                                planner_switchable_workspace_targets(
+                                    &runtime,
+                                    selected.as_ref().map(|execution| execution.node.as_str()),
+                                    &planner_workspace,
+                                    None,
+                                )?
                             } else {
                                 serde_json::json!({})
                             };
@@ -993,6 +994,25 @@ pub(super) fn plan_goal_internal_with_options(
                                                                 reason: format!("the requested workspace was inherited and modified by {actual_node}; using the latest downstream workspace state"),
                                                             });
                                                             }
+                                                            if planner_context_required {
+                                                                if let Ok(refreshed) =
+                                                                    planner_switchable_workspace_targets(
+                                                                        &runtime,
+                                                                        Some(target.node.as_str()),
+                                                                        &planner_workspace,
+                                                                        Some(&grants),
+                                                                    )
+                                                                {
+                                                                    if let Ok(bytes) =
+                                                                        serde_json::to_vec(&refreshed)
+                                                                    {
+                                                                        let _ = crate::path_safety::write_file_no_follow(
+                                                                            &planner_workspace_targets_file,
+                                                                            &bytes,
+                                                                        );
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1228,8 +1248,11 @@ pub(super) fn plan_goal_internal_with_options(
                     // is re-read instead of staying cached until a page reload. This is
                     // not review-only: foreground turns need the same completion signal.
                     notify_planning_output(&owner, &planning_id);
+                    // Defer `drive` until after `cancellation_guard.finish()`
+                    // clears `service.planning`, so an already-running driver
+                    // never wakes while `planning` is still true and misses it.
                     if snapshot.approved && (route.plan_type == "serial" || config.auto_approve) {
-                        drive(service.clone());
+                        drive_after_commit = true;
                     }
                     Ok(snapshot)
                 })();
@@ -1392,21 +1415,22 @@ pub(super) fn plan_goal_internal_with_options(
             }
         }
     }
-    if continue_scheduling
-        && revision_run_id.is_some()
-        && service
-            .runtime
-            .lock()
-            .map(|runtime| {
-                !runtime.state.stop_requested
-                    && runtime.state.phase == "running"
-                    && !runtime.state.paused
-            })
-            .unwrap_or(false)
-    {
+    let should_drive = drive_after_commit
+        || (continue_scheduling
+            && revision_run_id.is_some()
+            && service
+                .runtime
+                .lock()
+                .map(|runtime| {
+                    !runtime.state.stop_requested
+                        && runtime.state.phase == "running"
+                        && !runtime.state.paused
+                })
+                .unwrap_or(false));
+    cancellation_guard.finish();
+    if should_drive {
         drive(service.clone());
     }
-    cancellation_guard.finish();
     // A temporary pause is already undone; return that state rather than the
     // snapshot captured while the affected workers were being drained.
     result.map(|snapshot| {

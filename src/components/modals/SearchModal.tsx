@@ -1,5 +1,5 @@
 import "./search-modal.css";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "motion/react";
 import { Loader2, MessageSquare, Search, X } from "lucide-react";
@@ -44,6 +44,9 @@ export function SearchModal({
   const debounceTimerRef = useRef<number | null>(null);
   const activeControllerRef = useRef<AbortController | null>(null);
   const restoreOpenerRef = useRef(true);
+  useLayoutEffect(() => {
+    if (isPresent) restoreOpenerRef.current = true;
+  }, [isPresent]);
   const dialogRef = useDialogFocus<HTMLElement>({
     restoreOpenerRef,
     open: true,

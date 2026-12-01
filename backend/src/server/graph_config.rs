@@ -80,6 +80,9 @@ pub(super) fn save_graph_with_size_check(
         return Err("Wait for the current operation to finish".into());
     }
     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
+        return Err("Wait for the current operation to finish".into());
+    }
     if let Some(expected) = run_id {
         if runtime.state.run_id != expected {
             return Err("Run changed while editing the graph".into());
@@ -218,6 +221,7 @@ pub(super) fn save_config_projection(
     // ordinary case and also retries after a transient approval failure.
     let approve_repository = if run_id.is_some()
         && config.auto_approve
+        && !service.planning.load(Ordering::SeqCst)
         && !runtime.state.approved
         && runtime.state.plan_type.as_deref() == Some("graph")
         && runtime.state.phase == "awaiting_approval"
@@ -249,8 +253,12 @@ pub(super) fn save_config_projection(
             let _guard = lock.lock().map_err(|e| e.to_string())?;
             let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
             // The Run may have changed while the locks were released; re-check.
+            // Never auto-approve an old unrevised draft while a Planner turn is
+            // actively revising it: the Planner turn consults saved_auto_approve
+            // when it commits its revised plan.
             if run_id.as_deref() == Some(runtime.state.run_id.as_str())
                 && config.auto_approve
+                && !service.planning.load(Ordering::SeqCst)
                 && !runtime.state.approved
                 && runtime.state.plan_type.as_deref() == Some("graph")
                 && runtime.state.phase == "awaiting_approval"

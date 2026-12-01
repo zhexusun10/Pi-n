@@ -2906,3 +2906,340 @@ fn failed_planner_workspace_is_not_recycled_by_idle_slot_allocation() {
             .collect::<Vec<_>>()
     );
 }
+
+#[cfg(feature = "fixture")]
+#[test]
+fn resolved_private_workspace_respects_managed_environment_exclusions() {
+    let (_temp, _source, mut runtime) = adaptive(true, graph(&["a", "b", "c", "d"], &[]), true, 4);
+    let mut jobs = runtime.jobs().unwrap();
+    let mut target = jobs.remove(0);
+    prepare_private(&mut runtime, &mut target);
+    let slot = PathBuf::from(&target.execution.worktree);
+    let node_bin = crate::native::trusted_node().unwrap();
+    let platform = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    };
+    runtime.state.config.as_mut().unwrap().environment = Some(
+        serde_json::from_value(serde_json::json!({
+            "mode": "native-workspace",
+            "platform": platform,
+            "arch": std::env::consts::ARCH,
+            "scopes": [".venv"],
+            "layout": "fixed",
+            "launch": {
+                "entry": node_bin.to_string_lossy(),
+                "shell": if cfg!(windows) { "cmd.exe" } else { "/bin/sh" },
+                "path": [node_bin.parent().unwrap().to_string_lossy()],
+                "variables": {}
+            },
+            "baseline": [node_bin.to_string_lossy(), "--version"],
+            "discovery": true,
+            "bestEffort": true
+        }))
+        .unwrap(),
+    );
+    fs::create_dir_all(slot.join(".venv")).unwrap();
+    fs::write(slot.join(".venv/secret.txt"), "managed env file").unwrap();
+    fs::write(slot.join("resolved.txt"), "user fix").unwrap();
+    workspace::git(&slot, &["add", "resolved.txt"]).unwrap();
+    workspace::git(&slot, &["commit", "-m", "manual resolution"]).unwrap();
+    for peer in jobs {
+        runtime
+            .finish(&peer.execution, Err("stopped for test".into()))
+            .unwrap();
+    }
+    runtime
+        .finish(
+            &target.execution,
+            Err("Workspace composition blocked: test conflict".into()),
+        )
+        .unwrap();
+    assert_eq!(runtime.state.nodes["a"].status, "blocked");
+    runtime.resolved("a").unwrap();
+    let head = runtime.state.nodes["a"].head.clone().unwrap();
+    let tracked = workspace::git(&slot, &["ls-tree", "-r", "--name-only", &head]).unwrap();
+    assert!(tracked.lines().any(|line| line == "resolved.txt"), "{tracked}");
+    assert!(
+        !tracked.lines().any(|line| line.starts_with(".venv/")),
+        "resolved snapshot must exclude managed environment scope, got:\n{tracked}"
+    );
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn editing_completed_graph_node_branches_session_and_keeps_source_direct() {
+    let (_temp, source, mut runtime) = adaptive(true, graph(&["a", "b", "c", "d"], &[]), true, 4);
+    let mut jobs = runtime.jobs().unwrap();
+    for job in &mut jobs {
+        prepare_private(&mut runtime, job);
+        finish_private(
+            &mut runtime,
+            job,
+            &format!("{}.txt", job.execution.node),
+            "done",
+        );
+    }
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    runtime.jobs().unwrap();
+    assert_eq!(runtime.state.phase, "completed");
+    // Claim the initial Run's review so we verify the subsequent human history
+    // edit does not trigger a second post-task review.
+    assert!(runtime.take_shared_workspace_review().unwrap().is_some());
+
+    let exec_a = runtime
+        .state
+        .executions
+        .iter()
+        .find(|e| e.node == "a")
+        .unwrap()
+        .clone();
+    let session_dir = runtime.root.join("sessions").join(&exec_a.id);
+    fs::create_dir_all(&session_dir).unwrap();
+    let session_file = session_dir.join(format!("test_{}.jsonl", exec_a.session_id));
+    let history = [
+        serde_json::json!({"type":"session", "version":3, "piNFormat":1, "piNRunId":runtime.state.run_id, "id":exec_a.session_id, "cwd":exec_a.worktree}),
+        serde_json::json!({"type":"message", "id":"m1", "parentId":null, "message":{"role":"user", "content":"a", "timestamp":exec_a.started_at}}),
+        serde_json::json!({"type":"message", "id":"a1", "parentId":"m1", "message":{"role":"assistant", "content":[]}}),
+    ]
+    .iter()
+    .map(|entry| format!("{entry}\n"))
+    .collect::<String>();
+    fs::write(&session_file, &history).unwrap();
+    // Simulate post-completion worktree cleanup having reclaimed the private slot.
+    let _ = fs::remove_dir_all(&exec_a.worktree);
+    let original_a = fs::read_to_string(source.join("a.txt")).unwrap();
+
+    runtime
+        .edit_node_message("a", &exec_a.id, "a", "edited a", None)
+        .unwrap();
+    assert!(
+        matches!(
+            &runtime.state.events.last().unwrap().kind,
+            EventKind::ConversationEdited {
+                target,
+                source_direct: true,
+                first_turn: true,
+                ..
+            } if target == "a"
+        ),
+        "editing a completed Graph node must emit ConversationEdited with source_direct=true"
+    );
+    assert!(
+        runtime.state.superseded_execution_ids.contains(&exec_a.id),
+        "abandoned execution must be superseded"
+    );
+    assert_eq!(
+        runtime
+            .state
+            .publication
+            .as_ref()
+            .map(|p| p.status.as_str()),
+        Some("completed"),
+        "source-direct edit must preserve completed publication"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("a.txt")).unwrap(),
+        original_a,
+        "source-direct edit must not rewind delivered source files"
+    );
+    let branched = fs::read_to_string(&session_file).unwrap();
+    assert!(
+        branched.contains("\"customType\":\"pi-n-edit\""),
+        "Pi session must record a branch marker:\n{branched}"
+    );
+
+    let followup = runtime.jobs().unwrap().remove(0);
+    assert!(followup.source_direct);
+    assert_eq!(Path::new(&followup.execution.worktree), source.as_path());
+    assert_eq!(followup.task, "edited a");
+    assert_eq!(followup.session_fork.as_ref().unwrap().id, exec_a.id);
+    assert!(runtime.execution_was_source_direct(&followup.execution));
+    assert_eq!(runtime.state.phase, "followup");
+    assert_eq!(runtime.state.nodes["a"].status, "running");
+
+    // Editing while that source-direct followup is still running must stay
+    // source-direct (preserving completed publication and avoiding rewind).
+    let followup_dir = runtime.root.join("sessions").join(&followup.execution.id);
+    fs::create_dir_all(&followup_dir).unwrap();
+    let followup_session =
+        followup_dir.join(format!("test_{}.jsonl", followup.execution.session_id));
+    let followup_history = [
+        serde_json::json!({"type":"session", "version":3, "piNFormat":1, "piNRunId":runtime.state.run_id, "id":followup.execution.session_id, "cwd":followup.execution.worktree}),
+        serde_json::json!({"type":"message", "id":"m2", "parentId":null, "message":{"role":"user", "content":"edited a", "timestamp":followup.execution.started_at}}),
+    ]
+    .iter()
+    .map(|entry| format!("{entry}\n"))
+    .collect::<String>();
+    fs::write(&followup_session, &followup_history).unwrap();
+    runtime
+        .edit_node_message("a", &followup.execution.id, "edited a", "edited again", None)
+        .unwrap();
+    assert!(matches!(
+        &runtime.state.events.last().unwrap().kind,
+        EventKind::ConversationEdited {
+            target,
+            source_direct: true,
+            ..
+        } if target == "a"
+    ));
+    assert_eq!(
+        runtime
+            .state
+            .publication
+            .as_ref()
+            .map(|p| p.status.as_str()),
+        Some("completed")
+    );
+    // Re-editing again while the previous source-direct edit is still pending
+    // (`dirty`, not yet dispatched) must stay source-direct and preserve publication.
+    assert_eq!(runtime.state.nodes["a"].status, "dirty");
+    runtime
+        .edit_node_message_at(
+            "a",
+            &followup.execution.id,
+            "edited a",
+            "edited third time",
+            None,
+            Some(0),
+            None,
+        )
+        .unwrap();
+    assert!(matches!(
+        &runtime.state.events.last().unwrap().kind,
+        EventKind::ConversationEdited {
+            target,
+            source_direct: true,
+            ..
+        } if target == "a"
+    ));
+    assert_eq!(
+        runtime
+            .state
+            .publication
+            .as_ref()
+            .map(|p| p.status.as_str()),
+        Some("completed")
+    );
+    // Simulate the driver settling the stopped superseded execution.
+    runtime
+        .finish(&followup.execution, Err("stopped for edit".into()))
+        .unwrap();
+    let followup2 = runtime.jobs().unwrap().remove(0);
+    assert!(followup2.source_direct);
+    assert_eq!(followup2.task, "edited third time");
+    assert!(runtime.execution_was_source_direct(&followup2.execution));
+    finish_shared(&mut runtime, &followup2, "updated");
+    runtime.jobs().unwrap();
+    assert_eq!(runtime.state.phase, "completed");
+    assert!(
+        runtime.take_shared_workspace_review().unwrap().is_none(),
+        "human source-direct history edit must not trigger post-task review"
+    );
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_batch_delivery_excludes_pre_followup_and_invalidated_non_sender_commits() {
+    // Part 1: follow-up before delivery must publish only the latest head of `a`,
+    // and workspace cleanup must see zero undelivered private results afterward.
+    {
+        let (_temp, _source, mut runtime) =
+            adaptive(false, graph(&["a", "b", "c", "d"], &[]), true, 4);
+        let mut jobs = runtime.jobs().unwrap();
+        let mut a = jobs.remove(0);
+        let mut b = jobs.remove(0);
+        prepare_private(&mut runtime, &mut a);
+        finish_private(&mut runtime, &a, "a.txt", "v1");
+        let old_a_head = runtime.state.nodes["a"].head.clone().unwrap();
+        prepare_private(&mut runtime, &mut b);
+        runtime
+            .finish(&b.execution, Err("b failed".into()))
+            .unwrap();
+        for mut peer in jobs {
+            prepare_private(&mut runtime, &mut peer);
+            finish_private(
+                &mut runtime,
+                &peer,
+                &format!("{}.txt", peer.execution.node),
+                "done",
+            );
+        }
+        // User follows up on `a` before `b` retries.
+        runtime.intervene("a", "update a").unwrap();
+        let mut a2 = runtime.jobs().unwrap().remove(0);
+        assert_eq!(a2.execution.node, "a");
+        prepare_private(&mut runtime, &mut a2);
+        finish_private(&mut runtime, &a2, "a.txt", "v2");
+        let new_a_head = runtime.state.nodes["a"].head.clone().unwrap();
+        assert_ne!(old_a_head, new_a_head);
+
+        runtime.resume_node("b").unwrap();
+        let mut b2 = runtime.jobs().unwrap().remove(0);
+        prepare_private(&mut runtime, &mut b2);
+        finish_private(&mut runtime, &b2, "b.txt", "done");
+
+        assert!(runtime.jobs().unwrap().is_empty());
+        let heads = &runtime.state.publication.as_ref().unwrap().heads;
+        assert!(heads.contains(&new_a_head));
+        assert!(
+            !heads.contains(&old_a_head),
+            "superseded pre-followup head must not be included in PublicationStarted"
+        );
+        deliver_batch(&mut runtime);
+        assert!(
+            !crate::cleanup::has_undelivered_private_results(&runtime.state),
+            "old pre-followup head must not block workspace cleanup after delivery"
+        );
+    }
+
+    // Part 2: non-feedback descendant invalidated by `<FEEDBACK>` must not leak
+    // its stale private commit into source during feedback handoff.
+    {
+        let mut plan = graph(
+            &["owner", "review", "bystander", "p3", "p4"],
+            &[
+                ("owner", "review"),
+                ("owner", "bystander"),
+                ("owner", "p3"),
+                ("owner", "p4"),
+            ],
+        );
+        plan.edges.push(Edge {
+            from: "review".into(),
+            to: "owner".into(),
+            feedback: true,
+        });
+        let (_temp, source, mut runtime) = adaptive(false, plan, true, 0);
+        let owner = runtime.jobs().unwrap().remove(0);
+        finish_shared(&mut runtime, &owner, "done");
+        for mut job in runtime.jobs().unwrap() {
+            prepare_private(&mut runtime, &mut job);
+            let output = if job.execution.node == "review" {
+                "fix owner\n<FEEDBACK>"
+            } else {
+                "done"
+            };
+            finish_private(
+                &mut runtime,
+                &job,
+                &format!("{}.txt", job.execution.node),
+                output,
+            );
+        }
+        assert!(runtime.jobs().unwrap().is_empty());
+        deliver_batch(&mut runtime);
+        assert!(
+            source.join("review.txt").exists(),
+            "feedback sender commit must be delivered"
+        );
+        assert!(
+            !source.join("bystander.txt").exists(),
+            "invalidated non-sender descendant must not leak stale files into source"
+        );
+    }
+}

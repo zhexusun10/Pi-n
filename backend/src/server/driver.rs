@@ -354,11 +354,18 @@ pub(super) fn drive(service: Arc<Service>) {
                                 DriverCompletion::Publication(Err(error)) => {
                                     publication_in_flight = false;
                                     eprintln!("[Pi^n] [Publication] Failed: {error}");
-                                    service
+                                    let mut runtime = service
                                         .runtime
                                         .lock()
-                                        .map_err(|e| e.to_string())?
-                                        .emit(EventKind::PublicationFailed { error })
+                                        .map_err(|e| e.to_string())?;
+                                    if matches!(
+                                        runtime.state.phase.as_str(),
+                                        "publishing" | "merging"
+                                    ) {
+                                        runtime.emit(EventKind::PublicationFailed { error })
+                                    } else {
+                                        Ok(())
+                                    }
                                 }
                                 DriverCompletion::Publication(Ok(())) => {
                                     publication_in_flight = false;
@@ -388,9 +395,14 @@ pub(super) fn drive(service: Arc<Service>) {
                                         Ok(DriverCompletion::Publication(Err(pub_err))) => {
                                             in_flight -= 1;
                                             if let Ok(mut rt) = service.runtime.lock() {
-                                                let _ = rt.emit(EventKind::PublicationFailed {
-                                                    error: pub_err,
-                                                });
+                                                if matches!(
+                                                    rt.state.phase.as_str(),
+                                                    "publishing" | "merging"
+                                                ) {
+                                                    let _ = rt.emit(EventKind::PublicationFailed {
+                                                        error: pub_err,
+                                                    });
+                                                }
                                             }
                                         }
                                         Ok(DriverCompletion::Publication(Ok(()))) => {

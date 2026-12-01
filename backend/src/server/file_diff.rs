@@ -38,6 +38,10 @@ struct FileDiffContext {
     base: String,
     repository: PathBuf,
     publication: Option<(PathBuf, String)>,
+    /// Earlier completed publication spans `(repo, base, head)` in chronological
+    /// order for multi-batch adaptive Graph runs, excluding the latest span in
+    /// `publication`.
+    prior_publications: Vec<(PathBuf, String, String)>,
     planning_id: Option<String>,
     planning_worktree: Option<PathBuf>,
     executions: Vec<DiffExecution>,
@@ -69,6 +73,52 @@ fn build_diff_context(state: &Snapshot, store_root: PathBuf) -> FileDiffContext 
         };
         (!repo.as_os_str().is_empty()).then_some((repo, head.clone()))
     });
+    let mut prior_publications = Vec::new();
+    if let Some((_, latest_head)) = &publication {
+        let mut current_base = state.base.clone();
+        let mut current_repo = repository.clone();
+        for event in &state.events {
+            match &event.kind {
+                crate::model::EventKind::Approved { base } if !base.is_empty() => {
+                    current_base = base.clone();
+                }
+                crate::model::EventKind::SourceSnapshotted { head } if !head.is_empty() => {
+                    current_base = head.clone();
+                }
+                crate::model::EventKind::GraphRevised {
+                    source_head: Some(head),
+                    ..
+                }
+                | crate::model::EventKind::ManualGraphRevised {
+                    source_head: Some(head),
+                    ..
+                } if !head.is_empty() => {
+                    current_base = head.clone();
+                }
+                crate::model::EventKind::PublicationStarted { repository: repo, .. }
+                    if !repo.is_empty() =>
+                {
+                    current_repo = PathBuf::from(repo);
+                }
+                crate::model::EventKind::PublicationCompleted { head } if !head.is_empty() => {
+                    if !current_base.is_empty() && !current_repo.as_os_str().is_empty() {
+                        prior_publications.push((
+                            current_repo.clone(),
+                            current_base.clone(),
+                            head.clone(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if prior_publications
+            .last()
+            .is_some_and(|(_, _, head)| head == latest_head)
+        {
+            prior_publications.pop();
+        }
+    }
     let planning_worktree = state
         .planning
         .as_ref()
@@ -81,6 +131,7 @@ fn build_diff_context(state: &Snapshot, store_root: PathBuf) -> FileDiffContext 
         base: state.publication_base().to_string(),
         repository,
         publication,
+        prior_publications,
         planning_id: state.planning_id.clone(),
         planning_worktree,
         executions: state
@@ -566,8 +617,15 @@ fn resolve_file_diff(
 
         // Published runs compare the authoritative base..publication.head span first.
         // Adaptive batch runs leave `state.base` empty, so fall back to the
-        // earliest active execution's `before` commit when present.
+        // earliest active execution's `before` commit when present. In multi-batch
+        // runs, files modified only in an earlier published or shared-source batch
+        // are unchanged across the latest publication span; check earlier recorded
+        // publications and immutable direct previews without ever reading the live
+        // working tree.
         if let Some((pub_repo, head)) = &context.publication {
+            let has_diff = |diff: &ParsedFileDiff| {
+                !diff.lines.is_empty() || diff.binary || diff.old_path.is_some()
+            };
             let pub_base = if !context.base.is_empty() {
                 Some(context.base.as_str())
             } else {
@@ -577,8 +635,41 @@ fn resolve_file_diff(
                     .or_else(|| active.iter().find(|exec| !exec.before.is_empty()))
                     .map(|exec| exec.before.as_str())
             };
-            return Ok(pub_base.and_then(|base| commit_file_diff(pub_repo, base, head, path, old_path))
-                .unwrap_or_else(unavailable));
+            let latest = pub_base.and_then(|base| commit_file_diff(pub_repo, base, head, path, old_path));
+            if let Some(diff) = &latest {
+                if has_diff(diff) {
+                    return Ok(diff.clone());
+                }
+            }
+            let mut any_prior_unavailable = false;
+            for (prior_repo, prior_base, prior_head) in context.prior_publications.iter().rev() {
+                match commit_file_diff(prior_repo, prior_base, prior_head, path, old_path) {
+                    Some(diff) if has_diff(&diff) => return Ok(diff),
+                    Some(_) => {}
+                    None => any_prior_unavailable = true,
+                }
+            }
+            let direct_owners: Vec<&DiffExecution> = active
+                .iter()
+                .copied()
+                .filter(|exec| {
+                    exec.before.is_empty() && (nodes.is_empty() || nodes.contains(&exec.node))
+                })
+                .collect();
+            if !direct_owners.is_empty() {
+                if let Some(diff) = recorded_direct_diff(context, &direct_owners, path, old_path) {
+                    if has_diff(&diff) {
+                        return Ok(diff);
+                    }
+                    if diff.snapshot_unavailable {
+                        any_prior_unavailable = true;
+                    }
+                }
+            }
+            if any_prior_unavailable {
+                return Ok(unavailable());
+            }
+            return Ok(latest.unwrap_or_else(unavailable));
         }
 
         let owners: Vec<_> = active.iter().copied()
@@ -1288,6 +1379,7 @@ mod tests {
             repository: repo.to_path_buf(),
             base: c0.clone(),
             publication: None,
+            prior_publications: Vec::new(),
             planning_id: None,
             planning_worktree: None,
             open_file: open_file_context(&Snapshot::default()),
@@ -1344,6 +1436,7 @@ mod tests {
             base: String::new(),
             repository: dir.path().to_path_buf(),
             publication: None,
+            prior_publications: Vec::new(),
             planning_id: Some("plan-1".into()),
             planning_worktree: None,
             executions: Vec::new(),

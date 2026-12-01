@@ -642,9 +642,11 @@ export function useConversationViewport({
       // The composer is overlaid; changing its height changes the scroll area's
       // bottom padding without resizing the observed transcript content.
       const scroll = chatScrollRef.current;
-      if (scroll && shouldFollowOutput() && !isScrollingToBottomRef.current) {
+      if (scroll && !suppressAutoScrollRef.current && !latestScrollRef.current &&
+          (shouldFollowOutput() || isScrollingToBottomRef.current)) {
         scroll.scrollTop = scroll.scrollHeight;
         lastScrollTopRef.current = scroll.scrollTop;
+        prevScrollHeightRef.current = scroll.scrollHeight;
         setScrollBottomVisible(false);
       }
     };
@@ -792,8 +794,10 @@ export function useConversationViewport({
   useEffect(() => {
     if (effectiveMessages.length > prevMsgCountRef.current) {
       prevMsgCountRef.current = effectiveMessages.length;
-      if (!latestScrollRef.current && shouldFollowOutput() && chatScrollRef.current) {
+      if (!latestScrollRef.current && !suppressAutoScrollRef.current && shouldFollowOutput() && chatScrollRef.current) {
         chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+        lastScrollTopRef.current = chatScrollRef.current.scrollTop;
+        prevScrollHeightRef.current = chatScrollRef.current.scrollHeight;
       }
     } else {
       prevMsgCountRef.current = effectiveMessages.length;

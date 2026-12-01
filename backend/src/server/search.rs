@@ -2694,6 +2694,7 @@ mod tests {
                     old_instruction: "被替换的旧追问".into(),
                     first_turn: false,
                     selected_version: None,
+                    source_direct: false,
                 },
             )
             .unwrap();

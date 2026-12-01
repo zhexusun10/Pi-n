@@ -447,24 +447,25 @@ pub(super) fn control_with_request_id(
                     .map(|config| PathBuf::from(&config.repository))
             })
             .ok_or("Missing Planner workspace")?;
-        let mut workspace_targets = if is_followup {
-            runtime.planner_workspace_targets(workspace_node, &current_workspace)?
-        } else {
-            serde_json::json!({})
-        };
+        let mut workspace_targets = serde_json::json!({});
         if let Some(planning) = &runtime.state.planning {
             let attempt = runtime.root.join("planning").join(&planning.planning_id);
-            let grants = fs::read(attempt.join("planner-workspace-grants.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
-                .unwrap_or_default();
-            restrict_planner_workspace_targets(&mut workspace_targets, &grants);
+            if is_followup {
+                let grants = fs::read(attempt.join("planner-workspace-grants.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+                    .unwrap_or_default();
+                workspace_targets = planner_switchable_workspace_targets(
+                    &runtime,
+                    workspace_node,
+                    &current_workspace,
+                    Some(&grants),
+                )?;
+            }
             crate::path_safety::write_file_no_follow(
                 &planner_workspace_targets_path(&attempt),
                 &serde_json::to_vec(&workspace_targets).map_err(|e| e.to_string())?,
             )?;
-        } else {
-            workspace_targets = serde_json::json!({});
         }
         let include_workspace_move = workspace_targets
             .as_object()
@@ -699,7 +700,7 @@ pub(super) fn control_with_request_id(
             return Err("Enter a message for the merger".into());
         }
         let execution_id = execution_id.ok_or("Missing merger execution identity")?;
-        let (previous, config, session_dir, target_worktree, source_direct) = {
+        let (previous, config, exclusions, session_dir, target_worktree, source_direct) = {
             let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
             if run_id.as_deref() != Some(runtime.state.run_id.as_str()) {
                 return Err("Run changed while messaging the merger".into());
@@ -760,9 +761,11 @@ pub(super) fn control_with_request_id(
             } else {
                 runtime.root.join("mergers").join(&previous.id)
             };
+            let exclusions = runtime.exclusions()?;
             (
                 previous,
                 config,
+                exclusions,
                 session_dir,
                 target_worktree,
                 source_direct,
@@ -860,13 +863,15 @@ pub(super) fn control_with_request_id(
             .name("pi-n-merger".into())
             .spawn(move || {
                 crate::process_control::with_owner(&run_id, || {
-                    let result = crate::graph_merge::continue_merger_for_node(
+                    let result = crate::graph_merge::continue_merger_for_node_scoped(
                         &worker_previous,
                         &worker_execution,
                         &worker_instruction,
                         worker_images.as_deref(),
                         &worker_config,
                         &session_dir,
+                        Some(&run_id),
+                        &exclusions,
                         |event| {
                             worker_service
                                 .runtime
@@ -1004,6 +1009,20 @@ pub(super) fn control_with_request_id(
         .map(|lock| lock.lock().map_err(|e| e.to_string()))
         .transpose()?;
     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    if !matches!(
+        action.as_str(),
+        "pause" | "resume" | "resume_after_intervention"
+    ) && service.planning.load(Ordering::SeqCst)
+    {
+        return Err("Wait for planning to finish".into());
+    }
+    if matches!(action.as_str(), "resolve" | "retry_publication")
+        && service.driving.load(Ordering::SeqCst)
+    {
+        return Err(
+            "Wait for active executions to finish before resolving or retrying publication".into(),
+        );
+    }
     match action.as_str() {
         "retry_publication" => runtime.retry_publication()?,
         "approve" => {
@@ -1071,6 +1090,9 @@ pub(super) fn edit_planner(
         return Err("Wait for the current Planner turn to finish before editing history".into());
     }
     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    if service.planning.load(Ordering::SeqCst) {
+        return Err("Wait for the current Planner turn to finish before editing history".into());
+    }
     let state = &runtime.state;
     if state.run_id != run_id || state.plan_type.as_deref() != Some("graph") {
         return Err("Select the active Graph Planner conversation".into());
@@ -1189,7 +1211,13 @@ pub(super) fn edit_node(
     user_turn_offset: Option<usize>,
     service: &Arc<Service>,
 ) -> Result<Snapshot, String> {
+    if service.planning.load(Ordering::SeqCst) {
+        return Err("Wait for planning to finish".into());
+    }
     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    if service.planning.load(Ordering::SeqCst) {
+        return Err("Wait for planning to finish".into());
+    }
     if runtime.state.run_id != run_id {
         return Err("Run changed while editing a message".into());
     }

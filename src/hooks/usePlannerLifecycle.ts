@@ -463,7 +463,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
       } catch (error: any) {
         if (!planningRecovery.current(scope)) return;
         const restoreCommittedGraph = async () => {
-          if (!previewApplied || !isContinuing || !state.approved) return;
+          if (!previewApplied || !isContinuing) return;
           const runId = effectiveRevisionRunId || state.runId;
           if (!runId || runId.startsWith("pending-")) return;
           try {

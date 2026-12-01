@@ -576,6 +576,37 @@ test("Windows layout focus does not leave a full-workbench frame after Enter", a
     assert.equal(await page.evaluate(() => document.activeElement?.tagName), "BODY");
     assert.equal(await page.locator(".main").evaluate(element => getComputedStyle(element).outlineStyle), "none");
     assert.equal(await page.locator(".workbench").evaluate(element => getComputedStyle(element).outlineStyle), "none");
+
+    // Non-native focusable controls inside <main> (e.g. card headers with
+    // role="button", MarkdownImageStack, resizer separators) must still
+    // receive Enter without being prevented or blurred by <main>.
+    const customEnter = await scroll.evaluate(element => {
+      const widget = document.createElement("div");
+      widget.setAttribute("role", "button");
+      widget.tabIndex = 0;
+      widget.textContent = "Custom interactive widget";
+      const result = { received: false, defaultPrevented: true };
+      widget.addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+          result.received = true;
+          result.defaultPrevented = event.defaultPrevented;
+        }
+      });
+      element.appendChild(widget);
+      widget.focus();
+      window.__customWidget = { widget, result };
+      return document.activeElement === widget;
+    });
+    assert.equal(customEnter, true);
+    await page.keyboard.press("Enter");
+    const afterWidgetEnter = await page.evaluate(() => {
+      const { widget, result } = window.__customWidget;
+      const stillFocused = document.activeElement === widget;
+      widget.remove();
+      delete window.__customWidget;
+      return { ...result, stillFocused };
+    });
+    assert.deepEqual(afterWidgetEnter, { received: true, defaultPrevented: false, stillFocused: true });
     assert.deepEqual(pageErrors, []);
   } finally {
     await context.close();

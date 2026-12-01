@@ -21,10 +21,11 @@ type WorkspaceState = {
 let state: WorkspaceState | undefined;
 let targetFile: string | undefined;
 let targets = new Map<string, WorkspaceTarget>();
+let grantedRoots: string[] = [];
 const listeners = new Set<(state: WorkspaceState, target: WorkspaceTarget) => void>();
 
 function workspaceRoots(current: Map<string, WorkspaceTarget>): string[] {
-  return [...new Set([...current.values()].map(target => target.workspace).filter(Boolean))];
+  return [...new Set([...grantedRoots, ...[...current.values()].map(target => target.workspace).filter(Boolean)])];
 }
 
 function parseWorkspaceTargets(raw: string): Record<string, WorkspaceTarget> {
@@ -46,6 +47,7 @@ export function configurePlannerWorkspace(
   targets = new Map(Object.entries(parsed));
   listeners.clear();
   const initial = realpathSync.native(workspace);
+  grantedRoots = [initial];
   state = { workspace: initial, project, alias, paths: createWorkspacePaths(initial, project, alias, workspaceRoots(targets)) };
 }
 

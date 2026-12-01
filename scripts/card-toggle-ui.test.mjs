@@ -389,3 +389,347 @@ test("text above activity summaries moves monotonically during footer toggles", 
     }
   } finally { await context.close(); }
 });
+
+test("multi-summary rich text lists, card interiors, and last-card shadows stay monotonic and aligned at fractional DPI", async () => {
+  for (const dpr of [1.25, 1.5]) {
+    const { page, context } = await fixture(700, dpr);
+    try {
+      await page.setViewportSize({ width: 1281, height: 700 });
+      await page.evaluate(() => window.changesAudit.setPlannerItems([
+        { id: "p-text-0", type: "text", role: "assistant", content: "Lead context:\n\n- Bullet item one\n- Bullet item two with `code`\n- Bullet item three", status: "success" },
+        { id: "p-tool-1", type: "tool_call", toolName: "bash", args: { command: "echo 1" }, result: "ok", status: "success" },
+        { id: "p-tool-2", type: "tool_call", toolName: "read", args: { path: "src/App.tsx" }, result: "ok", status: "success" },
+        { id: "p-tool-3", type: "tool_call", toolName: "bash", args: { command: "echo 3" }, result: "ok", status: "success" },
+        { id: "p-text-1", type: "text", role: "assistant", content: "Middle summary:\n\n- List item A\n- List item B", status: "success" },
+        { id: "p-tool-4", type: "tool_call", toolName: "edit", args: { path: "src/components/ActivitySummaryRow.tsx" }, result: "ok", status: "success" },
+        { id: "p-text-2", type: "text", role: "assistant", content: "Closing notes:\n\n- Result one\n- Result two", status: "success" },
+      ]));
+      await page.locator('[data-transcript-id="p-text-2"] li').first().waitFor();
+      await page.clock.install();
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+
+      for (const expanding of [true, false]) {
+        const frames = [];
+        const sample = () => page.evaluate(() => {
+          const scroller = document.querySelector(".initial-query-scroll");
+          const rows = ["p-text-0", "p-text-1", "p-text-2"].map(id => {
+            const el = document.querySelector(`[data-transcript-id="${id}"]`);
+            const li = el?.querySelector("li");
+            return {
+              id,
+              top: el?.getBoundingClientRect().top ?? null,
+              liTop: li?.getBoundingClientRect().top ?? null,
+            };
+          });
+          const tracks = [...document.querySelectorAll(".activity-summary-body-track")].map(track => {
+            const clip = track.parentElement;
+            const trackRect = track.getBoundingClientRect();
+            const clipRect = clip.getBoundingClientRect();
+            const innerH = track.firstElementChild.getBoundingClientRect().height;
+            return {
+              h: trackRect.height,
+              innerH,
+              trackBottom: trackRect.bottom,
+              clipBottom: clipRect.bottom,
+              clipOverflow: getComputedStyle(clip).overflow,
+              clipMargin: getComputedStyle(clip).overflowClipMargin,
+            };
+          });
+          const card0 = document.querySelector(".tool-call-card")?.getBoundingClientRect() ?? null;
+          return {
+            st: scroller.scrollTop,
+            rows,
+            tracks,
+            card0Top: card0?.top ?? null,
+            transitioning: Boolean(document.querySelector(".activity-summary-row[data-transition]")),
+          };
+        });
+
+        frames.push(await sample());
+        await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+        for (let i = 0; i < 32; i++) {
+          await page.clock.runFor(16);
+          frames.push(await sample());
+        }
+        await page.clock.runFor(200);
+        frames.push(await sample());
+
+        // ScrollTop and every rich-text row + bullet list item move monotonically.
+        for (const series of [
+          { label: "scrollTop", values: frames.map(frame => frame.st) },
+          ...["p-text-0", "p-text-1", "p-text-2"].flatMap(id => [
+            { label: `${id}.top`, values: frames.map(frame => frame.rows.find(r => r.id === id).top) },
+            { label: `${id}.liTop`, values: frames.map(frame => frame.rows.find(r => r.id === id).liTop) },
+          ]),
+        ]) {
+          const dir = Math.sign(series.values.at(-1) - series.values[0]);
+          assert.ok(
+            series.values.slice(1).every((value, idx) => dir === 0
+              ? Math.abs(value - series.values[idx]) <= 0.05
+              : (value - series.values[idx]) * dir >= -0.05),
+            `dpr=${dpr} expanding=${expanding} ${series.label} reversed: ${JSON.stringify(series.values)}`,
+          );
+        }
+
+        // Tracks never overshoot intrinsic height, never reopen after hitting 0,
+        // never rely on overflow-clip-margin, and never bleed mid-reveal.
+        const lastTransIdx = frames.findLastIndex(frame => frame.transitioning);
+        assert.ok(lastTransIdx >= 1);
+        const trackCount = frames[1].tracks.length;
+        for (let t = 0; t < trackCount; t++) {
+          let hitZero = false;
+          for (let i = 1; i <= lastTransIdx; i++) {
+            const tr = frames[i].tracks[t];
+            assert.equal(tr.clipMargin, "0px", "shadow preservation must not rely on overflow-clip-margin");
+            assert.ok(tr.h <= tr.innerH + 0.05, `track[${t}] overshot: ${tr.h} > ${tr.innerH}`);
+            if (expanding && tr.h > 0 && tr.h < tr.innerH - 0.5) {
+              assert.ok(Math.abs(tr.clipBottom - tr.trackBottom) <= 0.5, `track[${t}] bled mid-reveal`);
+            }
+            if (!expanding) {
+              if (tr.h === 0) hitZero = true;
+              else assert.equal(hitZero, false, `track[${t}] reopened after hitting 0 at frame ${i}`);
+            }
+          }
+        }
+
+        // First card keeps a constant device-pixel phase from first visible frame through handoff.
+        if (expanding) {
+          const settledTop = frames.at(-1).card0Top;
+          const visibleTops = frames
+            .filter((frame, idx) => idx > 0 && frame.tracks[0]?.h > 0 && frame.card0Top !== null)
+            .map(frame => frame.card0Top);
+          assert.ok(visibleTops.length > 0);
+          for (const top of visibleTops) {
+            const devDelta = (top - settledTop) * dpr;
+            assert.ok(Math.abs(devDelta - Math.round(devDelta)) < 0.05,
+              `dpr=${dpr} card0 shifted subpixel phase: top=${top}, settled=${settledTop}`);
+          }
+        }
+      }
+    } finally { await context.close(); }
+  }
+});
+
+test("scrolled-up multi-summary expansion hands off without jumping visible rich text", async () => {
+  const { page, context } = await fixture(520, 1.5);
+  try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems([
+      { id: "p-text-0", type: "text", role: "assistant", content: "Intro:\n\n- Line 1\n- Line 2\n- Line 3", status: "success" },
+      { id: "p-think-1", type: "thinking", role: "assistant", content: "Reasoning:\n\n- Step 1\n- Step 2\n- Step 3\n- Step 4", status: "success" },
+      { id: "p-tool-1", type: "tool_call", toolName: "bash", args: { command: "echo 1" }, result: "ok", status: "success" },
+      { id: "p-tool-2", type: "tool_call", toolName: "read", args: { path: "src/App.tsx" }, result: "ok", status: "success" },
+      { id: "p-text-1", type: "text", role: "assistant", content: "Middle:\n\n- Point A\n- Point B", status: "success" },
+      { id: "p-tool-3", type: "tool_call", toolName: "edit", args: { path: "src/a.ts" }, result: "ok", status: "success" },
+      { id: "p-tool-4", type: "tool_call", toolName: "bash", args: { command: "npm test" }, result: "ok", status: "success" },
+      { id: "p-text-2", type: "text", role: "assistant", content: "Outro:\n\n- Final A\n- Final B", status: "success" },
+    ]));
+    await page.locator('[data-transcript-id="p-text-2"]').waitFor();
+    await page.evaluate(() => {
+      const scroller = document.querySelector(".initial-query-scroll");
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, bubbles: true }));
+      scroller.scrollTop = Math.max(0, scroller.scrollTop - 20);
+    });
+    await page.waitForTimeout(100);
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+    let finalAnimatedTop = null;
+    for (let i = 0; i < 32; i++) {
+      await page.clock.runFor(16);
+      const state = await page.evaluate(() => ({
+        transitioning: Boolean(document.querySelector(".activity-summary-row[data-transition]")),
+        top: document.querySelector('[data-transcript-id="p-text-1"]').getBoundingClientRect().top,
+        leakedTrack: [...document.querySelectorAll(".activity-summary-body-track")].some(track => {
+          const h = track.getBoundingClientRect().height;
+          const innerH = track.firstElementChild.getBoundingClientRect().height;
+          return h > 0 && h < innerH - 0.5 && getComputedStyle(track.parentElement).overflow === "visible";
+        }),
+      }));
+      assert.equal(state.leakedTrack, false, "capped or partially revealed tracks must stay clipped");
+      if (state.transitioning) finalAnimatedTop = state.top;
+    }
+    await page.clock.runFor(200);
+    const settledTop = await page.evaluate(() =>
+      document.querySelector('[data-transcript-id="p-text-1"]').getBoundingClientRect().top,
+    );
+    assert.ok(finalAnimatedTop !== null);
+    assert.ok(Math.abs(settledTop - finalAnimatedTop) <= 0.5,
+      `visible middle reply jumped at handoff: ${finalAnimatedTop} -> ${settledTop}`);
+  } finally { await context.close(); }
+});
+
+test("collapse handoff unmounts cards in one commit without scrollTop spikes or notice margin pull", async () => {
+  const { page, context } = await fixture(700, 2);
+  try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems([
+      { id: "p-text-0", type: "text", role: "assistant", content: "Lead:\n\n- Bullet A\n- Bullet B", status: "success" },
+      { id: "p-notice-0", type: "notice", role: "system", noticeKind: "auto_retry", title: "Retrying", content: "Attempt 2 of 3", status: "success" },
+      { id: "p-text-1", type: "text", role: "assistant", content: "Middle:\n\n- Item 1\n- Item 2", status: "success" },
+      { id: "p-think-1", type: "thinking", role: "assistant", content: "Steps:\n\n- Check A\n- Check B", status: "success" },
+      { id: "p-tool-1", type: "tool_call", toolName: "bash", args: { command: "echo 1" }, result: "ok", status: "success" },
+      { id: "p-tool-2", type: "tool_call", toolName: "read", args: { path: "src/App.tsx" }, result: "ok", status: "success" },
+      { id: "p-tool-3", type: "tool_call", toolName: "edit", args: { path: "src/a.ts" }, result: "ok", status: "success" },
+      { id: "p-text-2", type: "text", role: "assistant", content: "End:\n\n- Done 1\n- Done 2", status: "success" },
+    ]));
+    await page.locator('[data-transcript-id="p-text-2"] li').first().waitFor();
+    await page.evaluate(() => {
+      const scroller = document.querySelector(".initial-query-scroll");
+      const desc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      window.__scrollWrites = [];
+      Object.defineProperty(scroller, "scrollTop", {
+        get() { return desc.get.call(this); },
+        set(value) {
+          const before = desc.get.call(this);
+          desc.set.call(this, value);
+          const after = desc.get.call(this);
+          window.__scrollWrites.push({ before, after });
+        },
+        configurable: true,
+      });
+    });
+
+    for (const expanding of [true, false]) {
+      await page.evaluate(() => { window.__scrollWrites = []; });
+      await page.getByTestId("collapse-cards-trigger").click();
+      await page.waitForTimeout(550);
+      const writes = await page.evaluate(() => window.__scrollWrites);
+      if (writes.length >= 2) {
+        const overallDir = Math.sign(writes.at(-1).after - writes[0].before);
+        for (const write of writes) {
+          const stepDelta = write.after - write.before;
+          if (Math.abs(stepDelta) <= 0.5) continue;
+          assert.ok(overallDir !== 0 && Math.sign(stepDelta) === overallDir,
+            `expanding=${expanding} non-monotonic scrollTop write: ${JSON.stringify(write)} in ${JSON.stringify(writes)}`);
+        }
+      }
+    }
+  } finally { await context.close(); }
+});
+
+test("virtualized expansion with error cards keeps bottom rich-text bullet lists fixed without fractional sink or unmount", async () => {
+  const { page, context } = await fixture(620, 2);
+  try {
+    const items = [
+      { id: "lead-0", type: "text", role: "assistant", status: "success", content: "Turn 1\n\n- A\n- B\n- C\n- D" },
+      { id: "lead-1", type: "text", role: "assistant", status: "success", content: "Turn 2\n\n- E\n- F\n- G\n- H" },
+      { id: "lead-2", type: "text", role: "assistant", status: "success", content: "Turn 3\n\n- I\n- J\n- K\n- L" },
+    ];
+    for (let i = 0; i < 42; i++) {
+      items.push(i === 3 || i === 18
+        ? { id: `err_${i}`, type: "text", role: "system", isError: true, status: "error", content: `Command failed on step ${i}\nSecond line of error output for wrapping check` }
+        : { id: `tool_${i}`, type: "tool_call", toolName: "bash", args: { command: `echo step ${i}` }, result: "ok", status: "success" });
+    }
+    items.push({
+      id: "final-reply",
+      type: "text",
+      role: "assistant",
+      status: "success",
+      content: "Summary paragraph:\n\n- Bullet item one with `inline` code\n- Bullet item two with details\n- Bullet item three\n\nClosing line.",
+    });
+    await page.evaluate(next => window.changesAudit.setPlannerItems(next), items);
+    await page.locator('[data-transcript-id="final-reply"] li').first().waitFor();
+    await page.waitForTimeout(150);
+
+    for (const scrollUp of [0, 40]) {
+      if (scrollUp > 0) {
+        await page.evaluate(dy => {
+          const scroller = document.querySelector(".initial-query-scroll");
+          scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -dy, bubbles: true }));
+          scroller.scrollTop = Math.max(0, scroller.scrollTop - dy);
+        }, scrollUp);
+        await page.waitForTimeout(100);
+      }
+
+      for (const expanding of [true, false]) {
+        const samples = await page.evaluate(async () => {
+          const trigger = document.querySelector('[data-testid="collapse-cards-trigger"]');
+          const out = [];
+          const read = () => {
+            const reply = document.querySelector('[data-transcript-id="final-reply"]');
+            const ul = reply?.querySelector("ul");
+            const li = reply?.querySelector("li");
+            const padTop = document.querySelector(".planner-transcript > div")?.style.paddingTop ?? "0px";
+            return {
+              replyTop: reply ? +reply.getBoundingClientRect().top.toFixed(3) : null,
+              ulTop: ul ? +ul.getBoundingClientRect().top.toFixed(3) : null,
+              liTop: li ? +li.getBoundingClientRect().top.toFixed(3) : null,
+              padTop: parseFloat(padTop) || 0,
+            };
+          };
+          out.push(read());
+          trigger.click();
+          const start = performance.now();
+          while (performance.now() - start < 650) {
+            await new Promise(requestAnimationFrame);
+            out.push(read());
+          }
+          return out;
+        });
+
+        const base = samples[0];
+        for (const sample of samples) {
+          assert.equal(sample.replyTop, base.replyTop, `scrollUp=${scrollUp} expanding=${expanding} reply shifted/unmounted: ${JSON.stringify(sample)} vs ${JSON.stringify(base)}`);
+          assert.equal(sample.ulTop, base.ulTop, `scrollUp=${scrollUp} expanding=${expanding} ul shifted: ${JSON.stringify(sample)} vs ${JSON.stringify(base)}`);
+          assert.equal(sample.liTop, base.liTop, `scrollUp=${scrollUp} expanding=${expanding} li shifted: ${JSON.stringify(sample)} vs ${JSON.stringify(base)}`);
+          assert.equal(sample.padTop, Math.round(sample.padTop), `virtualized paddingTop must stay integer: ${sample.padTop}`);
+        }
+      }
+    }
+  } finally { await context.close(); }
+});
+
+test("global expand interrupts an in-flight local summary expand without leaving CollapsibleCardBody clipped", async () => {
+  const { page, context } = await fixture(620, 1);
+  try {
+    const items = [
+      { id: "lead", type: "text", role: "assistant", status: "success", content: "Lead message" },
+    ];
+    for (let i = 0; i < 6; i++) {
+      items.push({
+        id: `tool_${i}`,
+        type: "tool_call",
+        toolName: "bash",
+        args: { command: `echo step ${i}` },
+        result: "ok",
+        status: "success",
+      });
+    }
+    items.push({ id: "tail", type: "text", role: "assistant", status: "success", content: "Tail reply" });
+    await page.evaluate(next => window.changesAudit.setPlannerItems(next), items);
+    await page.locator('[data-testid="activity-summary-trigger"]').waitFor();
+    await page.waitForTimeout(100);
+
+    const result = await page.evaluate(async () => {
+      const summaryTrigger = document.querySelector('[data-testid="activity-summary-trigger"]');
+      const globalTrigger = document.querySelector('[data-testid="collapse-cards-trigger"]');
+      summaryTrigger.click();
+      // Interrupt the local CollapsibleCardBody expand mid-flight with a global expand.
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      globalTrigger.click();
+      const start = performance.now();
+      let stuckOpacityDuringGlobal = false;
+      while (performance.now() - start < 700) {
+        await new Promise(requestAnimationFrame);
+        const bodyTrack = document.querySelector(".activity-summary-body-track");
+        const collapsibleOuter = bodyTrack?.firstElementChild?.firstElementChild;
+        if (collapsibleOuter && collapsibleOuter.style.opacity && parseFloat(collapsibleOuter.style.opacity) < 1) {
+          stuckOpacityDuringGlobal = true;
+        }
+      }
+      const cards = document.querySelectorAll(".tool-call-card");
+      const firstCardRect = cards[0]?.getBoundingClientRect();
+      const lastCardRect = cards[cards.length - 1]?.getBoundingClientRect();
+      return {
+        cardCount: cards.length,
+        stuckOpacityDuringGlobal,
+        cardsHeight: firstCardRect && lastCardRect ? Math.round(lastCardRect.bottom - firstCardRect.top) : 0,
+      };
+    });
+
+    assert.equal(result.cardCount, 6, "all 6 tool cards should be rendered after global expand settles");
+    assert.equal(result.stuckOpacityDuringGlobal, false, "CollapsibleCardBody must clear its in-flight opacity/height when durationMs drops to 0");
+    assert.ok(result.cardsHeight > 120, `expanded cards should occupy full intrinsic height, got ${result.cardsHeight}`);
+  } finally { await context.close(); }
+});

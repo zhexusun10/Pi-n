@@ -381,6 +381,18 @@ test("Cmd+G / Ctrl+G toggles minimalist search, flushes Enter during debounce, a
     await modal.waitFor({ state: "detached" });
     assert.ok(await searchButton.evaluate(button => button === document.activeElement));
 
+    // Reopening Search while its post-Enter exit animation is still running
+    // must reset opener restoration so a subsequent Escape returns focus.
+    await searchButton.click();
+    await input.fill("index");
+    await options.first().waitFor();
+    await input.press("Enter");
+    await searchButton.click();
+    await modal.waitFor({ state: "visible" });
+    await input.press("Escape");
+    await modal.waitFor({ state: "detached" });
+    assert.ok(await searchButton.evaluate(button => button === document.activeElement));
+
     // Archived conversation is tagged and opens directly on click
     await page.keyboard.press("Meta+g");
     await modal.waitFor();

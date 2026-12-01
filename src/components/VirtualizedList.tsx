@@ -4,7 +4,7 @@ import { estimateTranscriptRowHeight, retainedRowAnchor, rowAt, rowOffsets, visi
 import { shareJson } from "../services/structuralSharing";
 import { FOLLOW_LATEST_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture } from "../services/transcriptScroll";
 import { observeElementResize } from "../services/sharedResizeObserver";
-import { hasActiveCardsTransitionAnchor, syncCardsTransitionAnchorScroll } from "./ActivitySummaryRow";
+import { hasActiveCardsTransitionAnchor, isAboveActiveCardsTransitionTrigger, syncCardsTransitionAnchorScroll } from "./ActivitySummaryRow";
 import { CONVERSATION_BOTTOM_THRESHOLD, type TranscriptRestoreAnchor } from "../services/conversationScroll";
 
 export function scrollParent(element: HTMLElement | null): HTMLElement | null {
@@ -209,7 +209,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
         const fallback = estimateTranscriptRowHeight(id);
         const stats = kindHeightStatsRef.current.get(rowHeightKind(id));
         const estimated = stats && stats.count >= 2
-          ? Math.max(fallback * 0.5, Math.min(fallback * 4, stats.sum / stats.count))
+          ? Math.round(Math.max(fallback * 0.5, Math.min(fallback * 4, stats.sum / stats.count)))
           : fallback;
         frozenEstimatesRef.current.set(id, estimated);
         return estimated + gap;
@@ -757,8 +757,19 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
   const totalHeight = offsets.at(-1) ?? 0;
   const restoreIndex = restoreRef.current ? ids.indexOf(restoreRef.current.id) : -1;
   const restoreTop = restoreIndex >= 0 ? offsets[restoreIndex] - restoreRef.current!.top : null;
+  // During an external footer-anchored transition, transcripts above the
+  // anchored footer preserve their bottom edge relative to the viewport, while
+  // transcripts below it preserve their top edge. Projecting `externalTop` from
+  // the anchored edge keeps visible rows mounted on the first handoff render
+  // instead of transiently unmounting them while scrollTop catches up.
   const externalTop = externalTransitionAnchor && !pinnedToBottom && parent && ref.current
-    ? Math.round(parent.getBoundingClientRect().top + parent.clientTop - ref.current.getBoundingClientRect().top)
+    ? (() => {
+      const parentTop = parent.getBoundingClientRect().top + parent.clientTop;
+      const elemRect = ref.current.getBoundingClientRect();
+      return structureChanged && isAboveActiveCardsTransitionTrigger(ref.current)
+        ? Math.max(0, Math.round(totalHeight - (elemRect.bottom - parentTop)))
+        : Math.round(parentTop - elemRect.top);
+    })()
     : null;
   const pixelOverscan = Math.max(height * 1.8, 1200);
   const safeMargin = Math.max(height * 0.65, 440);
@@ -1222,7 +1233,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
   }, [transitionPhase, measure, scheduleViewportUpdate]);
   return <div ref={ref} style={{ display: "flex", flexDirection: "column", gap, position: "relative",
     minWidth: 0, maxWidth: "100%",
-    paddingTop: range.paddingTop, paddingBottom: range.paddingBottom, overflowAnchor: "none" }}>
+    paddingTop: Math.round(range.paddingTop), paddingBottom: Math.round(range.paddingBottom), overflowAnchor: "none" }}>
     {/* These zero-height boundaries survive row virtualization and identify
         tool-only, empty, and not-yet-loaded Planner revisions as well. */}
     {sourceStarts.map(({ source, index }) => <span key={source} aria-hidden="true" data-transcript-source-start={source}

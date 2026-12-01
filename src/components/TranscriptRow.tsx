@@ -69,7 +69,7 @@ export const TranscriptRow = memo(function TranscriptRow({ item, expanded, cards
   if (item.role === "user") {
     const displayedText = (item.steerRequestId && steerAttachments?.text) ? steerAttachments.text : (item.content || "");
     const resolvedImages = mergeImageMetadata(item.images, steerAttachments?.images);
-    return <AnimatedUserTurn id={item.id} animateAppear={item.animateAppear}
+    return <AnimatedUserTurn id={item.steerRequestId ? `msg-${item.steerRequestId}` : item.id} animateAppear={item.animateAppear}
     className="chat-message-row user planner-user-turn"><EditableUserBubble text={displayedText} images={resolvedImages} files={item.files ?? steerAttachments?.files}
     editing={editing} draft={draft} onDraftChange={onDraftChange}
     onEdit={onEditUser ? () => onStartEdit(item.id, displayedText) : undefined}

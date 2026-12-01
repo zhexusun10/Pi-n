@@ -1258,9 +1258,8 @@ for (const [type, source] of [["thinking", "direct"], ["tool", "node"]]) {
         assert.ok(await pauseCardEntrance(card), "new live cards must have an entrance, including running tools");
         if (type === "tool") {
           assert.ok(await card.evaluate(element => element.getAnimations().every(animation =>
-            animation.effect.getTiming().iterations !== Infinity) && element.getAnimations({ subtree: true }).some(animation =>
-              animation.effect.getTiming().iterations === Infinity && animation.effect.pseudoElement)),
-            "tool activity feedback animates a decoration, not the moving/measured card surface");
+            animation.effect.getTiming().iterations !== Infinity)),
+            "tool activity feedback must not run an infinite animation on the moving/measured card surface");
         }
         for (const settle of [false, true]) {
           await page.evaluate(settle => window.audit.updateCard(settle), settle);
@@ -1720,23 +1719,30 @@ test("clicking a tool card leaves keyboard focus in the composer", { timeout: 30
     assert.equal(await input.evaluate(element => document.activeElement === element), true,
       "a tool disclosure click must not move Enter/Space handling away from the composer");
     assert.equal(await input.inputValue(), "Unsaved draft");
-    const runningOverlay = await card.evaluate(element => {
+    const runningHighlight = await card.evaluate(element => {
       const hadRunning = element.classList.contains("running");
       element.classList.add("running");
       const cardStyle = getComputedStyle(element);
       const before = getComputedStyle(element, "::before");
+      const hardInsetRingRe = /inset[^,]*0px\s+0px\s+0px\s+1px|0px\s+0px\s+0px\s+1px\s+inset/;
       const result = {
         innerRadius: parseFloat(cardStyle.borderTopLeftRadius) - parseFloat(cardStyle.borderTopWidth),
+        hasPseudoOverlay: before.content !== "none",
         overlayRadius: parseFloat(before.borderTopLeftRadius),
-        hasHardInsetRing: /inset[^,]*0px\s+0px\s+0px\s+1px|0px\s+0px\s+0px\s+1px\s+inset/.test(before.boxShadow),
+        hasRunningShadow: cardStyle.boxShadow !== "none",
+        hasHardInsetRing: hardInsetRingRe.test(cardStyle.boxShadow) || hardInsetRingRe.test(before.boxShadow),
       };
       if (!hadRunning) element.classList.remove("running");
       return result;
     });
-    assert.equal(runningOverlay.overlayRadius, runningOverlay.innerRadius,
-      `running glow overlay radius must match the card's inner border curve: ${JSON.stringify(runningOverlay)}`);
-    assert.equal(runningOverlay.hasHardInsetRing, false,
-      "running glow overlay must not draw a detached inner 1px stroke");
+    assert.equal(runningHighlight.hasRunningShadow, true,
+      `running tool card must render its active edge glow: ${JSON.stringify(runningHighlight)}`);
+    if (runningHighlight.hasPseudoOverlay) {
+      assert.equal(runningHighlight.overlayRadius, runningHighlight.innerRadius,
+        `running glow overlay radius must match the card's inner border curve: ${JSON.stringify(runningHighlight)}`);
+    }
+    assert.equal(runningHighlight.hasHardInsetRing, false,
+      "running glow highlight must not draw a detached inner 1px stroke");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

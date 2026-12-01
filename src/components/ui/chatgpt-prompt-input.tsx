@@ -17,7 +17,6 @@ import {
   TerminalSquare,
 } from "lucide-react";
 import { useWorkspaceTerminalControl } from "../../hooks/useWorkspaceTerminals";
-import { isWindowsTauriDesktop } from "../../services/apiBase";
 import { runtimeService } from "../../services/runtime";
 import { startVisibilityPolling } from "../../services/visibilityPolling";
 import { ComposerDrafts, type RecalledMessage } from "../../services/composerDrafts";
@@ -406,6 +405,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const hasAttachment = draftAttachments.length > 0 || restoredImages.length > 0;
     const [isWithdrawing, setIsWithdrawing] = useState(false);
     const withdrawFocusKey = useRef<string | null>(null);
+    const submitFocusKey = useRef<string | null>(null);
     const [isDraggingOver, setIsDraggingOver] = useState(false);
     const dragCounterRef = useRef(0);
     const attachmentGenerationRef = useRef(0);
@@ -1599,6 +1599,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         console.error("Failed to send message:", error);
       } finally {
         if (isCurrent()) {
+          if (!fromPointer) submitFocusKey.current = key;
           submittingRef.current = false;
           setIsSubmitting(false);
           setIsAwaitingAcceptance(false);
@@ -1613,9 +1614,20 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     // Focus only after React commits the enabled textarea. A single animation
     // frame can run before that commit under load, losing keyboard focus.
     useLayoutEffect(() => {
-      if (withdrawFocusKey.current !== key || disabled || isBusy || isPreparing || isSubmitting) return;
-      withdrawFocusKey.current = null;
-      internalTextareaRef.current?.focus({ preventScroll: true });
+      if (disabled || isBusy || isPreparing || isSubmitting) return;
+      if (withdrawFocusKey.current === key) {
+        withdrawFocusKey.current = null;
+        submitFocusKey.current = null;
+        internalTextareaRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (submitFocusKey.current === key) {
+        submitFocusKey.current = null;
+        const active = document.activeElement;
+        if (!active || active === document.body || active === document.documentElement) {
+          internalTextareaRef.current?.focus({ preventScroll: true });
+        }
+      }
     }, [key, disabled, isBusy, isPreparing, isSubmitting, isWithdrawing]);
 
     const handleWithdraw = async () => {
@@ -1642,18 +1654,22 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     };
 
     useEffect(() => {
-      if (!isWindowsTauriDesktop() || !onWithdraw || !isPresent) return;
+      if (!onWithdraw || !isPresent) return;
       const handleWindowKeyDown = (event: KeyboardEvent) => {
         if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
             event.ctrlKey || event.metaKey || event.shiftKey || !event.altKey) return;
-        const key = event.code || `Key${event.key.toUpperCase()}`;
+        const key = event.code || (event.key === "œ" || event.key === "Œ" ? "KeyQ" : `Key${event.key.toUpperCase()}`);
         if (key !== "KeyQ") return;
         if (event.target instanceof Element && event.target.closest(
           'input, textarea, [contenteditable="true"], [role="dialog"], [role="menu"]',
         )) return;
-        // WebView2 can deliver Alt+Q outside the textarea's React event path
-        // when the composer has just lost focus. Capture it at the window so
-        // Windows desktop uses the same withdrawal action as the focused input.
+        const textarea = internalTextareaRef.current;
+        if (!textarea || !textarea.isConnected || textarea.closest("[inert]")) return;
+        if (document.querySelector('[role="dialog"]')) return;
+        // Disabling the textarea while sending blurs it to <body>, and readers
+        // may also click the transcript before recalling a queued turn. Capture
+        // Option+Q / Alt+Q at the window on every platform so withdrawal works
+        // reliably even when the composer is not focused.
         event.preventDefault();
         event.stopImmediatePropagation();
         void handleWithdraw();
@@ -1673,7 +1689,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229 ||
           (e.key === "Enter" && Date.now() - compositionEndedAtRef.current < 50)) return;
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-        const key = e.code || `Key${e.key.toUpperCase()}`;
+        const key = e.code || (e.key === "œ" || e.key === "Œ" ? "KeyQ" : `Key${e.key.toUpperCase()}`);
         if ((key === "KeyQ" && onWithdraw) || key === "KeyS") {
           e.preventDefault();
           e.stopPropagation();

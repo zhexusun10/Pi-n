@@ -59,6 +59,7 @@ import {
 import { PlannerTranscript } from "../PlannerTranscript";
 import { resolveExecutionModelAndThinking, resolveRetryModelAndThinking } from "../../modelConfig";
 import { AnimatedUserTurn } from "../AnimatedUserTurn";
+import { markUserTurnPresented } from "../../services/messageAnimations";
 import { useFileReviewPane } from "./workbench/useFileReviewPane";
 import { WorkspaceChangesTrigger } from "../changes/WorkspaceChangesPanel";
 import { useExecutionOverview } from "../../services/displayPreferences";
@@ -402,7 +403,9 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
         markers.find(item => item.key === inlineSteerKey(steer)), stopped),
     }));
   };
-  const renderSteerBubble = (steer: ChatMessage) => (
+  const renderSteerBubble = (steer: ChatMessage) => {
+    if (steer.steerRequestId) markUserTurnPresented(`msg-${steer.steerRequestId}`);
+    return (
     <div key={steer.id} className="chat-message-row user planner-follow-up queued-steer-message">
       <EditableUserBubble
         text={nodeInstructionText(steer.text)}
@@ -430,6 +433,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
       </div>}
     </div>
   );
+  };
 
   const [mergerPrompts, setMergerPrompts] = useState<Record<string, string>>({});
 
@@ -627,7 +631,8 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     !!execution?.id && !!compactingAttempts[execution.id];
   const latestNodeTurn = nodeTurns.at(-1);
   const waitingForNodeExecution = !!latestNodeTurn && latestNodeTurn.executions.length === 0 &&
-    !latestNodeTurn.userMessage?.delivery && !latestNodeTurn.userMessage?.executionId && (isSelectedNodeWorking || pendingRequest);
+    latestNodeTurn.userMessage?.delivery !== "steered" && !latestNodeTurn.userMessage?.executionId &&
+    (isSelectedNodeWorking || (pendingRequest && !latestNodeTurn.userMessage?.delivery));
   // Apply the continuation layout with the optimistic message, rather than
   // waiting for the backend to insert a new execution and its record header.
   const cardsCollapsed = useCollapseCards();
@@ -1620,9 +1625,9 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                   <div className="serial-turns-container" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                     {serialTurns.map((turn, index) => {
                       const isWaitingExecution =
-                        turn.executions.length === 0 && !turn.userMessage.executionId && !turn.userMessage.delivery &&
+                        turn.executions.length === 0 && !turn.userMessage.executionId && turn.userMessage.delivery !== "steered" &&
                         index === serialTurns.length - 1 &&
-                        (isSerialWorking || isMainViewWorking || pendingRequest);
+                        (isSerialWorking || isMainViewWorking || (pendingRequest && !turn.userMessage.delivery));
 
                       return (
                         <React.Fragment key={turn.id}>
@@ -1955,6 +1960,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                     )}
                     {pendingPlannerSteers.length > 0 && <div className="planner-steer-list" aria-label={t("Planner 待处理消息")} aria-live="polite">
                       {pendingPlannerSteers.map(row => {
+                        markUserTurnPresented(`msg-${row.id}`);
                         return <div className={`planner-steer-entry ${row.status}`} key={row.id}>
                             <div className="chat-message-row user planner-steer-message">
                               <EditableUserBubble text={row.message.text.trim()} images={row.message.images} files={row.message.files}

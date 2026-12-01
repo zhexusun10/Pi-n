@@ -1101,7 +1101,7 @@ button.transcript-error-toggle {
   overflow: hidden;
   color: var(--text-secondary);
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 18px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   -webkit-box-orient: vertical;
@@ -1119,7 +1119,7 @@ button.transcript-error-toggle {
   color: var(--text-secondary);
   font-family: var(--font-mono, monospace);
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 19px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -2144,6 +2144,11 @@ button.transcript-error-toggle {
   overflow-x: clip;
 }
 
+.activity-summary-row.collapsing,
+.activity-summary-row.expanding {
+  overflow-x: visible;
+}
+
 .activity-summary-trigger {
   align-self: flex-start;
   display: inline-flex;
@@ -2229,7 +2234,7 @@ button.transcript-error-toggle {
   align-items: center;
   box-sizing: border-box;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 18px;
   color: var(--text-secondary);
   background: var(--bg-canvas);
   padding: 4px 10px;
@@ -2319,6 +2324,9 @@ button.transcript-error-toggle {
   opacity: 0;
   transform: translateY(8px);
   pointer-events: none;
+  /* Collapse stale result cards immediately when a follow-up turn starts so
+     their 300ms shrink never fights live streaming growth and scroll pinning. */
+  transition: none;
 }
 
 .planner-result-cards-inner {

@@ -114,8 +114,7 @@ function handleLayoutEnterKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
   if (event.key !== "Enter" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
-  if (target.closest("button, input, textarea, select, a[href], [contenteditable='true']")) return;
-  if (!target.closest(layoutFocusContainerSelector)) return;
+  if (!target.matches(layoutFocusContainerSelector)) return;
   // WebView2 can promote a clicked scroll surface to the layout focus host.
   // Enter has no action there, and leaving that focus active paints a frame
   // around the whole workspace in the native client.
@@ -2090,7 +2089,7 @@ export default function App() {
 
           <main
             className={`main${workspaceTerminals.hasDockedTerminal ? " has-docked-terminal" : ""}`}
-            onKeyDownCapture={handleLayoutEnterKeyDown}
+            onKeyDown={handleLayoutEnterKeyDown}
           >
             {/* 全局悬浮横幅 (居中于工作区主体，排除侧边栏) */}
             <div className="floating-error-banner-container">

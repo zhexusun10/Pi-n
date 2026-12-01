@@ -88,6 +88,7 @@ for (const mode of ["serial", "graph"]) {
       for (let i = 0; i < 2; i++) {
         await input.fill("SAME"); await input.press("Enter");
         await expect(input).toHaveValue("");
+        await expect(input).toBeFocused();
       }
       await expect(bubbles).toHaveCount(2);
       events = await page.evaluate(() => window.steerAudit.events);
@@ -98,12 +99,9 @@ for (const mode of ["serial", "graph"]) {
       await page.getByText("OUTPUT AFTER STEER", { exact: true }).waitFor();
       await input.fill("EXISTING DRAFT");
       await input.evaluate(element => element.blur());
+      // Option+Q / Alt+Q must recall queued messages on every platform even
+      // when the composer is blurred (not only on Windows WebView2).
       await page.keyboard.press("Alt+q");
-      if (!windowsDesktop) {
-        await expect(input).not.toBeFocused();
-        await expect(input).toHaveValue("EXISTING DRAFT");
-        await input.press("Alt+q");
-      }
       await expect(input).toHaveValue("EXISTING DRAFT\n\nSAME");
       await expect(input).toBeFocused();
       await expect(bubbles).toHaveCount(1);

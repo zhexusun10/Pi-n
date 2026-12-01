@@ -4640,10 +4640,12 @@ for (const cardsCollapsed of [false, true]) {
       await page.waitForTimeout(40);
 
       await scroller.evaluate(el => {
-        window.__momentumMonitor = { anomalies: [], prev: null, running: true, frames: 0, lastStep: 0 };
+        window.__momentumMonitor = { anomalies: [], prev: null, running: true, frames: 0, lastStep: 0, stepPxSinceFrame: 0 };
         function tick() {
           if (!window.__momentumMonitor.running) return;
           window.__momentumMonitor.frames++;
+          const stepBudget = Math.max(260, window.__momentumMonitor.stepPxSinceFrame + 25);
+          window.__momentumMonitor.stepPxSinceFrame = 0;
           const rect = el.getBoundingClientRect();
           const visible = [...el.querySelectorAll("[data-transcript-id]")].map(r => {
             const b = r.getBoundingClientRect();
@@ -4660,9 +4662,9 @@ for (const cardsCollapsed of [false, true]) {
               if (!cr) continue;
               const dy = cr.top - pr.top;
               // Momentum only moves upward (rows shift down: dy >= 0, bounded by
-              // our 140px step). Any backward twitch (dy < -4) or double-compensated
-              // jump (dy > 260) indicates scroll jitter.
-              if (dy < -4 || dy > 260) {
+              // the step(s) applied since the previous rAF tick). Any backward
+              // twitch (dy < -4) or double-compensated jump indicates scroll jitter.
+              if (dy < -4 || dy > stepBudget) {
                 window.__momentumMonitor.anomalies.push({
                   kind: "MOMENTUM_TWITCH", id: pr.id, dy: Math.round(dy),
                   prevTop: Math.round(pr.top), curTop: Math.round(cr.top), scrollTop: Math.round(cur.scrollTop),
@@ -4700,6 +4702,7 @@ for (const cardsCollapsed of [false, true]) {
           const below = allRows.find(r => r.getBoundingClientRect().top > rect.bottom + 80);
           if (below) below.style.paddingBottom = idx % 2 === 0 ? "4px" : "0px";
           const stepPx = Math.min(140, el.scrollTop);
+          window.__momentumMonitor.stepPxSinceFrame += stepPx;
           el.scrollTop = Math.max(0, el.scrollTop - 140);
           return {
             beforeId,

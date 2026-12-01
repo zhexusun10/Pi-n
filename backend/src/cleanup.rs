@@ -632,20 +632,15 @@ pub(crate) fn retains_managed_environment_workspaces(root: &Path, state: &Snapsh
 }
 
 pub(crate) fn has_undelivered_private_results(state: &Snapshot) -> bool {
-    state.executions.iter().any(|execution| {
-        execution.status == "completed"
-            && state.nodes.contains_key(&execution.node)
-            && !state.superseded_execution_ids.contains(&execution.id)
-            && execution.after.as_ref().is_some_and(|head| {
-                !head.is_empty() && !state.published_heads.contains(head)
-            })
-    }) || state.result_execution.as_ref().is_some_and(|execution| {
-        execution.status == "completed" && execution.result.as_ref().is_some_and(|result| {
-            !result.code_ref.is_empty()
-                && state.published_head.as_ref() != Some(&result.code_ref)
-                && !state.published_heads.contains(&result.code_ref)
+    !state.undelivered_private_heads(None, None).is_empty()
+        || state.result_execution.as_ref().is_some_and(|execution| {
+            execution.status == "completed"
+                && execution.result.as_ref().is_some_and(|result| {
+                    !result.code_ref.is_empty()
+                        && state.published_head.as_ref() != Some(&result.code_ref)
+                        && !state.published_heads.contains(&result.code_ref)
+                })
         })
-    })
 }
 
 /// Lifetime checks shared by normal completion and durable cleanup retries.
