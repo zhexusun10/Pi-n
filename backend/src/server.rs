@@ -1274,11 +1274,13 @@ pub fn dispatch(
                 .get("entryId")
                 .map(|_| argument(&body, "entryId"))
                 .transpose()?;
-            let (job, control) = service
-                .runtime
-                .lock()
-                .map_err(|e| e.to_string())?
-                .start_result_entry(&args, entry.as_deref())?;
+            let (job, control) = {
+                let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+                if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
+                    return Err("Wait for the Run driver/Planner before launching its published result".into());
+                }
+                runtime.start_result_entry(&args, entry.as_deref())?
+            };
             let outcome = crate::runtime::perform_result(&job, &control, |input| {
                 service
                     .runtime

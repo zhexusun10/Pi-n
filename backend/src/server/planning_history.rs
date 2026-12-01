@@ -43,6 +43,14 @@ pub(super) fn write_planning_summary(
     Ok(())
 }
 
+// SQLite already owns this terminal outcome. A sidecar write is retryable
+// on startup and must never fail the turn, block dispatch, or fail startup.
+pub(super) fn project_committed_planning_summary(directory: &std::path::Path, summary: &PlanningSummary) {
+    if let Err(error) = write_planning_summary(directory, summary) {
+        eprintln!("Cannot project committed Planner summary {}: {error}", summary.planning_id);
+    }
+}
+
 pub(super) fn recover_plannings(service: &Arc<Service>) -> Result<(), String> {
     let mut primary = service.runtime.lock().map_err(|e| e.to_string())?;
     let Ok(entries) = fs::read_dir(primary.root.join("planning")) else {
@@ -92,18 +100,10 @@ pub(super) fn recover_plannings(service: &Arc<Service>) -> Result<(), String> {
         if interrupted {
             // The graph commit may have reached SQLite just before shutdown,
             // while the terminal sidecar rename had not happened yet.
-            if let Some(saved) = recorded
-                .as_deref()
-                .and_then(|id| primary.store.load(id).ok())
-            {
-                if saved.planning_id.as_ref() == Some(&summary.planning_id) {
-                    if let Some(committed) = saved
-                        .planning
-                        .filter(|p| p.status.as_deref() == Some("success"))
-                    {
-                        write_planning_summary(&directory, &committed)?;
-                        continue;
-                    }
+            if let Some(id) = recorded.as_deref() {
+                if let Some(committed) = primary.store.terminal_planning_summary(id, &summary.planning_id)? {
+                    project_committed_planning_summary(&directory, &committed);
+                    continue;
                 }
             }
             summary.status = Some("failed".into());
@@ -267,6 +267,11 @@ pub(super) fn get_planning(planning_id: String, service: &Arc<Service>) -> Resul
         let reader = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
         if reader.run_was_deleted(run_id)? {
             return Err(format!("Planning summary not found: {planning_id}"));
+        }
+        if summary.status.as_deref() == Some("running") {
+            if let Some(committed) = reader.terminal_planning_summary(run_id, &planning_id)? {
+                return Ok(committed);
+            }
         }
     }
     Ok(summary)

@@ -175,7 +175,9 @@ pub fn data_root() -> PathBuf {
         }
         #[cfg(not(test))]
         {
-            crate::native::installation_root().join(".pi-n")
+            default_data_root(std::env::consts::OS, |name| {
+                crate::native::environment_path(name)
+            })
         }
     });
     let path = if path.is_relative() {
@@ -196,6 +198,31 @@ pub fn data_root() -> PathBuf {
     #[cfg(not(target_os = "macos"))]
     {
         path.canonicalize().unwrap_or(path)
+    }
+}
+
+/// Persistent browser/CLI runtime data defaults to an OS user-data directory
+/// outside any project checkout so agents targeting Pi^n itself are never
+/// blocked by the runtime-data-inside-project isolation guard. Kept separate
+/// from the desktop app's `io.github.zhexusun10.pi-n/data` store (avoiding
+/// `runtime.lock` contention) and from `default_cache_root()`.
+fn default_data_root(platform: &str, env: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    let home = if platform == "windows" {
+        env("USERPROFILE").or_else(|| env("HOME"))
+    } else {
+        env("HOME").or_else(|| env("USERPROFILE"))
+    }
+    .unwrap_or_else(std::env::temp_dir);
+    match platform {
+        "windows" => env("APPDATA")
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+            .join("Pi-n")
+            .join("data"),
+        "macos" => home.join("Library/Application Support/Pi-n/data"),
+        _ => env("XDG_DATA_HOME")
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join("pi-n")
+            .join("data"),
     }
 }
 
@@ -319,6 +346,45 @@ mod cache_path_tests {
         assert_eq!(
             default_cache_root("linux", |name| (name == "HOME").then(|| home.clone())),
             home.join(".cache/pi-n")
+        );
+    }
+
+    #[test]
+    fn default_data_root_uses_external_os_data_dirs_separate_from_caches() {
+        let profile = PathBuf::from("C:/Users/test");
+        let roaming = PathBuf::from("D:/RoamingAppData");
+        let local = PathBuf::from("D:/LocalAppData");
+        let win_env = |name: &str| match name {
+            "USERPROFILE" => Some(profile.clone()),
+            "APPDATA" => Some(roaming.clone()),
+            "LOCALAPPDATA" => Some(local.clone()),
+            _ => None,
+        };
+        assert_eq!(default_data_root("windows", win_env), roaming.join("Pi-n/data"));
+        assert_ne!(default_data_root("windows", win_env), default_cache_root("windows", win_env));
+        assert_eq!(
+            default_data_root("windows", |name| (name == "USERPROFILE").then(|| profile.clone())),
+            profile.join("AppData/Roaming/Pi-n/data")
+        );
+
+        let home = PathBuf::from("/users/test");
+        let xdg_data = PathBuf::from("/custom/data");
+        let xdg_cache = PathBuf::from("/custom/cache");
+        let unix_env = |name: &str| match name {
+            "HOME" => Some(home.clone()),
+            "XDG_DATA_HOME" => Some(xdg_data.clone()),
+            "XDG_CACHE_HOME" => Some(xdg_cache.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            default_data_root("macos", unix_env),
+            home.join("Library/Application Support/Pi-n/data")
+        );
+        assert_eq!(default_data_root("linux", unix_env), xdg_data.join("pi-n/data"));
+        assert_ne!(default_data_root("linux", unix_env), default_cache_root("linux", unix_env));
+        assert_eq!(
+            default_data_root("linux", |name| (name == "HOME").then(|| home.clone())),
+            home.join(".local/share/pi-n/data")
         );
     }
 }

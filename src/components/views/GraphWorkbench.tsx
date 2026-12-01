@@ -1087,7 +1087,11 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     setPlannerHistoryLoading, savedPlannerViewKey, failureNoticeRef,
   } = useConversationViewport({
     state, conversationViewKey, currentRunKey, selected, hasSelectedNode: Boolean(selectedNode), isUnrunNode, isPlanning,
-    failureNoticeKey: planningFailure ? `${failedPlanning?.planningId}:${planningFailure}` : "",
+    failureNoticeKey: planningFailure
+      ? `${failedPlanning?.planningId}:${planningFailure}`
+      : isSerialExecution && serialNodeState?.error && serialNodeState.status !== "paused"
+        ? `serial:${serialExecution?.id ?? serialNode?.id ?? ""}:${serialNodeState.error}`
+        : "",
     hidePlannerResultCards, plannerStream, effectiveMessages, execution,
     foregroundExecution: routeType === "serial" ? serialExecutions.at(-1) : attempts.at(-1),
     routeType, showExecutionRecords, showExecutionOverview, savedPlannerCount: savedPlannerIds.length,
@@ -1268,6 +1272,9 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     </button>
   );
   const footerSummaryActions = <>{changesTrigger}{collapseCardsTrigger}</>;
+  const hasVisiblePlannerResultCards =
+    showExecutionOverview && !hidePlannerResultCards && routeType === "graph" &&
+    (state.graph.nodes.length > 0 || hasCompletedPublication);
 
   return (
     <WorkspaceImageProvider runId={state.runId}>
@@ -1345,10 +1352,11 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
               data-transcript-following={!isUnrunNode && !isUserScrolledUpRef.current ? "true" : undefined}
               ref={chatScrollRef}
               onScroll={handleChatScroll}
-              style={conversationRevealStyle}
             >
-              <div className="chat-messages-stream">
-                <NodeTaskCard
+              <div className="conversation-scroll-content">
+                <div className="chat-messages-stream">
+                  <div className="conversation-messages-layer" style={conversationRevealStyle}>
+                  <NodeTaskCard
                   key={conversationViewKey}
                   taskText={nodeTaskText}
                   historyReady={!foregroundExecutionId || foregroundExecutionReady ||
@@ -1517,6 +1525,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                     </React.Fragment>
                   );
                 })}
+                  </div>
 
                 <WorkspaceDetailsPanel
                   key={`${currentRunKey}:${selectedNode.id}`}
@@ -1552,9 +1561,12 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                   )}
                 </WorkspaceDetailsPanel>
 
-                {selectedState?.error && (
-                  <NodeErrorPanel error={selectedState.error} paused={selectedState.status === "paused"} />
+                {selectedState?.error && selectedState.status !== "paused" && (
+                  <div style={conversationRevealStyle}>
+                    <NodeErrorPanel error={selectedState.error} />
+                  </div>
                 )}
+              </div>
               </div>
             </div>
             <button
@@ -1618,11 +1630,12 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
               data-transcript-following={!isUnrunNode && !isUserScrolledUpRef.current ? "true" : undefined}
               ref={chatScrollRef}
               onScroll={handleChatScroll}
-              style={conversationRevealStyle}
             >
+              <div className="conversation-scroll-content">
               <div className="chat-messages-stream">
                 {routeType === "serial" ? (
                   <div className="serial-turns-container" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                    <div className="conversation-messages-layer" style={conversationRevealStyle}>
                     {serialTurns.map((turn, index) => {
                       const isWaitingExecution =
                         turn.executions.length === 0 && !turn.userMessage.executionId && turn.userMessage.delivery !== "steered" &&
@@ -1736,6 +1749,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                         </React.Fragment>
                       );
                     })}
+                    </div>
 
                     <WorkspaceDetailsPanel
                       key={`${currentRunKey}:serial`}
@@ -1763,9 +1777,15 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                         </div>
                       )}
                     </WorkspaceDetailsPanel>
+
+                    {serialNodeState?.error && serialNodeState.status !== "paused" && (
+                      <div ref={planningFailure ? undefined : failureNoticeRef} style={conversationRevealStyle}>
+                        <NodeErrorPanel error={serialNodeState.error} />
+                      </div>
+                    )}
                   </div>
                 ) : (
-                  <>
+                  <div className="conversation-messages-layer" style={conversationRevealStyle}>
                     {plannerMessages.length > 0 && (
                       <div
                         key={plannerMessages[0].id}
@@ -1972,7 +1992,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                         </div>;
                       })}
                     </div>}
-                  </>
+                  </div>
                 )}
                 {showPlannerDetails && (
                   <WorkspaceDetailsPanel
@@ -1985,6 +2005,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                     workingLabel={publicationWorkingLabel}
                     summaryAction={footerSummaryActions}
                     scrollContainerRef={chatScrollRef}
+                    style={hasVisiblePlannerResultCards ? conversationRevealStyle : undefined}
                     onBeforeToggle={handleWorkspaceDetailsBeforeToggle}
                     onAfterToggle={handleWorkspaceDetailsAfterToggle}
                   >
@@ -1997,7 +2018,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
 
               {/* 规划失败提示 */}
               {planningFailure && (
-                <div ref={failureNoticeRef} className="planning-error-notice">
+                <div ref={failureNoticeRef} className="planning-error-notice" style={conversationRevealStyle}>
                   <AlertCircle size={14} />
                   <span>{t("规划未通过：")}{localizeError(planningFailure)}</span>
                 </div>
@@ -2007,13 +2028,14 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                 <div className={`planner-result-cards${hidePlannerResultCards ? " is-hidden" : ""}`}
                   aria-hidden={hidePlannerResultCards || undefined}
                   inert={hidePlannerResultCards ? true : undefined}>
-                  <div className="planner-result-cards-inner">
+                  <div className="planner-result-cards-inner" style={conversationRevealStyle}>
                     <ExecutionOverview state={state} completed={completed} publicationWorking={publicationWorking}
                       hasCompletedPublication={hasCompletedPublication} repository={config?.repository || repoInfo?.path}
                       onSelectNode={id => { setSelected(id); setSelectedMergerId(""); }} />
                   </div>
                 </div>
               )}
+              </div>
             </div>
             <button
               ref={scrollBottomBtnRef}

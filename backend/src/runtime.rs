@@ -856,15 +856,14 @@ impl Runtime {
         Ok(())
     }
 
+    pub(crate) fn result_writer_active(&self) -> bool {
+        self.state.phase == "launching_result"
+            || self.state.result_execution.as_ref().is_some_and(|e| e.status == "running")
+    }
+
     pub fn active(&self) -> bool {
-        matches!(
-            self.state.phase.as_str(),
-            "publishing" | "merging" | "launching_result"
-        ) || self
-            .state
-            .result_execution
-            .as_ref()
-            .is_some_and(|e| e.status == "running")
+        matches!(self.state.phase.as_str(), "publishing" | "merging")
+            || self.result_writer_active()
             || self
                 .state
                 .nodes

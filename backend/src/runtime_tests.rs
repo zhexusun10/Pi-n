@@ -6360,6 +6360,14 @@ fn published_node_ids_excludes_unpublished_completed_private_nodes() {
         edges: vec![],
     };
     runtime
-        .revise_graph(drop_second, PlanningSummary::default())
+        .revise_graph(drop_second.clone(), PlanningSummary::default())
         .unwrap();
+    // A new input did not contribute to the old published execution of first.
+    let mut revised = drop_second.clone();
+    revised.nodes.push(Node { id: "later".into(), task: "later".into() });
+    revised.edges.push(Edge { from: "later".into(), to: "first".into(), feedback: false });
+    runtime.revise_graph(revised, PlanningSummary::default()).unwrap();
+    let mut reopened = runtime.open_run(&runtime.state.run_id).unwrap();
+    assert_eq!(reopened.published_node_ids(), vec!["first"]);
+    reopened.revise_graph(drop_second, PlanningSummary::default()).unwrap();
 }

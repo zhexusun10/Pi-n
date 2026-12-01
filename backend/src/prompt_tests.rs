@@ -2308,6 +2308,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
         extension: temp.path().join("unused.ts"),
     });
     let plan = |config: Config, revision: Option<String>| {
+        let inject_summary_failure = revision.is_some();
         plan_goal_internal(
             "test".into(),
             config,
@@ -2316,7 +2317,13 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
             revision,
             &service,
             |_| {},
-            |_| {},
+            |_| {
+                if inject_summary_failure {
+                    let runtime = service.runtime.lock().unwrap();
+                    let id = runtime.state.planning_id.as_ref().unwrap();
+                    fs::create_dir_all(runtime.root.join("planning").join(id).join("summary.pending")).unwrap();
+                }
+            },
         )
         .unwrap()
     };
@@ -2329,6 +2336,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     let approved = plan(enabled, Some(draft.run_id.clone()));
     assert!(approved.approved);
     assert_eq!(approved.run_id, draft.run_id);
+    assert!(temp.path().join("runtime/planning").join(approved.planning_id.as_ref().unwrap()).join("summary.pending").is_dir());
+    assert_eq!(approved.planning.as_ref().unwrap().status.as_deref(), Some("success"));
     let replay = service
         .runtime
         .lock()
@@ -5608,6 +5617,29 @@ fn save_config_enabling_auto_approve_approves_pending_graph() {
     );
     assert_eq!(updated.snapshot["phase"], "running");
     assert!(updated.config.auto_approve);
+}
+
+#[test]
+fn disabling_auto_approve_while_approval_waits_for_source_wins() {
+    let (_temp, repo, service, config, id) = pending_graph_run(false);
+    let source = source_lock(&repo).unwrap();
+    let guard = source.lock().unwrap();
+    thread::scope(|scope| {
+        let enabling = scope.spawn(|| {
+            let mut enabled = config.clone();
+            enabled.auto_approve = true;
+            save_config_projection(enabled, Some(id.clone()), &service, false).unwrap();
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while saved_auto_approve(&service.runtime.lock().unwrap()) != Some(true) {
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+        save_config_projection(config.clone(), Some(id.clone()), &service, false).unwrap();
+        drop(guard);
+        enabling.join().unwrap();
+    });
+    assert!(!service.runtime.lock().unwrap().state.approved);
 }
 
 #[test]

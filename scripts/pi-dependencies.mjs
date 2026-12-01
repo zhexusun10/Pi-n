@@ -51,6 +51,14 @@ export function dependencyManifest(root, { includeDev = true } = {}) {
   if (dependencies['cross-spawn'] === '7.0.6') {
     dependencies['cross-spawn'] = '7.1.2';
   }
+  // Security patch on top of Pi's own pins: Pi 1.7.0's core packages still
+  // declare `minimatch` 11.0.3, which carries advisories GHSA-cf2h-pxjq-68xw
+  // (high), GHSA-c859-jr93-m5j4 (moderate), and GHSA-hqmv-qgp3-jx75 (moderate)
+  // (fixed in 11.0.8+; latest 11.0.10) and fails the `pi:setup` audit gate.
+  // Pin the patched 11.0.10 until upstream Pi bumps it.
+  if (dependencies.minimatch === '11.0.3') {
+    dependencies.minimatch = '11.0.10';
+  }
   return {
     name: 'pi-n-pi-dependencies', version, private: true, type: 'module',
     description: 'Pinned dependencies for the unmodified Pi source runtime; no example workspaces or shelljs build chain.',

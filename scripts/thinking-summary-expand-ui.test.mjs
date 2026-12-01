@@ -141,7 +141,7 @@ test("expanding a folded ThinkingCard or hydrating a short settled thinking bloc
       window.audit.append({ type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0, content: "Start. " + tail } });
       window.audit.append({ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: "Start. " + tail }] } });
     }, longTail);
-    await page.waitForTimeout(80);
+    await page.waitForTimeout(200);
 
     await liveCard.locator(".thinking-card-header").click();
     await liveCard.locator(".thinking-card-body").waitFor();

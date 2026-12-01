@@ -71,6 +71,7 @@
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^6.0.0",
     "@xyflow/react": "12.8.5",
     "clsx": "^2.1.1",
@@ -103,6 +104,7 @@
   },
   "overrides": {
     "cross-spawn": "7.1.2",
+    "minimatch": "11.0.10",
     "undici": "8.12.4"
   }
 }

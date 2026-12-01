@@ -55,8 +55,12 @@ export function launcherScripts(platform, version) {
     '',
     '## Data and updates',
     '',
-    '- Runtime data lives in `.pi-n/` inside this folder. Back it up before replacing an installation.',
-    '- Across a persisted-format change, startup preserves incompatible data and automatically uses a separate current-format directory (for example `.pi-n/format-1/`). The console reports the actual path; later starts reuse it. Keep the original data with its original application version to view old Runs; this release does not migrate or repair them.',
+    platform === 'windows'
+      ? '- Runtime data defaults to `%APPDATA%\\Pi-n\\data` (override with `PI_N_DATA_DIR`, e.g. `PI_N_DATA_DIR=.pi-n` for an existing legacy store). Back it up before major upgrades.'
+      : platform === 'macos'
+        ? '- Runtime data defaults to `~/Library/Application Support/Pi-n/data` (override with `PI_N_DATA_DIR`, e.g. `PI_N_DATA_DIR=.pi-n` for an existing legacy store). Back it up before major upgrades.'
+        : '- Runtime data defaults to `${XDG_DATA_HOME:-~/.local/share}/pi-n/data` (override with `PI_N_DATA_DIR`, e.g. `PI_N_DATA_DIR=.pi-n` for an existing legacy store). Back it up before major upgrades.',
+    '- Across a persisted-format change, startup preserves incompatible data and automatically uses a separate current-format directory (for example `format-1/` inside the data directory). The console reports the actual path; later starts reuse it. Keep the original data with its original application version to view old Runs; this release does not migrate or repair them.',
     '',
     '## Troubleshooting',
     '',

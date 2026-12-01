@@ -10,6 +10,7 @@ const graphPath = join(dir, "graph.json");
 writeFileSync(graphPath, JSON.stringify({ originalGoal: "RPC test", nodes: [], edges: [] }));
 
 const calls: Array<{ url: string; auth: string | undefined; body: any }> = [];
+let committedWithoutAck: { id: string; task: string } | undefined;
 const server = http.createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", chunk => chunks.push(chunk));
@@ -17,6 +18,11 @@ const server = http.createServer((req, res) => {
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     calls.push({ url: req.url!, auth: req.headers.authorization, body });
     res.setHeader("Content-Type", "application/json");
+    if (req.url === "/internal/planner/edit_graph" && body.nodes?.[0]?.id === "lost-ack") {
+      committedWithoutAck = body.nodes[0];
+      res.destroy();
+      return;
+    }
     if (req.url === "/internal/planner/edit_graph" && body.nodes?.[0]?.id === "bad") {
       res.end(JSON.stringify({
         ok: false,
@@ -40,7 +46,7 @@ const server = http.createServer((req, res) => {
     } else if (req.url === "/internal/planner/read_graph") {
       res.end(JSON.stringify({
         ok: true,
-        nodes: [{ id: "ok", task: "Do work" }],
+        nodes: [{ id: "ok", task: "Do work" }, ...(committedWithoutAck ? [committedWithoutAck] : [])],
         edges: [],
       }));
     } else {
@@ -89,10 +95,16 @@ try {
   assert.equal((missingRes as any).isError, true);
   assert.deepEqual((missingRes.details as any).relatedFailures, [{ nodeId: "bad", toolCallId: "fail-bad" }]);
 
+  const uncertain = await editTool.execute("lost", { nodes: [{ id: "lost-ack", task: "Saved" }] } as any, undefined, undefined, {} as any);
+  assert.equal((uncertain as any).isError, true);
+  assert.match(uncertain.content[0].text, /outcome unknown.*read_graph/i);
+  assert.doesNotMatch(uncertain.content[0].text, /graph is unchanged/i);
+
   const readRes = await readTool.execute("call-read", {} as any, undefined, undefined, {} as any);
   assert.match(readRes.content[0].text, /"id": "ok"/);
 
-  assert.equal(calls.length, 4);
+  assert.match(readRes.content[0].text, /"id": "lost-ack"/);
+  assert.equal(calls.length, 5);
   assert.ok(calls.every(call => call.auth === "Bearer secret-turn-token"));
   console.log("planner-rpc.test.ts passed");
 } finally {

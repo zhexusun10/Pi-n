@@ -53,6 +53,7 @@ impl Runtime {
     ) -> Result<(), String> {
         let publishing = matches!(self.state.phase.as_str(), "publishing" | "merging");
         if !self.state.approved
+            || self.result_writer_active()
             || self.state.paused
             || matches!(
                 self.state.phase.as_str(),
@@ -1649,13 +1650,17 @@ impl Runtime {
     }
 
     pub(super) fn dependency_ancestors(&self, node: &str) -> BTreeSet<String> {
+        Self::dependency_ancestors_in(&self.state.graph, node)
+    }
+
+    pub(super) fn dependency_ancestors_in(graph: &Graph, node: &str) -> BTreeSet<String> {
         let mut result = BTreeSet::new();
         let mut pending = vec![node.to_owned()];
         while let Some(current) = pending.pop() {
             if !result.insert(current.clone()) {
                 continue;
             }
-            pending.extend(self.parents(&current));
+            pending.extend(graph.edges.iter().filter(|e| !e.feedback && e.to == current).map(|e| e.from.clone()));
         }
         result
     }

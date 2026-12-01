@@ -680,11 +680,21 @@ export default function piNPlanner(pi: ExtensionAPI) {
           const endpoints = edges.flatMap(edit => [edit.from, edit.to]);
           const rpc = await callBackendRpc("edit_graph", { nodes, edges }, signal);
           if (signal?.aborted) throw new Error("Operation aborted");
-          if (!rpc.ok || !rpc.body) {
-            return rejection("edit_graph", [{ code: "compiler-unavailable", message: rpc.error || "Backend planner RPC unavailable." }]);
+          // A lost/malformed acknowledgement is not a rejected edit. The
+          // candidate may already have been atomically replaced by the server.
+          const unconfirmed = (reason: string) => {
+            pendingNodes.delete(id); // not evidence that these node creations failed
+            return {
+              content: [{ type: "text" as const, text: `${reason}\nEdit outcome unknown. Use read_graph to check the current candidate before retrying.` }],
+              details: { diagnosticCodes: ["edit-outcome-unknown"] },
+              isError: true,
+            };
+          };
+          if (!rpc.body || (!rpc.ok && rpc.body.ok !== false)) {
+            return unconfirmed(rpc.error || "Backend planner RPC unavailable.");
           }
           const body = rpc.body;
-          if (body.ok !== true) {
+          if (body.ok === false) {
             const diagnostics = Array.isArray(body.diagnostics) && body.diagnostics.every(isDiagnostic)
               ? body.diagnostics
               : [{ code: "compiler-response", message: typeof body.error === "string" ? body.error : "Backend planner RPC returned invalid diagnostics." }];
@@ -696,8 +706,8 @@ export default function piNPlanner(pi: ExtensionAPI) {
             return rejection("edit_graph", diagnostics, related);
           }
           const stringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
-          if (typeof body.summary !== "string" || !stringList(body.warnings) || !stringList(body.notes)) {
-            return rejection("edit_graph", [{ code: "compiler-response", message: "Backend planner RPC returned an invalid success payload." }]);
+          if (body.ok !== true || typeof body.summary !== "string" || !stringList(body.warnings) || !stringList(body.notes)) {
+            return unconfirmed("Backend planner RPC returned an invalid acknowledgement.");
           }
           const rerunRisk = typeof body.rerunRisk === "number" && Number.isSafeInteger(body.rerunRisk) && body.rerunRisk > 0
             ? body.rerunRisk

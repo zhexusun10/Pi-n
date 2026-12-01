@@ -205,13 +205,7 @@ impl Runtime {
         // A launched published result owns a physical workspace and commits its
         // own phase when it finishes. A concurrent revision could otherwise
         // dispatch a second writer or have its phase overwritten on settlement.
-        if self.state.phase == "launching_result"
-            || self
-                .state
-                .result_execution
-                .as_ref()
-                .is_some_and(|execution| execution.status == "running")
-        {
+        if self.result_writer_active() {
             return Err("Wait for the published result to finish before adding a node".into());
         }
         if matches!(
@@ -453,6 +447,7 @@ impl Runtime {
             return Vec::new();
         }
         let mut published = BTreeSet::new();
+        let mut delivered_attempts = BTreeSet::new();
         for execution in &self.state.executions {
             if execution
                 .after
@@ -461,7 +456,24 @@ impl Runtime {
             {
                 published.insert(execution.node.clone());
                 published.extend(execution.workspace_lineage.iter().cloned());
-                published.extend(self.dependency_ancestors(&execution.node));
+                delivered_attempts.insert(execution.id.as_str());
+            }
+        }
+        // A fan-out input may have been copied, not physically inherited. Use
+        // its producer's dispatch-time topology, never the latest revision.
+        let mut topology = None;
+        for event in &self.state.events {
+            if delivered_attempts.is_empty() { break; }
+            match &event.kind {
+                EventKind::Created { graph, .. } | EventKind::DraftEdited { graph, .. }
+                | EventKind::ManualGraphRevised { graph, .. }
+                | EventKind::GraphRevised { graph: Some(graph), .. } => topology = Some(graph),
+                EventKind::Started { execution, .. } if delivered_attempts.remove(execution.id.as_str()) => {
+                    if let Some(graph) = topology {
+                        published.extend(Self::dependency_ancestors_in(graph, &execution.node));
+                    }
+                }
+                _ => {}
             }
         }
         self.state
@@ -501,6 +513,9 @@ impl Runtime {
     /// must wait for any affected in-flight execution before replacing the graph.
     pub fn revise_graph(&mut self, graph: Graph, planning: PlanningSummary) -> Result<(), String> {
         self.require_current_file_contract()?;
+        if self.result_writer_active() {
+            return Err("Wait for the published result to finish before revising the graph".into());
+        }
         if !self.state.approved
             || self.is_serial()
             || matches!(

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Execution } from "../../../types";
 import { type ConversationExecution } from "../../../services/conversationBranch";
 import { calculateExpandedCardScrollDelta } from "../../../services/conversationScroll";
+import { scrollPixelStep } from "../../../services/pixelQuantization";
 import { CARDS_TRANSITION_MAX_DURATION_MS } from "../../ActivitySummaryRow";
 import { getConversationViewport } from "../../AnimatedDisclosure";
 
@@ -110,20 +111,34 @@ export function useRecordExpansion({
         const header = card.querySelector<HTMLElement>("[aria-expanded]") ?? card;
         const headerBounds = header.getBoundingClientRect();
         const cardBounds = card.getBoundingClientRect();
-        // The body's full height is available on the first animation frame even
-        // while its grid row is still clipped. Use that target height so a card
-        // that will end up taller than the viewport never scrolls partway while
-        // it briefly looks short enough.
-        const body = card.querySelector<HTMLElement>(".thinking-card-body, .tool-call-body, .compacted-card-body");
+        // Check the full target height first so a card that will end up taller
+        // than the viewport never scrolls partway while it briefly looks short
+        // enough. Once we know the full card fits, reveal against the live
+        // growing `cardBounds` instead of jumping to the unrendered future
+        // height (which caused a two-stage upward jump before expansion and
+        // again when async card hydration increased `body.offsetHeight`).
+        const body = card.querySelector<HTMLElement>(
+          ".thinking-card-body, .tool-call-body, .compacted-card-body, .transcript-error-details, .transcript-notice-body",
+        );
         const targetHeight = body
           ? Math.max(cardBounds.height, headerBounds.height + body.offsetHeight + (card.offsetHeight - card.clientHeight))
           : cardBounds.height;
-        const delta = calculateExpandedCardScrollDelta(
+        const targetDelta = calculateExpandedCardScrollDelta(
           true, headerBounds,
           { top: cardBounds.top, bottom: cardBounds.top + targetHeight },
           viewport.top, viewport.bottom,
         );
-        if (delta > 0.5) scroll.scrollTop += Math.ceil(delta);
+        if (targetDelta <= 0.5) return;
+        const liveDelta = calculateExpandedCardScrollDelta(
+          true, headerBounds,
+          cardBounds,
+          viewport.top, viewport.bottom,
+        );
+        if (liveDelta > 0.5) {
+          const step = scrollPixelStep();
+          scroll.scrollTop += Math.ceil(liveDelta / step) * step;
+          lastScrollTopRef.current = scroll.scrollTop;
+        }
       };
       const observer = new ResizeObserver(reveal);
       observer.observe(card);
@@ -196,7 +211,8 @@ export function useRecordExpansion({
         const bounds = panelEl.getBoundingClientRect();
         const delta = bounds.bottom - viewport.bottom + 16;
         if (delta > 0.5) {
-          scrollEl.scrollTop += Math.ceil(delta);
+          const step = scrollPixelStep();
+          scrollEl.scrollTop += Math.ceil(delta / step) * step;
           lastScrollTopRef.current = scrollEl.scrollTop;
         }
       }

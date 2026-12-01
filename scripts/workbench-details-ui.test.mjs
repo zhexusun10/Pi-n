@@ -347,3 +347,170 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     await context?.close();
   }
 });
+
+test("working indicator and footer controls pin to the bottom of the stream without detaching from scroll flow", { timeout: 60_000 }, async () => {
+  const repository = "/mock/fixed-footer";
+  const config = { repository, model: "test/model", maxParallel: 2, maxFeedback: 3, autoApprove: true };
+  const repositoryInfo = { path: repository, name: "FixedFooter", branch: "main", head: "", clean: true };
+  const assistant = text => `${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } })}\n`;
+  const shortOutput = assistant("Short reply.");
+  const longOutput = Array.from({ length: 24 }, (_, i) => assistant(`Paragraph ${i + 1}: ${"Detailed content ".repeat(14)}`)).join("");
+  const makeSnapshot = (runId, output, running) => {
+    const exec = {
+      id: `${runId}-exec`, node: "task", status: running ? "running" : "completed", revision: 1, attempt: 1,
+      startedAt: Date.now() - 10_000, completedAt: running ? undefined : Date.now() - 5_000,
+      sessionId: "s1", worktree: repository, before: "h0", after: running ? "" : "h1",
+      output, outputBytes: Buffer.byteLength(output),
+    };
+    return {
+      runId, config, planType: "serial", phase: running ? "executing" : "completed", approved: true, paused: false,
+      graph: { originalGoal: `Goal ${runId}`, nodes: [{ id: "task", task: `Goal ${runId}` }], edges: [] },
+      nodes: { task: { status: running ? "running" : "completed", revision: 1, instruction: "", error: null, pendingMessages: [] } },
+      plan: null, executions: [exec],
+      events: [{ type: "started", sequence: 1, execution: exec, timestamp: Date.now() - 10_000 }],
+      base: "h0", feedbackCounts: {},
+    };
+  };
+  const shortRun = makeSnapshot("short-dock-run", shortOutput, true);
+  const longRun = makeSnapshot("long-dock-run", longOutput, true);
+  const snapshots = { "short-dock-run": shortRun, "long-dock-run": longRun };
+  const empty = {
+    runId: "", config: null, planType: "serial", phase: "draft", approved: false, paused: false,
+    graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {}, plan: null, executions: [], events: [], base: "", feedbackCounts: {},
+  };
+
+  let context;
+  try {
+    context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN", reducedMotion: "reduce" });
+    await context.addInitScript(({ repository, config }) => {
+      localStorage.setItem("pi_n_language_v1", "zh-CN");
+      localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "FixedFooter", lastOpened: 1 }]));
+      localStorage.setItem("pi_n_config", JSON.stringify(config));
+    }, { repository, config });
+    await context.route("**/api/*", async route => {
+      const command = new URL(route.request().url()).pathname.slice(5);
+      const body = route.request().postDataJSON();
+      let result;
+      switch (command) {
+        case "bootstrap": result = { config, snapshot: empty, runs: Object.keys(snapshots), conversations: fixtureSummaries(Object.values(snapshots)), repositoryInfo, dataPath: "/mock" }; break;
+        case "get_file_changes": result = fixtureFileChanges(body); break;
+        case "get_execution_output": result = fixtureExecutionPage(body, Object.values(snapshots)); break;
+        case "load_run": case "history": case "snapshot": result = snapshots[body.runId] || empty; break;
+        case "snapshot_if_changed": result = { version: "1", snapshot: null }; break;
+        case "repository_status": result = { repository, valid: true, error: null }; break;
+        case "detect_repository": result = repositoryInfo; break;
+        case "list_plannings": result = []; break;
+        case "list_files": result = { files: [] }; break;
+        case "list_skills": result = { skills: [] }; break;
+        case "provider_auth": result = { providers: [], models: [], warning: null }; break;
+        default: result = null;
+      }
+      try { await route.fulfill({ json: { result } }); } catch { /* Navigation may cancel a poll. */ }
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(12_000);
+    await page.goto(origin, { waitUntil: "networkidle" });
+
+    // 1. Short conversation: Working + 会话信息 + 文件变更 + 展开/收起卡片 stay in-flow at the exact original bottom position (16px above composer, aligned with stream), not floating under the short message.
+    await page.locator('[data-run-id="short-dock-run"]').click();
+    await page.locator(".workspace-details > .working-indicator").waitFor();
+    await page.waitForTimeout(80);
+    const shortLayout = await page.evaluate(() => {
+      const scroll = document.querySelector(".initial-query-scroll");
+      const stream = document.querySelector(".chat-messages-stream");
+      const details = document.querySelector(".workspace-details");
+      const working = document.querySelector(".workspace-details > .working-indicator");
+      const summary = document.querySelector(".workspace-details-summary");
+      const composer = document.querySelector(".pane-bottom-chat .prompt-box-container");
+      const lastContent = document.querySelector(".serial-execution-panel");
+      return {
+        insideScroll: Boolean(summary?.closest(".initial-query-scroll")),
+        overflows: scroll.scrollHeight > scroll.clientHeight + 1,
+        streamLeft: stream.getBoundingClientRect().left,
+        streamRight: stream.getBoundingClientRect().right,
+        detailsLeft: details.getBoundingClientRect().left,
+        detailsRight: details.getBoundingClientRect().right,
+        workingTop: working.getBoundingClientRect().top,
+        summaryBottom: summary.getBoundingClientRect().bottom,
+        composerTop: composer.getBoundingClientRect().top,
+        lastContentBottom: lastContent.getBoundingClientRect().bottom,
+      };
+    });
+    assert.equal(shortLayout.insideScroll, true, "footer must remain inside .initial-query-scroll");
+    assert.equal(shortLayout.overflows, false, `short conversation must not gain spurious scroll overflow: ${JSON.stringify(shortLayout)}`);
+    assert.ok(Math.abs(shortLayout.detailsLeft - shortLayout.streamLeft) <= 0.5 && Math.abs(shortLayout.detailsRight - shortLayout.streamRight) <= 0.5,
+      `footer must keep exact horizontal alignment with .chat-messages-stream: ${JSON.stringify(shortLayout)}`);
+    assert.ok(Math.abs((shortLayout.composerTop - shortLayout.summaryBottom) - 16) <= 1,
+      `footer should sit at its original 16px offset above composer: ${JSON.stringify(shortLayout)}`);
+    assert.ok(shortLayout.workingTop - shortLayout.lastContentBottom > 150,
+      `short conversation footer should sit pinned at the bottom, not directly below the short message: ${JSON.stringify(shortLayout)}`);
+
+    // 2. Long conversation: switching conversations keeps the bottom footer solid (no opacity blink or jump), while scrolling up moves it out of the viewport.
+    await page.evaluate(() => {
+      window.__switchFooterFrames = [];
+      window.__samplingSwitchFooter = true;
+      const effectiveOpacity = el => {
+        let value = 1;
+        for (let node = el; node && node !== document.body; node = node.parentElement) {
+          value *= Number(getComputedStyle(node).opacity);
+        }
+        return value;
+      };
+      const tick = () => {
+        const summary = document.querySelector(".workspace-details-summary");
+        if (summary) {
+          window.__switchFooterFrames.push({
+            opacity: effectiveOpacity(summary),
+            top: Math.round(summary.getBoundingClientRect().top),
+          });
+        }
+        if (window.__samplingSwitchFooter) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    await page.locator('[data-run-id="long-dock-run"]').click();
+    await page.locator(".workspace-details > .working-indicator").waitFor();
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".initial-query-scroll");
+      return el && el.scrollHeight > el.clientHeight + 200;
+    });
+    await page.waitForTimeout(80);
+    const switchFrames = await page.evaluate(() => {
+      window.__samplingSwitchFooter = false;
+      return window.__switchFooterFrames;
+    });
+    assert.ok(switchFrames.length >= 3, "sample frames across conversation switch");
+    assert.ok(switchFrames.every(frame => frame.opacity > 0.99),
+      `bottom footer blinked during conversation switch: ${JSON.stringify(switchFrames)}`);
+    assert.ok(switchFrames.every(frame => Math.abs(frame.top - switchFrames[0].top) <= 1),
+      `bottom footer shifted vertically during conversation switch: ${JSON.stringify(switchFrames)}`);
+    const atBottom = await page.evaluate(() => {
+      const summary = document.querySelector(".workspace-details-summary").getBoundingClientRect();
+      const composer = document.querySelector(".pane-bottom-chat .prompt-box-container").getBoundingClientRect();
+      return { summaryBottom: summary.bottom, composerTop: composer.top };
+    });
+    assert.ok(Math.abs((atBottom.composerTop - atBottom.summaryBottom) - 16) <= 1,
+      `long conversation footer at bottom should sit at the exact same 16px offset above composer: ${JSON.stringify(atBottom)}`);
+    await page.locator(".initial-query-scroll").evaluate(scroll => {
+      scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -2000, bubbles: true }));
+      scroll.scrollTop = 0;
+    });
+    await page.waitForTimeout(80);
+    const atTop = await page.evaluate(() => {
+      const scroll = document.querySelector(".initial-query-scroll");
+      const working = document.querySelector(".workspace-details > .working-indicator").getBoundingClientRect();
+      const summary = document.querySelector(".workspace-details-summary").getBoundingClientRect();
+      return {
+        scrollTop: scroll.scrollTop,
+        scrollBottom: scroll.getBoundingClientRect().bottom,
+        workingTop: working.top,
+        summaryTop: summary.top,
+      };
+    });
+    assert.equal(atTop.scrollTop, 0);
+    assert.ok(atTop.workingTop > atTop.scrollBottom && atTop.summaryTop > atTop.scrollBottom,
+      `scrolling up must move in-flow footer below the viewport: ${JSON.stringify(atTop)}`);
+  } finally {
+    await context?.close();
+  }
+});

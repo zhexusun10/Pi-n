@@ -162,6 +162,9 @@ pub(super) fn plan_goal_internal_with_preview(
                         .runtime
                         .lock()
                         .map_err(|error| (error.to_string(), None))?;
+                    if runtime.result_writer_active() {
+                        return Err(("Wait for the published result to finish before revising the graph".into(), None));
+                    }
                     if runtime.state.run_id != *run_id
                         || runtime.state.plan_type.as_deref() != Some("graph")
                         || runtime.state.config.as_ref().map(|c| c.repository.as_str())
@@ -1209,20 +1212,11 @@ pub(super) fn plan_goal_internal_with_preview(
                     // Auto Approve is a live toggle. A settings save made while this
                     // Planner turn was running must decide the plan it produces, not
                     // the value captured when the turn started.
-                    if let Ok(runtime) = service.runtime.lock() {
-                        if let Some(auto_approve) = saved_auto_approve(&runtime) {
-                            config.auto_approve = auto_approve;
-                        }
-                    }
-                    let _source_guard = if route.plan_type == "serial"
-                        || config.auto_approve
-                        || revision_run_id.is_some()
-                    {
-                        Some(lock.lock().map_err(|e| e.to_string())?)
-                    } else {
-                        None
-                    };
+                    let _source_guard = lock.lock().map_err(|e| e.to_string())?;
                     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+                    if let Some(auto_approve) = saved_auto_approve(&runtime) {
+                        config.auto_approve = auto_approve;
+                    }
                     check_planning_cancelled(&owner)?;
                     capture_planner_turn_workspaces(
                         &mut runtime,
@@ -1310,7 +1304,7 @@ pub(super) fn plan_goal_internal_with_preview(
                     if let Some(repository) = settled_repository {
                         reclaim_source_snapshot(&service, &repository);
                     }
-                    write_planning_summary(&directory, &summary)?;
+                    project_committed_planning_summary(&directory, &summary);
                     // The durable log is final now; tell every open conversation so a
                     // transcript read that raced the writer (or settled at a stale EOF)
                     // is re-read instead of staying cached until a page reload. This is
@@ -1508,6 +1502,20 @@ pub(super) fn plan_goal_internal_with_preview(
                 })
                 .unwrap_or(false));
     cancellation_guard.finish();
+    // A save during post-commit cleanup deferred to the still-active Planner.
+    // Hand it back to the same guarded approval path once the turn releases its flag.
+    let mut result = result;
+    if let Ok(snapshot) = &mut result {
+        if !cancelled && !snapshot.approved && snapshot.phase == "awaiting_approval" {
+            if let (Some(config), Some(id)) = (&snapshot.config, snapshot.planning_id.as_deref()) {
+                match approve_saved_draft(&service, &owner, std::path::Path::new(&config.repository), Some(id)) {
+                    Ok(Some(approved)) => { *snapshot = approved; drive(service.clone()); }
+                    Ok(None) => {}
+                    Err(error) => eprintln!("Cannot auto-approve committed Planner draft: {error}"),
+                }
+            }
+        }
+    }
     if should_drive {
         drive(service.clone());
     }

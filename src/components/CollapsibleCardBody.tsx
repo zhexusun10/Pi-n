@@ -160,9 +160,18 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
       outer.style.marginTop = `${startMarginTop}px`;
     }
 
+    let animStartHeight = startHeight;
     let lastHeight = startHeight;
+    let animStartMarginTop = startMarginTop;
+    let lastMarginTop = startMarginTop;
+    let animStartOpacity = startOpacity;
+    let lastOpacity = startOpacity;
+    let lastKnownTargetHeight = initialAnimatedTarget;
     let awaitingFirstPaint = !wasAnimating;
+    let originStartTime = 0;
     let startTime = 0;
+    let animDurationMs = effectiveDurationMs;
+    const maxTotalDurationMs = effectiveDurationMs + 120;
 
     const tick = (now: number) => {
       rafIdRef.current = null;
@@ -176,41 +185,57 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
       }
       if (startTime === 0) {
         startTime = now - 16;
+        originStartTime = startTime;
       }
-      const progress = Math.min(1, Math.max(0, (now - startTime) / effectiveDurationMs));
-      const eased = easeCollapsible(progress, softness);
-
       const rawTargetHeight = expanded
         ? Math.round(inner.offsetHeight || inner.getBoundingClientRect().height)
         : 0;
       const targetHeight = expanded && clampToViewport
         ? Math.min(rawTargetHeight, viewportCap)
         : rawTargetHeight;
+      // When async card hydration increases the target height mid-expand,
+      // smoothly rebase from the current height, margin, and opacity instead of
+      // snapping forward or flashing backward. Cap total duration so continuous
+      // streaming growth can never keep the reveal open indefinitely.
+      const maxRemaining = (originStartTime + maxTotalDurationMs) - now;
+      if (expanded && maxRemaining > 32 && Math.abs(targetHeight - lastKnownTargetHeight) >= 2) {
+        lastKnownTargetHeight = targetHeight;
+        animStartHeight = lastHeight;
+        animStartMarginTop = lastMarginTop;
+        animStartOpacity = lastOpacity;
+        const remaining = Math.max(120, animDurationMs - (now - startTime));
+        startTime = now - 16;
+        animDurationMs = Math.min(remaining, maxRemaining);
+      }
+      const progress = Math.min(1, Math.max(0, (now - startTime) / animDurationMs));
+      const eased = easeCollapsible(progress, softness);
       const step = scrollPixelStep();
       let nextHeight: number;
       let nextMarginTop = 0;
       if (collapseGap > 0) {
-        const totalStart = startHeight + startMarginTop;
+        const totalStart = animStartHeight + animStartMarginTop;
         const totalTarget = targetHeight + targetMarginTop;
         const appliedTotal = totalStart + quantizeTransitionStep(totalTarget - totalStart, eased, step, !expanded);
         nextMarginTop = progress >= 1
           ? targetMarginTop
-          : Math.max(-collapseGap, Math.min(0, Math.round(startMarginTop + (targetMarginTop - startMarginTop) * eased)));
+          : Math.max(-collapseGap, Math.min(0, Math.round(animStartMarginTop + (targetMarginTop - animStartMarginTop) * eased)));
         nextHeight = Math.max(0, Math.round(appliedTotal - nextMarginTop));
         nextMarginTop = Math.round(appliedTotal - nextHeight);
       } else {
-        nextHeight = Math.max(0, Math.round(startHeight + quantizeTransitionStep(targetHeight - startHeight, eased, step, !expanded)));
+        nextHeight = Math.max(0, Math.round(animStartHeight + quantizeTransitionStep(targetHeight - animStartHeight, eased, step, !expanded)));
       }
       if (nextHeight !== lastHeight) {
         outer.style.height = `${nextHeight}px`;
         lastHeight = nextHeight;
       }
       const nextOpacity = expanded
-        ? Math.min(1, startOpacity + (1 - startOpacity) * Math.min(1, eased * 1.25))
-        : Math.max(0, startOpacity * (1 - eased));
+        ? Math.min(1, animStartOpacity + (1 - animStartOpacity) * Math.min(1, eased * 1.25))
+        : Math.max(0, animStartOpacity * (1 - eased));
       outer.style.opacity = `${nextOpacity}`;
+      lastOpacity = nextOpacity;
       if (collapseGap > 0) {
         outer.style.marginTop = `${nextMarginTop}px`;
+        lastMarginTop = nextMarginTop;
       }
 
       if (progress < 1) {

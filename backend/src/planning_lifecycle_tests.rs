@@ -435,7 +435,7 @@ fn committed_graph_wins_over_an_interrupted_summary_write() {
     let temp = tempfile::tempdir().unwrap();
     let primary = service(temp.path());
     let id = Uuid::new_v4().to_string();
-    let (_, mut summary) = attempt(temp.path(), &id, false, false);
+    let (directory, mut summary) = attempt(temp.path(), &id, false, false);
     summary.status = Some("success".into());
     let child = service_for_run(&primary, &id, true).unwrap();
     child
@@ -456,6 +456,11 @@ fn committed_graph_wins_over_an_interrupted_summary_write() {
             Some(summary.clone()),
         )
         .unwrap();
+    let pending = directory.join("summary.pending");
+    fs::create_dir(&pending).unwrap();
+    recover_plannings(&primary).unwrap(); // failed projection must not fail startup
+    assert_eq!(get_planning(summary.planning_id.clone(), &primary).unwrap().status.as_deref(), Some("success"));
+    fs::remove_dir(pending).unwrap();
     recover_plannings(&primary).unwrap();
     assert_eq!(
         get_planning(summary.planning_id, &primary)
@@ -464,6 +469,8 @@ fn committed_graph_wins_over_an_interrupted_summary_write() {
             .as_deref(),
         Some("success")
     );
+    let sidecar: serde_json::Value = serde_json::from_slice(&fs::read(directory.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(sidecar["status"], "success");
     assert_eq!(snapshot(&child).unwrap().phase, "awaiting_approval");
     invalidate_service_cache(temp.path(), None);
 }

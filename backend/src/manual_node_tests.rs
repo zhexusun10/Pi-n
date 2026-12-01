@@ -441,9 +441,13 @@ fn manual_node_never_races_a_running_published_result() {
     assert_eq!(runtime.state.phase, "launching_result");
     assert_eq!(runtime.state.graph, graph);
     assert_eq!(runtime.state.events.len(), events);
+    assert!(runtime.revise_graph(graph.clone(), PlanningSummary::default()).unwrap_err().contains("published result"));
     // A writer's durable status is authoritative even if another operation
     // or an old checkpoint left the phase stale.
-    runtime.state.phase = "completed".into();
+    runtime.state.phase = "running".into();
+    assert!(runtime.revise_graph(graph.clone(), PlanningSummary::default()).unwrap_err().contains("published result"));
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.events.len(), events);
     assert!(runtime
         .add_manual_node(request(None, None, false))
         .unwrap_err()

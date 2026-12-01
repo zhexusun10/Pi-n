@@ -337,12 +337,32 @@ async function setupDesktopPage({ platform = "macos", tauriMode = true, reducedM
   return { context, page, pageErrors, webCalls, webSessions };
 }
 
+const waitForTerminalText = (page, expected, options) =>
+  page.waitForFunction(
+    (text) => {
+      const host = document.querySelector(".workspace-terminal-xterm");
+      const lines = host?.__readXtermViewportLines?.();
+      const content = lines ? lines.join("\n") : host?.textContent ?? "";
+      return content.includes(text);
+    },
+    expected,
+    options,
+  );
+
+const readTerminalLines = (page) =>
+  page.evaluate(() => {
+    const host = document.querySelector(".workspace-terminal-xterm");
+    const lines = host?.__readXtermViewportLines?.();
+    if (lines) return lines;
+    return Array.from(document.querySelectorAll(".xterm-rows > div"), (el) => el.textContent ?? "");
+  });
+
 test("browser terminal uses HTTP for creation, output, input, resize and close", async () => {
   const { context, page, pageErrors, webCalls } = await setupDesktopPage({ tauriMode: false });
   try {
     await page.locator(".prompt-box-left-actions").waitFor();
     await page.locator('[data-testid="composer-terminal-toggle"]').click();
-    await page.waitForFunction(() => document.querySelector('.workspace-terminal-xterm')?.textContent.includes('welcome:'));
+    await waitForTerminalText(page, "welcome:");
     assert.equal(webCalls.find(c => c.command === "terminal_create").body.workspacePath, repoA);
     await page.locator('.workspace-terminal-xterm').click();
     await page.keyboard.type('pwd');
@@ -366,7 +386,7 @@ test("desktop terminal recovers when registering an exit listener fails", { time
     await page.waitForFunction(() => window.__terminalTest.listenerCount("pi-n://terminal-output") === 0);
     assert.equal(await page.evaluate(() => window.__terminalTest.calls.length), 0);
     await page.getByRole("button", { name: "Restart terminal", exact: true }).click();
-    await page.waitForFunction(() => document.querySelector(".workspace-terminal-xterm")?.textContent.includes("welcome:"));
+    await waitForTerminalText(page, "welcome:");
     assert.equal(await page.evaluate(() => window.__terminalTest.listenerCount("pi-n://terminal-output")), 1);
     assert.deepEqual(pageErrors, []);
   } finally { await context.close(); }
@@ -377,7 +397,7 @@ test("startup output and exit arriving before create reply remain visible", asyn
   try {
     await page.locator('[data-testid="composer-terminal-toggle"]').click();
     await page.locator('.workspace-terminal-status-pill.is-exited').waitFor();
-    await page.waitForFunction(() => document.querySelector('.workspace-terminal-xterm')?.textContent.includes('FAST_STARTUP_ERROR'));
+    await waitForTerminalText(page, "FAST_STARTUP_ERROR");
     assert.equal(await page.locator('.workspace-terminal-restart-btn').count(), 1);
     assert.deepEqual(pageErrors, []);
   } finally { await context.close(); }
@@ -387,15 +407,15 @@ test("browser terminal resumes at its cursor after a failed read and drains fina
   const { context, page, webSessions, webCalls } = await setupDesktopPage({ tauriMode: false });
   try {
     await page.locator('[data-testid="composer-terminal-toggle"]').click();
-    await page.waitForFunction(() => document.querySelector('.workspace-terminal-xterm')?.textContent.includes('welcome:'));
+    await waitForTerminalText(page, "welcome:");
     const session = webSessions.get("web-pty-1");
     session.failures = 1;
     session.chunks.push(Buffer.from("恢复输出 🚀\r\n").toString("base64"));
     session.exited = true;
     session.exitCode = 7;
     await page.locator('.workspace-terminal-status-pill.is-exited').waitFor();
-    await page.waitForFunction(() => document.querySelector('.workspace-terminal-xterm')?.textContent.includes('恢复输出 🚀'));
-    assert.equal((await page.locator('.workspace-terminal-xterm').textContent()).split('恢复输出').length - 1, 1);
+    await waitForTerminalText(page, "恢复输出 🚀");
+    assert.equal((await readTerminalLines(page)).join("\n").split("恢复输出").length - 1, 1);
     assert.match(await page.locator('.workspace-terminal-status-pill').textContent(), /7/);
     await page.waitForTimeout(100);
     assert.ok(webCalls.some(c => c.command === "terminal_kill" && c.body.sessionId === "web-pty-1"));
@@ -443,10 +463,7 @@ for (const platform of ["macos", "windows"]) {
       await card.waitFor({ state: "visible" });
       await page.locator(".workspace-terminal-xterm .xterm").waitFor({ state: "visible" });
       // Verify streamed PTY output arrived and rendered in xterm, and typing forwards to terminal_write.
-      await page.waitForFunction((expected) => {
-        const xterm = document.querySelector(".workspace-terminal-xterm .xterm");
-        return xterm?.textContent?.includes(expected);
-      }, `welcome:${repoA}`);
+      await waitForTerminalText(page, `welcome:${repoA}`);
       await page.locator(".workspace-terminal-xterm").click();
       await page.keyboard.type("ls");
       await page.waitForFunction(() =>
@@ -576,10 +593,10 @@ for (const tauriMode of [true, false]) {
     });
     try {
       await page.locator('[data-testid="composer-terminal-toggle"]').click();
-      await page.waitForFunction(() => document.querySelector('.workspace-terminal-xterm')?.textContent.includes('welcome:'));
+      await waitForTerminalText(page, "welcome:");
       await page.locator('.workspace-terminal-xterm').click();
       await page.keyboard.press('Shift+PageUp');
-      assert.match(await page.locator('.xterm-rows > div').first().textContent(), /welcome:/,
+      assert.match((await readTerminalLines(page))[0] ?? "", /welcome:/,
         'a fresh terminal must not have blank rows above the startup prompt');
       const lastRows = async () => tauriMode
         ? page.evaluate(() => window.__terminalTest.calls.filter(c => c.cmd === 'terminal_resize').at(-1)?.args.rows)
@@ -596,7 +613,7 @@ for (const tauriMode of [true, false]) {
       assert.ok(bigRows > 20);
       const lines = Array.from({ length: bigRows }, (_,i) => `WINDOWS_HISTORY_${i}`);
       await emit('\x1b[2J\x1b[H' + lines.join('\r\n'));
-      await page.waitForFunction(last => document.querySelector('.xterm-rows')?.textContent.includes(last), lines.at(-1));
+      await waitForTerminalText(page, lines.at(-1));
       await maximize.click();
       await page.waitForTimeout(100);
       const smallRows = await lastRows();
@@ -607,10 +624,19 @@ for (const tauriMode of [true, false]) {
       // smaller viewport at the top, leaving new rows below it empty.
       const visible = lines.slice(-smallRows);
       await emit('\x1b[H' + visible.join('\r\n') + '\x1b[J');
-      await page.waitForFunction(first => document.querySelector('.xterm-rows > div')?.textContent.trim() === first, visible[0], { timeout: 3000 });
+      await page.waitForFunction(
+        (first) => {
+          const host = document.querySelector(".workspace-terminal-xterm");
+          const rows = host?.__readXtermViewportLines?.();
+          const line = rows ? rows[0] : document.querySelector(".xterm-rows > div")?.textContent;
+          return line?.trim() === first;
+        },
+        visible[0],
+        { timeout: 3000 },
+      );
       await page.locator('.workspace-terminal-xterm').click();
       await page.keyboard.press('Shift+PageUp');
-      await page.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent.includes('WINDOWS_HISTORY_0'), undefined, { timeout: 3000 });
+      await waitForTerminalText(page, "WINDOWS_HISTORY_0", { timeout: 3000 });
       await page.locator('[data-terminal-action="close"]').click();
       assert.deepEqual(pageErrors, []);
     } finally { await context.close(); }
@@ -621,11 +647,12 @@ test("terminal transitions keep the screen stable and fit the PTY only after set
   const { context, page, pageErrors } = await setupDesktopPage({ reducedMotion: "no-preference" });
   try {
     await page.locator('[data-testid="composer-terminal-toggle"]').click();
-    await page.waitForFunction(() => document.querySelector('.workspace-terminal-xterm')?.textContent.includes('welcome:'));
+    await waitForTerminalText(page, "welcome:");
     await page.waitForTimeout(360);
 
     const sample = (action) => page.evaluate(async (action) => {
       const card = document.querySelector('[data-testid="workspace-terminal-card"]');
+      const host = card.querySelector('.workspace-terminal-xterm');
       const surface = card.querySelector('.xterm');
       const calls = window.__terminalTest.calls;
       const before = calls.filter(c => c.cmd === 'terminal_resize').length;
@@ -640,8 +667,10 @@ test("terminal transitions keep the screen stable and fit the PTY only after set
         };
         requestAnimationFrame(frame);
       });
+      const rows = host?.__readXtermViewportLines?.();
       return { frames, resizes: calls.filter(c => c.cmd === 'terminal_resize').length - before,
-        sameSurface: card.querySelector('.xterm') === surface, text: surface.textContent };
+        sameSurface: card.querySelector('.xterm') === surface,
+        text: rows ? rows.join('\n') : surface.textContent };
     }, action);
 
     for (const direction of [1, -1]) {

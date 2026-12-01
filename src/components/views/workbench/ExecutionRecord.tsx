@@ -7,7 +7,7 @@ import { statusText } from "../../graph/TaskNode";
 
 /** Node failures can carry multi-line backend/stderr detail; keep it readable
  * and copyable instead of collapsing it into a single opaque line. */
-export function NodeErrorPanel({ error, paused }: { error: string; paused?: boolean }) {
+export function NodeErrorPanel({ error }: { error: string }) {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -30,7 +30,7 @@ export function NodeErrorPanel({ error, paused }: { error: string; paused?: bool
     }).catch(() => {});
   }, [detail]);
   return (
-    <div className={`node-error${paused ? " paused" : ""}`} style={{ marginTop: 12 }}>
+    <div className="node-error" style={{ marginTop: 12 }}>
       <div className="node-error-head">
         <span>{t("执行失败")}</span>
         <button type="button" className="node-error-copy" onClick={copy}>

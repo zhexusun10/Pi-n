@@ -87,12 +87,13 @@
 
   /* 重点色体系（默认：蓝色 — 经典淡蓝色信息卡片与侧边栏卡片 + 蓝色输入框/运行描边/呼吸灯/按钮） */
   --user-bubble-bg: var(--brand-subtle);
-  --user-bubble-border: var(--brand-border);
+  --tinted-card-border: #D6E8FF;
+  --user-bubble-border: var(--tinted-card-border);
   --user-bubble-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
   --user-bubble-edit-border: var(--brand-default);
   --user-bubble-edit-shadow: 0 0 0 1px var(--brand-default), 0 4px 12px rgba(37, 99, 235, 0.08);
   --sidebar-active-bg: var(--brand-subtle);
-  --sidebar-active-border: var(--brand-border);
+  --sidebar-active-border: var(--tinted-card-border);
   --sidebar-active-shadow: 0 1px 3px rgba(37, 99, 235, 0.06);
   --composer-accent: var(--brand-default);
   --composer-accent-hover: var(--brand-hover);

@@ -416,7 +416,7 @@ for (const reducedMotion of ["no-preference"]) {
               window.surfaceFrames.push({
                 surfaces: surfaces.map(element => ({ opacity: opacity(element), background: getComputedStyle(element).backgroundColor })),
                 footerNodes: footerNodes.map(element => ({ opacity: opacity(element), transform: getComputedStyle(element).transform })),
-                content: opacity(workbench.querySelector(".initial-query-scroll")),
+                content: opacity(workbench.querySelector(".conversation-messages-layer")),
                 graph: opacity(workbench.querySelector(".graph-pane")),
                 flow: opacity(workbench.querySelector(".react-flow")),
               });
@@ -452,14 +452,15 @@ for (const reducedMotion of ["no-preference"]) {
             }
             const output = [...document.querySelectorAll(".planning-activity-output, [data-execution-id]")].find(el => el.textContent.includes(`TRANSCRIPT_${id}:`));
             const stream = output?.closest(".chat-messages-stream");
-            const scroll = document.querySelector(".initial-query-scroll");
+            const layer = document.querySelector(".conversation-messages-layer");
             const summary = document.querySelector(".plan-summary-card");
+            const summaryLayer = summary?.closest(".planner-result-cards-inner");
             const summaryNames = [...(summary?.querySelectorAll(".chip-name") ?? [])].map(el => el.textContent).sort();
-            if (summary && JSON.stringify(summaryNames) === JSON.stringify(expectedNames) && +getComputedStyle(scroll).opacity > 0) {
+            if (summary && JSON.stringify(summaryNames) === JSON.stringify(expectedNames) && summaryLayer && +getComputedStyle(summaryLayer).opacity > 0) {
               const rect = summary.getBoundingClientRect();
-              window.summaryFrames.push({ width: rect.width, height: rect.height, top: rect.top, historyReady: !!stream && +getComputedStyle(stream).opacity > 0 });
+              window.summaryFrames.push({ width: rect.width, height: rect.height, top: rect.top, historyReady: !!layer && +getComputedStyle(layer).opacity > 0 });
             }
-            if (stream && +getComputedStyle(stream).opacity > 0 && +getComputedStyle(scroll).opacity > 0) {
+            if (stream && layer && +getComputedStyle(stream).opacity > 0 && +getComputedStyle(layer).opacity > 0) {
               const pane = stream.closest(".conversation-pane");
               const content = output.getBoundingClientRect();
               const frame = { width: pane.getBoundingClientRect().width, textWidth: content.width, textHeight: content.height,
@@ -960,9 +961,10 @@ test("history Markdown images settle before first reveal and returning home stay
       window.sampleImageReveal = true;
       const sample = () => {
         const scroller = document.querySelector(".initial-query-scroll");
+        const layer = scroller?.querySelector(".conversation-messages-layer");
         const img = scroller?.querySelector(".markdown-content img");
-        if (scroller) {
-          const opacity = Number(getComputedStyle(scroller).opacity);
+        if (scroller && layer) {
+          const opacity = Number(getComputedStyle(layer).opacity);
           if (opacity > 0) {
             window.imageRevealFrames.push({
               opacity,
@@ -980,9 +982,9 @@ test("history Markdown images settle before first reveal and returning home stay
     });
     await page.locator('[data-run-id="img-run"]').click();
     await page.waitForFunction(() => {
-      const scroller = document.querySelector(".initial-query-scroll");
-      const img = scroller?.querySelector(".markdown-content img");
-      return scroller && Number(getComputedStyle(scroller).opacity) >= 0.99 && img && img.naturalWidth === 600;
+      const layer = document.querySelector(".conversation-messages-layer");
+      const img = document.querySelector(".initial-query-scroll .markdown-content img");
+      return layer && Number(getComputedStyle(layer).opacity) >= 0.99 && img && img.naturalWidth === 600;
     });
     await page.waitForTimeout(80);
     const revealFrames = await page.evaluate(() => {

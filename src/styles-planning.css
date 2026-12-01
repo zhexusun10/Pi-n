@@ -43,7 +43,8 @@
 }
 
 .conversation-pane .chat-messages-stream,
-.conversation-pane .initial-query-scroll>div:not(.chat-messages-stream),
+.conversation-pane .initial-query-scroll>div:not(.chat-messages-stream):not(.conversation-scroll-content),
+.conversation-pane .conversation-scroll-content>div:not(.chat-messages-stream),
 .conversation-pane .plan-summary-card {
   max-width: 860px;
   margin-left: auto;
@@ -88,7 +89,8 @@
 .workbench.historical-settled:not(.was-live-planning) .thinking-card,
 .workbench.historical-settled:not(.was-live-planning) .compacted-card,
 .workbench.historical-settled:not(.was-live-planning) .transcript-notice-card,
-.workbench.historical-settled:not(.was-live-planning) .initial-query-scroll>div:not(.chat-messages-stream) {
+.workbench.historical-settled:not(.was-live-planning) .initial-query-scroll>div:not(.chat-messages-stream):not(.conversation-scroll-content),
+.workbench.historical-settled:not(.was-live-planning) .conversation-scroll-content>div:not(.chat-messages-stream):not(.is-hidden) {
   opacity: 1 !important;
   transform: none !important;
 }
@@ -275,11 +277,6 @@
   background: transparent;
   font-size: 12.5px;
   line-height: 20px;
-  transition: padding-bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.thinking-card.expanded .thinking-card-header {
-  padding-bottom: 4px;
 }
 
 .thinking-header-left {
@@ -563,11 +560,6 @@
   background: transparent;
   font-size: 12.5px;
   line-height: 20px;
-  transition: padding-bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.compacted-card.expanded .compacted-card-header {
-  padding-bottom: 4px;
 }
 
 .compacted-header-left {
@@ -1919,14 +1911,14 @@ button.transcript-error-toggle {
 
 .markdown-content code:not(pre code) {
   font-family: var(--font-mono, monospace);
-  font-size: 0.9em;
+  font-size: 13px;
   line-height: 18px;
   background: rgba(15, 23, 42, 0.055);
   color: var(--text-primary);
-  padding: 1px 5px;
+  padding: 2px 5px;
   margin: 0 1px;
   border-radius: 5px;
-  border: 1px solid transparent;
+  border: 0;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
@@ -2313,6 +2305,7 @@ button.transcript-error-toggle {
    steers, join the conversation column so they keep this rhythm too. */
 .serial-execution-panel>.chat-message-row.user.planner-follow-up,
 .chat-messages-stream>.chat-message-row.user.planner-follow-up,
+.conversation-messages-layer>.chat-message-row.user.planner-follow-up,
 .serial-turns-container>.chat-message-row.user.planner-follow-up {
   margin-top: 28px;
   margin-bottom: 8px;
@@ -2349,7 +2342,7 @@ button.transcript-error-toggle {
 }
 
 .transcript-message-bubble .markdown-content code:not(pre code) {
-  font-size: 0.9em;
+  font-size: 13px;
 }
 
 

@@ -5,7 +5,7 @@
 
 ## Runtime data
 
-Runtime data defaults to `.pi-n/`, configurable with `PI_N_DATA_DIR`.
+In browser/CLI mode (`npm run dev`, `npm start`, `./start.sh`, `start.bat`), runtime data defaults to an external OS user-data directory (`%APPDATA%\Pi-n\data` on Windows, `~/Library/Application Support/Pi-n/data` on macOS, `${XDG_DATA_HOME:-~/.local/share}/pi-n/data` on Linux), configurable with `PI_N_DATA_DIR` (set `PI_N_DATA_DIR=.pi-n` to open a legacy in-checkout store; existing data is never migrated or deleted).
 On a known database-format mismatch, startup preserves that directory's existing
 data and selects a separate current-format `format-1/` child (or the next available
 numbered slot). Subsequent starts reuse it; all paths below are relative to the

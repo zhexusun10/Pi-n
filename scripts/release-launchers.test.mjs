@@ -54,10 +54,10 @@ test('Windows launcher keeps the console open, verifies Node 22.19+ and Git, and
 
 test('in-package guide covers prerequisites, start, data and troubleshooting per platform', () => {
   const expected = ['## Requirements', '## Start', '## First run', '## Data and updates', '## Troubleshooting', version];
-  for (const [platform, startMarker, extra] of [
-    ['windows', 'start.bat', /SmartScreen[\s\S]*Run anyway/],
-    ['macos', 'start.sh', /quarantine[\s\S]*xattr/],
-    ['linux', 'start.sh', /bubblewrap/],
+  for (const [platform, startMarker, dataDir, extra] of [
+    ['windows', 'start.bat', /%APPDATA%\\Pi-n\\data/, /SmartScreen[\s\S]*Run anyway/],
+    ['macos', 'start.sh', /~\/Library\/Application Support\/Pi-n\/data/, /quarantine[\s\S]*xattr/],
+    ['linux', 'start.sh', /\$\{XDG_DATA_HOME:-~\/\.local\/share\}\/pi-n\/data/, /bubblewrap/],
   ]) {
     const { files } = launcherScripts(platform, version);
     const guide = files['START-HERE.md'];
@@ -66,7 +66,8 @@ test('in-package guide covers prerequisites, start, data and troubleshooting per
     assert.match(guide, extra);
     assert.match(guide, /Node\.js 22\.19\+\*\* and \*\*Git\*\*/);
     assert.match(guide, /http:\/\/127\.0\.0\.1:1421/);
-    assert.match(guide, /`.pi-n\/`/);
+    assert.match(guide, dataDir);
+    assert.match(guide, /PI_N_DATA_DIR/);
     if (platform === 'macos') {
       assert.match(guide, /Wrong macOS download/);
       assert.match(guide, /`uname -m` shows `arm64` \(Apple Silicon\) or `x86_64` \(Intel\); pick the `arm64` or `x64` archive respectively/);

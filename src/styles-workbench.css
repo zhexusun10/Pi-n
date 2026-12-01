@@ -351,8 +351,34 @@
   height: var(--cards-transition-tail-room, 0px);
 }
 
-.initial-query-scroll > * + * {
+.initial-query-scroll > * + *,
+.conversation-scroll-content > * + * {
   margin-top: 16px;
+}
+
+.conversation-scroll-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.initial-query-scroll[data-cards-transition-tail] > .conversation-scroll-content {
+  min-height: 0;
+}
+
+.initial-query-scroll[data-cards-transition-tail] .workspace-details {
+  margin-top: var(--workspace-details-transition-margin, 0px);
+}
+
+.conversation-scroll-content > .planner-result-cards.is-hidden {
+  margin-top: 0;
+}
+
+.conversation-scroll-content > .chat-messages-stream,
+.serial-turns-container {
+  flex: 1 0 auto;
 }
 
 .create-node-form {
@@ -594,7 +620,8 @@
 
 /* 虚拟列表负责屏幕外卸载；不要再叠加 content-visibility，避免快速滚动时出现延迟绘制闪烁。 */
 
-.chat-messages-stream {
+.chat-messages-stream,
+.conversation-messages-layer {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1002,7 +1029,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 
 .chat-bubble-assistant .markdown-content code:not(pre code),
 .chat-message-assistant .markdown-content code:not(pre code) {
-  font-size: 0.9em;
+  font-size: 13px;
 }
 
 .chat-bubble-assistant .markdown-content pre code,
@@ -1054,7 +1081,8 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 /* The transcript list owns a 10px row gap. Keep record headers on that same
    rhythm, including collapsed and provisional records. The outer conversation
    uses 12px, so adjacent records compensate for those extra 2px. */
-.chat-messages-stream > .execution-record-panel + .execution-record-panel {
+.chat-messages-stream > .execution-record-panel + .execution-record-panel,
+.conversation-messages-layer > .execution-record-panel + .execution-record-panel {
   margin-top: -2px;
 }
 
@@ -2420,8 +2448,11 @@ button.session-label-toggle:focus-visible {
 }
 
 .workspace-details {
-  /* Conversation columns already space their rows; the footer only adds the
-     small optical gap that separates meta rows from the turn above it. */
+  /* Pin the footer to the bottom of the conversation stream so short
+     conversations and card collapses keep it in place instead of floating
+     with messages/cards, while staying in-flow so scrolling up moves it
+     out of view. */
+  margin-top: auto;
   padding: 4px 0 0;
   font-size: 13px;
   color: var(--text-secondary);
@@ -2580,12 +2611,6 @@ button.session-label-toggle:focus-visible {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
-}
-
-.node-error.paused {
-  color: var(--text-secondary);
-  background: var(--bg-canvas);
-  border-color: var(--border-default);
 }
 
 .node-error-head {

@@ -530,6 +530,22 @@ impl Store {
         ).optional().map_err(|e| e.to_string())
     }
 
+    /// Resolve a stale running sidecar without loading the Run or its logs.
+    pub(crate) fn terminal_planning_summary(
+        &self, run_id: &str, planning_id: &str,
+    ) -> Result<Option<crate::model::PlanningSummary>, String> {
+        let json: Option<String> = self.connection.query_row(
+            "SELECT json_extract(payload, '$.planning') FROM events
+             WHERE run_id=?1 AND (planning_id=?2 OR nested_planning_id=?2)
+             AND kind IN ('created','graph_revised','planner_review_finished','planner_turn_aborted','planning_failed')
+             ORDER BY sequence DESC LIMIT 1",
+            params![run_id, planning_id], |row| row.get::<_, Option<String>>(0),
+        ).optional().map_err(|error| error.to_string())?.flatten();
+        let summary: Option<crate::model::PlanningSummary> = json
+            .map(|json| serde_json::from_str(&json)).transpose().map_err(|error| error.to_string())?;
+        Ok(summary.filter(|p| p.planning_id == planning_id && matches!(p.status.as_deref(), Some("success" | "failed"))))
+    }
+
     pub fn run_for_planning_id(&self, planning_id: &str) -> Result<Option<String>, String> {
         self.connection.query_row(
             "SELECT run_id FROM events WHERE planning_id=?1 OR nested_planning_id=?1 ORDER BY sequence DESC LIMIT 1",

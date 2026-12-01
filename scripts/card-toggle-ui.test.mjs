@@ -861,15 +861,16 @@ test("expanding summaries with non-step-aligned error cards preserves device-pix
   } finally { await context.close(); }
 });
 
-test("single tool-card expand and details disclosure keep rich text and sibling cards on one device-pixel phase at 150% DPI", async () => {
+test("single tool-card and thinking-card expand plus details disclosure keep rich text, inline code, and sibling cards aligned at 150% DPI without two-stage jump", async () => {
   const { context, page } = await fixture(680, 1.5);
   try {
     await page.evaluate(() => {
       window.changesAudit.setPlannerItems([
-        { id: "intro", type: "text", role: "assistant", status: "success", content: Array.from({ length: 8 }, (_, i) => `Intro paragraph ${i + 1} with rich text content.`).join("\n\n") },
+        { id: "intro", type: "text", role: "assistant", status: "success", content: Array.from({ length: 8 }, (_, i) => `Intro paragraph ${i + 1} with \`src/services/smoothConversationScroll.ts\` inline code.`).join("\n\n") },
+        { id: "think1", type: "thinking", content: "Reasoning line 1.\n\nReasoning line 2.\n\nReasoning line 3.", status: "success" },
         { id: "t1", type: "tool_call", toolName: "bash", args: { command: "echo hello" }, result: "line 1\nline 2\nline 3", status: "success" },
         { id: "t2", type: "tool_call", toolName: "read", args: { path: "src/App.tsx" }, result: "ok", status: "success" },
-        { id: "reply", type: "text", role: "assistant", status: "success", content: "Trailing rich text reply line one.\n\nTrailing rich text reply line two." },
+        { id: "reply", type: "text", role: "assistant", status: "success", content: "Trailing rich text with `src/services/smoothConversationScroll.ts` inline code.\n\nTrailing rich text reply line two." },
       ]);
     });
     await page.getByTestId("collapse-cards-trigger").click();
@@ -878,7 +879,49 @@ test("single tool-card expand and details disclosure keep rich text and sibling 
     await page.clock.install();
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
 
-    // 1. Expand a single tool card and verify sibling card + trailing rich text stay on integer device-pixel deltas
+    // 1. Expand a ThinkingCard and verify header height stays constant and inline code + sibling card stay on exact integer device pixels
+    const beforeThink = await page.evaluate(() => {
+      const header = document.querySelector(".thinking-card-header");
+      const code = [...document.querySelectorAll(".markdown-content code:not(pre code)")].at(-1);
+      const sibling = document.querySelector(".tool-call-card");
+      return {
+        headerH: header?.getBoundingClientRect().height ?? null,
+        codeTop: code?.getBoundingClientRect().top ?? null,
+        siblingTop: sibling?.getBoundingClientRect().top ?? null,
+      };
+    });
+    await page.locator(".thinking-card-header").first().click();
+    const thinkFrames = [];
+    for (let i = 0; i < 20; i++) {
+      await page.clock.runFor(16);
+      thinkFrames.push(await page.evaluate(() => {
+        const header = document.querySelector(".thinking-card-header");
+        const code = [...document.querySelectorAll(".markdown-content code:not(pre code)")].at(-1);
+        const sibling = document.querySelector(".tool-call-card");
+        return {
+          headerH: header?.getBoundingClientRect().height ?? null,
+          codeTop: code?.getBoundingClientRect().top ?? null,
+          siblingTop: sibling?.getBoundingClientRect().top ?? null,
+        };
+      }));
+    }
+    await page.clock.runFor(300);
+    const thinkErrs = [];
+    for (let i = 0; i < thinkFrames.length; i++) {
+      if (thinkFrames[i].headerH !== beforeThink.headerH) {
+        thinkErrs.push({ i, kind: "headerH", before: beforeThink.headerH, cur: thinkFrames[i].headerH });
+      }
+      for (const key of ["codeTop", "siblingTop"]) {
+        if (beforeThink[key] === null || thinkFrames[i][key] === null) continue;
+        const devDelta = (thinkFrames[i][key] - beforeThink[key]) * 1.5;
+        if (Math.abs(devDelta - Math.round(devDelta)) > 0.05) {
+          thinkErrs.push({ i, key, before: beforeThink[key], cur: thinkFrames[i][key], devDelta });
+        }
+      }
+    }
+    assert.deepEqual(thinkErrs, [], `thinking-card expand should keep header constant and siblings phase-locked at 1.5x: ${JSON.stringify(thinkErrs.slice(0, 6))}`);
+
+    // 2. Expand a single tool card and verify sibling card + trailing rich text stay on integer device-pixel deltas
     const beforeCard = await page.evaluate(() => {
       const cards = [...document.querySelectorAll(".tool-call-card")];
       const p = [...document.querySelectorAll(".markdown-content p")].at(-1);
@@ -913,7 +956,7 @@ test("single tool-card expand and details disclosure keep rich text and sibling 
     }
     assert.deepEqual(cardPhaseErrs, [], `single-card expand should stay on integer device-pixel grid at 1.5x: ${JSON.stringify(cardPhaseErrs.slice(0, 6))}`);
 
-    // 2. Open workspace details disclosure and verify rich text stays on integer device-pixel deltas
+    // 3. Open workspace details disclosure and verify rich text stays on integer device-pixel deltas
     const beforeDetails = await page.evaluate(() => {
       const p = [...document.querySelectorAll(".markdown-content p")].at(-1);
       return p?.getBoundingClientRect().top ?? null;

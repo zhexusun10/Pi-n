@@ -179,7 +179,7 @@ The Tauri v2 desktop app (macOS `.dmg` for Apple Silicon and Intel; Windows x64 
 
 ## Data and removal
 
-In browser/archive mode (`npm run dev`, `npm start`, `./start.sh`, `start.bat`), runtime data defaults to `.pi-n/` (override with `PI_N_DATA_DIR`). In the desktop app, runtime data defaults to the OS application data directory described above. Execution workspaces and the shared engine cache normally live in the OS cache. Successful publication can reclaim workspaces while keeping conversation history for follow-ups.
+In browser/archive mode (`npm run dev`, `npm start`, `./start.sh`, `start.bat`), runtime data defaults to an external OS user-data directory (`%APPDATA%\Pi-n\data` on Windows, `~/Library/Application Support/Pi-n/data` on macOS, `${XDG_DATA_HOME:-~/.local/share}/pi-n/data` on Linux; override with `PI_N_DATA_DIR`, e.g. `PI_N_DATA_DIR=.pi-n` for an existing legacy store). In the desktop app, runtime data defaults to the OS application data directory described above (`io.github.zhexusun10.pi-n/data`). Execution workspaces and the shared engine cache normally live in the OS cache. Successful publication can reclaim workspaces while keeping conversation history for follow-ups.
 
 Removing a workspace in the UI deletes its conversations through the backend, including ones not loaded in that browser. Active conversations prevent removal; cleanup failures are retained for retry. Source projects and shared engine caches are not workspace-removal targets.
 

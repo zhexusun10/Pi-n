@@ -55,6 +55,7 @@ interface WorkspaceDetailsPanelProps {
   summaryAction?: React.ReactNode;
   children: React.ReactNode;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
+  style?: React.CSSProperties;
   onBeforeToggle?: () => void;
   onAfterToggle?: () => void;
 }
@@ -69,6 +70,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   summaryAction,
   children,
   scrollContainerRef,
+  style,
   onBeforeToggle,
   onAfterToggle,
 }) => {
@@ -176,7 +178,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   }, [working, reduceMotion]);
 
   return (
-    <div ref={panelRef} className={`workspace-details ${open ? "open" : ""}`}>
+    <div ref={panelRef} className={`workspace-details ${open ? "open" : ""}`} style={style}>
       {renderedWorking && (
         <div
           ref={workingRef}

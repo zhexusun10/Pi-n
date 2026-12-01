@@ -165,6 +165,28 @@ pub(super) fn saved_auto_approve(runtime: &Runtime) -> Option<bool> {
         .map(|config| config.auto_approve)
 }
 
+/// Reconcile a saved opt-in after taking the source lock. A competing save,
+/// Planner turn or manual action may have won since the caller observed the draft.
+/// Return the actual approved snapshot so the caller can drive it after unlocking.
+pub(super) fn approve_saved_draft(
+    service: &Arc<Service>, run_id: &str, repository: &std::path::Path, planning_id: Option<&str>,
+) -> Result<Option<Snapshot>, String> {
+    let lock = source_lock(repository)?;
+    let _source = lock.lock().map_err(|e| e.to_string())?;
+    let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+    if runtime.state.run_id != run_id || service.planning.load(Ordering::SeqCst)
+        || runtime.state.approved || runtime.state.phase != "awaiting_approval"
+        || runtime.state.plan_type.as_deref() != Some("graph")
+        || planning_id.is_some_and(|id| runtime.state.planning_id.as_deref() != Some(id))
+        || saved_auto_approve(&runtime) != Some(true)
+    {
+        return Ok(None);
+    }
+    crate::workspace::validate_binding(repository)?;
+    runtime.approve()?;
+    Ok(Some(runtime.state.clone()))
+}
+
 /// A save inside a conversation owns only that Run's model selection. Keep the
 /// last-saved global model defaults so other conversations and new ones do not
 /// inherit this conversation's switch; all non-model settings stay global.
@@ -245,36 +267,13 @@ pub(super) fn save_config_projection(
     // Approval records a source snapshot, and the manual Approve path serializes
     // that against every other source capture with the per-repository lock. Take
     // it before re-acquiring the Run lock rather than inverting the lock order.
-    let approval = if let Some(repository) = approve_repository {
-        let repository = PathBuf::from(repository);
-        (|| -> Result<bool, String> {
-            crate::workspace::validate_binding(&repository)?;
-            let lock = source_lock(&repository)?;
-            let _guard = lock.lock().map_err(|e| e.to_string())?;
-            let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-            // The Run may have changed while the locks were released; re-check.
-            // Never auto-approve an old unrevised draft while a Planner turn is
-            // actively revising it: the Planner turn consults saved_auto_approve
-            // when it commits its revised plan.
-            if run_id.as_deref() == Some(runtime.state.run_id.as_str())
-                && config.auto_approve
-                && !service.planning.load(Ordering::SeqCst)
-                && !runtime.state.approved
-                && runtime.state.plan_type.as_deref() == Some("graph")
-                && runtime.state.phase == "awaiting_approval"
-            {
-                runtime.approve()?;
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        })()
-    } else {
-        Ok(false)
+    let approval = match (run_id.as_deref(), approve_repository) {
+        (Some(id), Some(repository)) => approve_saved_draft(service, id, std::path::Path::new(&repository), None),
+        _ => Ok(None),
     };
     match approval {
-        Ok(true) => drive(service.clone()),
-        Ok(false) => {}
+        Ok(Some(_)) => drive(service.clone()),
+        Ok(None) => {}
         Err(error) => eprintln!(
             "[Pi^n] Auto Approve saved but could not start Run {}: {error}",
             run_id.as_deref().unwrap_or_default()
