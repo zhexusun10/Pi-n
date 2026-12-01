@@ -44,6 +44,13 @@ export function dependencyManifest(root, { includeDev = true } = {}) {
     add('typescript', upstream.devDependencies.typescript);
     add('@types/node', upstream.devDependencies['@types/node']);
   }
+  // Security patch on top of Pi's own pins: Pi 1.7.0's core packages still
+  // declare `cross-spawn` 7.0.6, which carries critical Windows batch command
+  // injection advisory GHSA-ghv9-86vm-4v8m (fixed in 7.1.2) and fails the
+  // `pi:setup` audit gate. Pin the patched 7.1.2 until upstream Pi bumps it.
+  if (dependencies['cross-spawn'] === '7.0.6') {
+    dependencies['cross-spawn'] = '7.1.2';
+  }
   return {
     name: 'pi-n-pi-dependencies', version, private: true, type: 'module',
     description: 'Pinned dependencies for the unmodified Pi source runtime; no example workspaces or shelljs build chain.',
