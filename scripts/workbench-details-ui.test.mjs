@@ -393,7 +393,21 @@ test("working indicator and footer controls pin to the bottom of the stream with
       let result;
       switch (command) {
         case "bootstrap": result = { config, snapshot: empty, runs: Object.keys(snapshots), conversations: fixtureSummaries(Object.values(snapshots)), repositoryInfo, dataPath: "/mock" }; break;
-        case "get_file_changes": result = fixtureFileChanges(body); break;
+        case "get_file_changes": {
+          if (body.runId === "long-dock-run") await new Promise(resolve => setTimeout(resolve, 120));
+          const count = body.runId === "short-dock-run" ? 3 : body.runId === "long-dock-run" ? 5 : 0;
+          const files = Array.from({ length: count }, (_, i) => ({
+            path: `src/file-${i + 1}.ts`, status: "modified", additions: 2, deletions: 1, source: "git",
+          }));
+          result = {
+            ...fixtureFileChanges(body),
+            summary: {
+              ...fixtureFileChanges(body).summary,
+              files, totalFiles: count, modifiedCount: count, totalAdditions: count * 2, totalDeletions: count,
+            },
+          };
+          break;
+        }
         case "get_execution_output": result = fixtureExecutionPage(body, Object.values(snapshots)); break;
         case "load_run": case "history": case "snapshot": result = snapshots[body.runId] || empty; break;
         case "snapshot_if_changed": result = { version: "1", snapshot: null }; break;
@@ -414,6 +428,7 @@ test("working indicator and footer controls pin to the bottom of the stream with
     // 1. Short conversation: Working + 会话信息 + 文件变更 + 展开/收起卡片 stay in-flow at the exact original bottom position (16px above composer, aligned with stream), not floating under the short message.
     await page.locator('[data-run-id="short-dock-run"]').click();
     await page.locator(".workspace-details > .working-indicator").waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-testid="workspace-changes-trigger"]')?.textContent?.includes("3 个文件变更"));
     await page.waitForTimeout(80);
     const shortLayout = await page.evaluate(() => {
       const scroll = document.querySelector(".initial-query-scroll");
@@ -458,10 +473,12 @@ test("working indicator and footer controls pin to the bottom of the stream with
       };
       const tick = () => {
         const summary = document.querySelector(".workspace-details-summary");
+        const changes = document.querySelector('[data-testid="workspace-changes-trigger"]');
         if (summary) {
           window.__switchFooterFrames.push({
             opacity: effectiveOpacity(summary),
             top: Math.round(summary.getBoundingClientRect().top),
+            changesText: changes?.textContent?.trim() ?? null,
           });
         }
         if (window.__samplingSwitchFooter) requestAnimationFrame(tick);
@@ -472,7 +489,8 @@ test("working indicator and footer controls pin to the bottom of the stream with
     await page.locator(".workspace-details > .working-indicator").waitFor();
     await page.waitForFunction(() => {
       const el = document.querySelector(".initial-query-scroll");
-      return el && el.scrollHeight > el.clientHeight + 200;
+      const changes = document.querySelector('[data-testid="workspace-changes-trigger"]');
+      return el && el.scrollHeight > el.clientHeight + 200 && changes?.textContent?.includes("5 个文件变更");
     });
     await page.waitForTimeout(80);
     const switchFrames = await page.evaluate(() => {
@@ -484,6 +502,8 @@ test("working indicator and footer controls pin to the bottom of the stream with
       `bottom footer blinked during conversation switch: ${JSON.stringify(switchFrames)}`);
     assert.ok(switchFrames.every(frame => Math.abs(frame.top - switchFrames[0].top) <= 1),
       `bottom footer shifted vertically during conversation switch: ${JSON.stringify(switchFrames)}`);
+    assert.ok(switchFrames.every(frame => frame.changesText === "3 个文件变更" || frame.changesText === "5 个文件变更"),
+      `file-changes count flashed to an intermediate empty state during conversation switch: ${JSON.stringify([...new Set(switchFrames.map(f => f.changesText))])}`);
     const atBottom = await page.evaluate(() => {
       const summary = document.querySelector(".workspace-details-summary").getBoundingClientRect();
       const composer = document.querySelector(".pane-bottom-chat .prompt-box-container").getBoundingClientRect();

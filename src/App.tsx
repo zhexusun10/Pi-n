@@ -26,6 +26,7 @@ import {
 import { DesktopTitlebar, useDesktopTitlebar } from "./components/layout/DesktopTitlebar";
 import { enableRuntimeEvents } from "./services/runtimeEvents";
 import { invalidateTranscriptCaches } from "./services/transcriptCache";
+import { prefetchFileChangeSummary } from "./services/fileChanges";
 import { unregisterImageBlobUrl } from "./services/originalImagePreview";
 import { providerAuth } from "./services/providerAuth";
 import { ComposerModels } from "./services/composerCommands";
@@ -1985,6 +1986,7 @@ export default function App() {
       return;
     }
     if (id !== state.runId || isPlanning || recoveredPlanning) detachForeground(config.repository);
+    prefetchFileChangeSummary(id, () => runtimeService.getFileChanges(id, undefined, undefined, { offset: 0, limit: 60 }));
     void runNavigation.open(id, {
       repository: config.repository,
       findProject: source === "notification" ? findProject : undefined,

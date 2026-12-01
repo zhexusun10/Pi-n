@@ -1033,20 +1033,29 @@ fn queued_feedback_keeps_scope_blocked_until_related_workers_drain() {
         assert_eq!(runtime.state.nodes["slow"].status, "running");
         assert_eq!(runtime.state.pending_feedback.len(), 1);
         let independent = runtime.jobs().unwrap();
-        assert_eq!(
-            independent
-                .iter()
-                .map(|job| job.execution.node.as_str())
-                .collect::<Vec<_>>(),
-            vec!["after_other"]
-        );
-        assert_eq!(runtime.state.nodes["after_fast"].status, "waiting");
-        assert_eq!(runtime.state.nodes["consumer"].status, "waiting");
-        assert_eq!(
-            runtime.state.pending_feedback.len(),
-            1,
-            "{verdict} must still wait for the related worker"
-        );
+        let dispatched = independent
+            .iter()
+            .map(|job| job.execution.node.as_str())
+            .collect::<Vec<_>>();
+        if verdict == "<ACCEPT>" {
+            // Pure acceptances invalidate nothing and resolve immediately rather
+            // than stalling ready descendants behind unrelated running siblings.
+            assert_eq!(dispatched, vec!["after_other", "after_fast", "consumer"]);
+            assert!(
+                runtime.state.pending_feedback.is_empty(),
+                "<ACCEPT> must resolve immediately without waiting for unrelated siblings"
+            );
+            assert_eq!(runtime.state.nodes["slow"].status, "running");
+        } else {
+            assert_eq!(dispatched, vec!["after_other"]);
+            assert_eq!(runtime.state.nodes["after_fast"].status, "waiting");
+            assert_eq!(runtime.state.nodes["consumer"].status, "waiting");
+            assert_eq!(
+                runtime.state.pending_feedback.len(),
+                1,
+                "{verdict} must still wait for the related worker"
+            );
+        }
     }
 }
 

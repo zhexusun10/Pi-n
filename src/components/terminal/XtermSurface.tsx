@@ -1,7 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { Terminal as XtermTerminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { WebglAddon } from "@xterm/addon-webgl";
 import { isWindowsTauriDesktop } from "../../services/apiBase";
 import { copyTextToClipboard } from "../../services/externalLink";
 import "@xterm/xterm/css/xterm.css";
@@ -41,22 +40,6 @@ const LIGHT_TERMINAL_THEME = {
   brightCyan: "#06B6D4",
   brightWhite: "#1E293B",
 } as const;
-
-interface XtermHostElement extends HTMLDivElement {
-  __readXtermViewportLines?: () => string[];
-}
-
-interface XtermTerminalWithInternals extends XtermTerminal {
-  _core?: {
-    _renderService?: {
-      _renderer?: {
-        value?: {
-          renderRows?: (start: number, end: number) => void;
-        };
-      };
-    };
-  };
-}
 
 export const XtermSurface: React.FC<XtermSurfaceProps> = ({
   instanceId,
@@ -116,11 +99,14 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
     const term = new XtermTerminal({
       cursorBlink: true,
       cursorStyle: "bar",
-      customGlyphs: true,
+      // Prefer fonts with exact block-element and box-drawing metrics (Cascadia Mono
+      // on Windows, SF Mono / Menlo on macOS) and lineHeight: 1.0 so half-block logos
+      // and horizontal dividers align flush across rows in the DOM renderer without
+      // WebGL resize/compositor flicker.
       fontFamily:
-        'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+        '"Cascadia Mono", "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, ui-monospace, "Liberation Mono", "Courier New", monospace',
       fontSize: 13,
-      lineHeight: 1.15,
+      lineHeight: 1.0,
       letterSpacing: 0,
       scrollback: 5000,
       allowProposedApi: false,
@@ -132,41 +118,9 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
     term.loadAddon(fitAddon);
     term.open(host);
 
-    // WebGL renderer enables xterm's customGlyphs so block elements (e.g. half-block
-    // logos) and box-drawing lines render pixel-aligned without font/row gaps.
-    // Gracefully fall back to the DOM renderer if WebGL2 is unavailable or loses context.
-    let webglAddon: WebglAddon | null = null;
-    try {
-      // preserveDrawingBuffer prevents WebGL2 backbuffer clears from flashing
-      // blank frames on Windows WebView2 / Chromium compositors between repaints.
-      const addon = new WebglAddon(true);
-      addon.onContextLoss(() => {
-        if (webglAddon === addon) {
-          webglAddon = null;
-        }
-        try {
-          addon.dispose();
-        } catch {
-          // Ignore disposal errors after context loss.
-        }
-      });
-      term.loadAddon(addon);
-      webglAddon = addon;
-    } catch {
-      webglAddon = null;
-    }
-
     terminalRef.current = term;
     fitAddonRef.current = fitAddon;
     lastSizeRef.current = null;
-    (host as XtermHostElement).__readXtermViewportLines = () => {
-      const buf = term.buffer.active;
-      const lines: string[] = [];
-      for (let i = 0; i < term.rows; i += 1) {
-        lines.push(buf.getLine(buf.viewportY + i)?.translateToString(true) ?? "");
-      }
-      return lines;
-    };
 
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
@@ -196,22 +150,6 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
       onDataRef.current(data);
     });
 
-    // Resizing the WebGL canvas clears its backbuffer synchronously while xterm
-    // defers full refresh to the next animation frame, causing a 1-frame white
-    // flash on maximize/restore/resize. Repaint immediately before the browser
-    // composites the resized canvas.
-    const resizeRenderDisposable = term.onResize(({ rows }) => {
-      if (!webglAddon || rows <= 0) return;
-      try {
-        (term as XtermTerminalWithInternals)._core?._renderService?._renderer?.value?.renderRows?.(
-          0,
-          rows - 1,
-        );
-      } catch {
-        // Ignore if xterm internals are unavailable; xterm's scheduled refresh will still paint.
-      }
-    });
-
     const detachOutput = attachOutputListener(instanceId, (chunk) => {
       term.write(chunk);
     });
@@ -238,18 +176,7 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
       if (rafId !== null) cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       detachOutput();
-      resizeRenderDisposable.dispose();
       dataDisposable.dispose();
-      if (webglAddon) {
-        const addon = webglAddon;
-        webglAddon = null;
-        try {
-          addon.dispose();
-        } catch {
-          // Ignore disposal errors during teardown.
-        }
-      }
-      delete (host as XtermHostElement).__readXtermViewportLines;
       term.dispose();
       terminalRef.current = null;
       fitAddonRef.current = null;

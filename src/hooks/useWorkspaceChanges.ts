@@ -6,6 +6,7 @@ import {
   cacheFileChangeSummary,
   emptyFileChangeSummary,
   getCachedFileChangeSummary,
+  getInFlightFileChangePrefetch,
   invalidateFileDiffCache,
 } from "../services/fileChanges";
 
@@ -270,6 +271,14 @@ export function useWorkspaceChanges({
             };
             loaded = { orderVersion: page.orderVersion, summary };
             nextOffset = offset + slice.length < length ? offset + slice.length : 0;
+          }
+        }
+        if (!loaded && !forced && !current && limit === FILE_CHANGES_PAGE_SIZE) {
+          const prefetched = getInFlightFileChangePrefetch(scopeKey);
+          if (prefetched) {
+            const page = await prefetched;
+            if (abort.signal.aborted) return null;
+            if (page) loaded = page;
           }
         }
         loaded ??= await readSummaryPrefix(readPage, limit);

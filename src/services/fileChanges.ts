@@ -18,6 +18,11 @@ const MAX_CACHED_FILE_CHANGE_SUMMARY_BYTES = 8 * 1024 * 1024;
 const fileChangeSummaryCache = new BoundedLruCache<string, { runId: string; summary: FileChangeSummary; bytes: number }>(
   entry => entry.bytes, MAX_CACHED_FILE_CHANGE_SUMMARIES, MAX_CACHED_FILE_CHANGE_SUMMARY_BYTES,
 );
+export interface PrefetchedFileChanges {
+  summary: FileChangeSummary;
+  orderVersion?: string;
+}
+const inFlightSummaryPrefetches = new Map<string, { runId: string; promise: Promise<PrefetchedFileChanges | null> }>();
 const MAX_CACHED_FILE_DIFFS = 32;
 const MAX_CACHED_FILE_DIFF_CHARS = 4 * 1024 * 1024;
 const fileDiffCache = new Map<string, { runId: string; diff: FileDiffResult; chars: number }>();
@@ -33,6 +38,39 @@ function estimateDiffChars(diff: FileDiffResult): number {
 
 export function getCachedFileChangeSummary(key: string): FileChangeSummary | undefined {
   return fileChangeSummaryCache.get(key)?.summary;
+}
+
+export function getInFlightFileChangePrefetch(key: string): Promise<PrefetchedFileChanges | null> | undefined {
+  return inFlightSummaryPrefetches.get(key)?.promise;
+}
+
+export function prefetchFileChangeSummary(
+  runId: string,
+  loader: () => Promise<PrefetchedFileChanges>,
+): void {
+  if (!runId || runId.startsWith("pending-")) return;
+  const key = `${runId}\0*`;
+  if (getCachedFileChangeSummary(key) || inFlightSummaryPrefetches.has(key)) return;
+  const entry: { runId: string; promise: Promise<PrefetchedFileChanges | null> } = {
+    runId,
+    promise: Promise.resolve(null),
+  };
+  const promise = loader()
+    .then((page) => {
+      if (inFlightSummaryPrefetches.get(key) === entry) {
+        cacheFileChangeSummary(key, runId, page.summary);
+        return page;
+      }
+      return null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (inFlightSummaryPrefetches.get(key) === entry) {
+        inFlightSummaryPrefetches.delete(key);
+      }
+    });
+  entry.promise = promise;
+  inFlightSummaryPrefetches.set(key, entry);
 }
 
 export function cacheFileChangeSummary(key: string, runId: string, summary: FileChangeSummary): void {
@@ -94,9 +132,13 @@ export function invalidateFileChangeSummaryCache(runId?: string): void {
   invalidateFileDiffCache(runId);
   if (!runId) {
     fileChangeSummaryCache.clear();
+    inFlightSummaryPrefetches.clear();
     return;
   }
   for (const [key, entry] of fileChangeSummaryCache) {
     if (entry.runId === runId) fileChangeSummaryCache.delete(key);
+  }
+  for (const [key, entry] of inFlightSummaryPrefetches) {
+    if (entry.runId === runId) inFlightSummaryPrefetches.delete(key);
   }
 }

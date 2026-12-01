@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, FileDiff, Loader2, Network, X } from "lucide-react";
 import { t } from "../../i18n";
 import { runtimeService } from "../../services/runtime";
@@ -15,13 +15,64 @@ interface WorkspaceChangesTriggerProps {
   onToggle: React.MouseEventHandler<HTMLButtonElement>;
 }
 
+// Retain the most recent loaded file-change count briefly across conversation
+// or view-scope switches so the trigger does not flash to "暂无文件变更" while
+// the new scope's `get_file_changes` request is still in flight.
+const SWITCH_HOLD_GRACE_MS = 400;
+const SWITCH_HANDOFF_WINDOW_MS = 1_000;
+let activeTriggerCount = 0;
+let lastSettledChanges: { totalFiles: number; unmountedAt: number | null } | null = null;
+
 /** Same trigger treatment as "Workspace and session details"; clicking opens or
  * toggles the right-side Changes panel in the topology area. */
 export const WorkspaceChangesTrigger = React.memo(function WorkspaceChangesTrigger({
   summary, isLoaded, panelId, isOpen, onToggle,
 }: WorkspaceChangesTriggerProps) {
-  const label = summary.totalFiles > 0
-    ? t("{0} 个文件变更", summary.totalFiles)
+  const pendingSinceRef = useRef<number | null>(null);
+  const heldTotalRef = useRef<number | null>(null);
+  const [holdExpired, setHoldExpired] = useState(false);
+
+  if (isLoaded) {
+    pendingSinceRef.current = null;
+    heldTotalRef.current = null;
+  } else if (pendingSinceRef.current === null) {
+    const now = performance.now();
+    pendingSinceRef.current = now;
+    const recent = lastSettledChanges !== null && (
+      activeTriggerCount > 0 ||
+      (lastSettledChanges.unmountedAt !== null && now - lastSettledChanges.unmountedAt <= SWITCH_HANDOFF_WINDOW_MS)
+    );
+    heldTotalRef.current = recent ? lastSettledChanges!.totalFiles : null;
+  }
+
+  useEffect(() => {
+    activeTriggerCount += 1;
+    return () => {
+      activeTriggerCount = Math.max(0, activeTriggerCount - 1);
+      if (activeTriggerCount === 0 && lastSettledChanges) {
+        lastSettledChanges = { totalFiles: lastSettledChanges.totalFiles, unmountedAt: performance.now() };
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isLoaded) {
+      lastSettledChanges = { totalFiles: summary.totalFiles, unmountedAt: null };
+      setHoldExpired(false);
+      return;
+    }
+    if (heldTotalRef.current === null) return;
+    setHoldExpired(false);
+    const timer = setTimeout(() => setHoldExpired(true), SWITCH_HOLD_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [isLoaded, summary.totalFiles]);
+
+  const displayedTotalFiles = isLoaded
+    ? summary.totalFiles
+    : (!holdExpired && heldTotalRef.current !== null ? heldTotalRef.current : summary.totalFiles);
+
+  const label = displayedTotalFiles > 0
+    ? t("{0} 个文件变更", displayedTotalFiles)
     : t("暂无文件变更");
   return <button
     type="button"
