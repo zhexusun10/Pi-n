@@ -569,7 +569,13 @@ mod tests {
             .append(
                 &mut state,
                 EventKind::Created {
-                    graph: Graph::default(),
+                    graph: Graph {
+                        nodes: vec![crate::model::Node {
+                            id: "a".into(),
+                            task: "work".into(),
+                        }],
+                        ..Default::default()
+                    },
                     config,
                     planning_id: None,
                     planning: None,

@@ -374,6 +374,10 @@ fn sidebar_metadata_bootstrap_uses_summaries_without_repository_discovery() {
             EventKind::Created {
                 graph: Graph {
                     original_goal: "Sidebar title".into(),
+                    nodes: vec![Node {
+                        id: "a".into(),
+                        task: "work".into(),
+                    }],
                     ..Default::default()
                 },
                 config: config.clone(),
