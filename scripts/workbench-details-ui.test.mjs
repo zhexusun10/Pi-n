@@ -201,3 +201,149 @@ for (const [language, reducedMotion] of [["en", "no-preference"], ["zh-CN", "red
     }
   });
 }
+
+test("follow-up send and completion keep the bottom session-details bar free of vertical jitter", { timeout: 60_000 }, async () => {
+  const repository = "/mock/workbench-footer-jitter";
+  const config = { repository, model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3, autoApprove: true };
+  const repoInfo = { path: repository, name: "Footer", branch: "main", head: "abc", clean: true };
+  const empty = { runId: "", config: null, graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {},
+    plan: null, executions: [], events: [], approved: false, paused: false, phase: "draft", base: "", feedbackCounts: {} };
+  const assistant = text => JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }) + "\n";
+  const longReply = Array.from({ length: 28 }, (_, i) => `Paragraph ${i + 1}: Enough content to keep the conversation pinned to the bottom.`).join("\n\n");
+  const exec1 = { id: "exec-1", node: "task", status: "completed", revision: 1, attempt: 1,
+    startedAt: 1, completedAt: 2, sessionId: "s1", worktree: repository, before: "", after: "h1",
+    output: assistant(longReply), outputBytes: Buffer.byteLength(assistant(longReply)) };
+  let version = 1;
+  let current = {
+    ...empty, runId: "serial-followup-jitter", config, planType: "serial", phase: "completed", approved: true,
+    graph: { originalGoal: "First message", nodes: [{ id: "task", task: "First message" }], edges: [] },
+    nodes: { task: { status: "completed", revision: 1, instruction: "", error: null, pendingMessages: [] } },
+    executions: [exec1],
+    events: [
+      { type: "routed", sequence: 1, plan_type: "serial", timestamp: 1 },
+      { type: "started", sequence: 2, execution: exec1, timestamp: 1 },
+      { type: "finished", sequence: 3, execution_id: "exec-1", timestamp: 2 },
+    ],
+  };
+  let context;
+  try {
+    context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, locale: "zh-CN", reducedMotion: "no-preference" });
+    await context.addInitScript(({ repository, config }) => {
+      localStorage.setItem("pi_n_language_v1", "zh-CN");
+      localStorage.setItem("pi_n_collapse_cards_v1", "1");
+      localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Footer", lastOpened: 1 }]));
+      localStorage.setItem("pi_n_config", JSON.stringify(config));
+      window.__TEST_ES = [];
+      window.EventSource = class FakeEventSource {
+        static CONNECTING = 0; static OPEN = 1; static CLOSED = 2;
+        readyState = 1; listeners = new Map();
+        constructor(url) { this.url = url; window.__TEST_ES.push(this); setTimeout(() => this.onopen?.(), 0); }
+        addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); }
+        removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
+        close() { this.readyState = 2; }
+        emit(type, data) { const evt = { data: JSON.stringify(data) }; for (const fn of this.listeners.get(type) ?? []) fn(evt); }
+      };
+    }, { repository, config });
+    let pageRef = null;
+    const push = (type, data) => pageRef?.evaluate(([t, d]) => {
+      for (const es of window.__TEST_ES) es.emit(t, d);
+    }, [type, data]).catch(() => {});
+    await context.route("**/api/*", async route => {
+      const command = new URL(route.request().url()).pathname.slice(5);
+      const body = route.request().postDataJSON();
+      let result = {};
+      switch (command) {
+        case "bootstrap": result = { config, snapshot: empty, runs: [current.runId], conversations: fixtureSummaries([current]), repositoryInfo: repoInfo, dataPath: "/mock" }; break;
+        case "load_run": case "snapshot": case "history": result = current; break;
+        case "snapshot_if_changed": result = { version: String(version), snapshot: current }; break;
+        case "get_file_changes": result = fixtureFileChanges(body); break;
+        case "get_execution_output": result = fixtureExecutionPage(body, [current]); break;
+        case "repository_status": result = { repository, valid: true, error: null }; break;
+        case "detect_repository": result = repoInfo; break;
+        case "list_plannings": result = []; break;
+        case "provider_auth": result = { providers: [{ id: "test", name: "Test", configured: true, methods: [] }], models: [], warning: null }; break;
+        case "control": {
+          if (body.action === "intervene") {
+            version += 1;
+            current = {
+              ...current, phase: "followup",
+              nodes: { task: { status: "dirty", revision: 2, instruction: body.instruction, error: null, pendingMessages: [{ sequence: 4, instruction: body.instruction }] } },
+              events: [...current.events, { type: "invalidated", sequence: 4, nodes: ["task"], target: "task", instruction: body.instruction, human: true, request_id: body.requestId, timestamp: Date.now() }],
+            };
+            result = current;
+            setTimeout(() => {
+              version += 1;
+              const out = assistant("Follow-up completed.");
+              const exec2 = { id: "exec-2", node: "task", status: "completed", revision: 2, attempt: 2,
+                startedAt: Date.now(), completedAt: Date.now(), sessionId: "s1", worktree: repository,
+                before: "h1", after: "h2", output: out, outputBytes: Buffer.byteLength(out) };
+              current = {
+                ...current, phase: "completed",
+                nodes: { task: { status: "completed", revision: 2, instruction: "", error: null, pendingMessages: [] } },
+                executions: [exec1, exec2],
+                events: [
+                  ...current.events,
+                  { type: "started", sequence: 5, execution: exec2, timestamp: Date.now() },
+                  { type: "finished", sequence: 6, execution_id: "exec-2", timestamp: Date.now() },
+                ],
+              };
+              push("snapshot_changed", { runId: current.runId, version: String(version) });
+            }, 320);
+          }
+          break;
+        }
+      }
+      try { await route.fulfill({ headers: { "x-pi-n-events": "1" }, json: { result } }); } catch { /* Navigation may cancel a poll. */ }
+    });
+    const page = await context.newPage();
+    pageRef = page;
+    page.setDefaultTimeout(12_000);
+    await page.goto(origin, { waitUntil: "networkidle" });
+    await page.locator('[data-run-id="serial-followup-jitter"]').click();
+    await page.locator(".workspace-details-summary").waitFor();
+    await page.waitForTimeout(120);
+
+    const input = page.locator(".pane-bottom-chat textarea");
+    await input.fill("Follow-up message");
+    const baselineTop = await page.locator(".workspace-details-summary").evaluate(el => el.getBoundingClientRect().top);
+
+    await page.evaluate(() => {
+      window.__footerSamples = [];
+      window.__recordingFooter = true;
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        const summary = document.querySelector(".workspace-details-summary");
+        const working = document.querySelector(".workspace-details > .working-indicator");
+        if (summary) {
+          window.__footerSamples.push({
+            top: summary.getBoundingClientRect().top,
+            workH: working ? working.getBoundingClientRect().height : null,
+          });
+        }
+      };
+      const tick = () => {
+        if (!window.__recordingFooter) return;
+        ch.port2.postMessage(null);
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+
+    await input.press("Enter");
+    await page.locator(".workspace-details > .working-indicator").waitFor({ state: "attached" });
+    await page.locator(".workspace-details > .working-indicator").waitFor({ state: "detached" });
+    await page.waitForTimeout(80);
+
+    const samples = await page.evaluate(() => {
+      window.__recordingFooter = false;
+      return window.__footerSamples;
+    });
+    assert.ok(samples.some(sample => sample.workH !== null && sample.workH > 0 && sample.workH < 24),
+      `working indicator should animate through intermediate heights: ${JSON.stringify(samples.slice(0, 20))}`);
+    const maxDrift = Math.max(...samples.map(sample => Math.abs(sample.top - baselineTop)));
+    assert.ok(maxDrift < 0.1,
+      `bottom session-details bar drifted by ${maxDrift.toFixed(3)}px during follow-up send/completion: ${JSON.stringify(samples.filter(s => Math.abs(s.top - baselineTop) >= 0.1))}`);
+  } finally {
+    await context?.close();
+  }
+});

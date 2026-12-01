@@ -628,7 +628,7 @@ export function useConversationViewport({
     const composer = view?.querySelector<HTMLElement>(".pane-bottom-chat");
     if (!view || !composer) return;
     const update = () => {
-      const composerHeight = composer.getBoundingClientRect().height;
+      const composerHeight = Math.round(composer.getBoundingClientRect().height);
       view.style.setProperty("--composer-height", `${composerHeight}px`);
       // Also track the settled (collapsed and idle) composer height. The Latest
       // button anchors to it while the input box is expanding so it fades out in
@@ -750,12 +750,30 @@ export function useConversationViewport({
       handleChatScroll();
     });
 
+    const observedChildren = new Set<Element>();
+    const syncChildren = () => {
+      for (const child of observedChildren) {
+        if (child.parentElement !== el) {
+          observer.unobserve(child);
+          observedChildren.delete(child);
+        }
+      }
+      for (const child of Array.from(el.children)) {
+        if (!observedChildren.has(child)) {
+          observer.observe(child);
+          observedChildren.add(child);
+        }
+      }
+    };
     observer.observe(el);
-    if (el.firstElementChild) {
-      observer.observe(el.firstElementChild);
-    }
+    syncChildren();
+    const childObserver = new MutationObserver(syncChildren);
+    childObserver.observe(el, { childList: true });
 
-    return () => observer.disconnect();
+    return () => {
+      childObserver.disconnect();
+      observer.disconnect();
+    };
   }, [handleChatScroll, conversationViewKey, shouldFollowOutput]);
 
   // Auto-scroll to bottom when new messages or streaming content arrives
