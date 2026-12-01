@@ -3,6 +3,7 @@ import React, { useRef, useEffect, useLayoutEffect, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import { notifyTranscriptContentGrowth } from "../../../services/transcriptScroll";
+import { quantizeTransitionStep, scrollPixelStep } from "../../../services/pixelQuantization";
 import { AnimatedDisclosure } from "../../AnimatedDisclosure";
 
 const WORKING_INDICATOR_HEIGHT = 24;
@@ -149,9 +150,10 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       const t = duration > 0 ? Math.min(1, (now - startTime) / duration) : 1;
       const eased = easeOutCubic(t);
       const progress = startProgress + (targetProgress - startProgress) * eased;
+      const pixelStep = scrollPixelStep();
       const total = t >= 1
         ? targetTotal
-        : Math.round(startTotal + (targetTotal - startTotal) * eased);
+        : Math.max(0, Math.round(startTotal + quantizeTransitionStep(targetTotal - startTotal, eased, pixelStep, !working)));
       const totalChanged = total !== workingTotalRef.current;
       workingProgressRef.current = progress;
       workingTotalRef.current = total;

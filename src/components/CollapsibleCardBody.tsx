@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useReducedMotion } from "motion/react";
+import { quantizeTransitionStep, scrollPixelStep } from "../services/pixelQuantization";
 
 function easeOutCubic(t: number): number {
   const inv = 1 - t;
@@ -112,8 +113,10 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
       return;
     }
 
+    const step = scrollPixelStep();
+    const rawViewportCap = Math.max(160, Math.round(getVisibleViewportBottom(outer) - outer.getBoundingClientRect().top) + 28);
     const viewportCap = clampToViewport
-      ? Math.max(160, Math.round(getVisibleViewportBottom(outer) - outer.getBoundingClientRect().top) + 28)
+      ? Math.ceil(rawViewportCap / step) * step
       : Infinity;
     const rawStartHeight = expanded
       ? (wasAnimating ? Math.round(outer.offsetHeight || outer.getBoundingClientRect().height) : 0)
@@ -183,7 +186,21 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
       const targetHeight = expanded && clampToViewport
         ? Math.min(rawTargetHeight, viewportCap)
         : rawTargetHeight;
-      const nextHeight = Math.round(startHeight + (targetHeight - startHeight) * eased);
+      const step = scrollPixelStep();
+      let nextHeight: number;
+      let nextMarginTop = 0;
+      if (collapseGap > 0) {
+        const totalStart = startHeight + startMarginTop;
+        const totalTarget = targetHeight + targetMarginTop;
+        const appliedTotal = totalStart + quantizeTransitionStep(totalTarget - totalStart, eased, step, !expanded);
+        nextMarginTop = progress >= 1
+          ? targetMarginTop
+          : Math.max(-collapseGap, Math.min(0, Math.round(startMarginTop + (targetMarginTop - startMarginTop) * eased)));
+        nextHeight = Math.max(0, Math.round(appliedTotal - nextMarginTop));
+        nextMarginTop = Math.round(appliedTotal - nextHeight);
+      } else {
+        nextHeight = Math.max(0, Math.round(startHeight + quantizeTransitionStep(targetHeight - startHeight, eased, step, !expanded)));
+      }
       if (nextHeight !== lastHeight) {
         outer.style.height = `${nextHeight}px`;
         lastHeight = nextHeight;
@@ -193,7 +210,7 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
         : Math.max(0, startOpacity * (1 - eased));
       outer.style.opacity = `${nextOpacity}`;
       if (collapseGap > 0) {
-        outer.style.marginTop = `${Math.round(startMarginTop + (targetMarginTop - startMarginTop) * eased)}px`;
+        outer.style.marginTop = `${nextMarginTop}px`;
       }
 
       if (progress < 1) {

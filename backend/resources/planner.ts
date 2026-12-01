@@ -248,11 +248,60 @@ function pruneRedundantEdges(graph: Graph): { from: string; to: string; path: st
 export default function piNPlanner(pi: ExtensionAPI) {
   const graphPath = process.env.PI_N_GRAPH_PATH!;
   const feedbackEnabled = process.env.PI_N_FEEDBACK_ENABLED === "true";
+  // Capture the turn-scoped internal backend RPC credentials once and remove
+  // them from process.env so child bash commands never inherit the token.
+  const rpcUrl = process.env.PI_N_PLANNER_RPC_URL || "";
+  const rpcToken = process.env.PI_N_PLANNER_RPC_TOKEN || "";
+  if (rpcUrl) delete process.env.PI_N_PLANNER_RPC_URL;
+  if (rpcToken) delete process.env.PI_N_PLANNER_RPC_TOKEN;
+  const hasBackendRpc = Boolean(rpcUrl && rpcToken);
   // Runtime-owned constraint: node IDs this run may not remove because their
   // results are already published. Graph structure cannot express it, so the
   // server passes it beside the graph and the edit is rejected where the
   // Planner can still react instead of failing the commit afterwards.
   const unremovableNodes: string[] = JSON.parse(process.env.PI_N_UNREMOVABLE_NODES || '[]');
+  async function callBackendRpc(endpoint: "read_graph" | "edit_graph", payload: unknown, signal?: AbortSignal): Promise<{ ok: boolean; status: number; body?: JsonRecord; error?: string }> {
+    const controller = new AbortController();
+    let timedOut = false;
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) controller.abort();
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 10000);
+    timer.unref();
+    try {
+      const response = await fetch(`${rpcUrl}/${endpoint}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${rpcToken}`,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let parsed: unknown;
+      try { parsed = JSON.parse(text); } catch {
+        return { ok: false, status: response.status, error: `Backend planner RPC returned invalid JSON (status ${response.status}).` };
+      }
+      if (!isRecord(parsed)) {
+        return { ok: false, status: response.status, error: "Backend planner RPC returned an invalid response object." };
+      }
+      if (!response.ok) {
+        return { ok: false, status: response.status, body: parsed, error: typeof parsed.error === "string" ? parsed.error : `Backend planner RPC failed with status ${response.status}.` };
+      }
+      return { ok: true, status: response.status, body: parsed };
+    } catch (error) {
+      if (signal?.aborted) throw new Error("Operation aborted");
+      if (timedOut) return { ok: false, status: 0, error: "Backend planner RPC timed out after 10000 ms." };
+      return { ok: false, status: 0, error: (error as Error)?.message || "Backend planner RPC request failed." };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
   // Only read_graph returns graph contents. Mutations follow Pi's native tools:
   // concise feedback, with structured local effects/diagnostics for UI and logs.
   const outputFilePath = (tool: MutationTool | "read_graph") => join(dirname(graphPath),
@@ -432,13 +481,24 @@ export default function piNPlanner(pi: ExtensionAPI) {
     async execute(_id, _parameters, signal) {
       return withFileMutationQueue(graphPath, async () => {
         if (signal?.aborted) throw new Error("Operation aborted");
-        const { nodes, edges } = readCandidate();
-        // Return only the editable graph contents, not the stored user goal.
-        // Inline output and overflow snapshots share this same projection.
-        const projectedEdges = feedbackEnabled
-          ? edges
-          : edges.filter(edge => !edge.feedback).map(({ from, to }) => ({ from, to }));
-        const text = JSON.stringify({ nodes, edges: projectedEdges }, null, 2);
+        let projected: { nodes: unknown; edges: unknown };
+        if (hasBackendRpc) {
+          const rpc = await callBackendRpc("read_graph", {}, signal);
+          if (signal?.aborted) throw new Error("Operation aborted");
+          if (!rpc.ok || !rpc.body || rpc.body.ok !== true || !Array.isArray(rpc.body.nodes) || !Array.isArray(rpc.body.edges)) {
+            throw new Error(rpc.error || "Cannot read the current planning candidate.");
+          }
+          projected = { nodes: rpc.body.nodes, edges: rpc.body.edges };
+        } else {
+          const { nodes, edges } = readCandidate();
+          // Return only the editable graph contents, not the stored user goal.
+          // Inline output and overflow snapshots share this same projection.
+          const projectedEdges = feedbackEnabled
+            ? edges
+            : edges.filter(edge => !edge.feedback).map(({ from, to }) => ({ from, to }));
+          projected = { nodes, edges: projectedEdges };
+        }
+        const text = JSON.stringify(projected, null, 2);
         const truncation = truncateHead(text);
         const details: { truncation?: typeof truncation; fullOutputPath?: string } = {};
         let content = truncation.content;
@@ -614,6 +674,53 @@ export default function piNPlanner(pi: ExtensionAPI) {
       const nodes: NodeEdit[] = parameters.nodes ?? [];
       const edges: EdgeEdit[] = parameters.edges ?? [];
       if (nodes.length + edges.length === 0) throw new Error("edit_graph requires at least one node or edge edit.");
+      if (hasBackendRpc) {
+        return withFileMutationQueue(graphPath, async () => {
+          if (signal?.aborted) throw new Error("Operation aborted");
+          const endpoints = edges.flatMap(edit => [edit.from, edit.to]);
+          const rpc = await callBackendRpc("edit_graph", { nodes, edges }, signal);
+          if (signal?.aborted) throw new Error("Operation aborted");
+          if (!rpc.ok || !rpc.body) {
+            return rejection("edit_graph", [{ code: "compiler-unavailable", message: rpc.error || "Backend planner RPC unavailable." }]);
+          }
+          const body = rpc.body;
+          if (body.ok !== true) {
+            const diagnostics = Array.isArray(body.diagnostics) && body.diagnostics.every(isDiagnostic)
+              ? body.diagnostics
+              : [{ code: "compiler-response", message: typeof body.error === "string" ? body.error : "Backend planner RPC returned invalid diagnostics." }];
+            const existingIds = new Set(Array.isArray(body.existingNodeIds) ? body.existingNodeIds.filter((item): item is string => typeof item === "string") : []);
+            const related = diagnostics.some(diagnostic => diagnostic.code === "E204")
+              ? [...new Set(endpoints)].filter(endpoint => !existingIds.has(endpoint))
+                .flatMap(endpoint => failedNodes.has(endpoint) ? [failedNodes.get(endpoint)!] : [])
+              : [];
+            return rejection("edit_graph", diagnostics, related);
+          }
+          const stringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
+          if (typeof body.summary !== "string" || !stringList(body.warnings) || !stringList(body.notes)) {
+            return rejection("edit_graph", [{ code: "compiler-response", message: "Backend planner RPC returned an invalid success payload." }]);
+          }
+          const rerunRisk = typeof body.rerunRisk === "number" && Number.isSafeInteger(body.rerunRisk) && body.rerunRisk > 0
+            ? body.rerunRisk
+            : undefined;
+          const text = [body.summary, ...body.warnings.map(warning => `Warning: ${warning}`), ...body.notes].join("\n");
+          const details: GraphToolDetails = {
+            ...(body.warnings.length ? { warnings: body.warnings } : {}),
+            ...(body.notes.length ? { notes: body.notes } : {}),
+          };
+          try {
+            return result("edit_graph", text, details, false, rerunRisk);
+          } catch (error) {
+            // The RPC already committed the candidate atomically on disk; never
+            // claim the graph is unchanged if writing an overflow report fails.
+            const preview = truncateLine(body.summary, 512).text;
+            const reportError = `Cannot save the full operation report: ${(error as NodeJS.ErrnoException).code ?? "file write failed"}.`;
+            return {
+              content: [{ type: "text" as const, text: `The edit succeeded.\n${preview}\n${reportError}` }],
+              details: {},
+            };
+          }
+        });
+      }
       return mutate("edit_graph", id, signal, graph => {
         const duplicates = [
           ...duplicateTargets("node", nodes.map(edit => JSON.stringify(edit.id))),
@@ -628,9 +735,19 @@ export default function piNPlanner(pi: ExtensionAPI) {
         }
         // Resolve deletion targets against the saved graph, before cascades.
         // Explicit edge deletion plus deletion of its endpoint is not an error.
+        // When Feedback is disabled, retained feedback edges are hidden from
+        // read_graph and must not be silently deleted or overwritten.
         for (const edit of edges) {
-          if (edit.delete && !graph.edges.some(edge => edge.from === edit.from && edge.to === edit.to)) {
-            missing.push({ code: "not-found", message: `Edge ${JSON.stringify(edit.from)} → ${JSON.stringify(edit.to)} does not exist; nothing to delete.` });
+          const existing = graph.edges.find(edge => edge.from === edit.from && edge.to === edit.to);
+          if (edit.delete) {
+            if (!existing || (!feedbackEnabled && existing.feedback)) {
+              missing.push({ code: "not-found", message: `Edge ${JSON.stringify(edit.from)} → ${JSON.stringify(edit.to)} does not exist; nothing to delete.` });
+            }
+          } else if (!feedbackEnabled && existing?.feedback) {
+            missing.push({
+              code: "retained-constraint",
+              message: `Edge ${JSON.stringify(edit.from)} → ${JSON.stringify(edit.to)} conflicts with a retained graph constraint and cannot be replaced here. Ask the user to repair the graph in the Graph IR editor. The graph is unchanged.`,
+            });
           }
         }
         if (missing.length) return missing;

@@ -64,6 +64,37 @@ pub(super) fn plan_goal_internal_with_options(
     service: &Arc<Service>,
     background_review: bool,
     continue_planning_id: Option<&str>,
+    on_started: impl FnMut(&str),
+    on_route: impl FnMut(&Route),
+    on_planner_line: impl FnMut(&str),
+) -> PlanningResult {
+    plan_goal_internal_with_preview(
+        goal,
+        config,
+        mode,
+        images,
+        revision_run_id,
+        service,
+        background_review,
+        continue_planning_id,
+        None,
+        on_started,
+        on_route,
+        on_planner_line,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_goal_internal_with_preview(
+    goal: String,
+    config: Config,
+    mode: Option<&str>,
+    images: Option<Vec<crate::model::ImageAttachment>>,
+    revision_run_id: Option<String>,
+    service: &Arc<Service>,
+    background_review: bool,
+    continue_planning_id: Option<&str>,
+    on_graph_preview: Option<GraphPreviewCallback>,
     mut on_started: impl FnMut(&str),
     mut on_route: impl FnMut(&Route),
     mut on_planner_line: impl FnMut(&str),
@@ -786,6 +817,60 @@ pub(super) fn plan_goal_internal_with_options(
                             let mut log_error = None;
                             let mut revision_context_files = Vec::new();
                             check_planning_cancelled(&owner)?;
+                            let planner_rpc_guard = bound_server_port_value()
+                                .map(|port| {
+                                    register_planner_rpc(
+                                        port,
+                                        service.clone(),
+                                        owner.clone(),
+                                        revision_run_id.clone(),
+                                        graph_path.clone(),
+                                        config.feedback_enabled,
+                                        background_review,
+                                        on_graph_preview.clone(),
+                                    )
+                                })
+                                .transpose()?;
+                            let mut planner_env = vec![
+                                ("PI_N_MODE", "planner".into()),
+                                (
+                                    "PI_N_CONTINUE_INTERRUPTED",
+                                    continue_planning_id.is_some().to_string(),
+                                ),
+                                (
+                                    "PI_N_PLANNER_RUN_ID",
+                                    revision_run_id.clone().unwrap_or_default(),
+                                ),
+                                ("PI_N_PLANNER_FOLLOWUP", is_followup.to_string()),
+                                (
+                                    "PI_N_PLANNER_WORKSPACES",
+                                    planner_workspace_targets.to_string(),
+                                ),
+                                (
+                                    "PI_N_PLANNER_WORKSPACES_FILE",
+                                    planner_workspace_targets_file.to_string_lossy().into(),
+                                ),
+                                ("PI_N_ACTIVE_RUN_ID", owner.clone()),
+                                ("PI_N_GRAPH_PATH", graph_path.to_string_lossy().into()),
+                                (
+                                    "PI_N_COMPILER_PATH",
+                                    std::env::current_exe()
+                                        .map_err(|error| error.to_string())?
+                                        .to_string_lossy()
+                                        .into(),
+                                ),
+                                (
+                                    "PI_N_UNREMOVABLE_NODES",
+                                    serde_json::to_string(&unremovable_nodes)
+                                        .unwrap_or_else(|_| "[]".into()),
+                                ),
+                            ];
+                            if let Some(guard) = &planner_rpc_guard {
+                                planner_env.push(("PI_N_PLANNER_RPC_URL", guard.url().to_owned()));
+                                planner_env
+                                    .push(("PI_N_PLANNER_RPC_TOKEN", guard.token().to_owned()));
+                            }
+                            let has_planner_rpc = planner_rpc_guard.is_some();
                             let planner_start = std::time::Instant::now();
                             let launch_workspace = planner_workspace.clone();
                             let planner_result = run_pi(
@@ -799,40 +884,7 @@ pub(super) fn plan_goal_internal_with_options(
                                     tools: Some("edit_graph,read_graph,read,bash,write,edit"),
                                     session_id: Some(&planner_session_id),
                                     extra_args: planner_extra_args,
-                                    environment: vec![
-                                        ("PI_N_MODE", "planner".into()),
-                                        (
-                                            "PI_N_CONTINUE_INTERRUPTED",
-                                            continue_planning_id.is_some().to_string(),
-                                        ),
-                                        (
-                                            "PI_N_PLANNER_RUN_ID",
-                                            revision_run_id.clone().unwrap_or_default(),
-                                        ),
-                                        ("PI_N_PLANNER_FOLLOWUP", is_followup.to_string()),
-                                        (
-                                            "PI_N_PLANNER_WORKSPACES",
-                                            planner_workspace_targets.to_string(),
-                                        ),
-                                        (
-                                            "PI_N_PLANNER_WORKSPACES_FILE",
-                                            planner_workspace_targets_file.to_string_lossy().into(),
-                                        ),
-                                        ("PI_N_ACTIVE_RUN_ID", owner.clone()),
-                                        ("PI_N_GRAPH_PATH", graph_path.to_string_lossy().into()),
-                                        (
-                                            "PI_N_COMPILER_PATH",
-                                            std::env::current_exe()
-                                                .map_err(|error| error.to_string())?
-                                                .to_string_lossy()
-                                                .into(),
-                                        ),
-                                        (
-                                            "PI_N_UNREMOVABLE_NODES",
-                                            serde_json::to_string(&unremovable_nodes)
-                                                .unwrap_or_else(|_| "[]".into()),
-                                        ),
-                                    ],
+                                    environment: planner_env,
                                     system_prompt: Some(&planner_system_prompt),
                                     images: images.as_deref(),
                                 },
@@ -908,7 +960,8 @@ pub(super) fn plan_goal_internal_with_options(
                                                 }
                                             }
                                         }
-                                        if revision_run_id.is_some()
+                                        if !has_planner_rpc
+                                            && revision_run_id.is_some()
                                             && event["type"] == "tool_execution_start"
                                             && event["toolName"] == "edit_graph"
                                         {
@@ -1016,9 +1069,16 @@ pub(super) fn plan_goal_internal_with_options(
                                                 }
                                             }
                                         }
-                                        // The Planner extension writes the graph file only after an edit validated, so an accepted tool end publishes the whole draft topology. Storing it durably lets a reload keep building the same preview, while the committed graph stays authoritative for execution.
+                                        // When the Planner RPC is active and served edits, it already
+                                        // persisted PlannerPreviewProgress synchronously; only fall back
+                                        // to reading graph_path from disk when no RPC edit ran.
                                         if event["type"] == "tool_execution_end"
                                             && event["toolName"] == "edit_graph"
+                                            && event["isError"] != true
+                                            && event["result"]["isError"] != true
+                                            && !planner_rpc_guard
+                                                .as_ref()
+                                                .is_some_and(|guard| guard.handled_edit())
                                         {
                                             project_planner_graph_preview(
                                                 &service,
@@ -1030,6 +1090,7 @@ pub(super) fn plan_goal_internal_with_options(
                                     }
                                 },
                             );
+                            drop(planner_rpc_guard);
                             for path in revision_context_files {
                                 let _ = fs::remove_file(path);
                             }
@@ -1121,6 +1182,12 @@ pub(super) fn plan_goal_internal_with_options(
                                 let busy = runtime.state.executions.iter().any(|execution| {
                                     execution.status == "running"
                                         && affected.contains(&execution.node)
+                                }) || runtime.state.mergers.iter().any(|merger| {
+                                    merger.status == "running"
+                                        && merger
+                                            .node
+                                            .strip_prefix("merge:")
+                                            .is_none_or(|node| affected.contains(node))
                                 });
                                 if !busy {
                                     break;
@@ -1360,12 +1427,16 @@ pub(super) fn plan_goal_internal_with_options(
                             }
                             if background_review {
                                 let env_prune_plan = if let Ok(mut runtime) = service.runtime.lock() {
-                                    let _ = runtime.emit(EventKind::PlannerReviewFinished {
-                                        planning: failure_summary.clone(),
-                                        approval_required: false,
-                                    });
-                                    if runtime.state.phase == "completed" {
-                                        runtime.plan_stale_environment_snapshot_prune()
+                                    if runtime.state.run_id == owner {
+                                        let _ = runtime.emit(EventKind::PlannerReviewFinished {
+                                            planning: failure_summary.clone(),
+                                            approval_required: false,
+                                        });
+                                        if runtime.state.phase == "completed" {
+                                            runtime.plan_stale_environment_snapshot_prune()
+                                        } else {
+                                            None
+                                        }
                                     } else {
                                         None
                                     }
@@ -1413,7 +1484,8 @@ pub(super) fn plan_goal_internal_with_options(
     let continue_scheduling = !cancelled || planner_only_stop;
     if resume_after && continue_scheduling {
         if let Ok(mut runtime) = service.runtime.lock() {
-            if !runtime.state.stop_requested
+            if runtime.state.run_id == owner
+                && !runtime.state.stop_requested
                 && runtime.state.approved
                 && runtime.state.paused
                 && runtime.state.phase == "paused"
@@ -1429,7 +1501,8 @@ pub(super) fn plan_goal_internal_with_options(
                 .runtime
                 .lock()
                 .map(|runtime| {
-                    !runtime.state.stop_requested
+                    runtime.state.run_id == owner
+                        && !runtime.state.stop_requested
                         && runtime.state.phase == "running"
                         && !runtime.state.paused
                 })
@@ -1445,6 +1518,8 @@ pub(super) fn plan_goal_internal_with_options(
             service
                 .runtime
                 .lock()
+                .ok()
+                .filter(|runtime| runtime.state.run_id == owner)
                 .map(|runtime| runtime.state.clone())
                 .unwrap_or(snapshot)
         } else {

@@ -8,9 +8,8 @@ import type { PlannerStreamState } from "../services/plannerStream";
 import {
   appendPlannerError,
   applyPlannerAssistantMessageEnd,
-  applyPlannerEdgeEditsToState,
   applyPlannerExtensionError,
-  applyPlannerNodeEditsToState,
+  applyPlannerGraphEditsToState,
   applyPlannerTextDelta,
   applyPlannerThinkingUpdate,
   applyPlannerToolCallUpdate,
@@ -299,8 +298,10 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
       try {
         if (!planningRecovery.current(scope)) return;
         let planInTag = false;
+        let receivedAuthoritativePreview = false;
         const graphEditQueue = new PlannerGraphEditQueue();
         const previewKnownNodes = new Set((isContinuing ? state.graph.nodes : []).map(node => node.id));
+        const previewKnownEdges = new Set((isContinuing ? state.graph.edges : []).map(edge => graphEdgeId(edge)));
         abortController = new AbortController();
         planningAbortControllerRef.current = abortController;
 
@@ -349,6 +350,37 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
               setRouteType(event.planType);
               if (event.planType === "graph") setPlannerStream(previous => ({ ...previous, stage: "planning" }));
             }
+          } else if (event.type === "graph_preview" && event.graph) {
+            receivedAuthoritativePreview = true;
+            const revisionBecameActive = isContinuing && state.approved && liveWorkRef.current;
+            if (!liveRevision && !revisionBecameActive) {
+              const previewGraph = event.graph;
+              const nextNodeIds = new Set(previewGraph.nodes.map(node => node.id));
+              const nextEdgeIds = new Set(previewGraph.edges.map(edge => graphEdgeId(edge)));
+              const addedNames = [...nextNodeIds].filter(id => !previewKnownNodes.has(id));
+              const addedIds = [...nextEdgeIds].filter(id => !previewKnownEdges.has(id));
+              previewKnownNodes.clear();
+              for (const id of nextNodeIds) previewKnownNodes.add(id);
+              previewKnownEdges.clear();
+              for (const id of nextEdgeIds) previewKnownEdges.add(id);
+              setState(previous => ({ ...previous, graph: previewGraph, plan: null }));
+              if (addedNames.length > 0) {
+                setRecentlyAddedNodeNames(previous => new Set([...previous, ...addedNames]));
+                setTimeout(() => setRecentlyAddedNodeNames(previous => {
+                  const next = new Set(previous);
+                  for (const name of addedNames) next.delete(name);
+                  return next;
+                }), 1200);
+              }
+              if (addedIds.length > 0) {
+                setRecentlyAddedEdgeIds(previous => new Set([...previous, ...addedIds]));
+                setTimeout(() => setRecentlyAddedEdgeIds(previous => {
+                  const next = new Set(previous);
+                  for (const id of addedIds) next.delete(id);
+                  return next;
+                }), 1200);
+              }
+            }
           } else if (event.type === "planner") {
             queuePlannerStream(previous => previous.stage !== "planning" ? { ...previous, stage: "planning" } : previous);
             const plannerEvent = event.event;
@@ -396,13 +428,15 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
               const readyResults = plannerEvent.toolName === "edit_graph" ? graphEditQueue.finish(plannerEvent.toolCallId, graphResult) : [];
               const revisionBecameActive = isContinuing && state.approved && liveWorkRef.current;
               for (const result of readyResults) {
-                if (result.isError || liveRevision || revisionBecameActive) continue;
+                if (receivedAuthoritativePreview || result.isError || liveRevision || revisionBecameActive) continue;
                 if (result.toolName === "edit_graph") {
                   const nodeEdits = plannerNodeEdits(result.args);
-                  if (nodeEdits.length > 0) {
+                  const edgeEdits = plannerEdgeEdits(result.args);
+                  if (nodeEdits.length > 0 || edgeEdits.length > 0) {
                     const addedNames = nodeEdits.filter(edit => !edit.delete && !previewKnownNodes.has(edit.id)).map(edit => edit.id);
                     for (const edit of nodeEdits) edit.delete ? previewKnownNodes.delete(edit.id) : previewKnownNodes.add(edit.id);
-                    setState(previous => applyPlannerNodeEditsToState(previous, nodeEdits));
+                    const addedIds = edgeEdits.filter(edit => !edit.delete).map(edit => graphEdgeId(edit));
+                    setState(previous => applyPlannerGraphEditsToState(previous, nodeEdits, edgeEdits));
                     if (addedNames.length > 0) {
                       setRecentlyAddedNodeNames(previous => new Set([...previous, ...addedNames]));
                       setTimeout(() => setRecentlyAddedNodeNames(previous => {
@@ -411,11 +445,6 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
                         return next;
                       }), 1200);
                     }
-                  }
-                  const edgeEdits = plannerEdgeEdits(result.args);
-                  if (edgeEdits.length > 0) {
-                    const addedIds = edgeEdits.filter(edit => !edit.delete).map(edit => graphEdgeId(edit));
-                    setState(previous => applyPlannerEdgeEditsToState(previous, edgeEdits));
                     if (addedIds.length > 0) {
                       setRecentlyAddedEdgeIds(previous => new Set([...previous, ...addedIds]));
                       setTimeout(() => setRecentlyAddedEdgeIds(previous => {

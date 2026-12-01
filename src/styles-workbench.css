@@ -968,9 +968,10 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   box-shadow: none;
   color: var(--text-primary);
   font-size: 15px;
-  /* Integer pixel line-height avoids fractional-pixel scrollHeight rounding
-     that would bounce the bottom-pinned footer up and down on line wraps. */
-  line-height: 27px;
+  /* Even integer pixel line-height (divisible by 2 and 4) keeps line wraps on
+     exact device pixels at 100% / 125% / 150% / 200% scaling without bouncing
+     older rich text, cards, or the bottom-pinned footer. */
+  line-height: 28px;
   display: block;
   word-break: break-word;
 }
@@ -985,7 +986,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 .chat-bubble-assistant .markdown-content,
 .chat-message-assistant .markdown-content {
   font-size: 15px;
-  line-height: 27px;
+  line-height: 28px;
   color: var(--text-primary);
 }
 
@@ -1007,7 +1008,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 .chat-bubble-assistant .markdown-content pre code,
 .chat-message-assistant .markdown-content pre code {
   font-size: 13.5px;
-  line-height: 21px;
+  line-height: 20px;
 }
 
 /* 单节点串行执行内容（无多余卡片包裹，直接在页面里靠左展示） */
@@ -2448,7 +2449,7 @@ button.session-label-toggle:focus-visible {
   margin: 0 0 6px;
   padding: 3px 0;
   font-size: 13px;
-  line-height: 17px;
+  line-height: 18px;
   height: 24px;
   box-sizing: border-box;
   display: flex;
@@ -2462,7 +2463,7 @@ button.session-label-toggle:focus-visible {
   align-items: center;
   gap: 6px;
   font-size: 13px;
-  line-height: 17px;
+  line-height: 18px;
   height: 24px;
   box-sizing: border-box;
   color: var(--text-secondary);
@@ -2510,9 +2511,9 @@ button.session-label-toggle:focus-visible {
   padding-top: 6px;
   font-family: inherit;
   font-size: 13px;
-  /* Integer pixel line-height avoids fractional-pixel scrollHeight rounding
-     when the details panel is open while streaming output pins the bottom. */
-  line-height: 21px;
+  /* Even integer pixel line-height avoids fractional device-pixel scrollHeight
+     shifts when the details panel is open while streaming output pins bottom. */
+  line-height: 20px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2553,7 +2554,7 @@ button.session-label-toggle:focus-visible {
   border-radius: 10px;
   color: var(--status-danger-text);
   font-size: 12.5px;
-  line-height: 19px;
+  line-height: 20px;
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -2569,7 +2570,7 @@ button.session-label-toggle:focus-visible {
 .node-error {
   box-sizing: border-box;
   font-size: 12.5px;
-  line-height: 19px;
+  line-height: 20px;
   color: var(--status-danger-text);
   background: var(--status-danger-subtle);
   border: 1px solid var(--status-danger-border);

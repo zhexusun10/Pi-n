@@ -470,3 +470,51 @@ fn manual_node_never_interrupts_a_paused_source_direct_recovery() {
     assert_eq!(runtime.state.graph, before);
     assert!(runtime.state.paused);
 }
+
+#[test]
+fn manual_node_prunes_indirect_redundant_dependencies() {
+    let graph = Graph {
+        original_goal: "Goal".into(),
+        nodes: vec![
+            Node { id: "a".into(), task: "A".into() },
+            Node { id: "b".into(), task: "B".into() },
+            Node { id: "c".into(), task: "C".into() },
+        ],
+        edges: vec![
+            Edge { from: "a".into(), to: "b".into(), feedback: false },
+            Edge { from: "a".into(), to: "c".into(), feedback: false },
+        ],
+    };
+    let (_temp, _source, mut runtime) = setup(false, graph);
+    runtime
+        .add_manual_node(ManualNodeRequest {
+            node: Node { id: "x".into(), task: "X".into() },
+            from: Some("b".into()),
+            to: Some("c".into()),
+            feedback: false,
+            confirmed_completed: vec![],
+        })
+        .unwrap();
+    // Adding b -> x -> c makes a -> c redundant via a -> b -> x -> c.
+    assert!(
+        !runtime
+            .state
+            .graph
+            .edges
+            .iter()
+            .any(|edge| !edge.feedback && edge.from == "a" && edge.to == "c"),
+        "expected indirect redundant edge a -> c to be pruned"
+    );
+    assert!(runtime
+        .state
+        .graph
+        .edges
+        .iter()
+        .any(|edge| edge.from == "b" && edge.to == "x"));
+    assert!(runtime
+        .state
+        .graph
+        .edges
+        .iter()
+        .any(|edge| edge.from == "x" && edge.to == "c"));
+}

@@ -159,6 +159,7 @@ export const suites = {
         '--moduleResolution', 'bundler', '--module', 'esnext', '--target', 'es2022',
         '--types', 'node', 'backend/resources/planner.ts'],
       productionBuild, ['scripts/node-ts.mjs', 'scripts/check-pi-extension.ts'],
+      ['scripts/node-ts.mjs', 'scripts/planner-rpc.test.ts'],
     ],
   },
   hardening: {

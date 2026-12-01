@@ -12,7 +12,7 @@ import { convertResponsesTools } from "../pi/packages/ai/src/api/openai-response
 import { validateToolArguments } from "../pi/packages/ai/src/utils/validation.ts";
 import { runToolCall } from "../pi/packages/agent/src/agent-loop.ts";
 import { plannerNodeEdits, plannerEdgeEdits } from "../src/lib/plannerGraphEdits.ts";
-import { applyPlannerNodeEditsToState, applyPlannerEdgeEditsToState } from "../src/services/plannerStream.ts";
+import { applyPlannerNodeEditsToState, applyPlannerEdgeEditsToState, applyPlannerGraphEditsToState } from "../src/services/plannerStream.ts";
 import type { ExtensionContext } from "../pi/packages/coding-agent/src/core/extensions/types.ts";
 
 const source = process.cwd();
@@ -213,6 +213,18 @@ try {
       "a → b (via a → middle → b)",
     ]);
     assert.doesNotMatch(unnecessary.content[0].text, /The graph is unchanged|feedback/i);
+    assert.equal(readFileSync(process.env.PI_N_GRAPH_PATH!, "utf8"), valid);
+    // Retained hidden feedback routes cannot be silently deleted or overwritten
+    // by ordinary edge edits when Feedback is disabled.
+    const deleteHidden = await edgeTool.execute("off-delete-hidden", edgeTool.prepareArguments!({ from: "b", to: "a", delete: true }) as any, undefined, undefined, {} as ExtensionContext);
+    assert.equal(deleteHidden.isError, true);
+    assert.deepEqual(deleteHidden.details.diagnosticCodes, ["not-found"]);
+    assert.doesNotMatch(deleteHidden.content[0].text, /feedback/i);
+    assert.equal(readFileSync(process.env.PI_N_GRAPH_PATH!, "utf8"), valid);
+    const overwriteHidden = await edgeTool.execute("off-overwrite-hidden", edgeTool.prepareArguments!({ from: "b", to: "a" }) as any, undefined, undefined, {} as ExtensionContext);
+    assert.equal(overwriteHidden.isError, true);
+    assert.deepEqual(overwriteHidden.details.diagnosticCodes, ["retained-constraint"]);
+    assert.doesNotMatch(overwriteHidden.content[0].text, /feedback/i);
     assert.equal(readFileSync(process.env.PI_N_GRAPH_PATH!, "utf8"), valid);
     const invalid = JSON.parse(valid);
     invalid.edges.push({ from: "b", to: "middle", feedback: true });
@@ -1060,6 +1072,37 @@ try {
   assert.deepEqual(publishedDelete.details.diagnosticCodes, ["E210"]);
   assert.equal(publishedDelete.isError, true);
   assert.equal(readFileSync(process.env.PI_N_GRAPH_PATH, "utf8"), publishedBefore, "A rejected edit leaves the saved graph unchanged");
+  // Deleting a published node alongside another validation error still surfaces
+  // E210 in the same round instead of hiding it behind the structural error.
+  const publishedWithError = await publishedCall("node", {
+    nodes: [{ id: "published", delete: true }, { id: "broken", task: "   " }],
+  });
+  assert.equal(publishedWithError.isError, true);
+  assert.ok(publishedWithError.details.diagnosticCodes.includes("E203"));
+  assert.ok(publishedWithError.details.diagnosticCodes.includes("E210"));
+  assert.equal(readFileSync(process.env.PI_N_GRAPH_PATH, "utf8"), publishedBefore);
+  // Single-step preview reducer matches planner.ts order (edge deletes -> node edits -> edge upserts -> prune).
+  const basePreview = {
+    graph: {
+      originalGoal: "preview",
+      nodes: [{ id: "a", task: "A" }, { id: "b", task: "B" }],
+      edges: [{ from: "a", to: "b", feedback: false }],
+    },
+    plan: { executionBatches: [["a"], ["b"]], rootNodes: ["a"], terminals: ["b"], warnings: [] },
+  } as any;
+  const combinedPreview = applyPlannerGraphEditsToState(
+    basePreview,
+    [{ id: "c", task: "C", delete: false }],
+    [
+      { from: "a", to: "c", feedback: false, delete: false },
+      { from: "c", to: "b", feedback: false, delete: false },
+    ],
+  );
+  assert.deepEqual(combinedPreview.graph.edges, [
+    { from: "a", to: "c", feedback: false },
+    { from: "c", to: "b", feedback: false },
+  ]);
+  assert.equal(combinedPreview.plan, null);
   const rework = graphResult(await publishedCall("node", { nodes: [{ id: "published", task: "Reworked" }] }));
   assert.equal(rework.applied, true, "Reworking a published node's task stays allowed");
   assert.equal(JSON.parse(readFileSync(process.env.PI_N_GRAPH_PATH, "utf8")).nodes.find((n: { id: string }) => n.id === "published").task, "Reworked");

@@ -6152,3 +6152,214 @@ fn set_route_skips_duplicate_routed_and_unchanged_revise_graph_omits_graph_paylo
         "unchanged revise_graph must omit full graph JSON"
     );
 }
+
+#[test]
+fn accepted_verdict_resolves_and_dispatches_descendants_while_unrelated_sibling_runs() {
+    let graph = Graph {
+        original_goal: "accept while sibling runs".into(),
+        nodes: ["owner", "review", "sibling", "after_review"]
+            .into_iter()
+            .map(|id| Node {
+                id: id.into(),
+                task: id.into(),
+            })
+            .collect(),
+        edges: [
+            ("owner", "review", false),
+            ("owner", "sibling", false),
+            ("review", "owner", true),
+            ("review", "after_review", false),
+        ]
+        .into_iter()
+        .map(|(from, to, feedback)| Edge {
+            from: from.into(),
+            to: to.into(),
+            feedback,
+        })
+        .collect(),
+    };
+    let (_temp, _source, mut runtime) = setup(true, graph.clone());
+    let mut config = runtime.state.config.clone().unwrap();
+    config.max_parallel = 4;
+    runtime.edit_draft_graph(graph, config).unwrap();
+    runtime.approve().unwrap();
+    let owner = runtime.jobs().unwrap().remove(0);
+    runtime
+        .finish(
+            &owner.execution,
+            Ok((runtime.state.base.clone(), "owner done".into())),
+        )
+        .unwrap();
+    let branch = runtime.jobs().unwrap();
+    assert_eq!(branch.len(), 2);
+    let review = branch
+        .iter()
+        .find(|job| job.execution.node == "review")
+        .unwrap();
+    runtime
+        .finish(
+            &review.execution,
+            Ok((runtime.state.base.clone(), "<ACCEPT>".into())),
+        )
+        .unwrap();
+    // Sibling is still running, but the acceptance invalidates nothing and must
+    // resolve immediately so `after_review` can dispatch without waiting.
+    let next = runtime.jobs().unwrap();
+    assert!(runtime.state.pending_feedback.is_empty());
+    assert_eq!(runtime.state.nodes["sibling"].status, "running");
+    assert_eq!(
+        next.iter()
+            .map(|job| job.execution.node.as_str())
+            .collect::<Vec<_>>(),
+        vec!["after_review"]
+    );
+}
+
+#[test]
+fn revise_graph_blocks_active_node_merger_and_advances_blocked_revision() {
+    let graph = Graph {
+        original_goal: "merger revision guard".into(),
+        nodes: vec![
+            Node {
+                id: "left".into(),
+                task: "left".into(),
+            },
+            Node {
+                id: "right".into(),
+                task: "right".into(),
+            },
+            Node {
+                id: "join".into(),
+                task: "join".into(),
+            },
+        ],
+        edges: vec![
+            Edge {
+                from: "left".into(),
+                to: "join".into(),
+                feedback: false,
+            },
+            Edge {
+                from: "right".into(),
+                to: "join".into(),
+                feedback: false,
+            },
+        ],
+    };
+    let (_temp, source, mut runtime) = setup(true, graph.clone());
+    runtime.approve().unwrap();
+    runtime
+        .emit(EventKind::Blocked {
+            node: "join".into(),
+            error: "merge conflict".into(),
+        })
+        .unwrap();
+    let prior_revision = runtime.state.nodes["join"].revision;
+    let merger = Execution {
+        id: Uuid::new_v4().to_string(),
+        node: "merge:join".into(),
+        attempt: 1,
+        revision: prior_revision,
+        worktree: source.to_string_lossy().into(),
+        session_id: "merge-session".into(),
+        workspace_lineage: vec![],
+        before: String::new(),
+        after: None,
+        input: None,
+        result: None,
+        status: "running".into(),
+        output: String::new(),
+        output_bytes: 0,
+        pid: None,
+        started_at: 1,
+        completed_at: None,
+        metrics: None,
+    };
+    runtime
+        .emit(EventKind::MergerStarted {
+            execution: merger.clone(),
+        })
+        .unwrap();
+    let mut updated = graph;
+    updated.nodes[2].task = "join v2".into();
+    assert!(runtime
+        .revise_graph(updated.clone(), PlanningSummary::default())
+        .unwrap_err()
+        .contains("mergers"));
+
+    runtime
+        .emit(EventKind::MergerFailed {
+            execution_id: merger.id,
+            output_bytes: 0,
+            metrics: None,
+            error: "stopped".into(),
+        })
+        .unwrap();
+    runtime
+        .revise_graph(updated, PlanningSummary::default())
+        .unwrap();
+    assert_eq!(runtime.state.nodes["join"].status, "waiting");
+    assert_eq!(
+        runtime.state.nodes["join"].revision,
+        prior_revision + 1,
+        "revising a blocked node must bump its revision so stale merger completions cannot revive it"
+    );
+}
+
+#[test]
+fn published_node_ids_excludes_unpublished_completed_private_nodes() {
+    let graph = Graph {
+        original_goal: "multi-batch publish".into(),
+        nodes: vec![
+            Node {
+                id: "first".into(),
+                task: "first".into(),
+            },
+            Node {
+                id: "second".into(),
+                task: "second".into(),
+            },
+        ],
+        edges: vec![],
+    };
+    let (_temp, source, mut runtime) = setup(true, graph.clone());
+    runtime.approve().unwrap();
+    let jobs = runtime.jobs().unwrap();
+    let first = jobs.iter().find(|job| job.execution.node == "first").unwrap();
+    let second = jobs.iter().find(|job| job.execution.node == "second").unwrap();
+    let first_head = "1111111111111111111111111111111111111111".to_string();
+    let second_head = "2222222222222222222222222222222222222222".to_string();
+    runtime
+        .finish(&first.execution, Ok((first_head.clone(), "done".into())))
+        .unwrap();
+    runtime
+        .finish(&second.execution, Ok((second_head, "done".into())))
+        .unwrap();
+    // Only `first` has been published so far; `second` holds an unpublished private head.
+    runtime
+        .emit(EventKind::PublicationStarted {
+            repository: source.to_string_lossy().into(),
+            heads: vec![first_head.clone()],
+        })
+        .unwrap();
+    runtime
+        .emit(EventKind::PublicationCompleted { head: first_head })
+        .unwrap();
+    let published = runtime.published_node_ids();
+    assert!(published.contains(&"first".to_string()));
+    assert!(
+        !published.contains(&"second".to_string()),
+        "completed node with an unpublished private head must remain removable"
+    );
+    let drop_second = Graph {
+        original_goal: "multi-batch publish".into(),
+        nodes: vec![Node {
+            id: "first".into(),
+            task: "first".into(),
+        }],
+        edges: vec![],
+    };
+    runtime
+        .revise_graph(drop_second, PlanningSummary::default())
+        .unwrap();
+}

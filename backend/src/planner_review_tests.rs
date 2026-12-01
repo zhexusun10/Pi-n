@@ -1121,3 +1121,77 @@ emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'tex
         serde_json::to_value(&committed.graph).unwrap()
     );
 }
+
+#[test]
+fn failed_edit_graph_does_not_persist_planner_preview_progress() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = crate::fixture::repository(temp.path()).unwrap();
+    let script = temp.path().join("mock-pi-failed-edit.mjs");
+    fs::write(
+        &script,
+        r#"
+import fs from 'node:fs';
+let task = ''; for await (const chunk of process.stdin) task += chunk;
+if (process.env.PI_N_MODE !== 'planner') process.exit(0);
+const emit = value => console.log(JSON.stringify(value));
+emit({ type: 'tool_execution_start', toolCallId: 'bad-edit', toolName: 'edit_graph', args: { nodes: [{ id: 'one', task: '' }] } });
+emit({ type: 'tool_execution_end', toolCallId: 'bad-edit', toolName: 'edit_graph', isError: true, result: { content: [{ type: 'text', text: 'empty task' }], isError: true } });
+while (!fs.existsSync(process.cwd() + '/../release-failed-preview')) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+}
+fs.writeFileSync(process.env.PI_N_GRAPH_PATH, JSON.stringify({
+  originalGoal: 'Draft a topology',
+  nodes: [{ id: 'one', task: 'Do one' }],
+  edges: [],
+}));
+emit({ type: 'tool_execution_end', toolCallId: 'good-edit', toolName: 'edit_graph', isError: false });
+emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Ready' }] } });
+"#,
+    )
+    .unwrap();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(Runtime::open(&temp.path().join("runtime")).unwrap()),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: temp.path().join("unused.ts"),
+    });
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "repository": repo, "engine": "pi", "piCommand": "node", "piArgs": [script],
+        "model": "mock/draft", "thinkingLevel": "off", "maxParallel": 2,
+        "postTaskReview": false, "autoApprove": false
+    }))
+    .unwrap();
+    let worker_service = service.clone();
+    let worker = thread::spawn(move || {
+        plan_goal_internal(
+            "Draft a topology".into(),
+            config,
+            Some("graph"),
+            None,
+            None,
+            &worker_service,
+            |_| {},
+            |_| {},
+        )
+    });
+    // Wait for the failed edit_graph turn to start and record planning state.
+    let live = wait(&service, |state| state.phase == "planning");
+    thread::sleep(Duration::from_millis(120));
+    let during = service.runtime.lock().unwrap().state.clone();
+    assert_eq!(
+        during.preview_graph, None,
+        "a failed edit_graph must not persist PlannerPreviewProgress"
+    );
+    assert!(
+        !during
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::PlannerPreviewProgress { .. })),
+        "failed edit_graph must not emit preview progress event (run {})",
+        live.run_id
+    );
+    fs::write(temp.path().join("release-failed-preview"), "go").unwrap();
+    let committed = worker.join().unwrap().unwrap();
+    assert_eq!(committed.graph.nodes.len(), 1);
+}

@@ -453,3 +453,53 @@ export function applyPlannerEdgeEditsToState(prev: Snapshot, edits: readonly Pla
     plan: null,
   };
 }
+
+/**
+ * Apply one accepted edit_graph batch atomically in the exact order used by
+ * planner.ts: explicit edge deletions, node edits with incident-edge cascades,
+ * edge upserts, and acyclic redundant-edge pruning.
+ */
+export function applyPlannerGraphEditsToState(
+  prev: Snapshot,
+  nodeEdits: readonly PlannerNodeEdit[],
+  edgeEdits: readonly PlannerEdgeEdit[],
+): Snapshot {
+  if (nodeEdits.length === 0 && edgeEdits.length === 0) return prev;
+  let nextNodes = [...prev.graph.nodes];
+  let nextEdges = [...prev.graph.edges];
+  for (const edit of edgeEdits) {
+    if (edit.delete) {
+      nextEdges = nextEdges.filter(item => item.from !== edit.from || item.to !== edit.to);
+    }
+  }
+  for (const edit of nodeEdits) {
+    nextNodes = nextNodes.filter(item => item.id !== edit.id);
+    if (edit.delete) {
+      nextEdges = nextEdges.filter(e => e.from !== edit.id && e.to !== edit.id);
+    } else {
+      nextNodes.push({ id: edit.id, task: edit.task });
+    }
+  }
+  for (const edit of edgeEdits) {
+    if (!edit.delete) {
+      nextEdges = nextEdges.filter(item => item.from !== edit.from || item.to !== edit.to);
+      nextEdges.push({
+        from: edit.from,
+        to: edit.to,
+        feedback: edit.feedback,
+      });
+    }
+  }
+  if (edgeEdits.length > 0) {
+    nextEdges = pruneRedundantPreviewEdges(nextNodes, nextEdges);
+  }
+  return {
+    ...prev,
+    graph: {
+      ...prev.graph,
+      nodes: nextNodes,
+      edges: nextEdges,
+    },
+    plan: null,
+  };
+}

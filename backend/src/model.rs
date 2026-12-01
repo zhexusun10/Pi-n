@@ -1862,6 +1862,7 @@ impl Snapshot {
             let Some(node) = self.nodes.get_mut(name) else {
                 continue;
             };
+            let was_failed_or_blocked = matches!(node.status.as_str(), "failed" | "blocked");
             node.status = if matches!(node.status.as_str(), "waiting" | "failed" | "blocked") { "waiting" } else { "dirty" }.into();
             node.head = None;
             node.result = None;
@@ -1872,7 +1873,7 @@ impl Snapshot {
             node.continuation = false;
             node.source_direct_recovery = false;
             node.shared_workspace = false;
-            if node.status == "dirty" { node.revision += 1; }
+            if node.status == "dirty" || was_failed_or_blocked { node.revision += 1; }
         }
         if !self.approved {
             self.phase = if self.graph.nodes.is_empty() { "completed" } else { "awaiting_approval" }.into();

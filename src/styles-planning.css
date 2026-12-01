@@ -200,8 +200,10 @@
 
 .card-reveal.entering {
   /* Slower and gentler than the fade: a long layout push that snaps at the end
-     reads as a jump, which is exactly what this replaces. */
-  grid-template-rows: round(nearest, calc(var(--card-reveal-height) * var(--card-reveal-progress)), 1px);
+     reads as a jump, which is exactly what this replaces. Anchor to the final
+     height on the shared CSS/device-pixel step so rich text and cards above
+     stay on one device-pixel phase throughout the reveal at fractional DPI. */
+  grid-template-rows: calc(var(--card-reveal-height) - round(down, calc(var(--card-reveal-height) * (1 - var(--card-reveal-progress))), var(--card-reveal-step, 1px)));
   animation: transcript-card-reveal 0.34s cubic-bezier(0.25, 1, 0.5, 1) both;
 }
 
@@ -665,7 +667,7 @@
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-size: 13px;
-  line-height: 21px;
+  line-height: 20px;
   max-height: 420px;
   overflow-y: auto;
   overflow-anchor: none;
@@ -679,7 +681,7 @@
 
 .compacted-summary-content .compacted-markdown {
   font-size: 13px;
-  line-height: 21px;
+  line-height: 20px;
   color: var(--text-primary);
 }
 
@@ -908,7 +910,7 @@
 }
 
 .transcript-notice-body {
-  padding: 8px 14px 10px 33px;
+  padding: 9px 14px 10px 33px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -958,7 +960,7 @@
 .transcript-notice-note {
   margin: 0;
   font-size: 11.5px;
-  line-height: 17px;
+  line-height: 18px;
   color: var(--text-secondary);
 }
 
@@ -1117,7 +1119,7 @@ button.transcript-error-toggle {
 
 .transcript-error-details {
   border-top: 1px solid rgba(239, 68, 68, 0.16);
-  padding: 0 12px 8px;
+  padding: 0 12px 9px;
 }
 
 .transcript-error-detail {
@@ -1126,7 +1128,7 @@ button.transcript-error-toggle {
   color: var(--text-secondary);
   font-family: var(--font-mono, monospace);
   font-size: 12px;
-  line-height: 19px;
+  line-height: 20px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1356,15 +1358,17 @@ button.transcript-error-toggle {
 
 .tool-call-body {
   border-top: 1px solid var(--border-default);
-  padding: 10px 12px;
+  padding: 9px 12px 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  line-height: 18px;
   background: var(--bg-canvas);
 }
 
 .section-label {
   font-weight: 600;
+  line-height: 16px;
   text-transform: uppercase;
   letter-spacing: 0.4px;
   color: var(--text-primary);
@@ -1376,7 +1380,7 @@ button.transcript-error-toggle {
 .tool-result-code {
   font-family: var(--font-mono, monospace);
   font-size: 12px;
-  line-height: 19px;
+  line-height: 20px;
   background: #0f141c;
   color: #e2e8f0;
   padding: 8px 10px;
@@ -1891,7 +1895,7 @@ button.transcript-error-toggle {
 
 .markdown-content h4 {
   font-size: 1.03em;
-  line-height: 25px;
+  line-height: 24px;
 }
 
 .markdown-content ul,
@@ -2275,12 +2279,12 @@ button.transcript-error-toggle {
   text-align: left;
   color: var(--text-primary);
   font-size: 15px;
-  line-height: 27px;
+  line-height: 28px;
 }
 
 .transcript-message-bubble .markdown-content {
   font-size: 15px;
-  line-height: 27px;
+  line-height: 28px;
 }
 
 .transcript-row.text-row.user {

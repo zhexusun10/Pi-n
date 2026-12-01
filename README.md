@@ -2,10 +2,7 @@
   <img src="assets/icon-dots.svg" width="84" height="84" alt="Pi^n logo">
 </p>
 
-<h1 align="center">Pi<sup>n</sup></h1>
-
 <p align="center">
-  <strong>Direct with one pi. Compile into many.</strong><br>
   A local-first desktop AI coding workbench powered by <a href="https://github.com/earendil-works/pi">Pi</a>.<br>
   Cut 16X Harness Tax out of the box—code fast with one Pi, or compile into many running in parallel.
 </p>

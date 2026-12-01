@@ -1,4 +1,5 @@
 import { FOLLOW_LATEST_EVENT } from "./transcriptScroll";
+import { scrollPixelStep } from "./pixelQuantization";
 
 /** Animate the entire distance, without a pre-jump. Recompute the target on each
  * frame because virtualized rows and live output can change the bottom mid-flight. */
@@ -16,6 +17,7 @@ export function smoothScrollToLatest(element: HTMLElement, onComplete: () => voi
   let frame: number | null = null;
   let started: number | null = null;
   let previousEase = 0;
+  let carry = 0;
   let settledFrames = 0;
   let stopped = false;
   const stop = () => {
@@ -39,13 +41,29 @@ export function smoothScrollToLatest(element: HTMLElement, onComplete: () => voi
     previousEase = ease;
     const target = Math.max(0, element.scrollHeight - element.clientHeight);
     const remaining = target - element.scrollTop;
-    if (!reducedMotion && Math.abs(remaining) > 1) {
-      const stepDelta = remaining > 0
-        ? Math.max(1, Math.round(remaining * fraction))
-        : Math.min(-1, Math.round(remaining * fraction));
-      element.scrollTop += stepDelta;
+    const pixelStep = scrollPixelStep();
+    if (!reducedMotion && Math.abs(remaining) > pixelStep) {
+      carry += remaining * fraction;
+      const absRem = Math.abs(remaining);
+      const dir = Math.sign(remaining);
+      if (Math.sign(carry) !== dir) carry = remaining * fraction;
+      // Align onto `target - k * pixelStep` on the first active move, then step
+      // in exact multiples of `pixelStep` so rich text and card interiors keep
+      // one device-pixel phase without distorting slow ease-in frames.
+      const phaseOffset = absRem % pixelStep;
+      const neededFirst = phaseOffset > 0.001 ? phaseOffset : pixelStep;
+      if (Math.abs(carry) >= neededFirst || progress >= 1) {
+        const rawTake = Math.min(absRem, Math.max(neededFirst, Math.abs(carry)));
+        const remAfter = Math.max(0, Math.ceil((absRem - rawTake - 1e-4) / pixelStep) * pixelStep);
+        const take = Math.round(absRem - remAfter);
+        if (take > 0) {
+          element.scrollTop += dir * take;
+          carry -= dir * take;
+        }
+      }
       settledFrames = 0;
     } else {
+      carry = 0;
       element.scrollTop = target;
       settledFrames++;
     }

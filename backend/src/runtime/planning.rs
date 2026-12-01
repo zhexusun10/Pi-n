@@ -249,15 +249,6 @@ impl Runtime {
             return Err("A feedback edge requires a target node".into());
         }
         let mut graph = self.state.graph.clone();
-        if let (Some(from), Some(to)) = (&request.from, &request.to) {
-            if !request.feedback {
-                // Inserting into an existing direct dependency replaces that
-                // edge; otherwise it becomes redundant under compiler policy.
-                graph
-                    .edges
-                    .retain(|edge| edge.feedback || edge.from != *from || edge.to != *to);
-            }
-        }
         if let Some(from) = &request.from {
             graph.edges.push(Edge {
                 from: from.clone(),
@@ -273,6 +264,10 @@ impl Runtime {
             });
         }
         graph.nodes.push(request.node);
+        // Share the compiler's canonical transitive reduction so both direct
+        // edge splits and multi-hop indirect paths prune redundant dependencies
+        // instead of rejecting with E209.
+        crate::compiler::transitive_reduce(&mut graph);
         compile(&graph, true).map_err(|errors| {
             errors
                 .into_iter()
@@ -451,23 +446,33 @@ impl Runtime {
 
     /// Nodes whose workspace results have already been published to source in
     /// this Run. They may be reworked (task/input edits), never removed — even
-    /// while a rework is pending (`dirty`).
+    /// while a rework is pending (`dirty`). Completed nodes in a newer private
+    /// batch whose heads have not been delivered yet remain removable.
     pub(crate) fn published_node_ids(&self) -> Vec<String> {
         if self.state.published_head.is_none() {
             return Vec::new();
+        }
+        let mut published = BTreeSet::new();
+        for execution in &self.state.executions {
+            if execution
+                .after
+                .as_ref()
+                .is_some_and(|head| !head.is_empty() && self.state.published_heads.contains(head))
+            {
+                published.insert(execution.node.clone());
+                published.extend(execution.workspace_lineage.iter().cloned());
+                published.extend(self.dependency_ancestors(&execution.node));
+            }
         }
         self.state
             .nodes
             .iter()
             .filter(|(id, node)| {
-                node.status == "completed"
-                    || self.state.executions.iter().any(|execution| {
-                        (execution.node == **id
-                            || execution.workspace_lineage.iter().any(|member| member == *id))
-                            && execution.after.as_ref().is_some_and(|head| {
-                                !head.is_empty() && self.state.published_heads.contains(head)
-                            })
-                    })
+                published.contains(id.as_str())
+                    || (node.status == "completed"
+                        && node.head.as_ref().is_some_and(|head| {
+                            head.is_empty() || self.state.published_heads.contains(head)
+                        }))
             })
             .map(|(id, _)| id.clone())
             .collect()
@@ -521,8 +526,15 @@ impl Runtime {
             .executions
             .iter()
             .any(|execution| execution.status == "running" && affected.contains(&execution.node))
+            || self.state.mergers.iter().any(|merger| {
+                merger.status == "running"
+                    && merger
+                        .node
+                        .strip_prefix("merge:")
+                        .is_none_or(|node| affected.contains(node))
+            })
         {
-            return Err("Wait for affected running nodes before revising the graph".into());
+            return Err("Wait for affected running nodes or mergers before revising the graph".into());
         }
         // New consumers of changed nodes must also be invalidated; all others
         // retain their heads, revisions, execution history and worktrees.

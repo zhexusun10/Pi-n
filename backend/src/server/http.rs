@@ -273,6 +273,10 @@ pub(super) fn handle_http_request_with_options(
         return;
     }
     let url = request.url().split('?').next().unwrap_or("/").to_string();
+    if let Some(endpoint) = url.strip_prefix("/internal/planner/") {
+        handle_planner_rpc_request(request, endpoint, req_origin.is_some());
+        return;
+    }
     if let Some(command) = url.strip_prefix("/api/") {
         if command == "events" && request.method() == &tiny_http::Method::Get {
             let cross_site = request.headers().iter().any(|h| {
@@ -479,7 +483,8 @@ pub(super) fn handle_http_request_with_options(
                 let _producer_slot = producer_slot;
                 let tx_route = tx.clone();
                 let tx_plan = tx.clone();
-                let result = plan_goal_internal_with_options(
+                let tx_preview = tx.clone();
+                let result = plan_goal_internal_with_preview(
                     goal,
                     config,
                     plan_mode.as_deref(),
@@ -488,6 +493,14 @@ pub(super) fn handle_http_request_with_options(
                     &service_clone,
                     false,
                     continue_planning_id.as_deref(),
+                    Some(Arc::new(move |graph: &Graph| {
+                        send_sse_event(
+                            &tx_preview,
+                            "graph_preview",
+                            &serde_json::json!({ "graph": graph }),
+                            false,
+                        );
+                    })),
                     |run_id| {
                         send_sse_event(
                             &tx,

@@ -2,10 +2,7 @@
   <img src="assets/icon-dots.svg" width="84" height="84" alt="Pi^n 标志">
 </p>
 
-<h1 align="center">Pi<sup>n</sup></h1>
-
 <p align="center">
-  <strong>Direct with one pi. Compile into many.</strong><br>
   基于 <a href="https://github.com/earendil-works/pi">Pi</a> 打造的本地桌面端 AI 编程工作台。<br>
   省下 16X Harness Tax，开箱即用；从单 Pi 轻快编码，无缝扩展到多 Pi 并行交付。
 </p>

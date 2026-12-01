@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { observeElementResize } from "../services/sharedResizeObserver";
+import { scrollPixelStep } from "../services/pixelQuantization";
 
 /** Give a just-presented card its height progressively instead of in one frame.
  *
@@ -32,7 +33,9 @@ export function CardReveal({ animate, children }: { animate: boolean; children: 
       // recovers the exact vertical border thickness even while squashed to 0fr.
       const height = Math.round(child.scrollHeight + (child.offsetHeight - child.clientHeight));
       if (height > 0) {
+        const step = Math.max(1, Math.round(scrollPixelStep()));
         reveal.style.setProperty("--card-reveal-height", `${height}px`);
+        reveal.style.setProperty("--card-reveal-step", `${step}px`);
         reveal.dataset.revealMeasured = "true";
       }
     };
@@ -43,6 +46,7 @@ export function CardReveal({ animate, children }: { animate: boolean; children: 
     return () => {
       for (const unobserve of unsubscribers) unobserve();
       reveal.style.removeProperty("--card-reveal-height");
+      reveal.style.removeProperty("--card-reveal-step");
       delete reveal.dataset.revealMeasured;
     };
   }, [entering]);

@@ -860,3 +860,82 @@ test("expanding summaries with non-step-aligned error cards preserves device-pix
     assert.deepEqual(phaseErrors, [], `expected all visible cards to match settled device-pixel phase during expand: ${JSON.stringify(phaseErrors.slice(0, 6))}`);
   } finally { await context.close(); }
 });
+
+test("single tool-card expand and details disclosure keep rich text and sibling cards on one device-pixel phase at 150% DPI", async () => {
+  const { context, page } = await fixture(680, 1.5);
+  try {
+    await page.evaluate(() => {
+      window.changesAudit.setPlannerItems([
+        { id: "intro", type: "text", role: "assistant", status: "success", content: Array.from({ length: 8 }, (_, i) => `Intro paragraph ${i + 1} with rich text content.`).join("\n\n") },
+        { id: "t1", type: "tool_call", toolName: "bash", args: { command: "echo hello" }, result: "line 1\nline 2\nline 3", status: "success" },
+        { id: "t2", type: "tool_call", toolName: "read", args: { path: "src/App.tsx" }, result: "ok", status: "success" },
+        { id: "reply", type: "text", role: "assistant", status: "success", content: "Trailing rich text reply line one.\n\nTrailing rich text reply line two." },
+      ]);
+    });
+    await page.getByTestId("collapse-cards-trigger").click();
+    await page.waitForTimeout(450);
+
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+
+    // 1. Expand a single tool card and verify sibling card + trailing rich text stay on integer device-pixel deltas
+    const beforeCard = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll(".tool-call-card")];
+      const p = [...document.querySelectorAll(".markdown-content p")].at(-1);
+      return {
+        siblingTop: cards[1]?.getBoundingClientRect().top ?? null,
+        replyTop: p?.getBoundingClientRect().top ?? null,
+      };
+    });
+    await page.locator(".tool-call-header").first().click();
+    const cardFrames = [];
+    for (let i = 0; i < 20; i++) {
+      await page.clock.runFor(16);
+      cardFrames.push(await page.evaluate(() => {
+        const cards = [...document.querySelectorAll(".tool-call-card")];
+        const p = [...document.querySelectorAll(".markdown-content p")].at(-1);
+        return {
+          siblingTop: cards[1]?.getBoundingClientRect().top ?? null,
+          replyTop: p?.getBoundingClientRect().top ?? null,
+        };
+      }));
+    }
+    await page.clock.runFor(300);
+    const cardPhaseErrs = [];
+    for (let i = 0; i < cardFrames.length; i++) {
+      for (const key of ["siblingTop", "replyTop"]) {
+        if (beforeCard[key] === null || cardFrames[i][key] === null) continue;
+        const devDelta = (cardFrames[i][key] - beforeCard[key]) * 1.5;
+        if (Math.abs(devDelta - Math.round(devDelta)) > 0.05) {
+          cardPhaseErrs.push({ i, key, before: beforeCard[key], cur: cardFrames[i][key], devDelta });
+        }
+      }
+    }
+    assert.deepEqual(cardPhaseErrs, [], `single-card expand should stay on integer device-pixel grid at 1.5x: ${JSON.stringify(cardPhaseErrs.slice(0, 6))}`);
+
+    // 2. Open workspace details disclosure and verify rich text stays on integer device-pixel deltas
+    const beforeDetails = await page.evaluate(() => {
+      const p = [...document.querySelectorAll(".markdown-content p")].at(-1);
+      return p?.getBoundingClientRect().top ?? null;
+    });
+    await page.locator(".workspace-details-trigger").first().click();
+    const detailFrames = [];
+    for (let i = 0; i < 22; i++) {
+      await page.clock.runFor(16);
+      detailFrames.push(await page.evaluate(() => {
+        const p = [...document.querySelectorAll(".markdown-content p")].at(-1);
+        return p?.getBoundingClientRect().top ?? null;
+      }));
+    }
+    await page.clock.runFor(300);
+    const detailPhaseErrs = [];
+    for (let i = 0; i < detailFrames.length; i++) {
+      if (beforeDetails === null || detailFrames[i] === null) continue;
+      const devDelta = (detailFrames[i] - beforeDetails) * 1.5;
+      if (Math.abs(devDelta - Math.round(devDelta)) > 0.05) {
+        detailPhaseErrs.push({ i, before: beforeDetails, cur: detailFrames[i], devDelta });
+      }
+    }
+    assert.deepEqual(detailPhaseErrs, [], `details disclosure should stay on integer device-pixel grid at 1.5x: ${JSON.stringify(detailPhaseErrs.slice(0, 6))}`);
+  } finally { await context.close(); }
+});

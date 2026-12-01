@@ -30,6 +30,7 @@ mod driver;
 mod graph_config;
 mod http;
 mod planner_context;
+mod planner_rpc;
 mod planning_history;
 mod planning_metrics;
 mod planning_preflight;
@@ -58,6 +59,7 @@ use driver::*;
 use graph_config::*;
 use http::*;
 use planner_context::*;
+use planner_rpc::*;
 use planning_history::*;
 use planning_metrics::*;
 use planning_preflight::*;
@@ -773,6 +775,9 @@ fn load_run(run_id: String, service: &Arc<Service>) -> Result<Snapshot, String> 
     }
     let (snapshot, root, fence) = {
         let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
+            return Err("Wait for the current operation to finish before switching runs".into());
+        }
         #[cfg(not(feature = "fixture"))]
         crate::engine::invalidate_warm_node();
         let snapshot = runtime.load_run(&run_id)?;
@@ -1832,6 +1837,7 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
     let server =
         Arc::new(Server::http(("127.0.0.1", requested_port)).map_err(|error| error.to_string())?);
     let bound_port = bound_server_port(&server)?;
+    let _bound_port_guard = BoundPortGuard::set(bound_port);
     // Hold macOS sleep/screen-saver assertions only after this backend owns its
     // port, so a failed second launch cannot keep the host awake.
     crate::keep_awake::install();

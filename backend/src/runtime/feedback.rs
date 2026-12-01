@@ -177,11 +177,14 @@ impl Runtime {
             }
             return Ok(());
         }
-        // Only already-dispatched work can hold this barrier; waiting future
-        // senders are not batch members and must not deadlock the repair.
-        if batch
-            .iter()
-            .any(|candidate| self.feedback_source_busy(&candidate.from))
+        // Only already-dispatched work can hold this barrier when a verdict
+        // will actually invalidate its scope. Pure acceptances and exhausted
+        // verdicts invalidate nothing and must resolve immediately rather than
+        // blocking ready descendants behind unrelated running siblings.
+        if !doomed.is_empty()
+            && batch
+                .iter()
+                .any(|candidate| self.feedback_source_busy(&candidate.from))
         {
             return Ok(());
         }

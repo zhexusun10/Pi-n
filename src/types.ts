@@ -354,10 +354,11 @@ export interface ChatMessage {
 }
 
 export interface PlanStreamEvent {
-  type: "run_started" | "route_decision" | "planner" | "complete" | "error";
+  type: "run_started" | "route_decision" | "graph_preview" | "planner" | "complete" | "error";
   runId?: string;
   raw?: string;
   event?: any;
+  graph?: Graph;
   planType?: "serial" | "graph";
   snapshot?: Snapshot;
   error?: string;

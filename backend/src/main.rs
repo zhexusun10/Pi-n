@@ -51,65 +51,14 @@ fn main() {
                         .collect()
                 })
                 .unwrap_or_default();
-            Ok(
-                match pi_n::compiler::compile(
-                    &graph,
-                    value["finalCheck"].as_bool().unwrap_or(true),
-                ) {
-                    Ok(mut plan) => {
-                        let diagnostics =
-                            pi_n::compiler::unremovable_node_diagnostics(&graph, &unremovable);
-                        if diagnostics.is_empty() {
-                            let mut mutation_warnings = previous.as_ref()
-                                .map(|before| pi_n::compiler::changed_advisories(before, &graph));
-                            let mut revision_impact = None;
-                            if let Some(revision) = revision {
-                                let (updated_tasks, original_tasks) = revision.invalidated_completed_by_task(&graph);
-                                let count = updated_tasks.len() + original_tasks.len();
-                                if count > 0 {
-                                    revision_impact = Some(serde_json::json!({ "rerunCount": count }));
-                                    let noun = if count == 1 { "node" } else { "nodes" };
-                                    let groups = [
-                                        ("Tasks changed; rerun these nodes with their updated tasks", updated_tasks),
-                                        ("Graph changes affect these nodes; after their dependencies complete, they will rerun their original tasks using the latest workspace, incorporating workspaces passed down by their dependencies", original_tasks),
-                                    ]
-                                    .into_iter()
-                                    .filter(|(_, nodes)| !nodes.is_empty())
-                                    .map(|(reason, nodes)| {
-                                        let nodes = nodes.iter()
-                                            .map(|id| format!("{id:?}"))
-                                            .collect::<Vec<_>>().join("\n- ");
-                                        format!("{reason}:\n- {nodes}")
-                                    })
-                                    .collect::<Vec<_>>().join("\n\n");
-                                    let message = format!(
-                                        "Current draft will invalidate and rerun {count} completed {noun} since:\n{groups}"
-                                    );
-                                    plan.warnings.push(format!("W304: {message}"));
-                                    if let Some(warnings) = &mut mutation_warnings {
-                                        warnings.insert(0, pi_n::compiler::Diagnostic {
-                                            code: "W304".into(),
-                                            message,
-                                            dependency_path: None,
-                                        });
-                                    }
-                                }
-                            }
-                            let mut output = serde_json::json!({ "plan": plan, "diagnostics": [] });
-                            if let Some(warnings) = mutation_warnings {
-                                output["mutationWarnings"] = serde_json::json!(warnings);
-                            }
-                            if let Some(impact) = revision_impact {
-                                output["revisionImpact"] = impact;
-                            }
-                            output
-                        } else {
-                            serde_json::json!({ "diagnostics": diagnostics })
-                        }
-                    }
-                    Err(diagnostics) => serde_json::json!({ "diagnostics": diagnostics }),
-                },
-            )
+            let output = pi_n::compiler::compile_with_context(
+                &graph,
+                previous.as_ref(),
+                value["finalCheck"].as_bool().unwrap_or(true),
+                &unremovable,
+                revision.as_ref(),
+            );
+            serde_json::to_value(output)
         });
         println!("{}", result.unwrap_or_else(|error| serde_json::json!({ "diagnostics": [{ "code": "E000", "message": error.to_string() }] })));
         return;

@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useReducedMotion } from "motion/react";
 import { TRANSCRIPT_SCROLL_ADJUSTED_EVENT } from "../services/transcriptScroll";
+import { quantizeTransitionStep, scrollPixelStep } from "../services/pixelQuantization";
 import {
   AlertCircle,
   ChevronDown,
@@ -154,37 +155,6 @@ const TAIL_ROOM = "--cards-transition-tail-room";
 const SHADOW_CLIP_PAD_PX = 16;
 const COLLAPSE_SLIT_FADE_PX = 16;
 let activeTransitionAnchor: CardsTransitionAnchor | null = null;
-
-// Quantize a monotonic travel delta onto multiples of `step` (both integer CSS
-// pixels and integer device pixels) without ever overshooting `delta`. During
-// collapse (`collapsing = true`), anchor to the starting phase so visible cards
-// shrink without shifting their glyphs and allow reaching `delta` smoothly so
-// tracks never linger on a 1px slit. During expand (`collapsing = false`),
-// anchor to the final endpoint (`delta - k * step`) so every visible frame
-// matches the settled device-pixel phase instead of absorbing `delta % step` on
-// the final frame (which flips subpixel alignment inside every card).
-function quantizeStep(delta: number, eased: number, step: number, allowEndpoint = false): number {
-  if (eased <= 0 || delta === 0) return 0;
-  if (eased >= 1) return delta;
-  const abs = Math.abs(delta);
-  const maxSteps = Math.max(0, Math.floor((abs + (allowEndpoint ? 1e-4 : -1e-4)) / step));
-  const steps = Math.min(maxSteps, Math.round((abs * eased) / step));
-  return Math.sign(delta) * steps * step;
-}
-
-function quantizeTargetStep(delta: number, eased: number, step: number): number {
-  if (eased <= 0 || delta === 0) return 0;
-  if (eased >= 1) return delta;
-  const abs = Math.abs(delta);
-  const maxRemSteps = Math.floor((abs + 1e-4) / step);
-  if (maxRemSteps <= 0) return delta;
-  const remSteps = Math.min(maxRemSteps, Math.max(1, Math.round((abs * (1 - eased)) / step)));
-  return Math.sign(delta) * (abs - remSteps * step);
-}
-
-function quantizeTransitionStep(delta: number, eased: number, step: number, collapsing: boolean): number {
-  return collapsing ? quantizeStep(delta, eased, step, true) : quantizeTargetStep(delta, eased, step);
-}
 
 function noticeGapTarget(root: HTMLElement): HTMLElement {
   return root.parentElement?.hasAttribute("data-transcript-id") ? root.parentElement : root;
@@ -414,17 +384,6 @@ function applyRowAt(
   }
 
   writeRowHeights(row, nextH, nextB);
-}
-
-// scrollHeight is reported in whole CSS pixels, while a desktop WebView
-// scrolls in device pixels. Use edges representable on both grids (e.g.
-// 2 CSS pixels at 150%, 4 at 125%) so scroll and track deltas agree.
-function scrollPixelStep() {
-  const scale = window.devicePixelRatio || 1;
-  for (let css = 1; css <= 16; css++) {
-    if (Math.abs(css * scale - Math.round(css * scale)) < 0.00001) return css;
-  }
-  return 1 / scale;
 }
 
 function clippedBodyHeight(fullHeight: number, limit: number) {
@@ -1104,7 +1063,7 @@ function tickCardsTransition(now: number) {
     if (anchor) anchor.targetScroll = null;
     const overflows = Boolean(anchor?.pinToBottom && (anchor.scroller.scrollHeight > anchor.scroller.clientHeight || anchor.tailRoom > 0));
     for (const row of rows) {
-      applyRowAt(row, eased, undefined, overflows, step);
+      applyRowAt(row, eased, undefined, overflows || row.bottomAlign, step);
     }
   }
   syncTransitionAnchorScroll(false);

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { calculateWorkspaceDetailsScrollDelta } from "../services/conversationScroll";
+import { quantizeTransitionStep, scrollPixelStep } from "../services/pixelQuantization";
 
 /** The composer overlays the scroller instead of taking space in its layout.
  * Reveal content against its actual top edge, including multiline drafts,
@@ -108,7 +109,7 @@ export const AnimatedDisclosure: React.FC<AnimatedDisclosureProps> = ({
       }
       const targetAnchorTop = startAnchorTop - appliedScroll;
       const correction = anchor.getBoundingClientRect().top - targetAnchorTop;
-      if (Math.abs(correction) >= 0.5) container.scrollTop += Math.round(correction);
+      if (Math.abs(correction) > 0.5) container.scrollTop += Math.round(correction);
     };
     interruptedRef.current = false;
 
@@ -131,12 +132,15 @@ export const AnimatedDisclosure: React.FC<AnimatedDisclosureProps> = ({
       followBottom = following && futureAnchorTop >= visibleTop;
       // The changes list is a disclosure nested beside the session-details
       // trigger; keep that enclosing trigger row visible, not just the list's
-      // own top edge.
-      scrollDelta = followBottom ? 0 : calculateWorkspaceDetailsScrollDelta(
+      // own top edge. Round up onto the CSS/device-pixel grid so non-bottom
+      // opens never park scrollTop on an odd phase.
+      const step = scrollPixelStep();
+      const rawScrollDelta = followBottom ? 0 : calculateWorkspaceDetailsScrollDelta(
         open, startHeight, targetHeight,
         anchor.getBoundingClientRect().top, panel.getBoundingClientRect().bottom,
         visibleTop, visibleBottom,
       );
+      scrollDelta = rawScrollDelta > 0 ? Math.ceil(rawScrollDelta / step) * step : 0;
       if (!followBottom) {
         onBeforeToggleRef.current?.();
         container.dataset.transcriptDisclosureAnimating = "true";
@@ -177,15 +181,14 @@ export const AnimatedDisclosure: React.FC<AnimatedDisclosureProps> = ({
       const progress = Math.min(1, Math.max(0, (now - startTime) / duration));
       // ease-out cubic
       const ease = 1 - Math.pow(1 - progress, 3);
-      // Quantize to integer pixels so siblings below the disclosure (such as
-      // the node error/paused banner) never jitter against integer scrollHeight
-      // and scrollTop clamping on expand or collapse.
-      const nextHeight = Math.round(startHeight + heightDelta * ease);
+      // Quantize onto the shared CSS/device-pixel grid so rich text and card
+      // interiors above/below the disclosure never flip subpixel phase on every
+      // frame at fractional desktop display scaling (e.g. 125% / 150%).
+      const step = scrollPixelStep();
+      const nextHeight = Math.max(0, Math.round(startHeight + quantizeTransitionStep(heightDelta, ease, step, !open)));
       animator.style.height = `${nextHeight}px`;
       animator.style.opacity = `${startOpacity + (targetOpacity - startOpacity) * ease}`;
-      appliedScroll = heightDelta > 0
-        ? Math.round(scrollDelta * (nextHeight - startHeight) / heightDelta)
-        : Math.round(scrollDelta * ease);
+      appliedScroll = Math.round(quantizeTransitionStep(scrollDelta, ease, step, !open));
       followAnchor();
       if (progress < 1) {
         rafIdRef.current = requestAnimationFrame(tick);

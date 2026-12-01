@@ -304,6 +304,8 @@ export const runtimeService = {
             onEvent({ type: "run_started", runId: dataObj.runId });
           } else if (eventType === "route_decision") {
             onEvent({ type: "route_decision", planType: dataObj.planType });
+          } else if (eventType === "graph_preview") {
+            onEvent({ type: "graph_preview", graph: dataObj.graph });
           } else if (eventType === "planner") {
             onEvent({ type: "planner", raw: dataObj.raw, event: dataObj.event });
           } else if (eventType === "error") {
