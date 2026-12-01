@@ -342,8 +342,10 @@ impl Project {
             let home = crate::workspace_state::process_root(root)
                 .unwrap()
                 .join(".agent-home/.cargo");
-            // Explicit project setup, not a runtime fallback. Build before the
-            // seal, never mutate a sealed view just to validate its executable.
+            // Explicit project setup, not a runtime fallback. Gitignored Cargo
+            // `target/` outputs are excluded from workspace snapshots, so each
+            // freshly prepared private slot builds its own binary without
+            // mutating sealed project entries.
             output(
                 private_command(cargo, root)
                     .args(["build", "--offline", "--quiet"])
@@ -841,6 +843,7 @@ fn environment_project_baseline() {
                 "setup":"direct installed Cargo plus explicit RUSTC/RUSTDOC; private HOME/CARGO_HOME and target; no home copy or automatic fallback"});
             }
             if matches!(project, Project::Cargo { .. }) {
+                assert!(!node.join("target").exists());
                 timed(&mut times, "explicitPrivateBuild", || {
                     project.build_private(&node)
                 });
@@ -880,6 +883,10 @@ fn environment_project_baseline() {
             });
             let after_concurrent = resources();
             for (path, head, _) in &branches {
+                if matches!(project, Project::Cargo { .. }) {
+                    assert!(!path.join("target").exists());
+                    project.build_private(path);
+                }
                 assert_eq!(project.run(path, true)["value"], "node-patch");
                 verify_result(path, &source, head).unwrap();
             }
@@ -888,6 +895,10 @@ fn environment_project_baseline() {
             timed(&mut times, "mergePrepare", || {
                 workspace::prepare(&source, &joined, &base, &parents).unwrap()
             });
+            if matches!(project, Project::Cargo { .. }) {
+                assert!(!joined.join("target").exists());
+                project.build_private(&joined);
+            }
             assert_eq!(project.run(&joined, true)["value"], "node-patch");
             let rebuild = if matches!(project, Project::Python { .. }) {
                 let evidence = timed(&mut times, "explicitOfflineRebuild", || {
@@ -919,6 +930,10 @@ fn environment_project_baseline() {
             timed(&mut times, "immutableSnapshotReconstruction", || {
                 workspace::prepare(&source, &recovered, &base, &parents).unwrap()
             });
+            if matches!(project, Project::Cargo { .. }) {
+                assert!(!recovered.join("target").exists());
+                project.build_private(&recovered);
+            }
             assert_eq!(project.run(&recovered, true)["value"], "node-patch");
             assert_eq!(
                 workspace::project_git(&source, &["rev-parse", "HEAD"]).unwrap(),

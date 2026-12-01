@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Update the scheduled/manual `cargo` project baseline probe (`environment_project_baseline`) to assert that gitignored `target/` outputs are excluded from workspace snapshots and rebuild each freshly prepared private slot (`node`, concurrent branches, `joined`, and `recovered`) before executing its binary (`backend/src/workspace_view/environment_probe.rs`).
+
 ## [2.0.15] - 2026-12-02
 
 ### Changed
