@@ -171,13 +171,17 @@ export function launcherScripts(platform, version) {
   return { files: { 'start.sh': sh, 'START-HERE.md': startHere }, executableScripts: ['start.sh'] };
 }
 
-export function releaseExecutable(platform, env = process.env) {
+export function releaseExecutable(platform, env = process.env, rustTarget = '') {
   const target = env.CARGO_TARGET_DIR ? resolve(env.CARGO_TARGET_DIR) : join(root, 'backend/target');
-  return join(target, 'release', platform === 'windows' ? 'pi-n.exe' : 'pi-n');
+  const binary = platform === 'windows' ? 'pi-n.exe' : 'pi-n';
+  return rustTarget ? join(target, rustTarget, 'release', binary) : join(target, 'release', binary);
 }
 
-export function packageRelease(platform, arch, artifact) {
-  if (platform !== host || arch !== process.arch || !artifact) {
+export function packageRelease(platform, arch, artifact, options = {}) {
+  const rustTarget = typeof options.rustTarget === 'string' ? options.rustTarget.trim() : '';
+  const macosCrossArch = platform === 'macos' && host === 'macos'
+    && (arch === 'arm64' || arch === 'x64') && rustTarget.length > 0;
+  if (platform !== host || (arch !== process.arch && !macosCrossArch) || !artifact) {
     throw new Error(`Package target must match host ${host}-${process.arch}`);
   }
   const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
@@ -192,7 +196,15 @@ export function packageRelease(platform, arch, artifact) {
     }).trim();
     renameSync(runtime, destination);
     const executable = platform === 'windows' ? 'pi-n.exe' : 'pi-n';
-    cpSync(releaseExecutable(platform), join(destination, executable));
+    const executablePath = join(destination, executable);
+    cpSync(releaseExecutable(platform, process.env, rustTarget), executablePath);
+    if (macosCrossArch && arch !== process.arch) {
+      const lipo = execFileSync('lipo', ['-info', executablePath], { encoding: 'utf8' }).trim();
+      const expectedArch = arch === 'arm64' ? 'arm64' : 'x86_64';
+      if (!lipo.includes(expectedArch)) {
+        throw new Error(`Packaged macOS binary does not match ${expectedArch}: ${lipo}`);
+      }
+    }
     cpSync(join(root, 'dist'), join(destination, 'dist'), { recursive: true });
     for (const file of ['README.md', 'LICENSE', 'SECURITY.md']) cpSync(join(root, file), join(destination, file));
     const { files, executableScripts } = launcherScripts(platform, version);
@@ -222,9 +234,19 @@ export function packageRelease(platform, arch, artifact) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
-  const [platform, arch, artifact] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  let rustTarget = '';
+  const positional = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--target' && args[i + 1]) {
+      rustTarget = args[++i];
+    } else {
+      positional.push(args[i]);
+    }
+  }
+  const [platform, arch, artifact] = positional;
   try {
-    packageRelease(platform, arch, artifact);
+    packageRelease(platform, arch, artifact, { rustTarget });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

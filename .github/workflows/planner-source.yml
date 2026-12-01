@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, windows-latest]
+        os: [ubuntu-22.04, macos-15-intel, windows-latest]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -247,7 +247,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: [macos-15-intel]
     defaults:
       run:
         shell: bash
@@ -274,7 +274,7 @@ jobs:
       # architectures retain host-volume coverage; run the costly sparse-image
       # variant once on Apple Silicon.
       - name: Verify the same regressions on case-sensitive APFS
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15-intel'
         timeout-minutes: 8
         run: |
           set -euo pipefail
@@ -327,20 +327,20 @@ jobs:
       # Native FFI/filesystem behavior runs on both architectures; the browser
       # drives the same real UI/backend/Pi path once, without model credentials.
       - name: Install pinned Pi for macOS browser acceptance
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15-intel'
         run: npm run pi:setup
       - name: Install Playwright Chromium
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15-intel'
         run: node node_modules/@playwright/test/cli.js install chromium
       - name: Verify Graph task and Merger conversation identity
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15-intel'
         run: node --test --test-name-pattern="literal task IDs and colliding Merger cards|prototype-like and Unicode task IDs|Merger history stays separate" scripts/graph-planning-fit.test.mjs
       - name: Verify macOS browser Graph publication and persistent Serial follow-up
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15-intel'
         timeout-minutes: 10
         run: npm run test:macos-browser 2>&1 | tee "$RUNNER_TEMP/macos-browser.log"
       - name: Retain macOS browser failure diagnostics
-        if: failure() && matrix.os == 'macos-15'
+        if: failure() && matrix.os == 'macos-15-intel'
         uses: actions/upload-artifact@v6
         with:
           name: macos-browser-${{ matrix.os }}

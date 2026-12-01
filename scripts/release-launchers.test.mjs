@@ -79,6 +79,7 @@ test('in-package guide covers prerequisites, start, data and troubleshooting per
 
 test('packaging locates release binaries in default or isolated Cargo targets', () => {
   assert.equal(releaseExecutable('macos', {}), join(root, 'backend/target/release/pi-n'));
+  assert.equal(releaseExecutable('macos', {}, 'aarch64-apple-darwin'), join(root, 'backend/target/aarch64-apple-darwin/release/pi-n'));
   assert.equal(releaseExecutable('linux', { CARGO_TARGET_DIR: 'isolated-target' }), resolve('isolated-target/release/pi-n'));
   assert.equal(releaseExecutable('windows', { CARGO_TARGET_DIR: 'isolated-target' }), resolve('isolated-target/release/pi-n.exe'));
 });

@@ -21,10 +21,11 @@ jobs:
             platform: linux
             arch: x64
             artifact: pi-n-linux-x64.tar.gz
-          - os: macos-15
+          - os: macos-15-intel
             platform: macos
             arch: arm64
             artifact: pi-n-macos-arm64.tar.gz
+            rust_target: aarch64-apple-darwin
           - os: macos-15-intel
             platform: macos
             arch: x64
@@ -44,6 +45,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ matrix.platform == 'windows' && 'stable-x86_64-pc-windows-msvc' || 'stable' }}
+          targets: ${{ matrix.rust_target }}
       - name: Install Linux dependencies
         if: matrix.platform == 'linux'
         run: |
@@ -60,9 +62,9 @@ jobs:
       - name: Build frontend
         run: npm run build
       - name: Build release binary
-        run: cargo build --release --manifest-path backend/Cargo.toml --bin pi-n
+        run: cargo build --release --manifest-path backend/Cargo.toml --bin pi-n ${{ matrix.rust_target && format('--target {0}', matrix.rust_target) || '' }}
       - name: Create relocatable distribution
-        run: node scripts/package-release.mjs ${{ matrix.platform }} ${{ matrix.arch }} ${{ matrix.artifact }}
+        run: node scripts/package-release.mjs ${{ matrix.platform }} ${{ matrix.arch }} ${{ matrix.artifact }} ${{ matrix.rust_target && format('--target {0}', matrix.rust_target) || '' }}
       - name: Smoke-test extracted archive outside the checkout
         run: node scripts/smoke-release.mjs ${{ matrix.artifact }} ${{ matrix.platform }} ${{ matrix.arch }}
       - name: Generate checksum
@@ -83,13 +85,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          - os: macos-26-intel
             platform: macos
             target: macos-arm64
-          - os: macos-26
+            rust_target: aarch64-apple-darwin
+          - os: macos-26-intel
             platform: macos
             target: macos-x64
-            rust_target: x86_64-apple-darwin
           - os: windows-latest
             platform: windows
             target: windows-x64

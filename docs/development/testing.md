@@ -129,6 +129,6 @@ Native suites require the real [platform boundary](../architecture/filesystem-is
 [planner-source.yml](../../.github/workflows/planner-source.yml), [release.yml](../../.github/workflows/release.yml), and [security-audit.yml](../../.github/workflows/security-audit.yml) own CI coverage:
 
 - **Linux** runs host-neutral frontend and full Rust fixture suites on pushes, PRs, and weekly schedules.
-- **macOS** runs the full fixture suite on PRs/schedules, plus `test:filesystem` (Apple Silicon, Intel, and case-sensitive APFS) and `test:macos-browser` on ARM.
+- **macOS** runs the full fixture suite on PRs/schedules, plus `test:filesystem` (host volume and case-sensitive APFS) and `test:macos-browser` on `macos-15-intel`.
 - **Windows** runs focused native checks (PTY/ConPTY lifecycle, ACL/path checks, `rooted_` recovery, and runtime-evidence checks) rather than repeating host-neutral suites.
 - Weekly/manual runs also publish the model-free [dependency-cost report](environment-baselines.md).

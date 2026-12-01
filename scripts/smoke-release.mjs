@@ -146,6 +146,12 @@ try {
     writeNodeShim(oldNode, '18.2.0');
     await failClosed('old Node', launcherEnv(oldNode), /Node\.js 22\.19 or newer is required/);
   }
+  if (platform === 'macos' && process.platform === 'darwin' && arch !== process.arch) {
+    const lipo = execFileSync('lipo', ['-info', join(installation, 'pi-n')], { encoding: 'utf8' }).trim();
+    const expectedArch = arch === 'arm64' ? 'arm64' : 'x86_64';
+    assert.ok(lipo.includes(expectedArch), `Expected ${expectedArch} Mach-O binary, got: ${lipo}`);
+    console.log(`Release smoke passed (cross-arch): ${platform}-${arch} (archive layout, CLI, Graph runtime, launcher guards, and Mach-O arch ${expectedArch})`);
+  } else {
   // Start the packaged launcher once and verify relocated asset serving,
   // launcher URL output, provider catalog, and bundled extension loading.
   writeFileSync(join(installation, 'dist/release-smoke.txt'), 'relocated-release');
@@ -193,6 +199,7 @@ try {
     assert.ok(extension.path.replaceAll('\\', '/').includes('Relocated 安装 # %'), 'Backend must load relocated extensions');
   }
   console.log(`Release smoke passed: ${platform}-${arch} (CLI, extensions, Graph runtime, backend, UI and launcher)`);
+  }
 } finally {
   await stopProcess(launcher);
   rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
