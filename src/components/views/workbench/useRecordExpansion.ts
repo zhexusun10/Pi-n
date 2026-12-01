@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Execution } from "../../../types";
 import { type ConversationExecution } from "../../../services/conversationBranch";
 import { calculateExpandedCardScrollDelta } from "../../../services/conversationScroll";
 import { scrollPixelStep } from "../../../services/pixelQuantization";
+import { TRANSCRIPT_SCROLL_ADJUSTED_EVENT } from "../../../services/transcriptScroll";
 import { CARDS_TRANSITION_MAX_DURATION_MS } from "../../ActivitySummaryRow";
 import { getConversationViewport } from "../../AnimatedDisclosure";
+import { COLLAPSIBLE_BODY_FRAME_EVENT } from "../../CollapsibleCardBody";
 
 function isDefaultAttemptExpanded(execution: Execution, latestId: string | undefined): boolean {
   return execution.id === latestId || execution.status === "running" ||
@@ -37,6 +39,11 @@ export function useRecordExpansion({
 }: RecordExpansionOptions) {
   const [collapsedAttemptIds, setCollapsedAttemptIds] = useState<Set<string>>(new Set());
   const [openedAttemptIds, setOpenedAttemptIds] = useState<ReadonlySet<string>>(() => new Set());
+  const cardFrameCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    cardFrameCleanupRef.current?.();
+    cardFrameCleanupRef.current = null;
+  }, []);
   useEffect(() => {
     setCollapsedAttemptIds(new Set());
     setOpenedAttemptIds(new Set());
@@ -60,6 +67,8 @@ export function useRecordExpansion({
     } else if (!followOutput) {
       setUserScrolledUp(true);
     }
+    cardFrameCleanupRef.current?.();
+    cardFrameCleanupRef.current = null;
     expandedCardObserverRef.current?.disconnect();
     expandedCardObserverRef.current = null;
     if (expandedCardTimerRef.current !== null) clearTimeout(expandedCardTimerRef.current);
@@ -102,8 +111,13 @@ export function useRecordExpansion({
           // Keep the newest expanded content visible, just like streaming output.
           // A user who scrolls up during the animation takes over immediately.
           if (shouldFollowOutput()) {
+            const prevTop = scroll.scrollTop;
             scroll.scrollTop = scroll.scrollHeight;
             lastScrollTopRef.current = scroll.scrollTop;
+            prevScrollHeightRef.current = scroll.scrollHeight;
+            if (scroll.scrollTop !== prevTop) {
+              scroll.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
+            }
           }
           return;
         }
@@ -136,8 +150,13 @@ export function useRecordExpansion({
         );
         if (liveDelta > 0.5) {
           const step = scrollPixelStep();
+          const prevTop = scroll.scrollTop;
           scroll.scrollTop += Math.ceil(liveDelta / step) * step;
           lastScrollTopRef.current = scroll.scrollTop;
+          prevScrollHeightRef.current = scroll.scrollHeight;
+          if (scroll.scrollTop !== prevTop) {
+            scroll.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
+          }
         }
       };
       const observer = new ResizeObserver(reveal);
@@ -146,9 +165,22 @@ export function useRecordExpansion({
       if (followOutput && scrollContent) observer.observe(scrollContent);
       const composer = chatScrollRef.current?.parentElement?.querySelector(".pane-bottom-chat");
       if (composer) observer.observe(composer);
+      const onCardBodyFrame = () => {
+        if (expandedCardObserverRef.current !== observer) {
+          card.removeEventListener(COLLAPSIBLE_BODY_FRAME_EVENT, onCardBodyFrame);
+          return;
+        }
+        reveal();
+      };
+      card.addEventListener(COLLAPSIBLE_BODY_FRAME_EVENT, onCardBodyFrame);
+      cardFrameCleanupRef.current = () => {
+        card.removeEventListener(COLLAPSIBLE_BODY_FRAME_EVENT, onCardBodyFrame);
+      };
       expandedCardObserverRef.current = observer;
       expandedCardTimerRef.current = setTimeout(() => {
         reveal();
+        card.removeEventListener(COLLAPSIBLE_BODY_FRAME_EVENT, onCardBodyFrame);
+        cardFrameCleanupRef.current = null;
         observer.disconnect();
         if (expandedCardObserverRef.current === observer) expandedCardObserverRef.current = null;
         expandedCardTimerRef.current = null;
@@ -161,19 +193,37 @@ export function useRecordExpansion({
       // observer the shrinking or streaming content can briefly jitter below
       // the last transcript row. A deliberate upward gesture still takes over.
       const scroll = chatScrollRef.current;
-      const observer = card && followOutput && scroll ? new ResizeObserver(() => {
+      const pinCollapseBottom = () => {
         const currentScroll = chatScrollRef.current;
         if (!currentScroll || !shouldFollowOutput()) return;
+        const prevTop = currentScroll.scrollTop;
         currentScroll.scrollTop = currentScroll.scrollHeight;
         lastScrollTopRef.current = currentScroll.scrollTop;
         prevScrollHeightRef.current = currentScroll.scrollHeight;
-      }) : null;
+        if (currentScroll.scrollTop !== prevTop) {
+          currentScroll.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
+        }
+      };
+      const observer = card && followOutput && scroll ? new ResizeObserver(pinCollapseBottom) : null;
       if (observer && card) {
         observer.observe(card);
         if (scroll?.firstElementChild) observer.observe(scroll.firstElementChild);
+        const onCardBodyFrame = () => {
+          if (expandedCardObserverRef.current !== observer) {
+            card.removeEventListener(COLLAPSIBLE_BODY_FRAME_EVENT, onCardBodyFrame);
+            return;
+          }
+          pinCollapseBottom();
+        };
+        card.addEventListener(COLLAPSIBLE_BODY_FRAME_EVENT, onCardBodyFrame);
+        cardFrameCleanupRef.current = () => {
+          card.removeEventListener(COLLAPSIBLE_BODY_FRAME_EVENT, onCardBodyFrame);
+        };
         expandedCardObserverRef.current = observer;
       }
       expandedCardTimerRef.current = setTimeout(() => {
+        cardFrameCleanupRef.current?.();
+        cardFrameCleanupRef.current = null;
         if (observer) {
           observer.disconnect();
           if (expandedCardObserverRef.current === observer) expandedCardObserverRef.current = null;

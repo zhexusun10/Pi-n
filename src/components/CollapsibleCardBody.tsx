@@ -3,6 +3,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useReducedMotion } from "motion/react";
 import { quantizeTransitionStep, scrollPixelStep } from "../services/pixelQuantization";
 
+/** Dispatched synchronously from `CollapsibleCardBody`'s rAF write so an active
+ * card-expansion scroll owner (`useRecordExpansion`) can pin `scrollTop` in the
+ * exact same frame before paint, preventing 1-frame downward bounce of the
+ * bottom session-details panel (`会话信息`) and footer. */
+export const COLLAPSIBLE_BODY_FRAME_EVENT = "pi-n:collapsible-body-frame";
+
 function easeOutCubic(t: number): number {
   const inv = 1 - t;
   return 1 - inv * inv * inv;
@@ -224,7 +230,8 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
       } else {
         nextHeight = Math.max(0, Math.round(animStartHeight + quantizeTransitionStep(targetHeight - animStartHeight, eased, step, !expanded)));
       }
-      if (nextHeight !== lastHeight) {
+      const heightChanged = nextHeight !== lastHeight;
+      if (heightChanged) {
         outer.style.height = `${nextHeight}px`;
         lastHeight = nextHeight;
       }
@@ -233,9 +240,16 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
         : Math.max(0, animStartOpacity * (1 - eased));
       outer.style.opacity = `${nextOpacity}`;
       lastOpacity = nextOpacity;
+      let marginChanged = false;
       if (collapseGap > 0) {
-        outer.style.marginTop = `${nextMarginTop}px`;
-        lastMarginTop = nextMarginTop;
+        marginChanged = nextMarginTop !== lastMarginTop;
+        if (marginChanged) {
+          outer.style.marginTop = `${nextMarginTop}px`;
+          lastMarginTop = nextMarginTop;
+        }
+      }
+      if (heightChanged || marginChanged) {
+        outer.dispatchEvent(new Event(COLLAPSIBLE_BODY_FRAME_EVENT, { bubbles: true }));
       }
 
       if (progress < 1) {
@@ -249,10 +263,12 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
         outer.style.overflow = "";
         outer.style.contain = "";
         outer.style.marginTop = "";
+        outer.dispatchEvent(new Event(COLLAPSIBLE_BODY_FRAME_EVENT, { bubbles: true }));
       } else {
         outer.style.height = "0px";
         outer.style.opacity = "0";
         if (collapseGap > 0) outer.style.marginTop = `${-collapseGap}px`;
+        outer.dispatchEvent(new Event(COLLAPSIBLE_BODY_FRAME_EVENT, { bubbles: true }));
         setRendered(false);
       }
     };

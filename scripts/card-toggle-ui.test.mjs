@@ -980,5 +980,24 @@ test("single tool-card and thinking-card expand plus details disclosure keep ric
       }
     }
     assert.deepEqual(detailPhaseErrs, [], `details disclosure should stay on integer device-pixel grid at 1.5x: ${JSON.stringify(detailPhaseErrs.slice(0, 6))}`);
+
+    // 4. With workspace details open, expanding and collapsing a single card must
+    // keep `.workspace-details` pinned in place on every single frame (no 1-frame downward bounce).
+    const detailsTopBeforeCard = await page.evaluate(() =>
+      document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? null,
+    );
+    await page.locator(".tool-call-header").nth(1).click();
+    const detailsDuringExpand = [];
+    for (let i = 0; i < 20; i++) {
+      await page.clock.runFor(16);
+      detailsDuringExpand.push(await page.evaluate(() =>
+        document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? null,
+      ));
+    }
+    await page.clock.runFor(300);
+    const detailsDrift = detailsDuringExpand
+      .map((top, i) => ({ i, top, expected: detailsTopBeforeCard }))
+      .filter(x => x.top !== null && x.expected !== null && Math.abs(x.top - x.expected) > 0.5);
+    assert.deepEqual(detailsDrift, [], `open workspace details must not bounce during single-card expand: ${JSON.stringify(detailsDrift.slice(0, 6))}`);
   } finally { await context.close(); }
 });
