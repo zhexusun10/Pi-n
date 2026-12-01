@@ -287,21 +287,31 @@ jobs:
             local result=$?
             trap - EXIT
             if [ "$attached" = 1 ]; then
-              # A partial detach can remove the mountpoint while APFS still
-              # holds the image device open. Retry that device with backoff.
-              local attempt
-              for attempt in 1 2 3 4 5; do
-                if ! diskutil info "$device" >/dev/null 2>&1 || hdiutil detach "$device" || hdiutil detach -force "$device"; then
+              # A partial detach can remove the mountpoint while APFS or macOS
+              # daemons (Spotlight/fseventsd) still hold the synthesized volume
+              # or backing image open. Force-unmount the volume first and retry
+              # detaching the device with backoff.
+              local attempt delay
+              for attempt in 1 2 3 4 5 6 7 8; do
+                if ! diskutil info "$device" >/dev/null 2>&1; then
                   attached=0
                   break
                 fi
-                if [ "$attempt" -lt 5 ]; then
-                  echo "::warning::APFS image $device is busy; retrying detach in ${attempt}s."
-                  sleep "$attempt"
+                diskutil unmount force "$volume" >/dev/null 2>&1 || true
+                diskutil unmountDisk force "$device" >/dev/null 2>&1 || true
+                if hdiutil detach "$device" || hdiutil detach -force "$device" || diskutil eject "$device" >/dev/null 2>&1; then
+                  attached=0
+                  break
+                fi
+                if [ "$attempt" -lt 8 ]; then
+                  delay=$(( attempt < 5 ? attempt : 5 ))
+                  echo "::warning::APFS image $device is busy; retrying detach in ${delay}s (attempt ${attempt}/8)."
+                  sleep "$delay"
                 fi
               done
               if [ "$attached" = 1 ] && diskutil info "$device" >/dev/null 2>&1; then
-                echo "::error::Could not detach temporary APFS image $device after 5 attempts."
+                echo "::error::Could not detach temporary APFS image $device after 8 attempts."
+                lsof +f -- "$volume" 2>/dev/null || true
                 hdiutil info || true
                 if [ "$result" -eq 0 ]; then
                   result=1
@@ -316,6 +326,11 @@ jobs:
           hdiutil attach -nobrowse -owners on -mountpoint "$volume" -plist "$image" > "$parent/attached.plist"
           attached=1
           device="$(/usr/libexec/PlistBuddy -c 'Print :system-entities:0:dev-entry' "$parent/attached.plist")"
+          # Keep Spotlight and FSEvents off the throwaway test volume so they do
+          # not hold open descriptors when detaching the APFS sparse image.
+          touch "$volume/.metadata_never_index" || true
+          mkdir -p "$volume/.fseventsd" && touch "$volume/.fseventsd/no_log" || true
+          mdutil -i off "$volume" >/dev/null 2>&1 || true
           mkdir "$volume/tmp"
           touch "$volume/tmp/CaseProbe"
           if [ -e "$volume/tmp/caseprobe" ]; then
