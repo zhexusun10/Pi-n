@@ -300,6 +300,78 @@ test("empty failed Planner composer resumes its own turn without adding a user m
   } finally { onPlanStream = undefined; await context.close(); }
 });
 
+test("follow-up in a planning_failed compile conversation stays in the same Run and graph mode", { timeout: 45_000 }, async () => {
+  const config = { repository: "/mock/planner-followup", model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3, autoApprove: false };
+  const summary = { planningId: "failed-e001-plan", runId: "planner-followup-run", planType: "graph", status: "failed",
+    goal: "Why did CI fail?", error: '[{"code":"E001","message":"Graph must contain at least one node"}]',
+    repository: config.repository, roles: { planner: { durationSeconds: 12 } }, createdAt: 1 };
+  const failed = { runId: summary.runId, config, planType: "graph", phase: "planning_failed", approved: false, paused: false,
+    planningId: summary.planningId, planning: summary, graph: { originalGoal: "Why did CI fail?", nodes: [], edges: [] },
+    nodes: {}, plan: null, executions: [],
+    events: [
+      { type: "planning_started", sequence: 1, timestamp: 1, goal: "Why did CI fail?", plan_type: "graph", planning: { ...summary, status: "running", error: null } },
+      { type: "planning_failed", sequence: 2, timestamp: 2, planning: summary },
+    ], base: "", feedbackCounts: {} };
+  const complete = { ...failed, phase: "awaiting_approval", planningId: "followup-plan",
+    planning: { ...summary, planningId: "followup-plan", goal: "Ignore macOS-15", status: "success", error: null, createdAt: 3 },
+    graph: { originalGoal: "Why did CI fail?", nodes: [{ id: "fix-ci", task: "Drop macOS-15" }], edges: [] },
+    nodes: { "fix-ci": { status: "waiting", revision: 0, instruction: "", error: null } },
+    events: [
+      ...failed.events,
+      { type: "planning_started", sequence: 3, timestamp: 3, goal: "Why did CI fail?", plan_type: "graph",
+        planning: { ...summary, planningId: "followup-plan", goal: "Ignore macOS-15", status: "running", error: null, createdAt: 3 } },
+      { type: "created", sequence: 4, timestamp: 4, planning_id: "followup-plan",
+        planning: { ...summary, planningId: "followup-plan", goal: "Ignore macOS-15", status: "success", error: null, createdAt: 3 } },
+    ] };
+  let body;
+  onPlanStream = (request, res) => {
+    body = request;
+    res.writeHead(200, { "Content-Type": "text/event-stream", Connection: "keep-alive" });
+    res.write(`event: run_started\ndata: ${JSON.stringify({ runId: failed.runId })}\n\n`);
+    res.write(`event: complete\ndata: ${JSON.stringify({ snapshot: complete })}\n\n`);
+    res.end();
+  };
+  const { context, page, errors } = await newPage(route => {
+    const command = new URL(route.request().url()).pathname.slice(5), request = route.request().postDataJSON();
+    if (command === "plan_goal_stream") return route.continue();
+    let result;
+    switch (command) {
+      case "bootstrap": result = { config, snapshot: failed, runs: [failed.runId], conversations: fixtureSummaries([failed]), repositoryInfo: { path: config.repository, name: "Followup", branch: "main", head: "", clean: true }, dataPath: "/mock" }; break;
+      case "get_file_changes": result = fixtureFileChanges(request); break;
+      case "extension_command": result = { instance: "standalone", commands: [] }; break;
+      case "snapshot": case "history": case "load_run": result = body ? complete : failed; break;
+      case "snapshot_if_changed": result = { version: body ? "complete" : "failed", snapshot: body ? complete : failed }; break;
+      case "repository_status": result = { repository: config.repository, valid: true, error: null }; break;
+      case "list_plannings": result = [summary]; break;
+      case "get_planning": result = summary; break;
+      case "list_files": result = { files: [] }; break;
+      case "list_skills": result = { skills: [] }; break;
+      case "provider_auth": result = { providers: [{ id: "test", name: "Test", configured: true, methods: [] }], models: [], warning: null }; break;
+      case "get_planning_output": result = { planningId: request.planningId, role: "planner", content: "", startOffset: 0, nextOffset: 0, totalBytes: 0, complete: true, running: false }; break;
+      default: result = {};
+    }
+    return route.fulfill({ json: { result } });
+  });
+  try {
+    // Even if the landing default mode was switched to serial, following up in a
+    // failed compile conversation must stay on the same Run in graph mode.
+    await page.addInitScript(() => localStorage.setItem("pi_n_plan_mode", "serial"));
+    await page.goto(origin, { waitUntil: "networkidle" });
+    await page.locator(`[data-run-id="${failed.runId}"]`).click();
+    const input = page.locator(".pane-bottom-chat textarea");
+    await input.waitFor();
+    await input.fill("Ignore macOS-15");
+    await input.press("Enter");
+    await page.locator('.task-node[data-node-id="fix-ci"]').waitFor();
+    assert.equal(body?.revisionRunId, failed.runId);
+    assert.equal(body?.continuePlanningId, undefined);
+    assert.equal(body?.mode, "graph");
+    assert.equal(body?.goal, "Ignore macOS-15");
+    assert.equal(await page.locator("[data-run-id]").count(), 1, "follow-up must not create a new conversation");
+    assert.deepEqual(errors, []);
+  } finally { onPlanStream = undefined; await context.close(); }
+});
+
 test("post-task review output starts after a divider instead of continuing the planned turn", { timeout: 45_000 }, async () => {
   const config = { repository: "/mock/review-divider", model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3,
     autoApprove: false, postTaskReview: true };

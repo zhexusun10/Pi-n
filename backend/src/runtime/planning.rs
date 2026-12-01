@@ -4,7 +4,7 @@ use super::*;
 impl Runtime {
     pub fn approve(&mut self) -> Result<(), String> {
         self.require_current_file_contract()?;
-        if self.state.phase != "awaiting_approval" {
+        if self.state.phase != "awaiting_approval" || self.state.graph.nodes.is_empty() {
             return Err("Only a compiled, unapproved graph can be approved".into());
         }
         let config = self.state.config.as_ref().ok_or("No graph")?;
@@ -72,10 +72,9 @@ impl Runtime {
 
     pub fn edit_draft_graph(&mut self, graph: Graph, mut config: Config) -> Result<(), String> {
         self.require_current_file_contract()?;
-        if self.state.run_id.is_empty()
-            || self.state.approved
-            || !matches!(self.state.phase.as_str(), "rejected" | "awaiting_approval")
-        {
+        let editable_draft = matches!(self.state.phase.as_str(), "rejected" | "awaiting_approval")
+            || (self.state.phase == "completed" && self.state.graph.nodes.is_empty());
+        if self.state.run_id.is_empty() || self.state.approved || !editable_draft {
             return Err("Only an unapproved graph draft can be edited in place".into());
         }
         let previous = self.state.config.as_ref().ok_or("Missing config")?;
@@ -314,7 +313,10 @@ impl Runtime {
             return Err("Pause or wait for affected running nodes before adding this node".into());
         }
         if !self.state.approved {
-            if !matches!(self.state.phase.as_str(), "rejected" | "awaiting_approval") {
+            let editable_draft =
+                matches!(self.state.phase.as_str(), "rejected" | "awaiting_approval")
+                    || (self.state.phase == "completed" && self.state.graph.nodes.is_empty());
+            if !editable_draft {
                 return Err("Only an unapproved graph draft can be edited in place".into());
             }
             if self.state.executions.is_empty() {

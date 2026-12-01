@@ -872,13 +872,18 @@ export default function App() {
         }
       });
     }
-    // A Run with a persisted Planner identity is still the same conversation,
-    // even while its graph is empty or the route decision is undecided.
-    if ((routeType === "graph" || state.graph.nodes.length > 0 || !!state.planningId) && state.runId && state.phase !== "planning_failed") {
+    // A persisted compile/Planner Run is still the same conversation even when
+    // its graph is empty, undecided, or its previous planning turn failed (for
+    // example a conversational answer that created no nodes).
+    const isGraphConversation = state.planType !== "serial" && state.planning?.planType !== "serial" && (
+      routeType === "graph" || state.planType === "graph" || state.graph.nodes.length > 0 || !!state.planningId || !!state.planning?.planningId
+    );
+    if (isGraphConversation && state.runId && !state.runId.startsWith("pending-")) {
       return startPlanGoal(text, options, "graph", state.runId).accepted;
     }
     const baseGoal = state.graph.originalGoal || goal;
-    return startPlanGoal(baseGoal ? t("{0}\n\n补充规划要求：\n{1}", baseGoal, text) : text, options).accepted;
+    const fallbackMode = routeType === "graph" || state.planType === "graph" ? "graph" : undefined;
+    return startPlanGoal(baseGoal ? t("{0}\n\n补充规划要求：\n{1}", baseGoal, text) : text, options, fallbackMode).accepted;
   };
 
   const load = useCallback(async () => {
@@ -1645,7 +1650,8 @@ export default function App() {
     // An unapproved/rejected graph is still the same conversation. Pass its
     // identity so the backend edits that draft rather than creating a Run.
     const draftRunId = state.runId && !state.approved &&
-      (state.phase === "rejected" || state.phase === "awaiting_approval") && routeType === "graph"
+      (state.phase === "rejected" || state.phase === "awaiting_approval"
+        || (state.phase === "completed" && state.graph.nodes.length === 0)) && routeType === "graph"
       ? state.runId : undefined;
     const snapshot = await runtimeService.saveGraph(graph, config, draftRunId);
     if (!applyForegroundSnapshot(snapshot, generation)) return false;

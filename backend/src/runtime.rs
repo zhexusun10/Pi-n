@@ -1229,7 +1229,12 @@ impl Runtime {
         plan_type: &str,
         images: Option<Vec<ImageAttachment>>,
     ) -> Result<(), String> {
-        if self.state.phase != "awaiting_approval"
+        let valid_phase = self.state.phase == "awaiting_approval"
+            || (plan_type == "graph"
+                && !self.state.approved
+                && self.state.graph.nodes.is_empty()
+                && self.state.phase == "completed");
+        if !valid_phase
             || !matches!(plan_type, "serial" | "graph")
             || (plan_type == "serial"
                 && !(self.state.graph.nodes.len() == 1 && self.state.graph.nodes[0].id == "task"))

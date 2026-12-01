@@ -2741,7 +2741,12 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                 .iter()
                 .map(|node| (node.id.clone(), NodeState::default()))
                 .collect();
-            state.phase = "awaiting_approval".into();
+            state.phase = if graph.nodes.is_empty() {
+                "completed"
+            } else {
+                "awaiting_approval"
+            }
+            .into();
         }
         EventKind::Routed { plan_type, images } => {
             state.plan_type = Some(plan_type.clone());
@@ -2871,7 +2876,13 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             if !state.approved {
                 // Draft revisions must stay approvable, including after Reject.
                 // No Approved event means there can be no execution.
-                state.phase = "awaiting_approval".into();
+                // An empty graph has nothing to approve or execute, so it settles cleanly.
+                state.phase = if state.graph.nodes.is_empty() {
+                    "completed"
+                } else {
+                    "awaiting_approval"
+                }
+                .into();
             } else if changed {
                 state.publication = None;
                 state.phase = if state.paused { "paused" } else { "running" }.into();
@@ -2929,7 +2940,12 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                     .any(|edge| edge.feedback && key == &format!("{}->{}", edge.from, edge.to))
             });
             if !state.approved {
-                state.phase = "awaiting_approval".into();
+                state.phase = if state.graph.nodes.is_empty() {
+                    "completed"
+                } else {
+                    "awaiting_approval"
+                }
+                .into();
             } else if changed {
                 state.publication = None;
                 state.phase = if state.paused { "paused" } else { "running" }.into();
@@ -2952,7 +2968,12 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                 .iter()
                 .map(|node| (node.id.clone(), NodeState::default()))
                 .collect();
-            state.phase = "awaiting_approval".into();
+            state.phase = if graph.nodes.is_empty() {
+                "completed"
+            } else {
+                "awaiting_approval"
+            }
+            .into();
             // Planning identity and conversation history stay with this Run.
         }
         EventKind::ConversationRenamed { title } => {

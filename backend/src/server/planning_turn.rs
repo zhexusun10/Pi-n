@@ -195,13 +195,12 @@ pub(super) fn plan_goal_internal_with_options(
                         config.post_task_review = frozen.post_task_review;
                         config.planner_write_tools = frozen.planner_write_tools;
                     }
-                    let initial = continue_planning_id.is_some()
-                        && !runtime.state.events.iter().any(|event| {
-                            matches!(
-                                event.kind,
-                                EventKind::Created { .. } | EventKind::GraphRevised { .. }
-                            )
-                        });
+                    let initial = !runtime.state.events.iter().any(|event| {
+                        matches!(
+                            event.kind,
+                            EventKind::Created { .. } | EventKind::GraphRevised { .. }
+                        )
+                    });
                     (Some(runtime.state.graph.clone()), initial)
                 } else {
                     if continue_planning_id.is_some() {
@@ -455,12 +454,18 @@ pub(super) fn plan_goal_internal_with_options(
                         .map_err(|error| (error, None))?;
                 }
                 if continuation_initial {
+                    let initial_goal = original_graph
+                        .as_ref()
+                        .map(|graph| graph.original_goal.as_str())
+                        .filter(|existing| !existing.is_empty())
+                        .unwrap_or(&goal)
+                        .to_string();
                     service
                         .runtime
                         .lock()
                         .map_err(|e| (e.to_string(), None))?
                         .emit(EventKind::PlanningStarted {
-                            goal: goal.clone(),
+                            goal: initial_goal,
                             config: config.clone(),
                             planning: running.clone(),
                             plan_type: Some("graph".into()),
@@ -786,7 +791,7 @@ pub(super) fn plan_goal_internal_with_options(
                             let mut planner_log = fs::File::create(directory.join("planner.jsonl"))
                                 .map_err(|e| e.to_string())?;
                             crate::file_changes::reset_planning(&owner, &planning_id);
-                            let planning_worktree =
+                            let mut planning_worktree =
                                 planner_workspace.to_string_lossy().into_owned();
                             let mut log_error = None;
                             let mut revision_context_files = Vec::new();
@@ -964,6 +969,9 @@ pub(super) fn plan_goal_internal_with_options(
                                                     planner_execution_id = Some(target.id.clone());
                                                     planner_workspace =
                                                         PathBuf::from(&target.worktree);
+                                                    planning_worktree = planner_workspace
+                                                        .to_string_lossy()
+                                                        .into_owned();
                                                     running.worktree = Some(
                                                         crate::native::host_path(
                                                             &planner_workspace,
@@ -1200,7 +1208,8 @@ pub(super) fn plan_goal_internal_with_options(
                     if (route.plan_type == "serial" && revision_run_id.is_none())
                         || (route.plan_type == "graph"
                             && config.auto_approve
-                            && !runtime.state.approved)
+                            && !runtime.state.approved
+                            && !runtime.state.graph.nodes.is_empty())
                     {
                         runtime.approve()?;
                     }
@@ -1259,6 +1268,7 @@ pub(super) fn plan_goal_internal_with_options(
                 match plan_outcome {
                     Ok(snapshot) => Ok(snapshot),
                     Err(err) => {
+                        crate::file_changes::record_planning_writer_end(&owner, &planning_id);
                         let mut roles: std::collections::BTreeMap<String, PlanningRoleMetrics> =
                             Default::default();
                         let mut model_duration = 0.0;
@@ -1308,14 +1318,19 @@ pub(super) fn plan_goal_internal_with_options(
                             let persisted =
                                 service.runtime.lock().map_err(|e| e.to_string()).and_then(
                                     |mut runtime| {
-                                        runtime.emit(EventKind::PlanningFailed {
-                                            planning: failure_summary.clone(),
-                                        })
+                                        if runtime.state.run_id == owner {
+                                            runtime.emit(EventKind::PlanningFailed {
+                                                planning: failure_summary.clone(),
+                                            })
+                                        } else {
+                                            Ok(())
+                                        }
                                     },
                                 );
                             if let Err(error) = persisted {
                                 eprintln!("Cannot persist failed planning Run: {error}");
                             }
+                            notify_planning_output(&owner, &planning_id);
                         } else {
                             // Failed/cancelled revisions keep the old graph, but writes
                             // in the selected workspace still belong to subsequent jobs.

@@ -1048,6 +1048,14 @@ export function useConversationViewport({
         clearTimeout(cardsTransitionTimerRef.current);
         cardsTransitionTimerRef.current = null;
       }
+      // Cancel any in-flight single-card (e.g. CoT) expand observer/timer so
+      // it cannot clear scroll suppression or rewrite scrollTop mid-transition.
+      expandedCardObserverRef.current?.disconnect();
+      expandedCardObserverRef.current = null;
+      if (expandedCardTimerRef.current !== null) {
+        clearTimeout(expandedCardTimerRef.current);
+        expandedCardTimerRef.current = null;
+      }
       if (!reduceMotion) {
         suppressAutoScrollRef.current = true;
         cardsSuppressingScrollRef.current = true;

@@ -282,7 +282,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
         timestamp: Date.now(), runId: effectiveRevisionRunId, animateAppear: !editedMessage,
       };
       if (!editedMessage && !continuePlanningId) setSessionEntries(previous => [...(previous.length ? previous : effectiveMessages), newMessage]);
-      setPlannerStream(previous => ({ ...previous, stage: "planning", isContinuation: true,
+      setPlannerStream(previous => ({ ...previous, runId: effectiveRevisionRunId || previous.runId, stage: "planning", isContinuation: true,
         plannerMessageStart: continuePlanningId ? 0 : 1, startedAt: Date.now(),
         items: continuePlanningId ? [] : [{ id: newMessage.id, type: "text", role: "user",
           content: plannerOptions?.displayText || targetGoal, timestamp: Date.now(), animateAppear: !editedMessage }],
@@ -292,7 +292,6 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
     setEditingMessage(null);
     setEditPrefillText("");
     setError("");
-    let previewApplied = false;
 
     const completion = run(async () => {
       let abortController: AbortController | null = null;
@@ -314,7 +313,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
               if (provisionalRunId) replaceProvisionalRunId(provisionalRunId, event.runId, targetGoal, targetRepo);
               else {
                 recordRunToWorkspace(event.runId, targetRepo);
-                rememberRunLabel(event.runId, truncateRunLabel(targetGoal));
+                rememberRunLabel(event.runId, truncateRunLabel(state.graph.originalGoal || targetGoal));
                 rememberRunMode(event.runId, effectiveMode);
               }
             }
@@ -342,7 +341,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
                 messagesByRunRef.current.set(runId, updated);
                 return updated;
               });
-              rememberRunLabel(runId, truncateRunLabel(targetGoal));
+              rememberRunLabel(runId, truncateRunLabel(state.graph.originalGoal || targetGoal));
               rememberRunMode(runId, effectiveMode);
             }
           } else if (event.type === "route_decision") {
@@ -401,7 +400,6 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
                 if (result.toolName === "edit_graph") {
                   const nodeEdits = plannerNodeEdits(result.args);
                   if (nodeEdits.length > 0) {
-                    previewApplied = true;
                     const addedNames = nodeEdits.filter(edit => !edit.delete && !previewKnownNodes.has(edit.id)).map(edit => edit.id);
                     for (const edit of nodeEdits) edit.delete ? previewKnownNodes.delete(edit.id) : previewKnownNodes.add(edit.id);
                     setState(previous => applyPlannerNodeEditsToState(previous, nodeEdits));
@@ -416,7 +414,6 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
                   }
                   const edgeEdits = plannerEdgeEdits(result.args);
                   if (edgeEdits.length > 0) {
-                    previewApplied = true;
                     const addedIds = edgeEdits.filter(edit => !edit.delete).map(edit => graphEdgeId(edit));
                     setState(previous => applyPlannerEdgeEditsToState(previous, edgeEdits));
                     if (addedIds.length > 0) {
@@ -463,7 +460,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
       } catch (error: any) {
         if (!planningRecovery.current(scope)) return;
         const restoreCommittedGraph = async () => {
-          if (!previewApplied || !isContinuing) return;
+          if (!isContinuing) return;
           const runId = effectiveRevisionRunId || state.runId;
           if (!runId || runId.startsWith("pending-")) return;
           try {

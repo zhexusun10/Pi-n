@@ -9,7 +9,7 @@ export type PlannerEvent = {
   first_turn?: boolean;
   from_message_timestamp?: number;
   from_occurrence?: number;
-  planning?: { planningId?: string; createdAt?: number; goal?: string } | null;
+  planning?: { planningId?: string; createdAt?: number; goal?: string; roles?: Record<string, unknown> | null } | null;
 };
 
 /** Planner attempts whose durable output belongs to the Run conversation.
@@ -17,7 +17,7 @@ export type PlannerEvent = {
  * Session metrics reuse this set and add progress events, because they also
  * time a turn before it reaches one of these settled/committed records. */
 export const PLANNER_TURN_EVENTS: ReadonlySet<string> = new Set([
-  "created", "graph_revised", "planner_review_started", "planner_turn_aborted",
+  "created", "graph_revised", "planner_review_started", "planner_turn_aborted", "planning_failed",
 ]);
 
 /** Post-task review attempts, in event order. A review continues the Planner
@@ -41,6 +41,7 @@ export function plannerTurnIds(events: ReadonlyArray<PlannerEvent>): string[] {
   const seen = new Set<string>();
   for (const [index, event] of events.entries()) {
     if (!event.type || !PLANNER_TURN_EVENTS.has(event.type)) continue;
+    if (event.type === "planning_failed" && event.planning?.roles && !event.planning.roles.planner) continue;
     const id = event.planning_id || event.planning?.planningId;
     if (!id || seen.has(id)) continue;
     seen.add(id);
@@ -125,7 +126,8 @@ export function plannerConversationEdits(events: ReadonlyArray<PlannerEvent>): P
     if (event.type !== "planner_conversation_edited") return [];
     const next = events.slice(index + 1).find(item =>
       item.type === "graph_revised" || item.type === "planner_workspace_selected"
-      || item.type === "planner_review_started" || item.type === "planner_turn_aborted");
+      || item.type === "planner_review_started" || item.type === "planner_turn_aborted"
+      || item.type === "planning_failed");
     let abandonedPlanningIds: string[] | undefined;
     if (!event.first_turn && event.from_message_timestamp === undefined && event.old_instruction) {
       const target = event.old_instruction.trim();

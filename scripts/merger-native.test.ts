@@ -83,8 +83,13 @@ test('production Planner writes source directly; legacy private Runs retain node
         } else if (turnResults.length === 1) {
           assert.equal((await readFile(join(scenario.repository, 'shared.txt'), 'utf8')).trim(), expected,
             'Bash writes must already be in the source before planning finishes');
-          if (failedRevision) tool = { name: 'edit_graph', arguments: { nodes: [{ id: 'verify', delete: true }] } };
-          else if (!scenario.fail) tool = { name: 'edit_graph', arguments: { nodes: [{ id: revision ? 'late' : 'verify',
+          if (failedRevision || scenario.fail) {
+            requests.push(`${label}:${role}:error`);
+            response.writeHead(400, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ error: { message: 'Simulated planner turn failure' } }));
+            return;
+          }
+          tool = { name: 'edit_graph', arguments: { nodes: [{ id: revision ? 'late' : 'verify',
             task: `${label} ${revision ? 'VERIFY_PLANNER_REVISION' : 'VERIFY_PLANNER_SOURCE'}` }] } };
         } else if (revision && turnResults.length === 2) {
           tool = { name: 'edit_graph', arguments: { edges: [{ from: 'verify', to: 'late' }] } };
@@ -261,7 +266,7 @@ test('production Planner writes source directly; legacy private Runs retain node
       if (kind === 'planner') {
         if (fail) {
           await assert.rejects(api('plan_goal', { goal: `${label} plan a verification task`, mode: 'graph', config: config(repository) }),
-            /Graph must contain at least one node/);
+            /Simulated planner turn failure/);
           assert.equal((await readFile(join(repository, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n'), 'planner change\n');
           const attempts = await api('list_plannings', { repository });
           const configured = await api('list_plannings', { repository: config(repository).repository });
@@ -358,11 +363,10 @@ test('production Planner writes source directly; legacy private Runs retain node
         }
       }
       if (kind === 'planner' && !fail) {
-        // Shared-source nodes have no private published-head guard. Removing
-        // the last node can be drafted, but committing an empty graph must fail
-        // and retain the old graph/executions without rolling back source writes.
+        // A failed revision must retain the old graph/executions without
+        // rolling back source writes already made by the Planner.
         await assert.rejects(revise(`${label} FAILED_REVISION`, state.runId, repository),
-          /Graph must contain at least one node/);
+          /Simulated planner turn failure/);
         const failedState = await api('snapshot', { runId: state.runId });
         assert.deepEqual(failedState.graph, state.graph);
         assert.equal(failedState.base, state.base);

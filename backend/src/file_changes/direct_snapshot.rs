@@ -242,13 +242,32 @@ pub(super) fn start(run: &str, exec: &Execution, repository: &str, data_root: Op
         return;
     }
     let key = (run.to_owned(), exec.id.clone());
-    let Ok(guard) = cache().lock() else { return };
-    if guard.direct_snapshot_starts.contains_key(&key) || guard.direct_snapshots.contains_key(&key)
-    {
+    let Some(writer_root) = super::normalized_writer_root(repository) else {
         return;
-    }
-    let generation = guard.run_generation(run);
-    drop(guard);
+    };
+    let writer_excluded = super::normalized_writer_excluded(&writer_root, data_root);
+    let generation = {
+        let Ok(mut guard) = cache().lock() else {
+            return;
+        };
+        if guard.direct_snapshot_starts.contains_key(&key)
+            || guard.direct_snapshots.contains_key(&key)
+        {
+            return;
+        }
+        let exclusive = guard.begin_workspace_writer(
+            super::WorkspaceWriterKey::Execution {
+                run: run.to_owned(),
+                id: exec.id.clone(),
+            },
+            writer_root,
+            writer_excluded,
+        );
+        if !exclusive {
+            return;
+        }
+        guard.run_generation(run)
+    };
     let root = PathBuf::from(repository);
     let data_root = data_root.map(Path::to_path_buf);
     let deadline = Instant::now() + CAPTURE_TIMEOUT;
@@ -272,7 +291,9 @@ pub(super) fn start(run: &str, exec: &Execution, repository: &str, data_root: Op
         return;
     };
     if let Ok(mut guard) = cache().lock() {
-        if guard.run_generation(run) == generation {
+        if guard.run_generation(run) == generation
+            && guard.is_exclusive_execution_writer(run, &exec.id)
+        {
             guard.direct_snapshot_starts.insert(key, start);
         }
     }
@@ -286,6 +307,10 @@ pub(super) fn settle(run: &str, exec: &Execution) -> bool {
         };
         if let Some(report) = guard.direct_snapshots.get(&key) {
             return report.is_complete();
+        }
+        if !guard.is_exclusive_execution_writer(run, &exec.id) {
+            guard.direct_snapshot_starts.remove(&key);
+            return false;
         }
         let Some(start) = guard.direct_snapshot_starts.remove(&key) else {
             return false;
@@ -327,7 +352,9 @@ pub(super) fn settle(run: &str, exec: &Execution) -> bool {
     let Ok(mut guard) = cache().lock() else {
         return false;
     };
-    if guard.run_generation(run) != generation {
+    if guard.run_generation(run) != generation
+        || !guard.is_exclusive_execution_writer(run, &exec.id)
+    {
         return false;
     }
     let complete = report.is_complete();
@@ -617,5 +644,59 @@ mod tests {
         assert!(!report.covers("b.txt"));
         assert!(!report.covers("b.txt/child"));
         assert!(!report.covers("z.txt"));
+    }
+
+    #[test]
+    fn direct_snapshot_is_tainted_by_overlapping_planner_turn_in_same_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        crate::workspace::git(root, &["init", "-q"]).unwrap();
+        let work = root.to_str().unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        let planner_run = uuid::Uuid::new_v4().to_string();
+        let mut exec: Execution = serde_json::from_value(serde_json::json!({
+            "id":"exec", "node":"task", "revision":1, "attempt":1, "sessionId":"s",
+            "startedAt":1, "worktree":work, "before":"", "status":"running"
+        }))
+        .unwrap();
+
+        start(&run, &exec, work, None);
+        // A concurrent Planner turn in a subdirectory of the same workspace taints `exec`.
+        let sub = root.join("nested");
+        fs::create_dir(&sub).unwrap();
+        super::super::record_planning_writer_start(
+            &planner_run,
+            "plan-1",
+            sub.to_str().unwrap(),
+            None,
+        );
+        fs::write(sub.join("planner-edit.txt"), "from planner\n").unwrap();
+        super::super::record_planning_writer_end(&planner_run, "plan-1");
+
+        exec.status = "completed".into();
+        super::super::settle_execution(&run, &exec, work);
+        assert!(
+            super::super::get_cached_execution_changes(&run, &exec).is_none(),
+            "planner writes in an overlapping workspace must not leak via direct snapshot"
+        );
+        // `reset_planning` before launching Pi must keep the active planning writer registered.
+        let run2 = uuid::Uuid::new_v4().to_string();
+        let mut exec2 = exec.clone();
+        exec2.id = "exec-2".into();
+        exec2.status = "running".into();
+        super::super::record_planning_writer_start(&planner_run, "plan-2", work, None);
+        super::super::reset_planning(&planner_run, "plan-2");
+        start(&run2, &exec2, work, None);
+        fs::write(root.join("planner-edit-2.txt"), "from planner 2\n").unwrap();
+        super::super::record_planning_writer_end(&planner_run, "plan-2");
+        exec2.status = "completed".into();
+        super::super::settle_execution(&run2, &exec2, work);
+        assert!(
+            super::super::get_cached_execution_changes(&run2, &exec2).is_none(),
+            "reset_planning must not clear an active planning writer before run_pi starts"
+        );
+        super::super::invalidate_run(&run);
+        super::super::invalidate_run(&run2);
+        super::super::invalidate_run(&planner_run);
     }
 }

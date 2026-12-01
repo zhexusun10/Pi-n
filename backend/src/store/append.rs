@@ -106,20 +106,99 @@ impl Store {
             has_business_event = true;
             crate::model::apply_without_metrics(state, &event);
             let repository = state.config.as_ref().map_or("", |config| config.repository.as_str());
-            if let EventKind::Started { execution, .. } = &event.kind {
-                crate::file_changes::record_execution_start(&state.run_id, execution, repository);
-                // Shared Graph workers have per-tool evidence. A workspace-wide
-                // comparison would assign concurrent edits to every worker.
-                if state.isolated_workspaces != Some(false)
-                    || state.plan_type.as_deref() == Some("serial")
-                {
-                    crate::file_changes::record_direct_snapshot_start(
+            let data_root = self.connection.path().and_then(|path| Path::new(path).parent());
+            match &event.kind {
+                EventKind::PlanningStarted {
+                    config, planning, ..
+                } => {
+                    let root = planning
+                        .worktree
+                        .as_deref()
+                        .filter(|path| !path.is_empty())
+                        .or_else(|| planning.repository.as_deref().filter(|path| !path.is_empty()))
+                        .unwrap_or(config.repository.as_str());
+                    crate::file_changes::record_planning_writer_start(
+                        &state.run_id,
+                        &planning.planning_id,
+                        root,
+                        data_root,
+                    );
+                }
+                EventKind::PlannerReviewStarted { planning }
+                | EventKind::PlannerWorkspaceSelected { planning } => {
+                    let root = planning
+                        .worktree
+                        .as_deref()
+                        .filter(|path| !path.is_empty())
+                        .or_else(|| planning.repository.as_deref().filter(|path| !path.is_empty()))
+                        .unwrap_or(repository);
+                    crate::file_changes::record_planning_writer_start(
+                        &state.run_id,
+                        &planning.planning_id,
+                        root,
+                        data_root,
+                    );
+                }
+                EventKind::PlanningFailed { planning }
+                | EventKind::PlannerTurnAborted { planning }
+                | EventKind::PlannerReviewFinished { planning, .. } => {
+                    crate::file_changes::record_planning_writer_end(
+                        &state.run_id,
+                        &planning.planning_id,
+                    );
+                }
+                EventKind::Created { .. } | EventKind::GraphRevised { .. } => {
+                    crate::file_changes::clear_planning_writers(&state.run_id);
+                }
+                EventKind::PublicationStarted {
+                    repository: target, ..
+                } => {
+                    let root = if target.is_empty() {
+                        repository
+                    } else {
+                        target.as_str()
+                    };
+                    crate::file_changes::record_publication_writer_start(
+                        &state.run_id,
+                        root,
+                        data_root,
+                    );
+                }
+                EventKind::PublicationCompleted { .. } | EventKind::PublicationFailed { .. } => {
+                    crate::file_changes::record_publication_writer_end(&state.run_id);
+                }
+                EventKind::MergerStarted { execution } => {
+                    crate::file_changes::record_execution_writer_start(
                         &state.run_id,
                         execution,
                         repository,
-                        self.connection.path().and_then(|path| Path::new(path).parent()),
+                        data_root,
                     );
                 }
+                EventKind::Started { execution, .. } => {
+                    let exclusive = crate::file_changes::record_execution_writer_start(
+                        &state.run_id,
+                        execution,
+                        repository,
+                        data_root,
+                    );
+                    crate::file_changes::record_execution_start(&state.run_id, execution, repository);
+                    // Shared Graph workers and concurrent runs on the same physical
+                    // workspace have per-tool evidence. A workspace-wide comparison
+                    // would assign concurrent edits to every overlapping execution.
+                    if exclusive
+                        && (state.isolated_workspaces != Some(false)
+                            || state.plan_type.as_deref() == Some("serial"))
+                    {
+                        crate::file_changes::record_direct_snapshot_start(
+                            &state.run_id,
+                            execution,
+                            repository,
+                            data_root,
+                        );
+                    }
+                }
+                _ => {}
             }
             if matches!(
                 event.kind,
@@ -132,6 +211,8 @@ impl Store {
                 if let Some(id) = event_execution_id(&event.kind) {
                     if let Some(exec) = state.executions.iter().chain(&state.mergers).find(|e| e.id == id) {
                         crate::file_changes::settle_execution(&state.run_id, exec, repository);
+                    } else {
+                        crate::file_changes::record_execution_writer_end(&state.run_id, id);
                     }
                     self.forget_log_cursor(id);
                 }

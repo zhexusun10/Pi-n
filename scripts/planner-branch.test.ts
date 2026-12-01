@@ -161,6 +161,29 @@ test('aborted revision turns stay in the replayed Planner conversation', () => {
   ]), ['a', 'b', 'c']);
 });
 
+test('failed initial planning turns with Planner output stay in history across follow-ups', () => {
+  const events = [
+    { type: 'planning_started', planning: { planningId: 'p0', createdAt: 10 } },
+    // Failed before Pi ran (no roles.planner) — skipped so history does not request a missing log.
+    { type: 'planning_failed', planning: { planningId: 'p0', createdAt: 10, roles: {} } },
+    { type: 'planning_started', planning: { planningId: 'p1', createdAt: 20 } },
+    { type: 'planning_failed', planning: { planningId: 'p1', createdAt: 20, roles: { planner: { durationSeconds: 5 } } } },
+    { type: 'planning_started', planning: { planningId: 'p2', createdAt: 30 } },
+  ];
+  assert.deepEqual(plannerTurnIds(events), ['p1']);
+  // While the follow-up p2 streams live, p1 remains in saved history and p2 is excluded.
+  assert.deepEqual(plannerHistoryIds({
+    events, savedPlannerId: 'p2', planning: true, live: true, continuation: true,
+    backgroundReview: false, routeType: 'graph',
+  }), ['p1']);
+  // Once p2 commits, both p1 and p2 replay in order.
+  const committed = [...events, { type: 'created', planning_id: 'p2', planning: { planningId: 'p2', createdAt: 30 } }];
+  assert.deepEqual(plannerHistoryIds({
+    events: committed, savedPlannerId: 'p2', planning: false, live: false, continuation: false,
+    backgroundReview: false, routeType: 'graph',
+  }), ['p1', 'p2']);
+});
+
 test('linked recovery takes the committed route from its own running Planner snapshot', () => {
   const repository = 'C:\\Users\\repo';
   const summary: PlanningSummary = { planningId: 'review', runId: 'graph-run', repository,

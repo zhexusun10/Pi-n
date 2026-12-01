@@ -883,3 +883,217 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
     assert_eq!(session.matches("\"content\":\"revision\"").count(), 2);
     assert!(!session.contains("__pi_n_continue_interrupted__"));
 }
+
+#[test]
+fn planner_without_graph_tools_completes_cleanly_and_followup_can_build_graph() {
+    let temp = tempfile::tempdir().unwrap();
+    let repository = crate::fixture::repository(temp.path()).unwrap();
+    let script = temp.path().join("planner.mjs");
+    fs::write(&script, r#"
+import fs from 'node:fs';
+import path from 'node:path';
+let input = ''; for await (const chunk of process.stdin) input += chunk;
+const arg = name => process.argv[process.argv.indexOf(name) + 1];
+const directory = arg('--session-dir'), id = arg('--session-id');
+const session = path.join(directory, `test_${id}.jsonl`);
+const graph = JSON.parse(fs.readFileSync(process.env.PI_N_GRAPH_PATH, 'utf8'));
+if (!fs.existsSync(session)) {
+  fs.writeFileSync(session, JSON.stringify({type:'session', version:3, piNFormat:1, piNRunId:process.env.PI_N_ACTIVE_RUN_ID, id, cwd:process.cwd()})+'\n'+
+    JSON.stringify({type:'message',id:'turn1',parentId:null,message:{role:'user',content:input}})+'\n');
+  console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'CI failed because of runner queue.'}]}}));
+  process.exit(0);
+}
+if (!fs.readFileSync(session, 'utf8').includes('Why did CI fail?')) throw Error('missing prior session');
+fs.appendFileSync(session, JSON.stringify({type:'message',id:`turn-${Date.now()}`,parentId:'turn1',message:{role:'user',content:input}})+'\n');
+if (input.includes('build')) {
+  graph.nodes.push({id:'fix-ci',task:'Drop macOS-15 from CI'});
+  fs.writeFileSync(process.env.PI_N_GRAPH_PATH, JSON.stringify(graph));
+}
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:`handled: ${input}`}]}}));
+"#).unwrap();
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "repository": repository, "engine": "pi", "piCommand": "node", "piArgs": [script],
+        "model": "mock/model", "autoApprove": false, "maxParallel": 2
+    }))
+    .unwrap();
+    let root = temp.path().join("runtime");
+    let srv = service(&root);
+
+    // Turn 1: conversational question without calling edit_graph/read_graph settles cleanly.
+    let turn1 = plan_goal_internal(
+        "Why did CI fail?".into(),
+        config.clone(),
+        Some("graph"),
+        None,
+        None,
+        &srv,
+        |_| {},
+        |_| {},
+    )
+    .unwrap();
+    let run_id = turn1.run_id.clone();
+    assert_eq!(turn1.phase, "completed");
+    assert!(!turn1.approved);
+    assert!(turn1.graph.nodes.is_empty());
+    assert_eq!(turn1.graph.original_goal, "Why did CI fail?");
+    assert_eq!(
+        turn1.planning.as_ref().and_then(|p| p.status.as_deref()),
+        Some("success")
+    );
+    // An empty graph cannot be approved until it has nodes.
+    assert!(srv.runtime.lock().unwrap().approve().is_err());
+
+    // Turn 2: conversational follow-up without graph edits stays on the same Run and settles cleanly.
+    let turn2 = plan_goal_internal(
+        "Skip macOS-15".into(),
+        config.clone(),
+        Some("graph"),
+        None,
+        Some(run_id.clone()),
+        &srv,
+        |_| {},
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(turn2.run_id, run_id);
+    assert_eq!(turn2.phase, "completed");
+    assert!(!turn2.approved);
+    assert!(turn2.graph.nodes.is_empty());
+    assert_eq!(turn2.graph.original_goal, "Why did CI fail?");
+    assert_eq!(
+        turn2.planning.as_ref().and_then(|p| p.goal.as_deref()),
+        Some("Skip macOS-15")
+    );
+
+    // Turn 3: follow-up that adds nodes transitions the same Run to awaiting_approval.
+    let turn3 = plan_goal_internal(
+        "Please build the fix".into(),
+        config.clone(),
+        Some("graph"),
+        None,
+        Some(run_id.clone()),
+        &srv,
+        |_| {},
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(turn3.run_id, run_id);
+    assert_eq!(turn3.phase, "awaiting_approval");
+    assert!(!turn3.approved);
+    assert_eq!(turn3.graph.original_goal, "Why did CI fail?");
+    assert_eq!(
+        turn3
+            .graph
+            .nodes
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["fix-ci"]
+    );
+    let session = fs::read_to_string(
+        root.join("planner-sessions")
+            .join(&run_id)
+            .join(format!("test_{}.jsonl", run_id)),
+    )
+    .unwrap();
+    assert!(session.contains("Why did CI fail?"));
+    assert!(session.contains("Skip macOS-15"));
+    assert!(session.contains("Please build the fix"));
+}
+
+#[test]
+fn followup_after_failed_initial_planner_keeps_same_run_and_commits_initial_graph() {
+    let temp = tempfile::tempdir().unwrap();
+    let repository = crate::fixture::repository(temp.path()).unwrap();
+    let script = temp.path().join("planner.mjs");
+    fs::write(&script, r#"
+import fs from 'node:fs';
+import path from 'node:path';
+let input = ''; for await (const chunk of process.stdin) input += chunk;
+const arg = name => process.argv[process.argv.indexOf(name) + 1];
+const directory = arg('--session-dir'), id = arg('--session-id');
+const session = path.join(directory, `test_${id}.jsonl`);
+const graph = JSON.parse(fs.readFileSync(process.env.PI_N_GRAPH_PATH, 'utf8'));
+if (!fs.existsSync(session)) {
+  fs.writeFileSync(session, JSON.stringify({type:'session', version:3, piNFormat:1, piNRunId:process.env.PI_N_ACTIVE_RUN_ID, id, cwd:process.cwd()})+'\n'+
+    JSON.stringify({type:'message',id:'turn1',parentId:null,message:{role:'user',content:input}})+'\n');
+  console.error('transient provider error');
+  process.exit(1);
+}
+if (!fs.readFileSync(session, 'utf8').includes('Initial goal')) throw Error('missing prior session');
+fs.appendFileSync(session, JSON.stringify({type:'message',id:`turn-${Date.now()}`,parentId:'turn1',message:{role:'user',content:input}})+'\n');
+if (input.includes('fail again')) {
+  console.error('second failure');
+  process.exit(1);
+}
+graph.nodes.push({id:'fix-ci',task:'Drop macOS-15 from CI'});
+fs.writeFileSync(process.env.PI_N_GRAPH_PATH, JSON.stringify(graph));
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:`handled: ${input}`}]}}));
+"#).unwrap();
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "repository": repository, "engine": "pi", "piCommand": "node", "piArgs": [script],
+        "model": "mock/model", "autoApprove": false, "maxParallel": 2
+    }))
+    .unwrap();
+    let root = temp.path().join("runtime");
+    let srv = service(&root);
+
+    let (_, summary1) = plan_goal_internal(
+        "Initial goal".into(),
+        config.clone(),
+        Some("graph"),
+        None,
+        None,
+        &srv,
+        |_| {},
+        |_| {},
+    )
+    .unwrap_err();
+    let summary1 = summary1.unwrap();
+    let run_id = summary1.run_id.clone().unwrap();
+    assert_eq!(srv.runtime.lock().unwrap().state.phase, "planning_failed");
+
+    let (_, summary2) = plan_goal_internal(
+        "fail again".into(),
+        config.clone(),
+        Some("graph"),
+        None,
+        Some(run_id.clone()),
+        &srv,
+        |_| {},
+        |_| {},
+    )
+    .unwrap_err();
+    let summary2 = summary2.unwrap();
+    assert_eq!(summary2.run_id.as_deref(), Some(run_id.as_str()));
+    assert_ne!(summary2.planning_id, summary1.planning_id);
+    assert_eq!(summary2.goal.as_deref(), Some("fail again"));
+    assert_eq!(srv.runtime.lock().unwrap().state.phase, "planning_failed");
+    assert_eq!(
+        srv.runtime.lock().unwrap().state.graph.original_goal,
+        "Initial goal"
+    );
+
+    let snapshot = plan_goal_internal(
+        "Please build the fix".into(),
+        config,
+        Some("graph"),
+        None,
+        Some(run_id.clone()),
+        &srv,
+        |_| {},
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(snapshot.run_id, run_id);
+    assert_eq!(snapshot.phase, "awaiting_approval");
+    assert_eq!(snapshot.graph.original_goal, "Initial goal");
+    assert!(snapshot
+        .events
+        .iter()
+        .any(|event| matches!(event.kind, EventKind::Created { .. })));
+    assert!(snapshot
+        .events
+        .iter()
+        .any(|event| matches!(event.kind, EventKind::WorkspaceIsolationSelected { .. })));
+}

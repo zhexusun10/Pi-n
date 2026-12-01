@@ -224,7 +224,7 @@ pub fn unremovable_node_diagnostics(graph: &Graph, unremovable: &[String]) -> Ve
         .collect()
 }
 
-pub fn compile(graph: &Graph, final_check: bool) -> Result<Plan, Vec<Diagnostic>> {
+pub fn compile(graph: &Graph, _final_check: bool) -> Result<Plan, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut add = |code: &str, message: String| {
         errors.push(Diagnostic {
@@ -233,9 +233,6 @@ pub fn compile(graph: &Graph, final_check: bool) -> Result<Plan, Vec<Diagnostic>
             dependency_path: None,
         })
     };
-    if final_check && graph.nodes.is_empty() {
-        add("E001", "Graph must contain at least one node".into());
-    }
     let mut names = BTreeSet::new();
     let mut folded_names = BTreeMap::new();
     for node in &graph.nodes {

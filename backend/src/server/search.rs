@@ -907,11 +907,18 @@ fn load_run_search_data(
                     initial_planning_id = Some(planning.planning_id.clone());
                 }
                 record_planning_id(&planning.planning_id, sequence, timestamp);
-                if seen_planning_goals.insert(planning.planning_id.clone()) && !goal.trim().is_empty() {
+                let turn_goal = planning
+                    .goal
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or(goal.as_str());
+                if seen_planning_goals.insert(planning.planning_id.clone())
+                    && !turn_goal.trim().is_empty()
+                {
                     planning_goals.push(PlanningGoalRecord {
                         sequence,
                         planning_id: planning.planning_id.clone(),
-                        goal: goal.clone(),
+                        goal: turn_goal.to_string(),
                         timestamp,
                     });
                 }

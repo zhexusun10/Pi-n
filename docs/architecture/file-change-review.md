@@ -50,7 +50,9 @@ A candidate path is not a confirmed change. A successful tool result can still h
 
 ### Single-writer Direct execution
 
-A Serial execution runs in the selected source directory with no `before` commit. Pi^n captures a start tree and a finish tree using a private in-memory Git index and object store. The user repository's index, refs and working-tree Git metadata stay untouched. Graph follow-ups that use the shared source directory follow the shared-source rules below.
+A Serial execution runs in the selected source directory with no `before` commit. When it is the sole active Pi^n writer for that physical directory, Pi^n captures a start tree and a finish tree using a private in-memory Git index and object store. The user repository's index, refs and working-tree Git metadata stay untouched. Graph follow-ups that use the shared source directory follow the shared-source rules below.
+
+If another Pi^n Run, shared-source Graph worker, Planner turn, Merger or Publication overlaps the same physical directory (or an ancestor/descendant directory outside the excluded runtime metadata root) at any point before settlement, any in-flight Direct snapshot is discarded and every overlapping execution falls back to per-tool evidence and bounded Git verification so sibling Runs do not absorb each other's files.
 
 The file list and per-file preview are derived from the same tree pair. This allows a script or formatter to create files that never appeared as literal tool arguments. Tool evidence remains available for live updates and for paths outside the snapshot coverage.
 

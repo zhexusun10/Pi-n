@@ -175,6 +175,60 @@ impl<V> RunEntries<V> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum WorkspaceWriterKey {
+    Execution { run: String, id: String },
+    Planning { run: String, id: String },
+    Publication { run: String },
+}
+
+impl WorkspaceWriterKey {
+    fn run_id(&self) -> &str {
+        match self {
+            Self::Execution { run, .. }
+            | Self::Planning { run, .. }
+            | Self::Publication { run } => run,
+        }
+    }
+}
+
+struct ActiveWorkspaceWriter {
+    root: PathBuf,
+    excluded: Option<PathBuf>,
+    shared: bool,
+}
+
+fn normalized_writer_root(path: &str) -> Option<PathBuf> {
+    if path.is_empty() {
+        return None;
+    }
+    let key = crate::path_identity::path_key(Path::new(path));
+    (!key.is_empty()).then(|| PathBuf::from(key))
+}
+
+fn normalized_writer_excluded(root: &Path, data_root: Option<&Path>) -> Option<PathBuf> {
+    let key = crate::path_identity::path_key(data_root?);
+    if key.is_empty() {
+        return None;
+    }
+    let excluded = PathBuf::from(key);
+    (excluded.starts_with(root) && excluded != root).then_some(excluded)
+}
+
+fn writers_overlap(left: &ActiveWorkspaceWriter, right: &ActiveWorkspaceWriter) -> bool {
+    let left_in_right = left.root.starts_with(&right.root)
+        && right
+            .excluded
+            .as_deref()
+            .is_none_or(|excluded| !left.root.starts_with(excluded));
+    let right_in_left = right.root.starts_with(&left.root)
+        && left
+            .excluded
+            .as_deref()
+            .is_none_or(|excluded| !right.root.starts_with(excluded));
+    left_in_right || right_in_left
+}
+
 #[derive(Default)]
 struct FileChangesCache {
     /// Invalidation fences cold readers that are parsing outside the Run lock.
@@ -203,6 +257,10 @@ struct FileChangesCache {
     direct_previews: RunEntries<Arc<direct_preview::Previews>>,
     direct_snapshot_starts: RunEntries<direct_snapshot::Start>,
     direct_snapshots: RunEntries<Arc<direct_snapshot::Report>>,
+    /// Active Pi^n writers per canonical physical directory across all Runs.
+    /// Overlapping writers taint in-flight whole-workspace Direct snapshots so
+    /// concurrent runs fall back to per-tool evidence instead of mixing diffs.
+    active_workspace_writers: HashMap<WorkspaceWriterKey, ActiveWorkspaceWriter>,
     /// Runs whose durable sidecar is already loaded into this cache. The
     /// sidecar can be tens of MiB, so it is parsed once per process rather
     /// than on every warm call, and bounded by LRU eviction of clean runs.
@@ -290,10 +348,83 @@ impl FileChangesCache {
         }
     }
 
+    fn begin_workspace_writer(
+        &mut self,
+        key: WorkspaceWriterKey,
+        root: PathBuf,
+        excluded: Option<PathBuf>,
+    ) -> bool {
+        let (previously_shared, previous_excluded) = self
+            .active_workspace_writers
+            .get(&key)
+            .map(|existing| {
+                let keep_excluded = if existing.root == root {
+                    existing.excluded.clone()
+                } else {
+                    None
+                };
+                (existing.shared, keep_excluded)
+            })
+            .unwrap_or((false, None));
+        let mut entry = ActiveWorkspaceWriter {
+            root,
+            excluded: excluded.or(previous_excluded),
+            shared: previously_shared,
+        };
+        let mut tainted_executions = Vec::new();
+        for (other_key, other) in &mut self.active_workspace_writers {
+            if other_key == &key {
+                continue;
+            }
+            if writers_overlap(&entry, other) {
+                entry.shared = true;
+                other.shared = true;
+                if let WorkspaceWriterKey::Execution { run, id } = other_key {
+                    tainted_executions.push((run.clone(), id.clone()));
+                }
+            }
+        }
+        if entry.shared {
+            if let WorkspaceWriterKey::Execution { run, id } = &key {
+                tainted_executions.push((run.clone(), id.clone()));
+            }
+        }
+        for exec_key in tainted_executions {
+            self.direct_snapshot_starts.remove(&exec_key);
+        }
+        let exclusive = !entry.shared;
+        self.evictable_runs.remove(key.run_id());
+        self.active_workspace_writers.insert(key, entry);
+        exclusive
+    }
+
+    fn end_workspace_writer(&mut self, key: &WorkspaceWriterKey) {
+        self.active_workspace_writers.remove(key);
+    }
+
+    fn clear_planning_writers_for_run(&mut self, run_id: &str) {
+        self.active_workspace_writers.retain(|key, _| {
+            !matches!(key, WorkspaceWriterKey::Planning { run, .. } if run == run_id)
+        });
+    }
+
+    fn is_exclusive_execution_writer(&self, run: &str, id: &str) -> bool {
+        self.active_workspace_writers
+            .get(&WorkspaceWriterKey::Execution {
+                run: run.to_owned(),
+                id: id.to_owned(),
+            })
+            .is_some_and(|writer| !writer.shared)
+    }
+
     fn has_live_entries(&self, run_id: &str) -> bool {
         self.live.for_run(run_id).is_some()
             || self.planning_live.for_run(run_id).is_some()
             || self.direct_snapshot_starts.for_run(run_id).is_some()
+            || self
+                .active_workspace_writers
+                .keys()
+                .any(|key| key.run_id() == run_id)
     }
 
     fn run_generation(&self, run_id: &str) -> (u64, u64) {
@@ -315,6 +446,8 @@ impl FileChangesCache {
         self.direct_previews.remove_run(run_id);
         self.direct_snapshot_starts.remove_run(run_id);
         self.direct_snapshots.remove_run(run_id);
+        self.active_workspace_writers
+            .retain(|key, _| key.run_id() != run_id);
         self.planning_live.remove_run(run_id);
         self.hydrated_runs.remove(run_id);
         self.hydrated_executions.remove_run(run_id);
@@ -2269,6 +2402,129 @@ pub fn update_from_log_text(
     }
 }
 
+pub(crate) fn record_execution_writer_start(
+    run_id: &str,
+    execution: &Execution,
+    repository: &str,
+    data_root: Option<&Path>,
+) -> bool {
+    if run_id.is_empty() || execution.id.is_empty() {
+        return false;
+    }
+    let raw_root = if execution.worktree.is_empty() {
+        repository
+    } else {
+        execution.worktree.as_str()
+    };
+    let Some(root) = normalized_writer_root(raw_root) else {
+        return false;
+    };
+    let excluded = normalized_writer_excluded(&root, data_root);
+    let Ok(mut guard) = cache().lock() else {
+        return false;
+    };
+    guard.begin_workspace_writer(
+        WorkspaceWriterKey::Execution {
+            run: run_id.to_owned(),
+            id: execution.id.clone(),
+        },
+        root,
+        excluded,
+    )
+}
+
+pub(crate) fn record_execution_writer_end(run_id: &str, execution_id: &str) {
+    if run_id.is_empty() || execution_id.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = cache().lock() {
+        guard.end_workspace_writer(&WorkspaceWriterKey::Execution {
+            run: run_id.to_owned(),
+            id: execution_id.to_owned(),
+        });
+    }
+}
+
+pub(crate) fn record_planning_writer_start(
+    run_id: &str,
+    planning_id: &str,
+    root: &str,
+    data_root: Option<&Path>,
+) {
+    if run_id.is_empty() || planning_id.is_empty() {
+        return;
+    }
+    let Some(root) = normalized_writer_root(root) else {
+        return;
+    };
+    let excluded = normalized_writer_excluded(&root, data_root);
+    if let Ok(mut guard) = cache().lock() {
+        guard.begin_workspace_writer(
+            WorkspaceWriterKey::Planning {
+                run: run_id.to_owned(),
+                id: planning_id.to_owned(),
+            },
+            root,
+            excluded,
+        );
+    }
+}
+
+pub(crate) fn record_planning_writer_end(run_id: &str, planning_id: &str) {
+    if run_id.is_empty() || planning_id.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = cache().lock() {
+        guard.end_workspace_writer(&WorkspaceWriterKey::Planning {
+            run: run_id.to_owned(),
+            id: planning_id.to_owned(),
+        });
+    }
+}
+
+pub(crate) fn clear_planning_writers(run_id: &str) {
+    if run_id.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = cache().lock() {
+        guard.clear_planning_writers_for_run(run_id);
+    }
+}
+
+pub(crate) fn record_publication_writer_start(
+    run_id: &str,
+    repository: &str,
+    data_root: Option<&Path>,
+) {
+    if run_id.is_empty() {
+        return;
+    }
+    let Some(root) = normalized_writer_root(repository) else {
+        return;
+    };
+    let excluded = normalized_writer_excluded(&root, data_root);
+    if let Ok(mut guard) = cache().lock() {
+        guard.begin_workspace_writer(
+            WorkspaceWriterKey::Publication {
+                run: run_id.to_owned(),
+            },
+            root,
+            excluded,
+        );
+    }
+}
+
+pub(crate) fn record_publication_writer_end(run_id: &str) {
+    if run_id.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = cache().lock() {
+        guard.end_workspace_writer(&WorkspaceWriterKey::Publication {
+            run: run_id.to_owned(),
+        });
+    }
+}
+
 pub(crate) fn record_direct_snapshot_start(
     run_id: &str,
     execution: &Execution,
@@ -2429,7 +2685,9 @@ pub(crate) fn note_read_only_log_append(run: &str, execution: &str, bytes: usize
 
 pub(crate) fn settle_execution(run: &str, exec: &Execution, repository: &str) {
     settle(run, &exec.id);
-    if exec.before.is_empty() && !direct_snapshot::settle(run, exec) {
+    let settled_snapshot = exec.before.is_empty() && direct_snapshot::settle(run, exec);
+    record_execution_writer_end(run, &exec.id);
+    if exec.before.is_empty() && !settled_snapshot {
         bash_verify::freeze_execution(run, exec, repository);
         direct_preview::record(run, exec);
     }
@@ -2474,6 +2732,12 @@ pub fn update_planning_from_log_chunk(
     repository: &str,
     chunk: &str,
 ) {
+    let raw_root = if worktree.is_empty() {
+        repository
+    } else {
+        worktree
+    };
+    record_planning_writer_start(run_id, planning_id, raw_root, None);
     update_stream((run_id.into(), planning_id.into()), true, true, |acc| {
         acc.track_operation_snapshots |= should_track_operation_snapshots(worktree, repository);
         apply_jsonl(acc, chunk, "planner", planning_id, worktree, repository, true);
@@ -2494,6 +2758,10 @@ pub fn settle_planning(run_id: &str, planning_id: &str) {
             guard.planning_changes.insert(key, summary);
         }
     }
+    guard.end_workspace_writer(&WorkspaceWriterKey::Planning {
+        run: run_id.to_owned(),
+        id: planning_id.to_owned(),
+    });
 }
 
 pub fn record_git_commit_changes(
@@ -2677,7 +2945,7 @@ struct PersistedRunChanges {
 /// Derived summaries are a cache, not history. Bump this whenever transcript
 /// parsing or artifact-filtering semantics change so an older sidecar cannot
 /// keep stale rows authoritative.
-const PERSISTED_CHANGES_VERSION: u32 = 7;
+const PERSISTED_CHANGES_VERSION: u32 = 8;
 
 fn read_persisted(path: &Path) -> std::io::Result<Option<PersistedRunChanges>> {
     let bytes = match fs::read(path) {
@@ -2862,7 +3130,10 @@ fn warm_execution_log(
             return;
         };
         if token != guard.log_token(&key)
-            || guard.direct_snapshots.contains_key(&key)
+            || guard
+                .direct_snapshots
+                .get(&key)
+                .is_some_and(|report| report.is_complete())
             || guard.log_changes.contains_key(&key)
             || guard.git_changes.contains_key(&key)
             || guard
@@ -2898,7 +3169,10 @@ fn warm_execution_log(
         return;
     };
     if token != guard.log_token(&key)
-        || guard.direct_snapshots.contains_key(&key)
+        || guard
+            .direct_snapshots
+            .get(&key)
+            .is_some_and(|report| report.is_complete())
         || guard.log_changes.contains_key(&key)
         || guard.git_changes.contains_key(&key)
     {

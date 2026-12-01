@@ -32,7 +32,7 @@ export function plannerSteerOwner(send: { recorded: boolean; status?: string }):
 
 const PLANNER_TURN_EVENTS = new Set([
   "created", "graph_revised", "planner_workspace_selected",
-  "planner_review_started", "planner_turn_aborted",
+  "planner_review_started", "planner_turn_aborted", "planning_failed",
 ]);
 
 function abandonedPlannerSteerIds(events: readonly GraphEvent[]): Set<string> {

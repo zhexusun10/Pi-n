@@ -1124,6 +1124,284 @@ mod tests {
     }
 
     #[test]
+    fn direct_snapshot_falls_back_to_tool_evidence_for_overlapping_serial_runs() {
+        use crate::{file_changes, model::EventKind, store::Store};
+        use serde_json::json;
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        crate::workspace::git(&root, &["init", "-q"]).unwrap();
+        let data = TempDir::new().unwrap();
+        let store = Store::open(&data.path().join("events.sqlite")).unwrap();
+
+        let make_serial = |run_id: &str| Snapshot {
+            run_id: run_id.to_owned(),
+            isolated_workspaces: Some(false),
+            plan_type: Some("serial".into()),
+            config: Some(serde_json::from_value(json!({"repository":root, "model":"test"})).unwrap()),
+            nodes: [("task".into(), Default::default())].into_iter().collect(),
+            ..Default::default()
+        };
+        let make_exec = |id: &str| {
+            serde_json::from_value(json!({
+                "id":id, "node":"task", "revision":1, "attempt":1, "sessionId":id,
+                "startedAt":1, "worktree":root, "before":"", "status":"running"
+            }))
+            .unwrap()
+        };
+        let write_with_evidence = |store: &Store, state: &mut Snapshot, exec_id: &str, file: &str, body: &str| {
+            let mut evidence = ToolEvidence::default();
+            evidence.begin(&root, exec_id, "write", &json!({"path":file, "content":body}));
+            fs::write(root.join(file), body).unwrap();
+            evidence.finish(&root, exec_id);
+            let tool = json!({"type":"tool_execution_end", "toolName":"write", "toolCallId":exec_id,
+                (FIELD):evidence.take(exec_id).unwrap()});
+            store
+                .append(
+                    state,
+                    EventKind::Output {
+                        execution_id: exec_id.into(),
+                        text: format!("{tool}\n"),
+                    },
+                )
+                .unwrap();
+        };
+
+        let run_a = uuid::Uuid::new_v4().to_string();
+        let run_b = uuid::Uuid::new_v4().to_string();
+        let mut state_a = make_serial(&run_a);
+        let mut state_b = make_serial(&run_b);
+
+        // Run A starts alone and captures a start snapshot; Run B starts before A settles.
+        store
+            .append(
+                &mut state_a,
+                EventKind::Started {
+                    execution: make_exec("exec-a"),
+                    message_sequences: None,
+                    fresh_restart: true,
+                },
+            )
+            .unwrap();
+        store
+            .append(
+                &mut state_b,
+                EventKind::Started {
+                    execution: make_exec("exec-b"),
+                    message_sequences: None,
+                    fresh_restart: true,
+                },
+            )
+            .unwrap();
+
+        // Run B writes its file and finishes while Run A is still running.
+        write_with_evidence(&store, &mut state_b, "exec-b", "from-b.txt", "b content\n");
+        store
+            .append(
+                &mut state_b,
+                EventKind::Finished {
+                    execution_id: "exec-b".into(),
+                    head: String::new(),
+                    output: String::new(),
+                    output_bytes: 0,
+                    metrics: None,
+                },
+            )
+            .unwrap();
+
+        // Run A writes its own file and finishes later.
+        write_with_evidence(&store, &mut state_a, "exec-a", "from-a.txt", "a content\n");
+        store
+            .append(
+                &mut state_a,
+                EventKind::Finished {
+                    execution_id: "exec-a".into(),
+                    head: String::new(),
+                    output: String::new(),
+                    output_bytes: 0,
+                    metrics: None,
+                },
+            )
+            .unwrap();
+
+        for (run, state, expected_file, expected_text, foreign_file) in [
+            (&run_a, &state_a, "from-a.txt", "a content", "from-b.txt"),
+            (&run_b, &state_b, "from-b.txt", "b content", "from-a.txt"),
+        ] {
+            file_changes::persist_run(data.path(), run).unwrap();
+            file_changes::invalidate_run(run);
+            file_changes::hydrate_run(data.path(), run);
+            let summary = file_changes::get_cached_run_changes(state).unwrap();
+            let paths: Vec<_> = summary.files.iter().map(|row| row.path.as_str()).collect();
+            assert_eq!(paths, [expected_file], "run {run} must not absorb sibling writes");
+            let context = build_diff_context(state, data.path().into());
+            let own = resolve_file_diff(&context, None, &[], expected_file, None, None).unwrap();
+            assert!(
+                own.lines
+                    .iter()
+                    .any(|line| line.kind == DiffLineKind::Added && line.text == expected_text),
+                "expected preview for {expected_file}, got {own:?}"
+            );
+            let foreign = resolve_file_diff(&context, None, &[], foreign_file, None, None).unwrap();
+            assert!(foreign.lines.is_empty(), "foreign file {foreign_file} must have no diff");
+            file_changes::invalidate_run(run);
+        }
+    }
+
+    #[test]
+    fn direct_snapshot_taints_on_overlapping_publication_but_not_isolated_shadow_worktree() {
+        use crate::{file_changes, model::EventKind, store::Store};
+        use serde_json::json;
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("repo");
+        let data = root.join(".pi-n");
+        let shadow = data.join("shadow_repos").join("iso").join("worker");
+        fs::create_dir_all(&shadow).unwrap();
+        crate::workspace::git(&root, &["init", "-q"]).unwrap();
+        let store = Store::open(&data.join("events.sqlite")).unwrap();
+
+        let make_serial = |run_id: &str| Snapshot {
+            run_id: run_id.to_owned(),
+            isolated_workspaces: Some(false),
+            plan_type: Some("serial".into()),
+            config: Some(serde_json::from_value(json!({"repository":root, "model":"test"})).unwrap()),
+            nodes: [("task".into(), Default::default())].into_iter().collect(),
+            ..Default::default()
+        };
+
+        // 1. An isolated worktree under `.pi-n` does not overlap the direct root.
+        let run_solo = uuid::Uuid::new_v4().to_string();
+        let run_iso = uuid::Uuid::new_v4().to_string();
+        let mut solo = make_serial(&run_solo);
+        let mut iso = Snapshot {
+            run_id: run_iso.clone(),
+            isolated_workspaces: Some(true),
+            plan_type: Some("graph".into()),
+            config: Some(serde_json::from_value(json!({"repository":root, "model":"test"})).unwrap()),
+            nodes: [("worker".into(), Default::default())].into_iter().collect(),
+            ..Default::default()
+        };
+        store
+            .append(
+                &mut solo,
+                EventKind::Started {
+                    execution: serde_json::from_value(json!({
+                        "id":"solo", "node":"task", "revision":1, "attempt":1, "sessionId":"solo",
+                        "startedAt":1, "worktree":root, "before":"", "status":"running"
+                    }))
+                    .unwrap(),
+                    message_sequences: None,
+                    fresh_restart: true,
+                },
+            )
+            .unwrap();
+        store
+            .append(
+                &mut iso,
+                EventKind::Started {
+                    execution: serde_json::from_value(json!({
+                        "id":"iso", "node":"worker", "revision":1, "attempt":1, "sessionId":"iso",
+                        "startedAt":1, "worktree":shadow, "before":"deadbeef", "status":"running"
+                    }))
+                    .unwrap(),
+                    message_sequences: None,
+                    fresh_restart: false,
+                },
+            )
+            .unwrap();
+        fs::write(root.join("opaque.txt"), "solo output\n").unwrap();
+        store
+            .append(
+                &mut iso,
+                EventKind::Finished {
+                    execution_id: "iso".into(),
+                    head: "cafebabe".into(),
+                    output: String::new(),
+                    output_bytes: 0,
+                    metrics: None,
+                },
+            )
+            .unwrap();
+        store
+            .append(
+                &mut solo,
+                EventKind::Finished {
+                    execution_id: "solo".into(),
+                    head: String::new(),
+                    output: String::new(),
+                    output_bytes: 0,
+                    metrics: None,
+                },
+            )
+            .unwrap();
+        let solo_summary = file_changes::get_cached_run_changes(&solo).unwrap();
+        assert_eq!(
+            solo_summary.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            ["opaque.txt"]
+        );
+
+        // 2. A concurrent Publication into the same repository taints the direct snapshot.
+        let run_tainted = uuid::Uuid::new_v4().to_string();
+        let mut tainted = make_serial(&run_tainted);
+        store
+            .append(
+                &mut tainted,
+                EventKind::Started {
+                    execution: serde_json::from_value(json!({
+                        "id":"tainted", "node":"task", "revision":1, "attempt":1, "sessionId":"tainted",
+                        "startedAt":1, "worktree":root, "before":"", "status":"running"
+                    }))
+                    .unwrap(),
+                    message_sequences: None,
+                    fresh_restart: true,
+                },
+            )
+            .unwrap();
+        store
+            .append(
+                &mut iso,
+                EventKind::PublicationStarted {
+                    repository: root.to_string_lossy().into_owned(),
+                    heads: vec![],
+                },
+            )
+            .unwrap();
+        fs::write(root.join("published.txt"), "from graph publication\n").unwrap();
+        store
+            .append(
+                &mut iso,
+                EventKind::PublicationCompleted {
+                    head: "cafebabe".into(),
+                },
+            )
+            .unwrap();
+        store
+            .append(
+                &mut tainted,
+                EventKind::Finished {
+                    execution_id: "tainted".into(),
+                    head: String::new(),
+                    output: String::new(),
+                    output_bytes: 0,
+                    metrics: None,
+                },
+            )
+            .unwrap();
+        let tainted_summary = file_changes::get_cached_run_changes(&tainted).unwrap_or_default();
+        assert!(
+            tainted_summary.files.is_empty(),
+            "published files must not leak into an overlapping direct execution: {:?}",
+            tainted_summary.files
+        );
+
+        file_changes::invalidate_run(&run_solo);
+        file_changes::invalidate_run(&run_iso);
+        file_changes::invalidate_run(&run_tainted);
+    }
+
+    #[test]
     fn running_direct_preview_keeps_confirmed_noop_edits_and_revert() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();

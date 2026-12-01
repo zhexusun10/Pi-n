@@ -2097,7 +2097,8 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
           <button type="button" role="menuitem" className="context-menu-item"
             disabled={!state.runId || state.runId.startsWith("pending-") || locked || isPlanning || publishing || publicationFailed
               || state.phase === "followup" || state.phase === "launching_result" || (state.mergers ?? []).some(merger => merger.status === "running")
-              || (!state.approved && !["awaiting_approval", "rejected"].includes(state.phase))}
+              || (!state.approved && !["awaiting_approval", "rejected"].includes(state.phase)
+                && !(state.phase === "completed" && state.graph.nodes.length === 0))}
             onClick={() => {
               setGraphMenu(null);
               creationRunRef.current = state.runId;

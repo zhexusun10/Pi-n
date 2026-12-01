@@ -672,10 +672,67 @@ test("virtualized expansion with error cards keeps bottom rich-text bullet lists
           assert.equal(sample.replyTop, base.replyTop, `scrollUp=${scrollUp} expanding=${expanding} reply shifted/unmounted: ${JSON.stringify(sample)} vs ${JSON.stringify(base)}`);
           assert.equal(sample.ulTop, base.ulTop, `scrollUp=${scrollUp} expanding=${expanding} ul shifted: ${JSON.stringify(sample)} vs ${JSON.stringify(base)}`);
           assert.equal(sample.liTop, base.liTop, `scrollUp=${scrollUp} expanding=${expanding} li shifted: ${JSON.stringify(sample)} vs ${JSON.stringify(base)}`);
-          assert.equal(sample.padTop, Math.round(sample.padTop), `virtualized paddingTop must stay integer: ${sample.padTop}`);
-        }
+        assert.ok(sample.padTop === Math.round(sample.padTop), `virtualized paddingTop must stay integer: ${sample.padTop}`);
       }
     }
+  }
+  } finally { await context.close(); }
+});
+
+test("collapsing an expanded CoT card and standalone notice keeps rich text free of handoff jumps and dissolves the final slit", async () => {
+  const { page, context } = await fixture(700, 2);
+  try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems([
+      { id: "p-text-0", type: "text", role: "assistant", content: "Lead:\n\n- A\n- B", status: "success" },
+      { id: "p-think-0", type: "thinking", role: "assistant", content: "", status: "success" },
+      { id: "p-think-1", type: "thinking", role: "assistant", content: "Reasoning:\n\n- Step 1\n- Step 2\n- Step 3\n- Step 4", status: "success" },
+      { id: "p-text-1", type: "text", role: "assistant", content: "Bottom reply:\n\n- Point 1\n- Point 2\n- Point 3", status: "success" },
+      { id: "p-notice-1", type: "notice", role: "system", noticeKind: "auto_retry", title: "Retrying", content: "Attempt 2 of 3", status: "success" },
+    ]));
+    await page.locator('[data-transcript-id="p-text-1"] li').first().waitFor();
+    // Expand first so CoT cards and the standalone notice are visible.
+    await page.getByTestId("collapse-cards-trigger").click();
+    await page.waitForTimeout(450);
+
+    const cotHeights = await page.evaluate(() =>
+      [...document.querySelectorAll(".thinking-card")].map(el => el.getBoundingClientRect().height),
+    );
+    assert.ok(cotHeights.length === 2);
+    for (const h of cotHeights) {
+      assert.equal(h, Math.round(h), `CoT card height must be an integer: ${h}`);
+    }
+
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+
+    const frames = [];
+    for (let i = 0; i < 28; i++) {
+      await page.clock.runFor(16);
+      frames.push(await page.evaluate(() => {
+        const reply = document.querySelector('[data-transcript-id="p-text-1"]');
+        const clip = document.querySelector(".activity-summary-body-clip");
+        const track = document.querySelector(".activity-summary-body-track");
+        return {
+          trans: Boolean(document.querySelector(".activity-summary-row[data-transition]")),
+          replyTop: reply ? +reply.getBoundingClientRect().top.toFixed(2) : null,
+          slitH: track ? +track.getBoundingClientRect().height.toFixed(2) : null,
+          clipOpacity: clip ? (clip.style.opacity ? parseFloat(clip.style.opacity) : 1) : null,
+        };
+      }));
+    }
+    await page.clock.runFor(200);
+    const settledTop = await page.evaluate(() =>
+      +document.querySelector('[data-transcript-id="p-text-1"]').getBoundingClientRect().top.toFixed(2),
+    );
+
+    const lastTransIdx = frames.findLastIndex(f => f.trans);
+    assert.ok(lastTransIdx >= 1);
+    assert.ok(Math.abs(settledTop - frames[lastTransIdx].replyTop) <= 0.5,
+      `bottom reply jumped at handoff after notice+CoT collapse: ${frames[lastTransIdx].replyTop} -> ${settledTop}`);
+    const slitFrames = frames.filter(f => f.slitH !== null && f.slitH > 0 && f.slitH < 16);
+    assert.ok(slitFrames.every(f => f.clipOpacity < 1),
+      `disappearing collapse slit should fade instead of snapping: ${JSON.stringify(slitFrames)}`);
   } finally { await context.close(); }
 });
 

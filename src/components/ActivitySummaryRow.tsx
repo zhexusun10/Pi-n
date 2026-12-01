@@ -82,6 +82,7 @@ function easeCardsTransition(t: number, softness = 0): number {
 }
 
 type PendingTransitionRow = {
+  root?: HTMLDivElement;
   headerTrack?: HTMLDivElement;
   headerInner?: HTMLDivElement;
   bodyClip?: HTMLDivElement;
@@ -89,10 +90,12 @@ type PendingTransitionRow = {
   bodyInner: HTMLDivElement;
   collapsing: boolean;
   keepBodyOpen: boolean;
+  collapseGap?: boolean;
   active: ActiveTransitionRow | null;
 };
 
 type ActiveTransitionRow = {
+  root?: HTMLElement;
   headerTrack?: HTMLDivElement;
   headerInner?: HTMLDivElement;
   bodyClip?: HTMLDivElement;
@@ -107,10 +110,14 @@ type ActiveTransitionRow = {
   snapCollapsed: boolean;
   collapsing: boolean;
   keepBodyOpen: boolean;
+  collapseGap: number;
+  gapSide: "top" | "bottom" | null;
   lastHeaderHeight: number;
   lastBodyHeight: number;
+  lastGapOffset: number;
   startHeaderHeight: number;
   startBodyHeight: number;
+  startGapOffset: number;
 };
 
 const pendingTransitionRows = new Set<PendingTransitionRow>();
@@ -145,18 +152,42 @@ const TAIL_ROOM = "--cards-transition-tail-room";
 // card glow) applied via padding + negative margin on `bodyClip` instead of
 // `overflow-clip-margin`, which Safari/WKWebView ignores.
 const SHADOW_CLIP_PAD_PX = 16;
+const COLLAPSE_SLIT_FADE_PX = 16;
 let activeTransitionAnchor: CardsTransitionAnchor | null = null;
 
 // Quantize a monotonic travel delta onto multiples of `step` (both integer CSS
-// pixels and integer device pixels) without ever overshooting `delta` or
-// reaching the final endpoint ahead of `eased === 1`.
-function quantizeStep(delta: number, eased: number, step: number): number {
+// pixels and integer device pixels) without ever overshooting `delta`. During
+// expand (`allowEndpoint = false`), hold one step below `delta` until `eased === 1`
+// so all rows reach their final endpoint together; during collapse, allow
+// reaching `delta` smoothly so tracks never linger on a 1px slit.
+function quantizeStep(delta: number, eased: number, step: number, allowEndpoint = false): number {
   if (eased <= 0 || delta === 0) return 0;
   if (eased >= 1) return delta;
   const abs = Math.abs(delta);
-  const maxStepsBelow = Math.max(0, Math.floor((abs - 1e-4) / step));
-  const steps = Math.min(maxStepsBelow, Math.round((abs * eased) / step));
+  const maxSteps = Math.max(0, Math.floor((abs + (allowEndpoint ? 1e-4 : -1e-4)) / step));
+  const steps = Math.min(maxSteps, Math.round((abs * eased) / step));
   return Math.sign(delta) * steps * step;
+}
+
+function noticeGapTarget(root: HTMLElement): HTMLElement {
+  return root.parentElement?.hasAttribute("data-transcript-id") ? root.parentElement : root;
+}
+
+function resolveRowCollapseGap(root?: HTMLElement): { target?: HTMLElement; gap: number; side: "top" | "bottom" | null } {
+  if (!root) return { gap: 0, side: null };
+  const rowEl = noticeGapTarget(root);
+  const listEl = rowEl.parentElement;
+  if (!listEl) return { gap: 0, side: null };
+  const gap = Math.round(parseFloat(getComputedStyle(listEl).rowGap) || 0);
+  if (gap <= 0) return { gap: 0, side: null };
+  const isFlowSibling = (el: Element | null) => Boolean(el && !el.hasAttribute("data-transcript-source-start"));
+  for (let prev = rowEl.previousElementSibling; prev; prev = prev.previousElementSibling) {
+    if (isFlowSibling(prev)) return { target: rowEl, gap, side: "top" };
+  }
+  for (let next = rowEl.nextElementSibling; next; next = next.nextElementSibling) {
+    if (isFlowSibling(next)) return { target: rowEl, gap, side: "bottom" };
+  }
+  return { gap: 0, side: null };
 }
 
 function syncBodyClip(row: ActiveTransitionRow, headerHeight: number, bodyHeight: number) {
@@ -165,6 +196,7 @@ function syncBodyClip(row: ActiveTransitionRow, headerHeight: number, bodyHeight
   if (bodyHeight <= 0) {
     clip.style.overflow = "clip";
     clip.style.visibility = "hidden";
+    clip.style.opacity = "";
     clip.style.padding = "";
     clip.style.margin = "";
     return;
@@ -177,6 +209,7 @@ function syncBodyClip(row: ActiveTransitionRow, headerHeight: number, bodyHeight
     // Fully revealed unclipped track: drop clipping entirely so cards, borders,
     // and shadows match the settled idle transcript bit-for-bit across handoff.
     clip.style.overflow = "visible";
+    clip.style.opacity = "";
     clip.style.padding = "";
     clip.style.margin = "";
     return;
@@ -184,16 +217,24 @@ function syncBodyClip(row: ActiveTransitionRow, headerHeight: number, bodyHeight
   clip.style.overflow = "clip";
   // Expand the clip box into the surrounding whitespace only where a card edge
   // is actually present: sides whenever visible, top once the summary header
-  // closes, and bottom when the last card's bottom border sits at the clip edge
-  // (every frame for bottom-aligned tracks, or once full height is reached on an
-  // uncapped track).
+  // closes, and bottom when the last card's bottom border sits at the clip edge.
+  // During collapse, tuck the bottom shadow padding and gently dissolve only
+  // the final <16px slit so the disappearing card border never flickers.
   const padTop = topFree ? SHADOW_CLIP_PAD_PX : 0;
-  const padBottom = row.bottomAlign || (!bottomClipped && bodyHeight >= row.bodyHeight - 0.5) ? SHADOW_CLIP_PAD_PX : 0;
+  const wantBottomPad = row.bottomAlign || (!bottomClipped && bodyHeight >= row.bodyHeight - 0.5);
+  const padBottom = wantBottomPad
+    ? (row.collapsing ? Math.min(SHADOW_CLIP_PAD_PX, Math.round(bodyHeight)) : SHADOW_CLIP_PAD_PX)
+    : 0;
   clip.style.padding = `${padTop}px ${SHADOW_CLIP_PAD_PX}px ${padBottom}px`;
   clip.style.margin = `${-padTop}px ${-SHADOW_CLIP_PAD_PX}px ${-padBottom}px`;
+  if (row.collapsing && bodyHeight < COLLAPSE_SLIT_FADE_PX) {
+    clip.style.opacity = Math.max(0, bodyHeight / COLLAPSE_SLIT_FADE_PX).toFixed(3);
+  } else if (clip.style.opacity) {
+    clip.style.opacity = "";
+  }
 }
 
-function writeRowHeights(row: ActiveTransitionRow, nextHeader: number, nextBody: number) {
+function writeRowHeights(row: ActiveTransitionRow, nextHeader: number, nextBody: number, nextGapOffset = row.collapseGap) {
   const safeHeader = Math.max(0, nextHeader);
   const safeBody = Math.max(0, nextBody);
   if (row.headerTrack && safeHeader !== row.lastHeaderHeight) {
@@ -208,6 +249,20 @@ function writeRowHeights(row: ActiveTransitionRow, nextHeader: number, nextBody:
     row.bodyTrack.style.visibility = safeBody > 0 ? "" : "hidden";
     syncBodyClip(row, safeHeader, safeBody);
   }
+  if (row.root && row.collapseGap > 0 && row.gapSide) {
+    const safeGap = Math.min(row.collapseGap, Math.max(0, nextGapOffset));
+    if (safeGap !== row.lastGapOffset) {
+      const marginPx = -(row.collapseGap - safeGap);
+      if (row.gapSide === "top") {
+        row.root.style.marginTop = marginPx ? `${marginPx}px` : "";
+        row.root.style.marginBottom = "";
+      } else {
+        row.root.style.marginBottom = marginPx ? `${marginPx}px` : "";
+        row.root.style.marginTop = "";
+      }
+      row.lastGapOffset = safeGap;
+    }
+  }
 }
 
 function applyRowAt(
@@ -218,31 +273,40 @@ function applyRowAt(
   step = scrollPixelStep(),
 ) {
   if (row.skipHeaderCollapse || row.snapCollapsed) {
-    writeRowHeights(row, row.headerHeight, 0);
+    writeRowHeights(row, row.headerHeight, 0, 0);
     return;
   }
 
   const headerTarget = row.collapsing ? row.headerHeight : 0;
   const bodyStart = row.keepBodyOpen ? row.bodyHeight : row.startBodyHeight;
   const bodyTarget = row.keepBodyOpen ? row.bodyHeight : (row.collapsing ? 0 : row.bodyHeight);
+  const gapTarget = row.collapsing ? 0 : row.collapseGap;
   if (eased <= 0) {
-    writeRowHeights(row, row.startHeaderHeight, bodyStart);
+    writeRowHeights(row, row.startHeaderHeight, bodyStart, row.startGapOffset);
     return;
   }
   if (eased >= 1) {
-    writeRowHeights(row, headerTarget, bodyTarget);
+    writeRowHeights(row, headerTarget, bodyTarget, gapTarget);
     return;
   }
 
-  const rowTotalDelta = (headerTarget + bodyTarget) - (row.startHeaderHeight + bodyStart);
-  const appliedDelta = totalDelta ?? quantizeStep(rowTotalDelta, eased, step);
+  const rowTotalDelta = (headerTarget + bodyTarget + gapTarget) - (row.startHeaderHeight + bodyStart + row.startGapOffset);
+  const appliedDelta = totalDelta ?? quantizeStep(rowTotalDelta, eased, step, row.collapsing);
 
   if (!row.headerTrack) {
-    writeRowHeights(row, 0, row.startBodyHeight + appliedDelta);
+    const targetTotal = Math.max(0, row.startBodyHeight + row.startGapOffset + appliedDelta);
+    if (row.collapseGap > 0) {
+      const nextGap = Math.min(row.collapseGap, Math.max(0, Math.round(row.startGapOffset + (gapTarget - row.startGapOffset) * eased)));
+      const clampedGap = Math.min(nextGap, targetTotal);
+      const nextBody = Math.min(row.bodyHeight, Math.max(0, targetTotal - clampedGap));
+      writeRowHeights(row, 0, nextBody, targetTotal - nextBody);
+    } else {
+      writeRowHeights(row, 0, targetTotal, 0);
+    }
     return;
   }
   if (row.keepBodyOpen) {
-    writeRowHeights(row, row.startHeaderHeight + appliedDelta, row.bodyHeight);
+    writeRowHeights(row, row.startHeaderHeight + appliedDelta, row.bodyHeight, row.collapseGap);
     return;
   }
 
@@ -348,6 +412,10 @@ function projectScrollRange(overflow: number) {
     if (!row.keepBodyOpen) {
       from += row.startBodyHeight - row.lastBodyHeight;
       to += (row.collapsing ? 0 : row.bodyHeight) - row.lastBodyHeight;
+    }
+    if (row.collapseGap > 0) {
+      from += row.startGapOffset - row.lastGapOffset;
+      to += (row.collapsing ? 0 : row.collapseGap) - row.lastGapOffset;
     }
   }
   return { from, to };
@@ -605,7 +673,19 @@ function flushPendingTransitionRows(syncAnchor = true) {
     }
     const bodyHeight = item.bottomAlign ? clippedBodyHeight(item.fullBodyHeight, item.maxBodyHeight)
       : Math.min(item.fullBodyHeight, item.maxBodyHeight);
+    const { target: gapTargetEl, gap: collapseGap, side: gapSide } = item.entry.collapseGap
+      ? resolveRowCollapseGap(item.entry.root)
+      : { target: undefined, gap: 0, side: null };
+    const existingGapMargin = gapTargetEl && gapSide
+      ? parseFloat(gapSide === "top" ? gapTargetEl.style.marginTop : gapTargetEl.style.marginBottom)
+      : NaN;
+    const startGapOffset = collapseGap > 0
+      ? (Number.isFinite(existingGapMargin)
+        ? Math.min(collapseGap, Math.max(0, collapseGap + existingGapMargin))
+        : (item.entry.collapsing ? collapseGap : 0))
+      : 0;
     const active: ActiveTransitionRow = {
+      root: gapTargetEl ?? item.entry.root,
       headerTrack: item.entry.headerTrack,
       headerInner: item.entry.headerInner,
       bodyClip: item.entry.bodyClip,
@@ -620,13 +700,17 @@ function flushPendingTransitionRows(syncAnchor = true) {
       snapCollapsed: item.snapCollapsed,
       collapsing: item.entry.collapsing,
       keepBodyOpen: item.entry.keepBodyOpen,
+      collapseGap,
+      gapSide,
       lastHeaderHeight: -1,
       lastBodyHeight: -1,
+      lastGapOffset: -1,
       // A second click can reverse a global toggle before it settles. The
       // retained tracks still carry the presentation of the previous frame;
       // continue from it instead of snapping to the opposite endpoint.
       startHeaderHeight: parseFloat(item.entry.headerTrack?.style.height ?? "") || 0,
       startBodyHeight: parseFloat(item.entry.bodyTrack.style.height) || 0,
+      startGapOffset,
     };
     if (!item.entry.headerTrack?.style.height) active.startHeaderHeight = active.collapsing ? 0 : active.headerHeight;
     if (!item.entry.bodyTrack.style.height) active.startBodyHeight = active.collapsing ? active.bodyHeight : 0;
@@ -647,6 +731,7 @@ function flushPendingTransitionRows(syncAnchor = true) {
       if (active.bodyClip) {
         active.bodyClip.style.overflow = "";
         active.bodyClip.style.visibility = "";
+        active.bodyClip.style.opacity = "";
         active.bodyClip.style.padding = "";
         active.bodyClip.style.margin = "";
       }
@@ -938,7 +1023,8 @@ function tickCardsTransition(now: number) {
       const headerTarget = row.collapsing ? row.headerHeight : 0;
       const bodyStart = row.keepBodyOpen ? row.bodyHeight : row.startBodyHeight;
       const bodyTarget = row.keepBodyOpen ? row.bodyHeight : (row.collapsing ? 0 : row.bodyHeight);
-      return (headerTarget + bodyTarget) - (row.startHeaderHeight + bodyStart);
+      const gapTarget = row.collapsing ? 0 : row.collapseGap;
+      return (headerTarget + bodyTarget + gapTarget) - (row.startHeaderHeight + bodyStart + row.startGapOffset);
     });
     const totalG = deltas.reduce((sum, d) => sum + d, 0);
     const dir = Math.sign(totalG);
@@ -959,28 +1045,28 @@ function tickCardsTransition(now: number) {
         const endAbs = Math.abs(acc + d);
         const pivotAbs = Math.abs(pivotScroll);
         if (endAbs <= pivotAbs) {
-          const q = quantizeStep(d, eased, step);
+          const q = quantizeStep(d, eased, step, row.collapsing);
           applyRowAt(row, eased, q, true, step);
           scrollAccum += q;
         } else if (startAbs >= pivotAbs) {
-          const q = quantizeStep(d, eased, step);
+          const q = quantizeStep(d, eased, step, row.collapsing);
           applyRowAt(row, eased, q, false, step);
         } else {
           const wScroll = pivotScroll - acc;
           const wBottom = (acc + d) - pivotScroll;
-          const qScroll = quantizeStep(wScroll, eased, step);
-          const qBottom = quantizeStep(wBottom, eased, step);
+          const qScroll = quantizeStep(wScroll, eased, step, row.collapsing);
+          const qBottom = quantizeStep(wBottom, eased, step, row.collapsing);
           applyRowAt(row, eased, qScroll + qBottom, Math.abs(wScroll) >= Math.abs(wBottom), step);
           scrollAccum += qScroll;
         }
         acc += d;
       } else {
-        const q = quantizeStep(d, eased, step);
+        const q = quantizeStep(d, eased, step, row.collapsing);
         applyRowAt(row, eased, q, Math.abs(acc) < Math.abs(pivotScroll), step);
       }
     }
     const extraScroll = scrollDeltaTotal - pivotScroll;
-    scrollAccum += quantizeStep(extraScroll, eased, step);
+    scrollAccum += quantizeStep(extraScroll, eased, step, rows.every(row => row.collapsing));
     anchor.targetScroll = anchor.startScroll + scrollAccum;
   } else {
     if (anchor) anchor.targetScroll = null;
@@ -1034,22 +1120,30 @@ function registerCardsTransitionRow(entry: PendingTransitionRow): () => void {
 export function NoticeTransitionRow({ transitionPhase = "idle", ...props }: React.ComponentProps<typeof TranscriptNoticeCard> & {
   transitionPhase?: CardsTransitionPhase;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const clipRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const transitioning = transitionPhase !== "idle";
   useLayoutEffect(() => {
+    const root = rootRef.current;
     const bodyClip = clipRef.current;
     const bodyTrack = trackRef.current;
     const bodyInner = innerRef.current;
-    if (!transitioning || !bodyClip || !bodyTrack || !bodyInner) return;
+    if (!transitioning || !root || !bodyClip || !bodyTrack || !bodyInner) return;
+    const gapTargetEl = noticeGapTarget(root);
     const unregister = registerCardsTransitionRow({
-      bodyClip, bodyTrack, bodyInner, collapsing: transitionPhase === "collapsing", keepBodyOpen: false, active: null,
+      root, bodyClip, bodyTrack, bodyInner, collapsing: transitionPhase === "collapsing", keepBodyOpen: false, collapseGap: true, active: null,
     });
     return () => {
       unregister();
+      gapTargetEl.style.marginTop = "";
+      gapTargetEl.style.marginBottom = "";
+      root.style.marginTop = "";
+      root.style.marginBottom = "";
       bodyClip.style.overflow = "";
       bodyClip.style.visibility = "";
+      bodyClip.style.opacity = "";
       bodyClip.style.padding = "";
       bodyClip.style.margin = "";
       bodyTrack.style.height = "";
@@ -1060,6 +1154,7 @@ export function NoticeTransitionRow({ transitionPhase = "idle", ...props }: Reac
     };
   }, [transitionPhase, transitioning]);
   return <div
+    ref={rootRef}
     inert={transitioning}
     style={{ display: "flex", flexDirection: "column", width: "100%", minWidth: 0 }}
   >
@@ -1226,6 +1321,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
       if (bodyClip) {
         bodyClip.style.overflow = "";
         bodyClip.style.visibility = "";
+        bodyClip.style.opacity = "";
         bodyClip.style.padding = "";
         bodyClip.style.margin = "";
       }
