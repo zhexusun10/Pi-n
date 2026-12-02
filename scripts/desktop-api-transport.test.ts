@@ -107,10 +107,9 @@ function installTauriInvoke(
   resetApiBaseForTest();
 }
 
-async function flushMicrotasks(turns = 6): Promise<void> {
-  for (let i = 0; i < turns; i++) {
-    await Promise.resolve();
-  }
+function flushMicrotasks(): Promise<void> {
+  // Drain pending continuations without assuming a fixed promise chain depth.
+  return new Promise(resolve => setImmediate(resolve));
 }
 
 const jsonResponse = (result: unknown, headers?: Record<string, string>) =>
@@ -304,6 +303,72 @@ test("Tauri mode waits for narrow backend_url IPC once and routes every service 
   } finally {
     unsubState();
     globalThis.fetch = originalFetch;
+    clearTauriGlobals();
+  }
+});
+
+test("desktop startup shares slow readiness and lets the cold model catalog finish", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const originalFetch = globalThis.fetch;
+  let ready!: (url: string) => void;
+  let finishCatalog!: (response: Response) => void;
+  let probes = 0;
+  let catalogReads = 0;
+  installTauriInvoke(() => {
+    probes++;
+    return new Promise<string>(resolve => { ready = resolve; });
+  });
+  globalThis.fetch = async (input) => {
+    if (String(input).endsWith("/api/bootstrap")) return jsonResponse({ conversations: [] });
+    catalogReads++;
+    return new Promise<Response>(resolve => { finishCatalog = resolve; });
+  };
+  providerAuth.setCachedCatalog(null);
+  try {
+    const startup = runtimeService.bootstrap();
+    const catalog = providerAuth.catalog();
+    const picker = providerAuth.catalog();
+    const results = Promise.all([startup, catalog, picker]);
+    void results.catch(() => {});
+    context.mock.timers.tick(20_000);
+    assert.equal(probes, 1);
+    assert.equal(catalogReads, 0);
+    ready("http://127.0.0.1:54321");
+    await startup;
+    assert.equal(catalogReads, 1);
+    context.mock.timers.tick(30_000);
+    finishCatalog(jsonResponse(validProviderCatalog));
+    const [, prefetched, selected] = await results;
+    assert.deepEqual(prefetched, validProviderCatalog);
+    assert.deepEqual(selected, validProviderCatalog);
+    assert.equal(catalogReads, 1);
+  } finally {
+    providerAuth.setCachedCatalog(null);
+    globalThis.fetch = originalFetch;
+    clearTauriGlobals();
+  }
+});
+
+test("desktop readiness timeout exposes retry and ignores a late IPC reply", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let late!: (url: string) => void;
+  let probes = 0;
+  installTauriInvoke(() => ++probes === 1
+    ? new Promise<string>(resolve => { late = resolve; })
+    : Promise.resolve("http://127.0.0.1:54322"));
+  try {
+    const failed = assert.rejects(runtimeService.bootstrap(), { name: "DesktopBackendError", kind: "readiness_timeout" });
+    context.mock.timers.tick(45_000);
+    await failed;
+    assert.equal(getDesktopBackendState().phase, "error");
+    assert.equal(probes, 1, "bootstrap must not repeat the full readiness deadline");
+
+    late("http://127.0.0.1:54321");
+    await flushMicrotasks();
+    assert.equal(getDesktopBackendState().phase, "error");
+    assert.equal(await resolveBackendBaseUrl({ forceRefresh: true }), "http://127.0.0.1:54322");
+    assert.equal(getDesktopBackendState().phase, "ready");
+  } finally {
     clearTauriGlobals();
   }
 });

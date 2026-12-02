@@ -109,13 +109,13 @@ test('production Planner writes source directly; legacy private Runs retain node
           assert.ok(!system.includes('CONTINUE_PUBLICATION'), 'the follow-up belongs only in the user message');
           assert.equal(userInstruction, `${label} CONTINUE_PUBLICATION`, 'send the user instruction unchanged');
         } else {
-          assert.ok(system.includes('git add -f -- <paths>'), 'initial repair must stage resolved project paths');
+          assert.ok(system.includes('git add -f -- <paths>'), 'initial repair can stage a keep-ours resolution');
           assert.ok(system.includes('not a task to execute'), 'the objective is context only');
           assert.ok(system.includes('initialize a repository or create commits'));
           assert.ok(system.includes('GIT_DIR and GIT_WORK_TREE'));
           assert.ok(system.includes('even if .git is absent'));
           assert.ok(system.includes('git ls-files -u'));
-          assert.ok(system.includes('git diff --cached --check'));
+          assert.ok(!system.includes('git diff --cached --check'));
         }
         // A continued session carries the original turn's tool results, so
         // count results after the latest user message for this turn.
@@ -133,7 +133,7 @@ test('production Planner writes source directly; legacy private Runs retain node
           if (scenario.plain) {
             assert.ok(validationFeedback);
             assert.ok(userInstruction.includes('shared.txt'));
-            assert.ok(userInstruction.endsWith('Fix the remaining issue and rerun the Git checks.'));
+            assert.ok(userInstruction.endsWith('Fix the remaining issue.'));
             assert.ok(!userInstruction.includes('git ls-files -u'), 'feedback does not duplicate the system checklist');
             assert.ok(messages.filter((message: any) => message.role === 'user').length >= 2);
             assert.ok(messages.some((message: any) => message.role === 'assistant'
@@ -142,11 +142,10 @@ test('production Planner writes source directly; legacy private Runs retain node
           // Absolute source aliases select the conflicted private file for both
           // node and publication Mergers, never the user's source file. The
           // Merger's Git targets the graph metadata, which carries the pending
-          // merge (MERGE_HEAD) and the unmerged index; the visible project Git
-          // is only a mirror of that conflicted index.
+          // merge (MERGE_HEAD) and the unmerged index, not the project index.
           const visible = `${scenario.plain ? 'test ! -e .git && ' : ''}test -n "$(git ls-files -u)" && test -n "$(git rev-parse --verify -q MERGE_HEAD)" && `;
           tool = { name: 'bash', arguments: { command:
-            `${visible}printf 'resolved\\n' > ${quote(join(scenario.repository, 'shared.txt'))} && git add -f -- shared.txt && test -z "$(git ls-files -u)" && git diff --cached --check`,
+            `${visible}printf 'resolved\\n' > ${quote(join(scenario.repository, 'shared.txt'))}`,
           } };
         }
       } else if (results.length === 0) {

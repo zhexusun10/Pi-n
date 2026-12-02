@@ -214,6 +214,7 @@ fn validation_feedback_repairs_plain_binary_and_git_conflicts_in_same_execution(
             plain,
             r#"
 if [ "$turn" -eq 1 ]; then
+  test "$(cat "$session_dir/prompt-1.txt")" = "Resolve merge conflicts"
   test -n "$(git ls-files -u)"
   printf 'left\nright\n' > registry.jsonl
   git add -f -- registry.jsonl
@@ -221,10 +222,8 @@ else
   test "$turn" -eq 2
   grep -q 'attempts.sqlite3' "$session_dir/prompt-$turn.txt"
   grep -q 'Merge validation failed:' "$session_dir/prompt-$turn.txt"
+  # A byte-changing resolution need not be staged by the model.
   printf 'SQLite format 3\000left+right' > attempts.sqlite3
-  git add -f -- attempts.sqlite3
-  test -z "$(git ls-files -u)"
-  git diff --cached --check
 fi
 "#,
         );
@@ -247,10 +246,10 @@ fi
         let prompt = fs::read_to_string(fixture.session().join("system-prompt.md")).unwrap();
         assert!(prompt.contains("even if .git is absent"));
         assert!(prompt.contains("git ls-files -u"));
-        assert!(prompt.contains("git diff --cached --check"));
+        assert!(!prompt.contains("git diff --cached --check"));
         let feedback = fs::read_to_string(fixture.session().join("prompt-2.txt")).unwrap();
         assert!(feedback.starts_with("Merge validation failed:\n\n"));
-        assert!(feedback.ends_with("Fix the remaining issue and rerun the Git checks."));
+        assert!(feedback.ends_with("Fix the remaining issue."));
         assert!(!feedback.contains("<workspace_objective>"));
         assert!(
             !feedback.contains("git ls-files -u"),
@@ -299,7 +298,7 @@ fn cleared_index_entries_and_staged_markers_do_not_manufacture_completion() {
             "git reset -- registry.jsonl",
             "does not match its staged resolution",
         ),
-        ("git add -f -- registry.jsonl", "git diff --cached --check"),
+        ("git add -f -- registry.jsonl", "leftover conflict marker"),
     ] {
         let mut fixture = Fixture::new(true, &format!("{command}\ngit add -f -- attempts.sqlite3"));
         let before = workspace::git(&fixture.target, &["rev-parse", "HEAD"]).unwrap();
@@ -329,7 +328,7 @@ fn cleared_index_entries_and_staged_markers_do_not_manufacture_completion() {
         // the model has cleared all U entries. It cannot commit these markers.
         let error =
             crate::graph_merge::finish_merge(&fixture.target, &incoming, &[], true).unwrap_err();
-        assert!(error.contains("git diff --cached --check"), "{error}");
+        assert!(error.contains("leftover conflict marker"), "{error}");
         assert_eq!(
             workspace::git(&fixture.target, &["rev-parse", "HEAD"]).unwrap(),
             before

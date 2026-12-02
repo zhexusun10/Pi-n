@@ -635,24 +635,28 @@ conflict and follows the existing Merger flow.
 
 The Merger's Git commands target the private graph index through runtime-supplied
 `GIT_DIR`/`GIT_WORK_TREE`, including for a plain source with no visible `.git`.
-It must enumerate conflicts with `git ls-files -u`, resolve binary files and
-deletions as well as text, stage explicit paths, and finish with an empty
-unmerged index and a successful `git diff --cached --check`. Searching text
-markers alone is not verification. The backend imports resolved project bytes
-and commits the graph merge preserving its incoming parents; the visible
-project repository receives no internal `MERGE_HEAD` commits or graph refs.
+Use `git ls-files -u` to enumerate conflicts, including binary files and
+deletions. Inspect both sides and preserve valid changes from each; choose one
+side only where the changes are incompatible.
+A write/delete in the conflicted workspace can be imported without an extra
+`git add`; stage the path explicitly to keep unchanged bytes. The Merger need
+not run formatting checks, builds or tests. Its graph conflict stages never
+need to be copied into the project's independent index. The backend imports
+resolved project bytes and commits the graph merge preserving its incoming
+parents; the visible project repository receives no internal `MERGE_HEAD`
+commits or graph refs.
 Once resolution import captures a bound workspace, merge finalization reuses
 that imported index rather than collecting the full project tree again. It
 still checks unresolved entries, patch diagnostics, managed scopes, incoming
 ancestry and worktree cleanliness before reporting success; a change after
 import is refused rather than silently included in a second capture.
-For plain sources, explicit staging can resolve a path without changing its
-bytes (a deliberate keep-ours decision), but the working file must match the
-staged resolution; clearing index conflict entries alone is not evidence.
-Otherwise the existing write/delete evidence check remains, and an untouched,
-unmerged path refuses completion. The backend checks repaired patches before
-committing, including retained merges on publication retry, so staged conflict
-markers cannot be converted into successful completion.
+For plain and Git sources, a timestamp change on an unmerged path is not a
+resolution. If the bytes are unchanged, the working file must match an
+explicitly staged resolution; clearing index conflict entries alone is not
+enough. A subsequent repair can replace previously staged bytes without
+restaging them. The backend checks repaired patches before committing,
+including retained merges on publication retry, so staged conflict markers
+cannot be converted into successful completion.
 Manual `resolved` acknowledgement is an explicit user decision. A successful graph result must be clean and preserve
 incoming parents. Composition and publication pass the managed environment/cache scopes as staging exclusions, and merge completion removes any accidentally staged scope from the index, so a Merger cannot commit `.agent-home`, `.venv` or `.environments` into the branch; the live files stay in the workspace for the environment. Conversation controls, blocked-node retry and publication-Merger distinctions belong to [Merger lifecycle](execution-model.md#parent-composition-conflicts).
 

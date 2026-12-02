@@ -1833,39 +1833,159 @@ fn windows_long_path_fan_in_prepares_after_conflict_and_retry() {
 }
 
 #[test]
-fn plain_conflict_noop_does_not_manufacture_completion_or_a_git_entry() {
+fn merger_import_accepts_written_resolution_but_not_a_noop() {
+    for project_git in [false, true] {
+        check_written_resolution(project_git);
+    }
+}
+
+fn check_written_resolution(project_git: bool) {
     let temp = tempfile::tempdir().unwrap();
-    let source = temp.path().join("plain-conflict");
+    let source = temp.path().join("source");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("file"), "base\n").unwrap();
-    let base = workspace::materialize_shadow_repo(&source, &[]).unwrap();
+    fs::write(source.join("binary"), b"\0base").unwrap();
+    if project_git {
+        workspace::git(&source, &["init", "-q"]).unwrap();
+        workspace::git(&source, &["add", "file", "binary"]).unwrap();
+        workspace::git(&source, &["commit", "-qm", "project"]).unwrap();
+    }
+    let base = workspace::snapshot_repository(&source).unwrap();
     let mut results = Vec::new();
     for label in ["a", "b"] {
         let path = slot(&temp, label);
         workspace::prepare(&source, &path, &base, &[]).unwrap();
         fs::write(path.join("file"), format!("{label}\n")).unwrap();
+        fs::write(path.join("binary"), format!("\0{label}")).unwrap();
         results.push(workspace::snapshot_node(&path, &source, label).unwrap());
     }
     let target = slot(&temp, "plain-conflict-join");
     assert!(workspace::prepare(&source, &target, &base, &results).is_err());
     prepare_conflicts(&source, &target).unwrap();
-    assert!(import_resolution(&target)
-        .unwrap_err()
-        .to_string()
-        .contains("refusing synthetic completion"));
+    let error = import_resolution(&target).unwrap_err().to_string();
+    assert!(
+        error.contains("no explicit resolution") && error.contains("git add -f -- "),
+        "{error}"
+    );
     assert!(
         !workspace::git(&target, &["diff", "--name-only", "--diff-filter=U"])
             .unwrap()
             .is_empty()
     );
+    // A binary conflict often has one side's bytes in the working file. A
+    // timestamp change is not a decision to keep that side.
+    let binary = target.join("binary");
+    let modified = fs::metadata(&binary).unwrap().modified().unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&binary)
+        .unwrap()
+        .set_modified(modified - std::time::Duration::from_secs(10))
+        .unwrap();
     fs::write(target.join("file"), "resolved\n").unwrap();
+    let error = import_resolution(&target).unwrap_err().to_string();
+    assert!(
+        error.contains("binary") && error.contains("no explicit resolution"),
+        "{error}"
+    );
+    workspace::git(&target, &["rm", "-f", "--cached", "--", "binary"]).unwrap();
+    let error = import_resolution(&target).unwrap_err().to_string();
+    assert!(error.contains("binary") && error.contains("does not match its staged resolution"), "{error}");
+    workspace::git(&target, &["add", "-f", "--", "binary"]).unwrap();
+
+    // Validation may stage an incomplete write before it reports the markers.
+    // A subsequent repair still needs only a write, not an extra git add.
+    fs::write(target.join("file"), "<<<<<<< leftover\n").unwrap();
+    let error = import_resolution(&target).unwrap_err().to_string();
+    assert!(error.contains("leftover conflict marker"), "{error}");
+    fs::write(target.join("file"), "resolved  \n\n").unwrap();
     import_resolution(&target).unwrap();
     assert!(
         workspace::git(&target, &["diff", "--name-only", "--diff-filter=U"])
             .unwrap()
             .is_empty()
     );
-    assert!(!target.join(".git").exists());
+    assert_eq!(
+        workspace::git_bytes(&target, &["show", ":file"], None, None).unwrap(),
+        b"resolved  \n\n"
+    );
+    assert_eq!(target.join(".git").exists(), project_git);
+    if project_git {
+        assert_eq!(
+            workspace::project_git(&target, &["show", ":file"]).unwrap(),
+            "base"
+        );
+    }
+}
+
+#[test]
+fn conflict_resolution_allows_directory_replacement_manual_git_resolve_and_retains_conflict_paths() {
+    for project_git in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("file"), "base\n").unwrap();
+        if project_git {
+            workspace::git(&source, &["init", "-q"]).unwrap();
+            workspace::git(&source, &["add", "file"]).unwrap();
+            workspace::git(&source, &["commit", "-qm", "project"]).unwrap();
+        }
+        let base = workspace::snapshot_repository(&source).unwrap();
+        let mut results = Vec::new();
+        for label in ["a", "b"] {
+            let path = slot(&temp, label);
+            workspace::prepare(&source, &path, &base, &[]).unwrap();
+            fs::write(path.join("file"), format!("{label}\n")).unwrap();
+            if label == "b" {
+                fs::write(
+                    path.join("fixture.txt"),
+                    "<<<<<<< HEAD\nexample\n=======\nother\n>>>>>>> b\n",
+                )
+                .unwrap();
+            }
+            results.push(workspace::snapshot_node(&path, &source, label).unwrap());
+        }
+
+        // Replacing a conflicted file with a directory must not fail fatally,
+        // and conflict markers inside the replacement directory are still caught.
+        let dir_target = slot(&temp, "dir-replace");
+        assert!(workspace::prepare(&source, &dir_target, &base, &results).is_err());
+        prepare_conflicts(&source, &dir_target).unwrap();
+        fs::remove_file(dir_target.join("file")).unwrap();
+        fs::create_dir(dir_target.join("file")).unwrap();
+        fs::write(dir_target.join("file/index.txt"), "<<<<<<< leftover\n").unwrap();
+        let error = import_resolution(&dir_target).unwrap_err().to_string();
+        assert!(error.contains("leftover conflict marker"), "{error}");
+        // Even after failed validation cleared `U` entries, `.merge-input.json`
+        // preserves the original conflict path scope for continuation/retry.
+        assert!(workspace::git(&dir_target, &["diff", "--name-only", "--diff-filter=U"])
+            .unwrap()
+            .is_empty());
+        assert_eq!(merge_input_paths(&dir_target).unwrap(), vec!["file".to_string()]);
+        fs::write(dir_target.join("file/index.txt"), "resolved module\n").unwrap();
+        import_resolution(&dir_target).unwrap();
+        assert_eq!(
+            workspace::git_bytes(&dir_target, &["show", ":file/index.txt"], None, None).unwrap(),
+            b"resolved module\n"
+        );
+
+        // Manual `resolved` acknowledgement must work without touching the
+        // hidden private graph index, while still checking conflict markers
+        // only on the conflicted path (ignoring unrelated fixture files).
+        let manual_target = slot(&temp, "manual-resolve");
+        assert!(workspace::prepare(&source, &manual_target, &base, &results).is_err());
+        prepare_conflicts(&source, &manual_target).unwrap();
+        let error = crate::graph_merge::finish_project_resolution(&manual_target, &[])
+            .unwrap_err();
+        assert!(error.contains("leftover conflict marker"), "{error}");
+        fs::write(manual_target.join("file"), "manual fix\n").unwrap();
+        crate::graph_merge::finish_project_resolution(&manual_target, &[]).unwrap();
+        assert!(workspace::git(&manual_target, &["rev-parse", "--verify", "MERGE_HEAD"]).is_err());
+        assert_eq!(
+            workspace::git_bytes(&manual_target, &["show", "HEAD:file"], None, None).unwrap(),
+            b"manual fix\n"
+        );
+    }
 }
 
 #[test]

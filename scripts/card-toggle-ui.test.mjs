@@ -1099,3 +1099,114 @@ test("expanding trailing working-state summary cards keeps bottom-pinned cards f
     );
   } finally { await context.close(); }
 });
+
+test("expanding cards while streaming new cards or text below avoids secondary upward jumps and footer drop", async () => {
+  const { page, context } = await fixture(620, 1.5);
+  try {
+    const leads = Array.from({ length: 10 }, (_, i) => ({
+      id: `lead-${i}`,
+      type: "text",
+      role: "assistant",
+      status: "success",
+      content: `Milestone ${i + 1}: reviewing the graph and execution pipeline before streaming output.`,
+    }));
+    const tool = (id) => ({
+      id,
+      type: "tool_call",
+      toolName: "bash",
+      args: { command: `echo ${id}` },
+      result: "ok",
+      status: "success",
+    });
+
+    // 1. Mid-expand arrival of new streaming cards into an unclipped summary
+    // group must ease smoothly instead of applying `delta * eased` in one frame.
+    const base4 = [...leads, tool("s1"), tool("s2"), tool("s3"), tool("s4")];
+    const base5 = [...base4, tool("s5")];
+    const base6 = [...base5, tool("s6")];
+    await page.evaluate(next => window.changesAudit.setPlannerItems(next), base4);
+    await page.locator('[data-testid="activity-summary-trigger"]').waitFor();
+    await page.waitForTimeout(100);
+
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+
+    const detailsBefore = await page.evaluate(() =>
+      document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? null,
+    );
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+
+    const frames = [];
+    for (let i = 0; i < 40; i++) {
+      if (i === 8) await page.evaluate(next => window.changesAudit.setPlannerItems(next), base5);
+      if (i === 14) await page.evaluate(next => window.changesAudit.setPlannerItems(next), base6);
+      await page.clock.runFor(16);
+      frames.push(await page.evaluate(() => {
+        const first = document.querySelector(".tool-call-card");
+        const details = document.querySelector(".workspace-details");
+        return {
+          trans: document.querySelectorAll(".activity-summary-row[data-transition]").length,
+          count: document.querySelectorAll(".tool-call-card").length,
+          firstTop: first ? +first.getBoundingClientRect().top.toFixed(2) : null,
+          detailsTop: details ? +details.getBoundingClientRect().top.toFixed(2) : null,
+        };
+      }));
+    }
+
+    assert.ok(frames.some(f => f.trans > 0 && f.count === 6), "expected live cards to join active expand transition");
+    assert.equal(frames.at(-1)?.trans, 0, "expected expand transition to settle after live growth ramp");
+    for (let i = 1; i < frames.length; i++) {
+      const prev = frames[i - 1];
+      const cur = frames[i];
+      assert.ok(
+        Math.abs(cur.detailsTop - detailsBefore) <= 0.5,
+        `workspace-details drifted during live card expand at frame ${i}: before=${detailsBefore}, cur=${JSON.stringify(cur)}`,
+      );
+      // On the frames where a new 48px tool card arrives mid-expand (i >= 8),
+      // the upward step must stay smoothly ramped (never an instant ~48px jump).
+      if (i >= 8 && prev.firstTop !== null && cur.firstTop !== null) {
+        const upwardStep = prev.firstTop - cur.firstTop;
+        assert.ok(
+          upwardStep <= 26,
+          `unexpected secondary upward jump (${upwardStep.toFixed(1)}px) at frame ${i}: prev=${JSON.stringify(prev)}, cur=${JSON.stringify(cur)}`,
+        );
+      }
+    }
+
+    // 2. Streaming assistant text below an expanding summary group must keep
+    // `.workspace-details` pinned on every frame instead of dropping + snapping back.
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+    await page.clock.runFor(480);
+    const textBase = [
+      ...leads,
+      ...Array.from({ length: 6 }, (_, i) => tool(`t${i}`)),
+      { id: "live-ans", type: "text", role: "assistant", status: "running", content: "Start answer." },
+    ];
+    const textGrow1 = [
+      ...textBase.slice(0, -1),
+      { id: "live-ans", type: "text", role: "assistant", status: "running", content: "Start answer.\n\nSecond paragraph of live streaming response.\n\nThird paragraph of live streaming response." },
+    ];
+    const textGrow2 = [
+      ...textBase.slice(0, -1),
+      { id: "live-ans", type: "text", role: "assistant", status: "running", content: "Start answer.\n\nSecond paragraph of live streaming response.\n\nThird paragraph of live streaming response.\n\nFourth paragraph of live streaming response." },
+    ];
+    await page.evaluate(next => window.changesAudit.setPlannerItems(next), textBase);
+    await page.clock.runFor(64);
+    const textDetailsBefore = await page.evaluate(() =>
+      document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? null,
+    );
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+    for (let i = 0; i < 30; i++) {
+      if (i === 6) await page.evaluate(next => window.changesAudit.setPlannerItems(next), textGrow1);
+      if (i === 12) await page.evaluate(next => window.changesAudit.setPlannerItems(next), textGrow2);
+      await page.clock.runFor(16);
+      const detTop = await page.evaluate(() =>
+        document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? null,
+      );
+      assert.ok(
+        Math.abs(detTop - textDetailsBefore) <= 0.5,
+        `workspace-details dropped during streaming-text expand at frame ${i}: before=${textDetailsBefore}, now=${detTop}`,
+      );
+    }
+  } finally { await context.close(); }
+});

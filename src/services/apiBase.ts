@@ -1,8 +1,10 @@
 import { t } from "../i18n";
+import { RequestTimeoutError, withRequestTimeout } from "./requestTimeout";
 
 export type DesktopBackendPhase = "browser" | "connecting" | "ready" | "error";
 export type DesktopBackendErrorKind =
   | "not_ready"
+  | "readiness_timeout"
   | "closed"
   | "invalid_url"
   | "ipc_unavailable"
@@ -192,6 +194,7 @@ function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
 
 function classifyBackendUrlError(error: unknown): DesktopBackendError {
   if (error instanceof DesktopBackendError) return error;
+  if (error instanceof RequestTimeoutError) return new DesktopBackendError("readiness_timeout", error.message);
   const rawMessage = error instanceof Error
     ? error.message
     : typeof error === "string"
@@ -322,7 +325,11 @@ export function resolveBackendBaseUrl(options?: {
         closed: false,
       });
     }
-    const task = invokeBackendUrl().then(
+    // Bound the shared IPC attempt, not each waiter. The sidecar's readiness
+    // handshake alone can take up to 30s. A late IPC reply must not publish
+    // ready once this attempt timed out and callers stopped waiting for it.
+    const task = withRequestTimeout(invokeBackendUrl, 45_000,
+      t("桌面后端尚未就绪，请稍后重试。")).then(
       baseUrl => {
         if (generation !== resolutionGeneration) return resolveBackendBaseUrl();
         cachedBaseUrl = baseUrl;

@@ -2776,7 +2776,23 @@ fn run_patch_check(cwd: &Path, args: &[&str]) -> Result<Option<String>, String> 
         if diagnostic.is_empty() {
             return Err("Git patch check failed without diagnostics".into());
         }
-        Ok(Some(diagnostic))
+        // A per-path .gitattributes whitespace rule overrides core.whitespace.
+        // Ignore its style diagnostics, never conflict markers or unknown errors.
+        let mut lines = diagnostic.lines().peekable();
+        while let Some(line) = lines.next() {
+            let issue = line.rsplit_once(": ").map(|(_, issue)| issue);
+            if issue == Some("new blank line at EOF.") {
+                continue;
+            }
+            let style_only = issue.and_then(|issue| issue.strip_suffix('.')).is_some_and(|issue| {
+                issue.split(", ").all(|kind| matches!(kind,
+                    "trailing whitespace" | "space before tab in indent" | "indent with spaces" | "tab in indent"))
+            });
+            if !style_only || lines.next_if(|detail| detail.starts_with('+')).is_none() {
+                return Ok(Some(diagnostic));
+            }
+        }
+        Ok(None)
     } else {
         Ok(None)
     }
@@ -2948,6 +2964,10 @@ fn run_git_bytes_allowing(
         command.args(["-c", "core.precomposeunicode=false"]);
     }
     if !project_view {
+        if args.contains(&"--check") {
+            // run_patch_check classifies Git's diagnostic headers and excerpts.
+            command.env("LC_ALL", "C").args(["-c", "color.diff=false"]);
+        }
         command.args([
             "-c",
             hooks_config.as_str(),
@@ -3642,7 +3662,7 @@ pub(crate) fn prepare_with_merger_expected_for_run_scoped(
         }
         if let Err(error) = merge_graph_head(path, &incoming) {
             let pending = git(path, &["rev-parse", "--verify", "MERGE_HEAD"]).ok();
-            if pending.is_none()
+            if pending.as_deref() != Some(incoming.as_str())
                 || git(path, &["diff", "--name-only", "--diff-filter=U"])?.is_empty()
             {
                 return Err(format!(

@@ -423,7 +423,7 @@ function reply(text) {
   }) + "\n");
 }
 
-if (input.includes("Resolve the current merge conflicts.")) {
+if (input.trim() === "Resolve merge conflicts") {
   // Initial node-composition Merger intentionally fails so we exercise repair continuation.
   process.stderr.write("initial merger cannot resolve automatically\n");
   process.exit(1);
@@ -936,7 +936,7 @@ if (mode === "planner") {
     saveState(st);
     reply("Post-task review complete: all artifacts verified.");
   }
-} else if (input.includes("Resolve the current merge conflicts.") || input.includes("Merge validation failed:")) {
+} else if (process.env.PI_N_MODE === "merger") {
   // Publication Merger: intentionally fail validation on turn 1 (leave conflict markers)
   // to verify the bounded diagnostic repair loop, then resolve cleanly on turn 2!
   const st = loadState();
@@ -1325,7 +1325,7 @@ if (mode === "planner") {
   });
   if (!res.ok) throw new Error(JSON.stringify(res));
   reply("planned 4-way batch + finalizer");
-} else if (input.includes("Resolve the current merge conflicts.")) {
+} else if (input.trim() === "Resolve merge conflicts") {
   // Initial publication Merger intentionally fails (process error) so we exercise
   // publication_failed -> continue_merger -> concurrent source edit -> retry_publication.
   process.stderr.write("simulated initial publication merger failure\n");
@@ -1595,7 +1595,7 @@ function reply(text) {
     message: { role: "assistant", content: [{ type: "text", text }] },
   }) + "\n");
 }
-if (input.includes("Resolve the current merge conflicts.")) {
+if (input.trim() === "Resolve merge conflicts") {
   process.stderr.write("initial node merger failed\n");
   process.exit(1);
 } else if (input.includes("repair 3-way conflict")) {
@@ -1943,7 +1943,7 @@ if (mode === "planner") {
     save(st);
     reply("review 2 complete");
   }
-} else if (input.includes("Resolve the current merge conflicts.")) {
+} else if (input.trim() === "Resolve merge conflicts") {
   const st = load();
   if (!st.pub1FailedOnce) {
     st.pub1FailedOnce = true;

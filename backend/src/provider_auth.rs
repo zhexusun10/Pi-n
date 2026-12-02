@@ -5,6 +5,7 @@ use crate::engine::prewarm::{Pool, Ticket, Worker};
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Write},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -15,6 +16,14 @@ use std::{
 };
 
 static TRANSPORT: OnceLock<Transport> = OnceLock::new();
+
+// Match verifyBaseline in scripts/pi-baseline.mjs. Packaged runtimes verify
+// their bundled manifest in Node; don't wait for the host Git probe/download
+// before serving their model catalog. Source checkouts still need trusted Git.
+fn uses_bundled_baseline(root: &Path) -> bool {
+    let pi = root.join("pi");
+    !pi.join(".git").exists() && pi.join(".pi-n-bundled-manifest.json").is_file()
+}
 
 struct Bridge {
     child: Child,
@@ -50,7 +59,9 @@ impl Bridge {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        crate::native::bind_trusted_git(&mut command)?;
+        if !uses_bundled_baseline(&root) {
+            crate::native::bind_trusted_git(&mut command)?;
+        }
         crate::native::bind_baseline_context(&mut command);
         Self::spawn(&mut command)
     }
@@ -405,6 +416,19 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_bundled_provider_auth_can_skip_the_git_probe() {
+        let root = tempfile::tempdir().unwrap();
+        let pi = root.path().join("pi");
+        std::fs::create_dir(&pi).unwrap();
+        assert!(!uses_bundled_baseline(root.path()));
+        std::fs::write(pi.join(".pi-n-bundled-manifest.json"), b"{}").unwrap();
+        assert!(uses_bundled_baseline(root.path()));
+        // Git worktrees and submodules may have a .git file rather than a directory.
+        std::fs::write(pi.join(".git"), b"gitdir: elsewhere").unwrap();
+        assert!(!uses_bundled_baseline(root.path()));
+    }
 
     #[test]
     fn test_provider_auth_catalog() {

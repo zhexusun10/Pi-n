@@ -553,6 +553,8 @@
 .working-indicator {
   display: flex;
   align-items: center;
+  -webkit-user-select: none;
+  user-select: none;
   margin: 10px 4px 2px;
   color: var(--text-secondary);
   font-size: 13px;

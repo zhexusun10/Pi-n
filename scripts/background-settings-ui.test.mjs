@@ -911,41 +911,32 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     await page.locator(".landing-screen textarea").fill("Hello accent");
     await page.locator(".landing-screen .prompt-box-send-btn.active").waitFor();
 
-    // Default is blue accent: light-blue sidebar card + blue composer controls and running pulse.
-    await page.waitForFunction(() => {
-      const send = document.querySelector(".landing-screen .prompt-box-send-btn.active");
-      return send && getComputedStyle(send).backgroundColor === "rgb(37, 99, 235)";
-    });
-    const defaultStyles = await readHomeAccentStyles();
-    assert.equal(defaultStyles.attr, "blue");
-    assert.equal(defaultStyles.wsBg, "rgb(239, 246, 255)");
-    assert.equal(defaultStyles.pulseBg, "rgb(37, 99, 235)");
-    assert.equal(defaultStyles.pillBg, "rgb(37, 99, 235)");
-    assert.equal(defaultStyles.sendBg, "rgb(37, 99, 235)");
+    assert.equal((await readHomeAccentStyles()).attr, "black");
 
-    // Staging Black in Settings and cancelling leaves the live accent untouched.
+    // Staging Blue in Settings and cancelling leaves the default black accent untouched.
     await openSettings(page);
     const accentGroup = page.getByRole("group", { name: "Accent color", exact: true });
-    assert.equal(await accentGroup.getByRole("radio", { name: /Blue/ }).isChecked(), true);
+    assert.equal(await accentGroup.getByRole("radio", { name: /Black/ }).isChecked(), true);
     assert.deepEqual(
       await page.locator('input[name="accent-color"]').evaluateAll(inputs => inputs.map(input => input.value)),
-      ["blue", "black"],
-      "the default option appears first",
+      ["black", "blue"],
+      "the default black option appears first",
     );
     const accentTops = await page.locator(".settings-accent-option").evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
     assert.equal(new Set(accentTops).size, 1, "the two accent options share one row");
-    await accentGroup.getByRole("radio", { name: /Black/ }).check();
+    await accentGroup.getByRole("radio", { name: /Blue/ }).check();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    assert.equal((await readHomeAccentStyles()).attr, "blue");
+    assert.equal((await readHomeAccentStyles()).attr, "black");
 
-    // Failed save also leaves live accent untouched; retrying once backend accepts commits Black.
+    // Failed save also leaves the live accent untouched.
     await openSettings(page);
-    await accentGroup.getByRole("radio", { name: /Black/ }).check();
+    await accentGroup.getByRole("radio", { name: /Blue/ }).check();
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-save-error").waitFor();
-    assert.equal((await readHomeAccentStyles()).attr, "blue");
+    assert.equal((await readHomeAccentStyles()).attr, "black");
 
+    await accentGroup.getByRole("radio", { name: /Black/ }).check();
     failSave = false;
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
@@ -1026,9 +1017,7 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       return {
         attr: document.documentElement.dataset.accentColor,
         bubbleBg: bubble ? getComputedStyle(bubble).backgroundColor : null,
-        bubbleBorder: bubble ? getComputedStyle(bubble).borderTopColor : null,
         chosenBg: chosen ? getComputedStyle(chosen).backgroundColor : null,
-        chosenBorder: chosen ? getComputedStyle(chosen).borderTopColor : null,
         latestBg: latest ? getComputedStyle(latest).backgroundColor : null,
         runningToolBorder: runningTool ? getComputedStyle(runningTool).borderTopColor : null,
         runningToolShadow: runningTool ? getComputedStyle(runningTool).boxShadow : null,
@@ -1037,13 +1026,14 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     });
     assert.equal(blueConv.attr, "blue");
     assert.equal(blueConv.bubbleBg, "rgb(239, 246, 255)");
-    assert.equal(blueConv.bubbleBorder, "rgb(199, 224, 255)");
     assert.equal(blueConv.chosenBg, "rgb(239, 246, 255)");
-    assert.equal(blueConv.chosenBorder, "rgb(199, 224, 255)");
     assert.equal(blueConv.latestBg, "rgb(37, 99, 235)");
     assert.equal(blueConv.runningToolBorder, "rgba(59, 130, 246, 0.42)");
     assert.equal(blueConv.runningToolShadow, "rgba(59, 130, 246, 0.09) 0px 0px 14px 0px, rgba(59, 130, 246, 0.11) 0px 1px 0px 0px inset");
     assert.equal(blueConv.runningStatusColor, "rgb(59, 130, 246)");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".project-workspace-item.active").waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.accentColor), "blue");
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

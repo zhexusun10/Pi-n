@@ -113,6 +113,18 @@ test("empty composer continues without submitting a message; drafts and stop ret
       "Working indicator renders three animated dots");
     assert.equal(await workingIndicator.locator(".working-indicator-dot").first().evaluate(el => getComputedStyle(el).animationName),
       "working-dot-bounce", "Working dots run the bounce animation");
+    const statusBox = await workingIndicator.getByText("Working...", { exact: true }).boundingBox();
+    assert.ok(statusBox);
+    const statusY = statusBox.y + statusBox.height / 2;
+    await page.mouse.move(statusBox.x + 2, statusY);
+    await page.mouse.down();
+    await page.mouse.move(statusBox.x + statusBox.width - 2, statusY, { steps: 8 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), "", "dragging cannot select the status text");
+    await page.keyboard.press("ControlOrMeta+A");
+    const selectedText = await page.evaluate(() => window.getSelection().toString());
+    assert.match(selectedText, /Original task/, "select all still includes conversation text");
+    assert.doesNotMatch(selectedText, /Working/, "select all skips the status text");
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__composer-continuation?pending=1`);
     await page.locator("textarea").evaluate(input => {
       for (let i = 0; i < 2; i++) input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));

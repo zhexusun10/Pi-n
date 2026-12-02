@@ -37,7 +37,7 @@ const MERGER_GIT_INSTRUCTIONS: &str =
 
 const PROJECT_MERGER_INSTRUCTIONS: &str = "Use the supplied GIT_DIR and GIT_WORK_TREE even if .git is absent. Do not override them, initialize a repository or create commits.";
 
-const MERGER_SELF_CHECK: &str = "- Run git ls-files -u to find all conflicts, including binary files and deletions.\n- Inspect both sides and preserve valid changes and merge ancestry. Modify only files needed for resolution.\n- Stage resolved paths with git add -f -- <paths>, or git rm -- <paths> for intentional deletions. Do not stage runtime internals or managed environments/caches.\n- Before finishing, require git ls-files -u to be empty and git diff --cached --check to pass. Review the staged changes.";
+const MERGER_SELF_CHECK: &str = "- Run git ls-files -u to find all conflicts, including binary files and deletions.\n- Inspect both sides and preserve valid changes from each. Choose one side only where the changes are incompatible. Remove leftover conflict markers; do not reset merge history.\n- Write the resolved files. To explicitly keep unchanged content use git add -f -- <paths>, or git rm -- <paths> for intentional deletions. Do not stage runtime internals or managed environments/caches.\n- Stop once the files can be merged. Formatting, builds and tests are not acceptance criteria.";
 
 fn pending(repository: &Path) -> Option<String> {
     git(repository, &["rev-parse", "--verify", "MERGE_HEAD"]).ok()
@@ -151,6 +151,7 @@ fn finish_merge_with_paths(
     .map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 fn finish_merge_checked(
     repository: &Path,
     head: &str,
@@ -171,6 +172,17 @@ fn finish_merge_checked_paths(
     before_head: Option<&str>,
 ) -> Result<(), ResolutionError> {
     if resolved {
+        // Resetting to the incoming head can leave a clean tree that passes
+        // the incoming-ancestor check but discards all earlier inputs.
+        if let Some(base) = before_head {
+            if git(repository, &["merge-base", "--is-ancestor", base, "HEAD"]).is_err() {
+                git(repository, &["rev-parse", "--verify", &format!("{base}^{{commit}}")])?;
+                git(repository, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+                return Err(ResolutionError::Repair(format!(
+                    "Merger did not preserve the pre-merge commit {base}"
+                )));
+            }
+        }
         let unmerged = git(repository, &["diff", "--name-only", "--diff-filter=U"])?;
         if !unmerged.is_empty() {
             return Err(ResolutionError::Repair(format!(
@@ -194,7 +206,7 @@ fn finish_merge_checked_paths(
             // left by a failed Merger or an index-only reset.
             if let Some(diagnostic) = workspace::check_staged_patch(repository, check_paths)? {
                 return Err(ResolutionError::Repair(format!(
-                    "Merge failed git diff --cached --check:\n{diagnostic}"
+                    "Merge failed patch check:\n{diagnostic}"
                 )));
             }
             crate::process_control::check_current_owner_stop()?;
@@ -222,18 +234,13 @@ fn finish_merge_checked_paths(
             // on top of a self-committed merge) must not bypass conflict marker
             // validation. Diff against the pre-merge HEAD when available so a
             // second commit cannot mask leftover markers in the merge commit.
-            let diff_base = before_head
-                .filter(|base| {
-                    !base.is_empty()
-                        && git(repository, &["merge-base", "--is-ancestor", base, "HEAD"]).is_ok()
-                })
-                .unwrap_or("HEAD^1");
+            let diff_base = before_head.unwrap_or("HEAD^1");
             if git(repository, &["rev-parse", "--verify", diff_base]).is_ok() {
                 if let Some(diagnostic) =
                     workspace::check_committed_patch(repository, diff_base, "HEAD", check_paths)?
                 {
                     return Err(ResolutionError::Repair(format!(
-                        "Merge commit failed git diff --check:\n{diagnostic}"
+                        "Merge commit failed patch check:\n{diagnostic}"
                     )));
                 }
             }
@@ -263,14 +270,20 @@ pub(crate) fn finish_project_resolution(
     repository: &Path,
     exclusions: &[String],
 ) -> Result<(), String> {
+    let mut check_paths = unmerged_paths(repository)?;
+    if check_paths.is_empty() {
+        check_paths = crate::workspace_view::merge_input_paths(repository)?;
+    }
     crate::workspace_view::accept_resolution_scoped(repository, true, exclusions)?;
     if let Some(incoming) = pending(repository) {
-        finish_merge_checked(
+        finish_merge_checked_paths(
             repository,
             &incoming,
             exclusions,
             true,
             ResolutionIndex::Imported,
+            &check_paths,
+            None,
         )
         .map_err(|error| error.to_string())?;
     }
@@ -376,12 +389,17 @@ fn compose_graph_scoped(
         if !conflict_paths.is_empty() {
             resolve()?;
         }
+        let check_paths = if conflict_paths.is_empty() {
+            crate::workspace_view::merge_input_paths(repository)?
+        } else {
+            conflict_paths
+        };
         finish_merge_with_paths(
             repository,
             &head,
             exclusions,
             true,
-            &conflict_paths,
+            &check_paths,
             before_resolve.as_deref(),
         )?;
         let merged = git(repository, &["rev-parse", "HEAD"])?;
@@ -631,8 +649,8 @@ pub(crate) fn resolve_with_merger_for_node_revision(
         }
     };
     // A bound project view keeps its composition merge (MERGE_HEAD and the
-    // unmerged index) in the graph Git; the visible project `.git` mirrors only
-    // the conflicted index. Point the Merger's own Git at the graph metadata so
+    // unmerged index) in graph Git, separate from the project's own index.
+    // Point the Merger's Git at the graph metadata so
     // its `git` commands see MERGE_HEAD and can resolve the merge.
     let environment_vars: Vec<(&str, String)> =
         if let Some(metadata) = workspace::private_git_dir(repository) {
@@ -663,7 +681,7 @@ pub(crate) fn resolve_with_merger_for_node_revision(
             role: PiRole::Merger,
             config: &merger_config,
             cwd: repository,
-            task: "Resolve the current merge conflicts.",
+            task: "Resolve merge conflicts",
             session_dir: &directory,
             extension: None,
             tools: Some("read,write,bash,edit"),
@@ -846,7 +864,7 @@ pub(crate) fn continue_merger_for_node_scoped(
     // A bound project view keeps its composition merge (MERGE_HEAD and the
     // unmerged index) in the graph Git, exactly like the initial Merger. Point
     // the continued Merger's own Git at the graph metadata so `git add` stages
-    // the resolution there; the visible project `.git` is only a mirror.
+    // the resolution there, leaving the project's own index alone.
     let mut environment: Vec<(&str, String)> = Vec::new();
     if let Some(metadata) = workspace::private_git_dir(repository) {
         environment.push((
@@ -869,7 +887,12 @@ pub(crate) fn continue_merger_for_node_scoped(
         None
     };
     let conflict_paths = if incoming.is_some() {
-        unmerged_paths(repository)?
+        let current = unmerged_paths(repository)?;
+        if current.is_empty() {
+            crate::workspace_view::merge_input_paths(repository)?
+        } else {
+            current
+        }
     } else {
         Vec::new()
     };
@@ -956,7 +979,7 @@ pub(crate) fn continue_merger_for_node_scoped(
                         workspace::check_staged_patch_against(repository, base, &[])?
                     {
                         return Err(ResolutionError::Repair(format!(
-                            "Merge commit failed git diff --check:\n{diagnostic}"
+                            "Merge commit failed patch check:\n{diagnostic}"
                         )));
                     }
                 }
@@ -1019,8 +1042,9 @@ mod tests {
         for prompt in [&prompt, &bound] {
             assert!(prompt.contains("git ls-files -u"));
             assert!(prompt.contains("including binary files and deletions"));
-            assert!(prompt.contains("git diff --cached --check"));
-            assert!(prompt.contains("preserve valid changes and merge ancestry"));
+            assert!(!prompt.contains("git diff --cached --check"));
+            assert!(prompt.contains("Inspect both sides and preserve valid changes"));
+            assert!(prompt.contains("do not reset merge history"));
             assert!(prompt.contains("initialize a repository or create commits"));
             assert_eq!(prompt.matches("git add -f -- <paths>").count(), 1);
             assert!(prompt.split_whitespace().count() < 160);
@@ -1121,7 +1145,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, super::ResolutionError::Repair(_)));
-        assert!(error.to_string().contains("diff --check"));
+        assert!(error.to_string().contains("leftover conflict marker"), "{error}");
     }
 
     #[test]
@@ -1429,6 +1453,8 @@ mod tests {
         git(&["commit", "-qm", "base"]);
         git(&["checkout", "-qb", "incoming"]);
         std::fs::write(repo.join("shared.txt"), "incoming\n").unwrap();
+        // Per-path whitespace attributes override even the host's core.whitespace.
+        std::fs::write(repo.join(".gitattributes"), "shared.txt whitespace=blank-at-eol,blank-at-eof\n").unwrap();
         // Markdown two-space line break and a fixture containing literal markers.
         std::fs::write(repo.join("notes.md"), "line one  \nline two\n\n").unwrap();
         std::fs::write(
@@ -1457,6 +1483,22 @@ mod tests {
             None,
         )
         .expect("unrelated fixture markers and trailing whitespace must not reject merge");
+    }
+
+    #[test]
+    fn finish_merge_rejects_reset_to_incoming_that_loses_local_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        let git = |args: &[&str]| crate::workspace::git(repo, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["commit", "--allow-empty", "-qm", "incoming"]);
+        let incoming = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "--allow-empty", "-qm", "local work"]);
+        let local = git(&["rev-parse", "HEAD"]);
+        git(&["reset", "--hard", &incoming]);
+        let error = super::finish_merge_with_paths(repo, &incoming, &[], true, &[], Some(&local))
+            .unwrap_err();
+        assert!(error.contains(&local), "{error}");
     }
 
     #[test]
@@ -1496,6 +1538,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, super::ResolutionError::Repair(_)));
-        assert!(error.to_string().contains("diff --check"), "{error}");
+        assert!(error.to_string().contains("leftover conflict marker"), "{error}");
     }
 }

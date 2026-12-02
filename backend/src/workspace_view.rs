@@ -4,7 +4,7 @@
 use crate::{graph_merge::ResolutionError, native_copy, path_safety::real_child_path, workspace};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -5569,29 +5569,40 @@ fn capture_node_view(
     Ok(())
 }
 
-fn plain_fingerprint(path: &Path) -> Result<(Option<String>, Option<u128>), String> {
+// Keep the existing on-disk tuple readable for retained merges, but never
+// treat a different modification time alone as a conflict resolution.
+type MergeInput = BTreeMap<String, (Option<String>, Option<u128>)>;
+
+fn conflict_content(path: &Path) -> Result<Option<String>, String> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            let data = if metadata.is_file() {
-                git2::Oid::hash_file(git2::ObjectType::Blob, path)
-                    .map_err(|e| e.to_string())?
-                    .to_string()
-            } else if metadata.file_type().is_symlink() {
-                name_of(&fs::read_link(path).map_err(|e| e.to_string())?)?
-            } else {
-                return Err("Conflict path is not a file/link".into());
-            };
-            let modified = metadata
-                .modified()
-                .map_err(|e| e.to_string())?
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_nanos();
-            Ok((Some(data), Some(modified)))
+        Ok(metadata) if crate::workspace_symlinks::is_link(&metadata) => {
+            name_of(&fs::read_link(path).map_err(|e| e.to_string())?).map(Some)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, None)),
+        Ok(metadata) if metadata.is_file() => git2::Oid::hash_file(git2::ObjectType::Blob, path)
+            .map(|oid| Some(oid.to_string()))
+            .map_err(|e| e.to_string()),
+        // A Merger may resolve a file conflict by replacing the path with a
+        // directory (e.g. splitting a module into `foo/index.ts`). Use a
+        // NUL-prefixed sentinel that cannot collide with an OID or link target.
+        Ok(metadata) if metadata.is_dir() => Ok(Some("\0dir".into())),
+        Ok(_) => Err("Conflict path is not a file/link".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
+}
+
+pub(crate) fn merge_input_paths(path: &Path) -> Result<Vec<String>, String> {
+    if !is_bound(path) {
+        return Ok(Vec::new());
+    }
+    let proof = crate::workspace_state::process_root(path)?.join(".merge-input.json");
+    let bytes = match fs::read(proof) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Cannot read project conflict evidence: {e}")),
+    };
+    let before: MergeInput = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(before.into_keys().collect())
 }
 
 #[cfg(test)]
@@ -5622,54 +5633,19 @@ fn accept_resolution_checked(
     // The Merger targets graph Git even for a plain source without .git.
     // Inspect that index before backend staging could erase unresolved entries.
     let unmerged = workspace::git(path, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
-    if path.join(".git").exists() && !unmerged.is_empty() {
+    let project_git = path.join(".git").exists();
+    let pending = workspace::git(path, &["rev-parse", "--verify", "MERGE_HEAD"]).is_ok();
+    if !unmerged.is_empty() && !pending {
         return Err(ResolutionError::Repair(format!(
             "Merger left unresolved project conflicts: {}",
             unmerged.trim_end_matches('\0').replace('\0', ", ")
         )));
     }
-    let mut checked_paths = Vec::new();
-    if !path.join(".git").exists()
-        && !explicit
-        && workspace::git(path, &["rev-parse", "--verify", "MERGE_HEAD"]).is_ok()
-    {
-        let proof = crate::workspace_state::process_root(path)?.join(".merge-input.json");
-        let before: BTreeMap<String, (Option<String>, Option<u128>)> = serde_json::from_slice(
-            &fs::read(proof).map_err(|_| "Missing plain-project conflict evidence")?,
-        )
-        .map_err(|e| e.to_string())?;
-        checked_paths = before.keys().cloned().collect();
-        let mut args = vec![
-            "--literal-pathspecs",
-            "diff-files",
-            "--name-only",
-            "--no-ext-diff",
-            "-z",
-            "--",
-        ];
-        args.extend(checked_paths.iter().map(String::as_str));
-        let unstaged = workspace::git(path, &args)?;
-        for (name, original) in before {
-            if Path::new(&name)
-                .components()
-                .any(|part| !matches!(part, std::path::Component::Normal(_)))
-            {
-                return Err("Unsafe conflict evidence path".into());
-            }
-            if unmerged.split('\0').any(|entry| entry == name) {
-                if plain_fingerprint(&path.join(&name))? == original {
-                    return Err(ResolutionError::Repair(format!("Plain-project conflict {name} has no explicit resolution write/delete or staging; refusing synthetic completion")));
-                }
-            } else if unstaged.split('\0').any(|entry| entry == name) {
-                // Removing conflict stages (e.g. git reset -- <path>) is not
-                // proof that the remaining working file was resolved. Never
-                // overwrite that index evidence with backend staging first.
-                return Err(ResolutionError::Repair(format!(
-                    "Plain-project conflict {name} does not match its staged resolution; resolve and stage the working file"
-                )));
-            }
-        }
-    }
+    let checked_paths = if pending && !explicit {
+        validate_merge_input(path, project_git, &unmerged)?
+    } else {
+        Vec::new()
+    };
     let metadata = workspace::private_git_dir(path).ok_or("Missing private graph Git")?;
     stage_project_scoped(path, &metadata, exclusions)?;
     // Also reject explicitly staged markers or a mere touch of the original
@@ -5678,11 +5654,75 @@ fn accept_resolution_checked(
     if !checked_paths.is_empty() {
         if let Some(diagnostic) = workspace::check_staged_patch(path, &checked_paths)? {
             return Err(ResolutionError::Repair(format!(
-                "Resolved project files failed git diff --cached --check:\n{diagnostic}"
+                "Resolved project files failed patch check:\n{diagnostic}"
             )));
         }
     }
     Ok(())
+}
+
+fn validate_merge_input(
+    path: &Path,
+    project_git: bool,
+    unmerged: &str,
+) -> Result<Vec<String>, ResolutionError> {
+    let proof = crate::workspace_state::process_root(path)?.join(".merge-input.json");
+    let evidence = match fs::read(proof) {
+        Ok(bytes) => bytes,
+        // Git-backed workspaces retained from before fingerprints were
+        // recorded there can still resolve explicitly in the graph index.
+        Err(e) if project_git && e.kind() == std::io::ErrorKind::NotFound => {
+            return if unmerged.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Err(ResolutionError::Repair("Stage the remaining conflict resolutions".into()))
+            };
+        }
+        Err(e) => return Err(format!("Cannot read project conflict evidence: {e}").into()),
+    };
+    let before: MergeInput = serde_json::from_slice(&evidence).map_err(|e| e.to_string())?;
+    let unmerged: BTreeSet<_> = unmerged.split_terminator('\0').collect();
+    for name in &unmerged {
+        if !before.contains_key(*name) {
+            return Err(ResolutionError::Repair(format!("Stage the resolution for {name}")));
+        }
+    }
+    let mut unchanged_staged = Vec::new();
+    for (name, (original, _)) in &before {
+        if Path::new(name)
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err("Unsafe conflict evidence path".into());
+        }
+        if conflict_content(&path.join(name))? != *original {
+            // A subsequent repair can replace bytes that a failed validation
+            // already staged. Do not demand a redundant git add in that case.
+            continue;
+        }
+        if unmerged.contains(name.as_str()) {
+            return Err(ResolutionError::Repair(format!(
+                "Project conflict {name} has no explicit resolution; edit or delete {name}, or run git add -f -- {name} to keep it unchanged"
+            )));
+        }
+        unchanged_staged.push(name.as_str());
+    }
+    if !unchanged_staged.is_empty() {
+        // Removing conflict stages (e.g. git reset -- <path>) does not prove
+        // that unchanged working bytes were resolved. Include untracked files
+        // so an index-only removal cannot masquerade as a matching deletion.
+        let mut args = vec![
+            "--literal-pathspecs", "ls-files", "--modified", "--deleted", "--others", "-z", "--",
+        ];
+        args.extend_from_slice(&unchanged_staged);
+        let unstaged = workspace::git(path, &args)?;
+        if let Some(name) = unstaged.split_terminator('\0').next() {
+            return Err(ResolutionError::Repair(format!(
+                "Project conflict {name} does not match its staged resolution; resolve the working file or stage unchanged content"
+            )));
+        }
+    }
+    Ok(before.into_keys().collect())
 }
 
 #[cfg(test)]
@@ -5721,50 +5761,20 @@ pub(crate) fn prepare_conflicts_scoped(
     }
     let inputs = workspace::independent_heads(path, &inputs)?;
     prepare(source, path, &base, &inputs, exclusions, false)?;
-    if !path.join(".git").exists() {
-        let conflicts = workspace::git(path, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
-        let before = conflicts
-            .split('\0')
-            .filter(|name| !name.is_empty())
-            .map(|name| Ok((name.to_string(), plain_fingerprint(&path.join(name))?)))
-            .collect::<Result<BTreeMap<_, _>, String>>()?;
-        fs::write(
-            crate::workspace_state::process_root(path)?.join(".merge-input.json"),
-            serde_json::to_vec(&before).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        return Ok(());
-    }
-    let entries = workspace::git(path, &["ls-files", "--unmerged", "--stage", "-z"])?;
-    let mut input = Vec::new();
-    let mut removed = std::collections::BTreeSet::new();
-    for item in entries.split('\0').filter(|s| !s.is_empty()) {
-        let (header, name) = item.split_once('\t').ok_or("Invalid conflict index")?;
-        let oid = header
-            .split_whitespace()
-            .nth(1)
-            .ok_or("Invalid conflict object")?;
-        let bytes = workspace::git_bytes(path, &["cat-file", "blob", oid], None, None)?;
-        workspace::project_git_bytes(
-            path,
-            &["hash-object", "-w", "--stdin", "--no-filters"],
-            Some(&bytes),
-        )?;
-        if removed.insert(name) {
-            crate::workspace_git_index::append_index_info(
-                &mut input,
-                "0",
-                &"0".repeat(oid.len()),
-                name,
-            );
-        }
-        input.extend_from_slice(item.as_bytes());
-        input.push(0);
-    }
-    // Keep the source/parent index distinctions on every non-conflicted path,
-    // including native ignored files. Only actual conflict entries are replaced.
-    workspace::project_git_bytes(path, &["update-index", "-z", "--index-info"], Some(&input))?;
-    Ok(())
+    // The Merger uses GIT_DIR for the graph index. Mirroring its conflict
+    // stages into the independent project index would leave that index
+    // unmerged even after the Merger successfully resolved the graph merge.
+    let conflicts = workspace::git(path, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
+    let before = conflicts
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(|name| Ok((name.to_string(), (conflict_content(&path.join(name))?, None))))
+        .collect::<Result<MergeInput, String>>()?;
+    fs::write(
+        crate::workspace_state::process_root(path)?.join(".merge-input.json"),
+        serde_json::to_vec(&before).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

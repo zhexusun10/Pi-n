@@ -413,6 +413,17 @@ fn publication_merger_continuation_control_validates_phase_and_workspace() {
             metrics: None,
         })
         .unwrap();
+    // A node merger cannot be continued unless its target node is still failed/blocked.
+    assert!(attempt("merge:task", &failed_node_merger.id).is_err());
+    service
+        .runtime
+        .lock()
+        .unwrap()
+        .emit(EventKind::Blocked {
+            node: "task".into(),
+            error: "merge conflict".into(),
+        })
+        .unwrap();
     let cont_res = attempt("merge:task", &failed_node_merger.id);
     assert!(
         cont_res.is_ok(),

@@ -1,6 +1,10 @@
 import React, { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useReducedMotion } from "motion/react";
-import { TRANSCRIPT_SCROLL_ADJUSTED_EVENT } from "../services/transcriptScroll";
+import {
+  TRANSCRIPT_CONTENT_GROWTH_EVENT,
+  TRANSCRIPT_FINAL_OUTPUT_EVENT,
+  TRANSCRIPT_SCROLL_ADJUSTED_EVENT,
+} from "../services/transcriptScroll";
 import { quantizeTransitionStep, scrollPixelStep } from "../services/pixelQuantization";
 import {
   AlertCircle,
@@ -45,6 +49,9 @@ export const CARDS_TRANSITION_DURATION_MS = 260;
 export const CARDS_TRANSITION_MAX_DURATION_MS = 320;
 const CARDS_COLLAPSE_MIN_DURATION_MS = 160;
 const CARDS_COLLAPSE_RAMP_START_PX = 48;
+const LIVE_GROWTH_MIN_DURATION_MS = 80;
+const LIVE_GROWTH_MAX_DURATION_MS = 180;
+const LIVE_GROWTH_MAX_EXTEND_MS = 160;
 const VIEWPORT_BUDGET_MARGIN_PX = 28;
 // A conservative lower bound for a full header plus the list gap. Keep enough
 // cards to cover the entire clipped track even when all their bodies are folded.
@@ -105,6 +112,10 @@ type ActiveTransitionRow = {
   headerHeight: number;
   trailingDetailsGap: number;
   bodyHeight: number;
+  liveTargetBodyHeight: number;
+  liveTargetStartHeight: number;
+  liveTargetStartedAt: number;
+  liveTargetDurationMs: number;
   fullBodyHeight: number;
   maxBodyHeight: number;
   bottomAlign: boolean;
@@ -301,7 +312,7 @@ function applyRowAt(
     return;
   }
   if (eased >= 1) {
-    writeRowHeights(row, headerTarget, bodyTarget, gapTarget, true);
+    writeRowHeights(row, headerTarget, bodyTarget, gapTarget, row.liveTargetDurationMs === 0);
     return;
   }
 
@@ -725,6 +736,10 @@ function flushPendingTransitionRows(syncAnchor = true) {
       headerHeight: effectiveHeaderHeight,
       trailingDetailsGap,
       bodyHeight,
+      liveTargetBodyHeight: bodyHeight,
+      liveTargetStartHeight: bodyHeight,
+      liveTargetStartedAt: 0,
+      liveTargetDurationMs: 0,
       fullBodyHeight: item.fullBodyHeight,
       maxBodyHeight: item.maxBodyHeight,
       bottomAlign: item.bottomAlign,
@@ -942,19 +957,25 @@ export function beginCardsTransitionAnchor(
     // resize the conversation between animation frames while GraphWorkbench's
     // own auto-scroll is suppressed. Compensate synchronously before paint so
     // the anchored footer/trigger never drops for a frame and snaps back.
+    const syncLiveScroll = () => {
+      // While `tailRoom > 0` the animation clock interpolates scrollTop on
+      // its own schedule, so a second writer would alternate between two
+      // scrollHeight snapshots. Once already overflowing (`!tailRoom`), pin
+      // synchronously before paint so streaming text below an expanding
+      // summary never drops the footer for a frame and snaps cards upward.
+      if (!activeTransitionAnchor?.pinToBottom || (!awaitingFirstPaint && !activeTransitionAnchor.tailRoom)) {
+        syncTransitionAnchorScroll(true);
+      }
+    };
     const observer = typeof ResizeObserver === "function"
-      ? new ResizeObserver(() => {
-        // The animation clock already updates a bottom-pinned scroll position
-        // once per frame. A second ResizeObserver writer can run before/after
-        // that frame and alternate between two scrollHeight snapshots, making
-        // text around a summary row visibly shake while output streams.
-        if (!activeTransitionAnchor?.pinToBottom) syncTransitionAnchorScroll(true);
-      })
+      ? new ResizeObserver(syncLiveScroll)
       : null;
     if (observer) {
       observer.observe(scroller);
       if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
     }
+    scroller.addEventListener(TRANSCRIPT_FINAL_OUTPUT_EVENT, syncLiveScroll);
+    scroller.addEventListener(TRANSCRIPT_CONTENT_GROWTH_EVENT, syncLiveScroll);
     activeTransitionAnchor = {
       scroller,
       trigger,
@@ -968,6 +989,8 @@ export function beginCardsTransitionAnchor(
       cleanup: () => {
         scroller.style.removeProperty(TAIL_ROOM);
         observer?.disconnect();
+        scroller.removeEventListener(TRANSCRIPT_FINAL_OUTPUT_EVENT, syncLiveScroll);
+        scroller.removeEventListener(TRANSCRIPT_CONTENT_GROWTH_EVENT, syncLiveScroll);
         scroller.removeEventListener("wheel", cancel);
         scroller.removeEventListener("touchmove", cancel);
         scroller.removeEventListener("pointerdown", cancel);
@@ -1012,7 +1035,13 @@ function tickCardsTransition(now: number) {
 
   // Pass 1 (READ ONLY): refresh live target heights so a streaming thinking
   // card or newly arrived tool call mid-expand never snaps at idle handoff.
+  // Ease mid-expand height growth over a short ramp instead of applying
+  // `delta * eased` in a single frame (which produces a secondary upward shift
+  // of expanding cards during live streaming).
   // Keep collapsing body heights fixed so shrinking cards never bounce larger.
+  let anyLiveTargetPending = false;
+  const maxLiveEndAt = transitionStartedAt + transitionDurationMs + LIVE_GROWTH_MAX_EXTEND_MS;
+  const step = scrollPixelStep();
   for (const row of activeTransitionRows) {
     if (row.skipHeaderCollapse || row.snapCollapsed) continue;
     if (!row.collapsing && !row.keepBodyOpen) {
@@ -1020,7 +1049,43 @@ function tickCardsTransition(now: number) {
       const boundedBodyH = row.bottomAlign ? clippedBodyHeight(liveBodyH, row.maxBodyHeight) : Math.min(liveBodyH, row.maxBodyHeight);
       if (boundedBodyH > 0) {
         row.fullBodyHeight = liveBodyH;
-        row.bodyHeight = boundedBodyH;
+        if (row.liveTargetDurationMs > 0) {
+          const lt = Math.min(1, Math.max(0, now - row.liveTargetStartedAt) / row.liveTargetDurationMs);
+          if (lt >= 1 || now >= maxLiveEndAt) {
+            row.bodyHeight = row.liveTargetBodyHeight;
+            row.liveTargetStartHeight = row.liveTargetBodyHeight;
+            row.liveTargetStartedAt = 0;
+            row.liveTargetDurationMs = 0;
+          } else {
+            const le = easeCardsTransition(lt, 0.35);
+            const rawH = row.liveTargetStartHeight + (row.liveTargetBodyHeight - row.liveTargetStartHeight) * le;
+            const rem = row.liveTargetBodyHeight - rawH;
+            row.bodyHeight = Math.max(0, row.liveTargetBodyHeight - Math.round(rem / step) * step);
+          }
+        }
+        if (Math.abs(boundedBodyH - row.liveTargetBodyHeight) >= 0.5) {
+          const growthAbs = Math.abs(boundedBodyH - row.bodyHeight);
+          const remainingCap = Math.max(0, maxLiveEndAt - now);
+          const desiredDuration = Math.min(
+            LIVE_GROWTH_MAX_DURATION_MS,
+            Math.max(LIVE_GROWTH_MIN_DURATION_MS, Math.round(growthAbs * 2.5)),
+          );
+          const rampDuration = Math.min(desiredDuration, remainingCap);
+          row.liveTargetBodyHeight = boundedBodyH;
+          if (growthAbs > step && rampDuration > 16 && row.lastBodyHeight >= 0 && progress > 0) {
+            row.liveTargetStartHeight = row.bodyHeight;
+            row.liveTargetStartedAt = now;
+            row.liveTargetDurationMs = rampDuration;
+          } else {
+            row.bodyHeight = boundedBodyH;
+            row.liveTargetStartHeight = boundedBodyH;
+            row.liveTargetStartedAt = 0;
+            row.liveTargetDurationMs = 0;
+          }
+        }
+        if (row.liveTargetDurationMs > 0) {
+          anyLiveTargetPending = true;
+        }
       }
     } else if (row.collapsing && row.headerInner) {
       const liveHeaderH = Math.max(0, row.headerInner.getBoundingClientRect().height - row.trailingDetailsGap);
@@ -1031,7 +1096,6 @@ function tickCardsTransition(now: number) {
   const rows = [...activeTransitionRows].sort((a, b) =>
     a.bodyTrack.compareDocumentPosition(b.bodyTrack) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   const anchor = activeTransitionAnchor;
-  const step = scrollPixelStep();
   if (anchor && !anchor.pinToBottom && anchor.trigger?.isConnected) {
     // Anchor outward from the clicked trigger: rows above keep their bottom
     // edge phase-locked to the trigger, rows below keep their top edge locked.
@@ -1109,9 +1173,9 @@ function tickCardsTransition(now: number) {
   }
   syncTransitionAnchorScroll(false);
 
-  if (progress < 1 && activeTransitionRows.size > 0) {
+  if ((progress < 1 || anyLiveTargetPending) && activeTransitionRows.size > 0) {
     transitionRafId = requestAnimationFrame(tickCardsTransition);
-  } else if (progress >= 1 && transitionOnComplete) {
+  } else if (progress >= 1 && !anyLiveTargetPending && transitionOnComplete) {
     const done = transitionOnComplete;
     const gen = transitionGeneration;
     transitionOnComplete = null;

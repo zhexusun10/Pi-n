@@ -1,5 +1,6 @@
 import { t } from "../i18n";
 import type { ThinkingLevel } from "../types";
+import { isTauriDesktop, resolveBackendBaseUrl } from "./apiBase";
 import { jsonRequest } from "./apiClient";
 import { withRequestTimeout } from "./requestTimeout";
 
@@ -38,11 +39,16 @@ interface AuthPrompt { id: string; type: "text" | "secret" | "select" | "manual_
 interface AuthEvent { type: string; message?: string; url?: string; instructions?: string; userCode?: string; verificationUri?: string; links?: { url: string; label?: string }[] }
 export interface LoginState { id: string; provider: string; status: "pending" | "complete" | "cancelled" | "failed"; events: AuthEvent[]; prompt: AuthPrompt | null; error: string | null }
 
-function call<T>(operation: string, fields: Record<string, unknown> = {}): Promise<T> {
-  // Catalog/preflight and polling are reads. Do not give interactive OAuth or
-  // credential writes a metadata deadline or claim they were rolled back.
-  if (operation === "catalog" || operation === "poll" || operation === "model_visibility") {
-    return withRequestTimeout(signal => callBody<T>(operation, fields, signal), 15_000, t("后端响应超时，请稍后重试。"));
+async function call<T>(operation: string, fields: Record<string, unknown> = {}): Promise<T> {
+  const timedRead = operation === "catalog" || operation === "poll" || operation === "model_visibility";
+  // Let desktop reads wait for sidecar readiness before starting their HTTP
+  // deadline, and give cold catalog reads room for the bridge's 40s deadline.
+  const desktopCatalog = operation === "catalog" && isTauriDesktop();
+  if (timedRead && isTauriDesktop()) await resolveBackendBaseUrl();
+  // Do not give interactive OAuth or credential writes a metadata deadline.
+  if (timedRead) {
+    return withRequestTimeout(signal => callBody<T>(operation, fields, signal),
+      desktopCatalog ? 50_000 : 15_000, t("后端响应超时，请稍后重试。"));
   }
   return callBody<T>(operation, fields);
 }

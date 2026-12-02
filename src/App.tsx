@@ -20,7 +20,7 @@ import {
   type GitBootstrapStatus,
 } from "./services/gitBootstrap";
 import {
-  DesktopBackendError, getDesktopBackendState, invalidateBackendBaseUrl, resolveBackendBaseUrl,
+  DesktopBackendError, getDesktopBackendState, resolveBackendBaseUrl,
   subscribeDesktopBackendState,
 } from "./services/apiBase";
 import { DesktopTitlebar, useDesktopTitlebar } from "./components/layout/DesktopTitlebar";
@@ -1722,9 +1722,11 @@ export default function App() {
   useEffect(() => { void initialize(); }, [initialize]);
 
   const retryDesktopBackend = useCallback(async () => {
-    invalidateBackendBaseUrl();
     setError("");
     if (!isBootstrapReady) {
+      // Publish "connecting" immediately so the error banner clears while the
+      // shared readiness attempt is in flight for initialize() and catalog().
+      void resolveBackendBaseUrl({ forceRefresh: true }).catch(() => {});
       await initialize();
       return;
     }

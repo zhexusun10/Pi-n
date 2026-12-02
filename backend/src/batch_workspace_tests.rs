@@ -64,7 +64,7 @@ const managed = !!process.env.PI_N_LAUNCH_BINDING;
 applyLaunchBinding();
 const control = path.dirname(fileURLToPath(import.meta.url));
 let task = ''; for await (const chunk of process.stdin) task += chunk;
-if (task.trim() === 'Resolve the current merge conflicts.') {
+if (process.env.PI_N_MODE === 'merger') {
   fs.appendFileSync(path.join(control, 'merger-args.jsonl'), JSON.stringify(process.argv.slice(2))+'\n');
   fs.writeFileSync(path.join(control, 'active-merger'), 'ready');
   const deadline = Date.now() + 120_000;

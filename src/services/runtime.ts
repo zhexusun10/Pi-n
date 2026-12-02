@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import { isManagedAttachmentPath } from "../utils/attachmentPath";
-import { DesktopBackendError, fetchApi, getTauriInvoke, isCurrentApiResponse, isTauriDesktop, probeDesktopBackendError } from "./apiBase";
+import { DesktopBackendError, fetchApi, getTauriInvoke, isCurrentApiResponse, isTauriDesktop, probeDesktopBackendError, resolveBackendBaseUrl } from "./apiBase";
 import { invalidateTranscriptCaches } from "./transcriptCache";
 import { ApiRequestError, jsonRequest, observeApiResponse, requestHeaders, responseError, recoverOperationResponse } from "./apiClient";
 import type { SnapshotPollRequest, SnapshotPollResponse, ExecutionOutputPage, PlanningOutputPage, OperationStatus, ConversationSearchResponse } from "./apiContract.generated";
@@ -108,6 +108,8 @@ export const runtimeService = {
     let retries = 3;
     while (retries > 0) {
       try {
+        // Sidecar readiness has its own budget; it must not consume the HTTP deadline.
+        if (isTauriDesktop()) await resolveBackendBaseUrl();
         const result = await request<Bootstrap>("bootstrap");
         if (!Array.isArray(result.conversations)) throw new Error("Conversation index is unavailable");
         return result;
@@ -116,7 +118,7 @@ export const runtimeService = {
         if (err instanceof RequestTimeoutError) throw err;
         if (
           err instanceof DesktopBackendError &&
-          (err.kind === "closed" || err.kind === "ipc_unavailable" || err.kind === "invalid_url")
+          (err.kind === "readiness_timeout" || err.kind === "closed" || err.kind === "ipc_unavailable" || err.kind === "invalid_url")
         ) {
           throw err;
         }

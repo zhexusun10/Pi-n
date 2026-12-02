@@ -83,7 +83,7 @@ pub(super) fn run_validated_merger(
                     ));
                 }
                 task = format!(
-                    "Merge validation failed:\n\n{error}\n\nFix the remaining issue and rerun the Git checks."
+                    "Merge validation failed:\n\n{error}\n\nFix the remaining issue."
                 );
                 output(format!(
                     "\nMerger validation failed; requesting repair {}/{MAX_REPAIR_TURNS}: {error}\n",
