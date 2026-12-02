@@ -365,6 +365,9 @@ test("working indicator and footer controls follow the message stream bottom ins
   const summaryOnlyOutput = [
     JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: "Inspecting layout." }, { type: "toolCall", id: "tc1", name: "read", arguments: { path: "src/App.tsx" } }] } }),
     JSON.stringify({ type: "tool_execution_end", toolCallId: "tc1", toolName: "read", result: { content: [{ type: "text", text: "ok" }] }, isError: false }),
+    JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Intermediate reply." }] } }),
+    JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", id: "tc2", name: "read", arguments: { path: "src/styles-workbench.css" } }] } }),
+    JSON.stringify({ type: "tool_execution_end", toolCallId: "tc2", toolName: "read", result: { content: [{ type: "text", text: "ok" }] }, isError: false }),
   ].join("\n") + "\n";
   const longOutput = Array.from({ length: 24 }, (_, i) => assistant(`Paragraph ${i + 1}: ${"Detailed content ".repeat(14)}`)).join("");
   const makeSnapshot = (runId, output, running) => {
@@ -530,28 +533,23 @@ test("working indicator and footer controls follow the message stream bottom ins
     assert.ok(atTop.workingTop > atTop.scrollBottom && atTop.summaryTop > atTop.scrollBottom,
       `scrolling up must move in-flow footer below the viewport: ${JSON.stringify(atTop)}`);
 
-    // 3. Summary-only conversation: collapsed activity summary bar -> Working... -> 会话信息 share identical vertical spacing.
+    // 3. Trailing collapsed activity summary bar -> Working... matches collapsed activity summary bar -> assistant rich text spacing (12px).
     await page.locator('[data-run-id="summary-only-run"]').click();
     await page.locator(".workspace-details > .working-indicator").waitFor();
     await page.getByTestId("collapse-cards-trigger").click();
-    await page.getByTestId("activity-summary-trigger").waitFor();
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="activity-summary-trigger"]').length === 2);
     await page.waitForTimeout(80);
     const summaryRhythm = await page.evaluate(() => {
-      const summaryTrigger = document.querySelector('[data-testid="activity-summary-trigger"]').getBoundingClientRect();
+      const triggers = [...document.querySelectorAll('[data-testid="activity-summary-trigger"]')].map(el => el.getBoundingClientRect());
+      const richText = document.querySelector(".chat-message-assistant .markdown-content p").getBoundingClientRect();
       const working = document.querySelector(".workspace-details > .working-indicator > .working-indicator-inner").getBoundingClientRect();
-      const detailsSummary = document.querySelector(".workspace-details-summary").getBoundingClientRect();
       return {
-        summaryHeight: summaryTrigger.height,
-        workingHeight: working.height,
-        detailsHeight: detailsSummary.height,
-        summaryToWorking: working.top - summaryTrigger.bottom,
-        workingToDetails: detailsSummary.top - working.bottom,
+        summaryToRichText: richText.top - triggers[0].bottom,
+        summaryToWorking: working.top - triggers[1].bottom,
       };
     });
-    assert.ok(Math.abs(summaryRhythm.summaryToWorking - summaryRhythm.workingToDetails) <= 0.5,
-      `summary-to-working gap must match working-to-details gap: ${JSON.stringify(summaryRhythm)}`);
-    assert.ok(Math.abs(summaryRhythm.summaryHeight - summaryRhythm.workingHeight) <= 0.5,
-      `summary row height should match working indicator height: ${JSON.stringify(summaryRhythm)}`);
+    assert.ok(Math.abs(summaryRhythm.summaryToWorking - summaryRhythm.summaryToRichText) <= 0.5,
+      `trailing summary-to-working gap must match summary-to-rich-text gap: ${JSON.stringify(summaryRhythm)}`);
   } finally {
     await context?.close();
   }

@@ -154,7 +154,7 @@ const TAIL_ROOM = "--cards-transition-tail-room";
 // `overflow-clip-margin`, which Safari/WKWebView ignores.
 const SHADOW_CLIP_PAD_PX = 16;
 const COLLAPSE_SLIT_FADE_PX = 16;
-const TRAILING_SUMMARY_DETAILS_GAP_PX = 10;
+const TRAILING_SUMMARY_DETAILS_GAP_PX = 4;
 let activeTransitionAnchor: CardsTransitionAnchor | null = null;
 
 function noticeGapTarget(root: HTMLElement): HTMLElement {

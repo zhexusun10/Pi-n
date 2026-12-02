@@ -2165,7 +2165,7 @@ button.transcript-error-toggle {
   color: var(--text-secondary);
   font-family: inherit;
   font-size: 13px;
-  line-height: 18px;
+  line-height: 20px;
   cursor: pointer;
   user-select: none;
   appearance: none;

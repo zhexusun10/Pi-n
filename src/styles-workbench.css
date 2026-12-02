@@ -2432,12 +2432,13 @@ button.session-label-toggle:focus-visible {
   overflow-wrap: anywhere;
 }
 
-/* When a transcript ends with a collapsed activity summary row, pull the
-   footer up by 10px so summary -> Working... -> session details keep the same
-   6px vertical spacing instead of opening a 16px gap above Working... */
+/* When a transcript ends with a collapsed activity summary row, remove the
+   footer's extra 4px top inset so summary -> Working... (12px) matches the
+   distance from a collapsed summary row to following assistant rich text
+   (10px list gap + 2px assistant message top padding = 12px). */
 :is(.serial-execution-panel, .planning-activity, .planner-transcript):has([data-transcript-id]:last-child > .activity-summary-row:not(.expanded):not(.expanding):not(.collapsing)) + .workspace-details,
 div:has(> .activity-summary-row:last-child:not(.expanded):not(.expanding):not(.collapsing)) + .workspace-details {
-  margin-top: -10px;
+  margin-top: -4px;
 }
 
 .workspace-details summary,
