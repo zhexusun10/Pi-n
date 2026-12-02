@@ -3795,7 +3795,12 @@ pub(crate) fn snapshot_merger_scoped(
 ) -> Result<String, String> {
     let run = uuid::Uuid::parse_str(run_id.ok_or("Merger snapshots require a Run identity")?)
         .map_err(|_| "Invalid Run ID for Merger snapshot")?;
-    let execution = uuid::Uuid::parse_str(execution_id).map_err(|_| "Invalid Merger execution ID")?;
+    if execution_id.trim().is_empty() {
+        return Err("Invalid Merger execution ID".into());
+    }
+    let execution = uuid::Uuid::parse_str(execution_id)
+        .map(|id| id.to_string())
+        .unwrap_or_else(|_| crate::compiler::node_id(execution_id));
     snapshot_slot_to_ref_scoped(path, repository, &format!("refs/pi-n/runs/{run}/mergers/{execution}"), exclusions)
 }
 
