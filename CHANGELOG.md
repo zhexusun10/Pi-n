@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Isolate `scripts/probe-prewarm.test.mjs` into its own sequential step in `test:prewarm` so concurrent multi-process prewarm tests cannot starve its startup latency probe on `macos-15-intel` CI runners (`scripts/test-suites.mjs`).
+
 ## [2.0.16] - 2026-12-02
 
 ### Changed

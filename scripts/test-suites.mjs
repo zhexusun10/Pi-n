@@ -109,8 +109,10 @@ export const suites = {
     steps: [
       cargo('test', '--no-default-features', '--lib', 'prewarm', '--', '--include-ignored', '--test-threads=1'),
       headlessBuild,
-      nodeTests('prewarm-http.test.mjs', 'prepared-host.test.mjs', 'probe-prewarm.test.mjs',
-        'shared-native-runtime.test.mjs'),
+      nodeTests('prewarm-http.test.mjs', 'prepared-host.test.mjs', 'shared-native-runtime.test.mjs'),
+      // Run the startup latency probe in isolation so concurrent multi-process
+      // prewarm tests do not starve its CPU budget on slower CI runners.
+      nodeTests('probe-prewarm.test.mjs'),
     ],
   },
   'planner-bash': {
