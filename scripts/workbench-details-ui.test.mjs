@@ -314,10 +314,13 @@ test("follow-up send and completion keep the bottom session-details bar free of 
       ch.port1.onmessage = () => {
         const summary = document.querySelector(".workspace-details-summary");
         const working = document.querySelector(".workspace-details > .working-indicator");
+        const inner = working?.querySelector(".working-indicator-inner");
         if (summary) {
+          const summaryTop = summary.getBoundingClientRect().top;
           window.__footerSamples.push({
-            top: summary.getBoundingClientRect().top,
+            top: summaryTop,
             workH: working ? working.getBoundingClientRect().height : null,
+            innerGap: inner ? summaryTop - inner.getBoundingClientRect().bottom : null,
           });
         }
       };
@@ -343,17 +346,26 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     const maxDrift = Math.max(...samples.map(sample => Math.abs(sample.top - baselineTop)));
     assert.ok(maxDrift < 0.1,
       `bottom session-details bar drifted by ${maxDrift.toFixed(3)}px during follow-up send/completion: ${JSON.stringify(samples.filter(s => Math.abs(s.top - baselineTop) >= 0.1))}`);
+    const innerGapSamples = samples.filter(sample => sample.innerGap !== null);
+    assert.ok(innerGapSamples.length > 0, "working indicator inner row should be sampled during follow-up");
+    const maxInnerGapDrift = Math.max(...innerGapSamples.map(sample => Math.abs(sample.innerGap - 6)));
+    assert.ok(maxInnerGapDrift < 0.5,
+      `working indicator text drifted vertically relative to footer by ${maxInnerGapDrift.toFixed(3)}px: ${JSON.stringify(innerGapSamples.filter(s => Math.abs(s.innerGap - 6) >= 0.5))}`);
   } finally {
     await context?.close();
   }
 });
 
-test("working indicator and footer controls pin to the bottom of the stream without detaching from scroll flow", { timeout: 60_000 }, async () => {
+test("working indicator and footer controls follow the message stream bottom instead of pinning to the viewport", { timeout: 60_000 }, async () => {
   const repository = "/mock/fixed-footer";
   const config = { repository, model: "test/model", maxParallel: 2, maxFeedback: 3, autoApprove: true };
   const repositoryInfo = { path: repository, name: "FixedFooter", branch: "main", head: "", clean: true };
   const assistant = text => `${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } })}\n`;
   const shortOutput = assistant("Short reply.");
+  const summaryOnlyOutput = [
+    JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: "Inspecting layout." }, { type: "toolCall", id: "tc1", name: "read", arguments: { path: "src/App.tsx" } }] } }),
+    JSON.stringify({ type: "tool_execution_end", toolCallId: "tc1", toolName: "read", result: { content: [{ type: "text", text: "ok" }] }, isError: false }),
+  ].join("\n") + "\n";
   const longOutput = Array.from({ length: 24 }, (_, i) => assistant(`Paragraph ${i + 1}: ${"Detailed content ".repeat(14)}`)).join("");
   const makeSnapshot = (runId, output, running) => {
     const exec = {
@@ -372,8 +384,9 @@ test("working indicator and footer controls pin to the bottom of the stream with
     };
   };
   const shortRun = makeSnapshot("short-dock-run", shortOutput, true);
+  const summaryOnlyRun = makeSnapshot("summary-only-run", summaryOnlyOutput, true);
   const longRun = makeSnapshot("long-dock-run", longOutput, true);
-  const snapshots = { "short-dock-run": shortRun, "long-dock-run": longRun };
+  const snapshots = { "short-dock-run": shortRun, "summary-only-run": summaryOnlyRun, "long-dock-run": longRun };
   const empty = {
     runId: "", config: null, planType: "serial", phase: "draft", approved: false, paused: false,
     graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {}, plan: null, executions: [], events: [], base: "", feedbackCounts: {},
@@ -425,7 +438,7 @@ test("working indicator and footer controls pin to the bottom of the stream with
     page.setDefaultTimeout(12_000);
     await page.goto(origin, { waitUntil: "networkidle" });
 
-    // 1. Short conversation: Working + 会话信息 + 文件变更 + 展开/收起卡片 stay in-flow at the exact original bottom position (16px above composer, aligned with stream), not floating under the short message.
+    // 1. Short conversation: Working + 会话信息 + 文件变更 + 展开/收起卡片 follow right below the last message in-flow rather than pinning to the bottom of the screen.
     await page.locator('[data-run-id="short-dock-run"]').click();
     await page.locator(".workspace-details > .working-indicator").waitFor();
     await page.waitForFunction(() => document.querySelector('[data-testid="workspace-changes-trigger"]')?.textContent?.includes("3 个文件变更"));
@@ -455,30 +468,20 @@ test("working indicator and footer controls pin to the bottom of the stream with
     assert.equal(shortLayout.overflows, false, `short conversation must not gain spurious scroll overflow: ${JSON.stringify(shortLayout)}`);
     assert.ok(Math.abs(shortLayout.detailsLeft - shortLayout.streamLeft) <= 0.5 && Math.abs(shortLayout.detailsRight - shortLayout.streamRight) <= 0.5,
       `footer must keep exact horizontal alignment with .chat-messages-stream: ${JSON.stringify(shortLayout)}`);
-    assert.ok(Math.abs((shortLayout.composerTop - shortLayout.summaryBottom) - 16) <= 1,
-      `footer should sit at its original 16px offset above composer: ${JSON.stringify(shortLayout)}`);
-    assert.ok(shortLayout.workingTop - shortLayout.lastContentBottom > 150,
-      `short conversation footer should sit pinned at the bottom, not directly below the short message: ${JSON.stringify(shortLayout)}`);
+    assert.ok(shortLayout.workingTop - shortLayout.lastContentBottom >= 0 && shortLayout.workingTop - shortLayout.lastContentBottom <= 40,
+      `short conversation footer should follow directly below the last message: ${JSON.stringify(shortLayout)}`);
+    assert.ok(shortLayout.composerTop - shortLayout.summaryBottom > 150,
+      `short conversation footer must not pin to the bottom above the composer: ${JSON.stringify(shortLayout)}`);
 
-    // 2. Long conversation: switching conversations keeps the bottom footer solid (no opacity blink or jump), while scrolling up moves it out of the viewport.
+    // 2. Long conversation: switching conversations keeps file-changes count smooth without flashing an empty state, and scrolling up moves the in-flow footer below the viewport.
     await page.evaluate(() => {
       window.__switchFooterFrames = [];
       window.__samplingSwitchFooter = true;
-      const effectiveOpacity = el => {
-        let value = 1;
-        for (let node = el; node && node !== document.body; node = node.parentElement) {
-          value *= Number(getComputedStyle(node).opacity);
-        }
-        return value;
-      };
       const tick = () => {
-        const summary = document.querySelector(".workspace-details-summary");
         const changes = document.querySelector('[data-testid="workspace-changes-trigger"]');
-        if (summary) {
+        if (changes) {
           window.__switchFooterFrames.push({
-            opacity: effectiveOpacity(summary),
-            top: Math.round(summary.getBoundingClientRect().top),
-            changesText: changes?.textContent?.trim() ?? null,
+            changesText: changes.textContent?.trim() ?? null,
           });
         }
         if (window.__samplingSwitchFooter) requestAnimationFrame(tick);
@@ -498,10 +501,6 @@ test("working indicator and footer controls pin to the bottom of the stream with
       return window.__switchFooterFrames;
     });
     assert.ok(switchFrames.length >= 3, "sample frames across conversation switch");
-    assert.ok(switchFrames.every(frame => frame.opacity > 0.99),
-      `bottom footer blinked during conversation switch: ${JSON.stringify(switchFrames)}`);
-    assert.ok(switchFrames.every(frame => Math.abs(frame.top - switchFrames[0].top) <= 1),
-      `bottom footer shifted vertically during conversation switch: ${JSON.stringify(switchFrames)}`);
     assert.ok(switchFrames.every(frame => frame.changesText === "3 个文件变更" || frame.changesText === "5 个文件变更"),
       `file-changes count flashed to an intermediate empty state during conversation switch: ${JSON.stringify([...new Set(switchFrames.map(f => f.changesText))])}`);
     const atBottom = await page.evaluate(() => {
@@ -530,6 +529,29 @@ test("working indicator and footer controls pin to the bottom of the stream with
     assert.equal(atTop.scrollTop, 0);
     assert.ok(atTop.workingTop > atTop.scrollBottom && atTop.summaryTop > atTop.scrollBottom,
       `scrolling up must move in-flow footer below the viewport: ${JSON.stringify(atTop)}`);
+
+    // 3. Summary-only conversation: collapsed activity summary bar -> Working... -> 会话信息 share identical vertical spacing.
+    await page.locator('[data-run-id="summary-only-run"]').click();
+    await page.locator(".workspace-details > .working-indicator").waitFor();
+    await page.getByTestId("collapse-cards-trigger").click();
+    await page.getByTestId("activity-summary-trigger").waitFor();
+    await page.waitForTimeout(80);
+    const summaryRhythm = await page.evaluate(() => {
+      const summaryTrigger = document.querySelector('[data-testid="activity-summary-trigger"]').getBoundingClientRect();
+      const working = document.querySelector(".workspace-details > .working-indicator > .working-indicator-inner").getBoundingClientRect();
+      const detailsSummary = document.querySelector(".workspace-details-summary").getBoundingClientRect();
+      return {
+        summaryHeight: summaryTrigger.height,
+        workingHeight: working.height,
+        detailsHeight: detailsSummary.height,
+        summaryToWorking: working.top - summaryTrigger.bottom,
+        workingToDetails: detailsSummary.top - working.bottom,
+      };
+    });
+    assert.ok(Math.abs(summaryRhythm.summaryToWorking - summaryRhythm.workingToDetails) <= 0.5,
+      `summary-to-working gap must match working-to-details gap: ${JSON.stringify(summaryRhythm)}`);
+    assert.ok(Math.abs(summaryRhythm.summaryHeight - summaryRhythm.workingHeight) <= 0.5,
+      `summary row height should match working indicator height: ${JSON.stringify(summaryRhythm)}`);
   } finally {
     await context?.close();
   }

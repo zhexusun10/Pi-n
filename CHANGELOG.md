@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.16] - 2026-12-02
+
+### Changed
+
+- Restore the conversation footer (`Working…` indicator and the session details bar `会话信息`/`规划会话信息`/`工作区与会话信息`, `文件变更`, and `展开卡片`/`收起卡片`) to follow the bottom of the message stream instead of pinning to the bottom of the viewport in short conversations or after collapsing cards, keep file-change count smoothing across conversation switches, and tighten the bottom spacing below a trailing collapsed activity summary bar so summary → `Working…` → session details share the same 6px vertical rhythm (`src/components/views/GraphWorkbench.tsx`, `src/components/views/workbench/WorkspaceDetailsPanel.tsx`, `src/components/ActivitySummaryRow.tsx`, `src/styles-workbench.css`, `src/styles-planning.css`, `scripts/workbench-details-ui.test.mjs`, `scripts/graph-switching.test.mjs`, `scripts/planner-handoff-ui.test.mjs`, `scripts/conversation-history-ui.test.mjs`).
+
 ### Fixed
 
+- Prevent text flicker and layout snaps in streaming Chain of Thought (`ThinkingCard`) cards when clicking the bottom `Expand cards` (`展开卡片`) toggle: discard stale in-flight incremental `summary` poll responses after live `summary` → `full` expansion upgrades, release the fixed `bodyTrack` height on the final unclipped expand frame so growing streaming CoT cards do not overflow and jump at idle handoff, keep hidden staged `<PlanningActivity>` views out of active card transitions and live expand pre-warming, snap short (`>= 48` char) backfills from empty summary instead of replaying from shimmer, attach `ThinkingCard` resize observers once rendered content mounts, and slightly extend the live expand pre-warm wait (`240ms`) (`src/components/ActivitySummaryRow.tsx`, `src/components/ExecutionTranscript.tsx`, `src/components/PlanningActivity.tsx`, `src/components/ThinkingCard.tsx`, `src/components/views/GraphWorkbench.tsx`, `scripts/thinking-summary-expand-ui.test.mjs`).
+- Eliminate intermittent vertical jitter of the `Working…` indicator on follow-up messages while preserving its reveal/hide animation: clip the outer `.working-indicator` height (`0`–`30px`) over a bottom-anchored fixed-height `.working-indicator-inner` (`24px` + `6px` bottom gap) to remove the two-stage height/margin inflection and outer compositor-layer swap, pin bottom scrolling synchronously without queuing duplicate next-frame/ResizeObserver writes during the animation, and collapse composer attachments/expanded state immediately on submit (restoring them if rejected) (`src/components/views/workbench/WorkspaceDetailsPanel.tsx`, `src/components/views/workbench/useConversationViewport.ts`, `src/services/transcriptScroll.ts`, `src/styles-workbench.css`, `src/components/ui/chatgpt-prompt-input.tsx`, `scripts/workbench-details-ui.test.mjs`).
+- Fix macOS embedded terminal block-element alignment (such as Pi's half-block startup logo having top background bleed and row gaps under SF Mono / `ui-monospace` in xterm's DOM renderer): bundle a 2 KB `unicode-range` (`U+2580-2590, U+2594-259F`) block-elements font (`PiTermBlocks`) matching SF Mono's exact cell metrics and prepend it on macOS while keeping the native font stack unchanged on Windows/Linux (`src/components/terminal/pi-term-blocks-macos.ttf`, `src/components/terminal/workspace-terminal.css`, `src/components/terminal/XtermSurface.tsx`, `scripts/generate-terminal-block-font.mjs`, `scripts/workspace-terminal-ui.test.mjs`).
 - Update the scheduled/manual `cargo` project baseline probe (`environment_project_baseline`) to assert that gitignored `target/` outputs are excluded from workspace snapshots and rebuild each freshly prepared private slot (`node`, concurrent branches, `joined`, and `recovered`) before executing its binary (`backend/src/workspace_view/environment_probe.rs`).
 
 ## [2.0.15] - 2026-12-02
@@ -1540,7 +1549,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.15...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.16...HEAD
+[2.0.16]: https://github.com/zhexusun10/pi-n/compare/v2.0.15...v2.0.16
 [2.0.15]: https://github.com/zhexusun10/pi-n/compare/v2.0.14...v2.0.15
 [2.0.14]: https://github.com/zhexusun10/pi-n/compare/v2.0.13...v2.0.14
 [2.0.13]: https://github.com/zhexusun10/pi-n/compare/v2.0.12...v2.0.13

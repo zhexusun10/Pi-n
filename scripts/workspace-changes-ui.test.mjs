@@ -2956,6 +2956,9 @@ for (const reducedMotion of ["no-preference", "reduce"]) test(`toggling File cha
     await page.getByTestId("workspace-changes-trigger").evaluate(button => button.click());
     await page.mouse.wheel(0, -160);
     await page.locator(".conversation-pane").evaluate(pane => Promise.allSettled(pane.getAnimations().map(a => a.finished)));
+    if (reducedMotion === "reduce") {
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    }
     const movedTop = await page.locator(`[data-transcript-id="${before.visId}"]`).evaluate(el => el.getBoundingClientRect().top);
     assert.ok(movedTop > before.visTop + 50, "the width transition must not undo a reader's wheel gesture");
     assert.deepEqual(errors, []);

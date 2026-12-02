@@ -563,6 +563,11 @@ function ExecutionHistory({ runId, execution, endOffset, deferredReveal = false,
         }
         const latest = windowRef.current;
         const pageProj = normalizeTranscriptProjection(page);
+        // Discard a stale incremental poll if the window switched projection
+        // (e.g. summary -> full on live expand) while this request was in flight.
+        if (before !== null && latest !== null && normalizeTranscriptProjection(latest) !== pageProj) {
+          return 0;
+        }
         const canAppend = before !== null && latest !== null && normalizeTranscriptProjection(latest) === pageProj;
         const next = canAppend
           ? appendTranscriptPage(latest, page, settled || page.status !== "running")

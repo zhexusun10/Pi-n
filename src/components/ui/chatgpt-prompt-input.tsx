@@ -1565,10 +1565,12 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         ? [...restoredImages, ...structuredImages]
         : undefined;
 
+      const wasExpandedBeforeSubmit = isExpanded;
       try {
         if (!isCurrent()) return;
         if (onSubmit) {
           setIsAwaitingAcceptance(true);
+          if (wasExpandedBeforeSubmit) changeExpanded(false);
           const accepted = await onSubmit(combinedPrompt, {
             files: externalFiles,
             images: combinedImages,
@@ -1577,7 +1579,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
             displayText,
             mode: (isExecuting || isWorking) ? "steer" : undefined,
           });
-          if (accepted === false) return;
+          if (accepted === false) {
+            if (wasExpandedBeforeSubmit && isCurrent()) changeExpanded(true);
+            return;
+          }
           for (const item of submittedAttachments) {
             submitDrafts.removeAttachment(submitKey, item.attachmentId);
           }
@@ -1596,6 +1601,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         setDismissedTrigger(null);
         setRestoredImages([]);
       } catch (error) {
+        if (wasExpandedBeforeSubmit && isCurrent()) changeExpanded(true);
         console.error("Failed to send message:", error);
       } finally {
         if (isCurrent()) {
@@ -1908,7 +1914,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
 
         {/* Keep the preview mounted during exit so the box can shrink smoothly. */}
         <AnimatePresence initial={false}>
-          {draftAttachments.length > 0 && (
+          {!isAwaitingAcceptance && draftAttachments.length > 0 && (
             <motion.div
               key="attachment-preview"
               className="prompt-box-attachment-slot"
@@ -2000,7 +2006,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
           )}
         </AnimatePresence>
 
-        {restoredImages.length > 0 && <div className="prompt-box-image-preview-wrapper">
+        {!isAwaitingAcceptance && restoredImages.length > 0 && <div className="prompt-box-image-preview-wrapper">
           {restoredImages.map((image, index) => <div className="prompt-box-image-thumb" key={index}>
             <button
               type="button"

@@ -144,7 +144,14 @@ export function useConversationViewport({
     if (recoverLayoutScroll) resumeFollowingAfterLayoutScroll();
     if (!shouldFollowOutput()) return;
     const height = el.scrollHeight;
-    if (height - el.scrollTop - el.clientHeight <= 0.5) return;
+    if (height - el.scrollTop - el.clientHeight <= 0.5) {
+      // Keep the ResizeObserver baseline current when height shrank or stayed
+      // within the viewport (e.g. working indicator animating inside
+      // `margin-top: auto`), preventing redundant follow-up scroll writes.
+      lastScrollTopRef.current = el.scrollTop;
+      prevScrollHeightRef.current = height;
+      return;
+    }
     el.scrollTop = height;
     lastScrollTopRef.current = el.scrollTop;
     prevScrollHeightRef.current = height;
@@ -472,9 +479,11 @@ export function useConversationViewport({
       setUserScrolledUp(true);
       isScrollingToBottomRef.current = false;
     };
-    const onContentGrowth = () => {
+    const onContentGrowth = (event: Event) => {
       pinContentBottom();
-      scheduleContentPin(false);
+      if (!(event instanceof CustomEvent && event.detail?.syncOnly)) {
+        scheduleContentPin(false);
+      }
     };
     const onFinalOutput = () => {
       // The answer is the newest information. Recover a layout-induced scroll

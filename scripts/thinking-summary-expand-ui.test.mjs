@@ -546,3 +546,144 @@ test("card icons hold their horizontal position when expanding cards during live
     await context.close();
   }
 });
+
+test("streaming CoT expand ignores stale summary polls and releases final track height while growing", { timeout: 20_000 }, async () => {
+  const line = event => JSON.stringify(event) + "\n";
+  let fullLog = [
+    { type: "message_start", message: { role: "assistant", content: [] } },
+    { type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } },
+    { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "Step 1: Streaming short reasoning block.\n\nStep 2: Checking handoff stability.\n\n" } },
+  ].map(line).join("");
+  const summaryLog = [
+    { type: "message_start", message: { role: "assistant", content: [] } },
+    { type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } },
+  ].map(line).join("");
+
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    locale: "en-US",
+    reducedMotion: "no-preference",
+  });
+  await context.addInitScript(() => {
+    localStorage.setItem("pi_n_language_v1", "en");
+    localStorage.setItem("pi_n_collapse_cards_v1", "1");
+    localStorage.setItem("pi_n_auto_expand_cot_v1", "1");
+    const origFetch = window.fetch.bind(window);
+    let heldSummary = null;
+    window.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.url;
+      if (url.includes("/api/get_execution_output") && init?.body) {
+        const body = JSON.parse(init.body);
+        const isSummary = body.projection === "summary" || body.summaryOnly === true;
+        if (isSummary && body.offset > 0) {
+          const resp = await origFetch(input, init);
+          const txt = await resp.text();
+          await new Promise(resolve => { heldSummary = resolve; });
+          return new Response(txt, { status: resp.status, headers: resp.headers });
+        }
+        if (!isSummary && body.tail) {
+          const resp = await origFetch(input, init);
+          const txt = await resp.text();
+          if (heldSummary) {
+            const release = heldSummary;
+            heldSummary = null;
+            setTimeout(release, 0);
+          }
+          return new Response(txt, { status: resp.status, headers: resp.headers });
+        }
+      }
+      return origFetch(input, init);
+    };
+  });
+  await context.route("**/api/*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    const body = route.request().postDataJSON() ?? {};
+    if (command === "get_execution_output") {
+      const isSummary = body.projection === "summary" || body.summaryOnly === true;
+      const buf = Buffer.from(fullLog);
+      if (isSummary) {
+        await route.fulfill({ json: { result: {
+          runId: body.runId, executionId: body.executionId,
+          content: body.offset ? "" : summaryLog,
+          startOffset: body.offset ?? 0, nextOffset: buf.length, totalBytes: buf.length,
+          complete: true, status: "running", projection: "summary", summaryOnly: true,
+        } } });
+        return;
+      }
+      if (!body.offset) await new Promise(resolve => setTimeout(resolve, 150));
+      const offset = body.tail ? 0 : (body.offset ?? 0);
+      await route.fulfill({ json: { result: {
+        runId: body.runId, executionId: body.executionId,
+        content: buf.subarray(offset).toString("utf8"),
+        startOffset: offset, nextOffset: buf.length, totalBytes: buf.length,
+        complete: true, status: "running",
+      } } });
+      return;
+    }
+    await route.fulfill({ json: { result: {} } });
+  });
+
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(String(error)));
+  try {
+    await page.goto(`${origin}/__changes?mode=serial&settled=0&bytes=${Buffer.byteLength(fullLog)}`, { waitUntil: "domcontentloaded" });
+    await page.locator(".initial-query-scroll.conversation-ready").waitFor();
+    await page.getByTestId("activity-summary-row").waitFor();
+
+    // Queue an in-flight incremental summary poll right before clicking Expand.
+    fullLog += line({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "Step 3: Fresh delta in flight.\n\n" } });
+    await page.evaluate(async totalBytes => {
+      const { dispatchOutputAvailableForTest } = await import("/src/services/runtimeEvents.ts");
+      dispatchOutputAvailableForTest({ runId: "changes-run", executionId: "execution", totalBytes, settled: false });
+    }, Buffer.byteLength(fullLog));
+    await page.waitForTimeout(80);
+
+    await page.evaluate(() => {
+      window.__streamingFrames = [];
+      const start = performance.now();
+      const sample = now => {
+        const card = document.querySelector(".thinking-card");
+        const md = card?.querySelector(".thinking-markdown");
+        const clip = document.querySelector(".activity-summary-body-clip");
+        const track = document.querySelector(".activity-summary-body-track");
+        window.__streamingFrames.push({
+          hasCard: Boolean(card),
+          shimmer: Boolean(card?.querySelector(".thinking-shimmer")),
+          textLen: md ? md.textContent.length : 0,
+          clipOverflow: clip ? clip.style.overflow : null,
+          trackStyleHeight: track ? track.style.height : null,
+          trackOverflowPx: track && track.firstElementChild
+            ? Math.round(track.firstElementChild.getBoundingClientRect().height - track.getBoundingClientRect().height)
+            : 0,
+        });
+        if (now - start < 720) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+
+    await page.getByTestId("collapse-cards-trigger").click();
+    // Stream additional paragraphs while expanding so the short CoT grows into handoff.
+    for (let i = 4; i <= 8; i++) {
+      await page.waitForTimeout(95);
+      fullLog += line({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: `Step ${i}: Growing reasoning line during expand.\n\n` } });
+      await page.evaluate(async totalBytes => {
+        const { dispatchOutputAvailableForTest } = await import("/src/services/runtimeEvents.ts");
+        dispatchOutputAvailableForTest({ runId: "changes-run", executionId: "execution", totalBytes, settled: false });
+      }, Buffer.byteLength(fullLog));
+    }
+    await page.waitForTimeout(300);
+
+    const frames = await page.evaluate(() => window.__streamingFrames);
+    const shimmerFrames = frames.filter(f => f.shimmer);
+    const shrinkDrops = frames.slice(1).filter((f, i) => frames[i].textLen > 0 && f.textLen < frames[i].textLen);
+    const unclippedFrozen = frames.filter(f => f.clipOverflow === "visible" && f.trackStyleHeight !== "" && f.trackOverflowPx > 1);
+    assert.equal(shimmerFrames.length, 0, `expected zero shimmer frames within 240ms pre-warm window: ${JSON.stringify(shimmerFrames)}`);
+    assert.equal(shrinkDrops.length, 0, `CoT text must never shrink or wipe on stale summary poll: ${JSON.stringify(shrinkDrops)}`);
+    assert.equal(unclippedFrozen.length, 0, `unclipped final track must release fixed height before idle: ${JSON.stringify(unclippedFrozen)}`);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});

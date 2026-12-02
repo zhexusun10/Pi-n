@@ -142,26 +142,37 @@ type CardsTransitionAnchor = {
   pinToBottom: boolean;
   targetTop: number;
   carriedRoom: number;
-  carriedSlack: number;
   tailRoom: number;
-  startSlack: number;
-  currentSlack: number;
   startScroll: number;
   startBias: number;
   targetScroll: number | null;
   cleanup: () => void;
 };
 const TAIL_ROOM = "--cards-transition-tail-room";
-const DETAILS_MARGIN = "--workspace-details-transition-margin";
 // Cross-browser shadow headroom (covers both `--card-shadow` and 14px active
 // card glow) applied via padding + negative margin on `bodyClip` instead of
 // `overflow-clip-margin`, which Safari/WKWebView ignores.
 const SHADOW_CLIP_PAD_PX = 16;
 const COLLAPSE_SLIT_FADE_PX = 16;
+const TRAILING_SUMMARY_DETAILS_GAP_PX = 10;
 let activeTransitionAnchor: CardsTransitionAnchor | null = null;
 
 function noticeGapTarget(root: HTMLElement): HTMLElement {
   return root.parentElement?.hasAttribute("data-transcript-id") ? root.parentElement : root;
+}
+
+function resolveTrailingDetailsGap(root?: HTMLElement): { target?: HTMLElement; gap: number; side: "top" | "bottom" | null } {
+  if (!root) return { gap: 0, side: null };
+  const rowEl = noticeGapTarget(root);
+  if (rowEl.nextElementSibling) return { gap: 0, side: null };
+  const panel = rowEl === root
+    ? root.parentElement
+    : rowEl.closest<HTMLElement>(".serial-execution-panel, .planning-activity, .planner-transcript");
+  const next = panel?.nextElementSibling;
+  if (next instanceof HTMLElement && next.classList.contains("workspace-details")) {
+    return { target: next, gap: TRAILING_SUMMARY_DETAILS_GAP_PX, side: "top" };
+  }
+  return { gap: 0, side: null };
 }
 
 function resolveRowCollapseGap(root?: HTMLElement): { target?: HTMLElement; gap: number; side: "top" | "bottom" | null } {
@@ -225,7 +236,13 @@ function syncBodyClip(row: ActiveTransitionRow, headerHeight: number, bodyHeight
   }
 }
 
-function writeRowHeights(row: ActiveTransitionRow, nextHeader: number, nextBody: number, nextGapOffset = row.collapseGap) {
+function writeRowHeights(
+  row: ActiveTransitionRow,
+  nextHeader: number,
+  nextBody: number,
+  nextGapOffset = row.collapseGap,
+  releaseExpandedHeight = false,
+) {
   const safeHeader = Math.max(0, nextHeader);
   const safeBody = Math.max(0, nextBody);
   if (row.headerTrack && safeHeader !== row.lastHeaderHeight) {
@@ -233,7 +250,13 @@ function writeRowHeights(row: ActiveTransitionRow, nextHeader: number, nextBody:
     row.lastHeaderHeight = safeHeader;
   }
   if (!row.keepBodyOpen) {
-    if (safeBody !== row.lastBodyHeight) {
+    const canReleaseHeight = releaseExpandedHeight && !row.collapsing && !row.bottomAlign &&
+      row.fullBodyHeight <= row.bodyHeight + 0.5 && safeBody >= row.bodyHeight - 0.5 &&
+      (!row.headerTrack || safeHeader <= 0.5);
+    if (canReleaseHeight) {
+      if (row.bodyTrack.style.height !== "") row.bodyTrack.style.height = "";
+      row.lastBodyHeight = safeBody;
+    } else if (safeBody !== row.lastBodyHeight) {
       row.bodyTrack.style.height = `${safeBody}px`;
       row.lastBodyHeight = safeBody;
     }
@@ -277,7 +300,7 @@ function applyRowAt(
     return;
   }
   if (eased >= 1) {
-    writeRowHeights(row, headerTarget, bodyTarget, gapTarget);
+    writeRowHeights(row, headerTarget, bodyTarget, gapTarget, true);
     return;
   }
 
@@ -316,12 +339,28 @@ function applyRowAt(
     return;
   }
 
-  // Keep headerHeight + bodyHeight === targetTotal while keeping both tracks
-  // monotonic, non-negative, and aligned to the card interior's device-pixel
-  // phase so icons, borders, and text inside cards never shift mid-transition.
+  // Keep headerHeight + bodyHeight + gapOffset === totalWithGap while keeping
+  // all tracks monotonic, non-negative, and aligned to the card interior's
+  // device-pixel phase so icons, borders, and text inside cards never shift mid-transition.
   const prevH = row.lastHeaderHeight >= 0 ? row.lastHeaderHeight : row.startHeaderHeight;
   const prevB = row.lastBodyHeight >= 0 ? row.lastBodyHeight : row.startBodyHeight;
-  const targetTotal = Math.max(0, row.startHeaderHeight + row.startBodyHeight + appliedDelta);
+  const prevG = row.lastGapOffset >= 0 ? row.lastGapOffset : row.startGapOffset;
+  const totalWithGap = Math.max(0, row.startHeaderHeight + row.startBodyHeight + row.startGapOffset + appliedDelta);
+  let nextG = row.collapseGap;
+  if (row.collapseGap > 0) {
+    const gapDelta = gapTarget - row.startGapOffset;
+    const rawG = row.startGapOffset + quantizeTransitionStep(gapDelta, eased, step, row.collapsing);
+    const gLo = row.collapsing
+      ? Math.max(gapTarget, totalWithGap - (headerTarget + prevB))
+      : Math.max(prevG, totalWithGap - (prevH + bodyTarget));
+    const gHi = row.collapsing
+      ? Math.min(prevG, totalWithGap - (prevH + bodyTarget))
+      : Math.min(gapTarget, totalWithGap - (headerTarget + prevB));
+    nextG = gLo <= gHi
+      ? Math.min(gHi, Math.max(gLo, rawG))
+      : Math.min(row.collapseGap, Math.max(0, rawG));
+  }
+  const targetTotal = Math.max(0, totalWithGap - nextG);
   let nextH: number;
   let nextB: number;
 
@@ -387,7 +426,7 @@ function applyRowAt(
     }
   }
 
-  writeRowHeights(row, nextH, nextB);
+  writeRowHeights(row, nextH, nextB, nextG);
 }
 
 function clippedBodyHeight(fullHeight: number, limit: number) {
@@ -425,20 +464,6 @@ function prepareTransitionTailRoom() {
   if (!anchor?.pinToBottom) return;
   const { scroller } = anchor;
   const viewport = scroller.clientHeight;
-  const details = scroller.querySelector<HTMLElement>(".workspace-details");
-  let startSlack: number;
-  if (scroller.dataset.cardsTransitionTail === "true") {
-    startSlack = anchor.carriedSlack;
-    scroller.style.removeProperty(DETAILS_MARGIN);
-  } else {
-    const detailsBeforeTop = details ? details.getBoundingClientRect().top : 0;
-    // Temporarily release the `min-height: 100%` + `margin-top: auto` bottom pin
-    // so `scrollHeight` reports the true unclamped content extent when measuring
-    // whether the transition crosses the scroll overflow threshold.
-    scroller.dataset.cardsTransitionTail = "true";
-    scroller.style.removeProperty(DETAILS_MARGIN);
-    startSlack = details ? Math.max(0, Math.round(detailsBeforeTop - details.getBoundingClientRect().top)) : 0;
-  }
   const measured = scroller.scrollHeight - viewport;
   let overflow = measured - anchor.carriedRoom;
   if (!measured) {
@@ -447,32 +472,25 @@ function prepareTransitionTailRoom() {
     overflow = scroller.scrollHeight - 2 * viewport;
   }
   const { from, to } = projectScrollRange(overflow);
-  if (anchor.carriedRoom || anchor.carriedSlack || (Math.min(from, to) < 0 && Math.max(from, to) > 0)) {
+  if (anchor.carriedRoom || Math.max(from, to) > 0) {
     anchor.tailRoom = Math.max(anchor.carriedRoom, -from, -to);
   }
   if (anchor.tailRoom) {
     anchor.tailRoom = Math.ceil(anchor.tailRoom / scrollPixelStep()) * scrollPixelStep();
-    anchor.startSlack = startSlack;
-    anchor.currentSlack = startSlack;
     scroller.style.setProperty(TAIL_ROOM, `${anchor.tailRoom}px`);
-    scroller.style.setProperty(DETAILS_MARGIN, `${startSlack}px`);
     if (anchor.trigger) scroller.scrollTop += Math.round(anchor.trigger.getBoundingClientRect().top - anchor.targetTop);
     anchor.startScroll = scroller.scrollTop;
     anchor.targetScroll = anchor.startScroll;
-    const range = projectScrollRange(scroller.scrollHeight - viewport - anchor.tailRoom - anchor.currentSlack);
+    const range = projectScrollRange(scroller.scrollHeight - viewport - anchor.tailRoom);
     anchor.startBias = anchor.startScroll - Math.max(0, range.from + anchor.carriedRoom);
   } else {
-    anchor.startSlack = 0;
-    anchor.currentSlack = 0;
     anchor.targetScroll = null;
-    delete scroller.dataset.cardsTransitionTail;
-    scroller.style.removeProperty(DETAILS_MARGIN);
     scroller.style.removeProperty(TAIL_ROOM);
   }
 }
 
 function interpolatedScrollTop(anchor: CardsTransitionAnchor, overflow: number, eased: number) {
-  const { from, to } = projectScrollRange(overflow - anchor.tailRoom - anchor.currentSlack);
+  const { from, to } = projectScrollRange(overflow - anchor.tailRoom);
   const start = Math.max(0, from + anchor.carriedRoom) + anchor.startBias;
   return start + (Math.max(0, to) - start) * eased;
 }
@@ -488,11 +506,7 @@ function syncTransitionAnchorScroll(emitEvent = true) {
       // before switching to the ordinary virtualized rows.
       if (anchor.tailRoom) {
         anchor.tailRoom = 0;
-        anchor.startSlack = 0;
-        anchor.currentSlack = 0;
         anchor.targetScroll = null;
-        delete scroller.dataset.cardsTransitionTail;
-        scroller.style.removeProperty(DETAILS_MARGIN);
         scroller.style.removeProperty(TAIL_ROOM);
       }
       const previousTop = scroller.scrollTop;
@@ -694,7 +708,9 @@ function flushPendingTransitionRows(syncAnchor = true) {
     const bodyHeight = item.bottomAlign ? clippedBodyHeight(item.fullBodyHeight, item.maxBodyHeight)
       : Math.min(item.fullBodyHeight, item.maxBodyHeight);
     const { target: gapTargetEl, gap: collapseGap, side: gapSide } = item.entry.collapseGap
-      ? resolveRowCollapseGap(item.entry.root)
+      ? (item.entry.headerTrack
+        ? (item.entry.keepBodyOpen ? { target: undefined, gap: 0, side: null } : resolveTrailingDetailsGap(item.entry.root))
+        : resolveRowCollapseGap(item.entry.root))
       : { target: undefined, gap: 0, side: null };
     const existingGapMargin = gapTargetEl && gapSide
       ? parseFloat(gapSide === "top" ? gapTargetEl.style.marginTop : gapTargetEl.style.marginBottom)
@@ -785,7 +801,7 @@ function flushPendingTransitionRows(syncAnchor = true) {
 
 type LiveExpandPreparer = () => Promise<void> | void;
 const liveExpandPreparers = new Set<LiveExpandPreparer>();
-export const LIVE_EXPAND_PREFETCH_WAIT_MS = 180;
+export const LIVE_EXPAND_PREFETCH_WAIT_MS = 240;
 
 /** Register a live summary-projected transcript that can upgrade to full output
  * before the global "Expand cards" animation starts, preventing streaming CoT
@@ -871,10 +887,6 @@ export function finishCardsTransitionAnchor() {
   const anchor = activeTransitionAnchor;
   if (!anchor) return;
   anchor.tailRoom = 0;
-  anchor.startSlack = 0;
-  anchor.currentSlack = 0;
-  delete anchor.scroller.dataset.cardsTransitionTail;
-  anchor.scroller.style.removeProperty(DETAILS_MARGIN);
   anchor.scroller.style.removeProperty(TAIL_ROOM);
   syncTransitionAnchorScroll(true);
   queueMicrotask(() => {
@@ -901,11 +913,8 @@ export function beginCardsTransitionAnchor(
 ) {
   const previous = activeTransitionAnchor;
   const targetTop = trigger?.getBoundingClientRect().top ?? 0;
-  const prevScrollTop = scroller?.scrollTop ?? 0;
-  const carriedSlack = pinToBottom && scroller && previous?.scroller === scroller && previous.tailRoom
-    ? previous.currentSlack : 0;
   const carriedRoom = pinToBottom && scroller && previous?.scroller === scroller && previous.tailRoom
-    ? Math.max(0, prevScrollTop - (scroller.scrollHeight - scroller.clientHeight - previous.tailRoom - previous.currentSlack)) : 0;
+    ? Math.max(0, scroller.scrollTop - (scroller.scrollHeight - scroller.clientHeight - previous.tailRoom)) : 0;
   cancelCardsTransitionAnchor();
   transitionStartedAt = 0;
   awaitingFirstPaint = true;
@@ -922,12 +931,7 @@ export function beginCardsTransitionAnchor(
     // User scroll/touch/pointer interrupts only the scroll anchor so the user
     // immediately regains scroll control while the 260ms row transition still
     // finishes cleanly instead of freezing half-open until the fallback timer.
-    if (carriedRoom || carriedSlack) {
-      scroller.dataset.cardsTransitionTail = "true";
-      scroller.style.setProperty(DETAILS_MARGIN, `${carriedSlack}px`);
-      scroller.style.setProperty(TAIL_ROOM, `${carriedRoom}px`);
-      scroller.scrollTop = prevScrollTop;
-    }
+    if (carriedRoom) scroller.style.setProperty(TAIL_ROOM, `${carriedRoom}px`);
     const cancel = (event: Event) => {
       // Clicking the same footer reverses the transition; keep its displayed
       // scroll range intact between pointerdown and the next click handler.
@@ -961,16 +965,11 @@ export function beginCardsTransitionAnchor(
       pinToBottom,
       targetTop,
       carriedRoom,
-      carriedSlack,
       tailRoom: carriedRoom,
-      startSlack: carriedSlack,
-      currentSlack: carriedSlack,
       startScroll: scroller.scrollTop,
       startBias: 0,
       targetScroll: null,
       cleanup: () => {
-        delete scroller.dataset.cardsTransitionTail;
-        scroller.style.removeProperty(DETAILS_MARGIN);
         scroller.style.removeProperty(TAIL_ROOM);
         observer?.disconnect();
         scroller.removeEventListener("wheel", cancel);
@@ -1052,7 +1051,7 @@ function tickCardsTransition(now: number) {
     // card track, and every reply between rows strictly monotonic without
     // overshoot or reversal.
     const overflow = anchor.scroller.scrollHeight - anchor.scroller.clientHeight;
-    const { to } = projectScrollRange(overflow - anchor.tailRoom - anchor.currentSlack);
+    const { to } = projectScrollRange(overflow - anchor.tailRoom);
     const endScroll = Math.max(0, to);
     const scrollDeltaTotal = endScroll - anchor.startScroll;
     const deltas = rows.map(row => {
@@ -1070,7 +1069,6 @@ function tickCardsTransition(now: number) {
       : 0;
     let acc = 0;
     let scrollAccum = 0;
-    let totalApplied = 0;
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const d = deltas[i];
@@ -1086,11 +1084,9 @@ function tickCardsTransition(now: number) {
           const q = quantizeTransitionStep(d, eased, step, row.collapsing);
           applyRowAt(row, eased, q, true, step);
           scrollAccum += q;
-          totalApplied += q;
         } else if (startAbs >= pivotAbs) {
           const q = quantizeTransitionStep(d, eased, step, row.collapsing);
           applyRowAt(row, eased, q, false, step);
-          totalApplied += q;
         } else {
           const wScroll = pivotScroll - acc;
           const wBottom = (acc + d) - pivotScroll;
@@ -1098,23 +1094,16 @@ function tickCardsTransition(now: number) {
           const qBottom = quantizeTransitionStep(wBottom, eased, step, row.collapsing);
           applyRowAt(row, eased, qScroll + qBottom, Math.abs(wScroll) >= Math.abs(wBottom), step);
           scrollAccum += qScroll;
-          totalApplied += qScroll + qBottom;
         }
         acc += d;
       } else {
         const q = quantizeTransitionStep(d, eased, step, row.collapsing);
         applyRowAt(row, eased, q, Math.abs(acc) < Math.abs(pivotScroll), step);
-        totalApplied += q;
       }
     }
     const extraScroll = scrollDeltaTotal - pivotScroll;
     scrollAccum += quantizeTransitionStep(extraScroll, eased, step, rows.every(row => row.collapsing));
     anchor.targetScroll = anchor.startScroll + scrollAccum;
-    const nextSlack = Math.max(0, anchor.startSlack - (totalApplied - scrollAccum));
-    if (nextSlack !== anchor.currentSlack) {
-      anchor.currentSlack = nextSlack;
-      anchor.scroller.style.setProperty(DETAILS_MARGIN, `${nextSlack}px`);
-    }
   } else {
     if (anchor) anchor.targetScroll = null;
     const overflows = Boolean(anchor?.pinToBottom && (anchor.scroller.scrollHeight > anchor.scroller.clientHeight || anchor.tailRoom > 0));
@@ -1355,6 +1344,14 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
     if (transitionPhase === "collapsing") setLocalExpanded(false);
   }, [transitionPhase]);
 
+  const trailingDetailsRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => () => {
+    if (trailingDetailsRef.current) {
+      trailingDetailsRef.current.style.marginTop = "";
+      trailingDetailsRef.current = null;
+    }
+  }, []);
+
   useLayoutEffect(() => {
     const headerTrack = headerTrackRef.current;
     const headerInner = headerInnerRef.current;
@@ -1362,6 +1359,10 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
     const bodyTrack = bodyTrackRef.current;
     const bodyInner = bodyInnerRef.current;
     if (!isGlobalTransition) {
+      if (trailingDetailsRef.current) {
+        trailingDetailsRef.current.style.marginTop = "";
+        trailingDetailsRef.current = null;
+      }
       if (headerTrack) {
         headerTrack.style.height = "";
       }
@@ -1382,8 +1383,15 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
       return;
     }
     if (!headerTrack || !headerInner || !bodyClip || !bodyTrack || !bodyInner) return;
+    const root = rowRef.current ?? undefined;
+    const nextTrailing = keepBodyExpanded ? null : (resolveTrailingDetailsGap(root).target ?? null);
+    if (trailingDetailsRef.current && trailingDetailsRef.current !== nextTrailing) {
+      trailingDetailsRef.current.style.marginTop = "";
+    }
+    trailingDetailsRef.current = nextTrailing;
 
     return registerCardsTransitionRow({
+      root,
       headerTrack,
       headerInner,
       bodyClip,
@@ -1391,6 +1399,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
       bodyInner,
       collapsing: isCollapsingTransition,
       keepBodyOpen: keepBodyExpanded,
+      collapseGap: Boolean(nextTrailing),
       active: null,
     });
   }, [isGlobalTransition, isCollapsingTransition, keepBodyExpanded]);

@@ -43,8 +43,7 @@
 }
 
 .conversation-pane .chat-messages-stream,
-.conversation-pane .initial-query-scroll>div:not(.chat-messages-stream):not(.conversation-scroll-content),
-.conversation-pane .conversation-scroll-content>div:not(.chat-messages-stream),
+.conversation-pane .initial-query-scroll>div:not(.chat-messages-stream),
 .conversation-pane .plan-summary-card {
   max-width: 860px;
   margin-left: auto;
@@ -89,8 +88,7 @@
 .workbench.historical-settled:not(.was-live-planning) .thinking-card,
 .workbench.historical-settled:not(.was-live-planning) .compacted-card,
 .workbench.historical-settled:not(.was-live-planning) .transcript-notice-card,
-.workbench.historical-settled:not(.was-live-planning) .initial-query-scroll>div:not(.chat-messages-stream):not(.conversation-scroll-content),
-.workbench.historical-settled:not(.was-live-planning) .conversation-scroll-content>div:not(.chat-messages-stream):not(.is-hidden) {
+.workbench.historical-settled:not(.was-live-planning) .initial-query-scroll>div:not(.chat-messages-stream):not(.is-hidden) {
   opacity: 1 !important;
   transform: none !important;
 }
@@ -2167,7 +2165,7 @@ button.transcript-error-toggle {
   color: var(--text-secondary);
   font-family: inherit;
   font-size: 13px;
-  line-height: 20px;
+  line-height: 18px;
   cursor: pointer;
   user-select: none;
   appearance: none;
@@ -2305,7 +2303,6 @@ button.transcript-error-toggle {
    steers, join the conversation column so they keep this rhythm too. */
 .serial-execution-panel>.chat-message-row.user.planner-follow-up,
 .chat-messages-stream>.chat-message-row.user.planner-follow-up,
-.conversation-messages-layer>.chat-message-row.user.planner-follow-up,
 .serial-turns-container>.chat-message-row.user.planner-follow-up {
   margin-top: 28px;
   margin-bottom: 8px;

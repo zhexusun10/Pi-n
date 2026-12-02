@@ -55,7 +55,7 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
     // backlog after reasoning ended. Snap large backfills from empty (such as
     // upgrading a running summary projection to full output) so the card never
     // shrinks from shimmer to one line and grows across seconds while expanding.
-    const smoothContent = useSmoothStreamText(rawContent, isStreaming, isExpanded, 160, item?.id);
+    const smoothContent = useSmoothStreamText(rawContent, isStreaming, isExpanded, 48, item?.id);
     const hasRenderedContent = Boolean(smoothContent.trim());
     // Sync continuous pulse keyframes to wall-clock phase on mount so remounting
     // across collapse/expand card transitions never flashes the icon back to 0%.
@@ -155,7 +155,7 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
         unobserveContent();
         unobserveBody();
       };
-    }, [isExpanded, isStreaming, stillTyping, hasVisibleContent]);
+    }, [isExpanded, isStreaming, stillTyping, hasRenderedContent]);
 
     const handleScroll = () => {
       const el = bodyRef.current;

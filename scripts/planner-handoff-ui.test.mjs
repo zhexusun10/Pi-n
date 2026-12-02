@@ -193,9 +193,8 @@ async function openPagedPlanner({ graphRunning = true, stalled = false } = {}) {
     window.samplePlannerFill = true;
     const sample = () => {
       const scroll = document.querySelector(".initial-query-scroll");
-      const layer = scroll?.querySelector(".conversation-messages-layer");
       const row = [...(scroll?.querySelectorAll("[data-transcript-id]") ?? [])].find(el => el.textContent.includes("PLANNER_FILL_TAIL"));
-      if (scroll && layer && row) window.plannerFillFrames.push({ opacity: Number(getComputedStyle(layer).opacity),
+      if (scroll && row) window.plannerFillFrames.push({ opacity: Number(getComputedStyle(scroll).opacity),
         top: row.getBoundingClientRect().top, filled: scroll.scrollHeight > 2000 });
       if (window.samplePlannerFill) requestAnimationFrame(sample);
     };
@@ -209,8 +208,8 @@ for (const graphRunning of [true, false]) {
   test(`settled Planner fills before fading while graph is ${graphRunning ? "running" : "completed"}`, { timeout: 30_000 }, async () => {
     const { context, page, errors, polls, reads } = await openPagedPlanner({ graphRunning });
     try {
-      await page.waitForFunction(() => document.querySelector(".conversation-messages-layer")?.style.opacity === "1" &&
-        getComputedStyle(document.querySelector(".conversation-messages-layer")).opacity === "1");
+      await page.waitForFunction(() => document.querySelector(".initial-query-scroll")?.style.opacity === "1" &&
+        getComputedStyle(document.querySelector(".initial-query-scroll")).opacity === "1");
       await page.waitForTimeout(350);
       const frames = await page.evaluate(() => { window.samplePlannerFill = false; return window.plannerFillFrames; });
       const fading = frames.filter(frame => frame.opacity > 0.01 && frame.opacity < 0.99);
@@ -234,8 +233,8 @@ test("a stalled Planner history fill still reveals the available tail", { timeou
   const { context, page, errors, release } = await openPagedPlanner({ stalled: true });
   try {
     await page.waitForFunction(() => {
-      const layer = document.querySelector(".conversation-messages-layer");
-      return layer && getComputedStyle(layer).opacity === "1";
+      const scroll = document.querySelector(".initial-query-scroll");
+      return scroll && getComputedStyle(scroll).opacity === "1";
     }, null, { timeout: 4000 });
     assert.equal(await page.locator(".planning-activity").getAttribute("aria-busy"), "true");
     await page.getByText("PLANNER_FILL_TAIL", { exact: true }).waitFor();

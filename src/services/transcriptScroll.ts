@@ -128,8 +128,17 @@ export function onTranscriptScroll(element: HTMLElement | null, run: () => void)
   return () => scroller.removeEventListener("scroll", run);
 }
 
-export function notifyTranscriptContentGrowth(element: HTMLElement | null): void {
-  transcriptScrollParent(element)?.dispatchEvent(new Event(TRANSCRIPT_CONTENT_GROWTH_EVENT));
+export function notifyTranscriptContentGrowth(
+  element: HTMLElement | null,
+  options?: { syncOnly?: boolean },
+): void {
+  const scroller = transcriptScrollParent(element);
+  if (!scroller) return;
+  if (options?.syncOnly) {
+    scroller.dispatchEvent(new CustomEvent(TRANSCRIPT_CONTENT_GROWTH_EVENT, { detail: { syncOnly: true } }));
+  } else {
+    scroller.dispatchEvent(new Event(TRANSCRIPT_CONTENT_GROWTH_EVENT));
+  }
 }
 
 /** New or visibly growing assistant output, including an already-completed

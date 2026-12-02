@@ -480,6 +480,12 @@ for (const platform of ["macos", "windows"]) {
       // Border radius aligns with workbench (16px).
       const cardRadius = await card.evaluate((el) => getComputedStyle(el).borderRadius);
       assert.equal(cardRadius, "16px");
+      const rowsFont = await page.locator(".workspace-terminal-xterm .xterm-rows").evaluate((el) => getComputedStyle(el).fontFamily);
+      if (platform === "macos") {
+        assert.match(rowsFont, /^"?PiTermBlocks"?\b/, `macOS terminal must prepend PiTermBlocks for block-element alignment, got: ${rowsFont}`);
+      } else {
+        assert.doesNotMatch(rowsFont, /PiTermBlocks/, `non-macOS terminal must keep native font stack, got: ${rowsFont}`);
+      }
 
       // 3. Switching conversations keeps the exact same terminal open without recreating or killing it.
       await page.locator(`[data-run-id="${runA1.runId}"]`).click();

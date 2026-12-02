@@ -3512,7 +3512,7 @@ for (const layout of ["virtualized", "long"]) {
     try {
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await page.goto(`${origin}/__history?case=latestScroll&layout=${layout}`, { waitUntil: "domcontentloaded" });
-      await page.waitForFunction(() => document.querySelector(".conversation-messages-layer")?.style.opacity === "1");
+      await page.waitForFunction(() => document.querySelector(".initial-query-scroll")?.style.opacity === "1");
       const scroller = page.locator(".initial-query-scroll");
       const moveUp = () => scroller.evaluate(element => {
         element.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true }));
@@ -3618,7 +3618,7 @@ test("actual App preserves scrollback and reuses bounded history on Node/Convers
     const count = plannerReads();
     await page.locator('.react-flow__node[data-id="worker"]').click();
     await page.waitForFunction(() => !!window.reviewCaches.executionTranscriptCache.get("run-a:exec-run-a"));
-    await page.waitForFunction(() => document.querySelector(".conversation-messages-layer")?.style.opacity === "1");
+    await page.waitForFunction(() => document.querySelector(".initial-query-scroll")?.style.opacity === "1");
     const scroller = page.locator(".initial-query-scroll");
     await scroller.evaluate(element => {
       // A reader gesture, not a layout clamp: only gestures stop following.
@@ -3671,8 +3671,7 @@ test("actual App preserves scrollback and reuses bounded history on Node/Convers
     await page.waitForFunction(() => !!window.reviewCaches.executionTranscriptCache.get("run-a:exec-run-a"));
     await page.waitForFunction(() => {
       const scroll = document.querySelector(".initial-query-scroll");
-      const layer = scroll?.querySelector(".conversation-messages-layer");
-      return layer?.style.opacity === "1" &&
+      return scroll?.style.opacity === "1" &&
         scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 35;
     });
     assert.equal(await page.evaluate(() => window.reviewCaches.executionTranscriptCache.get("run-a:exec-run-a").text.includes("APP_OLDER_0")), true,
@@ -3736,7 +3735,7 @@ test("Node navigation keeps history painted after the fade while older pages fil
       await page.emulateMedia({ reducedMotion });
       await page.locator('.react-flow__node[data-id="short"]').click();
       await page.getByText("SHORT_NODE_REPLY", { exact: true }).waitFor();
-      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".conversation-messages-layer")).opacity) > 0.99);
+      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".initial-query-scroll")).opacity) > 0.99);
       // This case measures a cold delayed fill in both motion modes, not the
       // warm LRU path covered by the navigation/cache regression above.
       await page.evaluate(async () => {
@@ -3745,7 +3744,7 @@ test("Node navigation keeps history painted after the fade while older pages fil
       });
       await page.locator('.react-flow__node[data-id="paged"]').click();
       await page.locator('[data-execution-id="paged"] .transcript-loading').waitFor();
-      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".conversation-messages-layer")).opacity) === 1);
+      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".initial-query-scroll")).opacity) === 1);
       assert.ok(releaseTail, "hold the first history page, not only the older fill");
       const task = page.locator(".node-task-card");
       assert.equal(await task.isVisible(), false, `${reducedMotion}: the task must not flash while history is loading`);
@@ -3754,7 +3753,7 @@ test("Node navigation keeps history painted after the fade while older pages fil
       await page.locator(".pane-bottom-chat textarea").waitFor({ state: "visible" });
       releaseTail(); releaseTail = undefined;
       await page.getByText("NODE_REVEAL_BOTTOM", { exact: true }).waitFor();
-      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".conversation-messages-layer")).opacity) === 1);
+      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".initial-query-scroll")).opacity) === 1);
       for (let i = 0; i < 100 && !releaseOlder; i++) await page.waitForTimeout(10);
       assert.ok(releaseOlder, "the short tail requests older history after its first visible page");
       await task.waitFor({ state: "visible" });
@@ -3840,9 +3839,8 @@ test("each Node record waits for its own first viewport fill instead of re-layin
         if (scroll) {
           const row = [...scroll.querySelectorAll("[data-transcript-id]")]
             .find(candidate => candidate.textContent?.includes("FILL_TAIL_ONLY"));
-          const layer = scroll.querySelector(".conversation-messages-layer");
           const content = scroll.querySelector(".execution-transcript-content");
-          const effectiveOpacity = (layer ? Number(getComputedStyle(layer).opacity) : 0) * (content ? Number(getComputedStyle(content).opacity) : 0);
+          const effectiveOpacity = Number(getComputedStyle(scroll).opacity) * (content ? Number(getComputedStyle(content).opacity) : 0);
           window.revealFillFrames.push({ opacity: effectiveOpacity,
             rowTop: row?.getBoundingClientRect().top ?? null,
             filled: scroll.scrollHeight > 2000,
@@ -3852,7 +3850,7 @@ test("each Node record waits for its own first viewport fill instead of re-layin
       };
       requestAnimationFrame(sample);
     });
-    await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".conversation-messages-layer")).opacity) === 1);
+    await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".initial-query-scroll")).opacity) === 1);
     await page.waitForTimeout(300);
     await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".execution-transcript-content")).opacity) === 1);
     const frames = await page.evaluate(() => { window.sampleRevealFill = false; return window.revealFillFrames; });
@@ -4071,13 +4069,13 @@ test("switching conversations on a large viewport stays anchored to the newest r
         window.samplingSwitch = true;
         const sample = () => {
           const scroll = document.querySelector(".initial-query-scroll");
-          const layer = document.querySelector(".conversation-messages-layer");
+          const stream = document.querySelector(".chat-messages-stream");
           const topPrompt = [...document.querySelectorAll(".chat-bubble-user")].find(el =>
             el.textContent?.includes(`TOP_USER_GOAL_${targetRunId}`));
-          if (scroll && layer && topPrompt) {
+          if (scroll && stream && topPrompt) {
             const scrollOpacity = Number(getComputedStyle(scroll).opacity);
-            const layerOpacity = Number(getComputedStyle(layer).opacity);
-            if (scrollOpacity > 0.01 && layerOpacity > 0.01) {
+            const streamOpacity = Number(getComputedStyle(stream).opacity);
+            if (scrollOpacity > 0.01 && streamOpacity > 0.01) {
               const scrollRect = scroll.getBoundingClientRect();
               const promptRect = topPrompt.getBoundingClientRect();
               window.switchSamples.push({
@@ -4103,8 +4101,8 @@ test("switching conversations on a large viewport stays anchored to the newest r
       await page.locator(`.run-item[data-run-id="${runId}"]`).click();
       await page.getByText(`BOTTOM_MARKER_${runId}`, { exact: true }).waitFor();
       await page.waitForFunction(() => {
-        const layer = document.querySelector(".conversation-messages-layer");
-        return layer && Number(getComputedStyle(layer).opacity) > 0.99;
+        const scroll = document.querySelector(".initial-query-scroll");
+        return scroll && Number(getComputedStyle(scroll).opacity) > 0.99;
       });
       await page.waitForTimeout(120);
       const samples = await page.evaluate(() => {
@@ -4163,7 +4161,7 @@ test("switching conversations on a large viewport stays anchored to the newest r
       await page.locator(`.run-item[data-run-id="${runId}"]`).click();
       const alert = page.getByRole("alert").filter({ hasText: "Mock transcript read failed" });
       await alert.waitFor({ state: "visible" });
-      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".conversation-messages-layer")).opacity) > 0.99);
+      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".initial-query-scroll")).opacity) > 0.99);
       failHistory = false;
       // A background retry may succeed between reading the error and clicking;
       // the recovery contract is the rendered marker, not one transient button.

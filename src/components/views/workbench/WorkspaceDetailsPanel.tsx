@@ -9,7 +9,6 @@ import { AnimatedDisclosure } from "../../AnimatedDisclosure";
 const WORKING_INDICATOR_HEIGHT = 24;
 const WORKING_INDICATOR_MARGIN_BOTTOM = 6;
 const WORKING_INDICATOR_TOTAL_HEIGHT = WORKING_INDICATOR_HEIGHT + WORKING_INDICATOR_MARGIN_BOTTOM;
-const WORKING_INDICATOR_PADDING_Y = 3;
 const WORKING_INDICATOR_DURATION_MS = 200;
 
 function easeOutCubic(t: number): number {
@@ -17,29 +16,31 @@ function easeOutCubic(t: number): number {
   return 1 - inv * inv * inv;
 }
 
-/** Quantize the working indicator's combined height + bottom margin to integer
- * pixels so bottom-pinned scrollHeight rounding never jitters the footer row. */
-function applyWorkingIndicatorFrame(element: HTMLDivElement, totalHeight: number, progress: number) {
-  const height = Math.min(WORKING_INDICATOR_HEIGHT, totalHeight);
-  const marginBottom = Math.max(0, totalHeight - WORKING_INDICATOR_HEIGHT);
-  const paddingY = Math.min(WORKING_INDICATOR_PADDING_Y, Math.floor(height / 2));
-  element.style.height = `${height}px`;
-  element.style.marginBottom = `${marginBottom}px`;
-  element.style.paddingTop = `${paddingY}px`;
-  element.style.paddingBottom = `${paddingY}px`;
+/** Clip the outer container to a device-pixel-quantized height while keeping
+ * the inner indicator fixed-height and bottom-anchored (`justify-content: flex-end`),
+ * so text never drifts across a two-stage height/margin inflection and the
+ * outer layout box never toggles a compositor layer on animation end. */
+function applyWorkingIndicatorFrame(
+  element: HTMLDivElement,
+  inner: HTMLDivElement | null,
+  totalHeight: number,
+  progress: number,
+) {
+  element.style.height = `${totalHeight}px`;
   element.style.overflow = "hidden";
-  element.style.opacity = String(progress);
-  element.style.transform = progress < 1 ? `translateX(${(-4 * (1 - progress)).toFixed(2)}px)` : "";
+  if (inner) {
+    inner.style.opacity = String(progress);
+    inner.style.transform = progress < 1 ? `translateX(${(-4 * (1 - progress)).toFixed(2)}px)` : "";
+  }
 }
 
-function clearWorkingIndicatorStyles(element: HTMLDivElement) {
+function clearWorkingIndicatorStyles(element: HTMLDivElement, inner: HTMLDivElement | null) {
   element.style.height = "";
-  element.style.marginBottom = "";
-  element.style.paddingTop = "";
-  element.style.paddingBottom = "";
   element.style.overflow = "";
-  element.style.opacity = "";
-  element.style.transform = "";
+  if (inner) {
+    inner.style.opacity = "";
+    inner.style.transform = "";
+  }
 }
 
 interface WorkspaceDetailsPanelProps {
@@ -55,7 +56,6 @@ interface WorkspaceDetailsPanelProps {
   summaryAction?: React.ReactNode;
   children: React.ReactNode;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
-  style?: React.CSSProperties;
   onBeforeToggle?: () => void;
   onAfterToggle?: () => void;
 }
@@ -70,12 +70,12 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   summaryAction,
   children,
   scrollContainerRef,
-  style,
   onBeforeToggle,
   onAfterToggle,
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
   const workingRef = useRef<HTMLDivElement>(null);
+  const workingInnerRef = useRef<HTMLDivElement>(null);
   const workingRafRef = useRef<number | null>(null);
   const reduceMotion = useReducedMotion();
   const working = Boolean(showWorking);
@@ -120,7 +120,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       prevWorkingRef.current = working;
       workingProgressRef.current = working ? 1 : 0;
       workingTotalRef.current = working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0;
-      if (workingRef.current) clearWorkingIndicatorStyles(workingRef.current);
+      if (workingRef.current) clearWorkingIndicatorStyles(workingRef.current, workingInnerRef.current);
       if (!working) setRenderedWorking(false);
       return;
     }
@@ -144,12 +144,13 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       60,
       Math.round((WORKING_INDICATOR_DURATION_MS * Math.abs(targetTotal - startTotal)) / WORKING_INDICATOR_TOTAL_HEIGHT),
     );
-    applyWorkingIndicatorFrame(element, startTotal, startProgress);
+    applyWorkingIndicatorFrame(element, workingInnerRef.current, startTotal, startProgress);
+    notifyTranscriptContentGrowth(panelRef.current, { syncOnly: true });
 
     let startTime: number | null = null;
     const step = (now: number) => {
-      if (startTime === null) startTime = now;
-      const t = duration > 0 ? Math.min(1, (now - startTime) / duration) : 1;
+      if (startTime === null) startTime = now - 16;
+      const t = duration > 0 ? Math.min(1, Math.max(0, now - startTime) / duration) : 1;
       const eased = easeOutCubic(t);
       const progress = startProgress + (targetProgress - startProgress) * eased;
       const pixelStep = scrollPixelStep();
@@ -160,16 +161,17 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       workingProgressRef.current = progress;
       workingTotalRef.current = total;
       if (t < 1) {
-        applyWorkingIndicatorFrame(element, total, progress);
-        if (totalChanged) notifyTranscriptContentGrowth(panelRef.current);
+        applyWorkingIndicatorFrame(element, workingInnerRef.current, total, progress);
+        if (totalChanged) notifyTranscriptContentGrowth(panelRef.current, { syncOnly: true });
         workingRafRef.current = requestAnimationFrame(step);
       } else {
         workingRafRef.current = null;
         if (working) {
-          clearWorkingIndicatorStyles(element);
-          if (totalChanged) notifyTranscriptContentGrowth(panelRef.current);
+          clearWorkingIndicatorStyles(element, workingInnerRef.current);
+          if (totalChanged) notifyTranscriptContentGrowth(panelRef.current, { syncOnly: true });
         } else {
-          applyWorkingIndicatorFrame(element, 0, 0);
+          applyWorkingIndicatorFrame(element, workingInnerRef.current, 0, 0);
+          if (totalChanged) notifyTranscriptContentGrowth(panelRef.current, { syncOnly: true });
           setRenderedWorking(false);
         }
       }
@@ -178,7 +180,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   }, [working, reduceMotion]);
 
   return (
-    <div ref={panelRef} className={`workspace-details ${open ? "open" : ""}`} style={style}>
+    <div ref={panelRef} className={`workspace-details ${open ? "open" : ""}`}>
       {renderedWorking && (
         <div
           ref={workingRef}
@@ -187,18 +189,20 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
           aria-live="polite"
           aria-label={workingBaseText !== null ? displayedWorkingText : undefined}
         >
-          {workingBaseText !== null ? (
-            <>
-              <span className="working-indicator-label">{workingBaseText}</span>
-              <span className="working-indicator-dots" aria-hidden="true">
-                <span className="working-indicator-dot">.</span>
-                <span className="working-indicator-dot">.</span>
-                <span className="working-indicator-dot">.</span>
-              </span>
-            </>
-          ) : (
-            displayedWorkingText
-          )}
+          <div ref={workingInnerRef} className="working-indicator-inner">
+            {workingBaseText !== null ? (
+              <>
+                <span className="working-indicator-label">{workingBaseText}</span>
+                <span className="working-indicator-dots" aria-hidden="true">
+                  <span className="working-indicator-dot">.</span>
+                  <span className="working-indicator-dot">.</span>
+                  <span className="working-indicator-dot">.</span>
+                </span>
+              </>
+            ) : (
+              displayedWorkingText
+            )}
+          </div>
         </div>
       )}
       <div className="workspace-details-summary">

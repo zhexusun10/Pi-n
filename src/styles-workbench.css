@@ -351,34 +351,12 @@
   height: var(--cards-transition-tail-room, 0px);
 }
 
-.initial-query-scroll > * + *,
-.conversation-scroll-content > * + * {
+.initial-query-scroll > * + * {
   margin-top: 16px;
 }
 
-.conversation-scroll-content {
-  display: flex;
-  flex-direction: column;
-  min-height: 100%;
-  width: 100%;
-  box-sizing: border-box;
-}
-
-.initial-query-scroll[data-cards-transition-tail] > .conversation-scroll-content {
-  min-height: 0;
-}
-
-.initial-query-scroll[data-cards-transition-tail] .workspace-details {
-  margin-top: var(--workspace-details-transition-margin, 0px);
-}
-
-.conversation-scroll-content > .planner-result-cards.is-hidden {
+.initial-query-scroll > .planner-result-cards.is-hidden {
   margin-top: 0;
-}
-
-.conversation-scroll-content > .chat-messages-stream,
-.serial-turns-container {
-  flex: 1 0 auto;
 }
 
 .create-node-form {
@@ -620,8 +598,7 @@
 
 /* 虚拟列表负责屏幕外卸载；不要再叠加 content-visibility，避免快速滚动时出现延迟绘制闪烁。 */
 
-.chat-messages-stream,
-.conversation-messages-layer {
+.chat-messages-stream {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1081,8 +1058,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 /* The transcript list owns a 10px row gap. Keep record headers on that same
    rhythm, including collapsed and provisional records. The outer conversation
    uses 12px, so adjacent records compensate for those extra 2px. */
-.chat-messages-stream > .execution-record-panel + .execution-record-panel,
-.conversation-messages-layer > .execution-record-panel + .execution-record-panel {
+.chat-messages-stream > .execution-record-panel + .execution-record-panel {
   margin-top: -2px;
 }
 
@@ -2448,15 +2424,20 @@ button.session-label-toggle:focus-visible {
 }
 
 .workspace-details {
-  /* Pin the footer to the bottom of the conversation stream so short
-     conversations and card collapses keep it in place instead of floating
-     with messages/cards, while staying in-flow so scrolling up moves it
-     out of view. */
-  margin-top: auto;
+  /* Conversation columns already space their rows; the footer only adds the
+     small optical gap that separates meta rows from the turn above it. */
   padding: 4px 0 0;
   font-size: 13px;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
+}
+
+/* When a transcript ends with a collapsed activity summary row, pull the
+   footer up by 10px so summary -> Working... -> session details keep the same
+   6px vertical spacing instead of opening a 16px gap above Working... */
+:is(.serial-execution-panel, .planning-activity, .planner-transcript):has([data-transcript-id]:last-child > .activity-summary-row:not(.expanded):not(.expanding):not(.collapsing)) + .workspace-details,
+div:has(> .activity-summary-row:last-child:not(.expanded):not(.expanding):not(.collapsing)) + .workspace-details {
+  margin-top: -10px;
 }
 
 .workspace-details summary,
@@ -2477,15 +2458,27 @@ button.session-label-toggle:focus-visible {
 }
 
 .workspace-details>.working-indicator {
-  margin: 0 0 6px;
-  padding: 3px 0;
+  margin: 0;
+  padding: 0;
   font-size: 13px;
   line-height: 18px;
-  height: 24px;
+  height: 30px;
   box-sizing: border-box;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: flex-start;
   color: var(--text-secondary);
+}
+
+.workspace-details>.working-indicator>.working-indicator-inner {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  margin-bottom: 6px;
+  padding: 3px 0;
+  box-sizing: border-box;
+  flex-shrink: 0;
 }
 
 .workspace-details-trigger {

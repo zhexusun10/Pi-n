@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { Terminal as XtermTerminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { isWindowsTauriDesktop } from "../../services/apiBase";
+import { isMacosPlatform, isWindowsTauriDesktop } from "../../services/apiBase";
 import { copyTextToClipboard } from "../../services/externalLink";
 import "@xterm/xterm/css/xterm.css";
 
@@ -41,6 +41,13 @@ const LIGHT_TERMINAL_THEME = {
   brightCyan: "#06B6D4",
   brightWhite: "#1E293B",
 } as const;
+
+const BASE_TERMINAL_FONT_FAMILY =
+  'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
+// On macOS, prepend our 2 KB block-elements-only font (unicode-range
+// U+2580-2590, U+2594-259F) whose metrics match SF Mono (`ui-monospace`)
+// while spanning the full cell height so half-block logos align flush.
+const MACOS_TERMINAL_FONT_FAMILY = `"PiTermBlocks", ${BASE_TERMINAL_FONT_FAMILY}`;
 
 export const XtermSurface: React.FC<XtermSurfaceProps> = ({
   instanceId,
@@ -115,8 +122,7 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
       // Integer fontSize with lineHeight: 1.0 keeps half-block logos (such as Pi's)
       // aligned across rows in the lightweight native DOM renderer without WebGL
       // flicker or variable-font layout overhead.
-      fontFamily:
-        'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+      fontFamily: isMacosPlatform() ? MACOS_TERMINAL_FONT_FAMILY : BASE_TERMINAL_FONT_FAMILY,
       fontSize: 13,
       lineHeight: 1.0,
       letterSpacing: 0,

@@ -47,6 +47,8 @@ type Props = {
   onCompactingChange?: (compacting: boolean) => void;
   cardsCollapsed?: boolean;
   cardsTransition?: CardsTransitionPhase;
+  /** True while mounted offscreen behind live PlannerTranscript. */
+  staged?: boolean;
 };
 
 /** Read backward through the contiguous loaded suffix, one revision/page at a time. */
@@ -78,7 +80,7 @@ export const PlanningActivity = memo(function PlanningActivity(props: Props) {
 
 function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onLoadingChange, showUserTurns = false,
   skipFirstUser = false, onUserResize, onEditUser, edits = [], running = false, livePlanningId, dividerSources,
-  sourceUserFallbacks, rowHeights, restoreAnchor, onRestoreScroll, onCompactingChange, cardsCollapsed = false, cardsTransition = "idle" }: Props) {
+  sourceUserFallbacks, rowHeights, restoreAnchor, onRestoreScroll, onCompactingChange, cardsCollapsed = false, cardsTransition = "idle", staged = false }: Props) {
   const key = planningIds.join(":");
   const [fullRequested, setFullRequested] = useState(false);
   const [cardsUnsupported, setCardsUnsupported] = useState(false);
@@ -344,9 +346,9 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
     activeLiveId && normalizeTranscriptProjection(segments.current.get(activeLiveId)) === "summary",
   );
   useEffect(() => {
-    if (!activeLiveSummary) return;
+    if (staged || !activeLiveSummary) return;
     return registerLiveExpandPreparer(() => upgradeLivePlanningSummaryToFull(true));
-  }, [activeLiveSummary, upgradeLivePlanningSummaryToFull]);
+  }, [staged, activeLiveSummary, upgradeLivePlanningSummaryToFull]);
 
   // Prefetch expanded projections for loaded planning revisions during the
   // 260ms collapse→expand animation so switching lands warm with zero jump.
@@ -500,6 +502,11 @@ function PlanningHistory({ runId = "", planningIds, onReady, onOutputChange, onL
           const latest = segments.current.get(planningId);
           const settled = !page.running && planningId !== liveId;
           const pageProj = normalizeTranscriptProjection(page);
+          // Discard a stale incremental poll if this revision switched
+          // projection (e.g. summary -> full on live expand) while in flight.
+          if (currentSameMode !== undefined && latest !== undefined && normalizeTranscriptProjection(latest) !== pageProj) {
+            continue;
+          }
           const canAppend = currentSameMode !== undefined && latest !== undefined && normalizeTranscriptProjection(latest) === pageProj;
           const next = canAppend
             ? appendTranscriptPage(latest, page, settled)
