@@ -341,27 +341,7 @@ export function applyPlannerToolExecutionEnd(
 }
 
 export function applyPlannerNodeEditsToState(prev: Snapshot, edits: readonly PlannerNodeEdit[]): Snapshot {
-  let nextNodes = [...prev.graph.nodes];
-  let nextEdges = [...prev.graph.edges];
-  for (const edit of edits) {
-    nextNodes = nextNodes.filter(item => item.id !== edit.id);
-    if (edit.delete) {
-      nextEdges = nextEdges.filter(e => e.from !== edit.id && e.to !== edit.id);
-    } else {
-      nextNodes.push({ id: edit.id, task: edit.task });
-    }
-  }
-  return {
-    ...prev,
-    graph: {
-      ...prev.graph,
-      nodes: nextNodes,
-      edges: nextEdges,
-    },
-    // The committed plan predates this draft. Lay out the
-    // preview from its current edges until Rust commits it.
-    plan: null,
-  };
+  return applyPlannerGraphEditsToState(prev, edits, []);
 }
 
 function previewDependencyDagOutgoing(
@@ -432,26 +412,7 @@ function pruneRedundantPreviewEdges(
 }
 
 export function applyPlannerEdgeEditsToState(prev: Snapshot, edits: readonly PlannerEdgeEdit[]): Snapshot {
-  let nextEdges = [...prev.graph.edges];
-  for (const edit of edits) {
-    nextEdges = nextEdges.filter(item => item.from !== edit.from || item.to !== edit.to);
-    if (!edit.delete) {
-      nextEdges.push({
-        from: edit.from,
-        to: edit.to,
-        feedback: edit.feedback,
-      });
-    }
-  }
-  nextEdges = pruneRedundantPreviewEdges(prev.graph.nodes, nextEdges);
-  return {
-    ...prev,
-    graph: {
-      ...prev.graph,
-      edges: nextEdges,
-    },
-    plan: null,
-  };
+  return applyPlannerGraphEditsToState(prev, [], edits);
 }
 
 /**
@@ -473,16 +434,19 @@ export function applyPlannerGraphEditsToState(
     }
   }
   for (const edit of nodeEdits) {
-    nextNodes = nextNodes.filter(item => item.id !== edit.id);
     if (edit.delete) {
+      nextNodes = nextNodes.filter(item => item.id !== edit.id);
       nextEdges = nextEdges.filter(e => e.from !== edit.id && e.to !== edit.id);
     } else {
-      nextNodes.push({ id: edit.id, task: edit.task });
+      const index = nextNodes.findIndex(item => item.id === edit.id);
+      nextNodes[index < 0 ? nextNodes.length : index] = { id: edit.id, task: edit.task };
     }
   }
   for (const edit of edgeEdits) {
     if (!edit.delete) {
-      nextEdges = nextEdges.filter(item => item.from !== edit.from || item.to !== edit.to);
+      const existing = nextEdges.find(item => item.from === edit.from && item.to === edit.to);
+      if (existing?.feedback === edit.feedback) continue;
+      if (existing) nextEdges = nextEdges.filter(item => item !== existing);
       nextEdges.push({
         from: edit.from,
         to: edit.to,

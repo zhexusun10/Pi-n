@@ -104,15 +104,17 @@ function duplicateTargets(label: string, targets: string[]): Diagnostic[] {
 }
 
 function applyNode(graph: Graph, edit: NodeEdit): Graph["edges"] {
-  graph.nodes = graph.nodes.filter(node => node.id !== edit.id);
   if (edit.delete) {
+    graph.nodes = graph.nodes.filter(node => node.id !== edit.id);
     const removed = graph.edges.filter(edge => edge.from === edit.id || edge.to === edit.id);
     if (removed.length > 0) {
       graph.edges = graph.edges.filter(edge => edge.from !== edit.id && edge.to !== edit.id);
     }
     return removed;
   }
-  graph.nodes.push({ id: edit.id, task: edit.task ?? "" });
+  const existing = graph.nodes.find(node => node.id === edit.id);
+  if (existing) existing.task = edit.task ?? "";
+  else graph.nodes.push({ id: edit.id, task: edit.task ?? "" });
   return [];
 }
 

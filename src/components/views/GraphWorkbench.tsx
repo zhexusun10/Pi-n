@@ -96,7 +96,7 @@ interface GraphWorkbenchProps {
   editPrefillText?: string;
   onEditPrefillTextChange?: (text: string) => void;
   onCancelEditMessage?: () => void;
-  onInterrupt?: (targetNode?: string) => void;
+  onInterrupt?: (targetNode?: string, executionId?: string, kind?: "node" | "merger") => void;
   onWithdrawMessages?: (node: string | undefined, requestId: string) => Promise<RecalledMessage[]>;
   isPlanning: boolean;
   plannerStream: any;
@@ -1607,7 +1607,13 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                 placeholder={completedMergerReadOnly ? t("Merger 已完成") : isSelectedNodeWorking || selectedMergerRunning ? t("Steer...") : t("Type...")}
                 isExecuting={isSelectedNodeWorking}
                 isWorking={isSelectedNodeWorking}
-                onInterrupt={onInterrupt ? () => { restoreUncommittedSteerDrafts(selectedNode?.id); onInterrupt(selectedNode?.id); } : undefined}
+                onInterrupt={onInterrupt ? () => {
+                  restoreUncommittedSteerDrafts(conversationNode);
+                  const runningExecutionId = isMerger
+                    ? (selectedMergerRunning ? selectedMerger?.id : execution?.id)
+                    : attempts.find((item) => item.status === "running")?.id;
+                  onInterrupt(conversationNode, runningExecutionId, isMerger ? "merger" : "node");
+                } : undefined}
                 onWithdraw={withdrawMessages}
                 onContinue={continueSelectedAgent}
                 disabled={nodeComposerDisabled}

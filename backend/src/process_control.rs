@@ -94,6 +94,12 @@ pub(crate) fn current_owner() -> Option<String> {
     })
 }
 
+/// Extract the top-level Run identity from the active thread's owner scope
+/// (stripping `:publication`, `:planner`, or `:node:...` suffixes).
+pub(crate) fn current_run_id() -> Option<String> {
+    current_owner().map(|owner| owner.split(':').next().unwrap_or(&owner).to_owned())
+}
+
 pub fn with_owner<T>(run_id: &str, work: impl FnOnce() -> T) -> T {
     struct Restore(String);
     impl Drop for Restore {
@@ -224,6 +230,12 @@ pub(crate) fn execution_owner(run: &str, node: &str, execution: &str) -> String 
 pub(crate) fn planning_owner(run: &str) -> String {
     format!("{run}:planner")
 }
+/// Publication (including its Merger) owns a dedicated process boundary so
+/// stopping a publication Merger does not kill unrelated concurrent node
+/// workers while run-wide Stop still matches the `{run}:` prefix.
+pub(crate) fn publication_owner(run: &str) -> String {
+    format!("{run}:publication")
+}
 pub(crate) fn stop_owner(owner: &str) -> Result<(), String> {
     stopped_owners()
         .lock()
@@ -301,9 +313,9 @@ fn check_owner_stop(owner: &str) -> Result<(), String> {
         .lock()
         .map_err(|error| error.to_string())?
         .iter()
-        .any(|(active_owner, flag)| {
-            active_owner == owner
-                && flag
+        .any(|entry| {
+            entry.owner == owner
+                && entry.flag
                     .upgrade()
                     .is_some_and(|flag| flag.load(Ordering::SeqCst))
         })
@@ -327,9 +339,13 @@ pub(crate) fn check_current_owner_stop() -> Result<(), String> {
 // Multi-turn operations remain cancellable while no child process exists.
 // Weak, scoped entries retire with the operation, so a later explicit retry
 // under the same Run owner does not inherit its predecessor's cancellation.
-type OperationRegistry = OnceLock<Mutex<Vec<(String, Weak<AtomicBool>)>>>;
-static OPERATIONS: OperationRegistry = OnceLock::new();
-fn operations() -> &'static Mutex<Vec<(String, Weak<AtomicBool>)>> {
+struct ActiveOperation {
+    owner: String,
+    merger_id: Option<String>,
+    flag: Weak<AtomicBool>,
+}
+static OPERATIONS: OnceLock<Mutex<Vec<ActiveOperation>>> = OnceLock::new();
+fn operations() -> &'static Mutex<Vec<ActiveOperation>> {
     OPERATIONS.get_or_init(Default::default)
 }
 
@@ -338,15 +354,22 @@ pub(crate) struct OperationControl {
 }
 impl OperationControl {
     pub(crate) fn begin() -> Result<Self, String> {
-        let owner = OWNER.with(|owner| owner.borrow().clone());
+        Self::reserve(&current_owner().unwrap_or_default(), None)
+    }
+
+    pub(crate) fn reserve_merger(owner: &str, execution_id: &str) -> Result<Self, String> {
+        Self::reserve(owner, Some(execution_id.to_owned()))
+    }
+
+    fn reserve(owner: &str, merger_id: Option<String>) -> Result<Self, String> {
         let cancelled = Arc::new(AtomicBool::new(false));
         {
             let mut active = operations().lock().map_err(|error| error.to_string())?;
-            active.retain(|(_, flag)| flag.strong_count() > 0);
-            active.push((owner.clone(), Arc::downgrade(&cancelled)));
+            active.retain(|entry| entry.flag.strong_count() > 0);
+            active.push(ActiveOperation { owner: owner.to_owned(), merger_id, flag: Arc::downgrade(&cancelled) });
         }
         let control = Self { cancelled };
-        check_owner_stop(&owner)?;
+        check_owner_stop(owner)?;
         Ok(control)
     }
 }
@@ -354,16 +377,28 @@ impl Drop for OperationControl {
     fn drop(&mut self) {
         if let Ok(mut active) = operations().lock() {
             let mine = Arc::downgrade(&self.cancelled);
-            active.retain(|(_, flag)| flag.strong_count() > 0 && !flag.ptr_eq(&mine));
+            active.retain(|entry| entry.flag.strong_count() > 0 && !entry.flag.ptr_eq(&mine));
         }
     }
 }
 
+/// Caller holds the Run lock and has matched the running Merger execution.
+/// Inline repairs share their worker with the node/publication they unblock;
+/// a continuation owns a separate worker. Neither is identified by node name.
+pub(crate) fn stop_merger(execution_id: &str) -> Result<(), String> {
+    let owner = operations().lock().map_err(|e| e.to_string())?.iter()
+        .find(|entry| entry.merger_id.as_deref() == Some(execution_id))
+        .map(|entry| entry.owner.clone())
+        .ok_or("Merger execution is no longer active")?;
+    terminate_matching(|candidate| candidate == owner);
+    Ok(())
+}
+
 fn cancel_operations(matches: impl Fn(&str) -> bool) {
     if let Ok(mut active) = operations().lock() {
-        active.retain(|(owner, flag)| {
-            if let Some(flag) = flag.upgrade() {
-                if matches(owner) {
+        active.retain(|entry| {
+            if let Some(flag) = entry.flag.upgrade() {
+                if matches(&entry.owner) {
                     flag.store(true, Ordering::SeqCst);
                 }
                 true

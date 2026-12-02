@@ -188,7 +188,8 @@ pub(super) fn publish_batch(
             return Err(format!("Cannot publish over a live writer: {layout}"));
         }
     }
-    let (head, descriptor) = crate::process_control::with_owner(run_id, || {
+    let (head, descriptor) =
+        crate::process_control::with_owner(&crate::process_control::publication_owner(run_id), || {
         let exclusions = service
             .runtime
             .lock()

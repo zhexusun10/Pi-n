@@ -354,7 +354,7 @@ impl Runtime {
                         })
                         .ok_or("Feedback continuation history is unavailable")?,
                 )
-            } else if continuation {
+            } else if continuation || feedback_undelivered {
                 self.state.executions.iter().rev().find(|execution| {
                     execution.node == node.id
                         && (execution.status == "failed"
@@ -471,10 +471,16 @@ impl Runtime {
                                 }))
                 })
             };
+            let repaired_merger = (!self.is_serial() && !source_direct_run)
+                .then(|| self.repaired_node_merger(&node.id).cloned())
+                .flatten();
             // A feedback or source-direct follow-up can fail before its fork
             // was created. Resume the original completed node session and send
             // the already-recorded follow-up, rather than losing its history.
-            let fallback_anchor = if (continuation || pending_followup || feedback_undelivered)
+            let fallback_anchor = if (continuation
+                || pending_followup
+                || feedback_undelivered
+                || repaired_merger.is_some())
                 && resume.is_some_and(|previous| {
                     session_missing(previous) && no_session_activity(previous)
                 }) {
@@ -510,7 +516,9 @@ impl Runtime {
             // still unread: neither a stale human_instruction flag nor activity
             // from an older attempt may turn it into a prompt-less continuation.
             // Feedback descendants keep their stricter delivery-boundary check.
-            let unstarted_bound_input = (continuation || pending_followup)
+            let unstarted_bound_input = (continuation
+                || pending_followup
+                || repaired_merger.is_some())
                 && !feedback_rebase
                 && self.state.nodes[&node.id].feedback_continuation.is_none()
                 && self.state.nodes[&node.id].edit_execution_id.is_none()
@@ -658,6 +666,15 @@ impl Runtime {
                     source_head = before.clone();
                     materialize_source = false;
                 }
+            } else if let Some(merger) = &repaired_merger {
+                if let Some(resolved_head) = merger.after.as_deref().filter(|head| !head.is_empty())
+                {
+                    before = resolved_head.to_string();
+                    if source_head.is_empty() {
+                        source_head = self.state.publication_base().to_owned();
+                    }
+                    materialize_source = false;
+                }
             }
             let feedback_workspace = if batch_workspaces {
                 None // prior private results are already in the batch's source baseline
@@ -714,6 +731,16 @@ impl Runtime {
                 }
             } else if self.is_serial() || source_direct_run {
                 resolved_repository.to_string_lossy().into_owned()
+            } else if let Some(merger) = &repaired_merger {
+                if parent_names.len() > 1 {
+                    workspace_lineage.extend(self.dependency_ancestors(&node.id));
+                } else if let Some(previous) = self.state.executions.iter().rev().find(|exec| {
+                    exec.node == node.id
+                        && !self.state.superseded_execution_ids.contains(&exec.id)
+                }) {
+                    workspace_lineage.extend(previous.workspace_lineage.iter().cloned());
+                }
+                merger.worktree.clone()
             } else if let Some(terminal) = shared_terminal {
                 before = self
                     .state
@@ -1949,8 +1976,8 @@ impl Runtime {
                     output_bytes: 0,
                     metrics: None,
                 })?;
-                if error.starts_with("Workspace composition blocked")
-                    || error.starts_with("Workspace composition failed")
+                if error.contains("Workspace composition blocked")
+                    || error.contains("Workspace composition failed")
                     || error.contains("Merger:")
                 {
                     self.emit(EventKind::Blocked {

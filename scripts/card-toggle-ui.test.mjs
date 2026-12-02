@@ -1001,3 +1001,101 @@ test("single tool-card and thinking-card expand plus details disclosure keep ric
     assert.deepEqual(detailsDrift, [], `open workspace details must not bounce during single-card expand: ${JSON.stringify(detailsDrift.slice(0, 6))}`);
   } finally { await context.close(); }
 });
+
+test("expanding trailing working-state summary cards keeps bottom-pinned cards free of secondary upward shift", async () => {
+  const { page, context } = await fixture(620, 1.5);
+  try {
+    const items = [
+      ...Array.from({ length: 12 }, (_, i) => ({
+        id: `lead-${i}`,
+        type: "text",
+        role: "assistant",
+        status: "success",
+        content: `Milestone ${i + 1}: reviewing the graph and execution pipeline before the active tool burst.`,
+      })),
+      ...Array.from({ length: 18 }, (_, i) => ({
+        id: `live_tool_${i}`,
+        type: "tool_call",
+        toolName: "bash",
+        args: { command: `echo step ${i}` },
+        result: "ok",
+        status: "success",
+      })),
+    ];
+    await page.evaluate(next => window.changesAudit.setPlannerItems(next), items);
+    await page.locator('[data-testid="activity-summary-trigger"]').waitFor();
+    await page.waitForTimeout(100);
+
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+
+    const before = await page.evaluate(() => ({
+      detailsTop: document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? null,
+      summaryTextTop: document.querySelector(".activity-summary-text")?.getBoundingClientRect().top ?? null,
+    }));
+
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+    const expandFrames = [];
+    for (let i = 0; i < 36; i++) {
+      await page.clock.runFor(16);
+      expandFrames.push(await page.evaluate(() => {
+        const details = document.querySelector(".workspace-details");
+        const cards = [...document.querySelectorAll(".tool-call-card")];
+        const lastCard = cards.at(-1);
+        return {
+          trans: document.querySelectorAll(".activity-summary-row[data-transition]").length,
+          detailsTop: details ? +details.getBoundingClientRect().top.toFixed(2) : null,
+          detailsMarginTop: details ? details.style.marginTop : "",
+          lastCardTop: lastCard ? +lastCard.getBoundingClientRect().top.toFixed(2) : null,
+        };
+      }));
+    }
+    await page.clock.runFor(160);
+    const settledLastCardTop = await page.evaluate(() =>
+      [...document.querySelectorAll(".tool-call-card")].at(-1)?.getBoundingClientRect().top ?? null,
+    );
+
+    const cardFrames = expandFrames.filter(f => f.lastCardTop !== null);
+    assert.ok(cardFrames.length >= 6, `expected transition frames with visible cards, got ${cardFrames.length}`);
+    assert.ok(settledLastCardTop !== null, "expected settled last card");
+    for (const frame of cardFrames) {
+      assert.equal(frame.detailsMarginTop, "", `workspace-details marginTop should not be animated: ${JSON.stringify(frame)}`);
+      assert.ok(
+        Math.abs(frame.detailsTop - before.detailsTop) <= 0.5,
+        `workspace-details drifted during expand: before=${before.detailsTop}, frame=${JSON.stringify(frame)}`,
+      );
+      assert.ok(
+        Math.abs(frame.lastCardTop - settledLastCardTop) <= 0.5,
+        `trailing bottom-pinned card shifted during expand: settled=${settledLastCardTop}, frame=${JSON.stringify(frame)}`,
+      );
+    }
+
+    // Collapsing back must also keep the footer stationary and return the
+    // summary text to its exact starting vertical position without handoff jump.
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+    const collapseFrames = [];
+    for (let i = 0; i < 36; i++) {
+      await page.clock.runFor(16);
+      collapseFrames.push(await page.evaluate(() => ({
+        trans: document.querySelectorAll(".activity-summary-row[data-transition]").length,
+        detailsTop: document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? null,
+        summaryTextTop: document.querySelector(".activity-summary-text")?.getBoundingClientRect().top ?? null,
+      })));
+    }
+    await page.clock.runFor(160);
+    const afterCollapse = await page.evaluate(() => ({
+      detailsTop: document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? null,
+      summaryTextTop: document.querySelector(".activity-summary-text")?.getBoundingClientRect().top ?? null,
+    }));
+    for (const frame of collapseFrames) {
+      assert.ok(
+        Math.abs(frame.detailsTop - before.detailsTop) <= 0.5,
+        `workspace-details drifted during collapse: before=${before.detailsTop}, frame=${JSON.stringify(frame)}`,
+      );
+    }
+    assert.ok(
+      Math.abs(afterCollapse.summaryTextTop - before.summaryTextTop) <= 0.5,
+      `summary label should return to its starting position: before=${before.summaryTextTop}, after=${afterCollapse.summaryTextTop}`,
+    );
+  } finally { await context.close(); }
+});

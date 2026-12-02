@@ -228,11 +228,23 @@ impl Runtime {
         if self.workspace_reserved(path, None) || self.workspace_reserved(&base_path, None) {
             return false;
         }
-        if self.state.mergers.iter().any(|merger| {
-            matches!(merger.status.as_str(), "running" | "failed")
-                && (Self::same_workspace_path(Path::new(&merger.worktree), path)
-                    || Self::same_workspace_path(Path::new(&merger.worktree), &base_path))
-        }) {
+        let matches_path = |merger: &Execution| {
+            Self::same_workspace_path(Path::new(&merger.worktree), path)
+                || Self::same_workspace_path(Path::new(&merger.worktree), &base_path)
+        };
+        if self
+            .state
+            .mergers
+            .iter()
+            .any(|merger| merger.status == "running" && matches_path(merger))
+            || self
+                .state
+                .mergers
+                .iter()
+                .rev()
+                .find(|merger| matches_path(merger))
+                .is_some_and(|latest| latest.status == "failed")
+        {
             return false;
         }
         let journal_root = if name.ends_with(".publication") {

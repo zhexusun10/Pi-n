@@ -3668,17 +3668,27 @@ pub(crate) fn prepare_with_merger_expected_for_run_scoped(
                     views.push(merged);
                 }
             }
-            if head != base_head
-                && crate::workspace_view::has_record(&canonical_repo, &head)
-                && !views.contains(&head)
-            {
-                views.push(head.clone());
+            for candidate in [&base_head, &head] {
+                if crate::workspace_view::has_record(&canonical_repo, candidate)
+                    && !views.contains(candidate)
+                {
+                    views.push(candidate.clone());
+                }
             }
-            let views = independent_heads(path, &views)?;
+            let mut views = independent_heads(path, &views)?;
+            let view_base = if views.len() == 1 && views[0] == base_head {
+                views.clear();
+                base_head.clone()
+            } else if views.len() > 1 {
+                crate::workspace_view::composition_base(&canonical_repo, &base_head, &views)
+                    .unwrap_or_else(|_| base_head.clone())
+            } else {
+                base_head.clone()
+            };
             crate::workspace_view::prepare(
                 &canonical_repo,
                 path,
-                &base_head,
+                &view_base,
                 &views,
                 exclusions,
                 !destination_exists && parents.is_empty() && base == base_head,
@@ -3776,6 +3786,17 @@ pub(crate) fn snapshot_node_scoped(
         return Err("Node snapshots require a Run identity".into());
     };
     snapshot_slot_to_ref_scoped(path, repository, &target_ref, exclusions)
+}
+
+/// Merger helpers are executions, not graph nodes. Pin their output without
+/// overwriting a literal task such as `merge:join` or `merger`.
+pub(crate) fn snapshot_merger_scoped(
+    path: &Path, repository: &Path, run_id: Option<&str>, execution_id: &str, exclusions: &[String],
+) -> Result<String, String> {
+    let run = uuid::Uuid::parse_str(run_id.ok_or("Merger snapshots require a Run identity")?)
+        .map_err(|_| "Invalid Run ID for Merger snapshot")?;
+    let execution = uuid::Uuid::parse_str(execution_id).map_err(|_| "Invalid Merger execution ID")?;
+    snapshot_slot_to_ref_scoped(path, repository, &format!("refs/pi-n/runs/{run}/mergers/{execution}"), exclusions)
 }
 
 /// Retain Planner writes from a superseded execution without advancing the

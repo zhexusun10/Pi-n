@@ -822,7 +822,7 @@ pub(super) fn control_with_request_id(
             metrics: None,
         };
         let run_id = run_id.ok_or("Missing run identity")?;
-        {
+        let (merger_owner, reservation) = {
             let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
             if runtime.state.run_id != run_id {
                 return Err("Run changed while messaging the merger".into());
@@ -851,10 +851,8 @@ pub(super) fn control_with_request_id(
                 }
                 execution.revision = target.revision;
             }
-            runtime.emit(EventKind::MergerStarted {
-                execution: execution.clone(),
-            })?;
-        }
+            reserve_merger_continuation(&mut runtime, &execution)?
+        };
         // Reservation precedes delivery, but every failure after reservation
         // needs a terminal event, including errors before a worker is spawned.
         let prepared = (|| -> Result<Snapshot, String> {
@@ -896,7 +894,8 @@ pub(super) fn control_with_request_id(
         let spawned = thread::Builder::new()
             .name("pi-n-merger".into())
             .spawn(move || {
-                crate::process_control::with_owner(&run_id, || {
+                let _reservation = reservation;
+                crate::process_control::with_owner(&merger_owner, || {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         crate::graph_merge::continue_merger_for_node_scoped(
                             &worker_previous,
@@ -979,18 +978,34 @@ pub(super) fn control_with_request_id(
         }
         return Ok(snapshot);
     }
-    if matches!(action.as_str(), "stop" | "cancel") {
+    if matches!(action.as_str(), "stop" | "cancel" | "stop_merger") {
         let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
         let active_id = runtime.state.run_id.clone();
+        if run_id.as_ref().is_some_and(|id| id != &active_id) {
+            return Err("Run changed before stopping execution".into());
+        }
+        if action == "stop_merger" {
+            let id = execution_id.as_deref().ok_or("Missing merger execution identity")?;
+            if run_id.is_none() || !runtime.state.mergers.iter().any(|m| {
+                m.id == id && Some(&m.node) == node.as_ref() && m.status == "running"
+            }) {
+                return Err("Merger execution is no longer running in this Run".into());
+            }
+            crate::process_control::stop_merger(id)?;
+            return Ok(runtime.state.clone());
+        }
         let target_node = node.as_deref().filter(|n| !n.trim().is_empty());
-        if let Some(node_name) = target_node {
-            // 用户在单个 Node 的对话框中点击停止/打断：
-            // 只打断目标 Node 的独立执行进程，绝不暂停全图，绝不影响其他并发运行的 Node，绝不打断 Planner
-            stop_node_executions(&mut runtime, Some(node_name))?;
-            crate::engine::terminate_node(&active_id, node_name);
-            let snapshot = runtime.state.clone();
-            drop(runtime);
-            return Ok(snapshot);
+        if let Some(id) = execution_id.as_deref() {
+            if !runtime.state.executions.iter().any(|e| {
+                e.id == id && Some(e.node.as_str()) == target_node && e.status == "running"
+            }) {
+                return Err("Node execution is no longer running in this Run".into());
+            }
+        }
+        if let Some(name) = target_node {
+            // Node names are literal (including `merger` and `merge:<node>`).
+            stop_node_executions(&mut runtime, Some(name))?;
+            return Ok(runtime.state.clone());
         }
 
         // 全局 stop/cancel（未指定 node 时，才打断 Planner 并暂停整个图）
@@ -1104,6 +1119,17 @@ pub(super) fn control_with_request_id(
         drive(service.clone());
     }
     Ok(snapshot)
+}
+
+/// Reserve cancellation before exposing MergerStarted. The guard moves into
+/// the worker, so Stop also covers delivery, thread creation and model launch.
+pub(super) fn reserve_merger_continuation(
+    runtime: &mut Runtime, execution: &Execution,
+) -> Result<(String, crate::process_control::OperationControl), String> {
+    let owner = format!("{}:merger:{}", runtime.state.run_id, execution.id);
+    let reservation = crate::process_control::OperationControl::reserve_merger(&owner, &execution.id)?;
+    runtime.emit(EventKind::MergerStarted { execution: execution.clone() })?;
+    Ok((owner, reservation))
 }
 
 pub(super) fn stop_node_executions(runtime: &mut Runtime, node: Option<&str>) -> Result<(), String> {

@@ -302,6 +302,14 @@ fn compose_graph_scoped(
         crate::workspace_view::composition_base(source, base, heads)?;
     }
     let mut resolved_heads = Vec::new();
+    // Retain a previously sealed HEAD (for example a `continue_merger` repair
+    // committed before `retry_publication`) so a subsequent clean source merge
+    // does not drop that resolution's project view during metadata composition.
+    if let Ok(pre_head) = git(repository, &["rev-parse", "HEAD"]) {
+        if crate::workspace_view::has_record(source, &pre_head) {
+            resolved_heads.push(pre_head);
+        }
+    }
     if let Some(head) = pending(repository) {
         if !heads.contains(&head) {
             return Err(
@@ -479,7 +487,10 @@ pub(crate) fn resolve_with_merger_for_node_revision(
     exclusions: &[String],
     mut emit: impl FnMut(EventKind) -> Result<(), String>,
 ) -> Result<(), String> {
-    let _operation = crate::process_control::OperationControl::begin()?;
+    let id = Uuid::new_v4().to_string();
+    let _operation = crate::process_control::OperationControl::reserve_merger(
+        &crate::process_control::current_owner().unwrap_or_default(), &id,
+    )?;
     let canonical = repository.canonicalize().map_err(|e| e.to_string())?;
     let repository = canonical.as_path();
     if !crate::path_identity::same_path(repository, Path::new(&config.repository)) {
@@ -494,7 +505,6 @@ pub(crate) fn resolve_with_merger_for_node_revision(
     } else {
         Some(workspace::MergerGitView::open(repository)?)
     };
-    let id = Uuid::new_v4().to_string();
     let incoming = pending(repository).ok_or("No pending merge to resolve")?;
     let before_head = git(repository, &["rev-parse", "HEAD"])?;
     let prompt = if crate::workspace_view::is_bound(repository) {
@@ -832,14 +842,23 @@ pub(crate) fn continue_merger_for_node_scoped(
                         None,
                     )?;
                 }
+                // Import a repaired private Merger commit into the host
+                // repository (pinned under `refs/pi-n/runs/<run>/mergers/<id>`)
+                // so a repaired node's next preparation or a publication retry
+                // can reuse and inspect the resolved commit directly.
+                if !crate::path_identity::same_path(repository, Path::new(&config.repository))
+                    && run_id.is_some()
+                {
+                    workspace::snapshot_merger_scoped(
+                        repository, Path::new(&config.repository), run_id, &execution.id, exclusions,
+                    )
+                    .map(|_| ())
+                    .map_err(ResolutionError::from)?;
+                }
                 Ok(())
             } else if crate::workspace_view::is_bound(repository) {
-                workspace::snapshot_node_scoped(
-                    repository,
-                    Path::new(&config.repository),
-                    &execution.node,
-                    run_id,
-                    exclusions,
+                workspace::snapshot_merger_scoped(
+                    repository, Path::new(&config.repository), run_id, &execution.id, exclusions,
                 )
                 .map(|_| ())
                 .map_err(ResolutionError::from)
@@ -1247,5 +1266,9 @@ mod tests {
         let resolved_head = finished_head.expect("MergerFinished must report snapshot HEAD");
         assert_ne!(resolved_head, before);
         assert!(crate::workspace_view::has_record(&source, &resolved_head));
+        let merger_ref = format!("refs/pi-n/runs/{run_id}/mergers/{next_id}");
+        let literal_node_ref = format!("refs/pi-n/runs/{run_id}/nodes/{}", crate::compiler::node_id("merger"));
+        assert!(crate::workspace::repository_git(&source, &["rev-parse", "--verify", &merger_ref]).is_ok());
+        assert!(crate::workspace::repository_git(&source, &["rev-parse", "--verify", &literal_node_ref]).is_err());
     }
 }

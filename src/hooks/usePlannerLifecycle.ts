@@ -4,6 +4,7 @@ import type {
   ChatMessage, Config, FileAttachment, ImageAttachment, PlanMode, PlanRouteType, PlanningSummary,
   Snapshot,
 } from "../types";
+import { emptySnapshot } from "../types";
 import type { PlannerStreamState } from "../services/plannerStream";
 import {
   appendPlannerError,
@@ -260,9 +261,8 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
         items: [], plannerMessageStart: 0, representedPlanningIds: [], isContinuation: false,
         startedAt: Date.now(), plannerThinking: "", plannerThinkingActive: false, plannerText: "", tools: [], compacting: false,
       });
-      setState(previous => ({ ...previous, runId: provisionalRunId!, config: { ...config, repository: targetRepo },
-        approved: false, paused: false, phase: "draft",
-        graph: { ...previous.graph, nodes: [], edges: [], originalGoal: targetGoal }, nodes: {}, plan: null }));
+      setState({ ...emptySnapshot, runId: provisionalRunId, planType: effectiveMode,
+        config: { ...config, repository: targetRepo }, graph: { nodes: [], edges: [], originalGoal: targetGoal } });
     } else {
       setIsPlanning(true);
       if (effectiveRevisionRunId) beginLocalWork(scope, effectiveRevisionRunId);

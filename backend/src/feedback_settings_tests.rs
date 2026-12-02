@@ -85,6 +85,8 @@ fn feedback_settings_saved_opt_out_applies_to_new_runs_without_mutating_existing
     let run_id = runtime.state.run_id.clone();
     let mut disabled = config.clone();
     disabled.feedback_enabled = false;
+    disabled.post_task_review = true;
+    disabled.planner_write_tools = false;
     runtime.save_default_config(&disabled).unwrap();
     // A new Run uses the updated global setting and cannot add feedback routes.
     assert!(runtime
@@ -100,7 +102,11 @@ fn feedback_settings_saved_opt_out_applies_to_new_runs_without_mutating_existing
         .edit_draft_graph(retargeted.clone(), disabled)
         .unwrap();
     assert!(runtime.state.config.as_ref().unwrap().feedback_enabled);
-    assert_eq!(runtime.store.load(&run_id).unwrap().graph, retargeted);
+    let replay = runtime.store.load(&run_id).unwrap();
+    assert_eq!(replay.graph, retargeted);
+    let saved = replay.config.unwrap();
+    assert!(!saved.post_task_review);
+    assert!(saved.planner_write_tools);
     runtime.approve().unwrap();
     for expected in ["a", "b"] {
         let job = runtime.jobs().unwrap().remove(0);

@@ -103,6 +103,7 @@ type ActiveTransitionRow = {
   bodyTrack: HTMLDivElement;
   bodyInner: HTMLDivElement;
   headerHeight: number;
+  trailingDetailsGap: number;
   bodyHeight: number;
   fullBodyHeight: number;
   maxBodyHeight: number;
@@ -161,18 +162,18 @@ function noticeGapTarget(root: HTMLElement): HTMLElement {
   return root.parentElement?.hasAttribute("data-transcript-id") ? root.parentElement : root;
 }
 
-function resolveTrailingDetailsGap(root?: HTMLElement): { target?: HTMLElement; gap: number; side: "top" | "bottom" | null } {
-  if (!root) return { gap: 0, side: null };
+function resolveTrailingDetailsGap(root?: HTMLElement): number {
+  if (!root) return 0;
   const rowEl = noticeGapTarget(root);
-  if (rowEl.nextElementSibling) return { gap: 0, side: null };
+  if (rowEl.nextElementSibling) return 0;
   const panel = rowEl === root
     ? root.parentElement
     : rowEl.closest<HTMLElement>(".serial-execution-panel, .planning-activity, .planner-transcript");
   const next = panel?.nextElementSibling;
   if (next instanceof HTMLElement && next.classList.contains("workspace-details")) {
-    return { target: next, gap: TRAILING_SUMMARY_DETAILS_GAP_PX, side: "top" };
+    return TRAILING_SUMMARY_DETAILS_GAP_PX;
   }
-  return { gap: 0, side: null };
+  return 0;
 }
 
 function resolveRowCollapseGap(root?: HTMLElement): { target?: HTMLElement; gap: number; side: "top" | "bottom" | null } {
@@ -339,28 +340,12 @@ function applyRowAt(
     return;
   }
 
-  // Keep headerHeight + bodyHeight + gapOffset === totalWithGap while keeping
-  // all tracks monotonic, non-negative, and aligned to the card interior's
-  // device-pixel phase so icons, borders, and text inside cards never shift mid-transition.
+  // Keep headerHeight + bodyHeight === targetTotal while keeping both tracks
+  // monotonic, non-negative, and aligned to the card interior's device-pixel
+  // phase so icons, borders, and text inside cards never shift mid-transition.
   const prevH = row.lastHeaderHeight >= 0 ? row.lastHeaderHeight : row.startHeaderHeight;
   const prevB = row.lastBodyHeight >= 0 ? row.lastBodyHeight : row.startBodyHeight;
-  const prevG = row.lastGapOffset >= 0 ? row.lastGapOffset : row.startGapOffset;
-  const totalWithGap = Math.max(0, row.startHeaderHeight + row.startBodyHeight + row.startGapOffset + appliedDelta);
-  let nextG = row.collapseGap;
-  if (row.collapseGap > 0) {
-    const gapDelta = gapTarget - row.startGapOffset;
-    const rawG = row.startGapOffset + quantizeTransitionStep(gapDelta, eased, step, row.collapsing);
-    const gLo = row.collapsing
-      ? Math.max(gapTarget, totalWithGap - (headerTarget + prevB))
-      : Math.max(prevG, totalWithGap - (prevH + bodyTarget));
-    const gHi = row.collapsing
-      ? Math.min(prevG, totalWithGap - (prevH + bodyTarget))
-      : Math.min(gapTarget, totalWithGap - (headerTarget + prevB));
-    nextG = gLo <= gHi
-      ? Math.min(gHi, Math.max(gLo, rawG))
-      : Math.min(row.collapseGap, Math.max(0, rawG));
-  }
-  const targetTotal = Math.max(0, totalWithGap - nextG);
+  const targetTotal = Math.max(0, row.startHeaderHeight + row.startBodyHeight + appliedDelta);
   let nextH: number;
   let nextB: number;
 
@@ -426,7 +411,7 @@ function applyRowAt(
     }
   }
 
-  writeRowHeights(row, nextH, nextB, nextG);
+  writeRowHeights(row, nextH, nextB);
 }
 
 function clippedBodyHeight(fullHeight: number, limit: number) {
@@ -707,10 +692,20 @@ function flushPendingTransitionRows(syncAnchor = true) {
     }
     const bodyHeight = item.bottomAlign ? clippedBodyHeight(item.fullBodyHeight, item.maxBodyHeight)
       : Math.min(item.fullBodyHeight, item.maxBodyHeight);
-    const { target: gapTargetEl, gap: collapseGap, side: gapSide } = item.entry.collapseGap
-      ? (item.entry.headerTrack
-        ? (item.entry.keepBodyOpen ? { target: undefined, gap: 0, side: null } : resolveTrailingDetailsGap(item.entry.root))
-        : resolveRowCollapseGap(item.entry.root))
+    // For a trailing summary row above `.workspace-details`, absorb the CSS
+    // `-4px` collapsed footer pull into the summary's own header track instead
+    // of animating `.workspace-details`'s marginTop. Mutating the footer's top
+    // margin shifts every bottom-pinned card upward in discrete quantization
+    // steps (producing a visible secondary upward jump when `nextG` snaps to 0
+    // on the final frame); keeping `.workspace-details` at its settled margin
+    // throughout lets bottom-aligned cards stay completely stationary and lets
+    // expanding cards land in one smooth motion.
+    const trailingDetailsGap = item.entry.headerTrack && !item.entry.keepBodyOpen
+      ? resolveTrailingDetailsGap(item.entry.root)
+      : 0;
+    const effectiveHeaderHeight = Math.max(0, item.headerHeight - trailingDetailsGap);
+    const { target: gapTargetEl, gap: collapseGap, side: gapSide } = item.entry.collapseGap && !item.entry.headerTrack
+      ? resolveRowCollapseGap(item.entry.root)
       : { target: undefined, gap: 0, side: null };
     const existingGapMargin = gapTargetEl && gapSide
       ? parseFloat(gapSide === "top" ? gapTargetEl.style.marginTop : gapTargetEl.style.marginBottom)
@@ -727,7 +722,8 @@ function flushPendingTransitionRows(syncAnchor = true) {
       bodyClip: item.entry.bodyClip,
       bodyTrack: item.entry.bodyTrack,
       bodyInner: item.entry.bodyInner,
-      headerHeight: item.headerHeight,
+      headerHeight: effectiveHeaderHeight,
+      trailingDetailsGap,
       bodyHeight,
       fullBodyHeight: item.fullBodyHeight,
       maxBodyHeight: item.maxBodyHeight,
@@ -1027,7 +1023,7 @@ function tickCardsTransition(now: number) {
         row.bodyHeight = boundedBodyH;
       }
     } else if (row.collapsing && row.headerInner) {
-      const liveHeaderH = row.headerInner.getBoundingClientRect().height;
+      const liveHeaderH = Math.max(0, row.headerInner.getBoundingClientRect().height - row.trailingDetailsGap);
       if (liveHeaderH > 0) row.headerHeight = liveHeaderH;
     }
   }
@@ -1344,14 +1340,6 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
     if (transitionPhase === "collapsing") setLocalExpanded(false);
   }, [transitionPhase]);
 
-  const trailingDetailsRef = useRef<HTMLElement | null>(null);
-  useLayoutEffect(() => () => {
-    if (trailingDetailsRef.current) {
-      trailingDetailsRef.current.style.marginTop = "";
-      trailingDetailsRef.current = null;
-    }
-  }, []);
-
   useLayoutEffect(() => {
     const headerTrack = headerTrackRef.current;
     const headerInner = headerInnerRef.current;
@@ -1359,10 +1347,6 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
     const bodyTrack = bodyTrackRef.current;
     const bodyInner = bodyInnerRef.current;
     if (!isGlobalTransition) {
-      if (trailingDetailsRef.current) {
-        trailingDetailsRef.current.style.marginTop = "";
-        trailingDetailsRef.current = null;
-      }
       if (headerTrack) {
         headerTrack.style.height = "";
       }
@@ -1383,15 +1367,9 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
       return;
     }
     if (!headerTrack || !headerInner || !bodyClip || !bodyTrack || !bodyInner) return;
-    const root = rowRef.current ?? undefined;
-    const nextTrailing = keepBodyExpanded ? null : (resolveTrailingDetailsGap(root).target ?? null);
-    if (trailingDetailsRef.current && trailingDetailsRef.current !== nextTrailing) {
-      trailingDetailsRef.current.style.marginTop = "";
-    }
-    trailingDetailsRef.current = nextTrailing;
 
     return registerCardsTransitionRow({
-      root,
+      root: rowRef.current ?? undefined,
       headerTrack,
       headerInner,
       bodyClip,
@@ -1399,7 +1377,6 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
       bodyInner,
       collapsing: isCollapsingTransition,
       keepBodyOpen: keepBodyExpanded,
-      collapseGap: Boolean(nextTrailing),
       active: null,
     });
   }, [isGlobalTransition, isCollapsingTransition, keepBodyExpanded]);

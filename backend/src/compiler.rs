@@ -647,9 +647,9 @@ pub fn apply_graph_patch(
 
     let mut removed_incident_edges = Vec::new();
     for edit in &patch.nodes {
-        let existed = graph.nodes.iter().any(|node| node.id == edit.id);
-        graph.nodes.retain(|node| node.id != edit.id);
+        let existing = graph.nodes.iter().position(|node| node.id == edit.id);
         if edit.delete {
+            graph.nodes.remove(existing.expect("validated deletion target"));
             let mut kept_edges = Vec::with_capacity(graph.edges.len());
             for edge in std::mem::take(&mut graph.edges) {
                 if edge.from == edit.id || edge.to == edit.id {
@@ -661,13 +661,15 @@ pub fn apply_graph_patch(
             graph.edges = kept_edges;
             summaries.push(format!("Successfully deleted node {}.", json_string(&edit.id)));
         } else {
-            graph.nodes.push(Node {
-                id: edit.id.clone(),
-                task: edit.task.clone().unwrap_or_default(),
-            });
+            let task = edit.task.clone().unwrap_or_default();
+            if let Some(index) = existing {
+                graph.nodes[index].task = task;
+            } else {
+                graph.nodes.push(Node { id: edit.id.clone(), task });
+            }
             summaries.push(format!(
                 "Successfully {} node {}.",
-                if existed { "updated" } else { "created" },
+                if existing.is_some() { "updated" } else { "created" },
                 json_string(&edit.id)
             ));
         }
@@ -1223,6 +1225,13 @@ mod node_id_tests {
                 Edge { from: "b".into(), to: "a".into(), feedback: true },
             ],
         };
+        // Reasserting the first node must not manufacture a graph revision.
+        let before = graph.clone();
+        apply_graph_patch(&mut graph, &GraphPatch {
+            nodes: vec![NodeEdit { id: "a".into(), task: Some("A".into()), delete: false }],
+            edges: vec![],
+        }, true).unwrap();
+        assert_eq!(graph, before);
         // With feedback disabled, deleting or overwriting hidden feedback fails.
         let err = apply_graph_patch(
             &mut graph,

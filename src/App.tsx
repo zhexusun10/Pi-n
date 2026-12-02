@@ -1792,7 +1792,7 @@ export default function App() {
     }
   }, [routeType, state.planType, state.phase, busy, repositoryBlocked]);
 
-  const handleInterrupt = useCallback(async (targetNode?: string) => {
+  const handleInterrupt = useCallback(async (targetNode?: string, executionId?: string, kind?: "node" | "merger") => {
     const generation = foregroundGeneration.current;
     if (!targetNode && planningAbortControllerRef.current) {
       planningAbortControllerRef.current.abort();
@@ -1813,12 +1813,13 @@ export default function App() {
         : {};
       if (targetNode) {
         payload.node = targetNode;
+        if (executionId) payload.executionId = executionId;
       }
       // The Planner conversation owns only its planning turn. Stopping a node
       // conversation still interrupts that node; a run-wide pause remains the
       // topology control. Durable/live recovery can report the Planner without
       // the local stream flag, so include both sources.
-      const action = stoppingPlanner ? "stop_planner" : "stop";
+      const action = kind === "merger" ? "stop_merger" : stoppingPlanner ? "stop_planner" : "stop";
       const stoppedSnapshot = await runtimeService.control(action, payload);
       if (stoppedSnapshot?.runId) {
         snapshots.commit(stoppedSnapshot, { holdDraft: !!planningAbortControllerRef.current });

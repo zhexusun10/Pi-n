@@ -79,6 +79,8 @@ impl Runtime {
         }
         let previous = self.state.config.as_ref().ok_or("Missing config")?;
         config.feedback_enabled = previous.feedback_enabled;
+        config.post_task_review = previous.post_task_review;
+        config.planner_write_tools = previous.planner_write_tools;
         Self::validate_feedback_additions(
             &graph,
             Some(&self.state.graph),

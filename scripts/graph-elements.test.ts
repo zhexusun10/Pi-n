@@ -75,7 +75,7 @@ test("node indexes match scans and preserve hint and attempt order", () => {
   const g = { ...graph, edges: [...graph.edges, { from: "c", to: "a", feedback: true }] } as Graph;
   const executions = [{ node: "a", id: "1" }, { node: "c", id: "2" }, { node: "a", id: "3" }] as Snapshot["executions"];
   const indexes = indexGraphInputs(g, executions);
-  for (const { name } of g.nodes) {
+  for (const { id: name } of g.nodes) {
     assert.deepEqual(indexes.incoming.get(name) ?? [], g.edges.filter(e => e.to === name));
     assert.deepEqual(indexes.outgoing.get(name) ?? [], g.edges.filter(e => e.from === name));
     assert.deepEqual(indexes.hints.get(name) ?? [], g.edges.filter(e => e.to === name || (e.from === name && e.feedback)));

@@ -24,7 +24,7 @@ struct PublicationProgress {
 
 impl PublicationProgress {
     fn new() -> Self {
-        let run = crate::process_control::current_owner().map(|run| {
+        let run = crate::process_control::current_run_id().map(|run| {
             let activity =
                 crate::server::RuntimeActivityGuard::begin(&run, "publication", "publication", "");
             (run, activity)

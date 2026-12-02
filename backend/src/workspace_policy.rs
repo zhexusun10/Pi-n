@@ -62,6 +62,86 @@ impl Runtime {
             || self.workspace_reserved(path, owner)
     }
 
+    /// A failed private preparation whose conflict was subsequently resolved by
+    /// a `merge:<node>` continuation. Returns the completed Merger execution so
+    /// the node stays in that private workspace and starts from its resolved
+    /// merge commit instead of re-checking out `base` and hitting the conflict again.
+    pub(super) fn repaired_node_merger(&self, node: &str) -> Option<&Execution> {
+        let state = self.state.nodes.get(node)?;
+        if state.status != "dirty"
+            || state.edit_execution_id.is_some()
+            || state
+                .feedback_continuation
+                .as_ref()
+                .is_some_and(|input| !input.dispatched)
+            || state.feedback_workspace.is_some()
+        {
+            return None;
+        }
+        let previous = self.state.executions.iter().rev().find(|execution| {
+            execution.node == node && !self.state.superseded_execution_ids.contains(&execution.id)
+        })?;
+        if previous.status != "failed" {
+            return None;
+        }
+        let repository = resolve_repository(&self.root, self.state.config.as_ref()?).ok()?;
+        if Self::same_workspace_path(Path::new(&previous.worktree), &repository) {
+            return None;
+        }
+        let merger_node = format!("merge:{node}");
+        for event in self.state.events.iter().rev() {
+            match &event.kind {
+                EventKind::MergerFinished {
+                    execution_id, head, ..
+                } if !head.is_empty() => {
+                    if let Some(merger) = self.state.mergers.iter().find(|item| {
+                        item.id == *execution_id
+                            && item.node == merger_node
+                            && item.status == "completed"
+                            && item.after.as_deref() == Some(head.as_str())
+                            && Self::same_workspace_path(
+                                Path::new(&item.worktree),
+                                Path::new(&previous.worktree),
+                            )
+                    }) {
+                        return Some(merger);
+                    }
+                }
+                EventKind::Started { execution, .. } if execution.node == node => return None,
+                EventKind::Failed { node: n, .. } if n == node => return None,
+                EventKind::Finished { execution_id, .. }
+                    if self
+                        .state
+                        .executions
+                        .iter()
+                        .any(|e| e.id == *execution_id && e.node == node) =>
+                {
+                    return None;
+                }
+                EventKind::WorkspaceResolved { nodes, .. }
+                | EventKind::Invalidated { nodes, .. }
+                | EventKind::ConversationEdited { nodes, .. }
+                    if nodes.iter().any(|n| n == node) =>
+                {
+                    return None;
+                }
+                EventKind::GraphRevised { invalidated, .. }
+                | EventKind::ManualGraphRevised { invalidated, .. }
+                    if invalidated.iter().any(|n| n == node) =>
+                {
+                    return None;
+                }
+                EventKind::PlannerWorkspaceSnapshotted {
+                    invalidated,
+                    detached: false,
+                    ..
+                } if invalidated.iter().any(|n| n == node) => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// Every unfinished private member holds the batch's delivery barrier.
     /// Failure, interruption and manual input resolution are not task results.
     fn unfinished_private_execution(&self, node: &str) -> Option<&Execution> {
@@ -81,8 +161,10 @@ impl Runtime {
         })?;
         let queued =
             state.continuation || (state.human_instruction && !state.pending_messages.is_empty());
+        let repaired_merger = self.repaired_node_merger(node).is_some();
         let failed = previous.status == "failed"
             && (queued
+                || repaired_merger
                 || state.status == "failed"
                 || (state.status == "blocked" && self.state.node_has_own_blocked_failure(node)));
         let resolved = previous.status == "resolved"
@@ -116,7 +198,8 @@ impl Runtime {
         let state = self.state.nodes.get(node)?;
         (state.continuation
             || (state.human_instruction && !state.pending_messages.is_empty())
-            || previous.status == "resolved")
+            || previous.status == "resolved"
+            || self.repaired_node_merger(node).is_some())
             .then_some(previous)
     }
 

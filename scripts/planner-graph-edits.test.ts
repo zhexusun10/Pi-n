@@ -2,6 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PlannerGraphEditQueue, plannerEdgeEdits, plannerNodeEdits } from "../src/lib/plannerGraphEdits.ts";
 
+import { applyPlannerGraphEditsToState } from "../src/services/plannerStream.ts";
+import { emptySnapshot } from "../src/types.ts";
+
+test("reasserting an existing node and edge preserves the candidate order", () => {
+  const nodes = ["a", "b", "c"].map(id => ({ id, task: id }));
+  const edges = [{ from: "a", to: "b", feedback: false }, { from: "b", to: "c", feedback: false }];
+  const graph = { originalGoal: "goal", nodes, edges };
+  const next = applyPlannerGraphEditsToState({ ...emptySnapshot, graph },
+    plannerNodeEdits({ nodes: [nodes[0]] }), plannerEdgeEdits({ edges: [edges[0]] }));
+  assert.deepEqual(next.graph, graph);
+});
+
 test("Planner previews match edit_graph collection preparation", () => {
   const node = { id: "worker", task: "Do the work" };
   for (const args of [
