@@ -876,6 +876,15 @@ impl Runtime {
         }) {
             return Err("Steer a running node directly; wait for running downstream nodes before rerunning this node".into());
         }
+        if self.state.mergers.iter().any(|merger| {
+            merger.status == "running"
+                && merger
+                    .node
+                    .strip_prefix("merge:")
+                    .is_some_and(|target| affected.contains(target))
+        }) {
+            return Err("Wait for running mergers in this branch before updating this node".into());
+        }
         let repository = resolve_repository(
             &self.root,
             self.state.config.as_ref().ok_or("Missing config")?,

@@ -169,7 +169,23 @@ impl Runtime {
                 .map(|execution| (execution.node.clone(), execution.id.clone()))
                 .collect()
         };
-        if !stopped.is_empty() {
+        let stopped_mergers: Vec<(String, String)> = if doomed.is_empty() {
+            Vec::new()
+        } else {
+            self.state
+                .mergers
+                .iter()
+                .filter(|merger| {
+                    merger.status == "running"
+                        && merger
+                            .node
+                            .strip_prefix("merge:")
+                            .is_some_and(|target| doomed.contains(target))
+                })
+                .map(|merger| (merger.node.clone(), merger.id.clone()))
+                .collect()
+        };
+        if !stopped.is_empty() || !stopped_mergers.is_empty() {
             for (node, execution_id) in &stopped {
                 eprintln!(
                     "[Pi^n] [Feedback] Stopping node '{node}': a queued <FEEDBACK> verdict invalidates its in-flight result",
@@ -179,6 +195,12 @@ impl Runtime {
                     node,
                     execution_id,
                 ))?;
+            }
+            for (merger_node, merger_id) in &stopped_mergers {
+                eprintln!(
+                    "[Pi^n] [Feedback] Stopping merger '{merger_node}': a queued <FEEDBACK> verdict invalidates its in-flight resolution",
+                );
+                crate::process_control::stop_merger(merger_id)?;
             }
             return Ok(());
         }
@@ -356,11 +378,18 @@ impl Runtime {
     }
 
     fn feedback_scope_has_running(&self, source: &str) -> bool {
-        self.feedback_scope(source).iter().any(|name| {
+        let scope = self.feedback_scope(source);
+        scope.iter().any(|name| {
             self.state
                 .nodes
                 .get(name)
                 .is_some_and(|state| state.status == "running")
+        }) || self.state.mergers.iter().any(|merger| {
+            merger.status == "running"
+                && merger
+                    .node
+                    .strip_prefix("merge:")
+                    .is_some_and(|target| scope.contains(target))
         })
     }
 

@@ -37,6 +37,77 @@ fn reviewed_execution_skips_failed_and_superseded_target_attempts() {
 }
 
 #[test]
+fn feedback_waits_for_and_stops_running_doomed_node_merger() {
+    let (_temp, _source, mut runtime) = configured(&["owner", "review", "sibling"], 1);
+    let owner = runtime.jobs().unwrap().remove(0);
+    execute(&mut runtime, &owner);
+    let jobs = runtime.jobs().unwrap();
+    let review = jobs.iter().find(|j| j.execution.node == "review").unwrap();
+    execute(&mut runtime, review);
+    let sibling = jobs.iter().find(|j| j.execution.node == "sibling").unwrap();
+    runtime
+        .finish(&sibling.execution, Err("Workspace composition blocked: conflict".into()))
+        .unwrap();
+    assert_eq!(runtime.state.nodes["sibling"].status, "blocked");
+    let merger_id = Uuid::new_v4().to_string();
+    let merger_owner = format!("{}:merger:{merger_id}", runtime.state.run_id);
+    let _reservation =
+        crate::process_control::OperationControl::reserve_merger(&merger_owner, &merger_id)
+            .unwrap();
+    let sibling_revision = runtime.state.nodes["sibling"].revision;
+    runtime
+        .emit(EventKind::MergerStarted {
+            execution: Execution {
+                id: merger_id.clone(),
+                node: "merge:sibling".into(),
+                revision: sibling_revision,
+                attempt: 1,
+                session_id: merger_id.clone(),
+                worktree: sibling.execution.worktree.clone(),
+                before: String::new(),
+                workspace_lineage: vec![],
+                after: None,
+                input: None,
+                result: None,
+                status: "running".into(),
+                output: String::new(),
+                output_bytes: 0,
+                pid: None,
+                started_at: now(),
+                completed_at: None,
+                metrics: None,
+            },
+        })
+        .unwrap();
+    assert!(runtime.feedback_source_busy("review"));
+    // drain_feedback must stop the doomed merge:sibling and defer invalidation until it settles.
+    runtime.drain_feedback().unwrap();
+    assert_eq!(runtime.state.pending_feedback.len(), 1);
+    assert_eq!(runtime.state.nodes["owner"].status, "completed");
+    assert!(
+        crate::process_control::with_owner(&merger_owner, || {
+            crate::process_control::check_current_owner_stop()
+        })
+        .is_err(),
+        "doomed node merger must be signalled to stop"
+    );
+    // Once merge:sibling settles, drain_feedback applies invalidation cleanly.
+    runtime
+        .emit(EventKind::MergerFailed {
+            execution_id: merger_id,
+            error: "stopped".into(),
+            output_bytes: 0,
+            metrics: None,
+        })
+        .unwrap();
+    assert!(!runtime.feedback_source_busy("review"));
+    runtime.drain_feedback().unwrap();
+    assert!(runtime.state.pending_feedback.is_empty());
+    assert_eq!(runtime.state.nodes["owner"].status, "dirty");
+    assert_eq!(runtime.state.nodes["sibling"].status, "dirty");
+}
+
+#[test]
 fn feedback_batch_survives_restart_before_and_after_atomic_application() {
     let (_temp, _source, mut runtime) = configured(&["owner", "review_one", "review_two"], 1);
     let owner = runtime.jobs().unwrap().remove(0);

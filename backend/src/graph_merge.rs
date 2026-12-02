@@ -128,7 +128,7 @@ fn finish_merge(
     exclusions: &[String],
     resolved: bool,
 ) -> Result<(), String> {
-    finish_merge_with_paths(repository, head, exclusions, resolved, &[])
+    finish_merge_with_paths(repository, head, exclusions, resolved, &[], None)
 }
 
 fn finish_merge_with_paths(
@@ -137,6 +137,7 @@ fn finish_merge_with_paths(
     exclusions: &[String],
     resolved: bool,
     check_paths: &[String],
+    before_head: Option<&str>,
 ) -> Result<(), String> {
     finish_merge_checked_paths(
         repository,
@@ -145,6 +146,7 @@ fn finish_merge_with_paths(
         resolved,
         ResolutionIndex::Collect,
         check_paths,
+        before_head,
     )
     .map_err(|error| error.to_string())
 }
@@ -156,7 +158,7 @@ fn finish_merge_checked(
     resolved: bool,
     index: ResolutionIndex,
 ) -> Result<(), ResolutionError> {
-    finish_merge_checked_paths(repository, head, exclusions, resolved, index, &[])
+    finish_merge_checked_paths(repository, head, exclusions, resolved, index, &[], None)
 }
 
 fn finish_merge_checked_paths(
@@ -166,6 +168,7 @@ fn finish_merge_checked_paths(
     resolved: bool,
     index: ResolutionIndex,
     check_paths: &[String],
+    before_head: Option<&str>,
 ) -> Result<(), ResolutionError> {
     if resolved {
         let unmerged = git(repository, &["diff", "--name-only", "--diff-filter=U"])?;
@@ -215,11 +218,19 @@ fn finish_merge_checked_paths(
                     git(repository, &["commit", "--amend", "--no-edit"])?;
                 }
             }
-            // A Merger that committed the merge itself must not bypass conflict
-            // marker validation. Check the committed merge against its first parent.
-            if git(repository, &["rev-parse", "--verify", "HEAD^1"]).is_ok() {
+            // A Merger that committed the merge itself (or stacked extra commits
+            // on top of a self-committed merge) must not bypass conflict marker
+            // validation. Diff against the pre-merge HEAD when available so a
+            // second commit cannot mask leftover markers in the merge commit.
+            let diff_base = before_head
+                .filter(|base| {
+                    !base.is_empty()
+                        && git(repository, &["merge-base", "--is-ancestor", base, "HEAD"]).is_ok()
+                })
+                .unwrap_or("HEAD^1");
+            if git(repository, &["rev-parse", "--verify", diff_base]).is_ok() {
                 if let Some(diagnostic) =
-                    workspace::check_committed_patch(repository, "HEAD^1", "HEAD", check_paths)?
+                    workspace::check_committed_patch(repository, diff_base, "HEAD", check_paths)?
                 {
                     return Err(ResolutionError::Repair(format!(
                         "Merge commit failed git diff --check:\n{diagnostic}"
@@ -360,11 +371,19 @@ fn compose_graph_scoped(
                 "An unrelated merge is in progress; finish it before retrying publication".into(),
             );
         }
+        let before_resolve = git(repository, &["rev-parse", "HEAD"]).ok();
         let conflict_paths = unmerged_paths(repository)?;
         if !conflict_paths.is_empty() {
             resolve()?;
         }
-        finish_merge_with_paths(repository, &head, exclusions, true, &conflict_paths)?;
+        finish_merge_with_paths(
+            repository,
+            &head,
+            exclusions,
+            true,
+            &conflict_paths,
+            before_resolve.as_deref(),
+        )?;
         let merged = git(repository, &["rev-parse", "HEAD"])?;
         if crate::workspace_view::has_record(source, &merged) {
             resolved_heads.push(merged);
@@ -390,6 +409,7 @@ fn compose_graph_scoped(
         }
         let mut resolved = false;
         let mut conflict_paths = Vec::new();
+        let before_resolve = git(repository, &["rev-parse", "HEAD"]).ok();
         if let Err(error) = workspace::merge_graph_head(repository, head) {
             conflict_paths = unmerged_paths(repository)?;
             if pending(repository).as_deref() != Some(head.as_str()) || conflict_paths.is_empty() {
@@ -398,7 +418,14 @@ fn compose_graph_scoped(
             resolve()?;
             resolved = true;
         }
-        finish_merge_with_paths(repository, head, exclusions, resolved, &conflict_paths)?;
+        finish_merge_with_paths(
+            repository,
+            head,
+            exclusions,
+            resolved,
+            &conflict_paths,
+            before_resolve.as_deref(),
+        )?;
         if resolved {
             let merged = git(repository, &["rev-parse", "HEAD"])?;
             if crate::workspace_view::has_record(source, &merged) {
@@ -570,7 +597,7 @@ pub(crate) fn resolve_with_merger_for_node_revision(
             attempt,
             session_id: id.clone(),
             worktree: repository.to_string_lossy().into(),
-            before: before_head,
+            before: before_head.clone(),
             workspace_lineage: vec![],
             after: None,
             input: None,
@@ -667,6 +694,7 @@ pub(crate) fn resolve_with_merger_for_node_revision(
                 true,
                 ResolutionIndex::Imported,
                 &conflict_paths,
+                Some(&before_head),
             )?;
             if crate::workspace_view::is_bound(repository) {
                 crate::workspace_view::seal_prepared_scoped(
@@ -886,6 +914,7 @@ pub(crate) fn continue_merger_for_node_scoped(
                     true,
                     ResolutionIndex::Imported,
                     &conflict_paths,
+                    (!execution.before.is_empty()).then_some(execution.before.as_str()),
                 )?;
                 if crate::workspace_view::is_bound(repository) {
                     crate::workspace_view::seal_prepared_scoped(
@@ -910,6 +939,27 @@ pub(crate) fn continue_merger_for_node_scoped(
                 }
                 Ok(())
             } else if crate::workspace_view::is_bound(repository) {
+                // If an earlier Merger failed after self-committing conflict
+                // markers (clearing MERGE_HEAD), validate the staged tree
+                // against the merge's pre-merge parent before snapshotting.
+                let check_base = if !execution.before.is_empty()
+                    && git(repository, &["rev-parse", "--verify", &format!("{}^2", execution.before)]).is_ok()
+                {
+                    Some(format!("{}^1", execution.before))
+                } else if git(repository, &["rev-parse", "--verify", "HEAD^2"]).is_ok() {
+                    Some("HEAD^1".to_string())
+                } else {
+                    None
+                };
+                if let Some(base) = check_base.as_deref() {
+                    if let Some(diagnostic) =
+                        workspace::check_staged_patch_against(repository, base, &[])?
+                    {
+                        return Err(ResolutionError::Repair(format!(
+                            "Merge commit failed git diff --check:\n{diagnostic}"
+                        )));
+                    }
+                }
                 workspace::snapshot_merger_scoped(
                     repository, Path::new(&config.repository), run_id, &execution.id, exclusions,
                 )
@@ -1404,7 +1454,48 @@ mod tests {
             true,
             super::ResolutionIndex::Collect,
             &conflict_paths,
+            None,
         )
         .expect("unrelated fixture markers and trailing whitespace must not reject merge");
+    }
+
+    #[test]
+    fn finish_merge_rejects_conflict_markers_masked_by_second_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        let git = |args: &[&str]| crate::workspace::git(repo, args).unwrap();
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("shared.txt"), "base\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        git(&["checkout", "-qb", "incoming"]);
+        std::fs::write(repo.join("shared.txt"), "incoming\n").unwrap();
+        git(&["commit", "-qam", "incoming"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "-"]);
+        std::fs::write(repo.join("shared.txt"), "main\n").unwrap();
+        git(&["commit", "-qam", "main"]);
+        let before_head = git(&["rev-parse", "HEAD"]);
+        assert!(crate::workspace::merge_graph_head(repo, &head).is_err());
+        let conflict_paths = super::unmerged_paths(repo).unwrap();
+        // Self-commit leftover conflict markers, then stack an unrelated commit
+        // so `HEAD^1..HEAD` no longer touches `shared.txt`.
+        git(&["add", "shared.txt"]);
+        git(&["commit", "--no-edit"]);
+        std::fs::write(repo.join("other.txt"), "distraction\n").unwrap();
+        git(&["add", "other.txt"]);
+        git(&["commit", "-qm", "unrelated follow-up"]);
+        let error = super::finish_merge_checked_paths(
+            repo,
+            &head,
+            &[],
+            true,
+            super::ResolutionIndex::Collect,
+            &conflict_paths,
+            Some(&before_head),
+        )
+        .unwrap_err();
+        assert!(matches!(error, super::ResolutionError::Repair(_)));
+        assert!(error.to_string().contains("diff --check"), "{error}");
     }
 }

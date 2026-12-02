@@ -746,7 +746,7 @@ pub(super) fn control_with_request_id(
                 let Some(target) = runtime.state.nodes.get(target_name) else {
                     return Err("Target node no longer exists in this graph".into());
                 };
-                if matches!(target.status.as_str(), "completed" | "running") {
+                if !matches!(target.status.as_str(), "failed" | "blocked") {
                     return Err(
                         "Target node no longer needs merge repair; its merge is already resolved or running"
                             .into(),
@@ -900,7 +900,7 @@ pub(super) fn control_with_request_id(
                 let Some(target) = runtime.state.nodes.get(target_name) else {
                     return Err("Target node no longer exists in this graph".into());
                 };
-                if matches!(target.status.as_str(), "completed" | "running") {
+                if !matches!(target.status.as_str(), "failed" | "blocked") {
                     return Err(
                         "Target node no longer needs merge repair; its merge is already resolved or running"
                             .into(),

@@ -164,6 +164,20 @@ pub(super) fn drive(service: Arc<Service>) {
                         thread::sleep(std::time::Duration::from_millis(50));
                         continue;
                     }
+                    // A briefly rejected Planner turn can flip `service.planning`
+                    // between the spawn check above and this exit check. Never
+                    // leave a durable `publishing` phase without a worker.
+                    if !publication_in_flight
+                        && service
+                            .runtime
+                            .lock()
+                            .map_err(|e| e.to_string())?
+                            .state
+                            .phase
+                            == "publishing"
+                    {
+                        continue;
+                    }
                     // Every batch has drained and delivered before settlement.
                     // Review is run-level, never an intermediate handoff step.
                     let env_prune_plan = {
@@ -438,11 +452,12 @@ pub(super) fn drive(service: Arc<Service>) {
             .map(|runtime| {
                 runtime.state.approved
                     && !runtime.state.paused
-                    // A completed result can accept a source follow-up while
-                    // this driver is joining its output writer. That wakeup
-                    // must restart scheduling after teardown too.
-                    && matches!(runtime.state.phase.as_str(), "running" | "followup")
-                    && !runtime.active()
+                    // A completed result can accept a source follow-up (or a
+                    // durable publication can be pending) while this driver is
+                    // joining its output writer. Restart scheduling after teardown.
+                    && (runtime.state.phase == "publishing"
+                        || (matches!(runtime.state.phase.as_str(), "running" | "followup")
+                            && !runtime.active()))
             })
             .unwrap_or(false);
         if resume {

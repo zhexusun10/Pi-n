@@ -310,6 +310,48 @@ fn continue_merger_rejects_while_planning_and_rejects_settled_or_superseded_publ
             .unwrap_err()
             .contains("newer merger attempt")
     );
+
+    // 4. Invalidated (dirty/waiting) node no longer accepts stale merge:<node> continuation,
+    //    and a running merge:<node> blocks node invalidation in the same branch.
+    let (_temp2, service2, run2, prev2, _source2) = setup("merge:task");
+    {
+        let mut runtime = service2.runtime.lock().unwrap();
+        runtime.state.nodes.get_mut("task").unwrap().status = "dirty".into();
+    }
+    assert!(
+        continue_with(&service2, &run2, &prev2, "stale dirty repair".into())
+            .unwrap_err()
+            .contains("no longer needs merge repair")
+    );
+    {
+        let mut runtime = service2.runtime.lock().unwrap();
+        runtime.state.nodes.get_mut("task").unwrap().status = "completed".into();
+        runtime.state.mergers[0].status = "running".into();
+        runtime.state.executions.push(Execution {
+            id: Uuid::new_v4().to_string(),
+            node: "task".into(),
+            revision: 1,
+            attempt: 1,
+            session_id: Uuid::new_v4().to_string(),
+            worktree: prev2.worktree.clone(),
+            before: String::new(),
+            workspace_lineage: vec![],
+            after: Some("h1".into()),
+            input: None,
+            result: None,
+            status: "completed".into(),
+            output: String::new(),
+            output_bytes: 0,
+            pid: None,
+            started_at: now(),
+            completed_at: Some(now()),
+            metrics: None,
+        });
+        assert!(runtime
+            .intervene("task", "concurrent edit")
+            .unwrap_err()
+            .contains("running mergers"));
+    }
 }
 
 #[test]

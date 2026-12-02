@@ -2803,6 +2803,27 @@ pub(crate) fn check_staged_patch(cwd: &Path, paths: &[String]) -> Result<Option<
     run_patch_check(cwd, &args)
 }
 
+pub(crate) fn check_staged_patch_against(
+    cwd: &Path,
+    base: &str,
+    paths: &[String],
+) -> Result<Option<String>, String> {
+    let mut args = vec![
+        "-c",
+        CONFLICT_MARKER_ONLY_WHITESPACE,
+        "--literal-pathspecs",
+        "diff",
+        "--cached",
+        "--check",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    run_patch_check(cwd, &args)
+}
+
 pub(crate) fn check_committed_patch(
     cwd: &Path,
     base: &str,
