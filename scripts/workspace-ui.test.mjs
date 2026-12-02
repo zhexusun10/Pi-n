@@ -479,7 +479,7 @@ test("workspace removal commits backend deletion before pruning indexes and surv
       await page.locator(".project-workspace-item", { hasText: name }).click({ button: "right" });
       await page.locator(".context-menu-item.danger").click();
       const dialog = page.getByRole("alertdialog");
-      await dialog.getByText(/All conversations, logs, and private caches/).waitFor();
+      await dialog.getByText(/All session logs and caches/).waitFor();
       await dialog.getByRole("button", { name: "Remove workspace", exact: true }).click();
     };
     await remove("Alpha");

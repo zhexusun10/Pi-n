@@ -884,3 +884,47 @@ test("parseTranscriptChunkLines drops oversized truncated JSONL event fragments 
   assert.equal(currentItems[0].content, "Clean reply");
 });
 
+test("parseTranscriptChunkLines preserves argsOmitted when toolcall_start precedes an empty compacted tool_execution_start", () => {
+  const lines = [
+    JSON.stringify({
+      type: "message_update",
+      assistantMessageEvent: {
+        type: "toolcall_start",
+        contentIndex: 0,
+        partial: { content: [{ type: "toolCall", id: "ws-1", name: "web_search" }] },
+      },
+    }),
+    JSON.stringify({
+      type: "tool_execution_start",
+      toolCallId: "ws-1",
+      toolName: "web_search",
+      args: {},
+      piNBodyOmitted: true,
+      piNRawRange: [100, 320],
+    }),
+    JSON.stringify({
+      type: "tool_execution_end",
+      toolCallId: "ws-1",
+      toolName: "web_search",
+      isError: false,
+      piNBodyOmitted: true,
+      piNRawRange: [320, 900],
+    }),
+  ];
+  const state: ParseTranscriptChunkState = {
+    source: "main",
+    byteOffset: 0,
+    assistantStartIndex: 0,
+    inTagThinking: false,
+    inFinalResponse: false,
+    finalResponseSuppressed: false,
+    compacting: false,
+  };
+  const { currentItems } = parseTranscriptChunkLines(lines, [], new Map(), state, { leadingFragment: false });
+  assert.equal(currentItems.length, 1);
+  assert.equal(currentItems[0].argsOmitted, true);
+  assert.equal(currentItems[0].resultOmitted, true);
+  assert.equal(currentItems[0].bodyOmitted, true);
+  assert.deepEqual(collectHydrationRanges(currentItems), [[100, 320], [320, 900]]);
+});
+

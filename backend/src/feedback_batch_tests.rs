@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn reviewed_execution_skips_failed_and_superseded_target_attempts() {
+    let (_temp, _source, mut runtime) = configured(&["owner", "review"], 1);
+    let make_exec = |id: &str, node: &str, status: &str| Execution {
+        id: id.into(),
+        node: node.into(),
+        revision: 1,
+        attempt: 1,
+        session_id: id.into(),
+        worktree: "/private".into(),
+        before: "base".into(),
+        workspace_lineage: vec![],
+        after: (status == "completed").then(|| format!("head-{id}")),
+        input: None,
+        result: None,
+        status: status.into(),
+        output: String::new(),
+        output_bytes: 0,
+        pid: None,
+        started_at: 1,
+        completed_at: Some(2),
+        metrics: None,
+    };
+    runtime.state.executions.push(make_exec("owner-superseded", "owner", "completed"));
+    runtime.state.superseded_execution_ids.push("owner-superseded".into());
+    runtime.state.executions.push(make_exec("owner-ok", "owner", "completed"));
+    runtime.state.executions.push(make_exec("owner-failed", "owner", "failed"));
+    runtime.state.executions.push(make_exec("review-1", "review", "running"));
+    assert_eq!(
+        runtime
+            .reviewed_execution("review-1", "owner")
+            .map(|e| e.id.as_str()),
+        Some("owner-ok")
+    );
+}
+
+#[test]
 fn feedback_batch_survives_restart_before_and_after_atomic_application() {
     let (_temp, _source, mut runtime) = configured(&["owner", "review_one", "review_two"], 1);
     let owner = runtime.jobs().unwrap().remove(0);

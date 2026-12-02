@@ -2782,8 +2782,15 @@ fn run_patch_check(cwd: &Path, args: &[&str]) -> Result<Option<String>, String> 
     }
 }
 
+// Disable whitespace heuristics so `--check` validates conflict markers without
+// falsely rejecting Markdown two-space line breaks, EOF blank lines, or CRLF.
+const CONFLICT_MARKER_ONLY_WHITESPACE: &str =
+    "core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,-indent-with-non-tab,-tab-in-indent,-cr-at-eol";
+
 pub(crate) fn check_staged_patch(cwd: &Path, paths: &[String]) -> Result<Option<String>, String> {
     let mut args = vec![
+        "-c",
+        CONFLICT_MARKER_ONLY_WHITESPACE,
         "--literal-pathspecs",
         "diff",
         "--cached",
@@ -2800,20 +2807,22 @@ pub(crate) fn check_committed_patch(
     cwd: &Path,
     base: &str,
     head: &str,
+    paths: &[String],
 ) -> Result<Option<String>, String> {
-    run_patch_check(
-        cwd,
-        &[
-            "--literal-pathspecs",
-            "diff",
-            "--check",
-            "--no-ext-diff",
-            "--no-textconv",
-            base,
-            head,
-            "--",
-        ],
-    )
+    let mut args = vec![
+        "-c",
+        CONFLICT_MARKER_ONLY_WHITESPACE,
+        "--literal-pathspecs",
+        "diff",
+        "--check",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        head,
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    run_patch_check(cwd, &args)
 }
 
 #[cfg(test)]

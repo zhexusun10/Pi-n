@@ -153,7 +153,7 @@ export const en: Record<string, string> = {
   "{0}\n\n补充规划要求：\n{1}": "{0}\n\nAdditional planning requirements:\n{1}",
   "移除工作区": "Remove workspace",
   "确定从工作区列表中移除「{0}」吗？": "Remove \"{0}\" from the workspace list?",
-  "路径: {0}\n将删除此工作区的所有会话、日志和专属缓存，不会删除源项目代码文件。": "Path: {0}\nAll conversations, logs, and private caches for this workspace will be deleted. Source project code files will not be deleted.",
+  "路径: {0}\n将删除此工作区的所有会话日志及缓存，不会删除源项目文件。": "Path: {0}\nAll session logs and caches for this workspace will be deleted. Source project files will not be deleted.",
   "工作区仍有正在进行的任务，请先停止并等待结束。": "This workspace still has active tasks. Stop them and wait for them to finish first.",
   "删除 Conversation": "Delete Conversation",
   "确定删除对话「{0}」吗？": "Delete conversation \"{0}\"?",

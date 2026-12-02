@@ -270,6 +270,49 @@ fn retry_publication_rejects_concurrent_running_merger_and_stale_node_merger_is_
 }
 
 #[test]
+fn continue_merger_rejects_while_planning_and_rejects_settled_or_superseded_publication_merger() {
+    let (_temp, service, run, previous, _source) = setup("merger");
+    // 1. Concurrent Planner turn blocks continue_merger.
+    service.planning.store(true, Ordering::SeqCst);
+    assert!(
+        continue_with(&service, &run, &previous, "while planning".into())
+            .unwrap_err()
+            .contains("Wait for planning to finish")
+    );
+    service.planning.store(false, Ordering::SeqCst);
+
+    // 2. A completed intermediate publication Merger (no completed `publication`) is rejected.
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        runtime.state.mergers[0].status = "completed".into();
+        runtime.state.publication = None;
+        runtime.state.phase = "running".into();
+    }
+    assert!(
+        continue_with(&service, &run, &previous, "stale handoff".into())
+            .unwrap_err()
+            .contains("already settled")
+    );
+
+    // 3. A superseded publication Merger attempt is rejected once a newer attempt exists.
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        runtime.state.phase = "publication_failed".into();
+        runtime.state.mergers[0].status = "failed".into();
+        let mut newer = previous.clone();
+        newer.id = Uuid::new_v4().to_string();
+        newer.attempt = previous.attempt + 1;
+        newer.status = "failed".into();
+        runtime.state.mergers.push(newer);
+    }
+    assert!(
+        continue_with(&service, &run, &previous, "old attempt".into())
+            .unwrap_err()
+            .contains("newer merger attempt")
+    );
+}
+
+#[test]
 fn merger_continuation_worker_start_failure_is_terminal_after_restart() {
     let (_temp, service, run, previous, _source) =
         setup_with_command("merge:task", "pi-n-nonexistent-fixture-process");

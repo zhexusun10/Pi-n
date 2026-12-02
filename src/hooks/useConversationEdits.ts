@@ -170,7 +170,7 @@ export function useConversationEdits({
           return false;
         }
         const running = targetMerger.status === "running";
-        if (!running && targetMerger.node !== "merger" && targetMerger.status !== "failed") {
+        if (!running && targetMerger.status !== "failed") {
           setError(t("merger 已结束，只能查看执行记录"));
           return false;
         }
@@ -425,7 +425,7 @@ export function useConversationEdits({
         return false;
       }
       const running = targetMerger.status === "running";
-      if (!running && targetMerger.node !== "merger" && targetMerger.status !== "failed") {
+      if (!running && targetMerger.status !== "failed") {
         setError(t("merger 已结束，只能查看执行记录"));
         cancelEdit();
         return false;

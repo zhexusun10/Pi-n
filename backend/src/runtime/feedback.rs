@@ -73,7 +73,12 @@ impl Runtime {
         self.state.executions[..index]
             .iter()
             .rev()
-            .find(|execution| execution.node == target && execution.completed_at.is_some())
+            .find(|execution| {
+                execution.node == target
+                    && execution.status == "completed"
+                    && execution.completed_at.is_some()
+                    && !self.state.superseded_execution_ids.contains(&execution.id)
+            })
     }
 
     pub(super) fn feedback_request_is_current(&self, pending: &PendingFeedback) -> bool {

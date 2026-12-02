@@ -372,6 +372,14 @@ fn compact_args_for(args: Option<&Value>, projection: TranscriptProjection) -> (
             out.insert("query".into(), Value::String(compact));
         }
     }
+    if let Some(objective) = map.get("objective").and_then(Value::as_str) {
+        kept_keys += 1;
+        let (compact, cut) = truncate_inline(objective, MAX_COMPACT_ARG_CHARS);
+        omitted |= cut;
+        if !compact.is_empty() {
+            out.insert("objective".into(), Value::String(compact));
+        }
+    }
     if let Some(url) = map.get("url").and_then(Value::as_str) {
         kept_keys += 1;
         let trimmed = url.trim();
@@ -2278,5 +2286,38 @@ mod tests {
         assert!(!compacted.contains("DROP_ME"));
         assert!(compacted.contains(r#""cache_warm""#));
         assert!(!compacted.contains(r#""customType""#));
+    }
+
+    #[test]
+    fn summary_projection_keeps_parallel_web_search_objective_and_marks_omitted() {
+        let start = serde_json::to_string(&json!({
+            "type": "tool_execution_start",
+            "toolCallId": "ws-parallel",
+            "toolName": "web_search",
+            "args": {
+                "objective": "Find official Rust tokio runtime documentation",
+                "search_queries": ["tokio runtime docs", "tokio::runtime::Runtime"]
+            }
+        }))
+        .unwrap();
+        let raw = format!("{start}\n");
+        let compacted = compact_transcript_chunk(&raw, 0, false);
+        let parsed: Value = serde_json::from_str(compacted.trim()).unwrap();
+        assert_eq!(
+            parsed["args"]["objective"],
+            Value::String("Find official Rust tokio runtime documentation".into())
+        );
+        assert!(parsed["args"].get("search_queries").is_none());
+        assert_eq!(parsed["piNBodyOmitted"], Value::Bool(true));
+        let range = parsed["piNRawRange"].as_array().unwrap();
+        assert_eq!(range[0].as_u64().unwrap(), 0);
+        assert_eq!(range[1].as_u64().unwrap(), raw.len() as u64);
+
+        let hydrated = hydrate_raw_slice(&raw, 0);
+        let hydrated_parsed: Value = serde_json::from_str(hydrated.trim()).unwrap();
+        assert_eq!(
+            hydrated_parsed["args"]["search_queries"],
+            json!(["tokio runtime docs", "tokio::runtime::Runtime"])
+        );
     }
 }

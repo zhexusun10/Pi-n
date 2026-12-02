@@ -137,7 +137,9 @@ export function parseTranscriptChunkLines(
       const existingInTail = tailItems.find(item => item.type === "tool_call" && item.toolCallId === toolCallId);
       if (existingInTail) {
         const hasArgs = Object.keys(args).length > 0;
-        const argsOmitted = hasArgs ? (nextArgsOmitted ?? existingInTail.argsOmitted) : existingInTail.argsOmitted;
+        const argsOmitted = nextArgsOmitted === true
+          ? true
+          : (hasArgs ? (nextArgsOmitted ?? existingInTail.argsOmitted) : existingInTail.argsOmitted);
         const rawArgsRange = nextRawArgsRange ?? existingInTail.rawArgsRange;
         const bodyOmitted = Boolean(argsOmitted || existingInTail.resultOmitted);
         const updated = {
@@ -151,7 +153,7 @@ export function parseTranscriptChunkLines(
           ...(options.executionId ? { executionId: options.executionId } : {}),
           ...(rawArgsRange ? { rawArgsRange } : {}),
           ...(argsOmitted ? { argsOmitted: true } : { argsOmitted: undefined }),
-          ...(bodyOmitted ? { bodyOmitted: true } : {}),
+          ...(bodyOmitted ? { bodyOmitted: true } : { bodyOmitted: undefined }),
         };
         tailItems[tailItems.indexOf(existingInTail)] = updated;
         if (updated.status === "running") pendingTools.set(toolCallId, updated);
@@ -163,9 +165,11 @@ export function parseTranscriptChunkLines(
     const existing = existingIndex >= 0 ? currentItems[existingIndex] : undefined;
     const nextPhase = laterToolPhase(existing?.toolPhase, phase);
     const hasArgs = Object.keys(args).length > 0;
-    const argsOmitted = existing
-      ? (hasArgs ? (nextArgsOmitted ?? existing.argsOmitted) : existing.argsOmitted)
-      : nextArgsOmitted;
+    const argsOmitted = nextArgsOmitted === true
+      ? true
+      : existing
+        ? (hasArgs ? (nextArgsOmitted ?? existing.argsOmitted) : existing.argsOmitted)
+        : nextArgsOmitted;
     const rawArgsRange = nextRawArgsRange ?? existing?.rawArgsRange;
     const bodyOmitted = Boolean(argsOmitted || existing?.resultOmitted);
     const item = existing
@@ -178,7 +182,7 @@ export function parseTranscriptChunkLines(
           ...(options.executionId ? { executionId: options.executionId } : {}),
           ...(rawArgsRange ? { rawArgsRange } : {}),
           ...(argsOmitted ? { argsOmitted: true } : { argsOmitted: undefined }),
-          ...(bodyOmitted ? { bodyOmitted: true } : {}) }
+          ...(bodyOmitted ? { bodyOmitted: true } : { bodyOmitted: undefined }) }
       : {
           id: toolCallId || rowId("tool"),
           type: "tool_call" as const, toolName, toolCallId: toolCallId || undefined, toolContentIndex: contentIndex,

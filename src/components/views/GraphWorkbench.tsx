@@ -347,6 +347,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     ? selectedPublicationMerger
     : (isNodeMergerSelected ? selectedNodeMerger : undefined);
   const selectedMergerRunning = selectedMerger?.status === "running";
+  const completedMergerReadOnly = selectedMerger?.status === "completed";
   const onEditMessageSubmitRef = useRef(onEditMessageSubmit);
   onEditMessageSubmitRef.current = onEditMessageSubmit;
   const currentRunIdRef = useRef(state.runId);
@@ -372,7 +373,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
       userTurnOffset,
     }, replacement);
   }, []);
-  const canEditInlineSteer = Boolean(onEditMessageSubmit) && !locked;
+  const canEditInlineSteer = Boolean(onEditMessageSubmit) && !locked && !completedMergerReadOnly;
   const { steeredEventsByExecution, stoppedIds } = useMemo(() => {
     const steeredEventsByExecution = new Map<string, GraphEvent[]>();
     const stoppedIds = new Set<string>();
@@ -414,7 +415,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
         editing={editingMessage?.id === steer.id}
         draft={editPrefillText ?? ""}
         onDraftChange={onEditPrefillTextChange ?? (() => { })}
-        onEdit={onEditMessage && (selectedMerger || steer.delivery !== "node_messaged") &&
+        onEdit={onEditMessage && !completedMergerReadOnly && (selectedMerger || steer.delivery !== "node_messaged") &&
           // A queued turn is not in Pi's tree yet. Pause returns unread text to
           // the composer; only consumed turns can use historical branching.
           !([...state.executions, ...(state.mergers ?? [])].some(exec =>
@@ -485,8 +486,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     : isNodeMergerSelected
       ? t("merger · {0}", nodeMergerTarget)
       : (selectedNode?.id ?? "");
-  const selectedMergerContinuable = !!selectedMerger && !selectedMergerRunning &&
-    (selectedMerger.node === "merger" || selectedMerger.status === "failed");
+  const selectedMergerContinuable = !!selectedMerger && selectedMerger.status === "failed";
   const nodeMessages = useMemo(() => {
     if (!selectedNode) return [];
     const mergerConversation = !!selectedMerger;
@@ -975,7 +975,6 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     (state.approved && state.phase === "running" && serialNodeState?.status === "waiting")
   );
   const isMainViewWorking = routeType === "serial" ? (isPlanning || isSerialAwaitingStart || isSerialWorking) : isPlanning;
-  const completedMergerReadOnly = selectedMerger?.status === "completed";
   // A disabled composer keeps an empty placeholder; an idle one invites typing.
   const nodeComposerDisabled = locked || !!editingMessage || !state.approved || completedMergerReadOnly ||
     (!!selectedMerger && !selectedMergerRunning && !selectedMergerContinuable);
@@ -1428,7 +1427,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
                             editing={editingMessage?.id === turn.userMessage.id}
                             draft={editPrefillText ?? ""}
                             onDraftChange={onEditPrefillTextChange ?? (() => { })}
-                            onEdit={onEditMessage && (selectedMerger || turn.userMessage.delivery !== "node_messaged")
+                            onEdit={onEditMessage && !completedMergerReadOnly && (selectedMerger || turn.userMessage.delivery !== "node_messaged")
                               ? () => { setEditingTaskNode(""); onEditMessage(turn.userMessage!) }
                               : undefined}
                             onCancel={() => onCancelEditMessage?.()}

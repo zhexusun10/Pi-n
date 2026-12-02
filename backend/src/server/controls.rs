@@ -699,9 +699,18 @@ pub(super) fn control_with_request_id(
         if instruction.trim().is_empty() {
             return Err("Enter a message for the merger".into());
         }
+        if service.planning.load(Ordering::SeqCst) {
+            return Err("Wait for planning to finish".into());
+        }
         let execution_id = execution_id.ok_or("Missing merger execution identity")?;
         let (previous, config, exclusions, session_dir, target_worktree, source_direct) = {
             let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+            if service.planning.load(Ordering::SeqCst) {
+                return Err("Wait for planning to finish".into());
+            }
+            if runtime.result_writer_active() {
+                return Err("Wait for the published result to finish before messaging the merger".into());
+            }
             if run_id.as_deref() != Some(runtime.state.run_id.as_str()) {
                 return Err("Run changed while messaging the merger".into());
             }
@@ -723,6 +732,16 @@ pub(super) fn control_with_request_id(
                     "Only failed node mergers can be re-run with a follow-up message".into(),
                 );
             }
+            if runtime
+                .state
+                .mergers
+                .iter()
+                .rev()
+                .find(|m| m.node == previous.node)
+                .is_some_and(|latest| latest.id != previous.id)
+            {
+                return Err("A newer merger attempt already exists for this node".into());
+            }
             if let Some(target_name) = previous.node.strip_prefix("merge:") {
                 let Some(target) = runtime.state.nodes.get(target_name) else {
                     return Err("Target node no longer exists in this graph".into());
@@ -732,16 +751,6 @@ pub(super) fn control_with_request_id(
                         "Target node no longer needs merge repair; its merge is already resolved or running"
                             .into(),
                     );
-                }
-                if runtime
-                    .state
-                    .mergers
-                    .iter()
-                    .rev()
-                    .find(|m| m.node == previous.node)
-                    .is_some_and(|latest| latest.id != previous.id)
-                {
-                    return Err("A newer merger attempt already exists for this node".into());
                 }
             }
             // The publication writer/materializer owns the source directory
@@ -758,6 +767,19 @@ pub(super) fn control_with_request_id(
                     .publication
                     .as_ref()
                     .is_some_and(|publication| publication.status == "completed");
+            // A completed intermediate batch-handoff Merger (or one superseded by
+            // a later revision that cleared `publication`) must not re-open its
+            // stale private publication checkout.
+            if previous.node == "merger"
+                && previous.status == "completed"
+                && !source_direct
+                && runtime.state.phase != "publication_failed"
+            {
+                return Err(
+                    "This publication merger has already settled and can no longer be continued"
+                        .into(),
+                );
+            }
             let target_worktree = if source_direct {
                 config.repository.clone()
             } else {
@@ -824,8 +846,24 @@ pub(super) fn control_with_request_id(
         let run_id = run_id.ok_or("Missing run identity")?;
         let (merger_owner, reservation) = {
             let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+            if service.planning.load(Ordering::SeqCst) {
+                return Err("Wait for planning to finish".into());
+            }
+            if runtime.result_writer_active() {
+                return Err("Wait for the published result to finish before messaging the merger".into());
+            }
             if runtime.state.run_id != run_id {
                 return Err("Run changed while messaging the merger".into());
+            }
+            if runtime
+                .state
+                .mergers
+                .iter()
+                .rev()
+                .find(|m| m.node == previous.node)
+                .is_some_and(|latest| latest.id != previous.id)
+            {
+                return Err("A newer merger attempt already exists for this node".into());
             }
             // Re-check under the Run lock: publication may have started and a
             // scheduled execution may have claimed the workspace meanwhile.
@@ -833,6 +871,25 @@ pub(super) fn control_with_request_id(
                 && matches!(runtime.state.phase.as_str(), "publishing" | "merging")
             {
                 return Err("Wait for publication to finish before messaging the merger".into());
+            }
+            let now_source_direct = previous.node == "merger"
+                && runtime
+                    .state
+                    .publication
+                    .as_ref()
+                    .is_some_and(|publication| publication.status == "completed");
+            if now_source_direct != source_direct {
+                return Err("Publication state changed while messaging the merger".into());
+            }
+            if previous.node == "merger"
+                && previous.status == "completed"
+                && !now_source_direct
+                && runtime.state.phase != "publication_failed"
+            {
+                return Err(
+                    "This publication merger has already settled and can no longer be continued"
+                        .into(),
+                );
             }
             if runtime.path_is_running(std::path::Path::new(&target_worktree)) {
                 return Err("This workspace is currently in use; wait for it to finish".into());

@@ -118,6 +118,61 @@ fn handoff_merger_query(state: &Snapshot) -> Option<String> {
         (!feedback.accepted && heads.contains(feedback.source_head.as_str()))
             .then_some(feedback.to.as_str())
     }));
+    // `drain_feedback()` settles `pending_feedback` into `FeedbackResolved` +
+    // `Invalidated` before `prepare_execution_batch()` emits `PublicationStarted`.
+    // Recover only `applied` feedback repair targets (never `accepted`/`exhausted`).
+    let applied_feedback_ids: BTreeSet<&str> = state
+        .events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::FeedbackResolved {
+                execution_id,
+                disposition,
+            } if disposition == "applied" => Some(execution_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !applied_feedback_ids.is_empty() {
+        let mut matched_by_event = BTreeSet::new();
+        for event in &state.events {
+            if let EventKind::FeedbackQueued { feedback } = &event.kind {
+                if applied_feedback_ids.contains(feedback.execution_id.as_str()) {
+                    matched_by_event.insert(feedback.execution_id.as_str());
+                    if !feedback.accepted
+                        && heads.contains(feedback.source_head.as_str())
+                        && state
+                            .nodes
+                            .get(&feedback.to)
+                            .is_none_or(|node| node.status != "completed")
+                    {
+                        targets.insert(feedback.to.as_str());
+                    }
+                }
+            }
+        }
+        // Fallback for direct `apply_feedback` calls without a prior `FeedbackQueued`.
+        for execution in &state.executions {
+            if execution.status == "completed"
+                && !state.superseded_execution_ids.contains(&execution.id)
+                && applied_feedback_ids.contains(execution.id.as_str())
+                && !matched_by_event.contains(execution.id.as_str())
+                && execution
+                    .after
+                    .as_deref()
+                    .is_some_and(|head| heads.contains(head))
+            {
+                targets.extend(state.graph.edges.iter().filter_map(|edge| {
+                    (edge.feedback
+                        && edge.from == execution.node
+                        && state
+                            .nodes
+                            .get(&edge.to)
+                            .is_none_or(|node| node.status != "completed"))
+                    .then_some(edge.to.as_str())
+                }));
+            }
+        }
+    }
     let tasks: Vec<_> = state
         .graph
         .nodes
@@ -507,6 +562,59 @@ mod tests {
         });
         let query = merger_query(&snapshot);
         assert!(query.contains("Node left:\nImplement the left branch"));
+        assert!(!query.contains("Refactor login"));
+        assert!(!query.contains("A global user follow-up"));
+    }
+
+    #[test]
+    fn handoff_merger_objective_includes_applied_feedback_target_after_drain() {
+        let mut snapshot = handoff_state();
+        snapshot.graph.edges.push(Edge {
+            from: "right".into(),
+            to: "left".into(),
+            feedback: true,
+        });
+        for node in snapshot.nodes.values_mut() {
+            node.status = "completed".into();
+        }
+        // Simulate real `drain_feedback()` + `Invalidated` before `PublicationStarted`:
+        // `pending_feedback` is already empty, while `left` and `right` are `dirty`.
+        snapshot.nodes.get_mut("left").unwrap().status = "dirty".into();
+        snapshot.nodes.get_mut("right").unwrap().status = "dirty".into();
+        snapshot.nodes.get_mut("right").unwrap().head = None;
+        snapshot.publication.as_mut().unwrap().heads = vec!["head-right".into()];
+        let next_seq = snapshot.events.len() as i64 + 1;
+        snapshot.events.push(Event {
+            sequence: next_seq,
+            timestamp: 0,
+            kind: EventKind::FeedbackQueued {
+                feedback: PendingFeedback {
+                    execution_id: "review".into(),
+                    from: "right".into(),
+                    to: "left".into(),
+                    source_head: "head-right".into(),
+                    target_head: Some("head-left".into()),
+                    target_revision: 1,
+                    target_execution_id: Some("left-execution".into()),
+                    accepted: false,
+                    output_offset: 0,
+                    output_bytes: 0,
+                },
+            },
+        });
+        snapshot.events.push(Event {
+            sequence: next_seq + 1,
+            timestamp: 0,
+            kind: EventKind::FeedbackResolved {
+                execution_id: "review".into(),
+                disposition: "applied".into(),
+            },
+        });
+        let query = merger_query(&snapshot);
+        assert!(
+            query.contains("Node left:\nImplement the left branch"),
+            "applied feedback repair target must remain in Merger objective after drain: {query}"
+        );
         assert!(!query.contains("Refactor login"));
         assert!(!query.contains("A global user follow-up"));
     }

@@ -752,9 +752,8 @@ export default function App() {
 
     if (selectedMerger) {
       const running = selectedMerger.status === "running";
-      // A settled publication merger still accepts follow-ups; a settled
-      // node-composition merger is read-only history unless it failed.
-      if (!running && selectedMerger.node !== "merger" && selectedMerger.status !== "failed") {
+      // Completed mergers are read-only history; only running or failed mergers accept input.
+      if (!running && selectedMerger.status !== "failed") {
         setError(t("merger 已结束，只能查看执行记录"));
         return false;
       }
@@ -1254,7 +1253,7 @@ export default function App() {
     setConfirmModal({
       title: t("移除工作区"),
       message: t("确定从工作区列表中移除「{0}」吗？", project.name),
-      detail: t("路径: {0}\n将删除此工作区的所有会话、日志和专属缓存，不会删除源项目代码文件。", project.path),
+      detail: t("路径: {0}\n将删除此工作区的所有会话日志及缓存，不会删除源项目文件。", project.path),
       confirmText: t("移除工作区"),
       danger: true,
       onConfirm: () => run(async () => {

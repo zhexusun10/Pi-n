@@ -7,11 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-03
+
+### Changed
+
+- Update the workspace removal confirmation detail text to clarify that all session logs and caches for the workspace will be deleted while source project files remain untouched (`src/App.tsx`, `src/i18n/en.ts`, `scripts/workspace-ui.test.mjs`).
+
 ### Fixed
 
+- Fix Graph mode publication, merge, and feedback edge cases: recover applied feedback repair targets in `handoff_merger_query` after `drain_feedback()` clears `pending_feedback` (`backend/src/publication_driver.rs`), amend staged repairs into a self-committed or post-commit merge in `finish_merge_checked` while restricting `git diff --check` to conflict markers on conflicted paths so trailing whitespace or unrelated fixture files do not falsely reject merges (`backend/src/graph_merge.rs`, `backend/src/workspace.rs`), guard `continue_merger` against concurrent Planner/result writers, publication-state TOCTOU races, superseded publication Merger attempts, and already-settled intermediate handoff Mergers while enforcing read-only edit and submit guards on completed Mergers in the UI (`backend/src/server/controls.rs`, `src/App.tsx`, `src/components/views/GraphWorkbench.tsx`, `src/hooks/useConversationEdits.ts`), and skip failed/superseded target executions in `reviewed_execution` (`backend/src/runtime/feedback.rs`).
+- Fix `web_search` (and other tools whose compact summary arguments are stripped to `{}`) showing only the result without arguments when expanded: preserve `objective` in compact transcript projections (`backend/src/compact_transcript.rs`), and retain `argsOmitted` in `addToolCall` when a compacted event with `piNBodyOmitted: true` and empty `args` follows an earlier `toolcall_start` so expanding the card hydrates both arguments and result (`src/services/transcriptParser.ts`, `scripts/transcript-window.test.ts`).
 - Preserve Graph node order on Planner task updates, so reasserting a node does not reopen a completed graph as a revision. Live previews also preserve unchanged edge order.
 - Start provisional conversations without the preceding Run’s attempts, publication or Planner history, and preserve the Run’s post-task review and Planner write-tool settings when saving Graph IR draft edits.
-
 - Serialize all Node acceptance files in `test:prewarm` with `--test-concurrency=1` (matching Rust prewarm's `--test-threads=1`) so heavy multi-process/disk-I/O tests (`shared-native-runtime.test.mjs`, `prewarm-http.test.mjs`, `prepared-host.test.mjs`, `probe-prewarm.test.mjs`) do not starve each other on `macos-15-intel` or `windows-latest` CI runners (`scripts/test-suites.mjs`).
 - Preserve a repaired node-composition Merger's resolved merge commit and private workspace across target node dispatch and publication: import the sealed `merge:<node>` merge commit into the host repository on `continue_merger`, retain the repaired node in its private workspace instead of resetting back to `base` (or flipping to shared-source mode) and re-triggering the same conflict, and cover the full compile/graph/merge/feedback/publication/review pipeline with end-to-end regressions (`backend/src/graph_merge.rs`, `backend/src/workspace_policy.rs`, `backend/src/runtime/execution.rs`, `backend/src/merger_continuation_tests.rs`).
 - Fix a secondary upward jump of bottom-pinned cards when clicking the footer `Expand cards` (`展开卡片`) button in the `working` state: absorb the trailing collapsed summary's `-4px` footer pull into its own summary header track instead of animating `.workspace-details`'s `margin-top`, which previously shifted all bottom-pinned cards upward in discrete quantization steps on the final frame (`src/components/ActivitySummaryRow.tsx`, `scripts/card-toggle-ui.test.mjs`).
@@ -1562,7 +1569,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.0.16...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/zhexusun10/pi-n/compare/v2.0.16...v2.1.0
 [2.0.16]: https://github.com/zhexusun10/pi-n/compare/v2.0.15...v2.0.16
 [2.0.15]: https://github.com/zhexusun10/pi-n/compare/v2.0.14...v2.0.15
 [2.0.14]: https://github.com/zhexusun10/pi-n/compare/v2.0.13...v2.0.14
