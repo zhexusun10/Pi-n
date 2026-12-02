@@ -109,10 +109,13 @@ export const suites = {
     steps: [
       cargo('test', '--no-default-features', '--lib', 'prewarm', '--', '--include-ignored', '--test-threads=1'),
       headlessBuild,
-      nodeTests('prewarm-http.test.mjs', 'prepared-host.test.mjs', 'shared-native-runtime.test.mjs'),
-      // Run the startup latency probe in isolation so concurrent multi-process
-      // prewarm tests do not starve its CPU budget on slower CI runners.
-      nodeTests('probe-prewarm.test.mjs'),
+      // Serialize heavy multi-process/disk-I/O prewarm acceptance files (matching
+      // Rust `--test-threads=1`) so shared-engine preparation and process pools do
+      // not starve each other's startup budgets on CI runners.
+      ['--test', '--test-concurrency=1', ...files([
+        'prewarm-http.test.mjs', 'prepared-host.test.mjs', 'probe-prewarm.test.mjs',
+        'shared-native-runtime.test.mjs',
+      ])],
     ],
   },
   'planner-bash': {

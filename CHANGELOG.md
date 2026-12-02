@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Serialize all Node acceptance files in `test:prewarm` with `--test-concurrency=1` (matching Rust prewarm's `--test-threads=1`) so heavy multi-process/disk-I/O tests (`shared-native-runtime.test.mjs`, `prewarm-http.test.mjs`, `prepared-host.test.mjs`, `probe-prewarm.test.mjs`) do not starve each other on `macos-15-intel` or `windows-latest` CI runners (`scripts/test-suites.mjs`).
+
 ## [2.0.16] - 2026-12-02
 
 ### Changed
