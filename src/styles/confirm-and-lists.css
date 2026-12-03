@@ -512,39 +512,27 @@
   color: var(--text-secondary);
 }
 
-.run-pin-dot-slot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 12px;
-  flex-shrink: 0;
-}
-
-.run-pin-dot-scale {
+.run-dot-slot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 12px;
   height: 12px;
+  margin-right: 8px;
   flex-shrink: 0;
 }
 
 .run-dot {
   height: 6px;
   width: 6px;
-  background: var(--running-pulse-color);
   border-radius: 50%;
-  margin: 0 3px;
   flex-shrink: 0;
-  transition: all 0.2s ease;
+  transition: background-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .run-dot.run-pin-dot {
   width: 8px;
   height: 8px;
-  margin: 0;
-  animation: none;
-  transition: background-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .run-dot.run-pin-dot.is-working {
@@ -552,12 +540,7 @@
   animation: pin-pulse-glow 2s infinite ease-in-out;
 }
 
-.run-dot.run-pin-dot.is-color-white.is-working {
-  box-shadow: 0 0 6px var(--pin-glow, rgba(255, 255, 255, 0.45));
-}
-
 .run-dot.running-pulse {
-  margin: 0 11px 0 3px;
   background: var(--running-pulse-color);
   box-shadow: 0 0 6px var(--running-pulse-glow);
   animation: pulse-glow 2s infinite ease-in-out;

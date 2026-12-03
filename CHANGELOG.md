@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-04
+
+### Changed
+
+- Use neutral grays for the black accent’s message bubbles, selected sidebar items, borders, text, interactive controls, and inline code and file labels. The Settings preview uses the same palette.
+- Remember the last sidebar pin color for quick pinning across reloads and use a black glow for the white pin.
+
+### Fixed
+
+- Keep Direct and Node follow-ups steady when completion reaches the workbench before the reply. The existing transcript slot keeps its spacing while output loads (`src/components/ExecutionTranscript.tsx`, `src/components/VirtualizedTranscript.tsx`).
+- Keep Running indicators in the execution graph blue across accent colors and retain the sidebar logo’s original colors across all home backgrounds.
+- Prevent sidebar conversation titles from shifting back and forth when pinning a conversation in place.
+
 ## [2.1.1] - 2026-12-03
 
 ### Fixed
@@ -1604,7 +1617,9 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.2...HEAD
+[2.1.2]: https://github.com/zhexusun10/pi-n/compare/v2.1.1...v2.1.2
+[2.1.1]: https://github.com/zhexusun10/pi-n/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/zhexusun10/pi-n/compare/v2.0.16...v2.1.0
 [2.0.16]: https://github.com/zhexusun10/pi-n/compare/v2.0.15...v2.0.16
 [2.0.15]: https://github.com/zhexusun10/pi-n/compare/v2.0.14...v2.0.15

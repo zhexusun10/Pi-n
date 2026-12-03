@@ -29,6 +29,8 @@ type Props = {
   runId: string;
   execution: Execution;
   endOffset?: number;
+  /** A reply appended to a visible conversation can keep its empty slot while loading. */
+  loadInPlace?: boolean;
   /** Older attempts acquire a reader only when the viewport reaches them. */
   defer?: boolean;
   foregroundReady?: boolean;
@@ -109,6 +111,7 @@ export const ExecutionTranscript = memo(function ExecutionTranscript(props: Prop
   prev.execution.status === next.execution.status &&
   prev.execution.outputBytes === next.execution.outputBytes &&
   prev.endOffset === next.endOffset &&
+  prev.loadInPlace === next.loadInPlace &&
   prev.defer === next.defer &&
   prev.foregroundReady === next.foregroundReady &&
   prev.cardsCollapsed === next.cardsCollapsed &&
@@ -203,11 +206,15 @@ export function ExecutionTranscriptPlaceholder() {
   </div>;
 }
 
-function ExecutionHistory({ runId, execution, endOffset, deferredReveal = false, onLoadingChange, onUserResize, onInitialOutputReady, onCompactingChange, inlineUserTurnTexts, inlineUserTurnRequestIds, onInlineUserTurnsChange, onEditUser, liveSteers, inlineSteerAttachments, cardsCollapsed = false, cardsTransition = "idle" }: Props & { deferredReveal?: boolean }) {
+function ExecutionHistory({ runId, execution, endOffset, deferredReveal = false, loadInPlace, onLoadingChange, onUserResize, onInitialOutputReady, onCompactingChange, inlineUserTurnTexts, inlineUserTurnRequestIds, onInlineUserTurnsChange, onEditUser, liveSteers, inlineSteerAttachments, cardsCollapsed = false, cardsTransition = "idle" }: Props & { deferredReveal?: boolean }) {
   const fullCacheKey = `${runId}:${execution.id}${endOffset !== undefined ? `:${endOffset}` : ""}`;
   const cardsCacheKey = executionTranscriptKey(fullCacheKey, "cards");
   const summaryCacheKey = executionTranscriptKey(fullCacheKey, "summary");
   const settled = endOffset !== undefined || execution.status !== "running";
+  // A fast follow-up may first arrive already completed. Keep the live
+  // layout in that case, including across a running-to-completed update.
+  // Cold history keeps its loader even if the pane reveals after a timeout.
+  const [showHistoryLoader] = useState(() => settled && (deferredReveal || !loadInPlace));
   const [fullRequested, setFullRequested] = useState(false);
   const [cardsUnsupported, setCardsUnsupported] = useState(false);
   const [hydratedCards, setHydratedCards] = useState<Map<string, HydratedCardPatch>>(() => new Map());
@@ -676,8 +683,11 @@ function ExecutionHistory({ runId, execution, endOffset, deferredReveal = false,
   });
 
   const activeProjection = normalizeTranscriptProjection(window);
+  // Completion can reach the view before the output reader. Until its final
+  // page arrives, a live window may still be empty and need the same spacing.
+  const awaitingOutput = settled && !error && (!window?.settled || window.end < window.total);
 
-  return <div ref={wrapperRef} data-execution-id={execution.id} data-run-id={runId} aria-busy={!initialReady}>
+  return <div ref={wrapperRef} data-execution-id={execution.id} data-run-id={runId} aria-busy={!initialReady || awaitingOutput}>
     {error && <p role="alert">{localizeError(error)} <button type="button" onClick={() => {
       if (failedOlder.current) { setError(""); void loadOlder(); }
       else setRetry(value => value + 1);
@@ -687,10 +697,10 @@ function ExecutionHistory({ runId, execution, endOffset, deferredReveal = false,
         user's turn and the streamed reply until the execution settles. The
         component compensates the scroller when the label appears instead. */}
     <TranscriptHistoryStatus loading={loadingOlder && showOlderLoading} reserve={false} />
-    {settled && !ready && !error ? <div key="loading" className="transcript-loading" style={deferredReveal ? { minHeight: 120 } : undefined} role="status" aria-label={t("正在加载历史记录…")}>
+    {awaitingOutput && !window && showHistoryLoader ? <div key="loading" className="transcript-loading" style={deferredReveal ? { minHeight: 120 } : undefined} role="status" aria-label={t("正在加载历史记录…")}>
       <Loader2 size={14} className="spin" aria-hidden="true" />
     </div> : <div key="output" className="execution-transcript-content" style={{ opacity: deferredReveal || announcedRef.current || !settled || initialReady || revealFallback || error ? 1 : 0 }}>
-      <VirtualizedTranscript compact output={displayedText} startOffset={window?.start ?? 0} settled={settled}
+      <VirtualizedTranscript compact output={displayedText} startOffset={window?.start ?? 0} settled={settled} awaitingOutput={awaitingOutput}
       suppressInitialAppear={suppressInitialAppear}
       parseCacheKey={`${runId}:execution:${execution.id}:${endOffset ?? "full"}${activeProjection ? `:${activeProjection}` : ""}`}
       executionId={execution.id}

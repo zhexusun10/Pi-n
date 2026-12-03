@@ -225,6 +225,8 @@ test("follow-up send and completion keep the bottom session-details bar free of 
       { type: "finished", sequence: 3, execution_id: "exec-1", timestamp: 2 },
     ],
   };
+  const firstCompletion = Promise.withResolvers();
+  const firstReply = Promise.withResolvers();
   let context;
   try {
     context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, locale: "zh-CN", reducedMotion: "no-preference" });
@@ -257,7 +259,10 @@ test("follow-up send and completion keep the bottom session-details bar free of 
         case "load_run": case "snapshot": case "history": result = current; break;
         case "snapshot_if_changed": result = { version: String(version), snapshot: current }; break;
         case "get_file_changes": result = fixtureFileChanges(body); break;
-        case "get_execution_output": result = fixtureExecutionPage(body, [current]); break;
+        case "get_execution_output":
+          if (body.executionId === "exec-2") await firstReply.promise;
+          result = fixtureExecutionPage(body, [current]);
+          break;
         case "repository_status": result = { repository, valid: true, error: null }; break;
         case "detect_repository": result = repoInfo; break;
         case "list_plannings": result = []; break;
@@ -273,7 +278,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
               events: [...current.events, { type: "invalidated", sequence: seq, nodes: ["task"], target: "task", instruction: body.instruction, images: body.images, human: true, request_id: body.requestId, timestamp: Date.now() }],
             };
             result = current;
-            setTimeout(() => {
+            const completeTurn = () => {
               version += 1;
               const out = assistant(`Follow-up ${turnNum} completed.`);
               const execId = `exec-${turnNum}`;
@@ -290,8 +295,10 @@ test("follow-up send and completion keep the bottom session-details bar free of 
                   { type: "finished", sequence: seq + 2, execution_id: execId, timestamp: Date.now() },
                 ],
               };
-              push("snapshot_changed", { runId: current.runId, version: String(version) });
-            }, 320);
+              return push("snapshot_changed", { runId: current.runId, version: String(version) });
+            };
+            if (turnNum === 2) firstCompletion.resolve(completeTurn);
+            else setTimeout(completeTurn, 320);
           }
           break;
         }
@@ -336,7 +343,21 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     });
 
     await input.press("Enter");
-    await page.locator(".workspace-details > .working-indicator").waitFor({ state: "attached" });
+    await page.waitForFunction(() => document.querySelector(".workspace-details > .working-indicator")?.getBoundingClientRect().height === 30);
+
+    // The snapshot can report a finished follow-up before the browser ever
+    // sees it running. Hold its first output page while the execution mounts.
+    const gapToFooter = () => page.locator(".chat-message-row.user.planner-follow-up").evaluate(message =>
+      document.querySelector(".workspace-details").getBoundingClientRect().top - message.getBoundingClientRect().bottom);
+    const pendingGap = await gapToFooter();
+    const completeTurn = await firstCompletion.promise;
+    await completeTurn();
+    await page.locator('[data-execution-id="exec-2"][aria-busy="true"]').waitFor({ state: "attached" });
+    const loadingGap = await gapToFooter();
+    assert.ok(Math.abs(loadingGap - pendingGap) <= 1,
+      `the follow-up gained ${loadingGap - pendingGap}px of blank space while waiting for its first reply`);
+    firstReply.resolve();
+    await page.getByText("Follow-up 2 completed.", { exact: true }).waitFor();
     await page.locator(".workspace-details > .working-indicator").waitFor({ state: "detached" });
     await page.waitForTimeout(80);
 
@@ -429,6 +450,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     assert.equal(followDowns, 0,
       `follow-up bubble bounced vertically during Working… reveal (ups=${followUps}, downs=${followDowns}): ${JSON.stringify(revealFollowTops)}`);
   } finally {
+    firstReply.resolve();
     await context?.close();
   }
 });

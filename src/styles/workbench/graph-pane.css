@@ -158,7 +158,7 @@
 }
 
 .status.running {
-  color: var(--brand-default);
+  color: var(--graph-running-color);
 }
 
 .status.completed {
@@ -364,9 +364,9 @@
 }
 
 .phase.running {
-  background: var(--brand-subtle);
-  color: var(--brand-default);
-  border-color: var(--brand-border);
+  background: var(--graph-running-subtle);
+  color: var(--graph-running-color);
+  border-color: var(--graph-running-border);
 }
 
 .phase.completed {
@@ -459,8 +459,8 @@
 }
 
 .task-node.running {
-  --task-node-border-color: var(--running-node-border);
-  box-shadow: var(--running-node-shadow);
+  --task-node-border-color: var(--graph-running-border);
+  box-shadow: var(--graph-running-shadow);
 }
 
 .task-node.selected {

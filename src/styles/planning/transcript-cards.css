@@ -382,7 +382,7 @@
   padding: 1px 5px;
   margin: 0 1px;
   border-radius: 5px;
-  background: rgba(15, 23, 42, 0.055);
+  background: rgb(var(--code-chip-rgb) / 0.055);
   color: var(--text-primary);
   border: 1px solid transparent;
   box-decoration-break: clone;
@@ -705,7 +705,7 @@
   line-height: 18px;
   padding: 0 5px;
   border-radius: 4px;
-  background: rgba(15, 23, 42, 0.045);
+  background: rgb(var(--code-chip-rgb) / 0.045);
   color: var(--text-secondary);
   word-break: break-all;
 }

@@ -684,8 +684,8 @@
 .context-menu-pin-swatch.is-color-white,
 .run-pin-dot.is-color-white {
   background: #FFFFFF;
-  box-shadow: none;
-  --pin-glow: rgba(255, 255, 255, 0.45);
+  --pin-glow: rgba(0, 0, 0, 0.45);
+  --pin-swatch-ring: var(--pin-glow);
 }
 
 .context-menu-pin-swatch.is-color-coral,
@@ -706,9 +706,9 @@
   --pin-glow: rgba(241, 190, 88, 0.55);
 }
 
-.context-menu-item:hover:not(:disabled) .context-menu-pin-swatch:not(.is-color-white),
-.keyboard-context-menu .context-menu-item:focus-visible:not(:disabled) .context-menu-pin-swatch:not(.is-color-white) {
-  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.88);
+.context-menu-item:hover:not(:disabled) .context-menu-pin-swatch,
+.keyboard-context-menu .context-menu-item:focus-visible:not(:disabled) .context-menu-pin-swatch {
+  box-shadow: 0 0 0 1.5px var(--pin-swatch-ring, rgba(255, 255, 255, 0.88));
 }
 
 .context-menu-check {

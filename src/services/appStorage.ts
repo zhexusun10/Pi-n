@@ -9,6 +9,7 @@ export const STORAGE_KEYS = {
   workspaceRunOrder: "pi_n_workspace_run_order",
   archivedRuns: "pi_n_archived_runs",
   pinnedRuns: "pi_n_pinned_runs",
+  lastPinColor: "pi_n_last_pin_color_v1",
   runLabels: "pi_n_run_labels",
   runModes: "pi_n_run_modes",
   config: "pi_n_config",

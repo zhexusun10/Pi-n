@@ -309,6 +309,60 @@ test("home background saves only after acceptance, persists, and preserves the a
   }
 });
 
+test("Graph Running and sidebar logo keep their colors when display preferences change", { timeout: 30_000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+  const runningGraph = {
+    ...conversation, planType: "graph", phase: "running", approved: true,
+    graph: { ...conversation.graph, nodes: [{ id: "task", task: "Run a task" }] },
+    nodes: { task: { status: "running", revision: 1, head: null, instruction: "", error: null } },
+  };
+  let graphBootstrap = { ...bootstrap, conversations: fixtureSummaries([runningGraph]) };
+  try {
+    await context.addInitScript(path => {
+      localStorage.setItem("pi_n_language_v1", "en");
+      localStorage.setItem("pi_n_projects", JSON.stringify([{ id: path, path, name: "Background", lastOpened: 1 }]));
+    }, repository);
+    await context.route("**/api/*", async route => {
+      const command = new URL(route.request().url()).pathname.slice(5);
+      const body = route.request().postDataJSON();
+      if (command === "save_config") graphBootstrap = { ...graphBootstrap, config: body.config };
+      const results = {
+        bootstrap: graphBootstrap, save_config: graphBootstrap, history: runningGraph, snapshot: runningGraph, load_run: runningGraph,
+        get_file_changes: fixtureFileChanges(body), extension_command: { instance: "standalone", commands: [] },
+        snapshot_if_changed: { version: "fixed", snapshot: null }, repository_status: { repository, valid: true, error: null },
+        list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
+        pi_extensions: { globalDirectory: "mock", extensions: [] }, environment_capabilities: { platform: "macos", arch: "arm64", nativeWorkspace: true },
+      };
+      return route.fulfill({ json: { result: results[command] ?? null } });
+    });
+    const page = await context.newPage();
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.locator(`[data-run-id="${runningGraph.runId}"]`).click();
+    const label = page.locator('.task-node[data-node-id="task"]').getByText("Running", { exact: true });
+    await label.waitFor();
+    const labelColor = () => label.evaluate(element => getComputedStyle(element).color);
+    const logoFills = () => page.locator(".sidebar .brand svg path")
+      .evaluateAll(elements => elements.map(element => getComputedStyle(element).fill));
+    assert.equal(await labelColor(), "rgb(37, 99, 235)");
+    const palette = await logoFills();
+    assert.equal(new Set(palette).size, 4);
+
+    for (const [accent, background] of [["blue", "dots"], ["black", "paths"]]) {
+      await openSettings(page);
+      await page.locator(`input[name="accent-color"][value="${accent}"]`).check();
+      await page.locator(`input[name="landing-background"][value="${background}"]`).check();
+      await page.locator(".save-config-btn").click();
+      await page.locator(".settings-modal").waitFor({ state: "detached" });
+      await page.waitForFunction(({ accent, background }) => document.documentElement.dataset.accentColor === accent &&
+        localStorage.getItem("pi_n_landing_background_v1") === background, { accent, background });
+      assert.equal(await labelColor(), "rgb(37, 99, 235)");
+      assert.deepEqual(await logoFills(), palette);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test("execution graph overview defaults off, sits between UI sections, and commits only on save", { timeout: 90_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
   const graphSnapshot = {
@@ -924,6 +978,14 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     );
     const accentTops = await page.locator(".settings-accent-option").evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
     assert.equal(new Set(accentTops).size, 1, "the two accent options share one row");
+    const blackPreview = await accentGroup.locator(".settings-accent-preview.is-black").evaluate(preview => {
+      const bubble = getComputedStyle(preview.querySelector(".settings-accent-preview-bubble"));
+      return {
+        bubbleBg: bubble.backgroundColor,
+        bubbleBorder: bubble.borderTopColor,
+        sendBg: getComputedStyle(preview.querySelector(".settings-accent-preview-send")).backgroundColor,
+      };
+    });
     await accentGroup.getByRole("radio", { name: /Blue/ }).check();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
@@ -948,17 +1010,15 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       const pill = document.querySelector(".landing-screen .prompt-box-mode-pill-indicator");
       const pulse = document.querySelector(".run-dot.running-pulse");
       return ws && send && pill && pulse
-        && getComputedStyle(ws).backgroundColor === "rgba(15, 23, 42, 0.055)"
-        && getComputedStyle(send).backgroundColor === "rgb(24, 24, 27)"
-        && getComputedStyle(pill).backgroundColor === "rgb(24, 24, 27)"
-        && getComputedStyle(pulse).backgroundColor === "rgb(24, 24, 27)";
+        && getComputedStyle(ws).backgroundColor === "rgba(24, 24, 24, 0.055)"
+        && getComputedStyle(send).backgroundColor === "rgb(24, 24, 24)"
+        && getComputedStyle(pill).backgroundColor === "rgb(24, 24, 24)"
+        && getComputedStyle(pulse).backgroundColor === "rgb(24, 24, 24)";
     });
     const blackStyles = await readHomeAccentStyles();
     assert.equal(blackStyles.attr, "black");
-    assert.equal(blackStyles.wsBg, "rgba(15, 23, 42, 0.055)");
-    assert.equal(blackStyles.pulseBg, "rgb(24, 24, 27)");
-    assert.equal(blackStyles.pillBg, "rgb(24, 24, 27)");
-    assert.equal(blackStyles.sendBg, "rgb(24, 24, 27)");
+    assert.equal(blackStyles.wsBg, blackPreview.bubbleBg);
+    assert.equal(blackStyles.sendBg, blackPreview.sendBg);
 
     // Open conversation and verify user bubble, chosen sidebar card, Latest button, and running tool card match Black, then survive reload.
     await page.locator('.run-item[data-run-id="accent-run"]').click();
@@ -966,16 +1026,18 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     await page.locator(".tool-call-card.running").waitFor();
     await page.waitForFunction(() => {
       const chosen = document.querySelector(".run-item.chosen");
-      return chosen && getComputedStyle(chosen).backgroundColor === "rgba(15, 23, 42, 0.055)";
+      return chosen && getComputedStyle(chosen).backgroundColor === "rgba(24, 24, 24, 0.055)";
     });
     const blackConv = await page.evaluate(() => {
-      const bubble = document.querySelector(".chat-bubble-user");
+      const bubble = getComputedStyle(document.querySelector(".chat-bubble-user"));
       const chosen = document.querySelector(".run-item.chosen");
       const latest = document.querySelector(".scroll-to-bottom-btn");
       const runningTool = document.querySelector(".tool-call-card.running");
       const runningStatus = document.querySelector(".tool-status.running");
       return {
-        bubbleBg: bubble ? getComputedStyle(bubble).backgroundColor : null,
+        bubbleBg: bubble.backgroundColor,
+        bubbleBorder: bubble.borderTopColor,
+        bubbleText: bubble.color,
         chosenBg: chosen ? getComputedStyle(chosen).backgroundColor : null,
         latestBg: latest ? getComputedStyle(latest).backgroundColor : null,
         runningToolBorder: runningTool ? getComputedStyle(runningTool).borderTopColor : null,
@@ -983,12 +1045,15 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
         runningStatusColor: runningStatus ? getComputedStyle(runningStatus).color : null,
       };
     });
-    assert.equal(blackConv.bubbleBg, "rgba(15, 23, 42, 0.055)");
-    assert.equal(blackConv.chosenBg, "rgba(15, 23, 42, 0.055)");
-    assert.equal(blackConv.latestBg, "rgb(24, 24, 27)");
-    assert.equal(blackConv.runningToolBorder, "rgba(24, 24, 27, 0.42)");
-    assert.equal(blackConv.runningToolShadow, "rgba(24, 24, 27, 0.09) 0px 0px 14px 0px, rgba(24, 24, 27, 0.11) 0px 1px 0px 0px inset");
-    assert.equal(blackConv.runningStatusColor, "rgb(24, 24, 27)");
+    assert.equal(blackConv.bubbleBg, blackPreview.bubbleBg);
+    assert.equal(blackConv.bubbleBorder, "rgb(231, 231, 231)");
+    assert.equal(blackConv.bubbleBorder, blackPreview.bubbleBorder);
+    assert.equal(blackConv.bubbleText, "rgb(24, 24, 24)");
+    assert.equal(blackConv.chosenBg, blackPreview.bubbleBg);
+    assert.equal(blackConv.latestBg, "rgb(24, 24, 24)");
+    assert.equal(blackConv.runningToolBorder, "rgba(24, 24, 24, 0.42)");
+    assert.equal(blackConv.runningToolShadow, "rgba(24, 24, 24, 0.09) 0px 0px 14px 0px, rgba(24, 24, 24, 0.11) 0px 1px 0px 0px inset");
+    assert.equal(blackConv.runningStatusColor, "rgb(24, 24, 24)");
 
     // Reload preserves Black, and switching back to Blue restores light-blue cards + blue controls/outlines.
     await page.reload({ waitUntil: "domcontentloaded" });

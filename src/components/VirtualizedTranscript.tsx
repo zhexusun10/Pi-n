@@ -42,6 +42,8 @@ interface VirtualizedTranscriptProps {
   startOffset?: number;
   className?: string;
   emptyText?: string;
+  /** Keep empty transcript spacing until the execution reader catches up. */
+  awaitingOutput?: boolean;
   onUserResize?: (expanded?: boolean, card?: HTMLElement) => void;
   // Historical conversations stay in document flow, windowed against the shared
   // workbench viewport (including the transcript's offset below other content).
@@ -269,6 +271,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   startOffset = 0,
   className = "",
   emptyText = t("工作区就绪，等待节点指令输出…"),
+  awaitingOutput = false,
   onUserResize,
   inline = false,
   compact = false,
@@ -1418,7 +1421,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     steerAttachments={steerRowAttachments.get(item.id)} />,
     [cardsTransition, animateNotices, effectiveShowNotices, getChildExpanded, handleExpandedChange, handleChildExpandedChange, onUserResize, editingUser, userDraft, startEdit, cancelEdit, onEditUser, steerRowAttachments]);
 
-  const isEmptyTranscript = settled && items.length === 0;
+  const isEmptyTranscript = settled && items.length === 0 && !awaitingOutput;
 
   return (
     <div
@@ -1430,7 +1433,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         className="transcript-scroll-area"
         style={{ overflowAnchor: "none", minHeight: inline || compact ? 0 : 200 }}
       >
-        {!output && items.length === 0 && emptyText && <div className="transcript-empty-state"><Terminal size={22} /><p>{emptyText}</p></div>}
+        {!awaitingOutput && !output && items.length === 0 && emptyText && <div className="transcript-empty-state"><Terminal size={22} /><p>{emptyText}</p></div>}
         {sharedViewport ? <VirtualizedList items={items} renderRow={renderRow} gap={10} overscan={cardsCollapsed ? 36 : 16} transitionPhase={cardsTransition} sourceStarts={sourceStarts} rowHeights={rowHeights}
           restoreAnchor={restoreAnchor} onRestoreScroll={onRestoreScroll} /> :
           <div style={{ flexShrink: 0, paddingTop: `${paddingTop}px`, paddingBottom: `${paddingBottom}px` }}>

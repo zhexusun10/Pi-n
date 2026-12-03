@@ -3,12 +3,12 @@ import { t } from "../../i18n";
 import React, { useState } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { Plus, Settings2, Trash2, Copy, PanelLeftClose, PanelLeftOpen, Loader2, Inbox, RotateCcw, Search, Pin, PinOff, Check } from "lucide-react";
-import { DEFAULT_PIN_DOT_COLOR, PIN_DOT_COLORS, type PinDotColor, type ProjectItem } from "../../types";
+import { DEFAULT_PIN_DOT_COLOR, isPinDotColor, PIN_DOT_COLORS, type PinDotColor, type ProjectItem } from "../../types";
+import { readStorageString, STORAGE_KEYS, writeStorageString } from "../../services/appStorage";
 import type { RunIndicator } from "../../services/runIndicators";
 import { useSidebarCardDrag } from "../../hooks/useSidebarCardDrag";
 import { normalizeWorkspacePath, workspaceKey } from "../../services/workspaceConversations";
 import { copyTextToClipboard } from "../../services/externalLink";
-import { useLandingBackground } from "../../services/displayPreferences";
 import { workspacePathDisplay } from "./workspacePathDisplay";
 import { ContextMenu, ContextMenuSubmenu, contextMenuAnchor, type ContextMenuAnchor } from "../ui/context-menu";
 import { PiBrandMark } from "../ui/PiBrandMark";
@@ -438,9 +438,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   // Wide launches start expanded; narrow windows start with the rail so the
   // composer keeps its room. Collapsing remains session-local.
   const [isCollapsed, setIsCollapsed] = useState(startsCollapsed);
-  const landingBackground = useLandingBackground();
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [showArchivedRuns, setShowArchivedRuns] = useState(false);
+  const [lastPinColor, setLastPinColor] = useState(() => {
+    const stored = readStorageString(STORAGE_KEYS.lastPinColor);
+    return isPinDotColor(stored) ? stored : DEFAULT_PIN_DOT_COLOR;
+  });
   // Only undo a collapse we caused by resizing; a user's manual choice wins.
   const autoCollapsedRef = React.useRef(isCollapsed);
   const toggleCollapsed = () => {
@@ -874,37 +877,27 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           });
         }}
       >
+        {/* Share the status slot so pinning a running card keeps its title in place. */}
         <AnimatePresence initial={false}>
-          {pinColor ? (
+          {(pinColor || isThisRunActive) && (
             <motion.span
-              key="pin-dot"
-              className="run-pin-dot-slot"
+              key="run-dot"
+              className="run-dot-slot"
               aria-hidden="true"
-              initial={reduceMotion ? false : { width: 0, marginRight: 0, opacity: 0 }}
-              animate={{ width: 12, marginRight: 8, opacity: 1 }}
-              exit={reduceMotion ? { opacity: 0 } : { width: 0, marginRight: 0, opacity: 0 }}
-              transition={reduceMotion ? { duration: 0 } : { duration: 0.2, ease: CARD_EASE }}
+              initial={reduceMotion || !pinColor ? false : { opacity: 0, scale: 0 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0 }}
+              transition={{ duration: reduceMotion || !pinColor ? 0 : 0.2, ease: CARD_EASE }}
             >
-              <motion.span
-                className="run-pin-dot-scale"
-                initial={reduceMotion ? false : { scale: 0 }}
-                animate={{ scale: 1 }}
-                exit={reduceMotion ? { scale: 1 } : { scale: 0 }}
-                transition={reduceMotion ? { duration: 0 } : { duration: 0.2, ease: CARD_EASE }}
-              >
-                <span
-                  className={`run-dot run-pin-dot is-color-${pinColor}${isThisRunActive ? " is-working" : ""}`}
-                  data-pin-color={pinColor}
-                />
-              </motion.span>
+              <span
+                className={pinColor
+                  ? `run-dot run-pin-dot is-color-${pinColor}${isThisRunActive ? " is-working" : ""}`
+                  : "run-dot running-pulse"}
+                data-pin-color={pinColor}
+              />
             </motion.span>
-          ) : null}
+          )}
         </AnimatePresence>
-        {!pinColor && isThisRunActive ? (
-          <span
-            className="run-dot running-pulse"
-          />
-        ) : null}
         <span className="run-title-slot">
           <span
             key={isThisRunActive ? "active" : "idle"}
@@ -950,12 +943,19 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const isMenuRunArchived = Boolean(runContextMenu && archivedRunIds?.has(runContextMenu.runId));
   const isMenuRunPending = Boolean(runContextMenu?.runId.startsWith("pending-"));
   const menuRunPinColor = runContextMenu && !isMenuRunArchived ? pinnedRuns[runContextMenu.runId] : undefined;
+  const pinFromMenu = (color: PinDotColor) => {
+    if (!runContextMenu || !onPinRun) return;
+    setRunContextMenu(null);
+    onPinRun(runContextMenu.runId, color);
+    setLastPinColor(color);
+    writeStorageString(STORAGE_KEYS.lastPinColor, color);
+  };
 
   return (
     <aside className={`sidebar${isCollapsed ? " is-collapsed" : ""}`} aria-label={t("侧边栏")}>
       <div className="sidebar-brand-row">
         <div className="brand" aria-label="Pi^n">
-          <PiBrandMark width={22} height={18} monochrome={landingBackground !== "grid"} />
+          <PiBrandMark width={22} height={18} />
         </div>
         <button
           type="button"
@@ -1252,11 +1252,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       className="context-menu-item context-menu-color-item"
                       aria-checked={menuRunPinColor === color}
                       data-pin-color={color}
-                      onClick={() => {
-                        const runId = runContextMenu.runId;
-                        setRunContextMenu(null);
-                        onPinRun(runId, color);
-                      }}
+                      onClick={() => pinFromMenu(color)}
                     >
                       <span className={`context-menu-pin-swatch is-color-${color}`} aria-hidden="true" />
                       <span>{pinColorLabel(color)}</span>
@@ -1277,11 +1273,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     <span>{t("置顶对话")}</span>
                   </>
                 }
-                onTriggerClick={() => {
-                  const runId = runContextMenu.runId;
-                  setRunContextMenu(null);
-                  onPinRun(runId, DEFAULT_PIN_DOT_COLOR);
-                }}
+                onTriggerClick={() => pinFromMenu(lastPinColor)}
               >
                 {PIN_DOT_COLORS.map((color) => (
                   <button
@@ -1291,11 +1283,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     tabIndex={-1}
                     className="context-menu-item context-menu-color-item"
                     data-pin-color={color}
-                    onClick={() => {
-                      const runId = runContextMenu.runId;
-                      setRunContextMenu(null);
-                      onPinRun(runId, color);
-                    }}
+                    onClick={() => pinFromMenu(color)}
                   >
                     <span className={`context-menu-pin-swatch is-color-${color}`} aria-hidden="true" />
                     <span>{pinColorLabel(color)}</span>

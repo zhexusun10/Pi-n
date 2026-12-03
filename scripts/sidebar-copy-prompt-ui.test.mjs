@@ -1251,6 +1251,59 @@ test("continuing an older conversation keeps its sidebar position for both seria
   }
 });
 
+test("pinning the top running conversation keeps its title steady and remembers the selected pin color", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await openApp(async (route, command) => {
+    if (command !== "bootstrap") return false;
+    await route.fulfill({ json: { result: {
+      config, snapshot: empty, runs: ["a", "b"], dataPath: "/mock", repositoryInfo: null,
+      conversations: [
+        { runId: "a", repository, title: "Running conversation", phase: "running", planType: "serial", hasActiveExecutions: true },
+        { runId: "b", repository, title: "Another conversation", phase: "completed", planType: "serial" },
+      ],
+    } } });
+    return true;
+  }, "en", "no-preference");
+  try {
+    const first = page.locator('.run-item[data-run-id="a"]');
+    await first.locator(".running-pulse").waitFor();
+    await first.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).hover();
+    const white = page.getByRole("menuitem", { name: "White", exact: true });
+    await white.hover();
+    const swatchShadow = await white.locator(".context-menu-pin-swatch").evaluate(el => getComputedStyle(el).boxShadow);
+
+    const titleDrift = await white.evaluate(async option => {
+      const title = document.querySelector('.run-item[data-run-id="a"] .run-title-slot');
+      const { x, y } = title.getBoundingClientRect();
+      option.click();
+      let maxDrift = 0;
+      for (let frame = 0; frame < 10; frame++) {
+        await new Promise(requestAnimationFrame);
+        const rect = title.getBoundingClientRect();
+        maxDrift = Math.max(maxDrift, Math.abs(x - rect.x), Math.abs(y - rect.y));
+      }
+      return maxDrift;
+    });
+    assert.ok(titleDrift < 0.5, `pinning in place shifted the running title by ${titleDrift}px`);
+    const whiteDot = first.locator('.run-pin-dot[data-pin-color="white"].is-working');
+    assert.equal(await whiteDot.count(), 1);
+    await page.waitForFunction(() => getComputedStyle(
+      document.querySelector('.run-pin-dot[data-pin-color="white"].is-working'),
+    ).boxShadow.startsWith("rgba(0, 0, 0,"));
+    assert.match(swatchShadow, /^rgba\(0, 0, 0,/);
+
+    await first.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).click();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await first.locator(".running-pulse").waitFor();
+    const second = page.locator('.run-item[data-run-id="b"]');
+    await second.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).click();
+    assert.equal(await second.getAttribute("data-pin-color"), "white");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("conversations can be pinned with customizable dot colors, stay above new conversations, animate dot enter/exit without breathing, and persist across reload", { timeout: 30_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, locale: "en-US", reducedMotion: "no-preference" });
   const errors = [];

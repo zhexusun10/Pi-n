@@ -1499,12 +1499,17 @@ for (const [mode, turn] of [
   test(`workspace footer: ${mode} ${turn} stays still before model output`, { timeout: 30_000 }, async () => {
     let releaseOutput;
     const outputReady = new Promise(resolve => { releaseOutput = resolve; });
-    let currentOutput = line({ type: "pi_n_process_started", pid: 123 }), settled = false;
+    const finalPage = Promise.withResolvers();
+    let currentOutput = turn === "follow-up" ? "" : line({ type: "pi_n_process_started", pid: 123 });
+    let settled = false;
     const { context, page, errors } = await newPage(async route => {
       const body = route.request().postDataJSON();
       const command = new URL(route.request().url()).pathname.slice(5);
       if (command === "get_execution_output") {
-        if (body.executionId === "current") await outputReady;
+        if (body.executionId === "current") {
+          await outputReady;
+          if (turn === "follow-up" && settled) await finalPage.promise;
+        }
         const content = body.executionId === "current" ? currentOutput : "";
         const total = Buffer.byteLength(content);
         return route.fulfill({ json: { result: { runId: body.runId, executionId: body.executionId,
@@ -1564,13 +1569,30 @@ for (const [mode, turn] of [
       assert.equal(await working.count(), 1, "expanded details keep Working visible");
       await trigger.click();
       await working.waitFor();
-      currentOutput += assistant("FIRST_MODEL_OUTPUT");
+      if (turn === "follow-up") {
+        // The first running page was empty. Keep the same spacing when the
+        // snapshot settles, while the read containing the reply is still held.
+        const gapToFooter = () => page.getByText("Follow-up task", { exact: true }).evaluate(message =>
+          document.querySelector(".workspace-details").getBoundingClientRect().top -
+          message.closest(".chat-message-row").getBoundingClientRect().bottom);
+        const runningGap = await gapToFooter();
+        currentOutput = assistant("FIRST_MODEL_OUTPUT");
+        settled = true;
+        await page.evaluate(() => window.audit.finish());
+        await working.waitFor({ state: "detached" });
+        const completedGap = await gapToFooter();
+        assert.ok(Math.abs(completedGap - runningGap) <= 1,
+          `waiting for the final reply shifted the transcript spacing from ${runningGap}px to ${completedGap}px`);
+        finalPage.resolve();
+      } else {
+        currentOutput += assistant("FIRST_MODEL_OUTPUT");
+      }
       await page.getByText("FIRST_MODEL_OUTPUT", { exact: true }).waitFor();
       settled = true;
       await page.evaluate(() => window.audit.finish());
       await working.waitFor({ state: "detached" });
       assert.deepEqual(errors, []);
-    } finally { releaseOutput(); await context.close(); }
+    } finally { releaseOutput(); finalPage.resolve(); await context.close(); }
   });
 }
 

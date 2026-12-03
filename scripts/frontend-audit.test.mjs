@@ -422,7 +422,10 @@ test("Markdown tables keep inline code unboxed without changing prose or fenced 
       "| `P6_006_v1` | `-22.338` | 三组均亏（**`long -6.029`**）；[`h03`](https://example.com) `8` 条硬风险 |",
       "", "```text", "P6_006_v1", "```",
     ].join("\n");
-    await page.evaluate(markdown => window.audit.setMarkdown(markdown), markdown);
+    await page.evaluate(markdown => {
+      document.documentElement.dataset.accentColor = "black";
+      window.audit.setMarkdown(markdown);
+    }, markdown);
     await page.locator(".markdown-content table").waitFor();
 
     for (const shell of ["", "chat-message-assistant", "transcript-message-bubble", "thinking-card-body"]) {
@@ -456,7 +459,7 @@ test("Markdown tables keep inline code unboxed without changing prose or fenced 
         assert.equal(cell.color, cell.surroundingColor);
         assert.equal(cell.font, appearance.prose.font, "keep code in the shared monospace font");
       }
-      assert.notEqual(appearance.prose.background, "rgba(0, 0, 0, 0)", "prose inline code keeps its styling");
+      assert.equal(appearance.prose.background, "rgba(24, 24, 24, 0.055)", `${shell}: prose inline code uses a neutral chip in the black accent`);
       assert.notEqual(appearance.prose.padding, "0px", "prose inline code keeps its chip padding");
       assert.notEqual(appearance.prose.radius, "0px", "prose inline code keeps its chip radius");
       assert.equal(appearance.blockText, "P6_006_v1\n");

@@ -387,6 +387,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
                             runId={state.runId}
                             execution={exec}
                             endOffset={exec.historyEndOffset}
+                            loadInPlace={isConversationReady && exec.id === attempts.at(-1)?.id && !openedAttemptIds.has(exec.id)}
                             defer={deferOlderNodeAttempts && exec.outputBytes !== undefined && exec.id !== attempts.at(-1)?.id && exec.status !== "running" && !openedAttemptIds.has(exec.id)}
                             foregroundReady={isConversationReady && foregroundExecutionReady}
                             onUserResize={handleExpandableContentChange}

@@ -371,6 +371,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                               runId={state.runId}
                               execution={exec}
                               endOffset={exec.historyEndOffset}
+                              loadInPlace={isConversationReady && exec.id === serialExecution?.id}
                               defer={deferOlderSerialExecutions && exec.outputBytes !== undefined && exec.id !== serialExecutions.at(-1)?.id && exec.status !== "running"}
                               foregroundReady={isConversationReady && foregroundExecutionReady}
                               onUserResize={handleExpandableContentChange}
