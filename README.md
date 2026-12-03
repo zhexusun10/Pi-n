@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  A local-first desktop AI coding workbench powered by <a href="https://github.com/earendil-works/pi">Pi</a>.<br>
+  A local-first AI coding workbench powered by <a href="https://github.com/earendil-works/pi">Pi</a>.<br>
   Cut 16X Harness Tax out of the box—code fast with one Pi, or compile into many running in parallel.
 </p>
 
