@@ -1,0 +1,577 @@
+use super::*;
+
+#[test]
+fn execution_metrics_track_the_prompt_size_of_the_newest_turn() {
+    let output = concat!(
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":100,\"cacheRead\":900,\"output\":50,\"totalTokens\":1050}}}\n",
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":40,\"cacheRead\":1960,\"output\":10,\"totalTokens\":2010}}}\n",
+            // Pi compacted the context, so the newest prompt is smaller again.
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":400,\"cacheRead\":100,\"output\":5,\"totalTokens\":505}}}\n",
+            // A failed turn reports usage without a prompt; it must not reset
+            // the session's context to zero.
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":0,\"output\":7,\"totalTokens\":7}}}\n",
+        );
+    let metrics = parse_execution_metrics(output, 0, 0);
+    assert_eq!(metrics.context_tokens, 505);
+    assert_eq!(metrics.context_peak, 2_010);
+
+    // Totals stay additive: they count cache re-reads the context cannot.
+    assert_eq!(metrics.usage.input, 540);
+    assert_eq!(metrics.usage.cache_read, 2_960);
+    assert_eq!(metrics.usage.total_tokens, 3_572);
+    assert_eq!(metrics.usage.consumed_tokens, 612);
+}
+
+#[test]
+fn live_output_updates_session_usage_before_the_terminal_event() {
+    let mut state = Snapshot::default();
+    let mut execution = session_execution("live", "session-a", 0, 0, (0, 0));
+    execution.status = "running".into();
+    execution.metrics = None;
+    state.executions.push(execution);
+
+    let lines = [
+            "{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"provider\":\"p\",\"model\":\"m\",\"thinkingLevel\":\"high\"}}\n",
+            "{\"type\":\"tool_execution_start\",\"toolName\":\"read\"}\n",
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":100,\"cacheRead\":900,\"cacheWrite\":50,\"output\":10,\"totalTokens\":1060}}}\n",
+            // A later turn accumulates usage while context follows its prompt.
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":10,\"cacheRead\":1990,\"output\":5,\"totalTokens\":2005}}}\n",
+        ];
+    for (index, text) in lines.into_iter().enumerate() {
+        apply(
+            &mut state,
+            &Event {
+                sequence: index as i64 + 1,
+                timestamp: (index as u64 + 1) * 1_000,
+                kind: EventKind::Output {
+                    execution_id: "live".into(),
+                    text: text.into(),
+                },
+            },
+        );
+    }
+
+    let metrics = state.executions[0].metrics.as_ref().unwrap();
+    assert_eq!(metrics.model.as_deref(), Some("p/m"));
+    assert_eq!(metrics.thinking_level.as_deref(), Some("high"));
+    assert_eq!(metrics.assistant_messages, 2);
+    assert_eq!(metrics.tools, 1);
+    assert_eq!(metrics.usage.input, 110);
+    assert_eq!(metrics.usage.cache_read, 2_890);
+    assert_eq!(metrics.usage.cache_write, 50);
+    assert_eq!(metrics.usage.output, 15);
+    assert_eq!(metrics.usage.consumed_tokens, 175);
+    assert_eq!(metrics.context_tokens, 2_005);
+    assert_eq!(metrics.context_peak, 2_005);
+
+    // Session details read these buckets while the terminal event is absent.
+    let run = state
+        .run_metrics
+        .as_ref()
+        .expect("live metrics must refresh Run totals");
+    assert_eq!(run.session_usage["session-a"].input, 110);
+    assert_eq!(run.session_usage["session-a"].consumed_tokens, 175);
+    assert_eq!(run.session_context["session-a"].tokens, 2_005);
+    assert_eq!(run.total_usage.consumed_tokens, 175);
+    // Streaming chunks still must not become business history.
+    assert!(state.events.is_empty());
+}
+
+#[test]
+fn the_log_tail_reports_the_newest_prompt_for_legacy_metrics() {
+    // A tail fragment may begin mid-record; that line is simply skipped.
+    let tail = concat!(
+            "{\"type\":\"tool_execution_end\",\"isError\",\n",
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":40,\"cacheRead\":1960,\"output\":10}}}",
+            "\n{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":0,\"output\":3}}}",
+            "\n{\"type\":\"pi_n_process_exited\",\"elapsedMs\":10}",
+            "\n[stderr] prefer the last real prompt\n",
+        );
+    assert_eq!(
+        parse_context_from_tail(tail),
+        Some(SessionContext {
+            tokens: 2_010,
+            peak: 2_010,
+            window: None
+        })
+    );
+    assert_eq!(parse_context_from_tail(""), None);
+    assert_eq!(parse_context_from_tail("not json\n{}"), None);
+}
+
+#[test]
+fn harness_settings_default_on_and_preserve_explicit_opt_outs() {
+    let legacy: Config = serde_json::from_value(serde_json::json!({
+        "repository": "repo", "model": "provider/model", "maxParallel": 1
+    }))
+    .unwrap();
+    assert!(legacy.auto_approve);
+    assert!(legacy.planner_write_tools);
+    assert!(legacy.post_task_review);
+    assert!(legacy.isolate_parallel_nodes);
+    assert!(!legacy.feedback_enabled);
+    let missing_defaults: Config = serde_json::from_value(serde_json::json!({
+        "repository": "repo", "model": "provider/model"
+    }))
+    .unwrap();
+    assert_eq!(missing_defaults.max_parallel, DEFAULT_MAX_PARALLEL);
+    assert_eq!(missing_defaults.max_feedback, DEFAULT_MAX_FEEDBACK);
+    assert_eq!(normalize_max_parallel(0), 20);
+    assert_eq!(normalize_max_parallel(1), 2);
+    assert_eq!(normalize_max_parallel(2), 2);
+    assert_eq!(normalize_max_parallel(8), 8);
+    assert_eq!(normalize_max_parallel(20), 20);
+    assert_eq!(normalize_max_parallel(24), 24);
+    assert_eq!(normalize_max_parallel(40), 40);
+    assert_eq!(normalize_max_parallel(99), 40);
+    assert_eq!(normalize_max_feedback(0), 4);
+    assert_eq!(normalize_max_feedback(1), 2);
+    assert_eq!(normalize_max_feedback(2), 2);
+    assert_eq!(normalize_max_feedback(8), 8);
+    assert_eq!(normalize_max_feedback(24), 24);
+    assert_eq!(normalize_max_feedback(40), 40);
+    assert_eq!(normalize_max_feedback(99), 40);
+    let disabled: Config = serde_json::from_value(serde_json::json!({
+        "repository": "repo", "model": "provider/model", "maxParallel": 1,
+        "autoApprove": false, "plannerWriteTools": false,
+        "postTaskReview": false, "isolateParallelNodes": false, "feedbackEnabled": true
+    }))
+    .unwrap();
+    let restored: Config = serde_json::from_value(serde_json::to_value(disabled).unwrap()).unwrap();
+    assert!(!restored.auto_approve);
+    assert!(!restored.planner_write_tools);
+    assert!(!restored.post_task_review);
+    assert!(!restored.isolate_parallel_nodes);
+    assert!(restored.feedback_enabled);
+}
+
+#[test]
+fn streaming_output_is_not_retained_as_business_history() {
+    let mut state = Snapshot::default();
+    let mut roles = BTreeMap::new();
+    roles.insert(
+        "planner".into(),
+        PlanningRoleMetrics {
+            duration_seconds: 2.0,
+            ..Default::default()
+        },
+    );
+    state.planning = Some(PlanningSummary {
+        total_planning_duration: 3.0,
+        roles,
+        ..Default::default()
+    });
+
+    for (sequence, timestamp, kind) in [
+        (
+            1,
+            1_000,
+            EventKind::Routed {
+                plan_type: "serial".into(),
+                images: None,
+            },
+        ),
+        (
+            2,
+            2_500,
+            EventKind::Output {
+                execution_id: "node".into(),
+                text: "first".into(),
+            },
+        ),
+        (
+            3,
+            3_000,
+            EventKind::Output {
+                execution_id: "node".into(),
+                text: "second".into(),
+            },
+        ),
+        // Preserve the existing fallback for non-monotonic persisted timestamps.
+        (
+            4,
+            500,
+            EventKind::Output {
+                execution_id: "node".into(),
+                text: "third".into(),
+            },
+        ),
+    ] {
+        apply(
+            &mut state,
+            &Event {
+                sequence,
+                timestamp,
+                kind,
+            },
+        );
+        assert_eq!(state.run_metrics, Some(state.compute_run_metrics()));
+    }
+    assert_eq!(state.events.len(), 1);
+    assert_eq!(state.run_metrics.unwrap().total_duration_seconds, 0.0);
+}
+
+fn planning_turn(id: &str, input: usize, messages: usize) -> PlanningSummary {
+    let mut summary = PlanningSummary {
+        planning_id: id.into(),
+        total_planning_duration: 1.0,
+        ..Default::default()
+    };
+    summary.roles.insert(
+        "planner".into(),
+        PlanningRoleMetrics {
+            assistant_messages: messages,
+            usage: TokenUsage {
+                input,
+                total_tokens: input,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    summary
+}
+
+#[test]
+fn run_metrics_count_each_planning_turn() {
+    let mut state = Snapshot::default();
+    for (sequence, kind) in [
+        (
+            1,
+            EventKind::PlannerWorkspaceSelected {
+                planning: planning_turn("initial", 0, 0),
+            },
+        ),
+        (
+            2,
+            EventKind::GraphRevised {
+                graph: Some(Graph::default()),
+                planning_id: "initial".into(),
+                planning: planning_turn("initial", 100, 2),
+                invalidated: Vec::new(),
+                source_head: None,
+            },
+        ),
+        (
+            3,
+            EventKind::PlannerReviewStarted {
+                planning: planning_turn("review", 0, 0),
+            },
+        ),
+        (
+            4,
+            EventKind::PlannerReviewFinished {
+                planning: planning_turn("review", 50, 1),
+                approval_required: false,
+            },
+        ),
+    ] {
+        apply(
+            &mut state,
+            &Event {
+                sequence,
+                timestamp: sequence as u64 * 1000,
+                kind,
+            },
+        );
+    }
+
+    let metrics = state.run_metrics.as_ref().unwrap();
+    assert_eq!(state.planning.as_ref().unwrap().planning_id, "review");
+    assert_eq!(metrics.planning_usage.input, 150);
+    assert_eq!(metrics.planning_usage.total_tokens, 150);
+    assert_eq!(metrics.planning_usage.consumed_tokens, 150);
+    assert_eq!(metrics.assistant_messages, 3);
+    assert_eq!(metrics.planning_duration_seconds, 2.0);
+
+    // Checkpoint replay reconstructs the same turn history from events.
+    let mut replayed = Snapshot::default();
+    for event in &state.events {
+        apply(&mut replayed, event);
+    }
+    assert_eq!(replayed.compute_run_metrics(), (*metrics).clone());
+
+    let mut loaded = state.clone();
+    loaded.planning_turns.clear();
+    loaded.rebuild_planning_turns();
+    assert_eq!(loaded.compute_run_metrics(), (*metrics).clone());
+}
+
+fn session_execution(
+    id: &str,
+    session_id: &str,
+    input: usize,
+    output: usize,
+    context: (usize, usize),
+) -> Execution {
+    Execution {
+        id: id.into(),
+        node: "node".into(),
+        revision: 1,
+        attempt: 1,
+        session_id: session_id.into(),
+        worktree: String::new(),
+        before: String::new(),
+        workspace_lineage: Vec::new(),
+        after: None,
+        input: None,
+        result: None,
+        status: "completed".into(),
+        output: String::new(),
+        output_bytes: 0,
+        pid: None,
+        started_at: 0,
+        completed_at: None,
+        metrics: Some(ExecutionMetrics {
+            usage: TokenUsage {
+                input,
+                output,
+                total_tokens: input + output,
+                ..Default::default()
+            },
+            context_tokens: context.0,
+            context_peak: context.1,
+            ..Default::default()
+        }),
+    }
+}
+
+fn session_planning_turn(id: &str, session_id: &str, input: usize, stamp: u64) -> PlanningSummary {
+    let mut summary = planning_turn(id, input, 1);
+    let role = summary.roles.get_mut("planner").unwrap();
+    role.session_id = Some(session_id.into());
+    role.last_event = Some(stamp.to_string());
+    role.context_tokens = input;
+    role.context_peak = input;
+    summary
+}
+
+#[test]
+fn session_usage_accumulates_across_a_resumed_session() {
+    // A follow-up resumes the same Pi session; an edit forks a new one.
+    let mut state = Snapshot {
+        executions: vec![
+            session_execution("first", "session-a", 100, 10, (900, 900)),
+            session_execution("follow-up", "session-a", 200, 20, (2_500, 2_500)),
+            session_execution("forked", "session-b", 300, 30, (700, 700)),
+        ],
+        ..Snapshot::default()
+    };
+    for (id, input, stamp) in [("initial", 40, 1_000), ("review", 60, 2_000)] {
+        state.planning_turns.insert(
+            id.into(),
+            session_planning_turn(id, "planner-session", input, stamp),
+        );
+    }
+
+    let metrics = state.compute_run_metrics();
+    assert_eq!(
+        metrics.session_usage.len(),
+        3,
+        "{:?}",
+        metrics.session_usage
+    );
+
+    let resumed = &metrics.session_usage["session-a"];
+    assert_eq!(resumed.input, 300);
+    assert_eq!(resumed.output, 30);
+    assert_eq!(resumed.total_tokens, 330);
+    assert_eq!(resumed.consumed_tokens, 330);
+
+    let forked = &metrics.session_usage["session-b"];
+    assert_eq!(forked.input, 300);
+    assert_eq!(forked.total_tokens, 330);
+
+    // One Planner conversation is resumed across turns, so both turns land
+    // in the same session bucket.
+    let planner = &metrics.session_usage["planner-session"];
+    assert_eq!(planner.input, 100);
+    assert_eq!(planner.consumed_tokens, 100);
+
+    // Per-session buckets still add up to the Run totals.
+    assert_eq!(metrics.total_usage.input, 700);
+    assert_eq!(
+        metrics
+            .session_usage
+            .values()
+            .map(|usage| usage.total_tokens)
+            .sum::<usize>(),
+        metrics.total_usage.total_tokens
+    );
+
+    // Context is a per-turn snapshot: the resumed session reports its last
+    // turn, not the sum of every prompt it re-read.
+    assert_eq!(
+        metrics.session_context.len(),
+        3,
+        "{:?}",
+        metrics.session_context
+    );
+    assert_eq!(metrics.session_context["session-a"].tokens, 2_500);
+    assert_eq!(metrics.session_context["session-a"].peak, 2_500);
+    assert_eq!(metrics.session_context["session-b"].tokens, 700);
+    // The Planner conversation keeps one session across turns.
+    assert_eq!(metrics.session_context["planner-session"].tokens, 60);
+    assert_eq!(metrics.session_context["planner-session"].peak, 60);
+}
+
+#[test]
+fn session_context_keeps_the_newer_turn_after_a_compaction() {
+    let mut state = Snapshot::default();
+    let mut first = session_execution("first", "session-a", 100, 10, (40_000, 40_000));
+    first.started_at = 1_000;
+    first.completed_at = Some(2_000);
+    let mut compacted = session_execution("compacted", "session-a", 100, 10, (12_000, 40_000));
+    compacted.started_at = 3_000;
+    compacted.completed_at = Some(4_000);
+    // A legacy attempt without context must not erase recorded sessions.
+    let mut legacy = session_execution("legacy", "session-a", 50, 5, (0, 0));
+    legacy.started_at = 5_000;
+    legacy.completed_at = Some(6_000);
+    state.executions = vec![compacted, first, legacy];
+
+    let context = &state.compute_run_metrics().session_context["session-a"];
+    assert_eq!(context.tokens, 12_000);
+    assert_eq!(context.peak, 40_000);
+    // No recorded model means no window, never a guessed one.
+    assert_eq!(context.window, None);
+}
+
+#[test]
+fn legacy_usage_backfills_consumed_tokens_once() {
+    let mut usage = TokenUsage {
+        input: 100,
+        output: 50,
+        cache_write: 10,
+        ..Default::default()
+    };
+    usage.backfill_consumed_tokens();
+    assert_eq!(usage.consumed_tokens, 160);
+    usage.backfill_consumed_tokens();
+    assert_eq!(usage.consumed_tokens, 160);
+
+    let mut explicit = TokenUsage {
+        input: 100,
+        output: 50,
+        cache_write: 10,
+        consumed_tokens: 999,
+        ..Default::default()
+    };
+    explicit.backfill_consumed_tokens();
+    assert_eq!(explicit.consumed_tokens, 999);
+}
+
+#[test]
+fn snapshot_backfills_legacy_planning_consumed_tokens() {
+    let mut state = Snapshot::default();
+    let mut summary = planning_turn("legacy", 0, 1);
+    summary.roles.get_mut("planner").unwrap().usage = TokenUsage {
+        input: 100,
+        output: 50,
+        cache_write: 10,
+        total_tokens: 200,
+        ..Default::default()
+    };
+    state.planning = Some(summary.clone());
+    state.planning_turns.insert("legacy".into(), summary);
+
+    state.backfill_consumed_tokens();
+
+    assert_eq!(
+        state.planning.as_ref().unwrap().roles["planner"]
+            .usage
+            .consumed_tokens,
+        160
+    );
+    assert_eq!(
+        state.planning_turns["legacy"].roles["planner"]
+            .usage
+            .consumed_tokens,
+        160
+    );
+}
+
+#[test]
+fn record_context_usage_returns_false_when_values_are_unchanged() {
+    let mut tokens = 0;
+    let mut peak = 0;
+    let mut snapshot = None;
+    let sample = serde_json::json!({
+        "type": "pi_n_context_usage",
+        "tokens": 1000,
+        "window": 512000,
+    });
+    assert!(record_context_usage(
+        &sample,
+        &mut tokens,
+        &mut peak,
+        &mut snapshot
+    ));
+    assert!(
+        !record_context_usage(&sample, &mut tokens, &mut peak, &mut snapshot),
+        "identical context usage must not trigger duplicate progress events"
+    );
+    let next = serde_json::json!({
+        "type": "pi_n_context_usage",
+        "tokens": 1500,
+        "window": 512000,
+    });
+    assert!(record_context_usage(
+        &next,
+        &mut tokens,
+        &mut peak,
+        &mut snapshot
+    ));
+    assert_eq!(tokens, 1500);
+    assert_eq!(peak, 1500);
+}
+
+#[test]
+fn graph_revised_omits_unchanged_graph_and_preserves_state_on_replay() {
+    let event = EventKind::GraphRevised {
+        graph: None,
+        planning_id: "review-1".into(),
+        planning: planning_turn("review-1", 50, 1),
+        invalidated: vec![],
+        source_head: None,
+    };
+    let encoded = serde_json::to_value(&event).unwrap();
+    assert!(
+        encoded.get("graph").is_none(),
+        "unchanged graph_revised must omit graph JSON: {encoded}"
+    );
+    let decoded: EventKind = serde_json::from_value(encoded).unwrap();
+
+    let original_graph = Graph {
+        original_goal: "keep graph".into(),
+        nodes: vec![Node {
+            id: "worker".into(),
+            task: "do work".into(),
+        }],
+        edges: vec![],
+    };
+    let mut state = Snapshot {
+        graph: original_graph.clone(),
+        approved: true,
+        phase: "completed".into(),
+        ..Snapshot::default()
+    };
+    state.nodes.insert(
+        "worker".into(),
+        NodeState {
+            status: "completed".into(),
+            ..NodeState::default()
+        },
+    );
+    apply(
+        &mut state,
+        &Event {
+            sequence: 10,
+            timestamp: 100,
+            kind: decoded,
+        },
+    );
+    assert_eq!(state.graph, original_graph);
+    assert_eq!(state.phase, "completed");
+    assert_eq!(state.planning_id.as_deref(), Some("review-1"));
+}

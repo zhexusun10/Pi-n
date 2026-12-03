@@ -3629,17 +3629,30 @@ for (const fixtureName of ["prompt"]) {
     const { context, page, errors } = await fixture(fixtureName, undefined, "no-preference");
     try {
       const input = page.locator("textarea");
+      await page.locator(".prompt-box-send-btn > span").evaluate(arrow => {
+        arrow.addEventListener("transitionrun", event => {
+          if (event.propertyName === "transform") window.audit.sendArrowMoved = true;
+        });
+      });
       await input.fill("Short draft");
       const defaultHeight = (await input.boundingBox()).height;
-      await input.fill("Long draft line\n".repeat(40));
+      const draft = Array.from({ length: 27 }, (_, index) => `Long draft line ${index}`).join("\n");
+      await input.fill(draft);
       await page.getByRole("button", { name: "Expand input", exact: true }).click();
       await page.waitForFunction(() => !document.querySelector(".prompt-box-container").hasAttribute("data-resizing"));
+      await input.evaluate(element => element.setSelectionRange(element.value.length, element.value.length));
       const expandedHeight = (await page.locator(".prompt-box-container").boundingBox()).height;
       await page.getByRole("button", { name: "Collapse input", exact: true }).click();
       await page.waitForFunction(height => {
         const box = document.querySelector(".prompt-box-container");
         return box.hasAttribute("data-resizing") && box.getBoundingClientRect().height < height - 2;
       }, expandedHeight);
+      await input.press("Shift+Enter");
+      await page.waitForFunction(() => !document.querySelector(".prompt-box-container").hasAttribute("data-resizing"));
+      assert.equal(await input.inputValue(), `${draft}\n`);
+      const bottomGap = await input.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop);
+      assert.ok(bottomGap <= 2, `the new last line stays visible after collapse: ${bottomGap}px gap`);
+      assert.equal(await page.evaluate(() => window.audit.sendArrowMoved), true, "typing animates the send arrow");
       await input.fill("Short again");
       await page.waitForFunction(() => !document.querySelector(".prompt-box-container").hasAttribute("data-resizing"));
       assert.equal((await input.boundingBox()).height, defaultHeight, "normal default height is restored");

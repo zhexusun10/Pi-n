@@ -1,6 +1,6 @@
 //! Bounded, read-only Git blob verification for native recovery evidence.
 //! Object storage can be SHA-1 or SHA-256; the recorded blob identity is SHA-1.
-use super::{configure_host_git, SlotGitGuard};
+use super::{git_command::configure_host_git, SlotGitGuard};
 use sha1_checked::{Digest, Sha1};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},

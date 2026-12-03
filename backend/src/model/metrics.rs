@@ -1,0 +1,734 @@
+//! Execution and planning metrics derived from Pi sessions and run state.
+
+use super::{Execution, PlanningSummary, Snapshot};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    #[serde(default)]
+    pub input: usize,
+    #[serde(default)]
+    pub output: usize,
+    #[serde(default)]
+    pub cache_read: usize,
+    #[serde(default)]
+    pub cache_write: usize,
+    #[serde(default)]
+    pub reasoning: usize,
+    #[serde(default)]
+    pub total_tokens: usize,
+    /// New tokens consumed: uncached input + cache writes + output.
+    /// Cache reads are prompt re-reads and stay out of this counter.
+    #[serde(default)]
+    pub consumed_tokens: usize,
+}
+
+impl TokenUsage {
+    /// Read one assistant message's reported counters. Provider totals are not
+    /// assumed additive: Pi reports each category separately.
+    pub(crate) fn from_message_usage(u: &serde_json::Value) -> TokenUsage {
+        let count = |key: &str| u.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        TokenUsage {
+            input: count("input"),
+            output: count("output"),
+            cache_read: count("cacheRead"),
+            cache_write: count("cacheWrite"),
+            reasoning: count("reasoning"),
+            total_tokens: count("totalTokens"),
+            consumed_tokens: 0,
+        }
+    }
+
+    /// Pi uses the provider total (including output) as the last measured
+    /// context, falling back to the individual counters when it is absent.
+    /// This is a snapshot, not a value to sum across model calls.
+    pub(crate) fn context_tokens(&self) -> usize {
+        if self.total_tokens > 0 {
+            self.total_tokens
+        } else {
+            self.input
+                .saturating_add(self.output)
+                .saturating_add(self.cache_read)
+                .saturating_add(self.cache_write)
+        }
+    }
+
+    /// Older checkpoints predate `consumed_tokens`; derive it from the counters
+    /// when the stored value is still zero.
+    pub(crate) fn backfill_consumed_tokens(&mut self) {
+        if self.consumed_tokens == 0 {
+            self.consumed_tokens = self
+                .input
+                .saturating_add(self.cache_write)
+                .saturating_add(self.output);
+        }
+    }
+
+    fn effective_consumed_tokens(&self) -> usize {
+        if self.consumed_tokens > 0 {
+            self.consumed_tokens
+        } else {
+            self.input
+                .saturating_add(self.cache_write)
+                .saturating_add(self.output)
+        }
+    }
+
+    /// Fold another reporting window into this running total.
+    pub(crate) fn accumulate(&mut self, other: &TokenUsage) {
+        self.input = self.input.saturating_add(other.input);
+        self.output = self.output.saturating_add(other.output);
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
+        self.cache_write = self.cache_write.saturating_add(other.cache_write);
+        self.reasoning = self.reasoning.saturating_add(other.reasoning);
+        self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
+        self.consumed_tokens = self
+            .consumed_tokens
+            .saturating_add(other.effective_consumed_tokens());
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanningRoleMetrics {
+    pub model: String,
+    /// Pi session this role's process wrote to. A resumed Planner turn keeps
+    /// the Run's single Planner conversation, so usage groups by this ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event: Option<String>,
+    pub duration_seconds: f64,
+    pub assistant_messages: usize,
+    pub tools: usize,
+    pub tool_errors: usize,
+    pub usage: TokenUsage,
+    /// Latest context estimate and its high-water mark. Context is a snapshot,
+    /// so it never accumulates like `usage`.
+    #[serde(default)]
+    pub context_tokens: usize,
+    #[serde(default)]
+    pub context_peak: usize,
+    /// Pi's projected session context, including trailing messages and edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<SessionContext>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionMetrics {
+    #[serde(default)]
+    pub duration_seconds: f64,
+    #[serde(default)]
+    pub assistant_messages: usize,
+    #[serde(default)]
+    pub tools: usize,
+    #[serde(default)]
+    pub tool_errors: usize,
+    #[serde(default)]
+    pub usage: TokenUsage,
+    /// Latest context estimate, not a sum of repeated model calls. Legacy
+    /// checkpoints may instead contain only the last prompt's input tokens.
+    #[serde(default)]
+    pub context_tokens: usize,
+    /// Largest context estimate seen in this Execution; it may exceed the
+    /// current value after compaction or a context edit.
+    #[serde(default)]
+    pub context_peak: usize,
+    /// Pi's projected session context and actual model window, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<SessionContext>,
+    /// Actual model/thinking selected by this Execution's Pi session. Kept
+    /// separately from mutable Node Agent settings so session details never
+    /// claim that a finished run used the model newly configured for a retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunMetrics {
+    pub total_duration_seconds: f64,
+    pub planning_duration_seconds: f64,
+    pub execution_duration_seconds: f64,
+    pub assistant_messages: usize,
+    pub tools: usize,
+    pub tool_errors: usize,
+    pub total_usage: TokenUsage,
+    pub planning_usage: TokenUsage,
+    pub execution_usage: TokenUsage,
+    /// Pi's latest projected session context, plus its high-water mark.
+    /// Context is a per-turn snapshot; summing turns would count cached prompt
+    /// re-reads and overstate the window a session actually occupied.
+    #[serde(default)]
+    pub session_context: BTreeMap<String, SessionContext>,
+    /// Cumulative usage per Pi session. A follow-up, retry or Planner turn
+    /// resumes its session file, so the session's tokens keep accumulating
+    /// across Executions and turns instead of restarting on every attempt.
+    #[serde(default)]
+    pub session_usage: BTreeMap<String, TokenUsage>,
+}
+
+/// Context a Pi session held, in tokens, as the newest turn saw it.
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionContext {
+    #[serde(default)]
+    pub tokens: usize,
+    #[serde(default)]
+    pub peak: usize,
+    /// Actual Pi model window, or a catalog fallback for older sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<usize>,
+}
+
+/// Newer turns describe the session's current context; older ones only raise
+/// the peak. `stamp` orders turns so a resumed session keeps the latest value.
+#[allow(clippy::too_many_arguments)]
+fn record_session_context(
+    contexts: &mut BTreeMap<String, SessionContext>,
+    stamps: &mut BTreeMap<String, u64>,
+    session_id: &str,
+    tokens: usize,
+    peak: usize,
+    snapshot: Option<&SessionContext>,
+    stamp: u64,
+    model: Option<&str>,
+) {
+    // A Pi snapshot can explicitly say the count is unknown (e.g. immediately
+    // after compaction). A legacy missing counter must not erase a prior turn.
+    if snapshot.is_none() && tokens == 0 && peak == 0 {
+        return;
+    }
+    let entry = contexts.entry(session_id.to_string()).or_default();
+    entry.peak = entry
+        .peak
+        .max(peak)
+        .max(tokens)
+        .max(snapshot.map_or(0, |context| context.peak));
+    if (snapshot.is_some() || tokens > 0) && stamp >= stamps.get(session_id).copied().unwrap_or(0) {
+        entry.tokens = snapshot.map_or(tokens, |context| context.tokens);
+        entry.window = snapshot
+            .and_then(|context| context.window)
+            .or_else(|| model.and_then(crate::model_window::context_window));
+        stamps.insert(session_id.to_string(), stamp);
+    }
+}
+
+/// Apply an explicitly reported Pi session estimate. Null tokens mean unknown,
+/// not the previous pre-compaction value; a missing window stays unknown.
+pub(crate) fn record_context_usage(
+    value: &serde_json::Value,
+    tokens: &mut usize,
+    peak: &mut usize,
+    snapshot: &mut Option<SessionContext>,
+) -> bool {
+    if value.get("type").and_then(|v| v.as_str()) != Some("pi_n_context_usage") {
+        return false;
+    }
+    let count = |key: &str| {
+        value
+            .get(key)
+            .and_then(|v| v.as_u64())
+            .and_then(|v| usize::try_from(v).ok())
+    };
+    let next_tokens = count("tokens").unwrap_or(0);
+    let next_peak = (*peak).max(next_tokens);
+    let next_snapshot = Some(SessionContext {
+        tokens: next_tokens,
+        peak: next_peak,
+        window: count("window").filter(|window| *window > 0),
+    });
+    if *tokens == next_tokens && *peak == next_peak && *snapshot == next_snapshot {
+        return false;
+    }
+    *tokens = next_tokens;
+    *peak = next_peak;
+    *snapshot = next_snapshot;
+    true
+}
+
+/// A capacity observed for one model must not be reused after a model change.
+pub(crate) fn record_context_model(
+    model: &mut Option<String>,
+    snapshot: &mut Option<SessionContext>,
+    next: String,
+) {
+    if model.as_ref().is_some_and(|previous| previous != &next) {
+        if let Some(context) = snapshot {
+            context.window = None;
+        }
+    }
+    *model = Some(next);
+}
+
+/// Until the next Pi projection arrives, use the last successful assistant's
+/// provider total as an approximation. Do not count failed or incomplete turns.
+pub(crate) fn record_assistant_context(
+    message: &serde_json::Value,
+    usage: &TokenUsage,
+    tokens: &mut usize,
+    peak: &mut usize,
+    snapshot: &mut Option<SessionContext>,
+) {
+    let stop = message.get("stopReason").and_then(|v| v.as_str());
+    if matches!(stop, Some("error" | "aborted"))
+        || (stop.is_none()
+            && usage.output > 0
+            && usage.input == 0
+            && usage.cache_read == 0
+            && usage.cache_write == 0)
+    {
+        return;
+    }
+    let count = usage.context_tokens();
+    if count == 0 {
+        return;
+    }
+    *tokens = count;
+    *peak = (*peak).max(count);
+    if let Some(context) = snapshot {
+        context.tokens = count;
+        context.peak = *peak;
+    }
+}
+
+fn fold_execution_metric_event(
+    metrics: &mut ExecutionMetrics,
+    observed_thinking: Option<&mut Option<String>>,
+    value: &serde_json::Value,
+) {
+    match value
+        .get("type")
+        .and_then(|kind| kind.as_str())
+        .unwrap_or_default()
+    {
+        "pi_n_process_exited" => {
+            if let Some(elapsed) = value.get("elapsedMs").and_then(|v| v.as_f64()) {
+                metrics.duration_seconds += elapsed / 1000.0;
+            }
+        }
+        "message_start" | "message_end" => {
+            let Some(message) = value.get("message") else {
+                return;
+            };
+            if message.get("role").and_then(|role| role.as_str()) != Some("assistant") {
+                return;
+            }
+            if let Some(model) = message
+                .get("model")
+                .and_then(|model| model.as_str())
+                .filter(|model| !model.is_empty())
+            {
+                let next = message
+                    .get("provider")
+                    .and_then(|provider| provider.as_str())
+                    .filter(|provider| !provider.is_empty())
+                    .map_or_else(
+                        || model.to_string(),
+                        |provider| format!("{provider}/{model}"),
+                    );
+                record_context_model(&mut metrics.model, &mut metrics.context_usage, next);
+            }
+            if let Some(level) = message
+                .get("thinkingLevel")
+                .and_then(|level| level.as_str())
+                .filter(|level| !level.is_empty())
+            {
+                if let Some(observed) = observed_thinking {
+                    *observed = Some(level.to_string());
+                } else {
+                    metrics.thinking_level = Some(level.to_string());
+                }
+            }
+            if value.get("type").and_then(|kind| kind.as_str()) == Some("message_end") {
+                metrics.assistant_messages += 1;
+                if let Some(usage) = message.get("usage") {
+                    let turn = TokenUsage::from_message_usage(usage);
+                    record_assistant_context(
+                        message,
+                        &turn,
+                        &mut metrics.context_tokens,
+                        &mut metrics.context_peak,
+                        &mut metrics.context_usage,
+                    );
+                    metrics.usage.accumulate(&turn);
+                }
+            }
+        }
+        "pi_n_context_usage" => {
+            record_context_usage(
+                value,
+                &mut metrics.context_tokens,
+                &mut metrics.context_peak,
+                &mut metrics.context_usage,
+            );
+        }
+        "model_change" => {
+            if let Some(model) = value
+                .get("modelId")
+                .and_then(|model| model.as_str())
+                .filter(|model| !model.is_empty())
+            {
+                let next = value
+                    .get("provider")
+                    .and_then(|provider| provider.as_str())
+                    .filter(|provider| !provider.is_empty())
+                    .map_or_else(
+                        || model.to_string(),
+                        |provider| format!("{provider}/{model}"),
+                    );
+                record_context_model(&mut metrics.model, &mut metrics.context_usage, next);
+            }
+        }
+        "thinking_level_change" => {
+            if let Some(level) = value
+                .get("thinkingLevel")
+                .and_then(|level| level.as_str())
+                .filter(|level| !level.is_empty())
+            {
+                metrics.thinking_level = Some(level.to_string());
+            }
+        }
+        "tool_execution_start" => metrics.tools += 1,
+        "tool_execution_end"
+            if (value
+                .get("isError")
+                .and_then(|flag| flag.as_bool())
+                .unwrap_or(false)
+                || value
+                    .get("result")
+                    .and_then(|result| result.get("isError"))
+                    .and_then(|flag| flag.as_bool())
+                    .unwrap_or(false)) =>
+        {
+            metrics.tool_errors += 1;
+        }
+        _ => {}
+    }
+}
+
+pub fn parse_execution_metrics(
+    output: &str,
+    started_at: u64,
+    completed_at: u64,
+) -> ExecutionMetrics {
+    parse_execution_metric_lines(output.lines(), started_at, completed_at)
+}
+
+/// Parse complete log lines, including an uncommitted newline-separated tail,
+/// without concatenating or cloning the already-retained transcript.
+pub(crate) fn parse_execution_metric_lines<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    started_at: u64,
+    completed_at: u64,
+) -> ExecutionMetrics {
+    let mut metrics = ExecutionMetrics::default();
+    // Pi may omit the initial model/thinking change. Assistant messages carry
+    // the selected model, and later observations must win in stream order.
+    let mut observed_thinking = None;
+
+    for line in lines {
+        if !line_advances_live_metrics(line) && !line.contains("\"pi_n_process_exited\"") {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+            fold_execution_metric_event(&mut metrics, Some(&mut observed_thinking), &value);
+        }
+    }
+
+    if metrics.thinking_level.is_none() {
+        metrics.thinking_level = observed_thinking;
+    }
+    if metrics.duration_seconds == 0.0 && completed_at >= started_at && started_at > 0 {
+        metrics.duration_seconds = (completed_at - started_at) as f64 / 1000.0;
+    }
+
+    metrics
+}
+
+/// Recover a legacy checkpoint from a bounded log tail. Prefer Pi's projection;
+/// older logs can only approximate it with the last successful provider total.
+pub fn parse_context_from_tail(output: &str) -> Option<SessionContext> {
+    for line in output.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("[stderr]") {
+            continue;
+        }
+        // A tail fragment may begin mid-record; unparsable lines are skipped.
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        let mut tokens = 0;
+        let mut peak = 0;
+        let mut snapshot = None;
+        if record_context_usage(&value, &mut tokens, &mut peak, &mut snapshot) {
+            return snapshot;
+        }
+        if value.get("type").and_then(|value| value.as_str()) != Some("message_end") {
+            continue;
+        }
+        let Some(msg) = value.get("message") else {
+            continue;
+        };
+        if msg.get("role").and_then(|value| value.as_str()) != Some("assistant") {
+            continue;
+        }
+        let Some(usage) = msg.get("usage") else {
+            continue;
+        };
+        record_assistant_context(
+            msg,
+            &TokenUsage::from_message_usage(usage),
+            &mut tokens,
+            &mut peak,
+            &mut snapshot,
+        );
+        if tokens > 0 {
+            return Some(SessionContext {
+                tokens,
+                peak,
+                window: None,
+            });
+        }
+    }
+    None
+}
+
+/// Completion replaces the pre-launch model placeholder with parsed live
+/// metrics. Keep the recorded actual model when the transcript never produced
+/// an assistant message (for example an immediate provider failure).
+pub(super) fn merge_recorded_model(
+    metrics: &mut ExecutionMetrics,
+    previous: Option<&ExecutionMetrics>,
+) {
+    let Some(previous) = previous else { return };
+    if metrics.model.is_none() {
+        metrics.model = previous.model.clone();
+    }
+    if metrics.thinking_level.is_none() {
+        metrics.thinking_level = previous.thinking_level.clone();
+    }
+}
+
+impl Snapshot {
+    /// Backfill the derived consumed-token counter on snapshots written before
+    /// the field existed. This keeps the API and UI consistent without a
+    /// database migration.
+    pub(crate) fn backfill_consumed_tokens(&mut self) {
+        for execution in self.executions.iter_mut().chain(self.mergers.iter_mut()) {
+            if let Some(metrics) = &mut execution.metrics {
+                metrics.usage.backfill_consumed_tokens();
+            }
+        }
+        if let Some(planning) = &mut self.planning {
+            for role in planning.roles.values_mut() {
+                role.usage.backfill_consumed_tokens();
+            }
+        }
+        for planning in self.planning_turns.values_mut() {
+            for role in planning.roles.values_mut() {
+                role.usage.backfill_consumed_tokens();
+            }
+        }
+    }
+
+    pub fn compute_run_metrics(&self) -> RunMetrics {
+        // Pi reports uncached input, cache reads, and output per assistant
+        // message. Summing them yields processed-token volume across all model
+        // calls, not a unique-context size; cache reads repeat the prompt.
+        let mut planning_duration = 0.0;
+        let mut planning_messages = 0;
+        let mut planning_tools = 0;
+        let mut planning_tool_errors = 0;
+        let mut planning_usage = TokenUsage::default();
+        // Sessions group by the Pi conversation file: a follow-up, retry or
+        // Planner turn resumes one, so its tokens belong to the same session.
+        let mut session_usage: BTreeMap<String, TokenUsage> = BTreeMap::new();
+        let mut session_context: BTreeMap<String, SessionContext> = BTreeMap::new();
+        let mut context_stamps: BTreeMap<String, u64> = BTreeMap::new();
+
+        let mut planning_turns: Vec<&PlanningSummary> = self.planning_turns.values().collect();
+        if let Some(planning) = &self.planning {
+            // Fall back to the displayed summary for snapshots that predate the
+            // per-turn map. Once the map is populated it is authoritative.
+            let missing_turn = if planning.planning_id.is_empty() {
+                planning_turns.is_empty()
+            } else {
+                !self.planning_turns.contains_key(&planning.planning_id)
+            };
+            if missing_turn {
+                planning_turns.push(planning);
+            }
+        }
+        for planning in planning_turns {
+            planning_duration += planning.total_planning_duration;
+            for metrics in planning.roles.values() {
+                planning_messages += metrics.assistant_messages;
+                planning_tools += metrics.tools;
+                planning_tool_errors += metrics.tool_errors;
+                planning_usage.accumulate(&metrics.usage);
+                if let Some(session_id) = metrics.session_id.as_deref() {
+                    session_usage
+                        .entry(session_id.to_string())
+                        .or_default()
+                        .accumulate(&metrics.usage);
+                    let stamp = metrics
+                        .last_event
+                        .as_deref()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    record_session_context(
+                        &mut session_context,
+                        &mut context_stamps,
+                        session_id,
+                        metrics.context_tokens,
+                        metrics.context_peak,
+                        metrics.context_usage.as_ref(),
+                        stamp,
+                        Some(metrics.model.as_str()),
+                    );
+                }
+            }
+        }
+
+        let mut exec_duration = 0.0;
+        let mut exec_messages = 0;
+        let mut exec_tools = 0;
+        let mut exec_tool_errors = 0;
+        let mut exec_usage = TokenUsage::default();
+
+        for exec in self.executions.iter().chain(self.mergers.iter()) {
+            if let Some(metrics) = &exec.metrics {
+                exec_duration += metrics.duration_seconds;
+                exec_messages += metrics.assistant_messages;
+                exec_tools += metrics.tools;
+                exec_tool_errors += metrics.tool_errors;
+                exec_usage.accumulate(&metrics.usage);
+                if !exec.session_id.is_empty() {
+                    session_usage
+                        .entry(exec.session_id.clone())
+                        .or_default()
+                        .accumulate(&metrics.usage);
+                    record_session_context(
+                        &mut session_context,
+                        &mut context_stamps,
+                        &exec.session_id,
+                        metrics.context_tokens,
+                        metrics.context_peak,
+                        metrics.context_usage.as_ref(),
+                        exec.completed_at.unwrap_or(exec.started_at),
+                        metrics.model.as_deref(),
+                    );
+                }
+            }
+        }
+
+        let wall_clock_duration =
+            if let (Some(first), Some(last)) = (self.events.first(), self.events.last()) {
+                if last.timestamp >= first.timestamp {
+                    (last.timestamp - first.timestamp) as f64 / 1000.0
+                } else {
+                    planning_duration + exec_duration
+                }
+            } else {
+                planning_duration + exec_duration
+            };
+
+        let mut total_usage = planning_usage.clone();
+        total_usage.accumulate(&exec_usage);
+
+        RunMetrics {
+            total_duration_seconds: wall_clock_duration,
+            planning_duration_seconds: planning_duration,
+            execution_duration_seconds: exec_duration,
+            assistant_messages: planning_messages + exec_messages,
+            tools: planning_tools + exec_tools,
+            tool_errors: planning_tool_errors + exec_tool_errors,
+            total_usage,
+            planning_usage,
+            execution_usage: exec_usage,
+            session_context,
+            session_usage,
+        }
+    }
+}
+
+/// Record types the live metrics projection folds in. A line carrying none of
+/// them cannot move usage, model/thinking or tool counters, so it can skip JSON
+/// parsing even when it is a large tool payload.
+const LIVE_METRIC_MARKERS: [&str; 7] = [
+    "\"pi_n_context_usage\"",
+    "\"message_start\"",
+    "\"message_end\"",
+    "\"model_change\"",
+    "\"thinking_level_change\"",
+    "\"tool_execution_start\"",
+    "\"tool_execution_end\"",
+];
+
+fn line_advances_live_metrics(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with("[stderr]")
+        && LIVE_METRIC_MARKERS
+            .iter()
+            .any(|marker| trimmed.contains(marker))
+}
+
+/// Fold one streamed chunk into the running attempt's metrics.
+///
+/// Pi reports usage on `message_end`; folding those records as they arrive
+/// lets session details show live totals. The terminal event reparses the whole
+/// log and replaces these values, so this projection never becomes
+/// authoritative. Engine output is line-delimited, so a partial record simply
+/// fails to parse and is ignored.
+fn accumulate_live_metrics(execution: &mut Execution, text: &str) -> bool {
+    let mut before: Option<Option<ExecutionMetrics>> = None;
+    for line in text.lines() {
+        if !line_advances_live_metrics(line) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+            continue;
+        };
+        if before.is_none() {
+            before = Some(execution.metrics.clone());
+        }
+        let metrics = execution
+            .metrics
+            .get_or_insert_with(ExecutionMetrics::default);
+        fold_execution_metric_event(metrics, None, &value);
+    }
+    match before {
+        Some(prev) => execution.metrics != prev,
+        None => false,
+    }
+}
+
+pub fn append_live_output(execution: &mut Execution, text: &str) -> bool {
+    execution.output.push_str(text);
+    execution.output_bytes = execution.output.len();
+    let metrics_changed = accumulate_live_metrics(execution, text);
+    if execution.pid.is_none() && execution.output.contains('\n') {
+        // The lifecycle record may span multiple output messages or follow
+        // earlier status lines; bound the scan to the leading lines.
+        for line in execution.output.lines().take(16) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+                if value["type"] == "pi_n_process_started"
+                    || value["type"] == "pi_n_session_resumed"
+                {
+                    execution.pid = value["pid"].as_u64();
+                    break;
+                }
+            }
+        }
+    }
+    metrics_changed
+}

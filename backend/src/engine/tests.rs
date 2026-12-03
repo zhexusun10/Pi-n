@@ -1,0 +1,2391 @@
+use super::*;
+use std::sync::Mutex;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+pub(super) fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+    ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[test]
+fn empty_feedback_verdict_is_rejected_and_uses_rule_prompt() {
+    assert_eq!(
+        validate_feedback_verdict("<FEEDBACK>").unwrap_err(),
+        "Feedback cannot be empty."
+    );
+    assert_eq!(
+        validate_feedback_verdict("   \n  <FEEDBACK>  \n").unwrap_err(),
+        "Feedback cannot be empty."
+    );
+    assert!(validate_feedback_verdict("<ACCEPT>").is_ok());
+    assert!(validate_feedback_verdict("Fix auth.rs.\n<FEEDBACK>").is_ok());
+    assert!(EMPTY_FEEDBACK_REPAIR_PROMPT.starts_with("Feedback cannot be empty.\n"));
+    assert!(EMPTY_FEEDBACK_REPAIR_PROMPT.contains(
+            "End your response with exactly one standalone final line:\n<ACCEPT>\nor\n<FEEDBACK>\nIf sending <FEEDBACK>, clearly describe the additional instruction for the target before the marker."
+        ));
+}
+
+#[test]
+fn process_failure_tail_keeps_exception_cause_before_runtime_trailers() {
+    let lines: Vec<_> = [
+        "file:///private/agent.mjs:7",
+        "throw new Error('startup failed')",
+        "",
+        "Error: startup failed",
+        "    at file:///private/agent.mjs:7:1",
+        "",
+        "Node.js v24.16.0",
+        "",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let detail = process_failure_tail(&lines);
+    assert!(detail.contains("Error: startup failed"));
+    assert!(detail.ends_with("Node.js v24.16.0"));
+    assert!(detail.find("Error: startup failed") < detail.find("Node.js v24.16.0"));
+    assert!(process_failure_tail(&[]).is_empty());
+    assert!(process_failure_tail(&["  \n".into()]).is_empty());
+}
+
+#[test]
+fn process_failure_tail_is_bounded_and_preserves_utf8() {
+    let lines = vec![
+        "old noise".repeat(4096),
+        "中文🚀".repeat(4096),
+        "Error: managed startup failed".into(),
+        "Node.js v24.16.0".into(),
+    ];
+    let detail = process_failure_tail(&lines);
+    assert!(detail.len() <= PROCESS_FAILURE_TAIL_BYTES);
+    assert!(detail.contains("Error: managed startup failed"));
+    assert!(detail.ends_with("Node.js v24.16.0"));
+    assert!(!detail.contains("old noise"));
+    let lines: Vec<_> = (0..100)
+        .map(|index| format!("diagnostic {index}"))
+        .collect();
+    let detail = process_failure_tail(&lines);
+    assert_eq!(detail.lines().count(), PROCESS_FAILURE_TAIL_LINES);
+    assert!(detail.starts_with("diagnostic 36\n"));
+    assert!(detail.ends_with("diagnostic 99"));
+}
+
+#[test]
+fn planner_file_tools_follow_the_saved_setting() {
+    assert_eq!(planner_excluded_tools(true), "ls,find,grep");
+    assert_eq!(planner_excluded_tools(false), "ls,find,grep,write,edit");
+}
+
+#[cfg(feature = "fixture")]
+fn test_python() -> String {
+    #[cfg(windows)]
+    {
+        // Windows' python3.exe on PATH may be the Microsoft Store alias.
+        for (program, launcher_args) in [
+            ("py", &["-3"][..]),
+            ("python", &[][..]),
+            ("python3", &[][..]),
+        ] {
+            if let Ok(output) = std::process::Command::new(program)
+                .args(launcher_args)
+                .args(["-c", "import sys; print(sys.executable)"])
+                .env("PYTHONIOENCODING", "utf-8")
+                .output()
+            {
+                if output.status.success() {
+                    return String::from_utf8_lossy(&output.stdout).trim().into();
+                }
+            }
+        }
+        panic!("Python 3 is required to run Pi fixture tests on Windows");
+    }
+    #[cfg(not(windows))]
+    {
+        "python3".into()
+    }
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn feedback_source_signal_does_not_modify_user_message() {
+    let _guard = lock_env();
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("capture_task.py");
+    fs::write(&script, r#"import json, os, sys
+assert 'PI_N_NODE_NAME' not in os.environ, 'node identity must not reach the agent process'
+text = sys.stdin.read()
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':json.dumps({'task':text,'feedback':os.environ.get('PI_N_FEEDBACK_SOURCE')})}]}}), flush=True)
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        isolate_parallel_nodes: true,
+        post_task_review: false,
+        planner_write_tools: true,
+        max_parallel: 1,
+        max_feedback: 3,
+        auto_approve: false,
+        role_models: Default::default(),
+    };
+    let execution = Execution {
+        id: "feedback-prompt".into(),
+        node: "review".into(),
+        revision: 1,
+        attempt: 1,
+        session_id: "feedback-prompt".into(),
+        worktree: temp.path().to_string_lossy().into(),
+        before: String::new(),
+        workspace_lineage: vec![],
+        after: None,
+        status: "running".into(),
+        input: None,
+        result: None,
+        output: String::new(),
+        output_bytes: 0,
+        pid: None,
+        started_at: 0,
+        completed_at: None,
+        metrics: None,
+    };
+    let task = "Inspect the result";
+    for feedback_source in [false, true] {
+        let captured = execute(
+            "",
+            &config,
+            &execution,
+            task,
+            feedback_source,
+            AgentKind::Node,
+            None,
+            false,
+            false,
+            None,
+            temp.path(),
+            |_| {},
+        )
+        .unwrap();
+        let captured: serde_json::Value = serde_json::from_str(&captured).unwrap();
+        assert_eq!(captured["task"], task);
+        assert_eq!(captured["feedback"], feedback_source.to_string());
+    }
+}
+
+#[cfg(not(feature = "fixture"))]
+#[test]
+fn prewarm_session_hash_accepts_provider_ids_with_slashes() {
+    let provider = "http://127.0.0.1:8080/v1";
+    let model = format!("{provider}/local");
+    let before = b"{}\n";
+    let appended = format!(
+        "{}\n{}\n",
+        serde_json::json!({
+            "type": "model_change", "provider": provider, "modelId": "local"
+        }),
+        serde_json::json!({
+            "type": "thinking_level_change", "thinkingLevel": "high"
+        })
+    );
+    let mut after = before.to_vec();
+    after.extend_from_slice(appended.as_bytes());
+    assert!(startup_session_hash(before, &after, &model, "high").is_ok());
+    assert!(startup_session_hash(before, &after, &format!("{provider}/other"), "high").is_err());
+}
+
+#[cfg(not(feature = "fixture"))]
+#[test]
+#[ignore = "requires an isolated real Pi process and warm-node slot"]
+fn serial_node_prewarm_reuses_session_and_rejects_modified_history() {
+    use std::io::Read;
+    let _guard = lock_env();
+    let temp = tempfile::tempdir().unwrap();
+    invalidate_warm_node();
+    let repository = temp.path().join("repository");
+    fs::create_dir(&repository).unwrap();
+    // The warm Pi process does not receive the subsequent request's env.
+    // Observe what an actual extension sees when the backend inherited a
+    // feedback-source flag from its parent.
+    let extensions = repository.join(".pi").join("extensions");
+    fs::create_dir_all(&extensions).unwrap();
+    let marker = temp.path().join("feedback-env.txt");
+    fs::write(
+            extensions.join("feedback-env.ts"),
+            format!(
+                "import {{ writeFileSync }} from 'node:fs';\nexport default function() {{ writeFileSync({}, process.env.PI_N_FEEDBACK_SOURCE ?? 'cleared'); }}\n",
+                serde_json::to_string(&marker.to_string_lossy()).unwrap()
+            ),
+        ).unwrap();
+    let session_dir = temp.path().join("sessions");
+    fs::create_dir(&session_dir).unwrap();
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let session_file = session_dir.join(format!("2026-01-01T00-00-00-000Z_{session_id}.jsonl"));
+    fs::write(&session_file, format!("{}\n{}\n{}\n",
+            serde_json::json!({
+                "type": "session", "version": 3, "id": session_id,
+                "piNFormat": 1, "piNRunId": run_id,
+                "timestamp": "2026-01-01T00:00:00.000Z", "cwd": repository,
+            }),
+            serde_json::json!({"type":"model_change", "id":"model-1", "parentId":null,
+                "timestamp":"2026-01-01T00:00:01.000Z", "provider":"openai-codex", "modelId":"gpt-6-sol"}),
+            serde_json::json!({"type":"thinking_level_change", "id":"thinking-1", "parentId":"model-1",
+                "timestamp":"2026-01-01T00:00:02.000Z", "thinkingLevel":"high"}),
+        )).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        environment: None,
+        repository: repository.to_string_lossy().into(),
+        isolate_parallel_nodes: true,
+        model: "openai-codex/gpt-6-sol".into(),
+        post_task_review: false,
+        planner_write_tools: true,
+        thinking_level: "high".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+    };
+    let inherited_feedback = std::env::var_os("PI_N_FEEDBACK_SOURCE");
+    std::env::set_var("PI_N_FEEDBACK_SOURCE", "true");
+    warm_node(
+        config.clone(),
+        repository.clone(),
+        session_dir.clone(),
+        session_id.clone(),
+    );
+    assert!(WARM_NODE.get().unwrap().wait_idle(Duration::from_secs(30)));
+    if let Some(value) = inherited_feedback {
+        std::env::set_var("PI_N_FEEDBACK_SOURCE", value);
+    } else {
+        std::env::remove_var("PI_N_FEEDBACK_SOURCE");
+    }
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "cleared");
+    let mut other = config.clone();
+    other.model = "other/model".into();
+    assert!(claim_warm_node(&other, &repository, &session_dir, &session_id).is_none());
+    let mut worker = process_control::with_owner("warm-node-test", || {
+        claim_warm_node(&config, &repository, &session_dir, &session_id)
+    })
+    .unwrap();
+    let mut stdin = worker.child.stdin.take().unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"id":"probe", "type":"get_state"})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let mut stdout = worker.stdout;
+    let response = (&mut stdout)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+        .find(|event| event["id"] == "probe")
+        .unwrap();
+    assert_eq!(response["success"], true);
+    drop(stdin);
+    stdout.read_to_string(&mut String::new()).unwrap();
+    let status = worker.child.wait().unwrap();
+    let stderr = worker
+        .stderr
+        .as_mut()
+        .map(prewarm::StderrForwarder::diagnostics_after_exit)
+        .unwrap_or_default();
+    assert!(status.success(), "{status}: {stderr}");
+
+    warm_node(
+        config.clone(),
+        repository.clone(),
+        session_dir.clone(),
+        session_id.clone(),
+    );
+    assert!(WARM_NODE.get().unwrap().wait_idle(Duration::from_secs(30)));
+    fs::write(
+        &session_file,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "session", "version": 3, "id": session_id,
+                "piNFormat": 1, "piNRunId": run_id,
+                "timestamp": "2026-01-02T00:00:00.000Z", "cwd": repository,
+            })
+        ),
+    )
+    .unwrap();
+    assert!(claim_warm_node(&config, &repository, &session_dir, &session_id).is_none());
+    invalidate_warm_node();
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn tool_file_evidence_uses_the_rpc_stream_without_forwarding_internal_requests() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("file-evidence-rpc.py");
+    fs::write(&script, r#"import json, sys
+from pathlib import Path
+
+def emit(**event): print(json.dumps(event), flush=True)
+
+def observe(phase):
+    emit(type='extension_ui_request', method='confirm', title='pi-n:tool-file-evidence:v1',
+         id=phase, message=json.dumps({'phase':phase,'id':'tool','tool':'bash','args':args}))
+    assert json.loads(sys.stdin.readline()) == {'type':'extension_ui_response','confirmed':True,'id':phase}
+
+prompt = json.loads(sys.stdin.readline())
+emit(type='response', id=prompt['id'], success=True)
+args = {'command':'echo new >> file.txt'}
+observe('begin')
+Path('file.txt').write_text('old\nnew\n', encoding='utf-8')
+observe('finish')
+emit(type='tool_execution_end', toolCallId='tool', toolName='bash')
+emit(type='message_end', message={'role':'assistant','content':[{'type':'text','text':'Done'}]})
+emit(type='agent_settled')
+sys.stdin.read()
+"#).unwrap();
+    fs::write(temp.path().join("file.txt"), "old\n").unwrap();
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "repository": temp.path(), "model": "mock/model", "piCommand": test_python(),
+        "piArgs": ["-u", script.to_str().unwrap()],
+    }))
+    .unwrap();
+    let mut output = String::new();
+    run_pi(
+        PiRequest {
+            role: PiRole::NodeAgent,
+            config: &config,
+            cwd: temp.path(),
+            task: "test",
+            session_dir: &temp.path().join("session"),
+            extension: None,
+            tools: None,
+            session_id: None,
+            extra_args: vec![],
+            system_prompt: None,
+            images: None,
+            environment: vec![
+                ("PI_N_TEST_NODE_RPC", "1".into()),
+                ("PI_N_AGENT_KIND", "serial".into()),
+            ],
+        },
+        |line| output.push_str(&line),
+    )
+    .unwrap();
+    assert!(!output.contains("extension_ui_request"));
+    let root = temp.path().to_str().unwrap();
+    let summary =
+        crate::file_changes::parse_jsonl_file_changes(&output, "worker", "exec", root, root, false);
+    assert_eq!((summary.total_files, summary.total_additions), (1, 1));
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn tool_output_projection_in_real_rpc_reader_bounds_only_the_display_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("large_tool_rpc.py");
+    fs::write(&script, r#"import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({'type':'response','id':request['id'],'success':True}), flush=True)
+for i in range(2000):
+    print(json.dumps({'type':'message_update','usage':{'totalTokens':42},'assistantMessageEvent':{'type':'thinking_delta','contentIndex':0,'delta':'中🚀'}}), flush=True)
+    print(json.dumps({'type':'message_update','assistantMessageEvent':{'type':'toolcall_delta','contentIndex':1,'delta':'unused JSON fragment'}}), flush=True)
+text = 'head ' + 'x' * 1200000 + ' original tail'
+with open('original-tool-result.txt', 'w', encoding='utf-8') as f: f.write(text)
+print(json.dumps({'type':'tool_execution_start','toolCallId':'one','toolName':'bash','args':{'command':'long job'}}), flush=True)
+for i in range(200):
+    print(json.dumps({'type':'tool_execution_update','toolCallId':'one','toolName':'bash','partialResult':{'content':[{'type':'text','text':text[:32000]}]}}), flush=True)
+result = {'content':[{'type':'text','text':text}],'details':{'exitCode':0}}
+print(json.dumps({'type':'tool_execution_end','toolCallId':'one','toolName':'bash','durationMs':42,'result':result}), flush=True)
+message = {'role':'toolResult','toolCallId':'one','content':result['content']}
+print(json.dumps({'type':'message_end','message':message}), flush=True)
+print(json.dumps({'type':'agent_end','messages':[message]}), flush=True)
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':'FINAL_UNCHANGED'}],'usage':{'totalTokens':42},'model':'mock/model'}}), flush=True)
+print(json.dumps({'type':'agent_settled'}), flush=True)
+sys.stdin.read()
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+        post_task_review: false,
+        planner_write_tools: true,
+        isolate_parallel_nodes: true,
+    };
+    let mut output = String::new();
+    let result = run_pi(
+        PiRequest {
+            role: PiRole::Planner,
+            config: &config,
+            cwd: temp.path(),
+            task: "test",
+            session_dir: &temp.path().join("session"),
+            extension: None,
+            tools: Some(""),
+            session_id: None,
+            extra_args: vec![],
+            environment: vec![("PI_N_TEST_NODE_RPC", "1".into())],
+            system_prompt: None,
+            images: None,
+        },
+        |line| output.push_str(&line),
+    )
+    .unwrap();
+    assert_eq!(result, "FINAL_UNCHANGED");
+    assert!(
+        fs::read_to_string(temp.path().join("original-tool-result.txt"))
+            .unwrap()
+            .ends_with("original tail")
+    );
+    assert!(
+        fs::metadata(temp.path().join("original-tool-result.txt"))
+            .unwrap()
+            .len()
+            > 1_000_000
+    );
+    let events: Vec<Value> = output
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let deltas: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "message_update")
+        .collect();
+    assert!(
+        deltas.len() < 100,
+        "tiny deltas must be coalesced by the actual reader"
+    );
+    assert!(deltas.iter().all(|event| event.get("usage").is_none()));
+    let thinking: String = deltas
+        .iter()
+        .map(|event| event["assistantMessageEvent"]["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(thinking, "中🚀".repeat(2000));
+    let updates: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "tool_execution_update")
+        .collect();
+    assert_eq!(updates.len(), 1);
+    assert!(updates[0].get("partialResult").is_none());
+    let tool = events
+        .iter()
+        .find(|event| event["type"] == "tool_execution_end")
+        .unwrap();
+    let preview = tool["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(preview.len() <= 100 * 1024);
+    assert!(preview.ends_with("\n..."));
+    assert_eq!(tool["result"]["details"]["displayTruncated"], true);
+    assert_eq!(tool["result"]["details"]["exitCode"], 0);
+    assert_eq!(tool["durationMs"], 42);
+    assert!(
+        output.len() < 400 * 1024,
+        "repeated progress and aggregate copies must not restore giant output"
+    );
+    let metrics = crate::model::parse_execution_metrics(&output, 0, 0);
+    assert_eq!(metrics.usage.total_tokens, 42);
+    assert_eq!(metrics.assistant_messages, 1);
+    assert_eq!(metrics.tools, 1);
+    assert_eq!(metrics.model.as_deref(), Some("mock/model"));
+}
+
+#[cfg(not(feature = "fixture"))]
+#[test]
+fn dropping_the_guard_does_not_kill_a_held_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let bg = temp.path().join("bg.js");
+    let pidfile = temp.path().join("pid");
+    fs::write(
+            &bg,
+            "require('node:fs').writeFileSync(process.argv[2], String(process.pid)); setTimeout(()=>{}, 60000);",
+        )
+        .unwrap();
+    let launcher = r#"const fs=require('node:fs'),{spawn}=require('node:child_process');
+const [bg,pidfile]=process.argv.slice(1);
+const child=spawn(process.execPath,[bg,pidfile],{stdio:'ignore',detached:process.platform==='win32'});
+child.once('error',()=>process.exit(1));
+child.unref();
+const deadline=setTimeout(()=>process.exit(2),5000);
+const ready=setInterval(()=>{if(fs.existsSync(pidfile)){clearInterval(ready);clearTimeout(deadline);}},10);"#;
+    let mut command = std::process::Command::new(crate::native::trusted_node().unwrap());
+    command.args(["-e", launcher]).arg(&bg).arg(&pidfile);
+    process_control::configure_command(&mut command);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    let tree = process_control::track(&child).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(
+        pidfile.is_file(),
+        "the background child must start before its parent exits"
+    );
+    // A held boundary keeps a clone, exactly as the registry does.
+    let held = tree.clone();
+    drop(ProcessGuard(tree.clone()));
+    assert!(
+        held.has_live_members(),
+        "the guard must not kill a boundary held elsewhere"
+    );
+    held.terminate();
+}
+
+#[cfg(not(feature = "fixture"))]
+#[test]
+fn finish_turn_parks_a_settled_serial_shell() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut command = if cfg!(windows) {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "ping 127.0.0.1 -n 30 > NUL"]);
+        command
+    } else {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "sleep 30"]);
+        command
+    };
+    process_control::configure_command(&mut command);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = command.spawn().unwrap();
+    let tree =
+        process_control::with_owner("linger-run", || process_control::track(&child).unwrap());
+    let (_line_tx, receiver) = mpsc::channel::<(bool, String)>();
+    let (_input_tx, input_receiver) = mpsc::channel::<Result<(), std::io::Error>>();
+    let (rpc_tx, rpc_rx) = mpsc::channel::<String>();
+    let channels = SessionChannels {
+        receiver,
+        input_receiver,
+        rpc_sender: Some(rpc_tx),
+        rpc_pending: Some(Arc::new(Mutex::new(HashMap::new()))),
+        rpc_ui: Arc::new(Mutex::new(composer::CommandUi::default())),
+        parked: Arc::new(AtomicBool::new(true)),
+    };
+    let session_dir = temp.path().join("session");
+    let config = Config {
+        feedback_enabled: false,
+        isolate_parallel_nodes: true,
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        role_models: Default::default(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        post_task_review: false,
+        planner_write_tools: true,
+        environment: None,
+    };
+    let mut request = PiRequest {
+        role: PiRole::NodeAgent,
+        config: &config,
+        cwd: temp.path(),
+        task: "task",
+        session_dir: &session_dir,
+        extension: None,
+        tools: None,
+        session_id: Some("linger-session"),
+        extra_args: vec!["--thinking", "medium"],
+        environment: vec![("PI_N_AGENT_KIND", "serial".into())],
+        system_prompt: None,
+        images: None,
+    };
+    assert!(
+        is_source_native_agent(&request),
+        "Serial source execution keeps host Bash environment setup"
+    );
+    request.environment[0].1 = "node".into();
+    assert!(
+        is_source_native_agent(&request),
+        "source-direct Graph Node Agents also retain host temp bindings"
+    );
+    assert!(
+        serial_linger_key(&request).is_none(),
+        "source-bound Node Agents are not Serial"
+    );
+    request.environment[0].1 = "serial".into();
+    let outcome = TurnOutcome {
+        final_text: "done".into(),
+        agent_error: None,
+        input_error: None,
+        timed_out: false,
+        settled: true,
+        stderr_tail: String::new(),
+        stderr_lines: vec![],
+        raw_stdout_lines: vec![],
+        first_output_ms: None,
+    };
+    let mut output = String::new();
+    let result = process_control::with_owner("linger-run", || {
+        finish_turn(
+            &request,
+            &mut |line| output.push_str(&line),
+            None,
+            Instant::now(),
+            child,
+            tree,
+            channels,
+            None,
+            outcome,
+            false,
+            true,
+            current_resource_generation(),
+        )
+    })
+    .unwrap();
+    assert_eq!(result, "done");
+    assert!(output.contains("pi_n_session_parked"));
+    assert_eq!(
+        lingering_pool().len(),
+        1,
+        "a settled Serial shell must be parked"
+    );
+    let key = serial_linger_key(&request).expect("a parked Serial shell has a session key");
+    let claimed =
+        claim_matching_serial(&request).expect("the same selection must reuse the parked shell");
+    request.extra_args = vec!["--thinking", "high"];
+    assert_ne!(
+        claimed.selection,
+        serial_selection(&request),
+        "thinking-only changes must be detected by selection comparison"
+    );
+    request.extra_args = vec!["--thinking", "medium"];
+    lingering_pool().park(key, "linger-run".into(), claimed);
+    let mut replacement = config.clone();
+    replacement.model = "replacement/model".into();
+    let changed = PiRequest {
+        config: &replacement,
+        ..request
+    };
+    drop(rpc_rx);
+    assert!(
+        claim_matching_serial(&changed).is_none(),
+        "when in-place RPC switch fails, a changed model must fall back to cold launch"
+    );
+    stop_lingering_for_run("linger-run");
+    assert_eq!(lingering_pool().len(), 0);
+}
+
+#[cfg(not(feature = "fixture"))]
+#[test]
+fn parked_serial_switches_model_and_thinking_in_place_via_rpc() {
+    let temp = tempfile::tempdir().unwrap();
+    let run_id = format!("linger-rpc-switch-{}", uuid::Uuid::new_v4());
+    let session_id = format!("linger-rpc-session-{}", uuid::Uuid::new_v4());
+    let session_dir = temp.path().join("session");
+
+    let mut command = if cfg!(windows) {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "ping 127.0.0.1 -n 30 > NUL"]);
+        command
+    } else {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "sleep 30"]);
+        command
+    };
+    process_control::configure_command(&mut command);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = command.spawn().unwrap();
+    let pid = child.id();
+    let tree = process_control::with_owner(&run_id, || process_control::track(&child).unwrap());
+
+    let (out_tx, out_rx) = mpsc::channel::<(bool, String)>();
+    let (_in_tx, in_rx) = mpsc::channel::<Result<(), std::io::Error>>();
+    let (rpc_tx, rpc_rx) = mpsc::channel::<String>();
+    let seen_commands = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let seen_clone = Arc::clone(&seen_commands);
+    let responder = thread::spawn(move || {
+        for raw in rpc_rx {
+            let cmd: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            seen_clone.lock().unwrap().push(cmd.clone());
+            let id = cmd["id"].as_str().unwrap_or_default();
+            let kind = cmd["type"].as_str().unwrap_or_default();
+            let reply = match kind {
+                "get_available_models" => serde_json::json!({
+                    "id": id,
+                    "type": "response",
+                    "command": "get_available_models",
+                    "success": true,
+                    "data": {
+                        "models": [
+                            { "provider": "anthropic", "id": "claude-sonnet-4-5" },
+                            { "provider": "http://127.0.0.1:8080/v1", "id": "local-model" }
+                        ]
+                    }
+                }),
+                "set_model" => {
+                    let provider = cmd["provider"].as_str().unwrap_or_default();
+                    let model_id = cmd["modelId"].as_str().unwrap_or_default();
+                    if provider == "missing" {
+                        serde_json::json!({
+                            "id": id,
+                            "type": "response",
+                            "command": "set_model",
+                            "success": false,
+                            "error": format!("No API key for {provider}/{model_id}")
+                        })
+                    } else {
+                        serde_json::json!({
+                            "id": id,
+                            "type": "response",
+                            "command": "set_model",
+                            "success": true,
+                            "data": { "provider": provider, "id": model_id }
+                        })
+                    }
+                }
+                "set_thinking_level" => serde_json::json!({
+                    "id": id,
+                    "type": "response",
+                    "command": "set_thinking_level",
+                    "success": true
+                }),
+                _ => serde_json::json!({
+                    "id": id,
+                    "type": "response",
+                    "command": kind,
+                    "success": false,
+                    "error": "unexpected"
+                }),
+            };
+            if out_tx.send((false, reply.to_string())).is_err() {
+                break;
+            }
+        }
+    });
+
+    let config = Config {
+        feedback_enabled: false,
+        isolate_parallel_nodes: true,
+        repository: temp.path().to_string_lossy().into(),
+        model: "openai/gpt-5".into(),
+        thinking_level: "medium".into(),
+        role_models: Default::default(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        post_task_review: false,
+        planner_write_tools: true,
+        environment: None,
+    };
+    fn build_request<'a>(
+        cfg: &'a Config,
+        cwd: &'a Path,
+        session_dir: &'a Path,
+        session_id: &'a str,
+        thinking: &'a str,
+    ) -> PiRequest<'a> {
+        PiRequest {
+            role: PiRole::NodeAgent,
+            config: cfg,
+            cwd,
+            task: "task",
+            session_dir,
+            extension: None,
+            tools: None,
+            session_id: Some(session_id),
+            extra_args: vec!["--thinking", thinking],
+            environment: vec![("PI_N_AGENT_KIND", "serial".into())],
+            system_prompt: None,
+            images: None,
+        }
+    }
+    let key = serial_linger_key(&build_request(
+        &config,
+        temp.path(),
+        &session_dir,
+        &session_id,
+        "medium",
+    ))
+    .unwrap();
+    lingering_pool().park(
+        key.clone(),
+        run_id.clone(),
+        ParkedSerial {
+            child,
+            tree,
+            channels: SessionChannels {
+                receiver: out_rx,
+                input_receiver: in_rx,
+                rpc_sender: Some(rpc_tx),
+                rpc_pending: Some(Arc::new(Mutex::new(HashMap::new()))),
+                rpc_ui: Arc::new(Mutex::new(composer::CommandUi::default())),
+                parked: Arc::new(AtomicBool::new(true)),
+            },
+            selection: ("openai/gpt-5".into(), Some("medium".into())),
+            resource_generation: current_resource_generation(),
+            run_id: run_id.clone(),
+        },
+    );
+
+    // 1. Thinking-only change: reuses the exact same PID via `set_thinking_level`.
+    let host = claim_matching_serial(&build_request(
+        &config,
+        temp.path(),
+        &session_dir,
+        &session_id,
+        "high",
+    ))
+    .expect("thinking change must switch in-place without killing the parked process");
+    assert_eq!(host.child.id(), pid);
+    assert_eq!(host.selection, ("openai/gpt-5".into(), Some("high".into())));
+    {
+        let cmds = seen_commands.lock().unwrap();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0]["type"], "set_thinking_level");
+        assert_eq!(cmds[0]["level"], "high");
+    }
+    lingering_pool().park(key.clone(), run_id.clone(), host);
+
+    // 2. Standard `provider/model` change: sends `set_model` then `set_thinking_level`.
+    let mut next_config = config.clone();
+    next_config.model = "anthropic/claude-sonnet-4-5".into();
+    let host = claim_matching_serial(&build_request(
+        &next_config,
+        temp.path(),
+        &session_dir,
+        &session_id,
+        "low",
+    ))
+    .expect("model change must switch in-place without killing the parked process");
+    assert_eq!(host.child.id(), pid);
+    assert_eq!(
+        host.selection,
+        ("anthropic/claude-sonnet-4-5".into(), Some("low".into()))
+    );
+    {
+        let cmds = seen_commands.lock().unwrap();
+        assert_eq!(cmds.len(), 3);
+        assert_eq!(cmds[1]["type"], "set_model");
+        assert_eq!(cmds[1]["provider"], "anthropic");
+        assert_eq!(cmds[1]["modelId"], "claude-sonnet-4-5");
+        assert_eq!(cmds[2]["type"], "set_thinking_level");
+        assert_eq!(cmds[2]["level"], "low");
+    }
+    lingering_pool().park(key.clone(), run_id.clone(), host);
+
+    // 3. Provider ID containing slashes: queries `get_available_models` then `set_model`.
+    let mut slash_config = config.clone();
+    slash_config.model = "http://127.0.0.1:8080/v1/local-model".into();
+    let host = claim_matching_serial(&build_request(
+        &slash_config,
+        temp.path(),
+        &session_dir,
+        &session_id,
+        "off",
+    ))
+    .expect("slash-containing provider ID must resolve via get_available_models");
+    assert_eq!(host.child.id(), pid);
+    assert_eq!(
+        host.selection,
+        (
+            "http://127.0.0.1:8080/v1/local-model".into(),
+            Some("off".into())
+        )
+    );
+    {
+        let cmds = seen_commands.lock().unwrap();
+        assert_eq!(cmds.len(), 6);
+        assert_eq!(cmds[3]["type"], "get_available_models");
+        assert_eq!(cmds[4]["type"], "set_model");
+        assert_eq!(cmds[4]["provider"], "http://127.0.0.1:8080/v1");
+        assert_eq!(cmds[4]["modelId"], "local-model");
+        assert_eq!(cmds[5]["type"], "set_thinking_level");
+        assert_eq!(cmds[5]["level"], "off");
+    }
+    lingering_pool().park(key, run_id.clone(), host);
+
+    // 4. Failed `set_model` cleanly retires the parked shell and falls back to cold launch.
+    let mut bad_config = config.clone();
+    bad_config.model = "missing/model".into();
+    assert!(
+        claim_matching_serial(&build_request(
+            &bad_config,
+            temp.path(),
+            &session_dir,
+            &session_id,
+            "medium",
+        ))
+        .is_none(),
+        "rejected set_model must retire the parked shell and fall back to cold launch"
+    );
+    drop(seen_commands);
+    let _ = responder.join();
+    stop_lingering_for_run(&run_id);
+}
+
+#[cfg(not(feature = "fixture"))]
+#[test]
+fn source_planner_releases_its_worker_but_holds_background_services() {
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            stop_planner_services_for_run(&self.0);
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let run_id = format!("planner-service-test-{}", uuid::Uuid::new_v4());
+    let _cleanup = Cleanup(run_id.clone());
+    let marker = temp.path().join("service-live");
+    let release = temp.path().join("release-planner");
+    let service_script = temp.path().join("planner-service.js");
+    fs::write(
+            &service_script,
+            format!(
+                "const fs=require('node:fs');const marker={};process.stdout.on('error',()=>process.exit(41));process.stderr.on('error',()=>process.exit(42));fs.writeFileSync(marker,'x');setInterval(()=>{{fs.appendFileSync(marker,'x');process.stdout.write('service stdout\\n');process.stderr.write('service stderr\\n');}},25);",
+                serde_json::to_string(&marker.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+    let parent_code = format!(
+            "const {{spawn}}=require('node:child_process');const fs=require('node:fs');const child=spawn(process.execPath,[{}],{{stdio:'inherit',detached:process.platform==='win32'}});child.on('error',error=>console.error(error));const timer=setInterval(()=>{{if(fs.existsSync({})){{clearInterval(timer);process.exit(0)}}}},10);",
+            serde_json::to_string(&service_script.to_string_lossy()).unwrap(),
+            serde_json::to_string(&release.to_string_lossy()).unwrap()
+        );
+    let mut command = std::process::Command::new("node");
+    command.args(["-e", parent_code.as_str()]);
+    process_control::configure_command(&mut command);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let owner = process_control::planning_owner(&run_id);
+    let tree = process_control::with_owner(&owner, || process_control::track(&child).unwrap());
+    let started = std::time::Instant::now();
+    while !marker.exists() && started.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        marker.exists(),
+        "the test service must start before handoff"
+    );
+    fs::write(&release, "done").unwrap();
+    let guard = ProcessGuard(tree.clone());
+    let parked = Arc::new(AtomicBool::new(false));
+    let receiver = process_output_channels(
+        child.stdout.take().unwrap(),
+        child.stderr.take().unwrap(),
+        Arc::clone(&parked),
+        true,
+    );
+    let (_input_tx, input_receiver) = mpsc::channel::<Result<(), std::io::Error>>();
+    let (rpc_tx, _rpc_rx) = mpsc::channel::<String>();
+    let channels = SessionChannels {
+        receiver,
+        input_receiver,
+        rpc_sender: Some(rpc_tx),
+        rpc_pending: Some(Arc::new(Mutex::new(HashMap::new()))),
+        rpc_ui: Arc::new(Mutex::new(composer::CommandUi::default())),
+        parked,
+    };
+    let session_dir = temp.path().join("planner-session");
+    let config = Config {
+        feedback_enabled: false,
+        isolate_parallel_nodes: true,
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        role_models: Default::default(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        post_task_review: false,
+        planner_write_tools: true,
+        environment: None,
+    };
+    let request = PiRequest {
+        role: PiRole::Planner,
+        config: &config,
+        cwd: temp.path(),
+        task: "task",
+        session_dir: &session_dir,
+        extension: None,
+        tools: None,
+        session_id: Some("planner-session"),
+        extra_args: vec![],
+        environment: vec![("PI_N_ACTIVE_RUN_ID", run_id.clone())],
+        system_prompt: None,
+        images: None,
+    };
+    let outcome = TurnOutcome {
+        final_text: "done".into(),
+        agent_error: None,
+        input_error: None,
+        timed_out: false,
+        settled: true,
+        stderr_tail: String::new(),
+        stderr_lines: vec![],
+        raw_stdout_lines: vec![],
+        first_output_ms: None,
+    };
+    let mut output = String::new();
+    let result = process_control::with_owner(&owner, || {
+        finish_turn(
+            &request,
+            &mut |line| output.push_str(&line),
+            None,
+            Instant::now(),
+            child,
+            tree,
+            channels,
+            None,
+            outcome,
+            false,
+            true,
+            current_resource_generation(),
+        )
+    })
+    .unwrap();
+    assert_eq!(result, "done");
+    assert!(output.contains("pi_n_process_exited"));
+    assert!(!output.contains("pi_n_session_parked"));
+    assert_eq!(planner_service_count_for_run(&run_id), 1);
+    drop(guard);
+
+    let started = std::time::Instant::now();
+    while !marker.exists() && started.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let first_size = fs::metadata(&marker).unwrap().len();
+    std::thread::sleep(Duration::from_millis(200));
+    let second_size = fs::metadata(&marker).unwrap().len();
+    assert!(
+        second_size > first_size,
+        "the logging Planner service must survive after its output receiver closes"
+    );
+
+    stop_planner_services_for_run(&run_id);
+    let mut previous_size = fs::metadata(&marker).unwrap().len();
+    let mut stable_samples = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while stable_samples < 3 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        let size = fs::metadata(&marker).unwrap().len();
+        if size == previous_size {
+            stable_samples += 1;
+        } else {
+            stable_samples = 0;
+            previous_size = size;
+        }
+    }
+    assert_eq!(stable_samples, 3, "Run cleanup must stop the held service");
+    assert_eq!(planner_service_count_for_run(&run_id), 0);
+}
+
+#[cfg(not(feature = "fixture"))]
+#[test]
+fn stale_resource_generation_rotates_parked_serial_agent_while_preserving_background_services() {
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            stop_lingering_for_run(&self.0);
+            stop_planner_services_for_run(&self.0);
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let run_id = format!("serial-resource-gen-{}", uuid::Uuid::new_v4());
+    let _cleanup = Cleanup(run_id.clone());
+    let session_dir = temp.path().join("session");
+    fs::create_dir_all(&session_dir).unwrap();
+    let session_id = format!("session-{}", uuid::Uuid::new_v4());
+
+    let marker = temp.path().join("serial-service.log");
+    // Spawn a parent agent shell that starts a continuously logging
+    // background child sharing stdout/stderr, then blocks on stdin EOF like
+    // a parked Pi RPC host.
+    let mut command = if cfg!(windows) {
+        let mut command = std::process::Command::new("cmd");
+        let script = format!(
+                "start /B cmd /C \"for /L %i in (1,1,60) do (echo tick & echo tick >> \\\"{}\\\" & ping 127.0.0.1 -n 2 > NUL)\" & findstr ^",
+                marker.display()
+            );
+        command.args(["/C", &script]);
+        command
+    } else {
+        let mut command = std::process::Command::new("sh");
+        command.args([
+            "-c",
+            "(while :; do echo tick; echo tick >> \"$1\"; sleep 0.05; done) & cat >/dev/null",
+            "sh",
+            marker.to_str().unwrap(),
+        ]);
+        command
+    };
+    process_control::configure_command(&mut command);
+    command
+        .current_dir(temp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let tree = process_control::with_owner(&run_id, || process_control::track(&child).unwrap());
+    let (rpc_tx, rpc_rx) = mpsc::channel::<String>();
+    let (_in_tx, in_rx) = mpsc::channel::<Result<(), std::io::Error>>();
+    thread::spawn(move || {
+        let mut stdin = stdin;
+        while let Ok(line) = rpc_rx.recv() {
+            if std::io::Write::write_all(&mut stdin, line.as_bytes()).is_err() {
+                break;
+            }
+        }
+        drop(stdin);
+    });
+    let parked = Arc::new(AtomicBool::new(true));
+    let out_rx = process_output_channels(stdout, stderr, parked.clone(), true);
+
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "repository": temp.path().to_string_lossy(),
+        "model": "openai/gpt-5",
+    }))
+    .unwrap();
+    let request = PiRequest {
+        role: PiRole::NodeAgent,
+        config: &config,
+        cwd: temp.path(),
+        session_dir: &session_dir,
+        session_id: Some(&session_id),
+        task: "follow up",
+        extra_args: vec![],
+        extension: None,
+        tools: None,
+        environment: vec![("PI_N_AGENT_KIND", "serial".into())],
+        system_prompt: None,
+        images: None,
+    };
+    let key = serial_linger_key(&request).unwrap();
+    let initial_gen = current_resource_generation();
+    lingering_pool().park(
+        key,
+        run_id.clone(),
+        ParkedSerial {
+            child,
+            tree: tree.clone(),
+            channels: SessionChannels {
+                receiver: out_rx,
+                input_receiver: in_rx,
+                rpc_sender: Some(rpc_tx),
+                rpc_pending: Some(Arc::new(Mutex::new(HashMap::new()))),
+                rpc_ui: Arc::new(Mutex::new(composer::CommandUi::default())),
+                parked,
+            },
+            selection: ("openai/gpt-5".into(), None),
+            resource_generation: initial_gen,
+            run_id: run_id.clone(),
+        },
+    );
+
+    let before = resident_process_status();
+    assert!(
+        before
+            .parked_agents
+            .iter()
+            .any(|agent| agent.run_id == run_id),
+        "parked agent must be visible in resident status"
+    );
+
+    let wait_start = std::time::Instant::now();
+    while !marker.exists() && wait_start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(marker.exists(), "background logging child must start");
+
+    // Toggling an extension bumps the unified runtime resource generation.
+    let next_gen = invalidate_runtime_resources();
+    assert!(next_gen > initial_gen);
+
+    // Claiming the parked Serial session must reject the stale generation
+    // (returning None to trigger cold launch with updated extensions) while
+    // preserving the surviving logging background service tree.
+    assert!(
+        claim_matching_serial(&request).is_none(),
+        "stale resource generation must not reuse the parked Serial agent"
+    );
+    assert_eq!(
+        planner_service_count_for_run(&run_id),
+        1,
+        "background service must survive agent rotation"
+    );
+    assert!(tree.has_live_members());
+    let size_after_rotate = fs::metadata(&marker).unwrap().len();
+    std::thread::sleep(Duration::from_millis(200));
+    let size_later = fs::metadata(&marker).unwrap().len();
+    assert!(
+        size_later > size_after_rotate,
+        "logging background service must keep running without SIGPIPE after agent rotation"
+    );
+
+    // Explicit release of services stops the retained background service.
+    let released = release_resident_processes(Some(&run_id), ResidentReleaseScope::Services);
+    assert_eq!(released.released_services, 1);
+    assert_eq!(planner_service_count_for_run(&run_id), 0);
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn output_buffer_rpc_reader_flushes_idle_and_failed_eof_tails() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("idle_stream_rpc.py");
+    fs::write(&script, r#"import json, sys, time, os
+request = json.loads(sys.stdin.readline())
+print(json.dumps({'type':'response','id':request['id'],'success':True}), flush=True)
+def delta(text):
+    print(json.dumps({'type':'message_update','assistantMessageEvent':{'type':'text_delta','contentIndex':0,'delta':text}}), flush=True)
+delta('IDLE_VISIBLE')
+deadline = time.monotonic() + 3
+while not os.path.exists('idle-observed'):
+    if time.monotonic() >= deadline: sys.exit(3)
+    time.sleep(0.01)
+delta('BEFORE_RAW')
+print('raw output barrier', flush=True)
+print('stderr diagnostic', file=sys.stderr, flush=True)
+delta('FAILED_SUFFIX')
+sys.exit(2) # No message_end/agent_settled: the partial text must still survive.
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        isolate_parallel_nodes: true,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+        post_task_review: false,
+        planner_write_tools: true,
+    };
+    let mut output = String::new();
+    let result = run_pi_with_timeout(
+        PiRequest {
+            role: PiRole::Planner,
+            config: &config,
+            cwd: temp.path(),
+            task: "test",
+            session_dir: &temp.path().join("session"),
+            extension: None,
+            tools: Some(""),
+            session_id: None,
+            extra_args: vec![],
+            environment: vec![("PI_N_TEST_NODE_RPC", "1".into())],
+            system_prompt: None,
+            images: None,
+        },
+        |line| {
+            if line.contains("IDLE_VISIBLE") {
+                fs::write(temp.path().join("idle-observed"), "ok").unwrap();
+            }
+            output.push_str(&line);
+        },
+        Some(Duration::from_secs(5)),
+    );
+    assert!(
+        result.is_err(),
+        "failed children must not become successful completions"
+    );
+    assert!(
+        temp.path().join("idle-observed").exists(),
+        "idle delta was not delivered before EOF"
+    );
+    assert!(output.contains("[stderr] stderr diagnostic"));
+    let idle = output.find("IDLE_VISIBLE").unwrap();
+    let before = output.find("BEFORE_RAW").unwrap();
+    let raw = output.find("raw output barrier").unwrap();
+    let suffix = output.find("FAILED_SUFFIX").unwrap();
+    let exited = output.find("pi_n_process_exited").unwrap();
+    assert!(idle < before && before < raw && raw < suffix && suffix < exited);
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn output_buffer_rpc_reader_preserves_partial_text_on_timeout() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("timed_stream_rpc.py");
+    fs::write(&script, r#"import json, sys, time
+request = json.loads(sys.stdin.readline())
+print(json.dumps({'type':'response','id':request['id'],'success':True}), flush=True)
+print(json.dumps({'type':'message_update','assistantMessageEvent':{'type':'text_delta','contentIndex':0,'delta':'TIMED_OUT_SUFFIX'}}), flush=True)
+time.sleep(10)
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        isolate_parallel_nodes: true,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+        post_task_review: false,
+        planner_write_tools: true,
+    };
+    let mut output = String::new();
+    let result = run_pi_with_timeout(
+        PiRequest {
+            role: PiRole::Planner,
+            config: &config,
+            cwd: temp.path(),
+            task: "test",
+            session_dir: &temp.path().join("session"),
+            extension: None,
+            tools: Some(""),
+            session_id: None,
+            extra_args: vec![],
+            environment: vec![("PI_N_TEST_NODE_RPC", "1".into())],
+            system_prompt: None,
+            images: None,
+        },
+        |line| output.push_str(&line),
+        Some(Duration::from_secs(1)),
+    );
+    assert!(result.unwrap_err().contains("Planner timed out"));
+    let suffix = output.find("TIMED_OUT_SUFFIX").unwrap();
+    let exited = output.find("pi_n_process_exited").unwrap();
+    assert!(suffix < exited);
+    let exited: Value = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+    assert_eq!(exited["timedOut"], true);
+    assert_eq!(exited["success"], false);
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn planner_rpc_closes_after_final_turn_without_waiting_for_print_mode() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("planner_close_rpc.py");
+    fs::write(&script, r#"import json, sys
+assert '--mode' in sys.argv and sys.argv[sys.argv.index('--mode')+1] == 'rpc'
+request = json.loads(sys.stdin.readline())
+assert request['type'] == 'prompt'
+print(json.dumps({'type':'response','id':request['id'],'success':True}), flush=True)
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':'planned'}]}}), flush=True)
+print(json.dumps({'type':'agent_settled'}), flush=True)
+sys.stdin.read() # RPC shutdown is requested by closing stdin.
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        isolate_parallel_nodes: true,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+        post_task_review: false,
+        planner_write_tools: true,
+    };
+    let mut events = String::new();
+    let result = run_pi(
+        PiRequest {
+            role: PiRole::Planner,
+            config: &config,
+            cwd: temp.path(),
+            task: "test",
+            session_dir: &temp.path().join("planner-session"),
+            extension: None,
+            tools: Some(""),
+            session_id: None,
+            extra_args: vec![],
+            environment: vec![("PI_N_TEST_NODE_RPC", "1".into())],
+            system_prompt: None,
+            images: None,
+        },
+        |line| events.push_str(&line),
+    );
+    assert_eq!(result.unwrap(), "planned");
+    assert!(events.contains("pi_n_process_exited"));
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn settled_planner_keeps_its_output_when_the_runtime_crashes_during_shutdown() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("planner_crash.py");
+    fs::write(&script, r#"import json, sys
+request = json.loads(sys.stdin.readline())
+assert request['type'] == 'prompt'
+print(json.dumps({'type':'response','id':request['id'],'success':True}), flush=True)
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':'planned'}]}}), flush=True)
+print(json.dumps({'type':'agent_settled'}), flush=True)
+sys.exit(3)  # Windows fail-fast teardown cannot be represented portably; any nonzero code must be tolerated after settle.
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        isolate_parallel_nodes: true,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+        post_task_review: false,
+        planner_write_tools: true,
+    };
+    let mut events = String::new();
+    let result = run_pi(
+        PiRequest {
+            role: PiRole::Planner,
+            config: &config,
+            cwd: temp.path(),
+            task: "test",
+            session_dir: &temp.path().join("planner-session"),
+            extension: None,
+            tools: Some(""),
+            session_id: None,
+            extra_args: vec![],
+            environment: vec![("PI_N_TEST_NODE_RPC", "1".into())],
+            system_prompt: None,
+            images: None,
+        },
+        |line| events.push_str(&line),
+    );
+    assert_eq!(result.unwrap(), "planned");
+    assert!(
+        events.contains("after the turn settled"),
+        "the abnormal exit stays visible in the log"
+    );
+    assert!(events.contains("\"success\":false"));
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn planner_rpc_steer_keeps_session_and_delivers_follow_up() {
+    let _guard = lock_env();
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("planner_rpc.py");
+    fs::write(&script, r#"import json, sys
+first = json.loads(sys.stdin.readline())
+assert first['type'] == 'prompt' and first['message'] == 'original'
+print(json.dumps({'type':'tool_execution_start'}), flush=True)
+print(json.dumps({'type':'agent_settled'}), flush=True)
+second = json.loads(sys.stdin.readline())
+assert second['type'] == 'prompt' and second['streamingBehavior'] == 'steer'
+assert second['message'] == 'additional requirement'
+print(json.dumps({'type':'response','id':second['id'],'success':True}), flush=True)
+import time; time.sleep(0.7)
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':'revised'}]}}), flush=True)
+print(json.dumps({'type':'agent_settled'}), flush=True)
+sys.stdin.read()
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+        post_task_review: false,
+        planner_write_tools: true,
+        isolate_parallel_nodes: true,
+    };
+    let session = temp.path().join("planning-1").join("planner-session");
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let worker = thread::spawn({
+        let root = temp.path().to_path_buf();
+        move || {
+            run_pi(
+                PiRequest {
+                    role: PiRole::Planner,
+                    config: &config,
+                    cwd: &root,
+                    task: "original",
+                    session_dir: &session,
+                    extension: None,
+                    tools: None,
+                    session_id: None,
+                    extra_args: vec![],
+                    environment: vec![
+                        ("PI_N_TEST_NODE_RPC", "1".into()),
+                        ("PI_N_PLANNER_RUN_ID", "run-test".into()),
+                        ("PI_N_ACTIVE_RUN_ID", "run-test".into()),
+                    ],
+                    system_prompt: None,
+                    images: None,
+                },
+                |line| {
+                    if line.contains("tool_execution_start") {
+                        let _ = ready_tx.send(());
+                    }
+                },
+            )
+        }
+    });
+    ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        planner_revision_run_id_for_run("run-test")
+            .unwrap()
+            .as_deref(),
+        Some("run-test")
+    );
+    steer_planner_for_run("run-test", "additional requirement", None).unwrap();
+    assert_eq!(worker.join().unwrap().unwrap(), "revised");
+    assert!(planner_revision_run_id_for_run("run-test").is_err());
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn concurrent_planners_steer_only_their_own_run() {
+    let _guard = lock_env();
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("concurrent_planners.py");
+    fs::write(&script, r#"import json, os, sys
+first = json.loads(sys.stdin.readline())
+assert first['type'] == 'prompt'
+print(json.dumps({'type':'tool_execution_start'}), flush=True)
+second = json.loads(sys.stdin.readline())
+assert second['type'] == 'prompt' and second['streamingBehavior'] == 'steer'
+assert second['message'] == os.environ['PI_N_ACTIVE_RUN_ID']
+print(json.dumps({'type':'response','id':second['id'],'success':True}), flush=True)
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':second['message']}]}}), flush=True)
+print(json.dumps({'type':'agent_settled'}), flush=True)
+sys.stdin.read()
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+        post_task_review: false,
+        planner_write_tools: true,
+        isolate_parallel_nodes: true,
+    };
+    // Both the first-attempt layout and manual Graph revisions must keep
+    // independent RPC channels. Manual revisions share the parent directory
+    // `planner-sessions`, so deriving an RPC key from it would collide.
+    for manual_revision in [false, true] {
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let mut workers = Vec::new();
+        for run_id in ["run-a", "run-b"] {
+            let config = config.clone();
+            let root = temp.path().to_path_buf();
+            let session = if manual_revision {
+                root.join("planner-sessions").join(run_id)
+            } else {
+                root.join(format!("planning-{run_id}"))
+                    .join("planner-session")
+            };
+            let ready = ready_tx.clone();
+            workers.push(thread::spawn(move || {
+                run_pi(
+                    PiRequest {
+                        role: PiRole::Planner,
+                        config: &config,
+                        cwd: &root,
+                        task: "original",
+                        session_dir: &session,
+                        extension: None,
+                        tools: None,
+                        session_id: None,
+                        extra_args: vec![],
+                        environment: vec![
+                            ("PI_N_TEST_NODE_RPC", "1".into()),
+                            ("PI_N_PLANNER_RUN_ID", run_id.into()),
+                            ("PI_N_ACTIVE_RUN_ID", run_id.into()),
+                        ],
+                        system_prompt: None,
+                        images: None,
+                    },
+                    |line| {
+                        if line.contains("tool_execution_start") {
+                            let _ = ready.send(());
+                        }
+                    },
+                )
+            }));
+        }
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(planner_revision_run_id_for_run("missing-run").is_err());
+        for run_id in ["run-a", "run-b"] {
+            assert_eq!(
+                planner_revision_run_id_for_run(run_id).unwrap().as_deref(),
+                Some(run_id)
+            );
+        }
+        steer_planner_for_run("run-b", "run-b", None).unwrap();
+        steer_planner_for_run("run-a", "run-a", None).unwrap();
+        for (worker, expected) in workers.into_iter().zip(["run-a", "run-b"]) {
+            assert_eq!(worker.join().unwrap().unwrap(), expected);
+        }
+    }
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn node_rpc_consecutive_steers_preserve_order_images_and_current_execution() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("rpc.py");
+    fs::write(&script, r#"import json, sys
+first = json.loads(sys.stdin.readline())
+assert first['type'] == 'prompt' and first['message'] == 'original'
+print(json.dumps({'type':'response','command':'prompt','success':True}), flush=True)
+print(json.dumps({'type':'tool_execution_start'}), flush=True)
+for index, expected in enumerate(['new instruction', 'same instruction', 'same instruction']):
+    second = json.loads(sys.stdin.readline())
+    assert second['type'] == 'prompt' and second['streamingBehavior'] == 'steer'
+    assert second['message'] == expected
+    assert second['images'][0]['data'] == str(index)
+    print(json.dumps({'type':'response','id':second['id'],'command':'prompt','success':True}), flush=True)
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':'steered result'}]}}), flush=True)
+print(json.dumps({'type':'agent_settled'}), flush=True)
+sys.stdin.read()
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        isolate_parallel_nodes: true,
+        post_task_review: false,
+        planner_write_tools: true,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        role_models: Default::default(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let session = temp.path().join(&id);
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let worker = thread::spawn({
+        let root = temp.path().to_path_buf();
+        move || {
+            let mut output = String::new();
+            let result = run_pi(
+                PiRequest {
+                    role: PiRole::NodeAgent,
+                    config: &config,
+                    cwd: &root,
+                    task: "original",
+                    session_dir: &session,
+                    extension: None,
+                    tools: None,
+                    session_id: None,
+                    extra_args: vec![],
+                    environment: vec![("PI_N_TEST_NODE_RPC", "1".into())],
+                    system_prompt: None,
+                    images: None,
+                },
+                |line| {
+                    if line.contains("tool_execution_start") {
+                        let _ = ready_tx.send(());
+                    }
+                    output.push_str(&line);
+                },
+            );
+            (result, output)
+        }
+    });
+    ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    for (index, text) in ["new instruction", "same instruction", "same instruction"]
+        .into_iter()
+        .enumerate()
+    {
+        steer(
+            &id,
+            text,
+            Some(vec![crate::model::ImageAttachment {
+                r#type: "image".into(),
+                mime_type: "image/png".into(),
+                data: index.to_string(),
+                name: None,
+                original_path: None,
+            }]),
+        )
+        .unwrap();
+    }
+    let (result, output) = worker.join().unwrap();
+    assert_eq!(result.unwrap(), "steered result");
+    assert!(output.contains("steered result"));
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn node_rpc_steer_transmits_images_properly() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("rpc_images.py");
+    fs::write(&script, r#"import json, sys
+first = json.loads(sys.stdin.readline())
+assert first['type'] == 'prompt' and first['message'] == 'original'
+print(json.dumps({'type':'response','command':'prompt','success':True}), flush=True)
+print(json.dumps({'type':'tool_execution_start'}), flush=True)
+second = json.loads(sys.stdin.readline())
+assert second['type'] == 'prompt' and second['streamingBehavior'] == 'steer'
+assert second['message'] == 'instruction with image'
+assert 'images' in second and len(second['images']) == 1
+assert second['images'][0]['mimeType'] == 'image/png'
+assert second['images'][0]['data'] == 'ZmFrZQ=='
+assert 'originalPath' not in second['images'][0]
+print(json.dumps({'type':'response','id':second['id'],'command':'prompt','success':True}), flush=True)
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':'image received'}]}}), flush=True)
+print(json.dumps({'type':'agent_settled'}), flush=True)
+sys.stdin.read()
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        isolate_parallel_nodes: true,
+        post_task_review: false,
+        planner_write_tools: true,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        role_models: Default::default(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let session = temp.path().join(&id);
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let worker = thread::spawn({
+        let root = temp.path().to_path_buf();
+        move || {
+            let mut output = String::new();
+            let result = run_pi(
+                PiRequest {
+                    role: PiRole::NodeAgent,
+                    config: &config,
+                    cwd: &root,
+                    task: "original",
+                    session_dir: &session,
+                    extension: None,
+                    tools: None,
+                    session_id: None,
+                    extra_args: vec![],
+                    environment: vec![("PI_N_TEST_NODE_RPC", "1".into())],
+                    system_prompt: None,
+                    images: None,
+                },
+                |line| {
+                    if line.contains("tool_execution_start") {
+                        let _ = ready_tx.send(());
+                    }
+                    output.push_str(&line);
+                },
+            );
+            (result, output)
+        }
+    });
+    ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let test_image = crate::model::ImageAttachment {
+        r#type: "image".into(),
+        mime_type: "image/png".into(),
+        data: "ZmFrZQ==".into(),
+        name: Some("test.png".into()),
+        original_path: Some(
+            "/tmp/attachment-inputs/11111111-1111-1111-1111-111111111111/test.png".into(),
+        ),
+    };
+    steer(&id, "instruction with image", Some(vec![test_image])).unwrap();
+    let (result, output) = worker.join().unwrap();
+    assert_eq!(result.unwrap(), "image received");
+    assert!(output.contains("image received"));
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn node_rpc_initial_prompt_failure_closes_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("reject.py");
+    fs::write(&script, r#"import json, sys
+prompt = json.loads(sys.stdin.readline())
+print(json.dumps({'type':'response','id':prompt['id'],'command':'prompt','success':False,'error':'no model available'}), flush=True)
+sys.stdin.read()
+"#).unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+        post_task_review: false,
+        planner_write_tools: true,
+        isolate_parallel_nodes: true,
+    };
+    let result = run_pi_with_timeout(
+        PiRequest {
+            role: PiRole::NodeAgent,
+            config: &config,
+            cwd: temp.path(),
+            task: "original",
+            session_dir: &temp.path().join("session"),
+            extension: None,
+            tools: None,
+            session_id: None,
+            extra_args: vec![],
+            environment: vec![("PI_N_TEST_NODE_RPC", "1".into())],
+            system_prompt: None,
+            images: None,
+        },
+        |_| {},
+        Some(Duration::from_secs(5)),
+    );
+    assert_eq!(result.unwrap_err(), "no model available");
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn timeout_settles_silent_and_streaming_children() {
+    for script in [
+        "while :; do sleep 1; done",
+        "while :; do echo '{}'; sleep 0.01; done",
+        "exec 1>&- 2>&-; sleep 10",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config {
+            feedback_enabled: false,
+            environment: None,
+            engine: "pi".into(),
+            pi_command: "/bin/sh".into(),
+            pi_args: vec!["-c".into(), script.into()],
+            isolate_parallel_nodes: true,
+            repository: temp.path().to_string_lossy().into(),
+            model: "mock/model".into(),
+            role_models: Default::default(),
+            thinking_level: "medium".into(),
+            post_task_review: false,
+            planner_write_tools: true,
+            max_parallel: 1,
+            max_feedback: 0,
+            auto_approve: false,
+        };
+        let mut output = String::new();
+        let task = "x".repeat(1024 * 1024);
+        let start = Instant::now();
+        let result = run_pi_with_timeout(
+            PiRequest {
+                role: PiRole::Planner,
+                config: &config,
+                cwd: temp.path(),
+                task: &task,
+                session_dir: &temp.path().join("session"),
+                extension: None,
+                tools: Some(""),
+                session_id: None,
+                extra_args: vec![],
+                environment: vec![],
+                system_prompt: None,
+                images: None,
+            },
+            |line| output.push_str(&line),
+            Some(Duration::from_millis(150)),
+        );
+        assert!(result.unwrap_err().contains("Planner timed out"));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let exited: Value = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+        assert_eq!(exited["type"], "pi_n_process_exited");
+        assert_eq!(exited["timedOut"], true);
+        assert_eq!(exited["success"], false);
+    }
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn node_agent_has_no_deadline_even_if_timeout_env_is_set() {
+    let _guard = lock_env();
+    let variable = PiRole::NodeAgent
+        .model_env_var()
+        .replace("_MODEL", "_TIMEOUT_SECONDS");
+    let original = std::env::var_os(&variable);
+    std::env::set_var(&variable, "1");
+    let temp = tempfile::tempdir().unwrap();
+    let config = Config {
+            feedback_enabled: false,
+            environment: None,
+            engine: "pi".into(),
+            pi_command: "/bin/sh".into(),
+            pi_args: vec!["-c".into(), "cat >/dev/null; sleep 1.2; echo '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"completed\"}],\"stopReason\":\"stop\"}}'".into()],
+            repository: temp.path().to_string_lossy().into(),
+            model: "mock/model".into(),
+            thinking_level: "medium".into(),
+            max_parallel: 1,
+            max_feedback: 0, isolate_parallel_nodes: true, auto_approve: false, post_task_review: false, planner_write_tools: true,
+            role_models: Default::default(),
+        };
+    let result = run_pi(
+        PiRequest {
+            role: PiRole::NodeAgent,
+            config: &config,
+            cwd: temp.path(),
+            task: "test",
+            session_dir: &temp.path().join("session"),
+            extension: None,
+            tools: None,
+            session_id: None,
+            extra_args: vec![],
+            environment: vec![],
+            system_prompt: None,
+            images: None,
+        },
+        |_| {},
+    );
+    match original {
+        Some(value) => std::env::set_var(&variable, value),
+        None => std::env::remove_var(&variable),
+    }
+    assert_eq!(result.unwrap(), "completed");
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn other_roles_ignore_legacy_timeout_environment() {
+    let _guard = lock_env();
+    let temp = tempfile::tempdir().unwrap();
+    let config = Config {
+            feedback_enabled: false,
+            post_task_review: false, planner_write_tools: true,
+            isolate_parallel_nodes: true,
+            environment: None,
+            engine: "pi".into(),
+            pi_command: "/bin/sh".into(),
+            pi_args: vec!["-c".into(), "cat >/dev/null; echo '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"completed\"}],\"stopReason\":\"stop\"}}'".into()],
+            repository: temp.path().to_string_lossy().into(),
+            model: "mock/model".into(),
+            thinking_level: "medium".into(),
+            max_parallel: 1,
+            max_feedback: 0,
+            auto_approve: false,
+            role_models: Default::default(),
+        };
+    for role in [PiRole::Planner, PiRole::Merger] {
+        let variable = role.model_env_var().replace("_MODEL", "_TIMEOUT_SECONDS");
+        let original = std::env::var_os(&variable);
+        std::env::set_var(&variable, "invalid");
+        let result = run_pi(
+            PiRequest {
+                role,
+                config: &config,
+                cwd: temp.path(),
+                task: "test",
+                session_dir: &temp.path().join(role.name()),
+                extension: None,
+                tools: None,
+                session_id: None,
+                extra_args: vec![],
+                environment: vec![],
+                system_prompt: None,
+                images: None,
+            },
+            |_| {},
+        );
+        match original {
+            Some(value) => std::env::set_var(&variable, value),
+            None => std::env::remove_var(&variable),
+        }
+        assert_eq!(result.unwrap(), "completed", "{role:?}");
+    }
+}
+
+#[test]
+fn planner_budget_is_explicit_and_overridable() {
+    let _guard = lock_env();
+    let original = std::env::var_os("PLANNER_THINKING");
+    let mut config = Config {
+        feedback_enabled: false,
+        post_task_review: false,
+        planner_write_tools: true,
+        environment: None,
+        repository: "/tmp/fake".into(),
+        isolate_parallel_nodes: true,
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        #[cfg(feature = "fixture")]
+        engine: "pi".into(),
+        #[cfg(feature = "fixture")]
+        pi_command: "node".into(),
+        #[cfg(feature = "fixture")]
+        pi_args: vec![],
+        role_models: Default::default(),
+    };
+    std::env::remove_var("PLANNER_THINKING");
+    assert_eq!(
+        PiModelConfig::resolve(PiRole::Planner, &config)
+            .thinking
+            .as_deref(),
+        Some("medium")
+    );
+    config.thinking_level = "low".into();
+    assert_eq!(
+        PiModelConfig::resolve(PiRole::Planner, &config)
+            .thinking
+            .as_deref(),
+        Some("low")
+    );
+    assert_eq!(
+        PiModelConfig::resolve(PiRole::NodeAgent, &config)
+            .thinking
+            .as_deref(),
+        Some("low")
+    );
+    assert_eq!(
+        PiModelConfig::resolve(PiRole::Merger, &config)
+            .thinking
+            .as_deref(),
+        Some("low")
+    );
+    std::env::set_var("PLANNER_THINKING", "high");
+    assert_eq!(
+        PiModelConfig::resolve(PiRole::Planner, &config)
+            .thinking
+            .as_deref(),
+        Some("high")
+    );
+    match original {
+        Some(value) => std::env::set_var("PLANNER_THINKING", value),
+        None => std::env::remove_var("PLANNER_THINKING"),
+    }
+}
+
+#[test]
+fn role_models_resolve_independently_and_environment_still_wins() {
+    let _guard = lock_env();
+    struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+    let _restore = Restore(
+        [
+            "PLANNER_MODEL",
+            "PLANNER_THINKING",
+            "NODE_AGENT_MODEL",
+            "NODE_AGENT_THINKING",
+            "MERGER_MODEL",
+            "MERGER_THINKING",
+        ]
+        .into_iter()
+        .map(|key| {
+            let value = std::env::var_os(key);
+            std::env::remove_var(key);
+            (key, value)
+        })
+        .collect(),
+    );
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "repository": "/tmp/fake", "model": "legacy/default", "thinkingLevel": "medium",
+        "maxParallel": 2, "roleModels": {
+            "partitioner": {"model": "example/small", "thinkingLevel": "off"},
+            "planner": {"model": "example/large", "thinkingLevel": "high"},
+            "nodeAgent": {"model": "example/coder", "thinkingLevel": "low"}
+        }
+    }))
+    .unwrap();
+    assert!(
+        !config.role_models.contains_key("partitioner"),
+        "retired partitioner settings must be ignored on load"
+    );
+    for (role, model, thinking) in [
+        (PiRole::Planner, "example/large", "high"),
+        (PiRole::NodeAgent, "example/coder", "low"),
+        (PiRole::Merger, "example/coder", "low"),
+    ] {
+        let resolved = PiModelConfig::resolve(role, &config);
+        assert_eq!(resolved.model, model);
+        assert_eq!(resolved.thinking.as_deref(), Some(thinking));
+        assert_eq!(resolved.effective_config(&config).model, model);
+    }
+    let mut partial = config.clone();
+    partial.role_models = serde_json::from_value(serde_json::json!({
+        "planner": {"thinkingLevel": "max"}
+    }))
+    .unwrap();
+    assert_eq!(
+        PiModelConfig::resolve(PiRole::Planner, &partial).model,
+        "legacy/default"
+    );
+    assert_eq!(
+        PiModelConfig::resolve(PiRole::Planner, &partial)
+            .thinking
+            .as_deref(),
+        Some("max")
+    );
+    assert_eq!(
+        PiModelConfig::resolve(PiRole::NodeAgent, &partial)
+            .thinking
+            .as_deref(),
+        Some("medium")
+    );
+
+    std::env::set_var("PLANNER_MODEL", "env/planner");
+    assert_eq!(
+        PiModelConfig::resolve(PiRole::Planner, &config).model,
+        "env/planner"
+    );
+    assert_eq!(
+        PiModelConfig::resolve(PiRole::NodeAgent, &config).model,
+        "example/coder"
+    );
+
+    std::env::set_var("NODE_AGENT_MODEL", "env/node");
+    std::env::set_var("NODE_AGENT_THINKING", "off");
+    for (model, thinking, expected_model, expected_thinking) in [
+        ("", "", "env/node", "off"),
+        ("  ", "  ", "env/node", "off"),
+        ("env/merger", "", "env/merger", "off"),
+        ("", "max", "env/node", "max"),
+        ("env/merger", "high", "env/merger", "high"),
+    ] {
+        std::env::set_var("MERGER_MODEL", model);
+        std::env::set_var("MERGER_THINKING", thinking);
+        // Saved roles and legacy configurations share the same precedence.
+        for base in [&config, &partial] {
+            let merger = PiModelConfig::resolve(PiRole::Merger, base);
+            assert_eq!(merger.model, expected_model);
+            assert_eq!(merger.thinking.as_deref(), Some(expected_thinking));
+            let node = PiModelConfig::resolve(PiRole::NodeAgent, base);
+            assert_eq!(node.model, "env/node");
+            assert_eq!(node.thinking.as_deref(), Some("off"));
+        }
+    }
+}
+
+#[test]
+fn clean_model_error_formats_json_and_plain_messages() {
+    let quota = r#"402: {"message":"Insufficient Balance (request_id: 3377e532-1486-4f6f-af77-71b9023c1ac8)","type":"unknown_error","param":null,"code":"invalid_request_error"}"#;
+    assert_eq!(
+        clean_model_error(quota),
+        "402: Insufficient Balance (request_id: 3377e532-1486-4f6f-af77-71b9023c1ac8)"
+    );
+
+    let error_nested = r#"{"error":{"message":"You exceeded your current quota"}}"#;
+    assert_eq!(
+        clean_model_error(error_nested),
+        "You exceeded your current quota"
+    );
+
+    let plain = "Authentication failed";
+    assert_eq!(clean_model_error(plain), "Authentication failed");
+
+    let code_and_plain = "401: Unauthorized access";
+    assert_eq!(
+        clean_model_error(code_and_plain),
+        "401: Unauthorized access"
+    );
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn resuming_existing_session_rejects_silent_blank_session_fallback() {
+    let _guard = lock_env();
+    let temp = tempfile::tempdir().unwrap();
+    let session_dir = temp.path().join("session");
+    fs::create_dir_all(&session_dir).unwrap();
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let script = temp.path().join("session_warning.py");
+    fs::write(
+            &script,
+            r#"import json, sys
+print(f"Warning: No project session found with id 'x'; creating a new session with that id.", file=sys.stderr, flush=True)
+sys.stdin.read()
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':'SHOULD_SUCCEED_ON_NEW'}]}}), flush=True)
+"#,
+        )
+        .unwrap();
+    let config = Config {
+        feedback_enabled: false,
+        environment: None,
+        engine: "pi".into(),
+        pi_command: test_python(),
+        pi_args: vec!["-u".into(), script.to_string_lossy().into_owned()],
+        repository: temp.path().to_string_lossy().into(),
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+        post_task_review: false,
+        planner_write_tools: true,
+        isolate_parallel_nodes: true,
+    };
+    let initial = run_pi(
+        PiRequest {
+            role: PiRole::Planner,
+            config: &config,
+            cwd: temp.path(),
+            task: "initial",
+            session_dir: &session_dir,
+            extension: None,
+            tools: None,
+            session_id: Some(&session_id),
+            extra_args: vec![],
+            environment: vec![],
+            system_prompt: None,
+            images: None,
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(initial, "SHOULD_SUCCEED_ON_NEW");
+
+    fs::write(
+        session_dir.join(format!("2026-01-01T00-00-00-000Z_{session_id}.jsonl")),
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "session",
+                "version": 3,
+                "id": session_id,
+                "cwd": temp.path()
+            })
+        ),
+    )
+    .unwrap();
+    let mut output = String::new();
+    let resumed = run_pi(
+        PiRequest {
+            role: PiRole::Planner,
+            config: &config,
+            cwd: temp.path(),
+            task: "review",
+            session_dir: &session_dir,
+            extension: None,
+            tools: None,
+            session_id: Some(&session_id),
+            extra_args: vec![],
+            environment: vec![],
+            system_prompt: None,
+            images: None,
+        },
+        |line| output.push_str(&line),
+    )
+    .unwrap_err();
+    assert!(
+        resumed.contains("failed to resume the existing session"),
+        "{resumed}"
+    );
+    assert!(
+        output.contains("No project session found with id"),
+        "{output}"
+    );
+}
+
+#[test]
+fn disarmed_node_rpc_guard_does_not_remove_reused_key() {
+    let id = format!("test-disarm-{}", uuid::Uuid::new_v4());
+    let (tx, _rx) = mpsc::channel();
+    let entry = NodeRpc {
+        sender: tx,
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        instance: "inst-1".into(),
+        ui: Arc::new(Mutex::new(composer::CommandUi::default())),
+        revision_run_id: None,
+        run_id: None,
+    };
+    NODE_RPC
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert(id.clone(), entry);
+    let guard = NodeRpcGuard(id.clone());
+    guard.disarm();
+    assert!(NODE_RPC
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .remove(&id)
+        .is_some());
+}
+
+#[test]
+fn child_reaper_terminates_and_reaps_unclaimed_child_on_drop() {
+    let mut command = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "ping 127.0.0.1 -n 30 > NUL"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", "sleep 30"]);
+        c
+    };
+    process_control::configure_command(&mut command);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = command.spawn().unwrap();
+    let tree = process_control::track(&child).unwrap();
+    {
+        let _reaper = ChildReaper::new(child, tree.clone());
+    }
+    assert!(tree.ensure_drained().is_ok());
+}

@@ -408,17 +408,17 @@ function PlannerHistoryOrderFixture() {
     graph: { originalGoal: "ORDER_GOAL", nodes: [], edges: [] },
     events: turns.map((planning, index) => ({ type: index ? "graph_revised" : "created",
       sequence: index + 1, timestamp: planning.createdAt, planning_id: planning.planningId, planning })) } as Snapshot;
-  const messages = ["ORDER_GOAL", "FOLLOW_1", "FOLLOW_2", "FOLLOW_3", "UNSAVED_FOLLOW_UP"].map((text, index) => ({
+  const messages = ["ORDER_GOAL", "FOLLOW_1", "FOLLOW_2", "FOLLOW_3", "RECORDED_FOLLOW_UP", "UNSAVED_FOLLOW_UP"].map((text, index) => ({
     id: `order-message-${index}`, role: "user" as const, text, timestamp: (index + 1) * 100, runId: state.runId,
   }));
   const noop = () => {};
-  return <div style={{ height: "calc(100vh - 64px)", display: "flex" }}>
+  return <React.StrictMode><div style={{ height: "calc(100vh - 64px)", display: "flex" }}>
     <GraphWorkbench state={state} routeType="graph" selected="" setSelected={noop} selectedMergerId="" setSelectedMergerId={noop}
       effectiveMessages={messages} isPlanning={false} plannerStream={{ items: [] }} onSendMessage={noop} onRequestConfirmation={noop}
       onControl={noop} onAddManualNode={async () => true} onOpenEditor={noop} onOpenApproval={noop} onOpenFile={noop}
       repoInfo={null} config={config} active={false} locked={false} pendingRequest={false} publishing={false} publicationFailed={false}
       nodes={[]} edges={[]} nodeTypes={{}} edgeTypes={{}} tokens={tokens} />
-  </div>;
+  </div></React.StrictMode>;
 }
 
 function NodeEntryFixture() {

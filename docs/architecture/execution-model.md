@@ -159,6 +159,12 @@ checks. A session-log write failure still attempts the independent event-log
 write before terminating. Exhausted repair retains the last error and workspace. Restart
 preserves the conversation but does not silently resume model calls.
 
+Bound merge repair keeps a private patch baseline from the original conflict
+index. Validation uses it before committing a pending repair and after a
+Merger self-commits or stacks later changes. Later commits or merges cannot
+make unresolved markers look inherited, and literal markers in files already
+auto-merged before the repair do not fail the check.
+
 If a Git Merger fails or exhausts repair with an unresolved conflict, the affected node is blocked and its workspace/logs are preserved for inspection; retrying the node re-attempts preparation. Starting any upstream execution returns that node's blocked dependency descendants to `waiting`, so a retried upstream branch re-enters normal scheduling instead of staying blocked. The original task still needs an execution. An environment mismatch alone does not block the node. Retrying final publication does not repair a node's preparation conflict.
 
 ## Sessions, follow-ups, and history edits

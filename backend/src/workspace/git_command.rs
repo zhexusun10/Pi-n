@@ -1,0 +1,675 @@
+//! Git command adaptation for private graph metadata and native project repositories.
+
+use super::{is_host_metadata, private_git_dir, SlotGitGuard};
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+// Read-only hot paths use libgit2 rather than spawning Git for every node
+// state check. Leave mutations and uncommon porcelain states to Git CLI.
+pub(super) fn git_read(cwd: &Path, args: &[&str]) -> Option<Result<String, String>> {
+    // Source/parent queries explicitly select the host-only shadow database.
+    // Recognize only these simple absolute bindings; relative paths, extra
+    // options and mutations keep their exact CLI behavior. Never discover the
+    // source's visible .git in place of the explicitly requested database.
+    let (explicit, args) = match args {
+        ["--git-dir", dir, "--work-tree", _, rest @ ..] if Path::new(dir).is_absolute() => {
+            (Some(*dir), rest)
+        }
+        ["--git-dir", dir, rest @ ..] if Path::new(dir).is_absolute() => (Some(*dir), rest),
+        _ => (None, args),
+    };
+    let supported = matches!(
+        args,
+        ["rev-parse", "HEAD"]
+            | ["rev-parse", "--verify", "HEAD"]
+            | ["status", "--porcelain"]
+            | ["diff", "--name-only", "--diff-filter=U"]
+            | ["merge-base", "--is-ancestor", _, _]
+    ) || matches!(args, ["rev-parse", spec] if spec.starts_with("refs/pi-n/"))
+        || matches!(args, ["rev-parse", "--verify", spec]
+            if explicit.is_some() && spec.starts_with("refs/pi-n/"));
+    if !supported {
+        return None;
+    }
+    let private = explicit.map(PathBuf::from).or_else(|| private_git_dir(cwd));
+    if private.is_some() {
+        // libgit2 does not implement Git's replacement/graft semantics. Only
+        // direct HEAD/ref reads are equivalent here, not ancestry or revision
+        // expressions. A slot's empty conflict index is also safe to inspect;
+        // arbitrary explicit repositories keep CLI's worktree/index checks.
+        let direct_ref = match args {
+            ["rev-parse", spec] | ["rev-parse", "--verify", spec] => {
+                *spec == "HEAD" || git2::Reference::is_valid_name(spec)
+            }
+            _ => false,
+        };
+        let slot_conflicts =
+            explicit.is_none() && args == ["diff", "--name-only", "--diff-filter=U"];
+        if !direct_ref && !slot_conflicts {
+            return None;
+        }
+    }
+    let repo = match &private {
+        Some(metadata) => git2::Repository::open_ext(
+            metadata,
+            // --git-dir must identify this database, never a nested .git or
+            // an ancestor checkout discovered from a malformed metadata path.
+            git2::RepositoryOpenFlags::NO_SEARCH | git2::RepositoryOpenFlags::NO_DOTGIT,
+            &[] as &[&std::ffi::OsStr],
+        ),
+        None => git2::Repository::open(cwd),
+    }
+    .ok()?;
+    // Git status/diff invoked from a subdirectory are scoped to that path;
+    // libgit2 reports repository-wide results unless a pathspec is supplied.
+    if matches!(
+        args,
+        ["status", "--porcelain"] | ["diff", "--name-only", "--diff-filter=U"]
+    ) && private.is_none()
+        && !repo
+            .workdir()
+            .and_then(|dir| dir.canonicalize().ok())
+            .is_some_and(|workdir| crate::path_identity::same_path(&workdir, cwd))
+    {
+        return None;
+    }
+    if args[0] == "rev-parse" {
+        let (verify, spec) = match args {
+            ["rev-parse", "HEAD"] | ["rev-parse", "--verify", "HEAD"] => (true, "HEAD"),
+            ["rev-parse", spec] | ["rev-parse", "--verify", spec]
+                if spec.starts_with("refs/pi-n/") =>
+            {
+                (true, *spec)
+            }
+            _ => (false, ""),
+        };
+        if verify {
+            let result = repo
+                .revparse_single(spec)
+                .map(|object| object.id().to_string())
+                .map_err(|e| e.to_string());
+            // Preserve CLI diagnostics and unsupported repository states.
+            if private.is_some() && result.is_err() {
+                return None;
+            }
+            return Some(result);
+        }
+    }
+    if let ["merge-base", "--is-ancestor", ancestor, descendant] = args {
+        let result = (|| -> Result<String, String> {
+            let ancestor = repo
+                .revparse_single(ancestor)
+                .map_err(|e| e.to_string())?
+                .id();
+            let descendant = repo
+                .revparse_single(descendant)
+                .map_err(|e| e.to_string())?
+                .id();
+            let contained = ancestor == descendant
+                || repo
+                    .graph_descendant_of(descendant, ancestor)
+                    .map_err(|e| e.to_string())?;
+            if contained {
+                Ok(String::new())
+            } else {
+                Err("Not an ancestor".into())
+            }
+        })();
+        return Some(result);
+    }
+    if args == ["status", "--porcelain"] {
+        let result = (|| -> Result<String, String> {
+            let mut options = git2::StatusOptions::new();
+            options.include_untracked(true);
+            let statuses = repo
+                .statuses(Some(&mut options))
+                .map_err(|e| e.to_string())?;
+            let mut lines = Vec::new();
+            for entry in statuses.iter() {
+                let status = entry.status();
+                // Preserve Git's exact output for rename/copy/conflict and
+                // other uncommon cases rather than approximating them.
+                if status.intersects(
+                    git2::Status::CONFLICTED
+                        | git2::Status::INDEX_RENAMED
+                        | git2::Status::WT_RENAMED
+                        | git2::Status::INDEX_TYPECHANGE
+                        | git2::Status::WT_TYPECHANGE,
+                ) {
+                    return Err("unsupported porcelain status".into());
+                }
+                let index = if status.contains(git2::Status::INDEX_NEW) {
+                    'A'
+                } else if status.contains(git2::Status::INDEX_DELETED) {
+                    'D'
+                } else if status.contains(git2::Status::INDEX_MODIFIED) {
+                    'M'
+                } else {
+                    ' '
+                };
+                let worktree = if status.contains(git2::Status::WT_DELETED) {
+                    'D'
+                } else if status.contains(git2::Status::WT_MODIFIED) {
+                    'M'
+                } else {
+                    ' '
+                };
+                let path = entry.path().map_err(|_| "Invalid Git path")?;
+                if path
+                    .chars()
+                    .any(|ch| ch.is_control() || ch == '"' || ch == '\\')
+                {
+                    return Err("Git must quote this path".into());
+                }
+                if status.contains(git2::Status::WT_NEW) {
+                    // Untracked Finder/AppleDouble files are not project output.
+                    if is_host_metadata(path) {
+                        continue;
+                    }
+                    lines.push(format!("?? {path}"));
+                } else if index != ' ' || worktree != ' ' {
+                    lines.push(format!("{index}{worktree} {path}"));
+                }
+            }
+            Ok(lines.join("\n"))
+        })();
+        if result.is_ok() {
+            return Some(result);
+        }
+        // Use CLI on unsupported states or libgit2 errors.
+    }
+    if args == ["diff", "--name-only", "--diff-filter=U"] {
+        let result = (|| -> Result<String, String> {
+            let index = repo.index().map_err(|e| e.to_string())?;
+            let mut paths = Vec::new();
+            for conflict in index.conflicts().map_err(|e| e.to_string())? {
+                let conflict = conflict.map_err(|e| e.to_string())?;
+                if let Some(entry) = conflict.our.or(conflict.their).or(conflict.ancestor) {
+                    paths.push(String::from_utf8_lossy(&entry.path).into_owned());
+                }
+            }
+            Ok(paths.join("\n"))
+        })();
+        // Nonempty conflicts need Git's path quoting and ordering. The common
+        // empty case is index-only, even with an independent visible .git.
+        if private.is_some() && !matches!(&result, Ok(paths) if paths.is_empty()) {
+            return None;
+        }
+        return Some(result);
+    }
+    None
+}
+
+#[cfg(windows)]
+fn git_cli_path(value: &str) -> String {
+    // Git for Windows cannot open Win32 extended-length paths supplied as
+    // --git-dir/--work-tree, even though Rust's canonicalize() returns them.
+    if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        value.strip_prefix(r"\\?\").unwrap_or(value).to_string()
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn git_cli_path_handles_windows_extended_paths() {
+    assert_eq!(
+        git_cli_path(r"\\?\D:\project\shadow.git"),
+        r"D:\project\shadow.git"
+    );
+    assert_eq!(
+        git_cli_path(r"\\?\UNC\server\share\repo"),
+        r"\\server\share\repo"
+    );
+}
+
+pub(crate) fn git_file_url(path: &Path) -> Result<String, String> {
+    let value = path.to_str().ok_or("Invalid Git repository path")?;
+    #[cfg(windows)]
+    {
+        // canonicalize() returns \\?\C:\... on Windows. Git for Windows does
+        // not understand that device prefix in a file URL (file:////?/C:/...).
+        // Convert only at the Git URL boundary, leaving OS paths untouched.
+        if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
+            return Ok(format!("file://{}", unc.replace('\\', "/")));
+        }
+        let local = value.strip_prefix(r"\\?\").unwrap_or(value);
+        if local.as_bytes().get(1) == Some(&b':') && local.as_bytes()[0].is_ascii_alphabetic() {
+            return Ok(format!("file:///{}", local.replace('\\', "/")));
+        }
+        if let Some(unc) = local.strip_prefix(r"\\") {
+            return Ok(format!("file://{}", unc.replace('\\', "/")));
+        }
+        Err(format!("Unsupported Windows Git repository path: {value}"))
+    }
+    #[cfg(not(windows))]
+    Ok(format!("file://{value}"))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn git_file_url_handles_windows_extended_paths() {
+    assert_eq!(
+        git_file_url(Path::new(r"\\?\C:\Users\Test User\source")).unwrap(),
+        "file:///C:/Users/Test User/source"
+    );
+    assert_eq!(
+        git_file_url(Path::new(r"\\?\UNC\server\share\repo")).unwrap(),
+        "file://server/share/repo"
+    );
+}
+
+fn git_failure_cause(output: &std::process::Output) -> Option<&'static str> {
+    #[cfg(windows)]
+    if output.status.code().map(|code| code as u32) == Some(0xC000_013A) {
+        return Some("Git was interrupted by a console control event (Ctrl+C/Ctrl+Break) or another process termination request");
+    }
+    #[cfg(unix)]
+    if output.status.signal() == Some(libc::SIGINT) {
+        return Some("Git was interrupted by SIGINT (Ctrl+C)");
+    }
+    None
+}
+
+pub(super) fn git_command_failure(
+    cwd: &Path,
+    args: &[&str],
+    output: &std::process::Output,
+) -> String {
+    let status = output.status.to_string();
+    #[cfg(windows)]
+    let status = match output.status.code() {
+        Some(code) => format!("{status}, Windows status 0x{:08X}", code as u32),
+        None => status,
+    };
+    // A terminated/crashed Git process can leave only warnings on stderr.
+    // Always retain its exit status and both streams, not just the warnings.
+    let mut message = format!("git {args:?} failed in {} ({status})", cwd.display());
+    if let Some(cause) = git_failure_cause(output) {
+        message.push_str(&format!("\n{cause}."));
+    }
+    for (label, bytes) in [("stderr", &output.stderr), ("stdout", &output.stdout)] {
+        let text = String::from_utf8_lossy(bytes);
+        let text = text.trim();
+        if !text.is_empty() {
+            message.push_str(&format!("\n{label}:\n{text}"));
+        }
+    }
+    message
+}
+
+/// Host Git is a background utility, never an interactive console program.
+/// Keep it out of the backend's console so Ctrl+C/Ctrl+Break aimed at the
+/// service cannot abort a snapshot commit that is still writing Git metadata.
+pub(super) fn configure_host_git(command: &mut Command) {
+    command.stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW
+        command.creation_flags(0x0800_0000);
+        // Internal evidence/pack paths can exceed MAX_PATH even for a short
+        // project. This is a host-plumbing option, never a project config edit.
+        command.args(["-c", "core.longpaths=true"]);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+}
+
+pub fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let _lease = SlotGitGuard::acquire(cwd)?;
+    if private_git_dir(cwd).is_some()
+        && cwd.join(".git").exists()
+        && !crate::workspace_view::is_bound(cwd)
+    {
+        return Err("Graph node created unexpected Git metadata".into());
+    }
+    if let Some(result) = git_read(cwd, args) {
+        return result;
+    }
+    let bytes = git_bytes(cwd, args, None, None)?;
+    if args.contains(&"-z") {
+        String::from_utf8(bytes).map_err(|_| "Non-UTF-8 Git paths are unsupported".into())
+    } else {
+        Ok(String::from_utf8_lossy(&bytes).trim().into())
+    }
+}
+
+/// Merge in a materialized Graph workspace, not in the user's repository.
+pub(crate) fn merge_graph_head(cwd: &Path, head: &str) -> Result<String, String> {
+    // On Git for Windows, cached and parallel stat checks can disagree about
+    // a clean worktree. Merge's internal `stash create` then exits 1 even
+    // though its refreshed index found nothing to save (`fatal: stash failed`).
+    // Use one consistent stat path for this merge and its Git subprocesses.
+    let mut args = Vec::new();
+    #[cfg(windows)]
+    args.extend(["-c", "core.fscache=false", "-c", "core.preloadIndex=false"]);
+    args.extend(["merge", "--no-edit", "--no-ff", head]);
+    git(cwd, &args)
+}
+
+pub(crate) fn project_git(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let bytes = project_git_bytes(cwd, args, None)?;
+    let text = String::from_utf8(bytes).map_err(|_| "Non-UTF-8 project Git output")?;
+    Ok(if args.contains(&"-z") || args.contains(&"--null") {
+        text
+    } else {
+        text.trim_end_matches(['\r', '\n']).into()
+    })
+}
+
+pub(crate) fn project_git_bytes(
+    cwd: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    run_git_bytes(cwd, args, None, input, true)
+}
+
+pub(crate) fn git_bytes(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    input: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    run_git_bytes(cwd, args, index, input, false)
+}
+
+/// Git reports patch-check diagnostics with exit 2; all other failures remain
+/// infrastructure errors, rather than instructions for an agent to bypass Git.
+fn run_patch_check(cwd: &Path, args: &[&str]) -> Result<Option<String>, String> {
+    let (output, code) = run_git_bytes_allowing(cwd, args, None, None, false, &[2])?;
+    if code == Some(2) {
+        let diagnostic = String::from_utf8_lossy(&output).trim().to_string();
+        if diagnostic.is_empty() {
+            return Err("Git patch check failed without diagnostics".into());
+        }
+        // A per-path .gitattributes whitespace rule overrides core.whitespace.
+        // Ignore its style diagnostics, never conflict markers or unknown errors.
+        let mut lines = diagnostic.lines().peekable();
+        while let Some(line) = lines.next() {
+            let issue = line.rsplit_once(": ").map(|(_, issue)| issue);
+            if issue == Some("new blank line at EOF.") {
+                continue;
+            }
+            let style_only = issue
+                .and_then(|issue| issue.strip_suffix('.'))
+                .is_some_and(|issue| {
+                    issue.split(", ").all(|kind| {
+                        matches!(
+                            kind,
+                            "trailing whitespace"
+                                | "space before tab in indent"
+                                | "indent with spaces"
+                                | "tab in indent"
+                        )
+                    })
+                });
+            if !style_only || lines.next_if(|detail| detail.starts_with('+')).is_none() {
+                return Ok(Some(diagnostic));
+            }
+        }
+        Ok(None)
+    } else {
+        Ok(None)
+    }
+}
+
+// Disable whitespace heuristics so `--check` validates conflict markers without
+// falsely rejecting Markdown two-space line breaks, EOF blank lines, or CRLF.
+const CONFLICT_MARKER_ONLY_WHITESPACE: &str =
+    "core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,-indent-with-non-tab,-tab-in-indent,-cr-at-eol";
+
+pub(crate) fn check_staged_patch(cwd: &Path, paths: &[String]) -> Result<Option<String>, String> {
+    let mut args = vec![
+        "-c",
+        CONFLICT_MARKER_ONLY_WHITESPACE,
+        "--literal-pathspecs",
+        "diff",
+        "--cached",
+        "--check",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    run_patch_check(cwd, &args)
+}
+
+pub(crate) fn check_staged_patch_against(
+    cwd: &Path,
+    base: &str,
+    paths: &[&str],
+) -> Result<Option<String>, String> {
+    let mut args = vec![
+        "-c",
+        CONFLICT_MARKER_ONLY_WHITESPACE,
+        "--literal-pathspecs",
+        "diff",
+        "--cached",
+        "--check",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        "--",
+    ];
+    // Bound pathspec arguments even when a repair changes many paths. Count
+    // conservatively for Windows quoting and leave space for the Git prefix.
+    let prefix = args.len();
+    let mut bytes = 0;
+    for &path in paths {
+        let len = 2 * path.len() + 3;
+        if bytes != 0 && bytes + len > 16 * 1024 {
+            if let Some(diagnostic) = run_patch_check(cwd, &args)? {
+                return Ok(Some(diagnostic));
+            }
+            args.truncate(prefix);
+            bytes = 0;
+        }
+        args.push(path);
+        bytes += len;
+    }
+    run_patch_check(cwd, &args)
+}
+
+pub(crate) fn check_committed_patch(
+    cwd: &Path,
+    base: &str,
+    head: &str,
+    paths: &[String],
+) -> Result<Option<String>, String> {
+    let mut args = vec![
+        "-c",
+        CONFLICT_MARKER_ONLY_WHITESPACE,
+        "--literal-pathspecs",
+        "diff",
+        "--check",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        head,
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    run_patch_check(cwd, &args)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static GIT_PROCESSES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn run_git_bytes(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    input: Option<&[u8]>,
+    project_view: bool,
+) -> Result<Vec<u8>, String> {
+    run_git_bytes_allowing(cwd, args, index, input, project_view, &[]).map(|(bytes, _)| bytes)
+}
+
+pub(super) fn run_git_bytes_allowing(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    input: Option<&[u8]>,
+    project_view: bool,
+    allowed_failures: &[i32],
+) -> Result<(Vec<u8>, Option<i32>), String> {
+    let _lease = SlotGitGuard::acquire(cwd)?;
+    let metadata = if project_view {
+        None
+    } else {
+        private_git_dir(cwd)
+    };
+    let mut command_args = Vec::new();
+    let explicit_git_dir = args
+        .first()
+        .is_some_and(|arg| *arg == "--git-dir" || arg.starts_with("--git-dir="));
+    if !explicit_git_dir {
+        if let Some(metadata) = &metadata {
+            if cwd.join(".git").exists() && !crate::workspace_view::is_bound(cwd) {
+                return Err("Graph node created unexpected Git metadata".into());
+            }
+            command_args.extend([
+                "--git-dir",
+                metadata.to_str().ok_or("Invalid private Git path")?,
+                "--work-tree",
+                cwd.to_str().ok_or("Invalid workspace path")?,
+            ]);
+        }
+    }
+    command_args.extend_from_slice(args);
+    let args = command_args.as_slice();
+    use std::io::Write;
+    use std::process::Stdio;
+    #[cfg(windows)]
+    let cli_args: Vec<String> = args
+        .iter()
+        .enumerate()
+        .map(|(i, arg)| {
+            if i > 0 && matches!(args[i - 1], "--git-dir" | "--work-tree") {
+                git_cli_path(arg)
+            } else {
+                (*arg).to_string()
+            }
+        })
+        .collect();
+    #[cfg(not(windows))]
+    let cli_args = args;
+    let hooks_path = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let hooks_config = format!("core.hooksPath={hooks_path}");
+    let mut command = Command::new(crate::native::trusted_git()?);
+    configure_host_git(&mut command);
+    crate::native::clear_git_environment(&mut command);
+    if let Some(owner) = project_view
+        .then(|| crate::workspace_view::owner(cwd))
+        .flatten()
+    {
+        let state = crate::workspace_state::process_root(owner)?;
+        command
+            .env("HOME", crate::native::host_path(&state.join(".agent-home")))
+            .env(
+                "USERPROFILE",
+                crate::native::host_path(&state.join(".agent-home")),
+            )
+            .env(
+                "XDG_CONFIG_HOME",
+                crate::native::host_path(&state.join(".agent-home/.config")),
+            )
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                crate::native::host_path(&state.join(".git-config/global")),
+            )
+            .env(
+                "GIT_CEILING_DIRECTORIES",
+                crate::native::host_path(owner.parent().ok_or("Missing project parent")?),
+            );
+    }
+    #[cfg(windows)]
+    if !project_view {
+        command.args(["-c", "core.longpaths=true"]);
+    }
+    #[cfg(target_os = "macos")]
+    if !project_view {
+        command.args(["-c", "core.precomposeunicode=false"]);
+    }
+    if !project_view {
+        if args.contains(&"--check") {
+            // run_patch_check classifies Git's diagnostic headers and excerpts.
+            command.env("LC_ALL", "C").args(["-c", "color.diff=false"]);
+        }
+        command.args([
+            "-c",
+            hooks_config.as_str(),
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=Pi^n",
+            "-c",
+            "user.email=runtime@pi-n.local",
+            // Completion must not wait for an opportunistic repack. Importing
+            // a node ref otherwise triggers fetch's automatic maintenance and
+            // can hold the node in Running for minutes on a large repository.
+            // Maintenance remains an explicit operation, never a side effect.
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+        ]);
+    }
+    command
+        .args(cli_args)
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", crate::native::host_path(index));
+    }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Cannot run git {args:?} in {}: {error}", cwd.display()))?;
+    #[cfg(test)]
+    GIT_PROCESSES.with(|count| {
+        if let Some(value) = count.get() {
+            count.set(Some(value + 1));
+        }
+    });
+    let (output, input_result) = std::thread::scope(|scope| {
+        let writer = input.map(|bytes| {
+            let mut stdin = child.stdin.take().expect("piped Git stdin");
+            scope.spawn(move || stdin.write_all(bytes))
+        });
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let input_result = if let Some(writer) = writer {
+            writer.join().map_err(|_| "Git input writer panicked")?
+        } else {
+            Ok(())
+        };
+        Ok::<_, String>((output, input_result))
+    })?;
+    if !output.status.success()
+        && !output
+            .status
+            .code()
+            .is_some_and(|code| allowed_failures.contains(&code))
+    {
+        return Err(git_command_failure(cwd, args, &output));
+    }
+    input_result.map_err(|e| format!("Cannot write Git input: {e}"))?;
+    Ok((output.stdout, output.status.code()))
+}

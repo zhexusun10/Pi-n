@@ -3272,7 +3272,8 @@ test("planner: cached follow-ups stay with their revisions while history pages l
     "order-one": user("FOLLOW_1") + assistant("REPLY_1"),
     // An empty/missing user event still needs its local prompt before this reply.
     "order-two": assistant("REPLY_2"),
-    "order-three": user("FOLLOW_3") + Array.from({ length: 80 }, (_, i) => assistant(`REPLY_3_${i}`)).join(""),
+    "order-three": user("FOLLOW_3") + Array.from({ length: 80 }, (_, i) => assistant(`REPLY_3_${i}`)).join("") +
+      user("RECORDED_FOLLOW_UP") + assistant("RECORDED_REPLY"),
   };
   const requests = [];
   let releaseTwo, releaseOne;
@@ -3290,6 +3291,11 @@ test("planner: cached follow-ups stay with their revisions while history pages l
   try {
     await page.goto(`${origin}/__history?case=plannerHistoryOrder`, { waitUntil: "domcontentloaded" });
     await page.getByText("REPLY_3_79", { exact: true }).waitFor();
+    // Without a matching revision summary, deduplication falls back to the
+    // replayed text and must survive StrictMode's second render.
+    const recorded = page.getByText("RECORDED_FOLLOW_UP", { exact: true });
+    await page.locator(".planning-activity").getByText("RECORDED_FOLLOW_UP", { exact: true }).waitFor();
+    assert.equal(await recorded.count(), 1, "do not duplicate the saved follow-up as a local bubble");
     for (let i = 0; i < 100 && !releaseTwo; i++) await page.waitForTimeout(20);
     assert.ok(releaseTwo, "the preceding revision is still loading");
     assert.equal(await page.getByText("FOLLOW_1", { exact: true }).count(), 0);

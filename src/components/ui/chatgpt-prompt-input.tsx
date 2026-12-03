@@ -324,9 +324,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       const nextVal = e.target.value;
       setCommandError("");
-      const nextPos = e.target.selectionStart || 0;
-      const inserted = nextVal.length - currentText.length;
-      if (inserted > 1 && nextPos === nextVal.length) followInputEndRef.current = true;
+      commands.clearNotice();
+      const nextPos = e.target.selectionStart ?? nextVal.length;
+      followInputEndRef.current = nextPos === nextVal.length && e.target.selectionEnd === nextVal.length;
+      animateSendArrowRef.current = true;
       setInternalValue(nextVal);
       setCursorPos(nextPos);
       if (onChange) {

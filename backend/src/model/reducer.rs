@@ -1,0 +1,1280 @@
+//! Replay ordered run events into the authoritative snapshot.
+
+use super::{
+    append_live_output, feedback_key, is_credential_error, is_interrupted_error, is_transport_error,
+    BatchHandoff, Event, EventKind, NodeState, PendingNodeMessage, Publication, ResultExecution,
+    Snapshot,
+};
+
+pub fn apply(state: &mut Snapshot, event: &Event) {
+    if apply_without_metrics(state, event) {
+        state.run_metrics = Some(state.compute_run_metrics());
+    }
+}
+
+/// Apply one event to `state` without recomputing `state.run_metrics`.
+/// Returns `true` when `state.run_metrics` may have changed and should be
+/// recomputed once at the end of a batch or replay.
+pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
+    if let Some(planning) = event.planning_summary() {
+        state.record_planning_turn(planning);
+    }
+    match &event.kind {
+        EventKind::PlanningStarted {
+            goal,
+            config,
+            planning,
+            plan_type,
+        } => {
+            state.graph.original_goal = goal.clone();
+            state.config = Some(config.clone());
+            state.planning_id = Some(planning.planning_id.clone());
+            state.planning = Some(planning.clone());
+            state.plan_type = plan_type.clone();
+            state.phase = "planning".into();
+            state.preview_graph = None;
+        }
+        EventKind::PlannerWorkspaceSelected { planning }
+        | EventKind::PlannerTurnProgress { planning } => {
+            state.planning_id = Some(planning.planning_id.clone());
+            state.planning = Some(planning.clone());
+        }
+        EventKind::PlannerReworkNoteInjected
+        | EventKind::PlannerSteerSubmitted { .. }
+        | EventKind::PlannerSteerStatus { .. } => {}
+        EventKind::PlannerWorkspaceRedirected { .. } => {}
+        EventKind::PlannerWorkspaceSnapshotted {
+            execution_id,
+            head,
+            result,
+            invalidated,
+            detached,
+        } => {
+            if let Some(execution) = state.executions.iter_mut().find(|e| e.id == *execution_id) {
+                let old_head = execution.after.clone();
+                execution.after = Some(head.clone());
+                if let Some(result) = result {
+                    execution.result = Some(result.clone());
+                } else if let Some(result) = &mut execution.result {
+                    result.code_ref = head.clone();
+                }
+                if !*detached {
+                    let mut lineage = execution.workspace_lineage.clone();
+                    lineage.push(execution.node.clone());
+                    for name in lineage {
+                        if let Some(node) = state.nodes.get_mut(&name) {
+                            if node.status == "completed" && node.head == old_head {
+                                node.head = Some(head.clone());
+                                if let Some(result) = result {
+                                    node.result = Some(result.clone());
+                                } else if let Some(result) = &mut node.result {
+                                    result.code_ref = head.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !*detached {
+                for name in invalidated {
+                    let never_executed = !state
+                        .executions
+                        .iter()
+                        .any(|execution| execution.node == *name);
+                    if let Some(node) = state.nodes.get_mut(name) {
+                        let unstarted = node.status == "waiting"
+                            || (node.status == "blocked" && never_executed);
+                        node.status = if unstarted { "waiting" } else { "dirty" }.into();
+                        if !unstarted {
+                            node.revision += 1;
+                        }
+                        node.head = None;
+                        node.result = None;
+                        node.error = None;
+                        node.baseline_head = None;
+                        node.feedback_workspace = None;
+                        node.clear_turn_directive();
+                        node.continuation = false;
+                        node.shared_workspace = false;
+                    }
+                }
+                state.publication = None;
+                // A resumed private Planner can produce files after the last
+                // batch completed, even without changing the graph. Delivery
+                // must run again; keeping `completed` would bypass the barrier.
+                if state.isolated_workspaces.is_some()
+                    && state.approved
+                    && state.phase == "completed"
+                    && !state.paused
+                {
+                    state.phase = "running".into();
+                }
+            }
+        }
+        EventKind::PlannerReviewStarted { planning } => {
+            state.planning_id = Some(planning.planning_id.clone());
+            state.planning = Some(planning.clone());
+            state.review_graph = Some(state.graph.clone());
+            state.preview_graph = None;
+            state.phase = "planning".into();
+        }
+        EventKind::PlannerReviewProgress { graph } => {
+            if state.review_graph.is_some() {
+                state.review_graph = Some(graph.clone());
+            }
+        }
+        EventKind::PlannerPreviewProgress { graph } => {
+            state.preview_graph = Some(graph.clone());
+        }
+        EventKind::PlannerReviewFinished {
+            planning,
+            approval_required,
+        } => {
+            state.planning = Some(planning.clone());
+            state.review_graph = None;
+            if *approval_required {
+                state.approved = false;
+                state.paused = false;
+                state.phase = "awaiting_approval".into();
+            } else if state.stop_requested || state.paused {
+                state.phase = "paused".into();
+            } else if state.nodes.values().all(|node| node.status == "completed") {
+                state.phase = "completed".into();
+            } else {
+                state.phase = "running".into();
+            }
+        }
+        // History marker only: an aborted revision keeps the compiled graph
+        // and phase, but the latest planning summary remains visible so the UI
+        // can show the failed turn's workspace and status.
+        EventKind::PlannerTurnAborted { planning } => {
+            state.planning_id = Some(planning.planning_id.clone());
+            state.planning = Some(planning.clone());
+            // A preview that never commits must not outlive its turn.
+            state.preview_graph = None;
+        }
+        EventKind::PlanningFailed { planning } => {
+            state.planning = Some(planning.clone());
+            state.phase = "planning_failed".into();
+            state.preview_graph = None;
+        }
+        EventKind::Created {
+            graph,
+            config,
+            planning_id,
+            planning,
+        } => {
+            state.graph = graph.clone();
+            state.config = Some(config.clone());
+            state.planning_id = planning_id.clone();
+            state.planning = planning.clone();
+            // The committed topology replaces the provisional draft.
+            state.preview_graph = None;
+            state.plan = crate::compiler::compile(graph, true).ok();
+            state.nodes = graph
+                .nodes
+                .iter()
+                .map(|node| (node.id.clone(), NodeState::default()))
+                .collect();
+            state.phase = if graph.nodes.is_empty() {
+                "completed"
+            } else {
+                "awaiting_approval"
+            }
+            .into();
+        }
+        EventKind::Routed { plan_type, images } => {
+            state.plan_type = Some(plan_type.clone());
+            if plan_type == "serial" {
+                if let Some(imgs) = images.as_ref().filter(|imgs| !imgs.is_empty()) {
+                    if let Some(node) = state.nodes.get_mut("task") {
+                        node.instruction_images = Some(imgs.clone());
+                    }
+                }
+            }
+        }
+        EventKind::WorkspaceIsolationSelected { isolated } => {
+            state.isolated_workspaces = Some(*isolated);
+        }
+        EventKind::PrivateBatchSelected { nodes } => {
+            state.private_batch = nodes.clone();
+        }
+        EventKind::ExecutionBatchStarted {
+            nodes, isolated, ..
+        } => {
+            let source_followup = !isolated
+                && !nodes.is_empty()
+                && nodes.iter().all(|name| {
+                    state.nodes.get(name).is_some_and(|node| {
+                        node.pending_messages
+                            .first()
+                            .is_some_and(|message| message.source_direct)
+                            || (node.continuation || node.edit_execution_id.is_some())
+                                && node.source_direct_recovery
+                    })
+                });
+            state.isolated_workspaces = Some(*isolated);
+            if !(source_followup
+                && state
+                    .publication
+                    .as_ref()
+                    .is_some_and(|publication| publication.status == "completed"))
+            {
+                state.publication = None;
+            }
+            state.phase = "running".into();
+        }
+        EventKind::BatchHandoffRequested {
+            recovery_execution_ids,
+        } => {
+            state.batch_handoff = Some(BatchHandoff {
+                recovery_execution_ids: recovery_execution_ids.clone(),
+            });
+        }
+        EventKind::Approved { base } => {
+            state.approved = true;
+            state.base = base.clone();
+            if !base.is_empty() {
+                state.latest_source_base = base.clone();
+            }
+            state.phase = "running".into();
+        }
+        EventKind::GraphRevised {
+            graph,
+            planning_id,
+            planning,
+            invalidated,
+            source_head,
+        } => {
+            state.stop_requested = false;
+            state.planning_id = Some(planning_id.clone());
+            state.planning = Some(planning.clone());
+            state.apply_graph_revision(graph.as_ref(), invalidated, source_head.as_deref());
+        }
+        EventKind::ManualGraphRevised {
+            graph,
+            invalidated,
+            source_head,
+        } => {
+            state.apply_graph_revision(Some(graph), invalidated, source_head.as_deref());
+        }
+        EventKind::NodeTaskUpdated { node, task } => {
+            if let Some(target) = state.graph.nodes.iter_mut().find(|item| item.id == *node) {
+                target.task = task.clone();
+            }
+            state.plan = crate::compiler::compile(&state.graph, true).ok();
+        }
+        EventKind::DraftEdited { graph, config, invalidated: Some(invalidated) } => {
+            state.config = Some(config.clone());
+            state.plan_type = Some("graph".into());
+            state.apply_graph_revision(Some(graph), invalidated, None);
+        }
+        EventKind::DraftEdited { graph, config, invalidated: None } => {
+            state.graph = graph.clone();
+            state.preview_graph = None;
+            state.config = Some(config.clone());
+            state.plan_type = Some("graph".into());
+            state.plan = crate::compiler::compile(graph, true).ok();
+            state.nodes = graph
+                .nodes
+                .iter()
+                .map(|node| (node.id.clone(), NodeState::default()))
+                .collect();
+            state.phase = if graph.nodes.is_empty() {
+                "completed"
+            } else {
+                "awaiting_approval"
+            }
+            .into();
+            // Planning identity and conversation history stay with this Run.
+        }
+        EventKind::ConversationRenamed { title } => {
+            let trimmed = title.trim();
+            if !trimmed.is_empty() {
+                state.title = Some(trimmed.to_string());
+            }
+        }
+        EventKind::StopRequested => {
+            state.stop_requested = true;
+        }
+        EventKind::ExecutionStopRequested { execution_ids } => {
+            for id in execution_ids {
+                if !state.execution_stop_requests.contains(id) {
+                    state.execution_stop_requests.push(id.clone());
+                }
+            }
+        }
+        EventKind::Paused { paused } => {
+            state.paused = *paused;
+            if !paused {
+                state.stop_requested = false;
+            }
+            state.phase = if *paused { "paused" } else { "running" }.into();
+        }
+        EventKind::NodeModelOverrideUpdated { node, settings } => {
+            if let Some(node) = state.nodes.get_mut(node) {
+                node.model_config = Some(settings.clone());
+                node.model_override = true;
+                node.model_retry = Some(true);
+            }
+        }
+        EventKind::ConversationModelsUpdated { settings, nodes } => {
+            state.model_config = Some(settings.clone());
+            let node_settings = settings.node_agent_settings();
+            for name in nodes {
+                let never_executed = !state
+                    .executions
+                    .iter()
+                    .any(|execution| execution.node == *name);
+                if let Some(node) = state.nodes.get_mut(name) {
+                    // The event's explicit node list is selected by Runtime:
+                    // an already-executed blocked node here is its own failed
+                    // preparation, not a dependency blocked by another node.
+                    let retry =
+                        node.status == "failed" || (node.status == "blocked" && !never_executed);
+                    if !node.model_override
+                        && (retry
+                            || (never_executed
+                                && matches!(node.status.as_str(), "waiting" | "blocked" | "dirty")))
+                    {
+                        node.model_config = Some(node_settings.clone());
+                        node.model_retry = Some(retry);
+                    }
+                }
+            }
+        }
+        EventKind::RecoveryQueued {
+            nodes,
+            continuation_nodes,
+            resume_failed,
+            source_direct_nodes,
+        } => {
+            for name in nodes {
+                let pending_followup = state.node_has_pending_followup(name);
+                let Some(node) = state.nodes.get_mut(name) else {
+                    continue;
+                };
+                if !matches!(node.status.as_str(), "failed" | "blocked") {
+                    continue;
+                }
+                let mut continuation = !pending_followup
+                    && continuation_nodes.contains(name)
+                    && (*resume_failed
+                        || node.model_config.is_some()
+                        || node.error.as_deref().is_some_and(|error| {
+                            is_interrupted_error(error)
+                                || is_credential_error(error)
+                                || is_transport_error(error)
+                        }));
+                // A failed multi-source repair has a queued user continuation
+                // that duplicates the node instruction. Claim it so the retry
+                // keeps the feedback batch input and cannot re-batch the text.
+                if pending_followup
+                    && node.pending_messages.len() == 1
+                    && node.human_instruction
+                    && node.pending_messages[0].instruction == node.instruction
+                    && node
+                        .feedback_workspace
+                        .as_ref()
+                        .is_some_and(|input| !input.additional_sources.is_empty())
+                {
+                    node.pending_messages.clear();
+                    continuation = true;
+                }
+                let has_previous_result = node.head.is_some()
+                    || state.executions.iter().any(|execution| {
+                        execution.node == *name
+                            && execution.status == "completed"
+                            && !state.superseded_execution_ids.contains(&execution.id)
+                    });
+                node.status = if has_previous_result {
+                    "dirty"
+                } else {
+                    "waiting"
+                }
+                .into();
+                node.error = None;
+                node.baseline_head = None;
+                node.continuation = continuation;
+                node.source_direct_recovery = continuation && source_direct_nodes.contains(name);
+            }
+        }
+        EventKind::Rejected => {
+            state.phase = "rejected".into();
+            state.approved = false;
+        }
+        EventKind::Started {
+            execution,
+            message_sequences,
+            fresh_restart,
+        } => {
+            let node = state.nodes.get_mut(&execution.node).unwrap();
+            let source_direct = ((node.continuation || node.edit_execution_id.is_some())
+                && node.source_direct_recovery)
+                || node.pending_messages.iter().any(|message| {
+                    message.source_direct
+                        && message_sequences
+                            .as_ref()
+                            .is_some_and(|sequences| sequences.contains(&message.sequence))
+                });
+            node.pending_messages.retain(|message| {
+                message_sequences
+                    .as_ref()
+                    .is_none_or(|sequences| !sequences.contains(&message.sequence))
+            });
+            node.source_direct_recovery = false;
+            if source_direct && state.isolated_workspaces == Some(false) {
+                state.phase = "followup".into();
+            }
+            // Live work owns the displayed topology; provisional draft edits
+            // must never pass for a running graph.
+            state.preview_graph = None;
+            node.edit_execution_id = None;
+            node.continuation = false;
+            if let Some(continuation) = &mut node.feedback_continuation {
+                continuation.dispatched = true;
+            }
+            node.status = "running".into();
+            node.error = None;
+            if *fresh_restart {
+                // A from-zero execution starts a new Pi session in this
+                // workspace: the node's prior attempts belong to a dead
+                // conversation lineage and no longer render as live history.
+                let superseded: Vec<String> = state
+                    .executions
+                    .iter()
+                    .filter(|prior| {
+                        prior.node == execution.node
+                            && prior.id != execution.id
+                            && !state.superseded_execution_ids.contains(&prior.id)
+                    })
+                    .map(|prior| prior.id.clone())
+                    .collect();
+                state.superseded_execution_ids.extend(superseded);
+            }
+            state.executions.push(execution.clone());
+            if state.phase == "needs_attention" {
+                state.phase = if state.paused { "paused" } else { "running" }.into();
+            }
+            // Running an upstream node removes the reason its dependency
+            // descendants were blocked: they return to waiting and the
+            // scheduler decides again when the new result is available.
+            for name in crate::compiler::downstream(&state.graph, &execution.node) {
+                if name == execution.node {
+                    continue;
+                }
+                if let Some(node) = state.nodes.get_mut(&name) {
+                    if node.status == "blocked" {
+                        node.status = "waiting".into();
+                        node.error = None;
+                    }
+                }
+            }
+        }
+        EventKind::SourceSnapshotted { head } => {
+            if !head.is_empty() {
+                state.latest_source_base = head.clone();
+            }
+        }
+        EventKind::WorkspaceIsolationRequested
+        | EventKind::SharedWorkspaceReviewRequested { .. }
+        | EventKind::NodeInputBound { .. }
+        | EventKind::SteersWithdrawn { .. }
+        | EventKind::QueueWithdrawalRecorded { .. } => {}
+        EventKind::NodeMessaged {
+            node,
+            instruction,
+            images,
+            queued,
+            ..
+        } => {
+            if *queued {
+                // Passive input must not replace feedback/history directives,
+                // bump a revision, revive blocked work, or unpause the Run.
+                let node = state.nodes.get_mut(node).expect("validated message target");
+                node.pending_messages.push(PendingNodeMessage {
+                    sequence: event.sequence,
+                    instruction: instruction.clone(),
+                    images: images.clone(),
+                    source_direct: false,
+                    shared_workspace: false,
+                });
+            }
+        }
+        EventKind::Steered { .. } => {
+            if state.phase == "needs_attention" {
+                state.phase = if state.paused { "paused" } else { "running" }.into();
+            }
+        }
+        EventKind::EnvironmentPolicyRequested => {
+            if !state.approved
+                && state.environment_policy.is_none()
+                && state
+                    .config
+                    .as_ref()
+                    .is_some_and(|config| config.environment.is_none())
+            {
+                state.environment_policy = Some("automatic-pending".into());
+            }
+        }
+        EventKind::EnvironmentPolicyResolved { environment, .. } => {
+            if (state.environment_policy.as_deref() == Some("automatic-pending") && !state.approved)
+                || (state.isolated_workspaces.is_some()
+                    && !state
+                        .executions
+                        .iter()
+                        .any(|execution| execution.status == "running"))
+            {
+                if let Some(config) = state.config.as_mut() {
+                    config.environment = environment.clone();
+                    state.environment_policy = Some(
+                        if environment.as_ref().is_some_and(|policy| policy.discovery) {
+                            "automatic-lazy"
+                        } else if environment.is_some() {
+                            "automatic-managed"
+                        } else {
+                            "automatic-source-native"
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+        EventKind::EnvironmentInitialized { result } => {
+            state.environment_baseline = Some(result.clone())
+        }
+        EventKind::ExecutionInputRecorded {
+            execution_id,
+            input,
+        } => {
+            if let Some(execution) = state.executions.iter_mut().find(|e| e.id == *execution_id) {
+                if execution.input.is_none() {
+                    execution.input = Some(input.clone());
+                }
+            }
+        }
+        EventKind::ExecutionResultRecorded {
+            execution_id,
+            result,
+        } => {
+            if let Some(execution) = state.executions.iter_mut().find(|e| e.id == *execution_id) {
+                if execution.result.is_none() {
+                    execution.result = Some(result.clone());
+                }
+            }
+        }
+        EventKind::ResultPublished { descriptor } => {
+            state.published_result = Some(descriptor.clone())
+        }
+        EventKind::ResultExecutionStarted { input, args } => {
+            if !state
+                .result_execution
+                .as_ref()
+                .is_some_and(|e| e.status == "running")
+            {
+                state.result_execution = Some(ResultExecution {
+                    input: input.clone(),
+                    args: args.clone(),
+                    result: None,
+                    status: "running".into(),
+                    error: None,
+                });
+                state.phase = "launching_result".into();
+            }
+        }
+        EventKind::ResultExecutionPrepared { input } => {
+            if let Some(execution) = state
+                .result_execution
+                .as_mut()
+                .filter(|e| e.status == "running" && e.input.generation == input.generation)
+            {
+                execution.input = input.clone();
+            }
+        }
+        EventKind::ResultExecutionFailed { generation, error } => {
+            if let Some(execution) = state
+                .result_execution
+                .as_mut()
+                .filter(|e| e.input.generation == *generation && e.status == "running")
+            {
+                execution.status = "failed".into();
+                execution.error = Some(error.clone());
+                state.phase = "needs_attention".into();
+                state.paused = true;
+            }
+        }
+        EventKind::ResultExecutionFinished { descriptor } => {
+            if state.result_execution.as_ref().is_some_and(|e| {
+                e.input.generation == descriptor.result.generation && e.status == "running"
+            }) {
+                if let Some(execution) = &mut state.result_execution {
+                    execution.status = "completed".into();
+                    execution.result = Some(descriptor.result.clone());
+                }
+                for node in state.nodes.values_mut().filter(|node| {
+                    node.status == "completed"
+                        && node
+                            .result
+                            .as_ref()
+                            .is_some_and(|r| r.layout.as_deref() == Some(&descriptor.workspace))
+                }) {
+                    node.head = Some(descriptor.result.code_ref.clone());
+                    node.result = Some(descriptor.result.clone());
+                }
+                state.published_result = Some(descriptor.clone());
+                state.publication = None;
+                state.phase = "running".into();
+                state.paused = false;
+            }
+        }
+        EventKind::Output { execution_id, text } => {
+            let changed = state
+                .executions
+                .iter_mut()
+                .chain(state.mergers.iter_mut())
+                .find(|item| item.id == *execution_id)
+                .is_some_and(|execution| append_live_output(execution, text));
+            // Streaming logs are not business events and must not accumulate
+            // a second, unbounded copy in state.events.
+            return changed;
+        }
+        EventKind::Prepared { execution_id, head } => {
+            if let Some(execution) = state
+                .executions
+                .iter_mut()
+                .find(|item| item.id == *execution_id)
+            {
+                execution.before = head.clone();
+            }
+        }
+        EventKind::Finished {
+            execution_id,
+            head,
+            output,
+            output_bytes,
+            metrics,
+        } => {
+            let superseded = state.superseded_execution_ids.contains(execution_id);
+            let completed = state
+                .executions
+                .iter_mut()
+                .chain(state.mergers.iter_mut())
+                .find(|item| item.id == *execution_id)
+                .map(|execution| {
+                    let node_name = execution.node.clone();
+                    let lineage = execution.workspace_lineage.clone();
+                    execution.settle_terminal(
+                        "completed",
+                        Some(head.clone()),
+                        event.timestamp,
+                        Some(output),
+                        *output_bytes,
+                        metrics.clone(),
+                    );
+                    (node_name, lineage, execution.result.clone())
+                });
+            if let Some((node_name, lineage, result)) = completed {
+                if !superseded {
+                    let changed = state
+                        .nodes
+                        .get(&node_name)
+                        .and_then(|node| node.baseline_head.as_deref())
+                        .is_some_and(|baseline| baseline != head.as_str());
+                    let dependents: Vec<String> =
+                        if changed && !state.nodes[&node_name].shared_workspace {
+                            crate::compiler::downstream(&state.graph, &node_name)
+                                .into_iter()
+                                .filter(|name| name != &node_name)
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                    if let Some(node) = state.nodes.get_mut(&node_name) {
+                        node.status = "completed".into();
+                        node.head = Some(head.clone());
+                        node.result = result.clone();
+                        node.instruction_images = None;
+                        node.baseline_head = None;
+                        node.shared_workspace = false;
+                        node.feedback_workspace = None;
+                        node.feedback_continuation = None;
+                    }
+                    // A downstream execution on the inherited workspace advances
+                    // the live result for every node represented by that workspace.
+                    // This is metadata-only: their conversations and task results
+                    // remain intact, and no dependent node needs to run again.
+                    for inherited in lineage.into_iter().filter(|name| name != &node_name) {
+                        if let Some(node) = state.nodes.get_mut(&inherited) {
+                            if node.status == "completed" {
+                                node.head = Some(head.clone());
+                                node.result = result.clone();
+                            }
+                        }
+                    }
+                    // A follow-up that changed the result makes every descendant
+                    // recompute from it. Unrelated branches stay valid.
+                    for name in dependents {
+                        let never_executed = !state
+                            .executions
+                            .iter()
+                            .any(|execution| execution.node == name);
+                        if let Some(node) = state.nodes.get_mut(&name) {
+                            let unstarted = node.status == "waiting"
+                                || (node.status == "blocked" && never_executed);
+                            node.status = if unstarted { "waiting" } else { "dirty" }.into();
+                            node.error = None;
+                            node.head = None;
+                            node.baseline_head = None;
+                            node.clear_turn_directive();
+                            node.feedback_workspace = None;
+                            if !unstarted {
+                                node.revision += 1;
+                            }
+                        }
+                    }
+                    if changed {
+                        state.publication = None;
+                    }
+                    // A request accepted while this writer was still active is
+                    // for the next execution, never part of the finished one.
+                    let node = state.nodes.get_mut(&node_name).unwrap();
+                    if let Some(message) = node.pending_messages.first() {
+                        node.status = "dirty".into();
+                        node.baseline_head = (!message.source_direct).then(|| head.clone());
+                        node.human_instruction = true;
+                        node.instruction = message.instruction.clone();
+                        node.instruction_images = message.images.clone();
+                        node.shared_workspace = message.shared_workspace;
+                        if message.source_direct && state.isolated_workspaces == Some(false) {
+                            state.phase = "followup".into();
+                        }
+                    }
+                }
+            }
+        }
+        EventKind::Failed {
+            node,
+            execution_id,
+            error,
+            output_bytes,
+            metrics,
+        } => {
+            let superseded = execution_id
+                .as_ref()
+                .is_some_and(|id| state.superseded_execution_ids.contains(id));
+            if !superseded {
+                let node = state.nodes.get_mut(node).unwrap();
+                node.status = "failed".into();
+                node.error = Some(error.clone());
+                node.baseline_head = None;
+            }
+            if let Some(execution) = state
+                .executions
+                .iter_mut()
+                .chain(state.mergers.iter_mut())
+                .find(|item| Some(&item.id) == execution_id.as_ref())
+            {
+                execution.settle_terminal(
+                    "failed",
+                    None,
+                    event.timestamp,
+                    None,
+                    *output_bytes,
+                    metrics.clone(),
+                );
+            }
+        }
+        EventKind::Blocked { node, error } => {
+            let node = state.nodes.get_mut(node).unwrap();
+            node.status = "blocked".into();
+            node.error = Some(error.clone());
+        }
+        EventKind::WorkspaceResolved {
+            execution_id,
+            head,
+            nodes,
+        } => {
+            let execution = state
+                .executions
+                .iter_mut()
+                .find(|item| item.id == *execution_id)
+                .unwrap();
+            execution.status = "resolved".into();
+            execution.completed_at = Some(event.timestamp);
+            let target = execution.node.clone();
+            state.publication = None;
+            for name in nodes {
+                let never_executed = !state
+                    .executions
+                    .iter()
+                    .any(|execution| execution.node == *name);
+                let node = state.nodes.get_mut(name).unwrap();
+                let unstarted = name != &target
+                    && (node.status == "waiting" || (node.status == "blocked" && never_executed));
+                node.status = if unstarted { "waiting" } else { "dirty" }.into();
+                node.error = None;
+                node.head = if *name == target {
+                    Some(head.clone())
+                } else {
+                    None
+                };
+                if !unstarted {
+                    node.revision += 1;
+                }
+                if *name == target {
+                    if let Some(input) = &mut node.feedback_workspace {
+                        // A batch is composed in a separate target slot. Its
+                        // sender commits remain immutable recovery evidence.
+                        if input.additional_sources.is_empty() {
+                            input.head = head.clone();
+                        }
+                    } else if !node.human_instruction {
+                        node.instruction.clear();
+                        node.instruction_images = None;
+                        node.edit_execution_id = None;
+                    }
+                }
+            }
+            state.phase = if state.paused { "paused" } else { "running" }.into();
+        }
+        EventKind::FeedbackContinuationQueued { node, continuation } => {
+            let node = state
+                .nodes
+                .get_mut(node)
+                .expect("validated feedback descendant");
+            node.feedback_continuation = Some(continuation.clone());
+            node.instruction = continuation.instruction.clone().unwrap_or_default();
+            node.instruction_images = continuation.images.clone();
+            node.human_instruction = true;
+            node.continuation = false;
+            node.source_direct_recovery = false;
+            node.result = None;
+        }
+        EventKind::Invalidated {
+            nodes,
+            target,
+            instruction,
+            human,
+            images,
+            workspace,
+            shared_workspace,
+            source_direct,
+            ..
+        } => {
+            state.stop_requested = false;
+            if !*human {
+                state.private_batch.clear();
+            }
+            if *human && !instruction.is_empty() {
+                let node = state.nodes.get_mut(target).unwrap();
+                node.pending_messages.push(PendingNodeMessage {
+                    sequence: event.sequence,
+                    instruction: instruction.clone(),
+                    images: images.clone(),
+                    source_direct: *source_direct,
+                    shared_workspace: *shared_workspace,
+                });
+                // A new turn cannot overwrite a queued turn or reconfigure a
+                // live writer. The scheduler claims the immutable FIFO batch.
+                if node.status == "running"
+                    || (node.pending_messages.len() > 1
+                        && matches!(node.status.as_str(), "dirty" | "waiting" | "blocked"))
+                {
+                    if node.status != "running" {
+                        node.revision += 1;
+                    }
+                    state.events.push(event.clone());
+                    return true;
+                }
+            }
+            if *source_direct {
+                // Source-direct follow-up: only the target re-runs in the user's
+                // directory. Publication, downstream heads and pending feedback
+                // stay untouched, and the run enters an explicit `followup` phase.
+                let node = state.nodes.get_mut(target).unwrap();
+                node.status = "dirty".into();
+                node.error = None;
+                if *human {
+                    node.revision += 1;
+                }
+                // A source-direct result is not a tracked Git change: keep the
+                // generic `Finished` handler from dirtying descendants or
+                // clearing the publication (an absent baseline means unchanged).
+                node.baseline_head = None;
+                node.instruction = instruction.clone();
+                node.instruction_images = images.clone();
+                node.edit_execution_id = None;
+                node.human_instruction = true;
+                node.shared_workspace = false;
+                node.feedback_workspace = None;
+                state.phase = if state.paused { "paused" } else { "followup" }.into();
+                state.events.push(event.clone());
+                return true;
+            }
+            // Runtime admits only a disjoint retained private writer during
+            // publication. Its message must not cancel the in-flight handoff
+            // or replace the publication generation/phase.
+            let publishing = matches!(state.phase.as_str(), "publishing" | "merging");
+            if !publishing {
+                state.publication = None;
+            }
+            for name in nodes {
+                let never_executed = !state
+                    .executions
+                    .iter()
+                    .any(|execution| execution.node == *name);
+                let node = state.nodes.get_mut(name).unwrap();
+                let unstarted =
+                    node.status == "waiting" || (node.status == "blocked" && never_executed);
+                node.status = if unstarted { "waiting" } else { "dirty" }.into();
+                node.error = None;
+                // Descendants always take fresh parent files. New feedback
+                // batches queue their own conversation anchors separately;
+                // legacy invalidations retain their from-zero semantics.
+                if name != target {
+                    node.head = None;
+                    node.baseline_head = None;
+                    node.clear_turn_directive();
+                    node.feedback_workspace = None;
+                }
+                if *human && !unstarted {
+                    node.revision += 1;
+                }
+            }
+            let target_node = state.nodes.get_mut(target).unwrap();
+            target_node.shared_workspace = false;
+            if workspace.is_some() || !*human {
+                target_node.feedback_workspace = workspace.clone();
+                target_node.feedback_continuation = None;
+            }
+            if let Some(input) = workspace {
+                target_node.head = Some(input.head.clone());
+            }
+            if *human && !instruction.is_empty() {
+                // A user follow-up continues from the target's current result.
+                // A shared-workspace follow-up already edits the terminal result,
+                // so completed descendants remain valid and are not rescheduled.
+                target_node.baseline_head = target_node.head.clone();
+                target_node.instruction = instruction.clone();
+                target_node.instruction_images = images.clone();
+                target_node.edit_execution_id = None;
+                target_node.human_instruction = true;
+                target_node.shared_workspace = *shared_workspace;
+            } else if !instruction.is_empty() {
+                // Feedback retains the target's conversation, but a pinned
+                // workspace input can transfer the sender's completed tree.
+                target_node.baseline_head = None;
+                target_node.instruction = instruction.clone();
+                target_node.instruction_images = None;
+                target_node.edit_execution_id = None;
+                target_node.human_instruction = true;
+            } else {
+                target_node.baseline_head = None;
+                target_node.shared_workspace = false;
+            }
+            if !publishing {
+                state.phase = if state.paused { "paused" } else { "running" }.into();
+            }
+        }
+        EventKind::ConversationEdited {
+            nodes,
+            target,
+            instruction,
+            images,
+            from_execution_id,
+            first_turn,
+            source_direct,
+            ..
+        } => {
+            state.stop_requested = false;
+            let anchor_index = state
+                .executions
+                .iter()
+                .position(|execution| execution.id == *from_execution_id)
+                .expect("validated edit anchor");
+            let anchor = state.executions[anchor_index].clone();
+            // A node history branch still belongs to its held private batch.
+            // Keep unpublished peers behind the same delivery barrier.
+            // Use append order (`executions` index) rather than wall-clock
+            // timestamps so same-millisecond executions or clock skew cannot
+            // mis-classify executions around the edit anchor.
+            for (index, execution) in state.executions.iter().enumerate() {
+                if index >= anchor_index
+                    && nodes.contains(&execution.node)
+                    && !state.superseded_execution_ids.contains(&execution.id)
+                {
+                    state.superseded_execution_ids.push(execution.id.clone());
+                }
+            }
+            if !*source_direct {
+                state.publication = None;
+            }
+            if *first_turn {
+                if state.plan_type.as_deref() == Some("serial") {
+                    state.graph.original_goal = instruction.clone();
+                }
+                if let Some(node) = state.graph.nodes.iter_mut().find(|node| node.id == *target) {
+                    node.task = instruction.clone();
+                }
+            }
+            for name in nodes {
+                let node = state.nodes.get_mut(name).expect("validated edit scope");
+                node.status = "dirty".into();
+                node.error = None;
+                node.revision += 1;
+                node.feedback_workspace = None;
+                node.feedback_continuation = None;
+                node.continuation = false;
+                node.source_direct_recovery = *source_direct && name == target;
+                node.shared_workspace = false;
+                node.pending_messages.clear();
+                if name == target {
+                    node.baseline_head = (!*source_direct).then(|| node.head.clone()).flatten();
+                    node.head = Some(if *source_direct {
+                        String::new()
+                    } else {
+                        anchor.before.clone()
+                    });
+                    node.instruction = instruction.clone();
+                    node.instruction_images = images.clone();
+                    node.human_instruction = true;
+                    node.edit_execution_id = Some(from_execution_id.clone());
+                } else {
+                    node.head = None;
+                    node.baseline_head = None;
+                    node.clear_turn_directive();
+                }
+            }
+            state.phase = if state.paused {
+                "paused"
+            } else if *source_direct {
+                "followup"
+            } else {
+                "running"
+            }
+            .into();
+        }
+        EventKind::PlannerConversationEdited {
+            instruction,
+            first_turn,
+            ..
+        } => {
+            state.stop_requested = false;
+            if *first_turn {
+                state.graph.original_goal = instruction.clone();
+            }
+        }
+        EventKind::FeedbackQueued { feedback } => {
+            if !state
+                .pending_feedback
+                .iter()
+                .any(|item| item.execution_id == feedback.execution_id)
+            {
+                state.pending_feedback.push(feedback.clone());
+            }
+        }
+        EventKind::FeedbackResolved { execution_id, .. } => {
+            state
+                .pending_feedback
+                .retain(|item| item.execution_id != *execution_id);
+        }
+        EventKind::Feedback { from, to, accepted } => {
+            if !accepted {
+                *state
+                    .feedback_counts
+                    .entry(feedback_key(from, to))
+                    .or_default() += 1;
+            }
+        }
+        // Exhaustion is a warning, not acceptance, failure, or invalidation.
+        EventKind::FeedbackExhausted { .. } => {}
+        EventKind::PublicationStarted { repository, heads } => {
+            state.publication = Some(Publication {
+                repository: repository.clone(),
+                heads: heads.clone(),
+                status: "publishing".into(),
+                head: None,
+                error: None,
+                started_at: event.timestamp,
+                completed_at: None,
+            });
+            state.paused = false;
+            state.phase = "publishing".into();
+        }
+        EventKind::PublicationCompleted { head } => {
+            state.private_batch.clear();
+            state.published_head = Some(head.clone());
+            // Accumulate instead of replacing: a post-review publication must
+            // not re-request earlier heads whose objects were reclaimed.
+            for delivered in state
+                .publication
+                .as_ref()
+                .map(|publication| publication.heads.clone())
+                .unwrap_or_default()
+            {
+                if !state.published_heads.contains(&delivered) {
+                    state.published_heads.push(delivered);
+                }
+            }
+            if let Some(publication) = &mut state.publication {
+                publication.status = "completed".into();
+                publication.head = Some(head.clone());
+                publication.completed_at = Some(event.timestamp);
+                publication.error = None;
+            }
+            // A handoff delivers files, never claims unfinished nodes completed.
+            state.phase = if state.batch_handoff.take().is_some() {
+                if !state.pending_feedback.is_empty()
+                    || state.nodes.values().any(|node| {
+                        node.status != "completed"
+                            || node.head.as_ref().is_some_and(|head| {
+                                !head.is_empty() && !state.published_heads.contains(head)
+                            })
+                    })
+                {
+                    state.publication = None;
+                }
+                "running"
+            } else {
+                "completed"
+            }
+            .into();
+            state.paused = false;
+        }
+        EventKind::PublicationFailed { error } => {
+            if let Some(publication) = &mut state.publication {
+                publication.status = "failed".into();
+                publication.error = Some(error.clone());
+            }
+            state.phase = "publication_failed".into();
+            state.paused = true;
+        }
+        EventKind::MergerStarted { execution } => {
+            state.mergers.push(execution.clone());
+            // Only the attempt owned by an active publication drives its state.
+            // A continued publication-Merger conversation in the source
+            // workspace stays standalone and must not re-enter that lifecycle.
+            if execution.node == "merger"
+                && state
+                    .publication
+                    .as_ref()
+                    .is_some_and(|publication| publication.status == "publishing")
+            {
+                state.phase = "merging".into();
+                if let Some(publication) = &mut state.publication {
+                    publication.status = "merging".into();
+                }
+            } else if state.phase == "needs_attention" {
+                state.phase = if state.paused { "paused" } else { "running" }.into();
+            }
+        }
+        EventKind::MergerFinished {
+            execution_id,
+            head,
+            output_bytes,
+            metrics,
+        } => {
+            let repaired_node = state
+                .mergers
+                .iter()
+                .find(|execution| execution.id == *execution_id && execution.status == "running")
+                .and_then(|execution| {
+                    execution
+                        .node
+                        .strip_prefix("merge:")
+                        .map(|name| (name.to_string(), execution.revision))
+                });
+            if let Some(execution) = state.mergers.iter_mut().find(|e| e.id == *execution_id) {
+                execution.settle_terminal(
+                    "completed",
+                    Some(head.clone()),
+                    event.timestamp,
+                    None,
+                    *output_bytes,
+                    metrics.clone(),
+                );
+            }
+            let publication_attempt = state
+                .mergers
+                .iter()
+                .any(|e| e.id == *execution_id && e.node == "merger");
+            if publication_attempt
+                && state
+                    .publication
+                    .as_ref()
+                    .is_some_and(|publication| publication.status == "merging")
+            {
+                state.phase = "publishing".into();
+                if let Some(publication) = &mut state.publication {
+                    publication.status = "publishing".into();
+                }
+            }
+            // Commit repair and target recovery in the same durable transition.
+            // Initial composition leaves its still-running node alone; stale or
+            // duplicate completions cannot revive a newer node generation.
+            if let Some((name, revision)) = repaired_node {
+                if let Some(node) = state.nodes.get_mut(&name) {
+                    if node.revision == revision
+                        && matches!(node.status.as_str(), "failed" | "blocked")
+                    {
+                        node.status = "dirty".into();
+                        node.error = None;
+                        node.revision += 1;
+                        if matches!(state.phase.as_str(), "failed" | "needs_attention") {
+                            state.phase = if state.paused { "paused" } else { "running" }.into();
+                        }
+                    }
+                }
+            }
+        }
+        EventKind::MergerFailed {
+            execution_id,
+            error,
+            output_bytes,
+            metrics,
+        } => {
+            let failed_target = state
+                .mergers
+                .iter()
+                .find(|e| e.id == *execution_id && e.status == "running")
+                .and_then(|e| {
+                    e.node
+                        .strip_prefix("merge:")
+                        .map(|s| (s.to_string(), e.revision))
+                });
+            if let Some(execution) = state.mergers.iter_mut().find(|e| e.id == *execution_id) {
+                // Runtime persists the annotation before this terminal event.
+                // Replay restores byte counts from the log table, not text.
+                let _ = error;
+                execution.settle_terminal(
+                    "failed",
+                    None,
+                    event.timestamp,
+                    None,
+                    *output_bytes,
+                    metrics.clone(),
+                );
+            }
+            if let Some((target_name, revision)) = failed_target {
+                if let Some(node) = state.nodes.get_mut(&target_name) {
+                    if (revision == 0 || node.revision == revision) && node.status != "completed" {
+                        node.status = "blocked".into();
+                        node.error = Some(format!(
+                            "Workspace composition blocked: Merger failed: {error}"
+                        ));
+                    }
+                }
+            }
+        }
+        EventKind::Settled => {
+            state.phase = if state.nodes.values().all(|node| node.status == "completed") {
+                "completed"
+            } else {
+                "needs_attention"
+            }
+            .into();
+        }
+    }
+    state.events.push(event.clone());
+    true
+}

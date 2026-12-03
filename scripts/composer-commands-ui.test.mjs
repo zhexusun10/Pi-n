@@ -739,7 +739,7 @@ test("slash command confirmation notices auto-dismiss and reset on repeat, while
       const url = route.request().url();
       const body = route.request().postDataJSON();
       let result = [];
-      if (url.endsWith("/list_files")) result = { files: [] };
+      if (url.endsWith("/list_files")) result = { files: ["README.md"] };
       if (url.endsWith("/list_skills")) result = { skills: [] };
       if (url.endsWith("/provider_auth")) {
         result = {
@@ -782,6 +782,9 @@ test("slash command confirmation notices auto-dismiss and reset on repeat, while
     await page.clock.runFor(10_000);
     await expect(statusNotice).toBeVisible();
 
+    await composer.fill("@");
+    await expect(statusNotice).toHaveCount(0);
+    await expect(page.locator(".suggestion-item-title").filter({ hasText: "README.md" })).toBeVisible();
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

@@ -475,14 +475,13 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     setReadySavedPlannerViewKey,
     setSavedPlannerRecord,
     plannerMessages,
-    plannerMessageSources,
+    plannerFollowUps,
     plannerSourceFallbacks,
     livePlannerItems,
     plannerActivityRunning,
     livePlanningId,
     displayedLivePlannerItems,
     skipFirstPersistedTurn,
-    remainingPersistedTurns,
     effectiveRouteType,
     extendsReadyPlannerHistory,
     useSavedPlanner,
@@ -1130,6 +1129,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
             handleEditInlineSteer={handleEditInlineSteer}
             handleInlineUserTurns={handleInlineUserTurns}
             plannerMessages={plannerMessages}
+            plannerFollowUps={plannerFollowUps}
             savedPlannerIds={savedPlannerIds}
             savedPlannerKey={savedPlannerKey}
             savedPlannerViewKey={savedPlannerViewKey}
@@ -1140,7 +1140,6 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
             livePlanningId={livePlanningId}
             reviewPlannerIds={reviewPlannerIds}
             plannerSourceFallbacks={plannerSourceFallbacks}
-            plannerMessageSources={plannerMessageSources}
             plannerRowHeightsRef={plannerRowHeightsRef}
             conversationScrollStateRef={conversationScrollStateRef}
             updatePlannerRestoredScroll={updatePlannerRestoredScroll}
@@ -1150,7 +1149,6 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
             setReadySavedPlannerViewKey={setReadySavedPlannerViewKey}
             setSavedPlannerRecord={setSavedPlannerRecord}
             plannerEdits={plannerEdits}
-            remainingPersistedTurns={remainingPersistedTurns}
             renderLivePlanner={renderLivePlanner}
             livePlannerItems={livePlannerItems}
             displayedLivePlannerItems={displayedLivePlannerItems}

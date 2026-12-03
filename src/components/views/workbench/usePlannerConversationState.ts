@@ -151,13 +151,6 @@ export function usePlannerConversationState({
   );
   const skipFirstPersistedTurn = historyStartsAtBeginning && !firstPersistedUserIsSteer &&
     skipsFirstPersistedTurn(persistedTurnHistory, plannerMessages[0]?.text);
-  const persistedUserTurns = useMemo(() => skipFirstPersistedTurn
-    ? persistedTurnHistory.slice(1) : persistedTurnHistory,
-    [persistedTurnHistory, skipFirstPersistedTurn]);
-  const remainingPersistedTurns = new Map<string, number>();
-  for (const text of persistedUserTurns) {
-    remainingPersistedTurns.set(text, (remainingPersistedTurns.get(text) ?? 0) + 1);
-  }
   const effectiveRouteType = useMemo(() => {
     if (routeType !== "undecided") return routeType;
     return deduceRouteType(state);
@@ -177,6 +170,28 @@ export function usePlannerConversationState({
   // renders user rows; hiding a message the transcript suppresses would lose it.
   const savedPlannerShowsUserTurns = !isPlanning || backgroundReview || !!recoveredPlanningId
     || Boolean(plannerStream.isContinuation);
+  const plannerFollowUps = useMemo(() => {
+    if (routeType === "serial") return [];
+    const replaysUserTurns = useSavedPlanner && savedPlannerShowsUserTurns;
+    // Count unmatched persisted turns by text, but consume those counts only
+    // in this calculation, never in a child render that can run twice.
+    const remaining = new Map<string, number>();
+    if (replaysUserTurns) for (const text of skipFirstPersistedTurn ? persistedTurnHistory.slice(1) : persistedTurnHistory) {
+      remaining.set(text, (remaining.get(text) ?? 0) + 1);
+    }
+    return plannerMessages.slice(1).filter(message => {
+      if (message.plannerSteerId || (message.node && message.node !== "planner")) return false;
+      if (replaysUserTurns && plannerMessageSources.has(message.id)) return false;
+      if (renderLivePlanner && plannerStream.items?.some((item: TranscriptItem) =>
+        item.role === "user" && item.id === message.id)) return false;
+      const text = message.text.trim();
+      const count = remaining.get(text) ?? 0;
+      if (!count) return true;
+      remaining.set(text, count - 1);
+      return false;
+    });
+  }, [routeType, useSavedPlanner, savedPlannerShowsUserTurns, persistedTurnHistory, skipFirstPersistedTurn,
+    plannerMessages, plannerMessageSources, renderLivePlanner, plannerStream.items]);
   const savedPlannerSteerIds = useMemo(() => planningOutputSteerIds(activeSavedPlannerOutput), [activeSavedPlannerOutput]);
   const visiblePlannerSteerIds = useMemo(() => {
     const ids = new Set<string>();
@@ -213,14 +228,13 @@ export function usePlannerConversationState({
     setReadySavedPlannerViewKey,
     setSavedPlannerRecord,
     plannerMessages,
-    plannerMessageSources,
+    plannerFollowUps,
     plannerSourceFallbacks,
     livePlannerItems,
     plannerActivityRunning,
     livePlanningId,
     displayedLivePlannerItems,
     skipFirstPersistedTurn,
-    remainingPersistedTurns,
     effectiveRouteType,
     extendsReadyPlannerHistory,
     useSavedPlanner,

@@ -9,13 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Catch leftover conflict markers in self-committed or stacked bound merge resolutions by inspecting `rev-list --merges` fallback commits and scoping marker checks to merge input paths so unrelated fixture files are not falsely rejected (`backend/src/graph_merge.rs`).
+- Validate bound Merger repairs against the original conflict input, both before committing a pending merge and after a Merger commits or stacks more changes. This rejects leftover or newly introduced markers without rejecting literal markers in automatically merged fixtures (`backend/src/graph_merge.rs`, `backend/src/workspace_view.rs`).
+- Keep the last line visible when typing at the end of a long draft during collapse, and restore the send arrow animation on typing (`src/components/ui/chatgpt-prompt-input.tsx`).
+- Clear stale command notices when typing resumes so `@` and `/` suggestions can reopen (`src/components/ui/chatgpt-prompt-input.tsx`).
+- Keep Planner follow-up deduplication stable across repeated renders, including React StrictMode (`src/components/views/workbench/usePlannerConversationState.ts`).
 - Close run-switch TOCTOU races in `interrupt_steer`, `interrupt_steer_planner`, `steer_planner`, `stop_planner`, and `approve` (including after waiting on the source repository lock) by re-verifying `runtime.state.run_id` under the runtime lock (`backend/src/server/controls.rs`).
 - Clear unstarted node task edit mode synchronously inside the accepted snapshot commit to prevent stale edit state in React StrictMode, and track prompt expansion via `isExpandedRef` so rapid submit-collapse / rejection-reexpand cycles never read stale closure state (`src/App.tsx`, `src/components/views/GraphWorkbench.tsx`, `src/components/ui/chatgpt-prompt-input.tsx`).
 - Fix `--lib workspace_view::tests` filter in `docs/development/testing.md` and stabilize responsive sidebar width polling in `scripts/responsive-layout.test.mjs`.
 
 ### Changed
 
+- Move the engine's inline tests to `backend/src/engine/tests.rs` without changing their test names, and extract workspace Git command adaptation into `backend/src/workspace/git_command.rs` without changing command behavior or workspace call sites.
+- Move inline tests for conversation search, environment discovery, and file-change tracking into dedicated `tests.rs` submodules without changing production code or Rust test filters (`backend/src/server/search/tests.rs`, `backend/src/environment_discovery/tests.rs`, `backend/src/file_changes/tests.rs`).
+- Split workspace collection, shadow Git reclamation, and snapshots; project Git bindings, view records, and composition; and model metrics and event replay into focused submodules (`backend/src/workspace/`, `backend/src/workspace_view/`, `backend/src/model/`). Keep existing call sites, lock order, and persisted formats unchanged.
 - Remove retired route-decision badge (`shouldShowRouteBadge`, `.route-decision-pill`, `initialPlanMode`) and `route_task` partitioner leftovers across frontend views, styles, tokens, i18n, and tests (`src/services/executionRoute.ts`, `src/services/plannerStream.ts`, `src/hooks/usePlannerLifecycle.ts`, `src/components/ToolCallCard.tsx`, `src/services/activitySummary.ts`, `src/components/views/GraphWorkbench.tsx`, `src/tokens.css`, `src/i18n/en.ts`).
 - Modularize large frontend files into cohesive submodules with unchanged behavior and add vendor chunk splits (`ui-vendor`, `markdown-sanitize`) in `vite.config.ts`: split `src/styles.css`, `src/styles-workbench.css`, and `src/styles-planning.css` into feature stylesheets under `src/styles/`; split `src/components/ActivitySummaryRow.tsx` into `src/components/activity-summary/`; split `src/components/ui/chatgpt-prompt-input.tsx` into `src/components/ui/prompt-input/`; and extract node/planner state hooks and conversation views from `src/components/views/GraphWorkbench.tsx` into `src/components/views/workbench/`.
 

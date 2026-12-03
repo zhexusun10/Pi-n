@@ -108,6 +108,7 @@ export interface MainConversationViewProps {
     steerOffsetsAuthoritative?: boolean,
   ) => void;
   plannerMessages: ChatMessage[];
+  plannerFollowUps: readonly ChatMessage[];
   savedPlannerIds: string[];
   savedPlannerKey: string;
   savedPlannerViewKey: string;
@@ -118,7 +119,6 @@ export interface MainConversationViewProps {
   livePlanningId?: string;
   reviewPlannerIds: Set<string>;
   plannerSourceFallbacks: Map<string, ChatMessage[]>;
-  plannerMessageSources: Map<string, string>;
   plannerRowHeightsRef: MutableRefObject<Map<string, number>>;
   conversationScrollStateRef: MutableRefObject<Map<string, any>>;
   updatePlannerRestoredScroll: (anchor: any) => void;
@@ -128,7 +128,6 @@ export interface MainConversationViewProps {
   setReadySavedPlannerViewKey: (key: string) => void;
   setSavedPlannerRecord: React.Dispatch<React.SetStateAction<{ key: string; text: string }>>;
   plannerEdits: any;
-  remainingPersistedTurns: Map<string, number>;
   renderLivePlanner: boolean;
   livePlannerItems: TranscriptItem[];
   displayedLivePlannerItems: TranscriptItem[];
@@ -233,6 +232,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   handleEditInlineSteer,
   handleInlineUserTurns,
   plannerMessages,
+  plannerFollowUps,
   savedPlannerIds,
   savedPlannerKey,
   savedPlannerViewKey,
@@ -243,7 +243,6 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   livePlanningId,
   reviewPlannerIds,
   plannerSourceFallbacks,
-  plannerMessageSources,
   plannerRowHeightsRef,
   conversationScrollStateRef,
   updatePlannerRestoredScroll,
@@ -253,7 +252,6 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   setReadySavedPlannerViewKey,
   setSavedPlannerRecord,
   plannerEdits,
-  remainingPersistedTurns,
   renderLivePlanner,
   livePlannerItems,
   displayedLivePlannerItems,
@@ -510,25 +508,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
               </div>
             )}
 
-            {/* 保留当前对话中的跟进消息；实时流已有同一消息时不重复渲染。 */}
-            {plannerMessages.slice(1).filter((msg) => {
-              if (msg.plannerSteerId) return false; // Rendered in the pending area or its exact Pi turn.
-              if (useSavedPlanner && savedPlannerShowsUserTurns && plannerMessageSources.has(msg.id)) return false;
-              if (msg.node && msg.node !== "planner") return false;
-              if (renderLivePlanner && plannerStream.items?.some((item: TranscriptItem) =>
-                item.role === "user" && item.id === msg.id)) return false;
-              // Keep an acknowledged steer visible across navigation
-              // until its turn actually appears in JSONL (start or end).
-              if (useSavedPlanner && savedPlannerShowsUserTurns) {
-                const text = msg.text.trim();
-                const count = remainingPersistedTurns.get(text) ?? 0;
-                if (count > 0) {
-                  remainingPersistedTurns.set(text, count - 1);
-                  return false;
-                }
-              }
-              return true;
-            }).map((msg) => (
+            {plannerFollowUps.map((msg) => (
               <AnimatedUserTurn id={msg.id} animateAppear={msg.animateAppear}
                 className="chat-message-row user planner-follow-up" key={msg.id}>
                 <EditableUserBubble
