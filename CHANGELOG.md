@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Further darken inline code and file name chips in the black accent to distinguish them from sidebar hover backgrounds.
+
 ## [2.1.3] - 2026-12-04
 
 ### Changed

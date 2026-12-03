@@ -131,7 +131,7 @@
 :root[data-accent-color="black"] {
   --bg-surface-hover: #F0F0F0;
   --code-chip-rgb: var(--black-accent-rgb);
-  --inline-code-bg: rgb(var(--code-chip-rgb) / 10%);
+  --inline-code-bg: rgb(var(--code-chip-rgb) / 15%);
   --border-default: var(--black-accent-card-border);
   --border-hover: #D4D4D4;
   --border-subtle: #F4F4F4;
