@@ -259,6 +259,12 @@ function useCardEntrance(
   }, [isPresent, ref]);
 }
 
+function renderRunTitle(label: string) {
+  // Keep an adjoining URL with its preceding CJK character, not the whole clause.
+  return label.split(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]https?:\/\/)/giu)
+    .map((part, index) => index % 2 ? <span key={index} className="run-title-url-prefix">{part}</span> : part);
+}
+
 function pinColorLabel(color: PinDotColor): string {
   switch (color) {
     case "black": return t("黑色");
@@ -903,7 +909,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             key={isThisRunActive ? "active" : "idle"}
             className={`run-title-text ${isResolvingLabel ? "is-resolving" : ""}`}
           >
-            {displayLabel}
+            {renderRunTitle(displayLabel)}
           </span>
         </span>
       </RunItem>

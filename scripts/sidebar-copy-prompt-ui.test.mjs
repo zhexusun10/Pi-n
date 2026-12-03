@@ -106,21 +106,38 @@ test("the sidebar always opens expanded, even with a stale collapsed preference"
   } finally { await context.close(); }
 });
 
-test("sidebar URL titles and composer multi-line CJK prose wrap cleanly", { timeout: 30_000 }, async () => {
-  const { context, page, errors } = await openApp(async () => false);
+test("sidebar titles and composer multi-line CJK prose wrap cleanly", { timeout: 30_000 }, async () => {
+  const prose = "检查有没有问题，主要是侧边栏中文标题应该在用完这行剩余空间后才换行";
+  const url = "中https://example.com/a/very/long/path";
+  const { context, page, errors } = await openApp(async (route, command) => {
+    if (command !== "bootstrap") return false;
+    const runs = ["a", "b"];
+    const conversations = runs.map((runId, index) => ({ runId, repository, title: [prose, url][index], phase: "completed", planType: "serial" }));
+    await route.fulfill({ json: { result: { config, snapshot: empty, runs, conversations, dataPath: "/mock", repositoryInfo: null } } });
+    return true;
+  });
   try {
-    const sidebarLines = await page.locator('.run-item[data-run-id="a"] .run-title-text').evaluate(element => {
-      element.textContent = "中https://example.com/a/very/long/path";
-      Object.assign(element.style, { flex: "none", width: "160px" });
-      const topAt = index => {
-        const range = document.createRange();
-        range.setStart(element.firstChild, index);
-        range.setEnd(element.firstChild, index + 1);
-        return Math.round(range.getBoundingClientRect().top);
-      };
-      return { chinese: topAt(0), url: topAt(1) };
-    });
-    assert.equal(sidebarLines.chinese, sidebarLines.url, "the URL must not break away from its leading CJK character");
+    const onFirstTitleLine = (title, offset) => page.getByRole("button", { name: title, exact: true })
+      .locator(".run-title-text").evaluate((element, offset) => {
+        element.style.width = "160px";
+        const topAt = index => {
+          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (index < node.length) {
+              const range = new Range();
+              range.setStart(node, index);
+              range.setEnd(node, index + 1);
+              return Math.round(range.getBoundingClientRect().top);
+            }
+            index -= node.length;
+          }
+          throw new Error("Missing title character");
+        };
+        return topAt(0) === topAt(offset);
+      }, offset);
+    assert.ok(await onFirstTitleLine(prose, prose.indexOf("，") + 1),
+      "the title should keep using the remaining line space after a Chinese comma");
+    assert.ok(await onFirstTitleLine(url, 1), "the URL must not break away from its leading CJK character");
 
     const composerLines = await page.evaluate(() => {
       const textarea = document.createElement("textarea");

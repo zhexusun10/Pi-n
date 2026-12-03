@@ -39,7 +39,9 @@ Sidebar menus use [ContextMenu](../../src/components/ui/context-menu.tsx) and `C
 ### Sidebar hover labels
 
 Stored and displayed conversation labels are bounded by Unicode character
-count, preserving surrogate pairs when a title ends near an emoji. The full
+count, preserving surrogate pairs when a title ends near an emoji. Cards wrap
+titles naturally across the available width and truncate after two lines;
+an adjoining URL's scheme stays with the preceding CJK character. The full
 prompt remains in conversation history.
 
 The Sidebar deliberately does **not** show hover tags/tooltips, including native HTML `title` bubbles. Do not add them to workspace cards, conversation cards, icon actions or the collapsed rail, even when text is truncated. This avoids redundant floating labels covering nearby items. Keep visible labels and accessible names (`aria-label` for icon-only controls and full workspace paths); conversation text remains available to assistive technology despite visual ellipsis. Full paths and prompts can be copied through the context menu. Hover styling and keyboard focus indicators remain enabled. [Sidebar browser tests](../../scripts/sidebar-copy-prompt-ui.test.mjs) cover this choice in expanded and collapsed states.

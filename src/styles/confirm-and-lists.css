@@ -494,11 +494,15 @@
   text-overflow: ellipsis;
   white-space: normal;
   overflow-wrap: anywhere;
-  word-break: keep-all;
+  word-break: normal;
   font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
   transition: opacity 0.2s ease, color 0.15s ease;
+}
+
+.run-title-url-prefix {
+  white-space: nowrap;
 }
 
 .run-title-text.is-resolving {

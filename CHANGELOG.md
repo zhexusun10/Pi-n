@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Preserve user-written `- label: text` lists in Compile Planner follow-ups when hiding the injected graph status from the transcript.
 - Show a preview of the first error directly in collapsed activity summaries that start with a transcript error, without needing to expand the cards.
+- Let Chinese conversation titles in the sidebar use the remaining line space instead of wrapping early at punctuation, while keeping the two-line limit.
 
 ## [2.1.3] - 2026-12-04
 
