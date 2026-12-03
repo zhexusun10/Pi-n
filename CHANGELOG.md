@@ -7,10 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.4] - 2026-12-04
+
 ### Changed
 
 - Split large browser and Rust test files into focused groups while keeping existing suite entry points and a shared Chromium browser.
-
 - Restore Blue as the default accent and list it first in Settings without changing saved choices. Refresh the UI screenshots in both READMEs.
 - Deepen user message bubbles and selected sidebar cards in the black accent.
 - Use the same light gray for rich-text inline code and file name chips in both accents, matching the black accent's sidebar hover background.
@@ -18,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve user-written `- label: text` lists in Compile Planner follow-ups when hiding the injected graph status from the transcript.
 - Show a preview of the first error directly in collapsed activity summaries that start with a transcript error, without needing to expand the cards.
 
 ## [2.1.3] - 2026-12-04
@@ -1642,7 +1644,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.3...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.4...HEAD
+[2.1.4]: https://github.com/zhexusun10/pi-n/compare/v2.1.3...v2.1.4
 [2.1.3]: https://github.com/zhexusun10/pi-n/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/zhexusun10/pi-n/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/zhexusun10/pi-n/compare/v2.1.0...v2.1.1

@@ -56,14 +56,18 @@ export function stripPlannerContext(text: string): string {
   if (statusStart < 0) return value;
 
   let index = statusStart + 1;
-  // Transport lines may precede/follow the `- node: status` list: the
-  // workspace announcement, the rework note in current prompts, and an
-  // "Already published in this run: ..." paragraph in historical prompts.
-  const transportPrefixes = ["Modifying a completed node's task", "Already published in this run:"];
-  while (index < lines.length && (lines[index].trim() === "" ||
-    transportPrefixes.some(prefix => lines[index].startsWith(prefix)) ||
-    /^- [^:\n]+:\s*\S/.test(lines[index]))) {
-    index += 1;
+  const reworkPrefix = "Modifying a completed node's task re-runs that node in a fresh session";
+  // Historical prompts put the rework/published notice before the status list.
+  while (lines[index]?.startsWith(reworkPrefix) || lines[index]?.startsWith("Already published in this run:")) index++;
+  while (index < lines.length && /^- .+:\s*\S/.test(lines[index])) index++;
+  // The blank line ends the list. Only the optional one-shot rework note
+  // follows it; a `- label: text` line from here on is the user's instruction.
+  if (lines[index] === "") {
+    index++;
+    if (lines[index]?.startsWith(reworkPrefix)) {
+      index++;
+      if (lines[index] === "") index++;
+    }
   }
   return lines.slice(index).join("\n");
 }

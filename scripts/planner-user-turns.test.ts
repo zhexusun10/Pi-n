@@ -25,6 +25,16 @@ test("Planner status context is not shown as conversation text", () => {
   );
 });
 
+test("Planner status context preserves a follow-up starting with a task list", () => {
+  const status = "You are now at source's workspace.\nCurrent graph node status:\n- worker: running\n\n";
+  const instruction = "- API: add pagination\n- UI: show the next page";
+  const note = "Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.\n";
+  for (const prefix of [status, status + note]) {
+    const event = { type: "message_start", message: { role: "user", content: prefix + instruction } };
+    assert.deepEqual(plannerUserTurns(JSON.stringify(event)), [instruction]);
+  }
+});
+
 test("Planner user turns follow the transcript parser's start/end rules", () => {
   const line = (type: string, content: string, id?: string) => JSON.stringify({
     type, message: { id, role: "user", content: [{ type: "text", text: content }] },
