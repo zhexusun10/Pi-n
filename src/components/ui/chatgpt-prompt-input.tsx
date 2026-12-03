@@ -1,275 +1,61 @@
 import { t } from "../../i18n";
-import React, { Suspense, lazy, useState, useRef, useLayoutEffect, useEffect, useId, useCallback, useMemo, useSyncExternalStore } from "react";
+import React, { Suspense, lazy, useState, useRef, useLayoutEffect, useEffect, useId, useCallback, useSyncExternalStore } from "react";
 import { motion, AnimatePresence, useIsPresent, useReducedMotion } from "motion/react";
 import {
   ArrowUp,
   Paperclip,
-  X,
   LoaderCircle,
-  RefreshCw,
   Square,
   Maximize2,
   Minimize2,
-  ChevronUp,
-  ChevronDown,
-  CornerDownLeft,
   Play,
   TerminalSquare,
 } from "lucide-react";
 import { useWorkspaceTerminalControl } from "../../hooks/useWorkspaceTerminals";
 import { runtimeService } from "../../services/runtime";
-import { startVisibilityPolling } from "../../services/visibilityPolling";
-import { ComposerDrafts, type RecalledMessage } from "../../services/composerDrafts";
+import { ComposerDrafts } from "../../services/composerDrafts";
 import { useComposerCommands } from "../../hooks/useComposerCommands";
 import { parseSlashCommand } from "../../services/composerCommands";
 import { ExtensionCommandUI } from "./ExtensionCommandUI";
 import { ComposerNotice } from "./ComposerNotice";
 import { ComposerModelSelector } from "./ComposerModelSelector";
-import { ImagePreviewModal, type PreviewImageItem } from "../modals/ImagePreviewModal";
+import { ImagePreviewModal } from "../modals/ImagePreviewModal";
 
 const LazyScopedModelsModal = lazy(() =>
   import("../modals/ScopedModelsModal").then(module => ({ default: module.ScopedModelsModal })),
 );
 import { ImageContextMenu } from "./ImageContextMenu";
 import type { ContextMenuAnchor } from "./context-menu";
-import { formatFileSize, getFileIcon } from "../../utils/attachmentUtils";
-import { extractDroppedFiles, hasDraggedFiles } from "../../utils/fileDrop";
 import {
   computePerImageBase64Budget,
   prepareVisionImageAttachment,
 } from "../../utils/imageCompress";
 import {
-  imageAttachmentFingerprint,
   indexOriginalImagePath,
-  registerImageBlobUrl,
   rememberSessionOriginalImage,
-  resolveOriginalImagePath,
 } from "../../services/originalImagePreview";
 import { createUuid } from "../../lib/uuid";
-import type { SkillItem, ImageAttachment, PlanMode } from "../../types";
+import type { ImageAttachment } from "../../types";
+import {
+  COMPOSER_EASE,
+  MAX_EXTERNAL_ATTACHMENT_BYTES,
+  MAX_TOTAL_INLINE_IMAGE_BASE64_BYTES,
+  MODE_OPTIONS,
+  PROMPT_BOX_RESIZE_DURATION,
+  PromptModeOption,
+  SEND_GRACE_FALLBACK_MS,
+  SEND_GRACE_MS,
+  visionImageMimeType,
+  type PromptBoxProps,
+  type PromptBoxSubmitOptions,
+} from "./prompt-input/shared";
+import { usePromptLayoutMotion } from "./prompt-input/usePromptLayoutMotion";
+import { usePromptSuggestions } from "./prompt-input/usePromptSuggestions";
+import { usePromptAttachments } from "./prompt-input/usePromptAttachments";
+import { PromptSuggestionsPopover } from "./prompt-input/PromptSuggestionsPopover";
+import { PromptAttachmentsPreview } from "./prompt-input/PromptAttachmentsPreview";
 
-const MAX_EXTERNAL_ATTACHMENT_BYTES = 22 * 1024 * 1024;
-const MAX_VISION_IMAGE_INPUT_BYTES = 100 * 1024 * 1024;
-const MAX_TOTAL_INLINE_IMAGE_BASE64_BYTES = 24 * 1024 * 1024;
-const MAX_COMPOSER_ATTACHMENTS = 10;
-
-const VISION_IMAGE_TYPES: Record<string, string> = {
-  "image/png": "image/png",
-  "image/jpeg": "image/jpeg",
-  "image/jpg": "image/jpeg",
-  "image/gif": "image/gif",
-  "image/webp": "image/webp",
-};
-
-const VISION_IMAGE_EXTS: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-};
-
-const MIME_TO_DEFAULT_EXT: Record<string, string> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/jpg": "jpg",
-  "image/gif": "gif",
-  "image/webp": "webp",
-  "image/svg+xml": "svg",
-  "image/bmp": "bmp",
-  "image/tiff": "tiff",
-  "text/plain": "txt",
-  "application/pdf": "pdf",
-};
-
-function normalizeIncomingFile(file: File): File {
-  if (file.name && file.name.trim()) return file;
-  const normalizedType = file.type.trim().toLowerCase();
-  const ext = MIME_TO_DEFAULT_EXT[normalizedType] ?? (normalizedType.startsWith("image/") ? "png" : "bin");
-  const prefix = normalizedType.startsWith("image/") ? "pasted-image" : "pasted-file";
-  try {
-    return new File([file], `${prefix}.${ext}`, {
-      type: file.type,
-      lastModified: file.lastModified || Date.now(),
-    });
-  } catch {
-    return file;
-  }
-}
-
-/** Return a vision-API-compatible MIME type for raster images that can travel
- * inline via Pi RPC `images`; vector/unsupported formats (e.g. SVG) fall
- * through to external read-only file attachments so the agent can read them. */
-function visionImageMimeType(file: File): string | null {
-  const normalized = file.type.trim().toLowerCase();
-  if (normalized) return VISION_IMAGE_TYPES[normalized] ?? null;
-  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-  return VISION_IMAGE_EXTS[ext] ?? null;
-}
-
-export interface PromptBoxSubmitOptions {
-  requestId?: string;
-  files?: File[];
-  images?: ImageAttachment[];
-  rawText?: string;
-  displayText?: string;
-  selectedTool?: string | null;
-  mode?: "followUp" | "steer";
-  interrupt?: boolean;
-}
-
-interface SuggestionCandidate {
-  id: string;
-  type: "file" | "skill" | "command";
-  title: string;
-  subtitle?: string;
-  value: string;
-  badge?: string;
-  _score?: number;
-}
-
-interface PromptBoxProps
-  extends Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, "onSubmit"> {
-  value?: string;
-  onChange?: (e: React.ChangeEvent<HTMLTextAreaElement> | any) => void;
-  onSubmit?: (message: string, options?: PromptBoxSubmitOptions) => boolean | void | Promise<boolean>;
-  placeholder?: string;
-  disabled?: boolean;
-  isBusy?: boolean;
-  compact?: boolean;
-  isExecuting?: boolean;
-  isWorking?: boolean;
-  onInterrupt?: () => void;
-  onWithdraw?: (requestId: string) => Promise<RecalledMessage[]>;
-  draftStore?: ComposerDrafts;
-  draftKey?: string;
-  onContinue?: () => boolean | void | Promise<boolean | void>;
-  planMode?: PlanMode;
-  onPlanModeChange?: (mode: PlanMode) => void;
-  onCancel?: () => void;
-  layoutId?: string;
-  expandDelay?: number;
-  onExpandedChange?: (expanded: boolean) => void;
-  className?: string;
-  repository?: string;
-  runId?: string;
-  node?: string;
-  conversationModel?: boolean;
-  isMerger?: boolean;
-}
-
-export const PROMPT_BOX_RESIZE_DURATION = 0.3;
-const COMPOSER_EASE = [0.22, 1, 0.36, 1] as const;
-
-interface SendButtonHandoffSnapshot {
-  backgroundColor: string;
-  color: string;
-  opacity: string;
-  boxShadow: string;
-}
-
-interface ComposerHandoffSnapshot {
-  left: number;
-  bottom: number;
-  width: number;
-  height: number;
-  backgroundColor: string;
-  hasModeSelector: boolean;
-  sendButton: SendButtonHandoffSnapshot | null;
-  capturedAt: number;
-}
-
-interface ActiveComposerRegistration {
-  element: HTMLDivElement;
-  hasModeSelector: boolean;
-}
-
-const activeComposers = new Map<string, ActiveComposerRegistration>();
-const departingComposerSnapshots = new Map<string, ComposerHandoffSnapshot>();
-const HANDOFF_SNAPSHOT_TTL_MS = 120;
-
-function measureSendButtonSnapshot(
-  button: HTMLButtonElement | null
-): SendButtonHandoffSnapshot | null {
-  if (!button) return null;
-  const style = getComputedStyle(button);
-  return {
-    backgroundColor: style.backgroundColor,
-    color: style.color,
-    opacity: style.opacity,
-    boxShadow: style.boxShadow,
-  };
-}
-
-function measureComposerSnapshot(
-  element: HTMLDivElement,
-  hasModeSelector: boolean
-): ComposerHandoffSnapshot | null {
-  const rect = element.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
-  return {
-    left: rect.left,
-    bottom: rect.bottom,
-    width: rect.width,
-    height: rect.height,
-    backgroundColor: getComputedStyle(element).backgroundColor,
-    hasModeSelector,
-    sendButton: measureSendButtonSnapshot(
-      element.querySelector<HTMLButtonElement>(".prompt-box-send-btn")
-    ),
-    capturedAt: performance.now(),
-  };
-}
-// A pointer click leaves the send button under the cursor. Do not repaint it
-// as the red Stop control in that same click; wait briefly for the pointer to
-// leave, then show the live control.
-const SEND_GRACE_MS = 500;
-const SEND_GRACE_FALLBACK_MS = 1500;
-
-const MODE_OPTIONS: Array<{ id: PlanMode; label: string }> = [
-  { id: "serial", label: "Direct" },
-  { id: "graph", label: "Compile" },
-];
-
-function PromptModeOption({ item, selected, onSelect, pillLayoutId, reduceMotion }: {
-  item: (typeof MODE_OPTIONS)[number];
-  selected: boolean;
-  onSelect: NonNullable<PromptBoxProps["onPlanModeChange"]>;
-  pillLayoutId: string;
-  reduceMotion: boolean | null;
-}) {
-  return (
-    <div className="prompt-box-mode-option">
-      <button
-        type="button"
-        className={`prompt-box-mode-btn ${selected ? "active" : ""}`}
-        aria-pressed={selected}
-        data-label={item.label}
-        onClick={(event) => {
-          event.stopPropagation();
-          onSelect(item.id);
-        }}
-      >
-        {selected && (
-          <motion.div
-            layoutId={`mode-pill-indicator-${pillLayoutId}`}
-            layoutCrossfade={false}
-            layoutDependency={item.id}
-            initial={false}
-            aria-hidden="true"
-            className="prompt-box-mode-pill-indicator"
-            transition={{ layout: reduceMotion ? { duration: 0 } : {
-              type: "spring",
-              stiffness: 520,
-              damping: 36,
-            } }}
-          />
-        )}
-        <span className="prompt-box-mode-text">{item.label}</span>
-      </button>
-    </div>
-  );
-}
+export { PROMPT_BOX_RESIZE_DURATION, type PromptBoxSubmitOptions };
 
 export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
   (
@@ -351,9 +137,12 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
 
     const [internalValue, setInternalValue] = useState(() => String(defaultValue));
     const [isExpanded, setIsExpanded] = useState(false);
+    const isExpandedRef = useRef(isExpanded);
+    isExpandedRef.current = isExpanded;
     const [canExpand, setCanExpand] = useState(false);
     const changeExpanded = (expanded: boolean) => {
-      if (expanded === isExpanded) return;
+      if (expanded === isExpandedRef.current) return;
+      isExpandedRef.current = expanded;
       resizeFromRef.current = containerRef.current?.getBoundingClientRect().height ?? null;
       setIsExpanded(expanded);
       onExpandedChange?.(expanded);
@@ -361,53 +150,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const textareaId = useId();
     const [previewIndex, setPreviewIndex] = useState<number | null>(null);
     const [imageMenu, setImageMenu] = useState<{ anchor: ContextMenuAnchor; index: number } | null>(null);
-    const { visionDraftAttachments, fileDraftAttachments, composerPreviewImages, previewIndexByAttachmentId, restoredImageStartIndex } = useMemo(() => {
-      const visionItems: typeof draftAttachments[number][] = [];
-      const fileItems: typeof draftAttachments[number][] = [];
-      const previewItems: PreviewImageItem[] = [];
-      const indexById = new Map<string, number>();
-
-      for (const item of draftAttachments) {
-        if (visionImageMimeType(item.file)) {
-          visionItems.push(item);
-          if (item.imagePreview) {
-            indexById.set(item.attachmentId, previewItems.length);
-            previewItems.push({
-              src: item.imagePreview,
-              alt: item.file.name || t("上传附件预览"),
-              name: item.file.name,
-            });
-          }
-        } else {
-          fileItems.push(item);
-        }
-      }
-
-      const restoredStart = previewItems.length;
-      for (const image of restoredImages) {
-        previewItems.push({
-          src: `data:${image.mimeType};base64,${image.data}`,
-          originalPath: resolveOriginalImagePath(image),
-          sessionOriginalKey: imageAttachmentFingerprint(image),
-          alt: image.name || t("上传附件预览"),
-          name: image.name,
-        });
-      }
-
-      return {
-        visionDraftAttachments: visionItems,
-        fileDraftAttachments: fileItems,
-        composerPreviewImages: previewItems,
-        previewIndexByAttachmentId: indexById,
-        restoredImageStartIndex: restoredStart,
-      };
-    }, [draftAttachments, restoredImages]);
     const hasAttachment = draftAttachments.length > 0 || restoredImages.length > 0;
     const [isWithdrawing, setIsWithdrawing] = useState(false);
     const withdrawFocusKey = useRef<string | null>(null);
     const submitFocusKey = useRef<string | null>(null);
-    const [isDraggingOver, setIsDraggingOver] = useState(false);
-    const dragCounterRef = useRef(0);
     const attachmentGenerationRef = useRef(0);
     const [isPreparing, setIsPreparing] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
@@ -483,59 +229,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       if (textarea && document.activeElement === textarea) textarea.setSelectionRange(text.length, text.length);
     }, [drafts, key, recall.revision]);
 
-    // 智能补全联想状态（@ 文件/智能体，/ Skills）
-    const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
-    const [workspaceSkills, setWorkspaceSkills] = useState<SkillItem[]>([]);
     const [cursorPos, setCursorPos] = useState<number>(0);
-    const [activeIndex, setActiveIndex] = useState<number>(0);
-    const activeItemRef = useRef<HTMLDivElement | null>(null);
-    const suggestionsListRef = useRef<HTMLDivElement | null>(null);
-    // Arrow keys move the selection past the visible rows, so only they may
-    // scroll the list. Mouse hover must not shift the rows under the pointer.
-    const keyboardNavRef = useRef(false);
-
-    const loadedRepoRef = useRef<string | null>(null);
-    const loadingRepoRef = useRef<string | null>(null);
-    const completionsGenerationRef = useRef(0);
-
-    // 惰性加载：仅当出现 @ / / 触发词且当前工作区尚未加载时才拉取数据，
-    // 避免首页挂载即全量遍历工作区文件与技能目录。
-    const loadCompletions = useCallback(async (force = false): Promise<boolean> => {
-      const key = repository || "__default__";
-      if (!force && loadedRepoRef.current === key) return true;
-      if (loadingRepoRef.current === key) return false;
-      const generation = completionsGenerationRef.current;
-      loadingRepoRef.current = key;
-      try {
-        // Wait for both reads before retrying, so one fast failure cannot
-        // start overlapping workspace scans while the other read is stalled.
-        const [files, skills] = await Promise.allSettled([
-          runtimeService.listFiles(repository, force), runtimeService.listSkills(repository, force),
-        ]);
-        if (generation !== completionsGenerationRef.current) return false;
-        if (files.status === "fulfilled") setWorkspaceFiles(files.value);
-        if (skills.status === "fulfilled") setWorkspaceSkills(skills.value);
-        if (files.status === "rejected") throw files.reason;
-        if (skills.status === "rejected") throw skills.reason;
-        loadedRepoRef.current = key;
-        return true;
-      } catch (err) {
-        if (generation !== completionsGenerationRef.current) return false;
-        console.warn("Failed to load completions:", err);
-        return false;
-      } finally {
-        if (generation === completionsGenerationRef.current) loadingRepoRef.current = null;
-      }
-    }, [repository]);
-
-    // 当切换工作区 repository 时，仅清空旧工作区缓存；数据推迟到触发词出现时再加载
-    useEffect(() => {
-      loadedRepoRef.current = null;
-      loadingRepoRef.current = null;
-      setWorkspaceFiles([]);
-      setWorkspaceSkills([]);
-      return () => { completionsGenerationRef.current += 1; };
-    }, [repository, loadCompletions]);
 
     // 同步外部 value 变化（如编辑消息回填或清除）
     useEffect(() => {
@@ -567,582 +261,72 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const commands = useComposerCommands({ text: currentText, repository, runId, node, planMode,
       conversationModel, setText: setCommandText });
 
-    // 分析光标左侧文本中是否存在 @ 或 /
-    const textBeforeCursor = currentText.slice(0, cursorPos);
-    const atMatch = textBeforeCursor.match(/(?:^|\s)@([^\s@]*)$/);
-    const slashMatch = textBeforeCursor.match(/(?:^|\s)\/([^\s@/]*)$/);
+    const {
+      triggerMode,
+      triggerQuery,
+      triggerStart,
+      isDismissed,
+      showSuggestions,
+      dismissSuggestions,
+      suggestions,
+      activeIndex,
+      setActiveIndex,
+      activeItemRef,
+      suggestionsListRef,
+      keyboardNavRef,
+      applySuggestion,
+    } = usePromptSuggestions({
+      repository,
+      draftText,
+      currentText,
+      cursorPos,
+      disabled,
+      isBusy,
+      commandError,
+      commands,
+      dismissedTrigger,
+      setDismissedTrigger,
+      setInternalValue,
+      setCursorPos,
+      onChange,
+      internalTextareaRef,
+      animateSendArrowRef,
+    });
 
-    let triggerMode: "@" | "/" | null = null;
-    let triggerQuery = "";
-    let triggerStart = -1;
-
-    if (atMatch && atMatch.index !== undefined) {
-      triggerMode = "@";
-      triggerQuery = atMatch[1];
-      triggerStart = atMatch.index + (atMatch[0].startsWith("@") ? 0 : 1);
-    } else if (slashMatch && slashMatch.index !== undefined) {
-      triggerMode = "/";
-      triggerQuery = slashMatch[1];
-      triggerStart = slashMatch.index + (slashMatch[0].startsWith("/") ? 0 : 1);
-    }
-
-    if (commands.argumentMode) {
-      triggerMode = "/";
-      triggerQuery = currentText.slice(1);
-      triggerStart = 0;
-    }
-
-    const isDismissed =
-      dismissedTrigger !== null &&
-      dismissedTrigger.mode === triggerMode &&
-      dismissedTrigger.start === triggerStart &&
-      (dismissedTrigger.query === undefined || dismissedTrigger.query === triggerQuery);
-    const showSuggestions = triggerMode !== null && !isDismissed && !disabled && !isBusy && !commandError && !commands.notice && !commands.ui;
-
-    const dismissSuggestions = () => {
-      if (triggerMode) setDismissedTrigger({ mode: triggerMode, start: triggerStart, query: triggerMode === "@" ? triggerQuery : undefined });
-    };
-    useEffect(() => {
-      if (!dismissedTrigger) return;
-      // Esc or the close button suppresses this slash even as its query changes.
-      // Blur and accepting a suggestion still dismiss only the exact query.
-      const keepDismissed = dismissedTrigger.query === undefined
-        ? draftText[dismissedTrigger.start] === "/"
-        : isDismissed;
-      if (!keepDismissed) setDismissedTrigger(null);
-    }, [draftText, dismissedTrigger, isDismissed]);
-
-    // Failed metadata is retryable, not an empty completion catalog. Keep the
-    // retry bounded and stop it when the menu closes or the scope changes.
-    useEffect(() => {
-      if (triggerMode === null || !showSuggestions) return;
-      return startVisibilityPolling(async () => await loadCompletions() ? null : 2000);
-    }, [triggerMode, showSuggestions, repository, loadCompletions]);
-
-    const suggestions = useMemo<SuggestionCandidate[]>(() => {
-      if (!triggerMode) return [];
-      const commandItems: SuggestionCandidate[] = triggerStart === 0 ? commands.suggestions.map(item => ({
-        ...item, id: `command-${item.value}`, type: "command", badge: "Pi", _score: item.score,
-      })) : [];
-      if (commands.argumentMode) return commandItems;
-
-      if (triggerMode === "@") {
-        const q = triggerQuery.toLowerCase();
-        const items: SuggestionCandidate[] = [];
-
-        // 项目工作区源码文件（严格排除技能内部文件与隐藏目录）
-        const validFiles = workspaceFiles.filter((file) => {
-          const lower = file.toLowerCase();
-          return (
-            !lower.startsWith(".agents/") &&
-            !lower.startsWith(".pi/") &&
-            !lower.startsWith(".git/") &&
-            !lower.startsWith(".pi-n/") &&
-            !lower.startsWith(".gemini/") &&
-            !lower.startsWith(".codex/") &&
-            !lower.startsWith("node_modules/") &&
-            !lower.startsWith("target/") &&
-            !lower.startsWith("dist/") &&
-            !lower.startsWith("build/")
-          );
-        });
-
-        const hasPathQuery = q.includes("/");
-        const scoredFiles = validFiles
-          .map((file) => {
-            const parts = file.split("/");
-            const fileName = parts[parts.length - 1];
-            const dotIndex = fileName.lastIndexOf(".");
-            const lowerName = fileName.toLowerCase();
-            const lowerStem = (dotIndex > 0 ? fileName.slice(0, dotIndex) : fileName).toLowerCase();
-            const lowerPath = file.toLowerCase();
-            let score = 0;
-            if (!q) {
-              // 浅层根目录文件在无 query 时优先展示（如 package.json, README.md, src/App.tsx）
-              score = Math.max(1, 20 - parts.length * 2);
-            } else if (hasPathQuery) {
-              if (lowerPath === q) score = 120;
-              else if (lowerPath.startsWith(q)) score = 90;
-              else if (lowerPath.includes(`/${q}`)) score = 75;
-              else if (lowerPath.includes(q)) score = 50;
-            } else if (lowerName === q) {
-              score = 120;
-            } else if (lowerStem === q) {
-              score = 100;
-            } else if (lowerName.startsWith(q)) {
-              score = 80;
-            } else if (lowerName.split(/[-_.\s]/).some((part) => part.startsWith(q))) {
-              score = 65;
-            } else if (lowerName.includes(q)) {
-              score = 50;
-            } else if (lowerPath.includes(q)) {
-              score = 30;
-            }
-            if (score > 0 && q) {
-              score += Math.max(0, 5 - parts.length);
-            }
-            return { file, fileName, dir: parts.slice(0, -1).join("/"), score };
-          })
-          .filter((item) => item.score > 0);
-
-        scoredFiles.sort((a, b) =>
-          b.score - a.score ||
-          a.fileName.length - b.fileName.length ||
-          a.fileName.localeCompare(b.fileName) ||
-          a.file.localeCompare(b.file)
-        );
-        const topFiles = scoredFiles.slice(0, 30);
-
-        for (const f of topFiles) {
-          const ext = f.fileName.split(".").pop()?.toUpperCase() || "FILE";
-          items.push({
-            id: `file-${f.file}`,
-            type: "file",
-            title: f.fileName,
-            subtitle: f.dir ? `${f.dir}/` : f.file,
-            value: `@${/[\s"\\]/.test(f.file) ? JSON.stringify(f.file) : f.file} `,
-            badge: ext,
-            _score: f.score,
-          });
-        }
-
-        return items;
-      }
-
-      if (triggerMode === "/") {
-        const q = triggerQuery.toLowerCase().replace(/^skill:/, "");
-        const scoredSkills = workspaceSkills
-          .map((skill) => {
-            const lowerName = skill.name.toLowerCase();
-            const lowerDesc = skill.description.toLowerCase();
-            let score = 0;
-            if (!q) {
-              score = 10;
-            } else if (lowerName === q) {
-              score = 100;
-            } else if (lowerName.startsWith(q)) {
-              score = 80;
-            } else if (lowerName.split(/[-_:]/).some((part) => part.startsWith(q))) {
-              score = 65;
-            } else if (lowerName.includes(q)) {
-              score = 50;
-            } else if (lowerDesc.includes(q)) {
-              score = 30;
-            }
-            return { skill, score };
-          })
-          .filter((item) => item.score > 0);
-
-        scoredSkills.sort((a, b) =>
-          b.score - a.score ||
-          a.skill.name.length - b.skill.name.length ||
-          a.skill.name.localeCompare(b.skill.name)
-        );
-        const topSkills = scoredSkills.slice(0, 25);
-
-        const skillItems = topSkills.map((s): SuggestionCandidate => ({
-          id: `skill-${s.skill.name}`,
-          type: "skill",
-          title: `/skill:${s.skill.name}`,
-          subtitle: s.skill.description || t("无描述"),
-          value: `/skill:${s.skill.name} `,
-          badge: s.skill.scope === "workspace" ? t("工作区") : t("全局"),
-          _score: s.score,
-        }));
-        const combined = [...commandItems, ...skillItems];
-        if (q) {
-          combined.sort((a, b) => (b._score ?? 0) - (a._score ?? 0));
-        }
-        return combined;
-      }
-
-      return [];
-    }, [triggerMode, triggerQuery, triggerStart, workspaceFiles, workspaceSkills, commands.suggestions, commands.argumentMode]);
-
-    useEffect(() => {
-      setActiveIndex(0);
-      // Queries and refreshed catalogs can replace/reorder the candidates.
-      // Reset the selection so Enter never points beyond a shortened list.
-      suggestionsListRef.current?.scrollTo({ top: 0 });
-    }, [triggerMode, triggerQuery, suggestions]);
-
-    useEffect(() => {
-      if (!keyboardNavRef.current) return;
-      keyboardNavRef.current = false;
-      if (activeItemRef.current) {
-        activeItemRef.current.scrollIntoView({ block: "nearest" });
-      }
-    }, [activeIndex]);
-
-    const applySuggestion = useCallback(
-      (item: SuggestionCandidate) => {
-        if (!item || triggerStart === -1) return;
-        const before = currentText.slice(0, triggerStart);
-        const after = commands.argumentMode ? "" : currentText.slice(cursorPos);
-        const nextText = `${before}${item.value}${after}`;
-        const newCursor = before.length + item.value.length;
-
-        animateSendArrowRef.current = true;
-        setInternalValue(nextText);
-        setCursorPos(newCursor);
-        if (onChange) {
-          onChange({ target: { value: nextText } } as any);
-        }
-        setDismissedTrigger(item.type === "command" && commands.argumentMode
-          ? { mode: "/", start: 0, query: nextText.slice(1) }
-          : triggerMode !== null && triggerStart !== -1 ? { mode: triggerMode, start: triggerStart, query: triggerQuery } : null);
-
-        requestAnimationFrame(() => {
-          const textarea = internalTextareaRef.current;
-          if (textarea) {
-            textarea.focus();
-            textarea.setSelectionRange(newCursor, newCursor);
-          }
-        });
-      },
-      [currentText, triggerStart, triggerQuery, cursorPos, onChange, commands.argumentMode]
-    );
-
-    // Measure natural textarea heights, then animate the box. Preserve a reader's
-    // scroll position, but keep a newly inserted end-of-draft caret visible at
-    // the animated height, not just at the measured final height.
-    const resizeTextarea = useCallback(() => {
-      const textarea = internalTextareaRef.current;
-      const box = containerRef.current;
-      if (!textarea || !box) return;
-      const explicitToggle = resizeFromRef.current !== null;
-      if (isExpanded && !explicitToggle) {
-        // Editing must not cancel an in-flight expansion (or its copy-exit delay).
-        textarea.style.height = "100%";
-        textarea.style.overflowY = "auto";
-        revealInputEnd();
-        if (!resizeAnimationRef.current) followInputEndRef.current = false;
-        return;
-      }
-      const from = resizeFromRef.current ?? box.getBoundingClientRect().height;
-      resizeFromRef.current = null;
-      handoffAnimationRef.current?.cancel();
-      handoffAnimationRef.current = null;
-      resizeAnimationRef.current?.cancel();
-      resizeAnimationRef.current = null;
-      box.removeAttribute("data-resizing");
-      const scrollTop = textarea.scrollTop;
-      if (isExpanded) {
-        textarea.style.height = "100%";
-        textarea.style.overflowY = "auto";
-      } else {
-        textarea.style.overflowY = "hidden";
-        textarea.style.height = "auto";
-        const maxHeight = compact ? 140 : 200;
-        const minHeight = compact ? 36 : 46;
-        const contentHeight = currentText.trim() ? textarea.scrollHeight : minHeight;
-        setCanExpand(contentHeight >= maxHeight);
-        textarea.style.height = `${Math.max(minHeight, Math.min(contentHeight, maxHeight))}px`;
-        textarea.style.overflowY = contentHeight > maxHeight ? "auto" : "hidden";
-      }
-      textarea.scrollTop = scrollTop;
-
-      const target = box.getBoundingClientRect();
-      const measuredBefore = hasMeasuredHeightRef.current;
-      hasMeasuredHeightRef.current = true;
-      if (!measuredBefore || reduceMotion || Math.abs(from - target.height) < 1) {
-        revealInputEnd();
-        followInputEndRef.current = false;
-        return;
-      }
-      box.setAttribute("data-resizing", "");
-      const animation = box.animate([
-        { height: `${from}px` },
-        { height: isExpanded ? "80dvh" : `${target.height}px` },
-      ], {
-        duration: PROMPT_BOX_RESIZE_DURATION * 1000,
-        delay: explicitToggle && isExpanded ? expandDelay * 1000 : 0,
-        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-        fill: "backwards",
-      });
-      resizeAnimationRef.current = animation;
-      // The backwards fill temporarily shrinks the textarea again. Restore the
-      // end against this actual viewport before the first animated paint.
-      revealInputEnd();
-      animation.onfinish = () => {
-        if (resizeAnimationRef.current !== animation) return;
-        resizeAnimationRef.current = null;
-        box.removeAttribute("data-resizing");
-        revealInputEnd();
-        followInputEndRef.current = false;
-      };
-    }, [compact, isExpanded, currentText, reduceMotion, expandDelay, revealInputEnd]);
-
-    resizeTextareaRef.current = resizeTextarea;
-
-    useLayoutEffect(() => {
-      resizeTextarea();
-    }, [currentText, resizeTextarea]);
-
-    // Keep the active composer registry aligned if the mode selector toggles
-    // without changing `layoutId`.
-    useLayoutEffect(() => {
-      const box = containerRef.current;
-      if (!layoutId || !box) return;
-      const current = activeComposers.get(layoutId);
-      if (current?.element === box) current.hasModeSelector = hasModeSelector;
-    }, [layoutId, hasModeSelector]);
-
-    // Smoothly morph width, height, surface tint, and landing mode selector
-    // across shared-composer navigation handoffs instead of snapping them on
-    // frame 0 while the bottom anchor glides.
-    useLayoutEffect(() => {
-      const box = containerRef.current;
-      if (!layoutId || !box) return;
-
-      // Reserve the settled flow height before measuring targetRect so the
-      // landing flex layout already reflects the real composer height.
-      const initialHeight = Math.round(box.getBoundingClientRect().height);
-      if (flowRef.current && initialHeight > 0) {
-        const reserved = `${initialHeight}px`;
-        if (flowRef.current.style.height !== reserved) flowRef.current.style.height = reserved;
-      }
-
-      let prev: ComposerHandoffSnapshot | null = null;
-      const existing = activeComposers.get(layoutId);
-      if (existing && existing.element !== box && existing.element.isConnected) {
-        prev = measureComposerSnapshot(existing.element, existing.hasModeSelector);
-      } else {
-        const departed = departingComposerSnapshots.get(layoutId);
-        if (departed && performance.now() - departed.capturedAt <= HANDOFF_SNAPSHOT_TTL_MS) {
-          prev = departed;
-        }
-      }
-      departingComposerSnapshots.delete(layoutId);
-      activeComposers.set(layoutId, { element: box, hasModeSelector: hasModeSelectorRef.current });
-
-      if (prev && !reduceMotionRef.current && typeof box.animate === "function") {
-        const targetRect = box.getBoundingClientRect();
-        const targetBg = getComputedStyle(box).backgroundColor;
-        const targetTextareaWidth = internalTextareaRef.current?.getBoundingClientRect().width ?? 0;
-        const fromFrame: Keyframe = {};
-        const toFrame: Keyframe = {};
-        let animateBox = false;
-        let animateHeight = false;
-
-        const dx = prev.left - targetRect.left;
-        const dy = prev.bottom - targetRect.bottom;
-        if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) {
-          fromFrame.transform = `translate3d(${dx}px, ${dy}px, 0)`;
-          toFrame.transform = "translate3d(0px, 0px, 0)";
-          animateBox = true;
-        }
-
-        if (Math.abs(prev.width - targetRect.width) >= 1) {
-          fromFrame.width = `${prev.width}px`;
-          toFrame.width = `${targetRect.width}px`;
-          if (prev.width > targetRect.width) {
-            fromFrame.maxWidth = `${prev.width}px`;
-            toFrame.maxWidth = `${targetRect.width}px`;
-          }
-          animateBox = true;
-        }
-
-        const textareaRow = textareaRowRef.current;
-        const chromeHeight = textareaRow
-          ? targetRect.height - textareaRow.getBoundingClientRect().height
-          : 0;
-        const safeFromHeight = Math.max(prev.height, chromeHeight + 24);
-        if (Math.abs(safeFromHeight - targetRect.height) >= 1) {
-          fromFrame.height = `${safeFromHeight}px`;
-          toFrame.height = `${targetRect.height}px`;
-          animateBox = true;
-          animateHeight = true;
-        }
-
-        if (prev.backgroundColor && targetBg && prev.backgroundColor !== targetBg) {
-          fromFrame.backgroundColor = prev.backgroundColor;
-          toFrame.backgroundColor = targetBg;
-          animateBox = true;
-        }
-
-        if (animateBox) {
-          // Lock the flow placeholder to the settled target height so animated
-          // box heights do not shift centered landing layouts during handoff.
-          if (flowRef.current) flowRef.current.style.height = `${Math.round(targetRect.height)}px`;
-          if (animateHeight) box.setAttribute("data-resizing", "");
-          const animation = box.animate([fromFrame, toFrame], {
-            duration: PROMPT_BOX_RESIZE_DURATION * 1000,
-            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-            fill: "backwards",
-          });
-          handoffAnimationRef.current = animation;
-          const cleanup = (finished: boolean) => {
-            if (handoffAnimationRef.current !== animation) return;
-            handoffAnimationRef.current = null;
-            if (animateHeight && !resizeAnimationRef.current) {
-              box.removeAttribute("data-resizing");
-            }
-            if (flowRef.current && box.isConnected) {
-              const settledHeight = `${Math.round(box.getBoundingClientRect().height)}px`;
-              if (flowRef.current.style.height !== settledHeight) {
-                flowRef.current.style.height = settledHeight;
-              }
-            }
-            if (finished && internalTextareaRef.current && box.isConnected) {
-              const finalWidth = internalTextareaRef.current.getBoundingClientRect().width;
-              if (Math.abs(finalWidth - targetTextareaWidth) >= 1) {
-                resizeTextareaRef.current();
-              }
-            }
-          };
-          animation.onfinish = () => cleanup(true);
-          animation.oncancel = () => cleanup(false);
-        }
-
-        const modeSelector = modeSelectorRef.current;
-        if (
-          !prev.hasModeSelector &&
-          hasModeSelectorRef.current &&
-          modeSelector &&
-          typeof modeSelector.animate === "function"
-        ) {
-          const modeAnim = modeSelector.animate(
-            [
-              { opacity: 0, transform: "translateX(8px) scale(0.96)" },
-              { opacity: 1, transform: "translateX(0px) scale(1)" },
-            ],
-            {
-              duration: 240,
-              delay: animateBox ? 40 : 0,
-              easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-              fill: "backwards",
-            }
-          );
-          modeSelectorAnimationRef.current = modeAnim;
-          const cleanupMode = () => {
-            if (modeSelectorAnimationRef.current === modeAnim) {
-              modeSelectorAnimationRef.current = null;
-            }
-          };
-          modeAnim.onfinish = cleanupMode;
-          modeAnim.oncancel = cleanupMode;
-        }
-
-        const sendButton = sendButtonRef.current;
-        const targetSendButton = measureSendButtonSnapshot(sendButton);
-        if (
-          prev.sendButton &&
-          targetSendButton &&
-          sendButton &&
-          typeof sendButton.animate === "function" &&
-          (
-            prev.sendButton.backgroundColor !== targetSendButton.backgroundColor ||
-            prev.sendButton.color !== targetSendButton.color ||
-            prev.sendButton.opacity !== targetSendButton.opacity ||
-            prev.sendButton.boxShadow !== targetSendButton.boxShadow
-          )
-        ) {
-          const sendAnim = sendButton.animate(
-            [
-              {
-                backgroundColor: prev.sendButton.backgroundColor,
-                color: prev.sendButton.color,
-                opacity: prev.sendButton.opacity,
-                boxShadow: prev.sendButton.boxShadow,
-              },
-              {
-                backgroundColor: targetSendButton.backgroundColor,
-                color: targetSendButton.color,
-                opacity: targetSendButton.opacity,
-                boxShadow: targetSendButton.boxShadow,
-              },
-            ],
-            {
-              duration: 180,
-              easing: "cubic-bezier(0.16, 1, 0.3, 1)",
-              fill: "backwards",
-            }
-          );
-          sendButtonAnimationRef.current = sendAnim;
-          const cleanupSend = () => {
-            if (sendButtonAnimationRef.current === sendAnim) {
-              sendButtonAnimationRef.current = null;
-            }
-          };
-          sendAnim.onfinish = cleanupSend;
-          sendAnim.oncancel = cleanupSend;
-        }
-      }
-
-      return () => {
-        const current = activeComposers.get(layoutId);
-        if (current?.element === box) {
-          const snapshot = measureComposerSnapshot(box, current.hasModeSelector);
-          if (snapshot) departingComposerSnapshots.set(layoutId, snapshot);
-          activeComposers.delete(layoutId);
-        }
-        handoffAnimationRef.current?.cancel();
-        handoffAnimationRef.current = null;
-        if (!resizeAnimationRef.current) box.removeAttribute("data-resizing");
-        modeSelectorAnimationRef.current?.cancel();
-        modeSelectorAnimationRef.current = null;
-        sendButtonAnimationRef.current?.cancel();
-        sendButtonAnimationRef.current = null;
-      };
-    }, [layoutId]);
-
-    // The shared projection measures a zero-height bottom anchor, not the box's
-    // changing top edge. Reserve the real height in flow so transcript padding
-    // and landing layout still see the complete composer, including attachments
-    // and every frame of an expanded-editor resize.
-    useLayoutEffect(() => {
-      const box = containerRef.current;
-      const flow = flowRef.current;
-      if (!layoutId || !box || !flow) return;
-      const reserveHeight = () => {
-        if (handoffAnimationRef.current) return;
-        const height = `${Math.round(box.getBoundingClientRect().height)}px`;
-        if (flow.style.height !== height) flow.style.height = height;
-      };
-      reserveHeight();
-      const observer = new ResizeObserver(reserveHeight);
-      observer.observe(box);
-      return () => observer.disconnect();
-    }, [layoutId]);
-
-    // Wrapping can change when the window or workbench split is resized, too.
-    useLayoutEffect(() => {
-      const textarea = internalTextareaRef.current;
-      if (!textarea) return;
-      let width = textarea.getBoundingClientRect().width;
-      const observer = new ResizeObserver(() => {
-        const nextWidth = textarea.getBoundingClientRect().width;
-        if (handoffAnimationRef.current) {
-          width = nextWidth;
-          return;
-        }
-        if (nextWidth !== width) {
-          width = nextWidth;
-          resizeTextarea();
-        }
-        revealInputEnd();
-      });
-      observer.observe(textarea);
-      return () => observer.disconnect();
-    }, [resizeTextarea, revealInputEnd]);
-
-    useLayoutEffect(() => {
-      const box = containerRef.current;
-      return () => {
-        resizeAnimationRef.current?.cancel();
-        resizeAnimationRef.current = null;
-        box?.removeAttribute("data-resizing");
-      };
-    }, []);
+    usePromptLayoutMotion({
+      compact,
+      isExpanded,
+      currentText,
+      reduceMotion,
+      expandDelay,
+      layoutId,
+      hasModeSelector,
+      hasModeSelectorRef,
+      reduceMotionRef,
+      containerRef,
+      flowRef,
+      textareaRowRef,
+      modeSelectorRef,
+      sendButtonRef,
+      internalTextareaRef,
+      resizeFromRef,
+      resizeAnimationRef,
+      handoffAnimationRef,
+      modeSelectorAnimationRef,
+      sendButtonAnimationRef,
+      hasMeasuredHeightRef,
+      resizeTextareaRef,
+      followInputEndRef,
+      revealInputEnd,
+      setCanExpand,
+    });
 
     const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       const nextVal = e.target.value;
       setCommandError("");
-      commands.clearNotice();
-      const nextPos = e.target.selectionStart ?? nextVal.length;
-      followInputEndRef.current = nextPos === nextVal.length && e.target.selectionEnd === nextVal.length;
-      animateSendArrowRef.current = true;
+      const nextPos = e.target.selectionStart || 0;
+      const inserted = nextVal.length - currentText.length;
+      if (inserted > 1 && nextPos === nextVal.length) followInputEndRef.current = true;
       setInternalValue(nextVal);
       setCursorPos(nextPos);
       if (onChange) {
@@ -1150,238 +334,36 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       }
     };
 
-    const processIncomingFiles = useCallback((incomingFiles: readonly File[], options?: { skippedDirectories?: number }) => {
-      const targetDrafts = drafts;
-      const targetKey = key;
-      const currentCount = targetDrafts.attachments(targetKey).length + targetDrafts.recall(targetKey).images.length;
-      let remainingSlots = Math.max(0, MAX_COMPOSER_ATTACHMENTS - currentCount);
-
-      const accepted: Array<{
-        file: File;
-        imagePreview: string | null;
-        previewIsObjectUrl?: boolean;
-        attachmentId: string;
-        needsDataUrlFallback: boolean;
-      }> = [];
-      const errors: string[] = [];
-
-      if (options?.skippedDirectories) {
-        errors.push(t("暂不支持直接拖入文件夹，请选择具体文件。"));
-      }
-
-      for (const rawFile of incomingFiles) {
-        if (remainingSlots <= 0) {
-          errors.push(t("单次最多添加 {0} 个附件。", MAX_COMPOSER_ATTACHMENTS));
-          break;
-        }
-        const file = normalizeIncomingFile(rawFile);
-        const isVisionImage = Boolean(visionImageMimeType(file));
-        if (isVisionImage) {
-          if (file.size > MAX_VISION_IMAGE_INPUT_BYTES) {
-            errors.push(t("图片「{0}」体积过大，无法处理。", file.name));
-            continue;
-          }
-          let imagePreview: string | null = null;
-          let previewIsObjectUrl = false;
-          let needsDataUrlFallback = false;
-          if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-            imagePreview = registerImageBlobUrl(URL.createObjectURL(file), file);
-            previewIsObjectUrl = true;
-          } else {
-            needsDataUrlFallback = true;
-          }
-          accepted.push({
-            file,
-            imagePreview,
-            previewIsObjectUrl,
-            attachmentId: createUuid(),
-            needsDataUrlFallback,
-          });
-          remainingSlots -= 1;
-        } else {
-          if (file.size > MAX_EXTERNAL_ATTACHMENT_BYTES) {
-            errors.push(t("文件「{0}」超过 22 MB 上限。", file.name));
-            continue;
-          }
-          accepted.push({
-            file,
-            imagePreview: null,
-            attachmentId: createUuid(),
-            needsDataUrlFallback: false,
-          });
-          remainingSlots -= 1;
-        }
-      }
-
-      if (accepted.length > 0) {
-        targetDrafts.addAttachments(
-          targetKey,
-          accepted.map(({ file, imagePreview, previewIsObjectUrl, attachmentId }) => ({
-            file,
-            imagePreview,
-            previewIsObjectUrl,
-            attachmentId,
-          })),
-        );
-        for (const item of accepted) {
-          if (!item.needsDataUrlFallback) continue;
-          const reader = new FileReader();
-          reader.onload = () => {
-            targetDrafts.updateAttachment(targetKey, item.attachmentId, {
-              imagePreview: reader.result as string,
-              previewIsObjectUrl: false,
-              previewError: false,
-            });
-          };
-          reader.onerror = () => {
-            targetDrafts.updateAttachment(targetKey, item.attachmentId, {
-              previewError: true,
-            });
-            if (mountedRef.current) {
-              setAttachmentError(t("无法预览图片「{0}」，请重新选择文件后重试。", item.file.name));
-            }
-          };
-          reader.readAsDataURL(item.file);
-        }
-      }
-
-      setAttachmentError(errors.length > 0 ? errors[0] : "");
-    }, [drafts, key]);
-
-    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      const files = Array.from(e.target.files ?? []);
-      if (files.length === 0) return;
-      processIncomingFiles(files);
-      e.target.value = "";
-    };
-
-    const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      if (disabled || isBusy || isPreparing || isSubmitting) return;
-      const pastedImages: File[] = [];
-      const items = e.clipboardData?.items;
-      if (items) {
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          if (item.kind !== "file") continue;
-          const file = item.getAsFile();
-          if (file && (item.type.startsWith("image/") || visionImageMimeType(file))) {
-            pastedImages.push(file);
-          }
-        }
-      }
-      if (pastedImages.length === 0) {
-        const files = e.clipboardData?.files;
-        if (files && files.length > 0) {
-          for (let i = 0; i < files.length; i++) {
-            const file = files[i];
-            if (file && (file.type.startsWith("image/") || visionImageMimeType(file))) {
-              pastedImages.push(file);
-            }
-          }
-        }
-      }
-      if (pastedImages.length > 0) {
-        e.preventDefault();
-        processIncomingFiles(pastedImages);
-        return;
-      }
-      restProps.onPaste?.(e);
-    };
-
-    const canAcceptFileDrop = !disabled && !isBusy && !isPreparing && !isSubmitting;
-
-    useEffect(() => {
-      if (!isDraggingOver) return;
-      if (!canAcceptFileDrop) {
-        dragCounterRef.current = 0;
-        setIsDraggingOver(false);
-        return;
-      }
-      const resetDrag = () => {
-        dragCounterRef.current = 0;
-        setIsDraggingOver(false);
-      };
-      window.addEventListener("dragend", resetDrag);
-      window.addEventListener("drop", resetDrag);
-      window.addEventListener("blur", resetDrag);
-      return () => {
-        window.removeEventListener("dragend", resetDrag);
-        window.removeEventListener("drop", resetDrag);
-        window.removeEventListener("blur", resetDrag);
-      };
-    }, [isDraggingOver, canAcceptFileDrop]);
-
-    const handleDragEnter = (e: React.DragEvent) => {
-      if (!hasDraggedFiles(e.dataTransfer)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (!canAcceptFileDrop) return;
-      dragCounterRef.current += 1;
-      setIsDraggingOver(true);
-    };
-
-    const handleDragOver = (e: React.DragEvent) => {
-      if (!hasDraggedFiles(e.dataTransfer)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.dataTransfer) {
-        e.dataTransfer.dropEffect = canAcceptFileDrop ? "copy" : "none";
-      }
-      if (canAcceptFileDrop && !isDraggingOver) {
-        dragCounterRef.current = Math.max(1, dragCounterRef.current);
-        setIsDraggingOver(true);
-      }
-    };
-
-    const handleDragLeave = (e: React.DragEvent) => {
-      if (!isDraggingOver && dragCounterRef.current === 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const related = e.relatedTarget as Node | null;
-      if (related && !e.currentTarget.contains(related)) {
-        dragCounterRef.current = 0;
-        setIsDraggingOver(false);
-        return;
-      }
-      dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
-      if (dragCounterRef.current === 0) {
-        setIsDraggingOver(false);
-      }
-    };
-
-    const handleDrop = (e: React.DragEvent) => {
-      if (!hasDraggedFiles(e.dataTransfer)) {
-        dragCounterRef.current = 0;
-        setIsDraggingOver(false);
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      dragCounterRef.current = 0;
-      setIsDraggingOver(false);
-      if (!canAcceptFileDrop) return;
-      const { files, skippedDirectories } = extractDroppedFiles(e.dataTransfer);
-      if (files.length > 0 || skippedDirectories > 0) {
-        processIncomingFiles(files, { skippedDirectories });
-      }
-    };
-
-    const handleRemoveAttachment = (attachmentId: string, e: React.MouseEvent) => {
-      e.stopPropagation();
-      if (submittingRef.current) return;
-      setAttachmentError("");
-      const removed = drafts.removeAttachment(key, attachmentId);
-      setPreviewIndex(null);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
-      }
-      // Reclaim external attachment uploaded during an earlier rejected send.
-      if (removed?.uploadedPath) {
-        void runtimeService
-          .deleteWorkspaceFile(removed.uploadedPath, removed.uploadedContext?.repository, removed.uploadedContext)
-          .catch(() => {});
-      }
-    };
+    const {
+      visionDraftAttachments,
+      fileDraftAttachments,
+      composerPreviewImages,
+      previewIndexByAttachmentId,
+      restoredImageStartIndex,
+      isDraggingOver,
+      handleFileChange,
+      handlePaste,
+      handleDragEnter,
+      handleDragOver,
+      handleDragLeave,
+      handleDrop,
+      handleRemoveAttachment,
+    } = usePromptAttachments({
+      drafts,
+      draftKey: key,
+      draftAttachments,
+      restoredImages,
+      disabled,
+      isBusy,
+      isPreparing,
+      isSubmitting,
+      submittingRef,
+      mountedRef,
+      fileInputRef,
+      setPreviewIndex,
+      setAttachmentError,
+      onPasteProp: restProps.onPaste,
+    });
 
     const handleSubmitAction = async (fromPointer = false, interrupt = false) => {
       const trimmed = currentText.trim();
@@ -1808,100 +790,21 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
           </div>
         )}
         {/* Floating Suggestion Popover above the PromptBox */}
-        <AnimatePresence>
-          {showSuggestions && (
-            <motion.div
-              key="prompt-box-suggestions-popover"
-              className="prompt-box-suggestions-popover"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 4 }}
-              transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-              onMouseDown={(e) => e.preventDefault()}
-            >
-              <div className="prompt-box-suggestions-header">
-                <span className="suggestions-header-title">
-                  {triggerMode === "@" ? (
-                    <span>{t("提及项目文件")}</span>
-                  ) : (
-                    <span>{t("指令与技能")}</span>
-                  )}
-                </span>
-                <span className="suggestions-header-actions">
-                  {triggerMode === '/' && triggerStart === 0 && <button type="button" className="suggestions-header-refresh-btn"
-                    aria-label={t('刷新指令')} title={t('刷新指令')} disabled={commands.commandsLoading}
-                    aria-busy={commands.commandsLoading}
-                    onClick={commands.refreshCommands}><RefreshCw size={12} className={commands.commandsLoading ? "spin-icon" : undefined} /></button>}
-                  <span className="suggestions-header-hints" aria-hidden="true">
-                    <kbd className="key-hint">
-                      <ChevronUp size={10} />
-                      <ChevronDown size={10} />
-                    </kbd>
-                    <span className="hint-label">{t("选择")}</span>
-                    <kbd className="key-hint">
-                      <CornerDownLeft size={10} />
-                    </kbd>
-                    <kbd className="key-hint">Tab</kbd>
-                    <span className="hint-label">{t("确认")}</span>
-                    <kbd className="key-hint">Esc</kbd>
-                    <span className="hint-label">{t("关闭建议")}</span>
-                  </span>
-                  <button
-                    type="button"
-                    className="suggestions-header-close-btn"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      dismissSuggestions();
-                    }}
-                    aria-label={t("关闭 (Esc)")}
-                  >
-                    <X size={12} />
-                  </button>
-                </span>
-              </div>
-              <div className="prompt-box-suggestions-list" ref={suggestionsListRef}>
-                {triggerMode === '/' && triggerStart === 0 && commands.commandsError && (
-                  <div className="prompt-box-suggestions-empty" role="status">
-                    {commands.commandsError} <button type="button" onClick={commands.refreshCommands}>{t('重试')}</button>
-                  </div>
-                )}
-                {suggestions.length === 0 ? (
-                  !((triggerMode === '/' && triggerStart === 0) && (commands.commandsLoading || commands.commandsError)) && <div className="prompt-box-suggestions-empty">{t("未找到匹配候选")}</div>
-                ) : (
-                  suggestions.map((item, idx) => {
-                    const isActive = idx === activeIndex;
-                    return (
-                      <div
-                        key={item.id}
-                        className={`prompt-box-suggestion-item ${isActive ? "active" : ""}`}
-                        onClick={() => applySuggestion(item)}
-                        onMouseEnter={() => setActiveIndex(idx)}
-                        ref={isActive ? activeItemRef : undefined}
-                      >
-                        <div className="suggestion-item-main">
-                          <div className="suggestion-item-title-row">
-                            <span className="suggestion-item-title">{item.title}</span>
-                            {item.badge && (
-                              <span className={`suggestion-item-badge ${item.type}`}>
-                                {item.badge}
-                              </span>
-                            )}
-                          </div>
-                          {item.subtitle && (
-                            <span className="suggestion-item-subtitle">
-                              {item.subtitle}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <PromptSuggestionsPopover
+          showSuggestions={showSuggestions}
+          triggerMode={triggerMode}
+          triggerStart={triggerStart}
+          suggestions={suggestions}
+          activeIndex={activeIndex}
+          setActiveIndex={setActiveIndex}
+          activeItemRef={activeItemRef}
+          suggestionsListRef={suggestionsListRef}
+          commandsLoading={commands.commandsLoading}
+          commandsError={commands.commandsError}
+          refreshCommands={commands.refreshCommands}
+          dismissSuggestions={dismissSuggestions}
+          applySuggestion={applySuggestion}
+        />
 
         {/* Hidden File Input: allows text, code (ipynb, py, etc.), images, any single file */}
         <input
@@ -1912,123 +815,24 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
           style={{ display: "none" }}
         />
 
-        {/* Keep the preview mounted during exit so the box can shrink smoothly. */}
-        <AnimatePresence initial={false}>
-          {!isAwaitingAcceptance && draftAttachments.length > 0 && (
-            <motion.div
-              key="attachment-preview"
-              className="prompt-box-attachment-slot"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ height: { duration: 0.26, ease: [0.16, 1, 0.3, 1] }, opacity: { duration: 0.16 } }}
-            >
-              {visionDraftAttachments.length > 0 && (
-                <div className="prompt-box-image-preview-wrapper">
-                  {visionDraftAttachments.map((item) => {
-                    const idx = previewIndexByAttachmentId.get(item.attachmentId);
-                    return (
-                      <div key={item.attachmentId} className="prompt-box-image-thumb">
-                        {item.imagePreview && !item.previewError ? (
-                          <button
-                            type="button"
-                            className="prompt-box-image-open-btn"
-                            onClick={() => idx !== undefined && setPreviewIndex(idx)}
-                            onContextMenu={(event) => {
-                              if (idx === undefined) return;
-                              event.preventDefault();
-                              event.stopPropagation();
-                              setImageMenu({
-                                anchor: { x: event.clientX, y: event.clientY, trigger: event.currentTarget },
-                                index: idx,
-                              });
-                            }}
-                            aria-label={t("预览图片")}
-                          >
-                            <img
-                              src={item.imagePreview}
-                              alt={item.file.name || t("上传附件预览")}
-                              className="prompt-box-preview-img"
-                              onError={() => {
-                                drafts.updateAttachment(key, item.attachmentId, { previewError: true });
-                                setAttachmentError(t("无法预览图片「{0}」，请重新选择文件后重试。", item.file.name));
-                              }}
-                            />
-                          </button>
-                        ) : (
-                          <div className="prompt-box-image-fallback" title={item.file.name}>
-                            {getFileIcon(item.file.name)}
-                          </div>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => handleRemoveAttachment(item.attachmentId, e)}
-                          className="prompt-box-image-remove-btn"
-                          aria-label={t("移除图片")}
-                          disabled={isSubmitting}
-                        >
-                          <X size={12} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              {fileDraftAttachments.length > 0 && (
-                <div className="prompt-box-file-preview-wrapper">
-                  {fileDraftAttachments.map((item) => (
-                    <div key={item.attachmentId} className="prompt-box-file-badge">
-                      <span className="prompt-box-file-icon">
-                        {getFileIcon(item.file.name)}
-                      </span>
-                      <div className="prompt-box-file-info">
-                        <span className="prompt-box-file-name">
-                          {item.file.name}
-                        </span>
-                        <span className="prompt-box-file-size">
-                          {formatFileSize(item.file.size)}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => handleRemoveAttachment(item.attachmentId, e)}
-                        className="prompt-box-file-remove-btn"
-                        aria-label={t("移除文件")}
-                        disabled={isSubmitting}
-                      >
-                        <X size={12} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {!isAwaitingAcceptance && restoredImages.length > 0 && <div className="prompt-box-image-preview-wrapper">
-          {restoredImages.map((image, index) => <div className="prompt-box-image-thumb" key={index}>
-            <button
-              type="button"
-              className="prompt-box-image-open-btn"
-              onClick={() => setPreviewIndex(restoredImageStartIndex + index)}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                setImageMenu({
-                  anchor: { x: event.clientX, y: event.clientY, trigger: event.currentTarget },
-                  index: restoredImageStartIndex + index,
-                });
-              }}
-              aria-label={t("预览图片")}
-            >
-              <img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name || t("上传附件预览")} className="prompt-box-preview-img" />
-            </button>
-            <button type="button" className="prompt-box-image-remove-btn" aria-label={t("移除图片")} disabled={isSubmitting}
-              onClick={event => { event.stopPropagation(); setRestoredImages(images => images.filter((_, i) => i !== index)); }}><X size={12} /></button>
-          </div>)}
-        </div>}
-        {attachmentError && <p role="alert" className="prompt-box-attachment-error">{attachmentError}</p>}
+        <PromptAttachmentsPreview
+          isAwaitingAcceptance={isAwaitingAcceptance}
+          draftAttachments={draftAttachments}
+          visionDraftAttachments={visionDraftAttachments}
+          fileDraftAttachments={fileDraftAttachments}
+          restoredImages={restoredImages}
+          previewIndexByAttachmentId={previewIndexByAttachmentId}
+          restoredImageStartIndex={restoredImageStartIndex}
+          drafts={drafts}
+          draftKey={key}
+          isSubmitting={isSubmitting}
+          attachmentError={attachmentError}
+          setPreviewIndex={setPreviewIndex}
+          setImageMenu={setImageMenu}
+          setAttachmentError={setAttachmentError}
+          handleRemoveAttachment={handleRemoveAttachment}
+          setRestoredImages={setRestoredImages}
+        />
         {/* Textarea Input */}
         <div ref={textareaRowRef} className="prompt-box-textarea-row">
           <textarea

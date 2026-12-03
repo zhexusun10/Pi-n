@@ -1,0 +1,396 @@
+/* 主内容区 */
+.main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 12px;
+  background: transparent;
+  position: relative;
+  overflow: hidden;
+}
+
+/* Keep shared-composer handoffs in one fixed stage, never in page flow. */
+.main-view-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  /* Let the workbench shadow reach the main area's padding; .main clips it. */
+  overflow: visible;
+  isolation: isolate;
+  /* The workspace can be narrow even in a wide window when the sidebar is open.
+     Name this container so a nested graph sizing container cannot change the
+     breakpoint used by individual workbench descendants. */
+  container-type: inline-size;
+  container-name: workspace-stage;
+}
+
+.main-view-stage>.landing-screen,
+.main-view-stage>.workspace-view-wrapper {
+  position: absolute;
+  inset: 0;
+}
+
+/* Rapidly reversing navigation can retain an exiting view. Keep the active
+   view above it so the shared composer is never covered by stale content. */
+.app-shell.landing-active .landing-screen,
+.app-shell:not(.landing-active) .workspace-view-wrapper {
+  z-index: 1;
+}
+
+.app-shell:not(.landing-active) .landing-screen,
+.app-shell.landing-active .workspace-view-wrapper {
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.workspace-view-wrapper {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  position: relative;
+}
+
+.icon-button {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+  border-radius: 10px;
+  transition: background 0.15s, color 0.15s;
+}
+
+.icon-button:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+/* 按钮基础通用规范 */
+.secondary {
+  min-height: 34px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  padding: 7px 14px;
+  background: var(--bg-canvas);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.secondary:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-hover);
+}
+
+.primary {
+  min-height: 34px;
+  background: var(--brand-default);
+  color: var(--text-inverse);
+  border: 1px solid var(--brand-default);
+  border-radius: 10px;
+  padding: 7px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+
+.primary:not(:disabled):hover {
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
+  box-shadow: 0 2px 8px var(--brand-shadow-sm);
+}
+
+.primary:not(:disabled):active {
+  background: var(--brand-active);
+  border-color: var(--brand-active);
+}
+
+/* 着陆页 (未创建工作图前的默认界面：仅居中输入框) */
+.landing-screen {
+  --landing-padding-top: clamp(16px, 4vh, 32px);
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  /* Match workbench margin (12), border (1), and chat bottom padding (14). */
+  padding: var(--landing-padding-top) 24px 27px;
+  width: 100%;
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* On macOS, .sidebar and .workbench drop their 12px top margin beneath the
+   32px overlay titlebar (forming the symmetric [inset - 12px, H] frame used by
+   .landing-page-grid). Drop the same 12px from .landing-screen's top padding
+   so the slogan's vertical center receives the same (inset - 12px) / 2 offset
+   and restores automatically in fullscreen. */
+.has-desktop-titlebar .app-shell.is-tauri-macos .landing-screen {
+  padding-top: max(0px, calc(var(--landing-padding-top) - 12px));
+}
+
+/* Let the title-anchored dots reach the canvas behind the sidebar, while the
+   app shell clips them to the viewport. Keep workbench clipping intact. */
+.app-shell.landing-active.dots-active .main,
+.app-shell.landing-active.dots-active .landing-screen {
+  overflow: visible;
+}
+
+.landing-center-content {
+  width: 100%;
+  min-height: 0;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  position: relative;
+}
+
+/* Reserve the composer's measured height before positioning the welcome copy.
+   Draft wrapping, attachments and expansion can all reduce this free space. */
+.landing-title-space {
+  flex: 1;
+  min-height: 0;
+  margin-bottom: 16px;
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+  container: landing-title / size;
+}
+
+.landing-composer {
+  width: 100%;
+  max-width: 680px;
+  align-self: center;
+  position: relative;
+  z-index: 2;
+  isolation: isolate;
+  /* Keep the composer in its own compositing layer above the title-anchored
+     dot pattern (which overflows .landing-title-space's size container while
+     the welcome copy animates in WKWebView). */
+  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  flex-shrink: 0;
+}
+
+.landing-title-container {
+  position: absolute;
+  top: 50%;
+  /* Keep the wide-screen offset, but never spend more than the side gutter. */
+  right: max(0px, calc((100% - 680px) / 2 - 120px));
+  translate: 0 -50%;
+  width: max-content;
+  max-width: 100%;
+  transition: transform 0.2s ease;
+}
+
+/* Keep the fade centered on the title as the sidebar and viewport move it. */
+.landing-title-dot-pattern {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 200vw;
+  height: 200vh;
+  transform: translate3d(-50%, -50%, 0);
+  pointer-events: none;
+  z-index: -1;
+}
+
+.landing-title-dot-pattern svg {
+  -webkit-mask-image: radial-gradient(ellipse 50% 50% at center, white 0%, rgba(255, 255, 255, 0.72) 30%, rgba(255, 255, 255, 0.34) 65%, rgba(255, 255, 255, 0.24) 100%, transparent 145%);
+  mask-image: radial-gradient(ellipse 50% 50% at center, white 0%, rgba(255, 255, 255, 0.72) 30%, rgba(255, 255, 255, 0.34) 65%, rgba(255, 255, 255, 0.24) 100%, transparent 145%);
+}
+
+/* Three-colour notebook grid in the icon palette. A yellow vertical and a
+   blue horizontal line cross at the centre of the content region. */
+.landing-page-grid,
+.settings-background-preview.settings-background-preview-grid {
+  --grid-cell: 60px;
+  --grid-alpha: 62%;
+  --grid-coral: color-mix(in srgb, var(--pi-coral) var(--grid-alpha), transparent);
+  --grid-blue: color-mix(in srgb, var(--pi-blue) var(--grid-alpha), transparent);
+  --grid-yellow: color-mix(in srgb, var(--pi-yellow) var(--grid-alpha), transparent);
+  --grid-period: calc(var(--grid-cell) * 3);
+  /* A tile positioned at 50% + period/2 starts exactly at the centre line. */
+  --grid-origin-x: calc(50% + var(--grid-period) / 2);
+  --grid-origin-y: calc(50% + var(--grid-period) / 2 + var(--grid-offset-y, 0px));
+  /* Split each vertical stroke across its tile seam so the viewport edges
+     show equal halves if a grid line falls exactly on both edges. */
+  background-image:
+    linear-gradient(90deg, var(--grid-yellow), transparent 1px calc(100% - 1px), var(--grid-yellow)),
+    linear-gradient(90deg, var(--grid-blue), transparent 1px calc(100% - 1px), var(--grid-blue)),
+    linear-gradient(90deg, var(--grid-coral), transparent 1px calc(100% - 1px), var(--grid-coral)),
+    linear-gradient(180deg, var(--grid-blue) 0 1px, transparent 1px),
+    linear-gradient(180deg, var(--grid-coral) 0 1px, transparent 1px),
+    linear-gradient(180deg, var(--grid-yellow) 0 1px, transparent 1px);
+  background-size:
+    var(--grid-period) 100%, var(--grid-period) 100%, var(--grid-period) 100%,
+    100% var(--grid-period), 100% var(--grid-period), 100% var(--grid-period);
+  background-position:
+    var(--grid-origin-x) 0,
+    calc(var(--grid-origin-x) + var(--grid-cell)) 0,
+    calc(var(--grid-origin-x) + var(--grid-cell) * 2) 0,
+    0 var(--grid-origin-y),
+    0 calc(var(--grid-origin-y) + var(--grid-cell)),
+    0 calc(var(--grid-origin-y) + var(--grid-cell) * 2);
+  background-repeat: repeat-x, repeat-x, repeat-x, repeat-y, repeat-y, repeat-y;
+}
+
+/* On macOS the transparent overlay titlebar floats over the full-bleed grid and
+   sidebar/workbench cards drop their 12px top margin (spanning y = inset..H-12).
+   Center the grid on the symmetric 12px-padded frame around those cards
+   ([inset - 12px, H]) — even though that top margin overlaps the titlebar —
+   while keeping tiles continuous through the titlebar. */
+.has-desktop-titlebar > .desktop-titlebar.is-macos ~ * .landing-page-grid {
+  --grid-offset-y: calc((var(--desktop-titlebar-inset, 32px) - 12px) / 2);
+}
+
+/* Copy fade/exit motion must not overwrite the responsive horizontal placement. */
+.landing-title-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+@media (max-width: 960px) {
+  .landing-title-container {
+    right: 50%;
+    transform: translateX(50%);
+  }
+}
+
+@container landing-title (max-height: 180px) {
+  .landing-screen .landing-title {
+    font-size: 28px;
+  }
+
+  .landing-screen .landing-subtitle {
+    font-size: 12px;
+    margin-top: 6px;
+  }
+}
+
+@container landing-title (max-width: 280px) {
+  .landing-screen .landing-title {
+    font-size: clamp(24px, 10cqw, 28px);
+  }
+
+  .landing-screen .landing-subtitle {
+    font-size: 12px;
+    margin-top: 6px;
+  }
+}
+
+/* An extremely short free region cannot fit readable copy. Keep the editor
+   usable and the decorative dots mounted; restore the copy as space returns.
+   This also overrides Motion's inline visibility during an editor collapse. */
+@container landing-title (max-height: 110px) {
+  .landing-title-copy {
+    opacity: 0 !important;
+    visibility: hidden !important;
+  }
+}
+
+.landing-title {
+  font-size: clamp(34px, 3.5vw, 50px);
+  line-height: 1.12;
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  text-align: left;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+  cursor: default;
+  pointer-events: none;
+}
+
+/* 第二行以斜角大写字母 W 开头，微调 2px 使其视觉重心主干与第一行 B 及副标 D 处于同一光学垂直线上 */
+.landing-title:nth-child(2) {
+  margin-left: 2px;
+}
+
+.landing-brand-mark {
+  display: inline-block;
+  height: 0.72em;
+  width: auto;
+  vertical-align: -0.02em;
+  margin: 0 0.02em 0 0.04em;
+  color: var(--text-primary);
+}
+
+.landing-subtitle {
+  font-size: clamp(15px, 1.35vw, 19.5px);
+  line-height: 1.4;
+  margin-top: 10px;
+  margin-left: 2.5px;
+  font-style: normal;
+  font-weight: 500;
+  color: var(--text-primary);
+  text-align: left;
+  letter-spacing: -0.015em;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+  user-select: none;
+  cursor: default;
+  pointer-events: none;
+}
+
+.landing-subtitle-key {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.prompt-box-attachment-error {
+  color: var(--status-danger-text);
+  font-size: 12px;
+  padding: 4px 0;
+}
+
+/* Reserve the intrinsic composer height while shared navigation projects only
+   its bottom anchor. Different draft heights must grow upward, never push the
+   controls below the viewport or scale the text/buttons during a handoff. */
+.prompt-box-flow {
+  position: relative;
+  width: 100%;
+  max-width: 680px;
+  flex-shrink: 0;
+}
+
+.prompt-box-flow.compact {
+  max-width: 100%;
+}
+
+.prompt-box-anchor {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 0;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.prompt-box-anchor>.prompt-box-container {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+}
+

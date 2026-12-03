@@ -149,7 +149,7 @@ function WorkspaceFooterFixture() {
     setRunMetrics(metrics);
   };
   return <div style={{ height: 800, display: "flex" }}>
-    <GraphWorkbench state={state} activity={activity} routeType={graph ? "graph" : "serial"} initialPlanMode={graph ? "graph" : "serial"}
+    <GraphWorkbench state={state} activity={activity} routeType={graph ? "graph" : "serial"}
       selected={mode === "merger" ? publicationMergerCardId : mode === "node-merger" ? "merger:task" : graph && !planner ? "task" : ""}
       setSelected={noop} selectedMergerId={mergerId} setSelectedMergerId={setMergerId}
       effectiveMessages={messages} isPlanning={planning} plannerStream={{ items: [] }} onSendMessage={noop} onRequestConfirmation={noop}

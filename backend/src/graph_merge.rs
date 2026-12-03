@@ -962,27 +962,7 @@ pub(crate) fn continue_merger_for_node_scoped(
                 }
                 Ok(())
             } else if crate::workspace_view::is_bound(repository) {
-                // If an earlier Merger failed after self-committing conflict
-                // markers (clearing MERGE_HEAD), validate the staged tree
-                // against the merge's pre-merge parent before snapshotting.
-                let check_base = if !execution.before.is_empty()
-                    && git(repository, &["rev-parse", "--verify", &format!("{}^2", execution.before)]).is_ok()
-                {
-                    Some(format!("{}^1", execution.before))
-                } else if git(repository, &["rev-parse", "--verify", "HEAD^2"]).is_ok() {
-                    Some("HEAD^1".to_string())
-                } else {
-                    None
-                };
-                if let Some(base) = check_base.as_deref() {
-                    if let Some(diagnostic) =
-                        workspace::check_staged_patch_against(repository, base, &[])?
-                    {
-                        return Err(ResolutionError::Repair(format!(
-                            "Merge commit failed patch check:\n{diagnostic}"
-                        )));
-                    }
-                }
+                validate_bound_post_commit_resolution(repository, &execution.before)?;
                 workspace::snapshot_merger_scoped(
                     repository, Path::new(&config.repository), run_id, &execution.id, exclusions,
                 )
@@ -1026,6 +1006,45 @@ pub(crate) fn continue_merger_for_node_scoped(
         }
     }
     result.map(|_| ())
+}
+
+fn validate_bound_post_commit_resolution(
+    repository: &Path,
+    before: &str,
+) -> Result<(), ResolutionError> {
+    // If an earlier Merger failed after self-committing conflict markers
+    // (clearing MERGE_HEAD), validate the staged tree against the merge's
+    // pre-merge parent before snapshotting, including when extra commits were
+    // stacked on top of the self-committed merge.
+    let check_base = if !before.is_empty()
+        && git(repository, &["rev-parse", "--verify", &format!("{before}^2")]).is_ok()
+    {
+        Some(format!("{before}^1"))
+    } else if git(repository, &["rev-parse", "--verify", "HEAD^2"]).is_ok() {
+        Some("HEAD^1".to_string())
+    } else if git(repository, &["rev-parse", "--verify", "refs/pi-n/base"]).is_ok() {
+        git(
+            repository,
+            &["rev-list", "--merges", "-n", "1", "refs/pi-n/base..HEAD"],
+        )
+        .ok()
+        .map(|out| out.trim().to_string())
+        .filter(|merge| !merge.is_empty())
+        .map(|merge| format!("{merge}^1"))
+    } else {
+        None
+    };
+    if let Some(base) = check_base.as_deref() {
+        let check_paths = crate::workspace_view::merge_input_paths(repository)?;
+        if let Some(diagnostic) =
+            workspace::check_staged_patch_against(repository, base, &check_paths)?
+        {
+            return Err(ResolutionError::Repair(format!(
+                "Merge commit failed patch check:\n{diagnostic}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1539,5 +1558,63 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, super::ResolutionError::Repair(_)));
         assert!(error.to_string().contains("leftover conflict marker"), "{error}");
+    }
+
+    #[test]
+    fn bound_post_commit_validation_catches_stacked_markers_and_ignores_unrelated_fixtures() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let worktrees = temp.path().join(".pi-n-worktrees").join(&run_id);
+        let slot = worktrees.join("slot");
+        std::fs::create_dir_all(&source).unwrap();
+        let git_in = |dir: &std::path::Path, args: &[&str]| crate::workspace::git(dir, args).unwrap();
+        git_in(&source, &["init", "-q"]);
+        std::fs::write(source.join("shared.txt"), "base\n").unwrap();
+        git_in(&source, &["add", "-A"]);
+        git_in(&source, &["commit", "-qm", "base"]);
+        let base = crate::workspace::snapshot_repository(&source).unwrap();
+
+        let branch_a = worktrees.join("a");
+        crate::workspace::prepare(&source, &branch_a, &base, &[]).unwrap();
+        std::fs::write(branch_a.join("shared.txt"), "branch a\n").unwrap();
+        let head_a =
+            crate::workspace::snapshot_node_for_run(&branch_a, &source, "a", Some(&run_id))
+                .unwrap();
+
+        let branch_b = worktrees.join("b");
+        crate::workspace::prepare(&source, &branch_b, &base, &[]).unwrap();
+        std::fs::write(branch_b.join("shared.txt"), "branch b\n").unwrap();
+        // Unrelated test fixture containing literal conflict markers on branch B.
+        std::fs::write(
+            branch_b.join("fixture.txt"),
+            "<<<<<<< fixture\nleft\n=======\nright\n>>>>>>> fixture\n",
+        )
+        .unwrap();
+        let head_b =
+            crate::workspace::snapshot_node_for_run(&branch_b, &source, "b", Some(&run_id))
+                .unwrap();
+
+        assert!(crate::workspace::prepare(&source, &slot, &base, &[head_a, head_b]).is_err());
+        crate::workspace_view::prepare_conflicts_scoped(&source, &slot, &[]).unwrap();
+        // Simulate an earlier Merger self-committing conflict markers AND stacking a
+        // follow-up commit on top (clearing MERGE_HEAD and making HEAD non-merge).
+        git_in(&slot, &["add", "shared.txt"]);
+        git_in(&slot, &["commit", "--no-edit"]);
+        std::fs::write(slot.join("extra.txt"), "extra\n").unwrap();
+        git_in(&slot, &["add", "extra.txt"]);
+        git_in(&slot, &["commit", "-qm", "stacked"]);
+        let stacked_head = git_in(&slot, &["rev-parse", "HEAD"]);
+
+        let error = super::validate_bound_post_commit_resolution(&slot, &stacked_head).unwrap_err();
+        assert!(matches!(error, super::ResolutionError::Repair(_)));
+        assert!(error.to_string().contains("leftover conflict marker"), "{error}");
+
+        // Once the conflicted path is cleanly resolved, the unrelated fixture file
+        // containing literal markers must not falsely reject continuation.
+        std::fs::write(slot.join("shared.txt"), "resolved\n").unwrap();
+        crate::workspace_view::import_resolution_scoped(&slot, &[]).unwrap();
+        super::validate_bound_post_commit_resolution(&slot, &stacked_head)
+            .expect("resolved conflicted path must pass despite unrelated fixture markers");
     }
 }

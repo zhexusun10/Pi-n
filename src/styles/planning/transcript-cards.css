@@ -1,0 +1,915 @@
+/* ==========================================================================
+   Streaming Planner & Animated Workbench Layout
+   ========================================================================== */
+
+.workbench.dialogue-only-mode {
+  justify-content: center;
+}
+
+.workbench.dialogue-only-mode:not(.graph-collapsed):not(.right-pane-closing) .conversation-pane {
+  transition: none !important;
+}
+
+.workbench.graph-collapsed,
+.workbench.right-pane-closing {
+  justify-content: flex-start;
+}
+
+.workbench.graph-collapsed .graph-pane,
+.workbench.right-pane-closing .graph-pane {
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench .conversation-pane {
+    transition: none !important;
+  }
+}
+
+.conversation-pane.full-width {
+  width: 100% !important;
+  max-width: 100% !important;
+  /* Keep the scroller's inset stable when switching between pane layouts. */
+  border-right-color: transparent;
+  background: var(--bg-surface);
+  border-radius: var(--radius-surface);
+}
+
+.conversation-pane.full-width .initial-query-scroll {
+  width: 100%;
+  overscroll-behavior-y: contain;
+  overflow-anchor: none;
+  padding: 20px 18px calc(var(--composer-height, 100px) + 16px);
+}
+
+.conversation-pane .chat-messages-stream,
+.conversation-pane .initial-query-scroll>div:not(.chat-messages-stream),
+.conversation-pane .plan-summary-card {
+  max-width: 860px;
+  margin-left: auto;
+  margin-right: auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.conversation-pane.full-width .pane-bottom-chat {
+  padding-left: 18px;
+  padding-right: 18px;
+}
+
+.pane-bottom-chat .prompt-box-container {
+  max-width: 680px;
+  width: 100%;
+  background: var(--bg-canvas);
+}
+
+.pane-bottom-chat .prompt-box-container.landing:hover,
+.pane-bottom-chat .prompt-box-container.landing:focus,
+.pane-bottom-chat .prompt-box-container.landing:focus-within,
+.pane-bottom-chat .prompt-box-container:hover,
+.pane-bottom-chat .prompt-box-container:focus,
+.pane-bottom-chat .prompt-box-container:focus-within {
+  background: var(--bg-canvas);
+}
+
+.conversation-pane.split {
+  width: var(--workbench-left-width, 60%);
+  max-width: min(85%, calc(100% - 320px));
+}
+
+/* Historical conversations and graph views must render at their final geometry.
+ * Runs that transitioned out of live planning in the same mount keep their
+ * in-flight entrance transitions instead of snapping mid-animation. */
+.workbench.historical-settled:not(.was-live-planning) .serial-execution-panel,
+.workbench.historical-settled:not(.was-live-planning) .pane-bottom-chat,
+.workbench.historical-settled:not(.was-live-planning) .chat-message-row,
+.workbench.historical-settled:not(.was-live-planning) .plan-summary-card,
+.workbench.historical-settled:not(.was-live-planning) .thinking-card,
+.workbench.historical-settled:not(.was-live-planning) .compacted-card,
+.workbench.historical-settled:not(.was-live-planning) .transcript-notice-card,
+.workbench.historical-settled:not(.was-live-planning) .initial-query-scroll>div:not(.chat-messages-stream):not(.is-hidden) {
+  opacity: 1 !important;
+  transform: none !important;
+}
+
+.workbench.historical-settled:not(.was-live-planning) .task-node,
+.workbench.historical-settled:not(.was-live-planning):not(.graph-collapsed):not(.right-pane-closing) .graph-pane,
+.workbench.historical-settled:not(.was-live-planning) .workbench-resizer,
+.workbench.historical-settled:not(.was-live-planning) .thinking-card,
+.workbench.historical-settled:not(.was-live-planning) .compacted-card,
+.workbench.historical-settled:not(.was-live-planning) .transcript-notice-card {
+  animation: none !important;
+  transform: none !important;
+}
+
+.initial-query-scroll.conversation-preparing .thinking-card,
+.initial-query-scroll.conversation-preparing .tool-call-card,
+.initial-query-scroll.conversation-preparing .compacted-card,
+.initial-query-scroll.conversation-preparing .transcript-notice-card,
+.initial-query-scroll.conversation-preparing .card-reveal.entering {
+  grid-template-rows: 1fr;
+  animation: none !important;
+  transform: none !important;
+}
+
+.card-reveal:not(.entering)>.tool-call-card.appear-active,
+.card-reveal:not(.entering)>.thinking-card.appear-active,
+.card-reveal:not(.entering)>.compacted-card.appear-active,
+.card-reveal:not(.entering)>.transcript-notice-card.appear-active {
+  animation: none;
+}
+
+/* Keep the entrance vertical: scaling a wide card from its center shifts
+   its header icons sideways if the next streamed card arrives after Expand cards. */
+@keyframes transcript-card-appear {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tool-call-card.appear-active,
+.thinking-card.appear-active,
+.compacted-card.appear-active,
+.transcript-notice-card.appear-active {
+  animation: transcript-card-appear 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@property --card-reveal-progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+/* A presented card takes its height over the same window, so the rows above it
+   are pushed up smoothly instead of jumping by the card's full height at once.
+   The track carries the growth; the card stays one stretched grid item, keeps its
+   final width and wrapping, and clips its own content while it is squashed.
+   Quantizing to integer pixels avoids fractional scrollHeight rounding that
+   would bounce the bottom-pinned footer during entrance. */
+.card-reveal {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.card-reveal.entering {
+  /* Slower and gentler than the fade: a long layout push that snaps at the end
+     reads as a jump, which is exactly what this replaces. Anchor to the final
+     height on the shared CSS/device-pixel step so rich text and cards above
+     stay on one device-pixel phase throughout the reveal at fractional DPI. */
+  grid-template-rows: calc(var(--card-reveal-height) - round(down, calc(var(--card-reveal-height) * (1 - var(--card-reveal-progress))), var(--card-reveal-step, 1px)));
+  animation: transcript-card-reveal 0.34s cubic-bezier(0.25, 1, 0.5, 1) both;
+}
+
+.card-reveal.entering:not([data-reveal-measured]) {
+  grid-template-rows: 0fr;
+}
+
+.card-reveal>.tool-call-card,
+.card-reveal>.thinking-card,
+.card-reveal>.compacted-card,
+.card-reveal>.transcript-notice-card {
+  min-height: 0;
+}
+
+@keyframes transcript-card-reveal {
+  from {
+    --card-reveal-progress: 0;
+  }
+
+  to {
+    --card-reveal-progress: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .tool-call-card.appear-active,
+  .thinking-card.appear-active,
+  .compacted-card.appear-active,
+  .transcript-notice-card.appear-active {
+    animation: none;
+  }
+
+  .card-reveal.entering {
+    grid-template-rows: 1fr;
+    animation: none;
+  }
+}
+
+/* ==========================================================================
+   Thinking Card (Chain of Thought / Reasoning Stream)
+   ========================================================================== */
+
+.thinking-card {
+  width: calc(100% - 4px);
+  max-width: calc(100% - 4px);
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+  /* Same row rhythm as the tool card: the list gap owns the vertical space. */
+  margin: 0 2px;
+  transition: border-color 0.25s ease, background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.thinking-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  cursor: pointer;
+  user-select: none;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 20px;
+}
+
+.thinking-header-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.thinking-expand-icon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+}
+
+.thinking-icon-box {
+  width: 14px;
+  height: 14px;
+  color: var(--pi-coral, #F09082);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition: color 0.25s ease, opacity 0.25s ease;
+}
+
+.thinking-icon-glyph {
+  display: grid;
+  place-items: center;
+}
+
+.thinking-icon-box.pulse {
+  animation: thinking-glow 2s infinite alternate;
+}
+
+@keyframes thinking-glow {
+  0% {
+    opacity: 0.65;
+  }
+
+  100% {
+    opacity: 1;
+  }
+}
+
+
+.thinking-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: 0.2px;
+  padding-left: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.thinking-status {
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.thinking-status.streaming {
+  color: #d46555;
+  background: rgba(240, 144, 130, 0.12);
+  font-weight: 500;
+}
+
+.thinking-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.thinking-copy-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.thinking-copy-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.thinking-card-body {
+  padding: 0 14px 6px;
+  font-size: 14px;
+  line-height: 24px;
+  color: var(--text-primary);
+  max-height: 420px;
+  overflow-y: auto;
+  overflow-anchor: none;
+  /* Reserve the track from the first reasoning line. With the app-painted
+     10px scrollbars, letting it appear only when the body overflows would
+     narrow the Markdown and rewrap every line mid-stream. */
+  scrollbar-gutter: stable;
+  /* Read inside the card first, then continue through the conversation at its
+     vertical edges. Horizontal overflow remains contained when present. */
+  overscroll-behavior-y: auto;
+  overscroll-behavior-x: contain;
+  border-top: none;
+  background: var(--bg-canvas);
+}
+
+.thinking-card-body .thinking-markdown,
+.tool-call-body {
+  color: var(--text-primary);
+}
+
+.thinking-card-body .thinking-markdown p {
+  margin: 0 0 8px;
+  color: var(--text-primary);
+}
+
+.thinking-card-body .thinking-markdown > :first-child {
+  margin-top: 0;
+}
+
+.thinking-card-body .thinking-markdown > :last-child,
+.thinking-card-body .thinking-markdown > ul:last-child > li:last-child,
+.thinking-card-body .thinking-markdown > ol:last-child > li:last-child {
+  margin-bottom: 0;
+}
+
+.thinking-card-body .thinking-markdown code {
+  font-size: 0.9em;
+  line-height: 16px;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.055);
+  color: var(--text-primary);
+  border: 1px solid transparent;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.thinking-card-body .thinking-markdown pre {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--border-default);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.thinking-card-body .thinking-markdown pre code {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-primary);
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+
+.thinking-shimmer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+  font-style: italic;
+}
+
+.thinking-no-output {
+  padding: 6px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+  font-style: italic;
+}
+
+.thinking-content-container {
+  display: block;
+  position: relative;
+}
+
+/* Zero layout width so the blinking caret can never wrap onto a line of its own
+   and bounce the thinking body's height up and down during fast streaming. */
+.thinking-streaming-cursor {
+  display: inline-block;
+  position: relative;
+  width: 0;
+  height: 15px;
+  vertical-align: -2px;
+  overflow: visible;
+  pointer-events: none;
+  animation: thinking-cursor-blink 0.8s ease-in-out infinite;
+}
+
+.thinking-streaming-cursor::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  background-color: var(--pi-coral, #F09082);
+  border-radius: 1px;
+}
+
+@keyframes thinking-cursor-blink {
+
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.15;
+  }
+}
+
+.shimmer-line {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--pi-coral, #F09082);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+.transcript-row.tool-row {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 10px;
+}
+
+/* ==========================================================================
+   Compacted Card Component (Pi Context Compaction)
+   ========================================================================== */
+
+.compacted-card {
+  position: relative;
+  width: calc(100% - 4px);
+  max-width: calc(100% - 4px);
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+  margin: 0 2px;
+  transition: border-color 0.25s ease, background-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.compacted-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  cursor: pointer;
+  user-select: none;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 20px;
+}
+
+.compacted-header-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.compacted-expand-icon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+}
+
+.compacted-expand-chevron {
+  color: var(--text-muted);
+}
+
+.compacted-icon-box {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+}
+
+.compacted-title {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: 0.2px;
+  padding-left: 2px;
+  white-space: nowrap;
+}
+
+.compacted-summary {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.compacted-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.compacted-reason {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.compacted-billing {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.compacted-copy-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.compacted-copy-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.compacted-card-body {
+  border-top: none;
+  padding: 0 14px 10px;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 20px;
+  max-height: 420px;
+  overflow-y: auto;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: auto;
+  overscroll-behavior-x: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.compacted-summary-content .compacted-markdown {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+
+.compacted-summary-content .compacted-markdown h1,
+.compacted-summary-content .compacted-markdown h2,
+.compacted-summary-content .compacted-markdown h3,
+.compacted-summary-content .compacted-markdown h4 {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  margin: 10px 0 4px;
+  color: var(--text-primary);
+  letter-spacing: 0;
+}
+
+.compacted-summary-content .compacted-markdown p {
+  margin: 0 0 6px;
+}
+
+.compacted-summary-content .compacted-markdown ul,
+.compacted-summary-content .compacted-markdown ol {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+
+.compacted-summary-content .compacted-markdown li {
+  margin-bottom: 3px;
+}
+
+.compacted-summary-content .compacted-markdown > :first-child {
+  margin-top: 0;
+}
+
+.compacted-summary-content .compacted-markdown > :last-child,
+.compacted-summary-content .compacted-markdown > ul:last-child > li:last-child,
+.compacted-summary-content .compacted-markdown > ol:last-child > li:last-child {
+  margin-bottom: 0;
+}
+
+.compacted-files {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.compacted-files-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.compacted-files-label {
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+  line-height: 18px;
+  flex-shrink: 0;
+}
+
+.compacted-file-list {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.compacted-file-chip {
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  line-height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.045);
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.compacted-empty {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+/* ==========================================================================
+   Transcript Notice Card (Cache Miss / Reasoning Omitted / Cache Warming)
+   Distinct from TranscriptErrorCard: subtle amber or pure-white card,
+   never red error chrome.
+   ========================================================================== */
+
+.transcript-notice-card {
+  position: relative;
+  width: calc(100% - 4px);
+  max-width: calc(100% - 4px);
+  box-sizing: border-box;
+  border-radius: 10px;
+  box-shadow: var(--card-shadow);
+  margin: 0 2px;
+  overflow: hidden;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.transcript-notice-card.tone-warning {
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  background: rgba(255, 251, 235, 0.72);
+}
+
+.transcript-notice-card.tone-warning:hover {
+  border-color: rgba(245, 158, 11, 0.52);
+}
+
+.transcript-notice-card.tone-neutral {
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+}
+
+.transcript-notice-card.tone-neutral:hover {
+  border-color: var(--border-hover);
+}
+
+.transcript-notice-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.transcript-notice-header:focus-visible {
+  outline: 2px solid var(--brand-default);
+  outline-offset: -2px;
+  border-radius: 10px;
+}
+
+.transcript-notice-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.transcript-notice-expand-icon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+}
+
+.transcript-notice-chevron {
+  color: var(--text-muted);
+}
+
+.transcript-notice-icon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+}
+
+.transcript-notice-card.tone-warning .transcript-notice-icon {
+  color: #d97706;
+}
+
+.transcript-notice-card.tone-neutral .transcript-notice-icon {
+  color: var(--text-secondary);
+}
+
+.transcript-notice-title {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.transcript-notice-card.tone-warning .transcript-notice-title {
+  color: var(--status-warning-text);
+}
+
+.transcript-notice-card.tone-neutral .transcript-notice-title {
+  color: var(--text-primary);
+}
+
+.transcript-notice-summary {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.transcript-notice-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.transcript-notice-status.status-warning {
+  color: #d97706;
+}
+
+.transcript-notice-status.status-success {
+  color: #10b981;
+}
+
+.transcript-notice-body {
+  padding: 9px 14px 10px 33px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.transcript-notice-card.tone-warning .transcript-notice-body {
+  border-top: 1px solid rgba(245, 158, 11, 0.18);
+}
+
+.transcript-notice-card.tone-neutral .transcript-notice-body {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.transcript-notice-meta {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+}
+
+.transcript-notice-meta-row {
+  display: contents;
+}
+
+.transcript-notice-meta dt {
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.transcript-notice-meta dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.transcript-notice-meta dd.is-mono {
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+}
+
+.transcript-notice-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+

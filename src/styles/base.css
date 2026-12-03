@@ -1,0 +1,336 @@
+
+:root {
+  --surface-card-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+  --shell-card-shadow: 0 0 16px rgba(15, 23, 42, 0.04);
+  font-family: "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  font-synthesis: none;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* App-painted scrollbars: identical tracks and rounded thumbs on Windows/macOS. */
+:root {
+  --scrollbar-size: 10px;
+  --scrollbar-thumb: rgba(24, 24, 27, 0.14);
+  --scrollbar-thumb-hover: rgba(24, 24, 27, 0.28);
+  --scrollbar-thumb-active: rgba(24, 24, 27, 0.42);
+}
+
+*::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+  background: transparent;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb {
+  min-height: 32px;
+  min-width: 32px;
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--scrollbar-thumb);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-active);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-button {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+/* Do not let standard scrollbar properties override the Chromium/WebKit paint. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  margin: 0;
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  border: 0;
+  background: none;
+  color: inherit;
+  transition: background 0.16s, border-color 0.16s, color 0.16s;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button:not(:disabled):hover {
+  filter: brightness(0.96);
+}
+
+input,
+textarea,
+select {
+  outline: none;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 3px;
+}
+
+button svg {
+  flex-shrink: 0;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+p,
+h1,
+h2,
+h3 {
+  margin: 0;
+}
+
+.app-shell {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
+  /* The persistent root paints the canvas; do not repaint it on navigation. */
+  background: transparent;
+}
+
+/* Desktop titlebar strip (macOS transparent overlay & Windows borderless):
+   on macOS it floats transparently over the top inset so landing backgrounds
+   extend to the top edge of the window behind the traffic lights; on Windows
+   it stays in flex flow above the background/app-shell. Collapses automatically
+   in fullscreen; browser mode is unaffected. */
+.desktop-titlebar {
+  flex: 0 0 var(--desktop-titlebar-inset, 32px);
+  height: var(--desktop-titlebar-inset, 32px);
+  width: 100%;
+  display: flex;
+  align-items: stretch;
+  background: var(--bg-canvas);
+  border: 0;
+  position: relative;
+  z-index: 15;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.desktop-titlebar.is-macos {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  flex: none;
+  background: transparent;
+}
+
+.desktop-titlebar.is-windows {
+  background: #FFFFFF;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.desktop-titlebar-drag-region {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.desktop-window-controls {
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  height: 100%;
+}
+
+.desktop-window-control {
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.desktop-window-control > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.desktop-window-control:hover {
+  filter: none;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-primary);
+}
+
+.desktop-window-control:active {
+  background: rgba(15, 23, 42, 0.1);
+}
+
+.desktop-window-control.is-close:hover {
+  background: #E81123;
+  color: #FFFFFF;
+}
+
+.desktop-window-control.is-close:active {
+  background: #C50F1F;
+  color: #FFFFFF;
+}
+
+.app-background-root {
+  width: 100%;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+}
+
+/* Reserve the macOS transparent overlay titlebar inset inside the shell so
+   full-bleed landing backgrounds extend to the top edge while the sidebar and
+   workspace remain below the traffic lights. */
+.has-desktop-titlebar .app-shell.is-tauri-macos {
+  padding-top: var(--desktop-titlebar-inset, 32px);
+  box-sizing: border-box;
+}
+
+.app-background-root>.w-full {
+  width: 100%;
+  flex: 1 1 0%;
+  min-height: 0;
+}
+
+.app-background-root>.relative {
+  position: relative;
+}
+
+.app-background-root>.aspect-16\/9 {
+  aspect-ratio: auto;
+}
+
+.app-background-root>.flex {
+  display: flex;
+}
+
+.app-background-root>.items-center {
+  align-items: center;
+}
+
+.app-background-root>.justify-center {
+  justify-content: center;
+}
+
+.app-background-root .absolute {
+  position: absolute;
+}
+
+.app-background-root .inset-0 {
+  inset: 0;
+}
+
+.app-background-root .pointer-events-none {
+  pointer-events: none;
+}
+
+.app-background-root .w-full,
+.app-background-root .h-full {
+  width: 100%;
+  height: 100%;
+}
+
+.app-background-root .text-slate-950 {
+  color: #0F172A;
+}
+
+.app-background-root>.relative>.absolute {
+  z-index: 0;
+  transition: opacity 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+  /* Keep the full-bleed background on a stable compositing layer so repeated
+     conversation <-> home opacity fades do not promote/demote .app-shell in
+     WKWebView and leave stale shadow tiles beside .sidebar. */
+  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.app-background-root:not(.landing-active)>.relative>.absolute {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app-background-root.landing-active>.relative>.absolute {
+  opacity: 1;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+

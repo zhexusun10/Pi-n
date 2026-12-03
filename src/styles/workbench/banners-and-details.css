@@ -1,0 +1,403 @@
+/* 全局悬浮横幅容器 - 绝对定位于主内容区 (排除侧边栏) 顶部居中，垂直堆叠不侵占页面流 */
+.floating-error-banner-container {
+  position: absolute;
+  top: 16px;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 99999;
+}
+
+/* Loading the on-demand workbench must not move or hide the home composer. */
+.workbench-module-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(680px, calc(100% - 32px));
+  padding: 10px 16px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  box-shadow: var(--surface-card-shadow);
+  font-size: 12px;
+  line-height: 1.45;
+  pointer-events: auto;
+}
+
+.workbench-module-status.is-error {
+  border-color: var(--status-danger-border);
+  color: var(--status-danger);
+}
+
+.desktop-backend-status-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.desktop-backend-retry {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--status-danger-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.desktop-backend-retry:hover {
+  background: var(--status-danger-subtle, #fef2f2);
+}
+
+/* 全局悬浮报错横幅 (Floating Error Banner) - 浮动展示，不占用页面流，白底告警风格 */
+.floating-error-banner,
+.error-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(680px, calc(100% - 32px));
+  min-width: min(320px, calc(100% - 32px));
+  padding: 10px 16px;
+  background: #ffffff;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12), 0 4px 12px rgba(239, 68, 68, 0.08);
+  color: #991b1b;
+  font-size: 12px;
+  line-height: 18px;
+  pointer-events: auto;
+  margin: 0;
+  box-sizing: border-box;
+}
+
+.floating-error-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 10px;
+  background: var(--status-danger-subtle, #fef2f2);
+  border: 1px solid var(--status-danger-border, #fecaca);
+  color: #ef4444;
+  flex-shrink: 0;
+}
+
+.floating-error-content {
+  flex: 1;
+  min-width: 0;
+  max-height: 140px;
+  overflow-y: auto;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.floating-error-text {
+  color: #991b1b;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.floating-error-retry {
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.floating-error-close,
+.error-banner button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 10px;
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.floating-error-close:hover,
+.error-banner button:hover {
+  background: var(--status-danger-subtle, #fef2f2);
+  color: #ef4444;
+}
+
+.floating-error-close:active,
+.error-banner button:active {
+  transform: scale(0.92);
+}
+
+.session-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 17px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.session-label strong {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.session-label time {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.workspace-details {
+  /* Conversation columns already space their rows; the footer only adds the
+     small optical gap that separates meta rows from the turn above it. */
+  padding: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* When a transcript ends with a collapsed activity summary row, remove the
+   footer's extra 4px top inset so summary -> Working... (12px) matches the
+   distance from a collapsed summary row to following assistant rich text
+   (10px list gap + 2px assistant message top padding = 12px). */
+:is(.serial-execution-panel, .planning-activity, .planner-transcript):has([data-transcript-id]:last-child > .activity-summary-row:not(.expanded):not(.expanding):not(.collapsing)) + .workspace-details,
+div:has(> .activity-summary-row:last-child:not(.expanded):not(.expanding):not(.collapsing)) + .workspace-details {
+  margin-top: -4px;
+}
+
+.workspace-details summary,
+.workspace-details-summary {
+  cursor: default;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  list-style: none;
+  user-select: none;
+  min-height: 24px;
+  gap: 8px;
+}
+
+.workspace-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.workspace-details>.working-indicator {
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+  line-height: 18px;
+  height: 30px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: flex-start;
+  color: var(--text-secondary);
+}
+
+.workspace-details>.working-indicator>.working-indicator-inner {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  margin-bottom: 6px;
+  padding: 3px 0;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.workspace-details-trigger {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  height: 24px;
+  box-sizing: border-box;
+  color: var(--text-secondary);
+  user-select: none;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border-radius: 4px;
+  background: none;
+  border: none;
+  font-family: inherit;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+  /* Hover feedback switches instantly. A colour fade plus the global button
+     hover filter made the label look like it jumped while the pointer moved. */
+  transition: none;
+}
+
+/* Specific enough to outrank the global `button:not(:disabled):hover` filter.
+   Hover changes the label colour only: no background card and no fade, because
+   the painted box plus the global hover filter made the row look like it jumped.
+   The filter is also what switches text to grayscale rasterization and shifts
+   glyphs by up to a pixel. */
+.workspace-details .workspace-details-trigger:hover {
+  color: var(--text-primary);
+  background-color: transparent;
+  filter: none;
+}
+
+.workspace-details-chevron {
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  opacity: 0.65;
+}
+
+.workspace-details-chevron.open,
+.workspace-details[open] .workspace-details-chevron {
+  transform: rotate(90deg);
+}
+
+.workspace-details-animator {
+  overflow: hidden;
+}
+
+.workspace-details-body {
+  padding-top: 6px;
+  font-family: inherit;
+  font-size: 13px;
+  /* Even integer pixel line-height avoids fractional device-pixel scrollHeight
+     shifts when the details panel is open while streaming output pins bottom. */
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-details-body> :first-child,
+.workspace-details p:first-child {
+  padding-top: 0;
+}
+
+.workspace-details p {
+  margin: 0;
+  padding-top: 4px;
+  line-height: inherit;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.workspace-details .session-details-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 20px;
+  padding-top: 4px;
+}
+
+.workspace-details .session-details-row>p {
+  max-width: 100%;
+  padding-top: 0;
+}
+
+.planning-error-notice {
+  margin: 10px auto;
+  max-width: var(--conversation-content-max-width, 860px);
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  background: var(--status-danger-subtle);
+  border: 1px solid var(--status-danger-border);
+  border-radius: 10px;
+  color: var(--status-danger-text);
+  font-size: 12.5px;
+  line-height: 20px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  white-space: pre-wrap;
+}
+
+.planning-error-notice svg {
+  flex-shrink: 0;
+  color: var(--status-danger);
+  margin-top: 2px;
+}
+
+.node-error {
+  box-sizing: border-box;
+  font-size: 12.5px;
+  line-height: 20px;
+  color: var(--status-danger-text);
+  background: var(--status-danger-subtle);
+  border: 1px solid var(--status-danger-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.node-error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.node-error-copy {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  margin-top: 0;
+  padding: 2px 8px;
+  font: inherit;
+  font-weight: 500;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.node-error-copy:hover {
+  opacity: 1;
+}
+
+.node-error-detail {
+  margin: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.node-error button {
+  margin-top: 10px;
+  display: flex;
+}
+
+/* 时间线 */
+.timeline {
+  overflow: auto;
+  padding: 22px;
+  flex: 1;
+}
+

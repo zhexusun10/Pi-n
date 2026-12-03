@@ -1,0 +1,228 @@
+import React from "react";
+import { motion } from "motion/react";
+import type { ComposerDrafts, RecalledMessage } from "../../../services/composerDrafts";
+import type { ImageAttachment, PlanMode } from "../../../types";
+
+export const MAX_EXTERNAL_ATTACHMENT_BYTES = 22 * 1024 * 1024;
+export const MAX_VISION_IMAGE_INPUT_BYTES = 100 * 1024 * 1024;
+export const MAX_TOTAL_INLINE_IMAGE_BASE64_BYTES = 24 * 1024 * 1024;
+export const MAX_COMPOSER_ATTACHMENTS = 10;
+
+const VISION_IMAGE_TYPES: Record<string, string> = {
+  "image/png": "image/png",
+  "image/jpeg": "image/jpeg",
+  "image/jpg": "image/jpeg",
+  "image/gif": "image/gif",
+  "image/webp": "image/webp",
+};
+
+const VISION_IMAGE_EXTS: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+
+const MIME_TO_DEFAULT_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/svg+xml": "svg",
+  "image/bmp": "bmp",
+  "image/tiff": "tiff",
+  "text/plain": "txt",
+  "application/pdf": "pdf",
+};
+
+export function normalizeIncomingFile(file: File): File {
+  if (file.name && file.name.trim()) return file;
+  const normalizedType = file.type.trim().toLowerCase();
+  const ext = MIME_TO_DEFAULT_EXT[normalizedType] ?? (normalizedType.startsWith("image/") ? "png" : "bin");
+  const prefix = normalizedType.startsWith("image/") ? "pasted-image" : "pasted-file";
+  try {
+    return new File([file], `${prefix}.${ext}`, {
+      type: file.type,
+      lastModified: file.lastModified || Date.now(),
+    });
+  } catch {
+    return file;
+  }
+}
+
+/** Return a vision-API-compatible MIME type for raster images that can travel
+ * inline via Pi RPC `images`; vector/unsupported formats (e.g. SVG) fall
+ * through to external read-only file attachments so the agent can read them. */
+export function visionImageMimeType(file: File): string | null {
+  const normalized = file.type.trim().toLowerCase();
+  if (normalized) return VISION_IMAGE_TYPES[normalized] ?? null;
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  return VISION_IMAGE_EXTS[ext] ?? null;
+}
+
+export interface PromptBoxSubmitOptions {
+  requestId?: string;
+  files?: File[];
+  images?: ImageAttachment[];
+  rawText?: string;
+  displayText?: string;
+  selectedTool?: string | null;
+  mode?: "followUp" | "steer";
+  interrupt?: boolean;
+}
+
+export interface SuggestionCandidate {
+  id: string;
+  type: "file" | "skill" | "command";
+  title: string;
+  subtitle?: string;
+  value: string;
+  badge?: string;
+  _score?: number;
+}
+
+export interface PromptBoxProps
+  extends Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, "onSubmit"> {
+  value?: string;
+  onChange?: (e: React.ChangeEvent<HTMLTextAreaElement> | any) => void;
+  onSubmit?: (message: string, options?: PromptBoxSubmitOptions) => boolean | void | Promise<boolean>;
+  placeholder?: string;
+  disabled?: boolean;
+  isBusy?: boolean;
+  compact?: boolean;
+  isExecuting?: boolean;
+  isWorking?: boolean;
+  onInterrupt?: () => void;
+  onWithdraw?: (requestId: string) => Promise<RecalledMessage[]>;
+  draftStore?: ComposerDrafts;
+  draftKey?: string;
+  onContinue?: () => boolean | void | Promise<boolean | void>;
+  planMode?: PlanMode;
+  onPlanModeChange?: (mode: PlanMode) => void;
+  onCancel?: () => void;
+  layoutId?: string;
+  expandDelay?: number;
+  onExpandedChange?: (expanded: boolean) => void;
+  className?: string;
+  repository?: string;
+  runId?: string;
+  node?: string;
+  conversationModel?: boolean;
+  isMerger?: boolean;
+}
+
+export const PROMPT_BOX_RESIZE_DURATION = 0.3;
+export const COMPOSER_EASE = [0.22, 1, 0.36, 1] as const;
+
+export interface SendButtonHandoffSnapshot {
+  backgroundColor: string;
+  color: string;
+  opacity: string;
+  boxShadow: string;
+}
+
+export interface ComposerHandoffSnapshot {
+  left: number;
+  bottom: number;
+  width: number;
+  height: number;
+  backgroundColor: string;
+  hasModeSelector: boolean;
+  sendButton: SendButtonHandoffSnapshot | null;
+  capturedAt: number;
+}
+
+export interface ActiveComposerRegistration {
+  element: HTMLDivElement;
+  hasModeSelector: boolean;
+}
+
+export const activeComposers = new Map<string, ActiveComposerRegistration>();
+export const departingComposerSnapshots = new Map<string, ComposerHandoffSnapshot>();
+export const HANDOFF_SNAPSHOT_TTL_MS = 120;
+
+export function measureSendButtonSnapshot(
+  button: HTMLButtonElement | null
+): SendButtonHandoffSnapshot | null {
+  if (!button) return null;
+  const style = getComputedStyle(button);
+  return {
+    backgroundColor: style.backgroundColor,
+    color: style.color,
+    opacity: style.opacity,
+    boxShadow: style.boxShadow,
+  };
+}
+
+export function measureComposerSnapshot(
+  element: HTMLDivElement,
+  hasModeSelector: boolean
+): ComposerHandoffSnapshot | null {
+  const rect = element.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  return {
+    left: rect.left,
+    bottom: rect.bottom,
+    width: rect.width,
+    height: rect.height,
+    backgroundColor: getComputedStyle(element).backgroundColor,
+    hasModeSelector,
+    sendButton: measureSendButtonSnapshot(
+      element.querySelector<HTMLButtonElement>(".prompt-box-send-btn")
+    ),
+    capturedAt: performance.now(),
+  };
+}
+
+// A pointer click leaves the send button under the cursor. Do not repaint it
+// as the red Stop control in that same click; wait briefly for the pointer to
+// leave, then show the live control.
+export const SEND_GRACE_MS = 500;
+export const SEND_GRACE_FALLBACK_MS = 1500;
+
+export const MODE_OPTIONS: Array<{ id: PlanMode; label: string }> = [
+  { id: "serial", label: "Direct" },
+  { id: "graph", label: "Compile" },
+];
+
+export function PromptModeOption({ item, selected, onSelect, pillLayoutId, reduceMotion }: {
+  item: (typeof MODE_OPTIONS)[number];
+  selected: boolean;
+  onSelect: NonNullable<PromptBoxProps["onPlanModeChange"]>;
+  pillLayoutId: string;
+  reduceMotion: boolean | null;
+}) {
+  return (
+    <div className="prompt-box-mode-option">
+      <button
+        type="button"
+        className={`prompt-box-mode-btn ${selected ? "active" : ""}`}
+        aria-pressed={selected}
+        data-label={item.label}
+        onClick={(event) => {
+          event.stopPropagation();
+          onSelect(item.id);
+        }}
+      >
+        {selected && (
+          <motion.div
+            layoutId={`mode-pill-indicator-${pillLayoutId}`}
+            layoutCrossfade={false}
+            layoutDependency={item.id}
+            initial={false}
+            aria-hidden="true"
+            className="prompt-box-mode-pill-indicator"
+            transition={{ layout: reduceMotion ? { duration: 0 } : {
+              type: "spring",
+              stiffness: 520,
+              damping: 36,
+            } }}
+          />
+        )}
+        <span className="prompt-box-mode-text">{item.label}</span>
+      </button>
+    </div>
+  );
+}

@@ -1,53 +1,34 @@
 import { planningErrorForDisplay } from "../../services/planningRecovery";
-import { t, localizeError } from "../../i18n";
+import { t } from "../../i18n";
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useGraphViewport } from "../../hooks/useGraphViewport";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
-  ArrowLeft, Compass, ArrowDown, Clock, Loader2, ChevronsDownUp, ChevronsUpDown,
-  AlertCircle, ChevronLeft, Plus,
+  ChevronsDownUp, ChevronsUpDown, ChevronLeft, Plus,
 } from "lucide-react";
-import { motion, useReducedMotion } from "motion/react";
+import { useReducedMotion } from "motion/react";
 import {
-  Snapshot, PlanRouteType, PlanMode, WorkspaceDirectory, Config, ManualNodeRequest, Execution,
-  PlanningSummary, TranscriptItem, ChatMessage, ImageAttachment, RuntimeActivity,
+  Snapshot, PlanRouteType, WorkspaceDirectory, Config, ManualNodeRequest,
+  PlanningSummary, ChatMessage, ImageAttachment, RuntimeActivity,
   OpenWorkspaceFileRequest, GraphEvent,
 } from "../../types";
-import { graphCardIds, selectedMergerNode } from "../../lib/graphNodeIdentity";
+import { selectedMergerNode } from "../../lib/graphNodeIdentity";
 import { createUuid } from "../../lib/uuid";
-import { PromptBox, type PromptBoxSubmitOptions } from "../ui/chatgpt-prompt-input";
+import type { PromptBoxSubmitOptions } from "../ui/chatgpt-prompt-input";
 import type { ConfirmModalState } from "../modals/ConfirmModal";
-import { MarkdownRenderer } from "../MarkdownRenderer";
 import { WorkspaceImageProvider } from "../WorkspaceImages";
 import { indexOriginalImagePathsFromEvents } from "../../services/originalImagePreview";
-import { EditableUserBubble, StreamingAssistantBubble } from "./ChatBubbles";
-import { NodeTaskCard } from "./NodeTaskCard";
+import { EditableUserBubble } from "./ChatBubbles";
 import { CreateNodeForm } from "./CreateNodeForm";
-import { getMergerSystemPrompt } from "../../services/mergerPrompt";
-import { runtimeService } from "../../services/runtime";
 import { getDesktopTitlebarInset } from "../../services/apiBase";
-import { deduceRouteType, shouldShowRouteBadge } from "../../services/executionRoute";
-import { activeLocalNodeMessages, activeNodeConversationEvents, buildConversationTurns, claimRecordedTurns, nodeConversationExecutions, executionIdForMessage, versionIndexForEdit, versionsForEdit, type ConversationExecution } from "../../services/conversationBranch";
+import type { ConversationExecution } from "../../services/conversationBranch";
 import { isNodeWorking, nodeDependenciesCompleted } from "../../lib/nodeWorking";
 import { resolveGraphPhase } from "../../lib/graphPhase";
 import { ComposerDrafts, type RecalledMessage } from "../../services/composerDrafts";
-import { projectLiveSteerWithdrawals, projectWithdrawnSteers, inlineSteerKey, isUncommittedSteer, liveSteerConsumed, nodeInstructionText, numberSteers, steerFallbackPosition, steerRollbackKey, type InlineSteerAttachment, type InlineUserTurnWindow, type LiveSteerMarker } from "../../lib/pendingSteers";
-import { ThinkingCard } from "../ThinkingCard";
-import { ActivitySummaryRow } from "../ActivitySummaryRow";
+import { projectLiveSteerWithdrawals, projectWithdrawnSteers, inlineSteerKey, isUncommittedSteer, liveSteerConsumed, nodeInstructionText, numberSteers, steerFallbackPosition, steerRollbackKey, type InlineUserTurnWindow, type LiveSteerMarker } from "../../lib/pendingSteers";
 import { useCollapseCards } from "../../services/displayPreferences";
-import { ExecutionTimeTookText, formatSessionStartTime } from "../ExecutionTimeTook";
-import { SessionTokenUsage } from "../SessionTokenUsage";
-import { attemptSessionContext, sessionContext, sessionTokenUsage } from "../../utils/tokenUsage";
-import { ExecutionTranscript, ExecutionTranscriptPlaceholder } from "../ExecutionTranscript";
-import { settleInterruptedItems } from "../../services/transcriptSettle";
-import { activePlannerOutput, plannerConversationEdits, plannerHistoryIds, plannerOutputStartsAtActiveGoal, reviewPlanningIds } from "../../lib/plannerOutput";
-import { cachedPlanningOutput } from "../../services/transcriptCache";
 import { shouldDeferOlderExecutions } from "../../services/transcriptPaging";
-import { firstPlannerUserIsSteer, plannerHistoryMessageSources, plannerUserTurns, skipsFirstPersistedTurn, withoutLiveFirstTurn } from "../../services/plannerUserTurns";
-import { plannerSteerRows, planningOutputSteerIds } from "../../services/plannerSteers";
-import { executionSessionTiming, executionSessionUsageThrough, mergePlannerTurns, plannerTurnSummaries } from "../../services/sessionMetrics";
-import { PlanningActivity } from "../PlanningActivity";
 import { useAnimatedNodes } from "../../hooks/useAnimatedNodes";
 import {
   CHANGES_SPLIT_RATIO_STORAGE_KEY,
@@ -56,21 +37,18 @@ import {
   SPLIT_RATIO_STORAGE_KEY,
   useWorkbenchResizer,
 } from "../../hooks/useWorkbenchResizer";
-import { PlannerTranscript } from "../PlannerTranscript";
-import { resolveExecutionModelAndThinking, resolveRetryModelAndThinking } from "../../modelConfig";
-import { AnimatedUserTurn } from "../AnimatedUserTurn";
 import { markUserTurnPresented } from "../../services/messageAnimations";
 import { useFileReviewPane } from "./workbench/useFileReviewPane";
 import { WorkspaceChangesTrigger } from "../changes/WorkspaceChangesPanel";
 import { useExecutionOverview } from "../../services/displayPreferences";
-import { NodeErrorPanel, ExecutionRecordHeader } from "./workbench/ExecutionRecord";
-import { WorkspaceDetailsPanel } from "./workbench/WorkspaceDetailsPanel";
 import { useSerialConversation } from "./workbench/useSerialConversation";
-import { PlannerSessionDetails } from "./workbench/PlannerSessionDetails";
-import { ExecutionOverview } from "./workbench/ExecutionOverview";
 import { GraphRightPane } from "./workbench/GraphRightPane";
 import { useConversationViewport } from "./workbench/useConversationViewport";
-import { activityStatusText, nodeCompletionStatusText, plannerSteerLabel, publicationActivityStatusText, steerShortcutHint } from "./workbench/workbenchLabels";
+import { activityStatusText, publicationActivityStatusText, steerShortcutHint } from "./workbench/workbenchLabels";
+import { useSelectedNodeState } from "./workbench/useSelectedNodeState";
+import { usePlannerConversationState } from "./workbench/usePlannerConversationState";
+import { NodeConversationView } from "./workbench/NodeConversationView";
+import { MainConversationView } from "./workbench/MainConversationView";
 
 /** Stable default so an omitted rollback set never invalidates the memos. */
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
@@ -85,7 +63,6 @@ interface GraphWorkbenchProps {
   composerDrafts?: ComposerDrafts;
   activity?: RuntimeActivity[];
   routeType: PlanRouteType;
-  initialPlanMode?: PlanMode;
   selected: string;
   setSelected: (name: string) => void;
   selectedMergerId: string;
@@ -116,7 +93,7 @@ interface GraphWorkbenchProps {
   onCancelFollowUp?: (id: string) => void;
   onControl: (action: string, extra?: Record<string, unknown>) => boolean | void | Promise<boolean | void>;
   onAddManualNode: (runId: string, request: ManualNodeRequest) => Promise<boolean>;
-  onUpdateUnstartedNodeTask: (runId: string, node: string, oldTask: string, task: string) => Promise<boolean>;
+  onUpdateUnstartedNodeTask: (runId: string, node: string, oldTask: string, task: string, onAccepted?: () => void) => Promise<boolean>;
   onOpenEditor: () => void;
   onOpenApproval: () => void;
   onOpenFile: (request: OpenWorkspaceFileRequest) => void;
@@ -136,24 +113,12 @@ interface GraphWorkbenchProps {
   failedPlanning?: PlanningSummary | null;
 }
 
-/** Snapshot commits shown inline in the details panel.
- *
- * Only a short prefix is displayed so the before/after pair stays on one line,
- * and the panel stays tooltip-free; an empty value is a state, not a missing
- * commit, so it keeps the caller's wording instead of a hash.
- */
-function shortCommit(hash: string | null | undefined, empty: string): string {
-  if (!hash) return empty;
-  return hash.length > 8 ? hash.slice(0, 8) : hash;
-}
-
 export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
   state: sourceState,
   transcriptRunId = sourceState.runId,
   composerDrafts: suppliedDrafts,
   activity = [],
   routeType,
-  initialPlanMode,
   selected,
   setSelected,
   selectedMergerId,
@@ -317,37 +282,47 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
   }, [state.runId, setSelectedMergerId]);
   // The publication Merger has no planner node; it is addressed through the
   // synthetic card selected in the topology.
-  const cardIds = useMemo(() => graphCardIds(state.graph), [state.graph.nodes]);
-  const mergerConversation = selectedMergerNode(state.graph, state.mergers, selected, selectedMergerId, cardIds);
-  const publicationMergerSelected = mergerConversation === "merger";
-  const selectedPublicationMerger = useMemo(() => {
-    if (!publicationMergerSelected) return undefined;
-    const publicationMergers = (state.mergers ?? []).filter((item) => item.node === "merger");
-    const running = publicationMergers.find(item => item.status === "running");
-    if (running && (!selectedMergerId || !publicationMergers.some(m => m.id === selectedMergerId && m.status === "running"))) {
-      return running;
-    }
-    return publicationMergers.find((item) => item.id === selectedMergerId) ?? publicationMergers.at(-1);
-  }, [publicationMergerSelected, selectedMergerId, state.mergers]);
-
-  // A node-composition merger also has its own independent card identity and conversation.
-  const isNodeMergerSelected = mergerConversation?.startsWith("merge:") ?? false;
-  const nodeMergerTarget = isNodeMergerSelected ? mergerConversation!.slice(6) : "";
-  const selectedNodeMerger = useMemo(() => {
-    if (!isNodeMergerSelected) return undefined;
-    const targetMergers = (state.mergers ?? []).filter((item) => item.node === `merge:${nodeMergerTarget}`);
-    const running = targetMergers.find(item => item.status === "running");
-    if (running && (!selectedMergerId || !targetMergers.some(m => m.id === selectedMergerId && m.status === "running"))) {
-      return running;
-    }
-    return targetMergers.find((item) => item.id === selectedMergerId) ?? targetMergers.at(-1);
-  }, [isNodeMergerSelected, selectedMergerId, nodeMergerTarget, state.mergers]);
-
-  const selectedMerger = publicationMergerSelected
-    ? selectedPublicationMerger
-    : (isNodeMergerSelected ? selectedNodeMerger : undefined);
-  const selectedMergerRunning = selectedMerger?.status === "running";
-  const completedMergerReadOnly = selectedMerger?.status === "completed";
+  const {
+    cardIds,
+    publicationMergerSelected,
+    isNodeMergerSelected,
+    nodeMergerTarget,
+    selectedMerger,
+    selectedMergerRunning,
+    completedMergerReadOnly,
+    selectedNode,
+    selectedState,
+    conversationNode,
+    selectedNodeLabel,
+    selectedMergerContinuable,
+    attempts,
+    allExecutions,
+    execution,
+    executionSession,
+    executionUsage,
+    executionContext,
+    showExecutionTokenUsage,
+    isMerger,
+    isUnrunNode,
+    snapshotModelInfo,
+    retryModelInfo,
+    nodeTaskText,
+    nodeTurns,
+    isSelectedNodeWorking,
+    isSelectedNodeCompacting,
+    waitingForNodeExecution,
+  } = useSelectedNodeState({
+    state,
+    config,
+    envOverrides,
+    selected,
+    selectedMergerId,
+    attemptId,
+    effectiveMessages,
+    rolledBackSteerKeys,
+    pendingRequest,
+    compactingAttempts,
+  });
   const onEditMessageSubmitRef = useRef(onEditMessageSubmit);
   onEditMessageSubmitRef.current = onEditMessageSubmit;
   const currentRunIdRef = useRef(state.runId);
@@ -435,204 +410,6 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     </div>
   );
   };
-
-  const [mergerPrompts, setMergerPrompts] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    if (!selectedMerger?.id || !state.runId) return;
-    const mergerId = selectedMerger.id;
-    if (mergerPrompts[mergerId]) return;
-
-    let cancelled = false;
-    runtimeService.getMergerPrompt(state.runId, mergerId)
-      .then((prompt) => {
-        if (!cancelled && prompt) {
-          setMergerPrompts((prev) => ({ ...prev, [mergerId]: prompt }));
-        }
-      })
-      .catch(() => { });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedMerger?.id, state.runId, mergerPrompts]);
-
-  const nodeMergerPrompt = useMemo(() => {
-    // Publication can be an intermediate handoff or the final delivery. Wait
-    // for its recorded backend prompt instead of guessing from the user's goal.
-    if (!isNodeMergerSelected) return "";
-    const targetTask = state.graph.nodes.find((item) => item.id === nodeMergerTarget)?.task || "";
-    return getMergerSystemPrompt(targetTask);
-  }, [isNodeMergerSelected, nodeMergerTarget, state.graph.nodes]);
-
-  const activeMergerPrompt = (selectedMerger?.id ? mergerPrompts[selectedMerger.id] : undefined) || nodeMergerPrompt;
-
-  const selectedNode = (isNodeMergerSelected
-    ? { id: selected, task: activeMergerPrompt }
-    : state.graph.nodes.find((item) => item.id === selected))
-    ?? (selectedPublicationMerger ? { id: cardIds.publication, task: activeMergerPrompt } : undefined);
-  const selectedState = selectedNode && !publicationMergerSelected && !isNodeMergerSelected
-    ? state.nodes[selectedNode.id]
-    : undefined;
-  // Publication Mergers record their steered turns under the literal node name
-  // "merger", while node Mergers record under `merge:<node>`.
-  const conversationNode = publicationMergerSelected
-    ? "merger"
-    : isNodeMergerSelected
-      ? `merge:${nodeMergerTarget}`
-      : (selectedNode?.id ?? "");
-  const selectedNodeLabel = publicationMergerSelected
-    ? t("publication merger")
-    : isNodeMergerSelected
-      ? t("merger · {0}", nodeMergerTarget)
-      : (selectedNode?.id ?? "");
-  const selectedMergerContinuable = !!selectedMerger && selectedMerger.status === "failed";
-  const nodeMessages = useMemo(() => {
-    if (!selectedNode) return [];
-    const mergerConversation = !!selectedMerger;
-    const conversationExecutions = mergerConversation ? state.mergers ?? [] : state.executions;
-    const conversationExecutionIds = new Set(conversationExecutions
-      .filter(execution => execution.node === conversationNode).map(execution => execution.id));
-    const localMessages = effectiveMessages.filter((msg) => msg.role === "user" && msg.node === conversationNode &&
-      msg.runId === state.runId &&
-      (mergerConversation ? msg.conversationKind === "merger" : msg.conversationKind !== "merger"));
-    const local = mergerConversation
-      ? localMessages
-      : activeLocalNodeMessages(localMessages, state, conversationNode, false);
-    const localRemaining = [...local];
-    const activeEvents = (mergerConversation ? state.events : activeNodeConversationEvents(state, conversationNode)).filter((event) => {
-      if (mergerConversation) {
-        return event.type === "steered" && event.node === conversationNode &&
-          !!event.execution_id && conversationExecutionIds.has(event.execution_id);
-      }
-      if (event.type === "steered") {
-        return event.node === conversationNode && !!event.execution_id && conversationExecutionIds.has(event.execution_id);
-      }
-      if (event.type === "node_messaged") return event.node === conversationNode && state.graph.nodes.some(node => node.id === conversationNode);
-      if (event.type === "invalidated") return event.human && event.target === conversationNode && state.graph.nodes.some(node => node.id === conversationNode);
-      if (event.type === "conversation_edited") return !event.first_turn && event.target === conversationNode &&
-        event.nodes?.includes(conversationNode) && conversationExecutionIds.has(event.from_execution_id ?? "");
-      return false;
-    });
-    const matchedLocals = claimRecordedTurns(localRemaining, activeEvents);
-    const recorded = activeEvents.map((event): ChatMessage => {
-      const matchingLocal = matchedLocals.get(event.sequence);
-      return {
-        id: matchingLocal?.id ?? `event-${event.sequence}`, parentId: null, role: "user",
-        text: event.instruction || "", images: event.images, files: matchingLocal?.files, node: conversationNode, runId: state.runId,
-        executionId: executionIdForMessage(state, event), steerRequestId: event.request_id,
-        pendingExecution: state.nodes[conversationNode]?.pendingMessages?.some(message => message.sequence === event.sequence),
-        versions: event.type === "conversation_edited" ? versionsForEdit(state, event) : matchingLocal?.versions,
-        currentVersionIndex: event.type === "conversation_edited" ? versionIndexForEdit(state, event) : matchingLocal?.currentVersionIndex,
-        delivery: event.type === "node_messaged" || event.type === "steered" ? event.type : undefined,
-      };
-    });
-    return numberSteers([...recorded, ...localRemaining]).filter(message => {
-      const key = steerRollbackKey(message);
-      return !key || !rolledBackSteerKeys.has(key);
-    });
-  }, [selectedNode?.id, conversationNode, effectiveMessages, state.runId, state.events, rolledBackSteerKeys]);
-  const attempts = useMemo(() => {
-    if (!selectedNode) return [];
-    if (publicationMergerSelected) {
-      return (state.mergers ?? []).filter((item) => item.node === "merger").sort((a, b) => a.startedAt - b.startedAt);
-    }
-    if (isNodeMergerSelected) {
-      return (state.mergers ?? []).filter((item) => item.node === `merge:${nodeMergerTarget}`).sort((a, b) => a.startedAt - b.startedAt);
-    }
-    return nodeConversationExecutions(state, selectedNode.id).sort((a, b) => a.startedAt - b.startedAt);
-  }, [selectedNode?.id, publicationMergerSelected, isNodeMergerSelected, nodeMergerTarget, state.executions, state.supersededExecutionIds, state.mergers]);
-  const execution: Execution | undefined = selectedMerger ?? attempts.find((item) => item.id === attemptId) ?? attempts[attempts.length - 1];
-  // Session details describe the Pi session, not one attempt: follow-ups and
-  // retries resume the same session file, so its clock accumulates too.
-  const allExecutions = useMemo(() => [...state.executions, ...(state.mergers ?? [])], [state.executions, state.mergers]);
-  const executionSession = useMemo(() => executionSessionTiming(allExecutions, execution), [allExecutions, execution]);
-  // The backend reports one total per session; an older attempt instead shows
-  // only the usage accumulated through that attempt. A partial prefix would be
-  // misleading, so token details are omitted when any usage is missing.
-  const executionUsageThrough = useMemo(() => executionSessionUsageThrough(allExecutions, execution),
-    [allExecutions, execution]);
-  const executionUsage = executionUsageThrough.latest
-    // The backend's session total is authoritative when present; otherwise
-    // use a complete per-attempt prefix.
-    ? (sessionTokenUsage(state.runMetrics?.sessionUsage, execution?.sessionId)
-      ?? (executionUsageThrough.complete ? executionUsageThrough.usage : undefined))
-    : executionUsageThrough.usage;
-  const executionContext = executionUsageThrough.latest
-    ? (sessionContext(state.runMetrics?.sessionContext, execution?.sessionId)
-      ?? attemptSessionContext(execution?.metrics))
-    : attemptSessionContext(execution?.metrics);
-  const showExecutionTokenUsage = !execution || executionUsageThrough.latest || executionUsageThrough.complete;
-  const isMerger = publicationMergerSelected || isNodeMergerSelected;
-  // Before the first execution, the task at the top is the newest information.
-  // Count superseded executions too: an edited node is not a never-run node.
-  const isUnrunNode = !!selectedNode && !isMerger &&
-    !state.executions.some(item => item.node === selectedNode.id);
-  const snapshotModelInfo = useMemo(() => {
-    if (!execution) return null;
-    return resolveExecutionModelAndThinking(
-      execution,
-      isMerger,
-      state.config || config,
-      envOverrides,
-      // Recorded metrics identify finished attempts; live attempts fall back to
-      // this node's override so per-node models do not appear as the default.
-      state.nodes[execution.node]?.modelConfig
-    );
-  }, [execution, isMerger, state.nodes, state.config, config, envOverrides]);
-  const retryModelInfo = !isMerger
-    ? resolveRetryModelAndThinking(execution, attempts.at(-1)?.id, selectedState, state.config || config, envOverrides)
-    : null;
-  const nodeTaskText = selectedNode?.task ?? "";
-  const latestNodeMessage = nodeMessages.length > 0 ? nodeMessages[nodeMessages.length - 1] : undefined;
-  // Keep each human turn in the same conversation as its Pi execution. A
-  // steer is attached to the running execution; a continuation carries the
-  // newly-created execution id. Neither case creates a separate UI session.
-  const nodeTurns = useMemo(() => {
-    if (!selectedNode) return [];
-    type NodeTurn = {
-      id: string;
-      isInitial: boolean;
-      userMessage?: ChatMessage;
-      /** Steers delivered while this turn's execution was live. They belong
-       * above that execution's transcript, not in a turn of their own. */
-      steerMessages?: ChatMessage[];
-      executions: ConversationExecution[];
-    };
-    return buildConversationTurns<NodeTurn>({
-      initialTurn: {
-        id: `turn-0-${selectedNode.id}`,
-        isInitial: true,
-        // A replacement for a Steer/follow-up owns its new execution even when
-        // the abandoned attempt was the session's first execution.
-        executions: attempts[0] && !nodeMessages.some(message => message.delivery !== "steered" && message.executionId === attempts[0].id)
-          ? [attempts[0]] : [],
-      },
-      messages: nodeMessages,
-      executions: attempts,
-      allowSteerContinuation: !!selectedMerger,
-      createFollowUpTurn: (message, executions) => ({
-        id: message.id,
-        isInitial: false,
-        userMessage: message,
-        executions,
-      }),
-    });
-  }, [selectedNode?.id, selectedMerger?.id, attempts, nodeMessages]);
-  // While a merger is selected its own process decides the working state, not
-  // the node status that covers the whole preparation/execution cycle.
-  const selectedDependenciesCompleted = !selectedNode ||
-    nodeDependenciesCompleted(state.graph, state.nodes, selectedNode.id);
-  const isSelectedNodeWorking = selectedMerger
-    ? !!selectedMergerRunning || (!!pendingRequest && selectedMerger.status !== "completed" && selectedMerger.status !== "failed")
-    : isNodeWorking(selectedState?.status, execution, pendingRequest, latestNodeMessage,
-      state.paused, selectedDependenciesCompleted, (selectedState?.pendingMessages?.length ?? 0) > 0);
-  const isSelectedNodeCompacting = isSelectedNodeWorking &&
-    !!execution?.id && !!compactingAttempts[execution.id];
-  const latestNodeTurn = nodeTurns.at(-1);
-  const waitingForNodeExecution = !!latestNodeTurn && latestNodeTurn.executions.length === 0 &&
-    latestNodeTurn.userMessage?.delivery !== "steered" && !latestNodeTurn.userMessage?.executionId &&
-    (isSelectedNodeWorking || (pendingRequest && !latestNodeTurn.userMessage?.delivery));
   // Apply the continuation layout with the optimistic message, rather than
   // waiting for the backend to insert a new execution and its record header.
   const cardsCollapsed = useCollapseCards();
@@ -685,180 +462,46 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
   };
   // Live SSE is ephemeral. After reload or run selection, replay the durable
   // planning JSONL associated with the selected run, never a previous run's stream.
-  const backgroundReview = plannerStream.stage !== "planning" && state.events.some(event =>
-    event.type === "planner_review_started" && event.planning?.planningId === state.planningId);
-  const showLivePlanner = !backgroundReview && !recoveredPlanningId && (isPlanning ||
-    ((plannerStream.runId === state.runId || (provisionalRunIdRef.current && (plannerStream.runId === provisionalRunIdRef.current || state.runId === provisionalRunIdRef.current))) && plannerStream.items?.length > 0));
-  const savedPlannerId = recoveredPlanningId || (failedPlanning
-    ? (failedPlanning.roles?.planner ? failedPlanning.planningId : undefined)
-    : (routeType === "graph" ? state.planningId : undefined));
-  // Keep the session's first start aligned with the accumulated `time took`:
-  // Planner follow-ups resume one Pi session instead of starting a new clock.
-  const plannerTurnHistory = useMemo(() => mergePlannerTurns(
-    plannerTurnSummaries(state.events), [failedPlanning, state.planning]),
-    [state.events, failedPlanning, state.planning]);
-  // The panel also carries the planner's working indicator, so it must exist
-  // for the whole live-planning window, before the summary reaches a snapshot.
-  const showPlannerDetails = routeType !== "serial";
-  // A failed turn's durable log can be missing or truncated: a provider may
-  // reject the turn before Pi writes anything, while the live stream already
-  // holds the user turn, its partial output and the error. Keep those rows
-  // visible until the next turn or a reload retires the stream, and replay the
-  // earlier turns without this one so the failed turn is not rendered twice.
-  const failedLivePlanningId = !isPlanning && plannerStream.stage === "error"
-    ? (failedPlanning?.planningId || state.planning?.planningId || state.planningId || "")
-    : "";
-  // A run owns one Planner conversation, although each planning attempt has
-  // its own durable output log. Replay every recorded turn after a reload —
-  // including aborted revision turns — excluding turns still live-streaming.
-  const savedPlannerIds = useMemo(() => plannerHistoryIds({
-    events: state.events,
-    savedPlannerId,
-    planning: isPlanning,
-    live: Boolean(showLivePlanner),
-    continuation: plannerStream.isContinuation,
-    backgroundReview,
+  const {
+    showLivePlanner,
+    plannerTurnHistory,
+    showPlannerDetails,
+    savedPlannerIds,
+    plannerEdits,
+    reviewPlannerIds,
+    savedPlannerKey,
+    setReadySavedPlannerKey,
+    readySavedPlannerViewKey,
+    setReadySavedPlannerViewKey,
+    setSavedPlannerRecord,
+    plannerMessages,
+    plannerMessageSources,
+    plannerSourceFallbacks,
+    livePlannerItems,
+    plannerActivityRunning,
+    livePlanningId,
+    displayedLivePlannerItems,
+    skipFirstPersistedTurn,
+    remainingPersistedTurns,
+    effectiveRouteType,
+    extendsReadyPlannerHistory,
+    useSavedPlanner,
+    renderLivePlanner,
+    savedPlannerShowsUserTurns,
+    pendingPlannerSteers,
+    hidePlannerResultCards,
+  } = usePlannerConversationState({
+    state,
+    routeType,
+    isPlanning,
+    plannerStream,
     recoveredPlanningId,
-    routeType,
-    representedIds: plannerStream.representedPlanningIds,
-  }).filter(id => id !== failedLivePlanningId), [routeType, isPlanning, backgroundReview, recoveredPlanningId, state.events, savedPlannerId, showLivePlanner, plannerStream.isContinuation, plannerStream.representedPlanningIds, failedLivePlanningId]);
-  const plannerEdits = useMemo(() => plannerConversationEdits(state.events), [state.events]);
-  // A post-task review continues this Planner conversation as a new section:
-  // the saved replay separates its durable output from the graph's turns.
-  const reviewPlannerIds = useMemo(() => reviewPlanningIds(state.events), [state.events]);
-  const savedPlannerKey = savedPlannerIds.join(":");
-  const [readySavedPlannerKey, setReadySavedPlannerKey] = useState("");
-  const [readySavedPlannerViewKey, setReadySavedPlannerViewKey] = useState("");
-  const [savedPlannerRecord, setSavedPlannerRecord] = useState({ key: "", text: "" });
-  const savedPlannerOutput = savedPlannerRecord.key === savedPlannerKey ? savedPlannerRecord.text
-    : cachedPlanningOutput(transcriptRunId, savedPlannerIds);
-  const plannerMessages = useMemo(() => effectiveMessages.filter((msg) => !msg.node || msg.node === "planner"), [effectiveMessages]);
-  // Local messages can outlive this mount, while history initially loads only
-  // the newest pages. Keep a known follow-up with its own revision rather than
-  // appending it after newer replies until the older page is fetched.
-  const plannerMessageSources = useMemo(() => plannerHistoryMessageSources(
-    plannerMessages, plannerTurnHistory, savedPlannerIds, reviewPlannerIds,
-  ), [plannerMessages, plannerTurnHistory, savedPlannerIds, reviewPlannerIds]);
-  const plannerSourceFallbacks = useMemo(() => {
-    const sources = new Map<string, ChatMessage[]>();
-    for (const message of plannerMessages) {
-      const source = plannerMessageSources.get(message.id);
-      if (source) sources.set(source, [...(sources.get(source) ?? []), message]);
-    }
-    return sources;
-  }, [plannerMessages, plannerMessageSources]);
-  const livePlannerItems = useMemo(() => {
-    const items = (plannerStream.items ?? []) as TranscriptItem[];
-    // The first turn is always rendered above the transcript. A continuation
-    // seeds the live stream with that same edited message, so keep the
-    // canonical bubble instead of rendering it twice.
-    const attachments = new Map(plannerMessages.filter(message => message.plannerSteerId).map(message => [message.id, message]));
-    return withoutLiveFirstTurn(items, plannerMessages[0]?.id).map(item => {
-      const message = attachments.get(item.id);
-      return message ? { ...item, images: message.images ?? item.images, files: message.files } : item;
-    });
-  }, [plannerStream.items, plannerMessages]);
-  const plannerActivityRunning = isPlanning || !!recoveredPlanningId;
-  // The persisted running summary is the most recent turn. A foreground
-  // Planner that has not emitted it yet must not borrow a previous turn's ID.
-  const livePlanningId = plannerActivityRunning
-    ? (state.planning?.status === "running" ? state.planning.planningId : recoveredPlanningId)
-    : undefined;
-  // Stale live rows outlive a dropped stream. Once this browser no longer owns
-  // a live turn, an unterminated call can only have been interrupted; never
-  // leave its spinner running forever while saved history is still loading.
-  const displayedLivePlannerItems = useMemo(() => plannerActivityRunning
-    ? livePlannerItems : settleInterruptedItems(livePlannerItems),
-    [plannerActivityRunning, livePlannerItems]);
-  // The history is also what tells the saved replay to skip the turn already
-  // rendered as the conversation header. A header-only conversation still has
-  // one persisted turn, so this must not short-circuit to an empty list or the
-  // replay renders the goal a second time.
-  const activeSavedPlannerOutput = useMemo(
-    () => activePlannerOutput(savedPlannerOutput, plannerEdits, { firstPlanningId: savedPlannerIds[0], planningIds: savedPlannerIds }),
-    [savedPlannerOutput, plannerEdits, savedPlannerIds],
-  );
-  const persistedTurnHistory = useMemo(() => plannerUserTurns(activeSavedPlannerOutput), [activeSavedPlannerOutput]);
-  // Only hide an optimistic turn when the transcript really replays that turn.
-  // A partial window that starts at a steer keeps the header out of history, so
-  // skipping its first row would drop the user's message instead of a duplicate.
-  const firstPersistedUserIsSteer = useMemo(() => firstPlannerUserIsSteer(activeSavedPlannerOutput), [activeSavedPlannerOutput]);
-  const historyStartsAtBeginning = useMemo(
-    () => plannerOutputStartsAtActiveGoal(activeSavedPlannerOutput, savedPlannerIds[0], plannerEdits),
-    [activeSavedPlannerOutput, savedPlannerIds, plannerEdits],
-  );
-  const skipFirstPersistedTurn = historyStartsAtBeginning && !firstPersistedUserIsSteer &&
-    skipsFirstPersistedTurn(persistedTurnHistory, plannerMessages[0]?.text);
-  const persistedUserTurns = useMemo(() => skipFirstPersistedTurn
-    ? persistedTurnHistory.slice(1) : persistedTurnHistory,
-    [persistedTurnHistory, skipFirstPersistedTurn]);
-  const remainingPersistedTurns = new Map<string, number>();
-  for (const text of persistedUserTurns) {
-    remainingPersistedTurns.set(text, (remainingPersistedTurns.get(text) ?? 0) + 1);
-  }
-  const effectiveRouteType = useMemo(() => {
-    if (routeType !== "undecided") return routeType;
-    return deduceRouteType(state);
-  }, [routeType, state.planType, state.graph, state.events, state.planning]);
-
-  const showRouteBadge = useMemo(() => {
-    return shouldShowRouteBadge({
-      initialPlanMode,
-      plannerStream,
-      state,
-      routeType,
-    });
-  }, [
-    initialPlanMode,
-    plannerStream?.initialPlanMode,
-    plannerStream?.stage,
-    state.events,
-    state.planning?.roles?.partition,
-    routeType,
-    state.planType,
-  ]);
-  const savedPlannerReady = savedPlannerIds.length > 0 && readySavedPlannerKey === savedPlannerKey;
-  // Appending a turn must not hide already-visible history while its first
-  // page loads. Readiness of the new turn still gates the live-to-saved handoff.
-  const extendsReadyPlannerHistory = !!readySavedPlannerKey && savedPlannerKey.startsWith(`${readySavedPlannerKey}:`);
-  const useSavedPlanner = savedPlannerIds.length > 0 &&
-    (!showLivePlanner || savedPlannerReady || extendsReadyPlannerHistory || Boolean(plannerStream.isContinuation));
-  // A failure (or a stop) leaves the live rows as the only complete record of
-  // the turn, so the durable replay must not replace them until the next turn.
-  const renderLivePlanner = showLivePlanner &&
-    (isPlanning || Boolean(failedLivePlanningId) || !savedPlannerReady);
-  // A saved transcript only replaces optimistic user turns while it actually
-  // renders user rows; hiding a message the transcript suppresses would lose it.
-  const savedPlannerShowsUserTurns = !isPlanning || backgroundReview || !!recoveredPlanningId
-    || Boolean(plannerStream.isContinuation);
-  const savedPlannerSteerIds = useMemo(() => planningOutputSteerIds(activeSavedPlannerOutput), [activeSavedPlannerOutput]);
-  // Planner steer IDs are UUIDs generated by this client and appear only as
-  // `msg-<uuid>` live rows. A normal continuation uses `msg-<timestamp>` (or
-  // `msg-initial-goal`), so the format proves visibility even when this browser
-  // did not create the local message (for example after a reload or in a
-  // second tab). Assuming every `msg-` row is a steer would hide that row's
-  // pending duplicate, but only by misclassifying ordinary turns.
-  const steerIdFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  const visiblePlannerSteerIds = useMemo(() => {
-    const ids = new Set<string>();
-    if (renderLivePlanner) for (const item of livePlannerItems) {
-      if (item.role !== "user" || !item.id.startsWith("msg-")) continue;
-      const steerId = item.id.slice(4);
-      if (steerIdFormat.test(steerId)) ids.add(steerId);
-    }
-    if (useSavedPlanner && savedPlannerShowsUserTurns) for (const id of savedPlannerSteerIds) ids.add(id);
-    return ids;
-  }, [renderLivePlanner, livePlannerItems, useSavedPlanner, savedPlannerShowsUserTurns, savedPlannerSteerIds]);
-  const pendingPlannerSteers = useMemo(() => plannerSteerRows(state.events, plannerMessages, {
-    planning: plannerActivityRunning, activePlanningId: livePlanningId, visibleIds: visiblePlannerSteerIds,
-    revertedIds: revertedPlannerSteerIds,
-  }), [state.events, plannerMessages, plannerActivityRunning, livePlanningId, visiblePlannerSteerIds, revertedPlannerSteerIds]);
-  // A new user turn or any live Planner token makes the committed result cards
-  // stale for the moment. Hide them until this turn settles, including while a
-  // detached stream is recovered from durable output.
-  const hidePlannerResultCards = isPlanning || !!recoveredPlanningId ||
-    plannerStream.stage === "planning" || plannerStream.plannerThinkingActive ||
-    Boolean(plannerStream.compacting);
+    failedPlanning,
+    transcriptRunId,
+    provisionalRunIdRef,
+    effectiveMessages,
+    revertedPlannerSteerIds,
+  });
   const [graphPane, setGraphPane] = useState({ collapsed: false, generation: 0 });
   // Scoped to the active conversation key so switching conversations resets
   // immediately without a stale render frame.
@@ -1324,771 +967,227 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
               return accepted;
             }} />
         ) : selectedNode && routeType === "graph" ? (
-          <div className="initial-query-view" data-transcript-budget-key={conversationViewKey}>
-            <div className="conversation-heading">
-              <div className="heading-title-col">
-                <h2 title={selectedNodeLabel}>{selectedNodeLabel}</h2>
-              </div>
-              {routeType === "graph" && (
-                <button
-                  type="button"
-                  className="back-to-query-btn"
-                  aria-label={t("返回规划对话")}
-                  title={t("返回规划对话")}
-                  onClick={() => { setSelected(""); setSelectedMergerId(""); }}
-                >
-                  <ArrowLeft size={16} />
-                </button>
-              )}
-            </div>
-
-            <div
-              className={`initial-query-scroll ${isConversationReady ? "conversation-ready" : "conversation-preparing"}`}
-              data-transcript-preparing={(!isConversationReady || initialFillPending) && !isUserScrolledUpRef.current ? "true" : undefined}
-              data-transcript-following={!isUnrunNode && !isUserScrolledUpRef.current ? "true" : undefined}
-              ref={chatScrollRef}
-              onScroll={handleChatScroll}
-              style={conversationRevealStyle}
-            >
-              <div className="chat-messages-stream">
-                <NodeTaskCard
-                  key={conversationViewKey}
-                  taskText={nodeTaskText}
-                  historyReady={!foregroundExecutionId || foregroundExecutionReady ||
-                    (showExecutionRecords && collapsedAttemptIds.has(foregroundExecutionId))}
-                  badgeText={isNodeMergerSelected || publicationMergerSelected ? t("Merger 系统提示词") : undefined}
-                  editing={editingTaskNode === selectedNode.id}
-                  draft={taskDraft}
-                  onDraftChange={setTaskDraft}
-                  onEdit={!isNodeMergerSelected && !publicationMergerSelected ? () => {
-                    onCancelEditMessage?.();
-                    setEditingTaskNode(selectedNode.id);
-                    setTaskDraft(selectedNode.task);
-                  } : undefined}
-                  onCancel={() => setEditingTaskNode("")}
-                  disabled={locked}
-                  onSave={(value) => {
-                    const first = attempts[0];
-                    if (!first) {
-                      void onUpdateUnstartedNodeTask(state.runId, selectedNode.id, selectedNode.task, value)
-                        .then(accepted => { if (accepted) setEditingTaskNode(""); });
-                      return;
-                    }
-                    if (state.approved) {
-                      if (first && onEditMessageSubmit) {
-                        const submitEdit = () => {
-                          void Promise.resolve(onEditMessageSubmit({
-                            id: `task-${selectedNode.id}`,
-                            role: "user",
-                            text: selectedNode.task,
-                            node: selectedNode.id,
-                            executionId: first.id,
-                            runId: state.runId,
-                          }, value)).then((accepted) => {
-                            if (accepted !== false) setEditingTaskNode("");
-                          });
-                        };
-                        if (selectedState?.status === "running" || attempts.some((attempt) => attempt.status === "running")) {
-                          onRequestConfirmation({
-                            title: t("节点正在执行"),
-                            message: t("保存会停止该节点正在执行的进程，并从会话开头以新的任务目标重新运行。"),
-                            confirmText: t("停止并修改"),
-                            danger: true,
-                            onConfirm: submitEdit,
-                          });
-                          return;
-                        }
-                        submitEdit();
-                        return;
-                      }
-                      return;
-                    }
-                    // An unapproved graph with prior executions must not reset their history.
-                    if (onEditMessageSubmit) {
-                      void Promise.resolve(onEditMessageSubmit({
-                        id: `task-${selectedNode.id}`, role: "user", text: selectedNode.task,
-                        node: selectedNode.id, executionId: first.id, runId: state.runId,
-                      }, value)).then(accepted => { if (accepted !== false) setEditingTaskNode(""); });
-                    }
-                  }}
-                />
-
-                {nodeTurns.map((turn, index) => {
-                  const isWaitingExecution = waitingForNodeExecution && index === nodeTurns.length - 1;
-
-                  return (
-                    <React.Fragment key={turn.id}>
-                      {turn.userMessage && (
-                        <div className={`chat-message-row user${turn.isInitial ? "" : " planner-follow-up"}`}>
-                          <EditableUserBubble
-                            text={turn.userMessage.text.replace(/^\[@[^\]]+\]\s*/, "").trim()}
-                            images={turn.userMessage.images}
-                            files={turn.userMessage.files}
-                            editing={editingMessage?.id === turn.userMessage.id}
-                            draft={editPrefillText ?? ""}
-                            onDraftChange={onEditPrefillTextChange ?? (() => { })}
-                            onEdit={onEditMessage && !completedMergerReadOnly && (selectedMerger || turn.userMessage.delivery !== "node_messaged")
-                              ? () => { setEditingTaskNode(""); onEditMessage(turn.userMessage!) }
-                              : undefined}
-                            onCancel={() => onCancelEditMessage?.()}
-                            onSend={(value) => onEditMessageSubmit ? onEditMessageSubmit(turn.userMessage!, value) : onSendMessage(value)}
-                            disabled={locked}
-                            versions={turn.userMessage.versions}
-                            currentVersionIndex={turn.userMessage.currentVersionIndex}
-                            onSwitchVersion={(idx) => onSwitchMessageVersion?.(turn.userMessage!, idx)}
-                          />
-                        </div>
-                      )}
-                      {turn.executions.map((exec) => {
-                        const isExpanded = !showExecutionRecords || isAttemptExpanded(exec, attempts.at(-1)?.id);
-                        const ownedSteers = executionSteers(exec, turn.steerMessages ?? []);
-                        const executionLiveSteers = liveSteers.filter(item => item.executionId === exec.id &&
-                          ownedSteers.some(steer => inlineSteerKey(steer) === item.key));
-                        const inlineSteerTexts = ownedSteers
-                          .map(steer => nodeInstructionText(steer.text))
-                          .filter(Boolean);
-                        const inlineSteerRequestIds = ownedSteers
-                          .map(steer => steer.steerRequestId)
-                          .filter((id): id is string => !!id);
-                        const inlineSteerAttachments: InlineSteerAttachment[] = ownedSteers
-                          .filter(steer => steer.steerRequestId || steer.images?.length || steer.files?.length)
-                          .map(steer => ({
-                            requestId: steer.steerRequestId,
-                            text: nodeInstructionText(steer.text),
-                            inlineSteerOrdinal: steer.inlineSteerOrdinal ?? 0,
-                            images: steer.images,
-                            files: steer.files,
-                          }))
-                          .filter(steer => Boolean(steer.requestId || steer.text));
-                        const fallbackSteers = fallbackSteersFor(exec, ownedSteers, executionLiveSteers, isExpanded);
-                        return (
-                          <React.Fragment key={exec.id}>
-                            <div
-                              className={`serial-execution-panel${showExecutionRecords ? " execution-record-panel" : ""}`}
-                            >
-                              {showExecutionRecords && (
-                                <ExecutionRecordHeader execution={exec} expanded={isExpanded} onToggle={(e) => {
-                                  const panel = e.currentTarget.closest<HTMLElement>(".serial-execution-panel");
-                                  handleToggleAttempt(exec, attempts, panel);
-                                }} />
-                              )}
-                              {/* A pending steer that predates the parsed transcript sits
-                                  under the execution header. Unread steers after it join the
-                                  conversation column so their turn rhythm matches the rest. */}
-                              {fallbackSteers.filter(item => item.position === "before").map(item => renderSteerBubble(item.steer))}
-                              {isExpanded && (
-                                <div style={{ display: "flex", flexDirection: "column" }}>
-                                  <ExecutionTranscript
-                                    runId={state.runId}
-                                    execution={exec}
-                                    endOffset={exec.historyEndOffset}
-                                    defer={deferOlderNodeAttempts && exec.outputBytes !== undefined && exec.id !== attempts.at(-1)?.id && exec.status !== "running" && !openedAttemptIds.has(exec.id)}
-                                    foregroundReady={isConversationReady && foregroundExecutionReady}
-                                    onUserResize={handleExpandableContentChange}
-                                    onInitialOutputReady={handleExecutionOutputReady}
-                                    onLoadingChange={handleExecutionLoadingChange}
-                                    onCompactingChange={handleAttemptCompacting}
-                                    inlineUserTurnTexts={inlineSteerTexts}
-                                    inlineUserTurnRequestIds={inlineSteerRequestIds}
-                                    liveSteers={executionLiveSteers}
-                                    inlineSteerAttachments={inlineSteerAttachments}
-                                    cardsCollapsed={effectiveCardsCollapsed}
-                                    cardsTransition={cardsTransition}
-                                    onEditUser={canEditInlineSteer && !exec.historyReadOnly ? handleEditInlineSteer : undefined}
-                                    onInlineUserTurnsChange={handleInlineUserTurns}
-                                  />
-                                </div>
-                              )}
-                            </div>
-                            {fallbackSteers.filter(item => item.position === "after").map(item => renderSteerBubble(item.steer))}
-                          </React.Fragment>
-                        );
-                      })}
-                      {turn.steerMessages
-                        ?.filter(steer => !turn.executions.some(exec => exec.id === steer.executionId))
-                        .map(renderSteerBubble)}
-                      {isWaitingExecution && (
-                        <div className={`serial-execution-panel${showExecutionRecords ? " execution-record-panel" : ""}`} aria-hidden="true">
-                          {showExecutionRecords && attempts.at(-1) && (
-                            <ExecutionRecordHeader execution={attempts.at(-1)!} expanded placeholder />
-                          )}
-                          <div style={{ display: "flex", flexDirection: "column" }}>
-                            <ExecutionTranscriptPlaceholder />
-                          </div>
-                        </div>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-
-                <WorkspaceDetailsPanel
-                  key={`${currentRunKey}:${selectedNode.id}`}
-                  open={detailsPanelOpen}
-                  onToggle={toggleDetailsPanel}
-                  showWorking={isSelectedNodeWorking}
-                  compacting={isSelectedNodeCompacting}
-                  workingLabel={nodeCompletionStatusText(activity, selectedNode.id) ?? publicationWorkingLabel}
-                  summaryAction={footerSummaryActions}
-                  scrollContainerRef={chatScrollRef}
-                  onBeforeToggle={handleWorkspaceDetailsBeforeToggle}
-                  onAfterToggle={handleWorkspaceDetailsAfterToggle}
-                >
-                  <p>Workspace: {execution?.worktree || config.repository || "preparing workspace…"}</p>
-                  <p>Session ID: {execution?.sessionId || "waiting for initialization…"}</p>
-                  <p>
-                    Commit:{" "}
-                    {execution
-                      ? `${shortCommit(execution.before, "not snapshotted")} → ${shortCommit(execution.after, execution.after === "" ? "direct modification (no snapshot)" : "pending")}`
-                      : "pending"}
-                  </p>
-                  <div className="session-details-row">
-                    <p>Start Time: {formatSessionStartTime(executionSession.startedAt ?? execution?.startedAt)}</p>
-                    <p>Time Took: <ExecutionTimeTookText execution={execution} priorDurationSeconds={executionSession.priorDurationSeconds} /></p>
-                  </div>
-                  <SessionTokenUsage usage={executionUsage} context={executionContext}
-                    modelInfo={snapshotModelInfo} showTokens={showExecutionTokenUsage} />
-                  {retryModelInfo && (
-                    <div className="session-details-row">
-                      <p>{t("重试时使用的模型：{0}", retryModelInfo.model)}</p>
-                      <p>{t("重试时使用的思维等级：{0}", retryModelInfo.thinkingLevel)}</p>
-                    </div>
-                  )}
-                </WorkspaceDetailsPanel>
-
-                {selectedState?.error && selectedState.status !== "paused" && (
-                  <NodeErrorPanel error={selectedState.error} />
-                )}
-              </div>
-            </div>
-            <button
-              ref={scrollBottomBtnRef}
-              type="button"
-              className="scroll-to-bottom-btn"
-              onClick={scrollToBottom}
-            >
-              <ArrowDown size={14} />
-              <span>{t("最新")}</span>
-            </button>
-            <motion.div
-              className="pane-bottom-chat"
-              initial={false}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 0.3, ease: [0.25, 0.1, 0.25, 1] }}
-            >
-              {followUpQueue && followUpQueue.length > 0 && (
-                <div className="followup-queue-banner">
-                  <div className="queue-info">
-                    <Clock size={12} />
-                    <span>{t("排队中 (")}{followUpQueue.length}): {followUpQueue[0].text.slice(0, 30)}...</span>
-                  </div>
-                  {onCancelFollowUp && (
-                    <button
-                      type="button"
-                      className="queue-cancel-btn"
-                      onClick={() => onCancelFollowUp(followUpQueue[0].id)}
-                    >
-                      {t("取消")}</button>
-                  )}
-                </div>
-              )}
-              <PromptBox
-                key={composerKey}
-                defaultValue={composerDrafts?.get(composerDraftKey) ?? ""}
-                onChange={handleComposerChange}
-                layoutId="conversation-composer"
-                repository={config?.repository}
-                runId={state.runId}
-                node={conversationNode}
-                isMerger={Boolean(selectedMerger)}
-                draftStore={composerDrafts}
-                draftKey={composerDraftKey}
-                onSubmit={handleSendMessageWithScroll}
-                placeholder={completedMergerReadOnly ? t("Merger 已完成") : isSelectedNodeWorking || selectedMergerRunning ? t("Steer...") : t("Type...")}
-                isExecuting={isSelectedNodeWorking}
-                isWorking={isSelectedNodeWorking}
-                onInterrupt={onInterrupt ? () => {
-                  restoreUncommittedSteerDrafts(conversationNode);
-                  const runningExecutionId = isMerger
-                    ? (selectedMergerRunning ? selectedMerger?.id : execution?.id)
-                    : attempts.find((item) => item.status === "running")?.id;
-                  onInterrupt(conversationNode, runningExecutionId, isMerger ? "merger" : "node");
-                } : undefined}
-                onWithdraw={withdrawMessages}
-                onContinue={continueSelectedAgent}
-                disabled={nodeComposerDisabled}
-              />
-            </motion.div>
-          </div>
+          <NodeConversationView
+            state={state}
+            config={config}
+            routeType={routeType}
+            currentRunKey={currentRunKey}
+            conversationViewKey={conversationViewKey}
+            selectedNode={selectedNode}
+            selectedState={selectedState}
+            selectedNodeLabel={selectedNodeLabel}
+            nodeTaskText={nodeTaskText}
+            conversationNode={conversationNode}
+            isNodeMergerSelected={isNodeMergerSelected}
+            publicationMergerSelected={publicationMergerSelected}
+            isMerger={isMerger}
+            selectedMerger={selectedMerger}
+            selectedMergerRunning={Boolean(selectedMergerRunning)}
+            completedMergerReadOnly={Boolean(completedMergerReadOnly)}
+            isUnrunNode={isUnrunNode}
+            attempts={attempts}
+            execution={execution}
+            executionSession={executionSession}
+            executionUsage={executionUsage}
+            executionContext={executionContext}
+            snapshotModelInfo={snapshotModelInfo}
+            showExecutionTokenUsage={showExecutionTokenUsage}
+            retryModelInfo={retryModelInfo}
+            nodeTurns={nodeTurns}
+            showExecutionRecords={showExecutionRecords}
+            waitingForNodeExecution={waitingForNodeExecution}
+            deferOlderNodeAttempts={deferOlderNodeAttempts}
+            foregroundExecutionId={foregroundExecutionId}
+            foregroundExecutionReady={foregroundExecutionReady}
+            collapsedAttemptIds={collapsedAttemptIds}
+            openedAttemptIds={openedAttemptIds}
+            isAttemptExpanded={isAttemptExpanded}
+            handleToggleAttempt={handleToggleAttempt}
+            isSelectedNodeWorking={isSelectedNodeWorking}
+            isSelectedNodeCompacting={isSelectedNodeCompacting}
+            activity={activity}
+            publicationWorkingLabel={publicationWorkingLabel}
+            footerSummaryActions={footerSummaryActions}
+            detailsPanelOpen={detailsPanelOpen}
+            toggleDetailsPanel={toggleDetailsPanel}
+            handleWorkspaceDetailsBeforeToggle={handleWorkspaceDetailsBeforeToggle}
+            handleWorkspaceDetailsAfterToggle={handleWorkspaceDetailsAfterToggle}
+            isConversationReady={isConversationReady}
+            initialFillPending={initialFillPending}
+            isUserScrolledUpRef={isUserScrolledUpRef}
+            chatScrollRef={chatScrollRef}
+            scrollBottomBtnRef={scrollBottomBtnRef}
+            handleChatScroll={handleChatScroll}
+            scrollToBottom={scrollToBottom}
+            conversationRevealStyle={conversationRevealStyle}
+            editingTaskNode={editingTaskNode}
+            setEditingTaskNode={setEditingTaskNode}
+            taskDraft={taskDraft}
+            setTaskDraft={setTaskDraft}
+            editingMessage={editingMessage}
+            editPrefillText={editPrefillText}
+            onEditPrefillTextChange={onEditPrefillTextChange}
+            onEditMessage={onEditMessage}
+            onCancelEditMessage={onCancelEditMessage}
+            onEditMessageSubmit={onEditMessageSubmit}
+            onSwitchMessageVersion={onSwitchMessageVersion}
+            onSendMessage={onSendMessage}
+            onUpdateUnstartedNodeTask={onUpdateUnstartedNodeTask}
+            onRequestConfirmation={onRequestConfirmation}
+            setSelected={setSelected}
+            setSelectedMergerId={setSelectedMergerId}
+            locked={locked}
+            executionSteers={executionSteers}
+            liveSteers={liveSteers}
+            fallbackSteersFor={fallbackSteersFor}
+            renderSteerBubble={renderSteerBubble}
+            handleExpandableContentChange={handleExpandableContentChange}
+            handleExecutionOutputReady={handleExecutionOutputReady}
+            handleExecutionLoadingChange={handleExecutionLoadingChange}
+            handleAttemptCompacting={handleAttemptCompacting}
+            effectiveCardsCollapsed={effectiveCardsCollapsed}
+            cardsTransition={cardsTransition}
+            canEditInlineSteer={canEditInlineSteer}
+            handleEditInlineSteer={handleEditInlineSteer}
+            handleInlineUserTurns={handleInlineUserTurns}
+            followUpQueue={followUpQueue}
+            onCancelFollowUp={onCancelFollowUp}
+            composerKey={composerKey}
+            composerDrafts={composerDrafts}
+            composerDraftKey={composerDraftKey}
+            handleComposerChange={handleComposerChange}
+            handleSendMessageWithScroll={handleSendMessageWithScroll}
+            onInterrupt={onInterrupt}
+            restoreUncommittedSteerDrafts={restoreUncommittedSteerDrafts}
+            withdrawMessages={withdrawMessages}
+            continueSelectedAgent={continueSelectedAgent}
+            nodeComposerDisabled={nodeComposerDisabled}
+          />
         ) : (
-          <div className="initial-query-view" data-transcript-budget-key={conversationViewKey}>
-            <div
-              className={`initial-query-scroll ${isConversationReady ? "conversation-ready" : "conversation-preparing"}`}
-              data-transcript-preparing={(!isConversationReady || initialFillPending) && !isUserScrolledUpRef.current ? "true" : undefined}
-              data-transcript-following={!isUnrunNode && !isUserScrolledUpRef.current ? "true" : undefined}
-              ref={chatScrollRef}
-              onScroll={handleChatScroll}
-              style={conversationRevealStyle}
-            >
-              <div className="chat-messages-stream">
-                {routeType === "serial" ? (
-                  <div className="serial-turns-container" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                    {serialTurns.map((turn, index) => {
-                      const isWaitingExecution =
-                        turn.executions.length === 0 && !turn.userMessage.executionId && turn.userMessage.delivery !== "steered" &&
-                        index === serialTurns.length - 1 &&
-                        (isSerialWorking || isMainViewWorking || (pendingRequest && !turn.userMessage.delivery));
-
-                      return (
-                        <React.Fragment key={turn.id}>
-                          {turn.userMessage && (
-                            <motion.div
-                              className={`chat-message-row user${turn.isInitial ? "" : " planner-follow-up"}`}
-                              initial={isConversationReady && isPlanning && turn.isInitial ? { opacity: 0 } : false}
-                              animate={{ opacity: 1, y: 0, scale: 1 }}
-                              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-                            >
-                              <EditableUserBubble
-                                text={turn.userMessage.text.trim()}
-                                images={turn.userMessage.images}
-                                files={turn.userMessage.files}
-                                editing={editingMessage?.id === turn.userMessage.id}
-                                draft={editPrefillText ?? ""}
-                                onDraftChange={onEditPrefillTextChange ?? (() => { })}
-                                onEdit={onEditMessage && turn.userMessage.delivery !== "node_messaged" ? () => onEditMessage(turn.userMessage!) : undefined}
-                                onCancel={() => onCancelEditMessage?.()}
-                                onSend={(value) => onEditMessageSubmit ? onEditMessageSubmit(turn.userMessage!, value) : onSendMessage(value)}
-                                disabled={locked && !isPlanning}
-                                versions={turn.userMessage.versions}
-                                currentVersionIndex={turn.userMessage.currentVersionIndex}
-                                onSwitchVersion={(idx) => onSwitchMessageVersion?.(turn.userMessage!, idx)}
-                              />
-                            </motion.div>
-                          )}
-                          {turn.steerMessages
-                            ?.filter(steer => !turn.executions.some(exec => exec.id === steer.executionId))
-                            .map(renderSteerBubble)}
-
-                          {turn.isInitial && showRouteBadge && (
-                            <motion.div
-                              className="route-decision-pill serial"
-                              initial={isConversationReady && isPlanning ? { opacity: 0, scale: 0.96 } : false}
-                              animate={{ opacity: 1, scale: 1 }}
-                              transition={{ duration: isPlanning ? 0.25 : 0, ease: "easeOut" }}
-                            >
-                              <Compass size={13} />
-                              <span>{t("任务路线决策：单节点执行")}</span>
-                            </motion.div>
-                          )}
-
-                          {turn.executions.map((exec) => {
-                            const ownedSteers = executionSteers(exec, turn.steerMessages ?? []);
-                            const executionLiveSteers = liveSteers.filter(item => item.executionId === exec.id &&
-                              ownedSteers.some(steer => inlineSteerKey(steer) === item.key));
-                            const inlineSteerTexts = ownedSteers
-                              .map(steer => nodeInstructionText(steer.text))
-                              .filter(Boolean);
-                            const inlineSteerRequestIds = ownedSteers
-                              .map(steer => steer.steerRequestId)
-                              .filter((id): id is string => !!id);
-                            const inlineSteerAttachments: InlineSteerAttachment[] = ownedSteers
-                              .filter(steer => steer.steerRequestId || steer.images?.length || steer.files?.length)
-                              .map(steer => ({
-                                requestId: steer.steerRequestId,
-                                text: nodeInstructionText(steer.text),
-                                inlineSteerOrdinal: steer.inlineSteerOrdinal ?? 0,
-                                images: steer.images,
-                                files: steer.files,
-                              }))
-                              .filter(steer => Boolean(steer.requestId || steer.text));
-                            const fallbackSteers = fallbackSteersFor(exec, ownedSteers, executionLiveSteers, true);
-                            return (
-                              <React.Fragment key={exec.id}>
-                                {/* Pending steers share the conversation column so they keep the
-                                    same 40px/20px rhythm as follow-up turns, whether they are
-                                    waiting above or below the transcript they steer. */}
-                                {fallbackSteers.filter(item => item.position === "before").map(item => renderSteerBubble(item.steer))}
-                                <div className="serial-execution-panel">
-                                  <div className="serial-execution-body">
-                                    <ExecutionTranscript
-                                      key={exec.id}
-                                      runId={state.runId}
-                                      execution={exec}
-                                      endOffset={exec.historyEndOffset}
-                                      defer={deferOlderSerialExecutions && exec.outputBytes !== undefined && exec.id !== serialExecutions.at(-1)?.id && exec.status !== "running"}
-                                      foregroundReady={isConversationReady && foregroundExecutionReady}
-                                      onUserResize={handleExpandableContentChange}
-                                      onInitialOutputReady={handleExecutionOutputReady}
-                                      onLoadingChange={handleExecutionLoadingChange}
-                                      onCompactingChange={handleAttemptCompacting}
-                                      inlineUserTurnTexts={inlineSteerTexts}
-                                      inlineUserTurnRequestIds={inlineSteerRequestIds}
-                                      liveSteers={executionLiveSteers}
-                                      inlineSteerAttachments={inlineSteerAttachments}
-                                      cardsCollapsed={effectiveCardsCollapsed}
-                                      cardsTransition={cardsTransition}
-                                      onEditUser={canEditInlineSteer && !exec.historyReadOnly ? handleEditInlineSteer : undefined}
-                                      onInlineUserTurnsChange={handleInlineUserTurns}
-                                    />
-                                  </div>
-                                </div>
-                                {fallbackSteers.filter(item => item.position === "after").map(item => renderSteerBubble(item.steer))}
-                              </React.Fragment>
-                            );
-                          })}
-                          {isWaitingExecution && (
-                            <div className="serial-execution-panel" aria-hidden="true">
-                              <div className="serial-execution-body">
-                                <ExecutionTranscriptPlaceholder />
-                              </div>
-                            </div>
-                          )}
-                        </React.Fragment>
-                      );
-                    })}
-
-                    <WorkspaceDetailsPanel
-                      key={`${currentRunKey}:serial`}
-                      open={detailsPanelOpen}
-                      onToggle={toggleDetailsPanel}
-                      label={t("会话信息")}
-                      showWorking={isMainViewWorking}
-                      compacting={isMainViewWorking && !!serialExecution?.id && !!compactingAttempts[serialExecution.id]}
-                      workingLabel={nodeCompletionStatusText(activity, serialNode?.id) ?? publicationWorkingLabel}
-                      summaryAction={footerSummaryActions}
-                      scrollContainerRef={chatScrollRef}
-                      onBeforeToggle={handleWorkspaceDetailsBeforeToggle}
-                      onAfterToggle={handleWorkspaceDetailsAfterToggle}
-                    >
-                      <div className="session-details-row">
-                        <p>Start Time: {formatSessionStartTime(serialSession.startedAt ?? serialExecution?.startedAt)}</p>
-                        <p>Time Took: <ExecutionTimeTookText execution={serialExecution} priorDurationSeconds={serialSession.priorDurationSeconds} /></p>
-                      </div>
-                      <SessionTokenUsage usage={serialUsage} context={serialContext}
-                        modelInfo={serialModelInfo} showTokens={showSerialTokenUsage} />
-                      {serialRetryModelInfo && (
-                        <div className="session-details-row">
-                          <p>{t("重试时使用的模型：{0}", serialRetryModelInfo.model)}</p>
-                          <p>{t("重试时使用的思维等级：{0}", serialRetryModelInfo.thinkingLevel)}</p>
-                        </div>
-                      )}
-                    </WorkspaceDetailsPanel>
-
-                    {serialNodeState?.error && serialNodeState.status !== "paused" && (
-                      <div ref={planningFailure ? undefined : failureNoticeRef}>
-                        <NodeErrorPanel error={serialNodeState.error} />
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <>
-                    {plannerMessages.length > 0 && (
-                      <div
-                        key={plannerMessages[0].id}
-                        className={`chat-message-row ${plannerMessages[0].role}`}
-                      >
-                        {plannerMessages[0].role === "user" ? (
-                          <EditableUserBubble
-                            text={plannerMessages[0].text.trim()}
-                            images={plannerMessages[0].images}
-                            files={plannerMessages[0].files}
-                            editing={editingMessage?.id === plannerMessages[0].id}
-                            draft={editPrefillText ?? ""}
-                            onDraftChange={onEditPrefillTextChange ?? (() => { })}
-                            onEdit={onEditMessage ? () => onEditMessage(plannerMessages[0]) : undefined}
-                            onCancel={() => onCancelEditMessage?.()}
-                            onSend={(value) => onEditMessageSubmit ? onEditMessageSubmit(plannerMessages[0], value) : onSendMessage(value)}
-                            disabled={locked && !isPlanning}
-                            versions={plannerMessages[0].versions}
-                            currentVersionIndex={plannerMessages[0].currentVersionIndex}
-                            onSwitchVersion={(idx) => onSwitchMessageVersion?.(plannerMessages[0], idx)}
-                          />
-                        ) : (
-                          <div className={`chat-bubble-${plannerMessages[0].role} chat-message-${plannerMessages[0].role}`}>
-                            <MarkdownRenderer content={plannerMessages[0].text} />
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* 任务路线决策结果或评估中加载状态 */}
-                    {(showRouteBadge && (isPlanning || effectiveRouteType !== "undecided")) && (
-                      <motion.div
-                        className={`route-decision-pill ${effectiveRouteType}`}
-                        initial={isConversationReady && isPlanning ? { opacity: 0, scale: 0.96, y: 10 } : false}
-                        animate={{ opacity: 1, scale: 1, y: 0 }}
-                        transition={{ duration: isPlanning ? 0.42 : 0, ease: [0.16, 1, 0.3, 1] }}
-                      >
-                        {effectiveRouteType === "undecided" ? (
-                          <>
-                            <Loader2 size={13} className="spin" />
-                            <span>{t("正在评估任务路线决策...")}</span>
-                          </>
-                        ) : (
-                          <>
-                            <Compass size={13} />
-                            <span>{t("任务路线决策：多节点依赖拓扑图架构")}</span>
-                          </>
-                        )}
-                      </motion.div>
-                    )}
-
-                    {/* 历史保存的规划活动记录（如重新加载或未被活动流完全覆盖时） */}
-                    {savedPlannerIds.length > 0 && (
-                      <div
-                        data-transcript-staged={!useSavedPlanner ? "true" : undefined}
-                        aria-hidden={!useSavedPlanner || undefined}
-                        style={!useSavedPlanner ? { position: "absolute", left: 0, right: 0, top: 0, height: 0, overflow: "hidden", visibility: "hidden", pointerEvents: "none" } : undefined}
-                      >
-                        <PlanningActivity
-                          runId={transcriptRunId}
-                          planningIds={savedPlannerIds}
-                          showUserTurns={savedPlannerShowsUserTurns}
-                          skipFirstUser={plannerMessages.length > 0 && skipFirstPersistedTurn}
-                          running={plannerActivityRunning}
-                          livePlanningId={livePlanningId}
-                          dividerSources={reviewPlannerIds}
-                          sourceUserFallbacks={plannerSourceFallbacks}
-                          rowHeights={plannerRowHeightsRef.current}
-                          restoreAnchor={conversationScrollStateRef.current.get(conversationViewKey)?.anchor}
-                          onRestoreScroll={updatePlannerRestoredScroll}
-                          onCompactingChange={setPlannerHistoryCompacting}
-                          onLoadingChange={setPlannerHistoryLoading}
-                          onReady={() => {
-                            setReadySavedPlannerKey(savedPlannerKey);
-                            setReadySavedPlannerViewKey(savedPlannerViewKey);
-                          }}
-                          onOutputChange={(text) => setSavedPlannerRecord(previous =>
-                            previous.key === savedPlannerKey && previous.text === text ? previous : { key: savedPlannerKey, text })}
-                          onUserResize={handleExpandableContentChange}
-                          cardsCollapsed={effectiveCardsCollapsed}
-                          cardsTransition={useSavedPlanner ? cardsTransition : "idle"}
-                          staged={!useSavedPlanner}
-                          edits={plannerEdits}
-                          onEditUser={onEditMessageSubmit ? (text, replacement, _offset, images, piMessageTimestamp) =>
-                            onEditMessageSubmit({
-                              id: `planner-history-${piMessageTimestamp ?? text}`, role: "user", parentId: null,
-                              text, images, piMessageTimestamp, runId: state.runId
-                            }, replacement) : undefined}
-                        />
-                      </div>
-                    )}
-
-                    {/* 保留当前对话中的跟进消息；实时流已有同一消息时不重复渲染。 */}
-                    {plannerMessages.slice(1).filter((msg) => {
-                      if (msg.plannerSteerId) return false; // Rendered in the pending area or its exact Pi turn.
-                      if (useSavedPlanner && savedPlannerShowsUserTurns && plannerMessageSources.has(msg.id)) return false;
-                      if (msg.node && msg.node !== "planner") return false;
-                      if (renderLivePlanner && plannerStream.items?.some((item: TranscriptItem) =>
-                        item.role === "user" && item.id === msg.id)) return false;
-                      // Keep an acknowledged steer visible across navigation
-                      // until its turn actually appears in JSONL (start or end).
-                      if (useSavedPlanner && savedPlannerShowsUserTurns) {
-                        const text = msg.text.trim();
-                        const count = remainingPersistedTurns.get(text) ?? 0;
-                        if (count > 0) {
-                          remainingPersistedTurns.set(text, count - 1);
-                          return false;
-                        }
-                      }
-                      return true;
-                    }).map((msg) => (
-                      <AnimatedUserTurn id={msg.id} animateAppear={msg.animateAppear}
-                        className="chat-message-row user planner-follow-up" key={msg.id}>
-                        <EditableUserBubble
-                          text={msg.text.trim()}
-                          images={msg.images}
-                          files={msg.files}
-                          editing={editingMessage?.id === msg.id}
-                          draft={editPrefillText ?? ""}
-                          onDraftChange={onEditPrefillTextChange ?? (() => { })}
-                          onEdit={onEditMessage ? () => onEditMessage(msg) : undefined}
-                          onCancel={() => onCancelEditMessage?.()}
-                          onSend={(value) => onEditMessageSubmit ? onEditMessageSubmit(msg, value) : onSendMessage(value)}
-                          disabled={locked && !isPlanning}
-                          versions={msg.versions}
-                          currentVersionIndex={msg.currentVersionIndex}
-                          onSwitchVersion={(idx) => onSwitchMessageVersion?.(msg, idx)}
-                        />
-                      </AnimatedUserTurn>
-                    ))}
-
-                    {/* Planner 顺序流式记录：严格按实际发生时序呈现用户追加消息、工具调用、思维链与输出文字 */}
-                    {renderLivePlanner && livePlannerItems.length > 0 ? (
-                      <PlannerTranscript items={displayedLivePlannerItems} isPlanning={isPlanning} locked={locked}
-                        cardsCollapsed={effectiveCardsCollapsed}
-                        cardsTransition={cardsTransition}
-                        editingMessage={editingMessage} draft={editPrefillText ?? ""}
-                        onDraftChange={onEditPrefillTextChange ?? (() => { })} onEditMessage={onEditMessage}
-                        onCancelEdit={onCancelEditMessage} onEditSubmit={onEditMessageSubmit}
-                        onSendMessage={onSendMessage} onUserResize={handleExpandableContentChange} />
-                    ) : (
-                      renderLivePlanner && (plannerStream.plannerThinking || plannerStream.plannerText) && (
-                        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                          {plannerStream.plannerThinking && (
-                            effectiveCardsCollapsed ? (
-                              <ActivitySummaryRow
-                                item={{
-                                  id: "summary_live_planner_thinking",
-                                  type: "activity_summary",
-                                  role: "assistant",
-                                  status: isPlanning && plannerStream.plannerThinkingActive ? "running" : "success",
-                                  summaryOpen: isPlanning,
-                                  summaryItems: [{
-                                    id: "live_planner_thinking",
-                                    type: "thinking",
-                                    role: "assistant",
-                                    content: plannerStream.plannerThinking,
-                                    status: isPlanning && plannerStream.plannerThinkingActive ? "running" : "success",
-                                  }],
-                                }}
-                                transitionPhase={cardsTransition}
-                                defaultThinkingExpanded={true}
-                                onExpandedChange={handleExpandableContentChange}
-                                onChildResize={handleExpandableContentChange}
-                              />
-                            ) : (
-                              <ThinkingCard
-                                item={{
-                                  id: "live_planner_thinking",
-                                  type: "thinking",
-                                  role: "assistant",
-                                  content: plannerStream.plannerThinking,
-                                  status: isPlanning && plannerStream.plannerThinkingActive ? "running" : "success",
-                                }}
-                                isStreaming={isPlanning && plannerStream.plannerThinkingActive}
-                                title="Chain of Thought"
-                                defaultExpanded={true}
-                                autoExpandWhileStreaming={true}
-                                animateAppear={false}
-                                onExpandedChange={handleExpandableContentChange}
-                              />
-                            )
-                          )}
-                          {plannerStream.plannerText && (
-                            <div className="chat-message-row assistant">
-                              <div className="chat-bubble-assistant chat-message-assistant">
-                                <StreamingAssistantBubble content={plannerStream.plannerText} isStreaming={isPlanning} />
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )
-                    )}
-                    {pendingPlannerSteers.length > 0 && <div className="planner-steer-list" aria-label={t("Planner 待处理消息")} aria-live="polite">
-                      {pendingPlannerSteers.map(row => {
-                        markUserTurnPresented(`msg-${row.id}`);
-                        return <div className={`planner-steer-entry ${row.status}`} key={row.id}>
-                            <div className="chat-message-row user planner-steer-message">
-                              <EditableUserBubble text={row.message.text.trim()} images={row.message.images} files={row.message.files}
-                                editing={false} draft="" onDraftChange={() => {}} onCancel={() => {}} onSend={() => false} />
-                            </div>
-                          <div className="planner-steer-state"><span>{plannerSteerLabel(row)}</span>
-                            {["submitted", "queued", "accepted"].includes(row.status) && <> · {steerShortcutHint()}</>}
-                          </div>
-                        </div>;
-                      })}
-                    </div>}
-                  </>
-                )}
-                {showPlannerDetails && (
-                  <WorkspaceDetailsPanel
-                    key={`${currentRunKey}:planner`}
-                    open={detailsPanelOpen}
-                    onToggle={toggleDetailsPanel}
-                    label={t("规划会话信息")}
-                    showWorking={isMainViewWorking}
-                    compacting={isMainViewCompacting}
-                    workingLabel={publicationWorkingLabel}
-                    summaryAction={footerSummaryActions}
-                    scrollContainerRef={chatScrollRef}
-                    onBeforeToggle={handleWorkspaceDetailsBeforeToggle}
-                    onAfterToggle={handleWorkspaceDetailsAfterToggle}
-                  >
-                    <PlannerSessionDetails state={state} failedPlanning={failedPlanning} config={config}
-                      envOverrides={envOverrides} isPlanning={isPlanning} startedAt={plannerStream?.startedAt}
-                      plannerTurnHistory={plannerTurnHistory} />
-                  </WorkspaceDetailsPanel>
-                )}
-              </div>
-
-              {/* 规划失败提示 */}
-              {planningFailure && (
-                <div ref={failureNoticeRef} className="planning-error-notice">
-                  <AlertCircle size={14} />
-                  <span>{t("规划未通过：")}{localizeError(planningFailure)}</span>
-                </div>
-              )}
-
-              {showExecutionOverview && routeType === "graph" && (state.graph.nodes.length > 0 || hasCompletedPublication) && (
-                <div className={`planner-result-cards${hidePlannerResultCards ? " is-hidden" : ""}`}
-                  aria-hidden={hidePlannerResultCards || undefined}
-                  inert={hidePlannerResultCards ? true : undefined}>
-                  <div className="planner-result-cards-inner">
-                    <ExecutionOverview state={state} completed={completed} publicationWorking={publicationWorking}
-                      hasCompletedPublication={hasCompletedPublication} repository={config?.repository || repoInfo?.path}
-                      onSelectNode={id => { setSelected(id); setSelectedMergerId(""); }} />
-                  </div>
-                </div>
-              )}
-            </div>
-            <button
-              ref={scrollBottomBtnRef}
-              type="button"
-              className="scroll-to-bottom-btn"
-              onClick={scrollToBottom}
-            >
-              <ArrowDown size={14} />
-              <span>{t("最新")}</span>
-            </button>
-            <motion.div
-              className="pane-bottom-chat"
-              initial={false}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.48, ease: [0.16, 1, 0.3, 1] }}
-            >
-              {followUpQueue && followUpQueue.length > 0 && (
-                <div className="followup-queue-banner">
-                  <div className="queue-info">
-                    <Clock size={12} />
-                    <span>{t("排队中 (")}{followUpQueue.length}): {followUpQueue[0].text.slice(0, 30)}...</span>
-                  </div>
-                  {onCancelFollowUp && (
-                    <button
-                      type="button"
-                      className="queue-cancel-btn"
-                      onClick={() => onCancelFollowUp(followUpQueue[0].id)}
-                    >
-                      {t("取消")}</button>
-                  )}
-                </div>
-              )}
-              <PromptBox
-                key={composerKey}
-                defaultValue={composerDrafts?.get(composerDraftKey) ?? ""}
-                onChange={handleComposerChange}
-                layoutId="conversation-composer"
-                repository={config?.repository}
-                runId={state.runId}
-                node={isSerialExecution ? state.graph.nodes[0]?.id : undefined}
-                conversationModel
-                planMode={effectiveRouteType === "serial" ? "serial" : effectiveRouteType === "graph" ? "graph" : undefined}
-                draftStore={composerDrafts}
-                draftKey={composerDraftKey}
-                onSubmit={handleSendMessageWithScroll}
-                placeholder={isMainViewWorking ? t("Steer...") : t("Type...")}
-                isExecuting={isMainViewWorking}
-                isWorking={isMainViewWorking}
-                onInterrupt={onInterrupt ? () => { restoreUncommittedSteerDrafts(); onInterrupt(); } : undefined}
-                onWithdraw={withdrawMessages}
-                onContinue={isSerialExecution && serialNode && canContinueNode(serialNodeState) ? () => continueNode(serialNode.id)
-                  : routeType === "graph" && canRetryPublication ? retryPublication
-                    : routeType === "graph" && !isMainViewWorking && (failedPlanning ?? state.planning)?.status === "failed" &&
-                    (failedPlanning ?? state.planning)?.planType === "graph" && (failedPlanning ?? state.planning)?.runId === state.runId
-                    ? onContinuePlanner : undefined}
-                disabled={mainComposerDisabled}
-              />
-            </motion.div>
-          </div>
+          <MainConversationView
+            state={state}
+            config={config}
+            repoInfo={repoInfo}
+            envOverrides={envOverrides}
+            routeType={routeType}
+            effectiveRouteType={effectiveRouteType}
+            currentRunKey={currentRunKey}
+            conversationViewKey={conversationViewKey}
+            transcriptRunId={transcriptRunId}
+            isPlanning={isPlanning}
+            plannerStream={plannerStream}
+            failedPlanning={failedPlanning}
+            isUnrunNode={isUnrunNode}
+            isConversationReady={isConversationReady}
+            initialFillPending={initialFillPending}
+            isUserScrolledUpRef={isUserScrolledUpRef}
+            chatScrollRef={chatScrollRef}
+            scrollBottomBtnRef={scrollBottomBtnRef}
+            failureNoticeRef={failureNoticeRef}
+            handleChatScroll={handleChatScroll}
+            scrollToBottom={scrollToBottom}
+            conversationRevealStyle={conversationRevealStyle}
+            serialTurns={serialTurns}
+            serialExecutions={serialExecutions}
+            serialNode={serialNode}
+            serialNodeState={serialNodeState}
+            serialExecution={serialExecution}
+            serialSession={serialSession}
+            serialUsage={serialUsage}
+            serialContext={serialContext}
+            serialModelInfo={serialModelInfo}
+            showSerialTokenUsage={showSerialTokenUsage}
+            serialRetryModelInfo={serialRetryModelInfo}
+            deferOlderSerialExecutions={deferOlderSerialExecutions}
+            isSerialExecution={isSerialExecution}
+            isSerialWorking={isSerialWorking}
+            isMainViewWorking={isMainViewWorking}
+            isMainViewCompacting={isMainViewCompacting}
+            pendingRequest={pendingRequest}
+            compactingAttempts={compactingAttempts}
+            activity={activity}
+            publicationWorking={publicationWorking}
+            publicationWorkingLabel={publicationWorkingLabel}
+            hasCompletedPublication={hasCompletedPublication}
+            completed={completed}
+            footerSummaryActions={footerSummaryActions}
+            detailsPanelOpen={detailsPanelOpen}
+            toggleDetailsPanel={toggleDetailsPanel}
+            handleWorkspaceDetailsBeforeToggle={handleWorkspaceDetailsBeforeToggle}
+            handleWorkspaceDetailsAfterToggle={handleWorkspaceDetailsAfterToggle}
+            foregroundExecutionReady={foregroundExecutionReady}
+            executionSteers={executionSteers}
+            liveSteers={liveSteers}
+            fallbackSteersFor={fallbackSteersFor}
+            renderSteerBubble={renderSteerBubble}
+            handleExpandableContentChange={handleExpandableContentChange}
+            handleExecutionOutputReady={handleExecutionOutputReady}
+            handleExecutionLoadingChange={handleExecutionLoadingChange}
+            handleAttemptCompacting={handleAttemptCompacting}
+            effectiveCardsCollapsed={effectiveCardsCollapsed}
+            cardsTransition={cardsTransition}
+            canEditInlineSteer={canEditInlineSteer}
+            handleEditInlineSteer={handleEditInlineSteer}
+            handleInlineUserTurns={handleInlineUserTurns}
+            plannerMessages={plannerMessages}
+            savedPlannerIds={savedPlannerIds}
+            savedPlannerKey={savedPlannerKey}
+            savedPlannerViewKey={savedPlannerViewKey}
+            useSavedPlanner={useSavedPlanner}
+            savedPlannerShowsUserTurns={savedPlannerShowsUserTurns}
+            skipFirstPersistedTurn={skipFirstPersistedTurn}
+            plannerActivityRunning={plannerActivityRunning}
+            livePlanningId={livePlanningId}
+            reviewPlannerIds={reviewPlannerIds}
+            plannerSourceFallbacks={plannerSourceFallbacks}
+            plannerMessageSources={plannerMessageSources}
+            plannerRowHeightsRef={plannerRowHeightsRef}
+            conversationScrollStateRef={conversationScrollStateRef}
+            updatePlannerRestoredScroll={updatePlannerRestoredScroll}
+            setPlannerHistoryCompacting={setPlannerHistoryCompacting}
+            setPlannerHistoryLoading={setPlannerHistoryLoading}
+            setReadySavedPlannerKey={setReadySavedPlannerKey}
+            setReadySavedPlannerViewKey={setReadySavedPlannerViewKey}
+            setSavedPlannerRecord={setSavedPlannerRecord}
+            plannerEdits={plannerEdits}
+            remainingPersistedTurns={remainingPersistedTurns}
+            renderLivePlanner={renderLivePlanner}
+            livePlannerItems={livePlannerItems}
+            displayedLivePlannerItems={displayedLivePlannerItems}
+            pendingPlannerSteers={pendingPlannerSteers}
+            showPlannerDetails={showPlannerDetails}
+            plannerTurnHistory={plannerTurnHistory}
+            planningFailure={planningFailure}
+            showExecutionOverview={showExecutionOverview}
+            hidePlannerResultCards={hidePlannerResultCards}
+            setSelected={setSelected}
+            setSelectedMergerId={setSelectedMergerId}
+            editingMessage={editingMessage}
+            editPrefillText={editPrefillText}
+            onEditPrefillTextChange={onEditPrefillTextChange}
+            onEditMessage={onEditMessage}
+            onCancelEditMessage={onCancelEditMessage}
+            onEditMessageSubmit={onEditMessageSubmit}
+            onSwitchMessageVersion={onSwitchMessageVersion}
+            onSendMessage={onSendMessage}
+            locked={locked}
+            followUpQueue={followUpQueue}
+            onCancelFollowUp={onCancelFollowUp}
+            composerKey={composerKey}
+            composerDrafts={composerDrafts}
+            composerDraftKey={composerDraftKey}
+            handleComposerChange={handleComposerChange}
+            handleSendMessageWithScroll={handleSendMessageWithScroll}
+            onInterrupt={onInterrupt}
+            restoreUncommittedSteerDrafts={restoreUncommittedSteerDrafts}
+            withdrawMessages={withdrawMessages}
+            canContinueNode={canContinueNode}
+            continueNode={continueNode}
+            canRetryPublication={canRetryPublication}
+            retryPublication={retryPublication}
+            onContinuePlanner={onContinuePlanner}
+            mainComposerDisabled={mainComposerDisabled}
+          />
         )}
       </div>
 

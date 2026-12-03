@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Catch leftover conflict markers in self-committed or stacked bound merge resolutions by inspecting `rev-list --merges` fallback commits and scoping marker checks to merge input paths so unrelated fixture files are not falsely rejected (`backend/src/graph_merge.rs`).
+- Close run-switch TOCTOU races in `interrupt_steer`, `interrupt_steer_planner`, `steer_planner`, `stop_planner`, and `approve` (including after waiting on the source repository lock) by re-verifying `runtime.state.run_id` under the runtime lock (`backend/src/server/controls.rs`).
+- Clear unstarted node task edit mode synchronously inside the accepted snapshot commit to prevent stale edit state in React StrictMode, and track prompt expansion via `isExpandedRef` so rapid submit-collapse / rejection-reexpand cycles never read stale closure state (`src/App.tsx`, `src/components/views/GraphWorkbench.tsx`, `src/components/ui/chatgpt-prompt-input.tsx`).
+- Fix `--lib workspace_view::tests` filter in `docs/development/testing.md` and stabilize responsive sidebar width polling in `scripts/responsive-layout.test.mjs`.
+
+### Changed
+
+- Remove retired route-decision badge (`shouldShowRouteBadge`, `.route-decision-pill`, `initialPlanMode`) and `route_task` partitioner leftovers across frontend views, styles, tokens, i18n, and tests (`src/services/executionRoute.ts`, `src/services/plannerStream.ts`, `src/hooks/usePlannerLifecycle.ts`, `src/components/ToolCallCard.tsx`, `src/services/activitySummary.ts`, `src/components/views/GraphWorkbench.tsx`, `src/tokens.css`, `src/i18n/en.ts`).
+- Modularize large frontend files into cohesive submodules with unchanged behavior and add vendor chunk splits (`ui-vendor`, `markdown-sanitize`) in `vite.config.ts`: split `src/styles.css`, `src/styles-workbench.css`, and `src/styles-planning.css` into feature stylesheets under `src/styles/`; split `src/components/ActivitySummaryRow.tsx` into `src/components/activity-summary/`; split `src/components/ui/chatgpt-prompt-input.tsx` into `src/components/ui/prompt-input/`; and extract node/planner state hooks and conversation views from `src/components/views/GraphWorkbench.tsx` into `src/components/views/workbench/`.
+
 ## [2.1.0] - 2026-12-03
 
 ### Changed

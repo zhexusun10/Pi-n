@@ -256,7 +256,6 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
         : [newMessage]);
       setPlannerStream({
         runId: provisionalRunId,
-        initialPlanMode: effectiveMode,
         stage: effectiveMode === "graph" ? "planning" : "idle",
         items: [], plannerMessageStart: 0, representedPlanningIds: [], isContinuation: false,
         startedAt: Date.now(), plannerThinking: "", plannerThinkingActive: false, plannerText: "", tools: [], compacting: false,

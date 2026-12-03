@@ -457,7 +457,8 @@ test("Markdown tables keep inline code unboxed without changing prose or fenced 
         assert.equal(cell.font, appearance.prose.font, "keep code in the shared monospace font");
       }
       assert.notEqual(appearance.prose.background, "rgba(0, 0, 0, 0)", "prose inline code keeps its styling");
-      assert.notEqual(appearance.prose.border, "0px");
+      assert.notEqual(appearance.prose.padding, "0px", "prose inline code keeps its chip padding");
+      assert.notEqual(appearance.prose.radius, "0px", "prose inline code keeps its chip radius");
       assert.equal(appearance.blockText, "P6_006_v1\n");
       assert.equal(await page.locator(".code-copy-btn").count(), 1, "fenced code keeps its copy control");
     }
@@ -3715,7 +3716,7 @@ test("expanded prompt retains a rejected submission and collapses only after acc
     await page.evaluate(() => { window.audit.deferSubmit = true; });
     await page.getByRole("button", { name: "Send message", exact: true }).click();
     await page.waitForFunction(() => typeof window.audit.resolve === "function");
-    assert.equal(await collapse.isDisabled(), true);
+    assert.equal(await collapse.count(), 0, "an expanded prompt collapses immediately while submission is pending");
     assert.equal(await input.isDisabled(), true);
     assert.equal(await input.inputValue(), "", "the submitted text does not linger while acceptance is pending");
     await page.evaluate(() => { window.audit.resolve(false); delete window.audit.resolve; });
@@ -4928,7 +4929,7 @@ test("recovered planning polls activity before route discovery and opens the com
   try {
     await page.goto(origin, { waitUntil: "domcontentloaded" });
     await waitFor(() => offsets.length > 0);
-    assert.equal(await page.locator(".route-decision-pill").innerText(), "Evaluating task routing...");
+    assert.equal(await page.locator(".route-decision-pill").count(), 0);
     assert.equal(offsets[0], 0, "missing initial output must keep polling instead of settling the cache");
 
     output = first;

@@ -73,7 +73,7 @@ Choose only the affected boundary (`--no-default-features --features fixture --l
 | Managed W/S snapshots & recovery | `workspace_files::tests`, `environment::snapshot_tests`, `rooted_terminals_with_w_and_s_bindings`, `rooted_result_reconstructs_missing_w` | [Managed roots & recovery](../architecture/native-environments.md#current-state-historical-evidence-and-ownership) |
 | Native runtime evidence, selectors & blobs | `runtime_evidence`, `runtime_project_code_proof`, `streaming_git_blob`, `environment::best_effort_tests::rooted_` | [Native runtime inputs](../architecture/native-environments.md#native-runtime-inputs-during-recovery) |
 | Private HOME branch inheritance | `unbound_home_fork`, `home_fork_metadata` | [Unbound private HOME branches](../architecture/native-environments.md#unbound-private-home-branches) |
-| Files-only publication | `--test files_only_publication`, `--test publication_recovery`, `--lib workspace_view_tests`, `scripts/planner-workspace-runtime.test.ts` | [Workspaces & Git](../architecture/workspace-snapshots-and-feedback.md) |
+| Files-only publication | `--test files_only_publication`, `--test publication_recovery`, `--lib workspace_view::tests`, `scripts/planner-workspace-runtime.test.ts` | [Workspaces & Git](../architecture/workspace-snapshots-and-feedback.md) |
 | Zero-config source HOME (not implemented; opt-in, currently **fails**) | `zero_configuration_home_source_and_parent_without_setup -- --ignored --nocapture --test-threads=1` | [Zero-config HOME blocker](../architecture/native-environments.md#zero-configuration-source-home-discovery) |
 
 For full real-backend files-only publication acceptance (requires pinned Pi, native Git/Bash, and platform boundary):

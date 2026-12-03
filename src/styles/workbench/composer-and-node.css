@@ -1,0 +1,551 @@
+/* =============================================================================
+   PromptBox 智能补全与联想弹窗（@ 文件/智能体，/ Skills）
+   ============================================================================= */
+.prompt-box-suggestions-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  max-height: 320px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  border-radius: inherit;
+  box-shadow: inherit;
+  display: flex;
+  flex-direction: column;
+  z-index: 1000;
+  overflow: hidden;
+  user-select: none;
+}
+
+.prompt-box-suggestions-header {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--text-secondary);
+  gap: 8px;
+  flex-shrink: 0;
+  /* Scope inline-size containment to the header so WKWebView does not apply
+     layout containment to the scrollable suggestions list below. */
+  container-type: inline-size;
+}
+
+.suggestions-header-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.suggestions-header-title > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.suggestions-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.suggestions-header-hints {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.suggestions-header-hints .key-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.suggestions-header-hints .hint-label {
+  margin-right: 4px;
+}
+
+.suggestions-header-hints .hint-label:last-child {
+  margin-right: 0;
+}
+
+/* Narrow composers keep the title, list and close button; the shortcuts are
+   the only part that can go without hiding an action. */
+@container (max-width: 472px) {
+  .suggestions-header-hints {
+    display: none;
+  }
+}
+
+.suggestions-header-refresh-btn,
+.suggestions-header-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+/* Outrank the global `button:not(:disabled):hover` filter: inside a 20px round
+   target it re-rasterizes the icon edge and shifts the glyph, which read as the
+   X jittering under the pointer. The button paints its own hover surface. */
+.suggestions-header-refresh-btn:hover:not(:disabled),
+.suggestions-header-close-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  filter: none;
+}
+
+.prompt-box-suggestions-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 250px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px;
+  /* Keep block layout on the scroller itself: WebKit flex-direction: column
+     skips re-stretching children after overflow-y: auto adds the custom 10px
+     scrollbar, clipping each item's right edge until hover forces relayout.
+     Isolate the scroller's stacking context so the header's spinning refresh
+     icon on `/` cannot overlap-promote every `position: relative` item out of
+     the scrolling compositing layer (which causes ghosting in WKWebView while
+     scrolling with the keyboard). */
+  display: block;
+  isolation: isolate;
+  background: var(--bg-canvas);
+}
+
+
+.prompt-box-suggestion-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 14px;
+  cursor: pointer;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.prompt-box-suggestion-item + .prompt-box-suggestion-item {
+  margin-top: 2px;
+}
+
+.prompt-box-suggestion-item:hover,
+.prompt-box-suggestion-item.active {
+  background: var(--bg-surface-hover);
+}
+
+.prompt-box-suggestion-item.active::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  width: 2px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--composer-accent);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.suggestion-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.suggestion-item-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.suggestion-item-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.suggestion-item-subtitle {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.suggestion-item-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+
+.suggestion-item-badge.skill {
+  background: var(--status-warning-subtle);
+  color: var(--status-warning-text);
+  border: 1px solid var(--status-warning-border);
+}
+
+.suggestion-item-badge.file {
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+}
+
+.prompt-box-suggestions-empty {
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+
+.followup-queue-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  max-width: 680px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  background: #ffffff;
+  border: 1px solid var(--composer-banner-border);
+  box-shadow: var(--composer-banner-shadow);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--composer-accent);
+}
+
+.followup-queue-banner .queue-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.followup-queue-banner .queue-cancel-btn {
+  background: transparent;
+  border: none;
+  color: #64748b;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  opacity: 0.85;
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.followup-queue-banner .queue-cancel-btn:hover {
+  opacity: 1;
+  color: var(--brand-active);
+  background: var(--brand-tint);
+}
+
+.prompt-box-spin {
+  animation: spin 1s linear infinite;
+}
+
+
+.initial-query-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  /* The scroller clips history; the shared composer must cross view boundaries. */
+  overflow: visible;
+  position: relative;
+}
+
+
+
+.initial-query-scroll {
+  flex: 1;
+  /* Always reserve the custom ::-webkit-scrollbar track so WebKit does not
+     add/remove both scrollbar-gutter edges (shifting the whole conversation
+     horizontally) when opening details crosses the overflow threshold. */
+  overflow-y: scroll;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  overflow-anchor: none;
+  /* Match the overlaid composer's centerline, even with classic scrollbars.
+     Keep block layout on the scroller itself: WebKit flexbox subtracts both
+     gutters from the width without offsetting children from the left edge. */
+  scrollbar-gutter: stable both-edges;
+  padding: 20px 18px calc(var(--composer-height, 100px) + 16px);
+  display: block;
+  box-sizing: border-box;
+  min-height: 0;
+}
+
+/* WebView2 can use a clicked scroll surface as the focus host. Layout
+   containers must not receive a browser focus frame. */
+.main:focus,
+.main:focus-visible,
+.main-view-stage:focus,
+.main-view-stage:focus-visible,
+.workspace-view-wrapper:focus,
+.workspace-view-wrapper:focus-visible,
+.workbench:focus,
+.workbench:focus-visible,
+.initial-query-scroll:focus,
+.initial-query-scroll:focus-visible {
+  outline: 0 !important;
+  -webkit-focus-ring-color: transparent;
+}
+
+.initial-query-scroll:focus,
+.initial-query-scroll:focus-visible {
+  box-shadow: none;
+}
+
+.initial-query-scroll::after {
+  content: "";
+  display: block;
+  height: var(--cards-transition-tail-room, 0px);
+}
+
+.initial-query-scroll > * + * {
+  margin-top: 16px;
+}
+
+.initial-query-scroll > .planner-result-cards.is-hidden {
+  margin-top: 0;
+}
+
+.create-node-form {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  flex-direction: column;
+  gap: 16px;
+  padding: 22px max(24px, calc((100% - 680px) / 2)) 28px;
+}
+
+.create-node-form .form-field input,
+.create-node-form .form-field select,
+.create-node-form .form-field textarea {
+  background: #fff;
+}
+
+.create-node-form .form-field input,
+.create-node-form .form-field select {
+  box-sizing: border-box;
+  height: 36px;
+}
+
+.create-node-form .form-field textarea {
+  box-sizing: border-box;
+  min-height: 120px;
+  resize: vertical;
+  font-family: inherit;
+}
+
+/* Hint text stays attached to its input instead of becoming a separate block. */
+.create-node-form .form-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.create-node-description, .create-node-hint, .create-node-error {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.create-node-error { color: var(--status-danger); }
+
+.create-node-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.create-node-actions>button {
+  height: 36px;
+  line-height: 1.2;
+}
+
+/* Matches the Settings footer cancel button. */
+.create-node-actions .create-node-cancel-btn {
+  border: 0;
+  border-radius: 10px;
+  padding: 9px 16px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.create-node-actions .create-node-cancel-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+/* 节点系统任务目标卡片 (Node Task Directive Card) */
+.node-task-card {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-surface);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: none;
+  transition: border-color 0.25s ease, background-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.node-task-card:hover {
+  border-color: var(--border-hover);
+}
+
+/* Without a title, keep the actions beside the first line instead of above it. */
+.node-task-card.inline-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+.node-task-card.inline-tools .node-task-card-header {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.node-task-card.inline-tools .node-task-card-body {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.node-task-card-body {
+  position: relative;
+  min-width: 0;
+}
+
+.node-task-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.node-task-title {
+  margin-right: auto;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.node-task-card-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.node-task-content {
+  font-size: 13.5px;
+  line-height: 22px;
+  color: var(--text-primary, #0F172A);
+  word-break: break-word;
+}
+
+.node-task-content .markdown-content {
+  font-size: 13.5px;
+  line-height: 22px;
+}
+
+.node-task-content .markdown-content > :first-child,
+.node-task-content .markdown-content > .markdown-blocks-host:first-child > :first-child {
+  margin-top: 0;
+}
+
+.node-task-content .markdown-content p:last-child {
+  margin-bottom: 0;
+}
+
+.node-task-content .markdown-content pre {
+  margin: 8px 0;
+  border-radius: 10px;
+}
+
+.node-task-card.editing .node-task-content {
+  visibility: hidden;
+}
+
+.node-task-edit-textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  font-size: 13.5px;
+  line-height: 22px;
+  font-family: inherit;
+  color: var(--text-primary, #0F172A);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  resize: none;
+  overflow: auto;
+  outline: none;
+}
+
+.node-task-edit-textarea:focus-visible {
+  outline: none;
+}
+

@@ -1669,11 +1669,19 @@ export default function App() {
     setSelected("");
   });
 
-  const updateUnstartedNodeTask = (runId: string, node: string, oldTask: string, task: string) => run(async () => {
+  const updateUnstartedNodeTask = (
+    runId: string,
+    node: string,
+    oldTask: string,
+    task: string,
+    onAccepted?: () => void,
+  ) => run(async () => {
     if (!runId || state.runId !== runId) return false;
     const generation = foregroundGeneration.current;
     const snapshot = await runtimeService.updateUnstartedNodeTask(runId, node, oldTask, task);
-    return applyForegroundSnapshot(snapshot, generation);
+    const accepted = applyForegroundSnapshot(snapshot, generation);
+    if (accepted) onAccepted?.();
+    return accepted;
   });
 
   const addManualNode = (runId: string, request: ManualNodeRequest) => run(async () => {
@@ -2258,12 +2266,6 @@ export default function App() {
                     composerDrafts={composerDrafts}
                     activity={activity}
                     routeType={routeType}
-                    initialPlanMode={
-                      plannerStream.runId === state.runId && plannerStream.initialPlanMode
-                        ? plannerStream.initialPlanMode
-                        : (state.approved && state.planType === "graph" && persistedRunningPlanning
-                          ? "graph" : runModes[state.runId])
-                    }
                     selected={selected}
                     setSelected={setSelected}
                     selectedMergerId={selectedMergerId}

@@ -1,0 +1,384 @@
+/* ==========================================================================
+   Virtualized Transcript Component
+   ========================================================================== */
+
+.virtualized-transcript-container {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  height: 100%;
+  min-width: 0;
+  min-height: 200px;
+  position: relative;
+  overflow: hidden;
+}
+
+.virtualized-transcript-container.transcript-compact {
+  flex: none;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: visible;
+}
+
+/* Execution transcripts share the Planner transcript's card rhythm: the list
+   owns the 10px gap, so the scroll area must not add its own inset. */
+.virtualized-transcript-container.transcript-compact .transcript-scroll-area {
+  padding: 0;
+}
+
+.transcript-scroll-area {
+  padding: 4px 2px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.transcript-row {
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  width: 100%;
+}
+
+.transcript-row.system-row {
+  display: flex;
+  justify-content: flex-start;
+  /* The shared transcript list already spaces every row, including errors. */
+  margin: 0;
+}
+
+/* A post-task Planner review continues the same conversation but starts a new
+   section. The rule marks where the planned work ended and the review's durable
+   output begins, so the reply does not read as part of the preceding turn. */
+.transcript-divider {
+  height: 1px;
+  margin: 16px 0 8px;
+  border-radius: 1px;
+  background: var(--border-default);
+}
+
+/* Codex-style compact summary row shown between model text outputs when
+   transcript cards are collapsed. */
+.activity-summary-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: clip;
+}
+
+.activity-summary-row.collapsing,
+.activity-summary-row.expanding {
+  overflow-x: visible;
+}
+
+.activity-summary-trigger {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+  user-select: none;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+  text-align: left;
+  transition: none;
+}
+
+.activity-summary-row .activity-summary-trigger:not(:disabled):hover {
+  color: var(--text-primary);
+  background-color: transparent;
+  filter: none;
+}
+
+.activity-summary-trigger:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.activity-summary-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+.activity-summary-row .activity-summary-trigger:not(:disabled):hover .activity-summary-icon-wrap {
+  color: currentColor;
+}
+
+.activity-summary-row.has-error .activity-summary-icon-wrap {
+  color: var(--status-danger-strong);
+}
+
+.activity-summary-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.activity-summary-chevron {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+.activity-summary-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding-top: 8px;
+}
+
+.activity-summary-row.collapsing .activity-summary-cards,
+.activity-summary-row.expanding .activity-summary-cards {
+  padding-top: 0;
+}
+
+.system-pill {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  background: var(--bg-canvas);
+  padding: 4px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-default);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.system-row.error .system-pill {
+  color: var(--status-danger-text);
+  background: var(--status-danger-subtle);
+  border-color: var(--status-danger-border);
+}
+
+.chat-message-row.assistant > .node-error,
+.system-row.error .system-pill.conversation-error-message {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+.transcript-message-bubble {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 4px 0;
+  width: 100%;
+  text-align: left;
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 28px;
+}
+
+.transcript-message-bubble .markdown-content {
+  font-size: 15px;
+  line-height: 28px;
+}
+
+.transcript-row.text-row.user {
+  align-items: flex-end;
+  margin-top: 8px;
+  margin-bottom: 8px;
+}
+
+/* A new user turn starts a new request: give it more air from the previous
+   Planner reply. The tighter 8px above still applies to non-Planner rows.
+   Execution transcripts use the same rhythm for steers rendered inline; they
+   are not inside .planner-transcript, so they need the equivalent scope. The
+   list gap is 10px, so 30px + 10px keeps the same 40px above and 20px below a
+   follow-up turn as the conversation column (28px + 12px gap). */
+.virtualized-transcript-container.transcript-compact .chat-message-row.user.planner-user-turn,
+.planning-activity .chat-message-row.user,
+.planner-transcript .chat-message-row.user.planner-user-turn {
+  margin-top: 30px;
+  margin-bottom: 10px;
+}
+
+/* Follow-up turns rendered outside the Planner transcript (serial/node views
+   and the live Planner fallback) keep the same 40px total air, counting the
+   shared column gap. A pending node steer that predates the parsed transcript
+   stays under its execution header; unread steers after it, like serial pending
+   steers, join the conversation column so they keep this rhythm too. */
+.serial-execution-panel>.chat-message-row.user.planner-follow-up,
+.chat-messages-stream>.chat-message-row.user.planner-follow-up,
+.serial-turns-container>.chat-message-row.user.planner-follow-up {
+  margin-top: 28px;
+  margin-bottom: 8px;
+}
+
+/* Result cards stay at the very end of the conversation. During a new Planner
+   turn they collapse/fade out smoothly; when the new plan settles they expand
+   back with the updated summary instead of popping or jumping above the turn. */
+.planner-result-cards {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+  transition: grid-template-rows 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.22s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.planner-result-cards.is-hidden {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  /* Collapse stale result cards immediately when a follow-up turn starts so
+     their 300ms shrink never fights live streaming growth and scroll pinning. */
+  transition: none;
+}
+
+.planner-result-cards-inner {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.transcript-message-bubble .markdown-content code:not(pre code) {
+  font-size: 13px;
+}
+
+
+
+.scroll-to-bottom-btn {
+  position: absolute;
+  bottom: calc(var(--composer-height, 110px) + 12px);
+  right: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--composer-accent);
+  color: var(--text-inverse);
+  border: none;
+  border-radius: 16px;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease, opacity 0.15s ease, visibility 0.15s ease, background-color 0.15s ease;
+  z-index: 20;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* While expanding, anchor the Latest button to the settled composer height so it
+   fades out in place instead of rising with the growing input box. On collapse
+   there is no .expanded, so this rule drops and the button keeps following the
+   live height, landing at rest on reveal. */
+.initial-query-view:has(.prompt-box-container.expanded[data-resizing]) .scroll-to-bottom-btn {
+  bottom: calc(var(--composer-height-resting, var(--composer-height, 110px)) + 12px);
+}
+
+/* Keep the Latest shortcut hidden while the composer is enlarged, and hold it
+   hidden through the whole expand/shrink animation ([data-resizing], cleared
+   only by the resize onfinish) so it never reappears mid-motion and drifts
+   with the box. Hiding with opacity/visibility instead of display lets the
+   reveal ride the button's existing transition, so once the composer has
+   settled it fades in — with a subtle rise — rather than popping abruptly. */
+.initial-query-view:has(.prompt-box-container.expanded) .scroll-to-bottom-btn,
+.initial-query-view:has(.prompt-box-container[data-resizing]) .scroll-to-bottom-btn {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(4px);
+}
+
+.conversation-pane.full-width .scroll-to-bottom-btn {
+  left: min(calc(100% - 70px), calc(50% + 430px + 14px));
+  right: auto;
+}
+
+.scroll-to-bottom-btn.visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.scroll-to-bottom-btn.visible:hover {
+  background: var(--composer-accent-hover);
+  transform: translateY(-2px);
+}
+
+.transcript-history-status {
+  height: 24px;
+  line-height: 24px;
+  color: #858585;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Callers that opt out of an idle reserved line collapse it until the loading
+   label is actually visible, avoiding a blank band between messages. */
+.transcript-history-status.collapsed {
+  height: 0;
+  line-height: 0;
+}
+
+.transcript-loading {
+  min-height: 112px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #91a7b7;
+}
+
+.initial-query-scroll.conversation-ready .execution-transcript-content {
+  transition: opacity 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .transcript-loading .spin {
+    animation: none;
+  }
+  .initial-query-scroll.conversation-ready .execution-transcript-content {
+    transition: none;
+  }
+}
+
+.transcript-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-muted);
+  padding: 40px 20px;
+  text-align: center;
+  font-size: 13px;
+}
+

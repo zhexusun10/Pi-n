@@ -1,0 +1,828 @@
+/* ChatGPT Prompt Box 全新独立与缩放组件 */
+.prompt-box-container {
+  width: 100%;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  --composer-shadow: var(--shell-card-shadow);
+  box-shadow: var(--composer-shadow);
+  transition: border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  box-sizing: border-box;
+  /* Keep the composer on a single stable compositing layer across WAAPI
+     navigation handoffs so WKWebView does not flash its backing store on
+     layer promotion/demotion. */
+  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.prompt-box-container.landing {
+  max-width: 680px;
+  border-radius: 26px;
+  padding: 10px 14px 10px 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+}
+
+.prompt-box-container.compact {
+  max-width: 100%;
+  border-radius: var(--radius-surface);
+  padding: 6px 10px 6px 10px;
+  background: var(--bg-canvas);
+}
+
+/* 输入框保持中性轮廓，hover 边框变黑 */
+.prompt-box-container:focus,
+.prompt-box-container:focus-within,
+.prompt-box-container:focus-visible,
+.prompt-box-container.compact:focus,
+.prompt-box-container.compact:focus-within,
+.prompt-box-container.compact:focus-visible {
+  border-color: var(--border-default) !important;
+  outline: none !important;
+}
+
+
+
+.prompt-box-container.landing:focus,
+.prompt-box-container.landing:focus-within,
+.prompt-box-container.landing:focus-visible,
+.prompt-box-container.landing:hover {
+  background: var(--bg-canvas);
+  border-color: var(--border-default) !important;
+}
+
+.prompt-box-container:not(.disabled):not(.dragging-over):hover,
+.prompt-box-container:not(.disabled):not(.dragging-over):focus,
+.prompt-box-container:not(.disabled):not(.dragging-over):focus-within,
+.prompt-box-container:not(.disabled):not(.dragging-over):focus-visible {
+  --composer-shadow: 0 0 18px rgba(15, 23, 42, 0.06);
+}
+
+.prompt-box-container button:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.prompt-box-container.disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+  background: var(--bg-canvas);
+  border-color: var(--border-subtle, rgba(0, 0, 0, 0.08)) !important;
+}
+
+.prompt-box-container.disabled:hover,
+.prompt-box-container.disabled:focus,
+.prompt-box-container.disabled:focus-within,
+.prompt-box-container.disabled:focus-visible {
+  box-shadow: none !important;
+  border-color: var(--border-subtle, rgba(0, 0, 0, 0.08)) !important;
+}
+
+.prompt-box-container.disabled .prompt-box-textarea {
+  cursor: not-allowed;
+}
+
+/* 拖拽文件进入输入框悬浮状态 */
+.prompt-box-container.dragging-over {
+  border-color: var(--composer-accent) !important;
+  background: color-mix(in srgb, var(--composer-accent-subtle) 60%, var(--bg-canvas)) !important;
+  box-shadow: var(--composer-drag-shadow) !important;
+}
+
+.prompt-box-drag-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  border-radius: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--bg-canvas);
+  pointer-events: none;
+  color: var(--composer-accent);
+  font-weight: 500;
+  font-size: 14px;
+}
+
+.prompt-box-drag-icon {
+  animation: prompt-drag-bounce 1.2s infinite ease-in-out;
+}
+
+@keyframes prompt-drag-bounce {
+
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+.prompt-box-container.disabled .prompt-box-icon-btn {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* 文本域 */
+.prompt-box-textarea-row {
+  width: 100%;
+  display: flex;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.prompt-box-container.expanded {
+  height: 80vh;
+  height: 80dvh;
+}
+
+.prompt-box-container.expanded .prompt-box-textarea-row,
+.prompt-box-container[data-resizing] .prompt-box-textarea-row {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Fill the animated height. The measured overflow/padding stays in effect so a
+   scrollbar can never appear or disappear mid-growth and rewrap the text. */
+.prompt-box-container[data-resizing] .prompt-box-textarea {
+  height: 100% !important;
+}
+
+.prompt-box-expand-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+}
+
+.prompt-box-expand-btn:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--border-default);
+}
+
+.prompt-box-textarea {
+  flex: 1 1 auto;
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+  resize: none;
+  min-width: 0;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  /* Reserve the scrollbar track from the first draft so growing past the capped
+     height cannot narrow the text and visibly rewrap it. */
+  scrollbar-gutter: stable;
+  /* Reserve the top-right toggle's space even while hidden so its arrival cannot rewrap text. */
+  padding: 4px 36px 2px 2px;
+  box-sizing: border-box;
+}
+
+/* Pull the reserved scrollbar gutter into the container's right padding so
+   left and right text margins stay symmetric without rewrapping on overflow. */
+@supports selector(::-webkit-scrollbar) {
+  .prompt-box-textarea {
+    width: auto;
+    margin-right: calc(-1 * var(--scrollbar-size, 10px));
+  }
+}
+
+.prompt-box-textarea:focus,
+.prompt-box-textarea:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border: none !important;
+}
+
+.prompt-box-container.compact .prompt-box-textarea {
+  font-size: 14px;
+  line-height: 1.45;
+  padding: 2px 30px 0 2px;
+}
+
+.prompt-box-textarea::placeholder {
+  color: var(--text-secondary);
+  opacity: 0.7;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* 控制按钮栏 */
+.prompt-box-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 6px;
+  padding-top: 2px;
+  flex-shrink: 0;
+}
+
+.prompt-box-container.compact .prompt-box-actions-row {
+  margin-top: 3px;
+  padding-top: 0;
+}
+
+.prompt-box-left-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  position: relative;
+}
+
+.prompt-box-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    transform 0.15s ease,
+    opacity 0.15s ease;
+  flex-shrink: 0;
+}
+
+.prompt-box-container.compact .prompt-box-icon-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.prompt-box-icon-btn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-primary);
+  /* The global hover filter re-rasterizes these round targets and nudges their
+     icons; the painted surface already gives the pointer feedback. */
+  filter: none;
+}
+
+/* Attachment preview clips while its height animates in/out. */
+.prompt-box-attachment-slot {
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+/* 图片预览卡片 */
+.prompt-box-image-preview-wrapper {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+  max-width: 100%;
+}
+
+.prompt-box-image-thumb {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  flex-shrink: 0;
+}
+
+.prompt-box-image-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface, #f8fafc);
+  color: var(--text-tertiary, #94a3b8);
+}
+
+.prompt-box-image-open-btn {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.prompt-box-preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.prompt-box-image-remove-btn {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.prompt-box-image-remove-btn:hover {
+  background: rgba(0, 0, 0, 0.85);
+}
+
+/* 文件预览标签卡片 */
+.prompt-box-file-preview-wrapper {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+  max-width: 100%;
+}
+
+.prompt-box-file-badge {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 10px 6px 8px;
+  background: #ffffff;
+  border: 1px solid var(--border-default, #E2E8F0);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  max-width: min(360px, 100%);
+  transition: all 0.15s ease;
+}
+
+.prompt-box-file-badge:hover {
+  border-color: #CBD5E1;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.prompt-box-file-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--composer-accent-subtle);
+  color: var(--composer-accent);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.prompt-box-file-icon .prompt-box-file-icon-code {
+  color: var(--composer-accent);
+}
+
+.prompt-box-file-icon .prompt-box-file-icon-text {
+  color: var(--status-success-strong);
+}
+
+.prompt-box-file-icon .prompt-box-file-icon-generic {
+  color: var(--text-secondary);
+}
+
+.prompt-box-file-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.prompt-box-file-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.prompt-box-file-size {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.2;
+}
+
+.prompt-box-file-remove-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  margin-left: 2px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.prompt-box-file-remove-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text-primary);
+}
+
+/* 发送按钮 */
+.prompt-box-send-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--text-primary);
+  color: var(--text-inverse);
+  border: none;
+  cursor: pointer;
+  transition:
+    background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    color 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  opacity: 0.35;
+}
+
+.prompt-box-container.compact .prompt-box-send-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.prompt-box-send-btn.active {
+  opacity: 1;
+  background: var(--composer-accent);
+  box-shadow: var(--composer-accent-shadow);
+}
+
+.prompt-box-send-btn.active:hover {
+  background: var(--composer-accent-hover);
+  transform: scale(1.05);
+}
+
+.prompt-box-send-btn.active:active {
+  transform: scale(0.95);
+}
+
+.prompt-box-send-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.3;
+}
+
+/* 发送按钮工作/打断状态 */
+.prompt-box-send-btn.working {
+  opacity: 1 !important;
+  background: var(--composer-accent);
+  box-shadow: var(--composer-accent-working-shadow);
+  cursor: pointer;
+}
+
+.prompt-box-send-btn.working:hover {
+  background: #ef4444;
+  /* 悬停变为警示红色表示打断 */
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.35);
+  transform: scale(1.06);
+}
+
+.prompt-box-stop-icon {
+  fill: currentColor;
+  stroke: currentColor;
+  border-radius: 1.5px;
+  transition: transform 0.15s ease;
+}
+
+.prompt-box-send-btn.working:hover .prompt-box-stop-icon {
+  transform: scale(1.15);
+}
+
+.prompt-box-interrupt-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+}
+
+/* 右侧操作区：模型选择器、模式选择器与发送按钮水平对齐 */
+.prompt-box-right-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  gap: 4px 8px;
+  flex: 1 1 0;
+  max-width: 100%;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.prompt-box-container.compact .prompt-box-right-actions {
+  gap: 6px;
+}
+
+/* 发送按钮左侧模式选择器 (serial / graph) - 高度与发送按钮严格一致 (32px / compact 26px) */
+.prompt-box-mode-selector {
+  --prompt-mode-gap: 3px;
+  display: inline-flex;
+  align-items: center;
+  background: rgba(15, 23, 42, 0.05);
+  border: 1px solid var(--border-default, #E2E8F0);
+  border-radius: 9999px;
+  padding: 2.5px 3px;
+  gap: var(--prompt-mode-gap);
+  height: 32px;
+  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
+  position: relative;
+  box-sizing: border-box;
+}
+
+.prompt-box-container.compact .prompt-box-mode-selector {
+  --prompt-mode-gap: 2px;
+  height: 26px;
+  padding: 2px 2.5px;
+}
+
+.prompt-box-mode-option {
+  display: flex;
+  min-width: 0;
+}
+
+.prompt-box-mode-option>.prompt-box-mode-btn {
+  flex-shrink: 0;
+}
+
+.prompt-box-mode-btn {
+  position: relative;
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  font-family: inherit;
+  font-weight: 500;
+  color: #000000;
+  /* 未选中时字为黑色而不是灰色 */
+  padding: 0 10px;
+  border-radius: 9999px;
+  cursor: pointer;
+  line-height: 1;
+  height: 25px;
+  min-width: 0;
+  /* The sliding pill is an absolutely positioned child of the selected button
+     and reprojects from the previously selected one, so it spends most of its
+     flight outside its own button. Clipping here hides the slide and the pill
+     just pops in; the label clips itself instead (see .prompt-box-mode-text). */
+  overflow: visible;
+  display: inline-grid;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  transition: color 0.15s ease, background-color 0.15s ease;
+  z-index: 1;
+}
+
+/* Reserve the bold label's width without making inactive labels bold. Both
+   layers share one grid cell, so selection never changes the button geometry. */
+.prompt-box-mode-btn::before {
+  content: attr(data-label);
+  grid-area: 1 / 1;
+  font-weight: 600;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.prompt-box-container.compact .prompt-box-mode-btn {
+  height: 20px;
+  font-size: 12px;
+  padding: 0 8px;
+  color: #000000;
+}
+
+.prompt-box-mode-btn:not(.active):hover {
+  color: var(--text-primary);
+  background: rgba(15, 23, 42, 0.06);
+  filter: none;
+}
+
+.prompt-box-mode-btn.active:hover {
+  filter: none;
+}
+
+.prompt-box-mode-btn.active:hover .prompt-box-mode-pill-indicator {
+  background: var(--composer-accent-hover);
+}
+
+/* 滑动动画药丸背景 (Framer Motion layoutId 驱动) */
+.prompt-box-mode-pill-indicator {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: var(--composer-accent);
+  box-shadow: var(--composer-pill-shadow);
+  transition: background-color 0.15s ease;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.prompt-box-mode-text {
+  grid-area: 1 / 1;
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  transition: color 0.16s ease;
+}
+
+.prompt-box-mode-btn.active {
+  color: #ffffff;
+}
+
+.prompt-box-mode-btn.active .prompt-box-mode-text {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+@media (max-width: 520px) {
+  .prompt-box-right-actions {
+    flex: 1 1 200px;
+    flex-wrap: wrap;
+  }
+}
+
+/* Keep the composer controls from overflowing when the viewport is narrower
+   than the normal desktop range. */
+@media (max-width: 360px) {
+  .prompt-box-container {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  .prompt-box-mode-selector {
+    --prompt-mode-gap: 2px;
+    padding: 1.5px 2px;
+  }
+
+  .prompt-box-mode-btn,
+  .prompt-box-container.compact .prompt-box-mode-btn {
+    font-size: 11px;
+    padding: 0 5px;
+  }
+}
+
+/* Image preview lightbox modal */
+.image-preview-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  background: rgba(15, 23, 42, 0.88);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(20px, calc(var(--desktop-titlebar-inset, 0px) + 16px)) 24px 24px;
+}
+
+.image-preview-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  max-width: 86vw;
+  max-height: min(84vh, calc(100vh - var(--desktop-titlebar-inset, 0px) - 88px));
+  outline: none;
+}
+
+.image-preview-full-img {
+  max-width: 86vw;
+  max-height: min(84vh, calc(100vh - var(--desktop-titlebar-inset, 0px) - 88px));
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: none;
+  background: transparent;
+  user-select: none;
+}
+
+.image-preview-close-btn {
+  position: fixed;
+  z-index: 2;
+  top: calc(var(--desktop-titlebar-inset, 0px) + 16px);
+  right: 20px;
+  width: 36px;
+  height: 36px;
+  color: #ffffff;
+  transition: transform 0.15s ease;
+}
+
+.image-preview-close-btn:hover,
+.image-preview-close-btn:focus-visible {
+  transform: scale(1.15);
+}
+
+.image-preview-close-btn:focus-visible {
+  outline: none;
+}
+
+.image-preview-close-btn:focus-visible svg {
+  stroke-width: 3;
+}
+
+.image-preview-nav-btn {
+  position: fixed;
+  z-index: 2;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.image-preview-nav-btn:hover {
+  background: rgba(15, 23, 42, 0.92);
+}
+
+.image-preview-nav-btn.prev {
+  left: 20px;
+}
+
+.image-preview-nav-btn.next {
+  right: 20px;
+}
+
+.image-preview-caption {
+  position: fixed;
+  z-index: 2;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-top: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 80vw;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.image-preview-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-preview-counter {
+  color: rgba(248, 250, 252, 0.75);
+  flex-shrink: 0;
+}
+
+/* Pause decorative animations while the document is hidden. */
+:root.window-inactive .run-dot.running-pulse,
+:root.window-inactive .run-dot.run-pin-dot.is-working,
+:root.window-inactive .thinking-icon-box.pulse,
+:root.window-inactive .react-flow__edge.animated path,
+:root.window-inactive .sidebar-skeleton-item::after,
+:root.window-inactive .thinking-streaming-cursor,
+:root.window-inactive .working-indicator-dot {
+  animation-play-state: paused !important;
+}

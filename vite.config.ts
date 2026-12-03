@@ -24,9 +24,11 @@ export default defineConfig({
           // chunk can also make that chunk's JS eager despite a lazy importer.
           if (/\.css(?:\?|$)/.test(path)) return;
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(path)) return "react";
+          if (/\/node_modules\/(?:tailwind-merge|clsx|lucide-react)\//.test(path)) return "ui-vendor";
           if (/\/node_modules\/(?:@xyflow|d3-[^/]+|zustand|use-sync-external-store)\//.test(path)) return "xyflow";
           if (/\/node_modules\/(?:motion|motion-dom|motion-utils|framer-motion)\//.test(path)) return "motion";
           if (/\/node_modules\/marked\//.test(path)) return "marked";
+          if (/\/node_modules\/(?:sanitize-html|htmlparser2|entities|postcss|domhandler|domutils|domelementtype|launder|parse-srcset|is-plain-object|escape-string-regexp|nanoid|source-map-js|picocolors)\//.test(path)) return "markdown-sanitize";
           if (/\/node_modules\/katex\//.test(path)) return "katex";
           if (/\/node_modules\/@xterm\//.test(path)) return "xterm";
         },

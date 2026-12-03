@@ -1,0 +1,842 @@
+/* 对话流与 Chatbot 消息样式（无生硬卡片，靠右展示） */
+.working-indicator {
+  display: flex;
+  align-items: center;
+  -webkit-user-select: none;
+  user-select: none;
+  margin: 10px 4px 2px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.working-indicator-dots {
+  display: inline-flex;
+  align-items: baseline;
+  margin-left: 1px;
+  gap: 1px;
+}
+
+.working-indicator-dot {
+  display: inline-block;
+  animation: working-dot-bounce 1.2s ease-in-out infinite;
+}
+
+.working-indicator-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.working-indicator-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes working-dot-bounce {
+  0%, 50%, 100% {
+    transform: translateY(0);
+    opacity: 0.55;
+  }
+  25% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .working-indicator-dot {
+    animation: none;
+  }
+}
+
+/* 虚拟列表负责屏幕外卸载；不要再叠加 content-visibility，避免快速滚动时出现延迟绘制闪烁。 */
+
+.chat-messages-stream {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.chat-message-row {
+  display: flex;
+  width: 100%;
+}
+
+.chat-message-row.user {
+  justify-content: flex-end;
+}
+
+.chat-user-message-card-wrapper {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 86%;
+}
+
+.chat-user-message-card-wrapper.inline-editing {
+  max-width: min(calc(100% - 68px), 820px);
+}
+
+.chat-bubble-body {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat-user-bubble-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.chat-user-attachments-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.chat-bubble-file-badge {
+  cursor: default;
+  user-select: text;
+  background: #ffffff;
+  border: 1px solid var(--border-default, #E2E8F0);
+  max-width: min(360px, 100%);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.chat-bubble-left-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* A modal can leave the underlying card hovered until the pointer moves. */
+body:has([aria-modal="true"]) .chat-bubble-left-tools {
+  visibility: hidden;
+}
+
+.chat-bubble-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.chat-message-copy-btn,
+.chat-message-edit-btn,
+.chat-bubble-action-btn {
+  opacity: 0;
+  pointer-events: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 10px;
+  border: 1px solid var(--border-default, #E2E8F0);
+  background: var(--bg-surface);
+  color: var(--text-secondary, #64748B);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: opacity 0.18s ease, transform 0.18s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  flex-shrink: 0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.chat-user-message-card-wrapper:hover .chat-message-copy-btn:not(:disabled),
+.chat-user-message-card-wrapper:focus-within .chat-message-copy-btn:not(:disabled),
+.chat-user-message-card-wrapper:hover .chat-message-edit-btn:not(:disabled),
+.chat-user-message-card-wrapper:focus-within .chat-message-edit-btn:not(:disabled),
+.chat-message-copy-btn.copied {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0);
+}
+
+.chat-message-copy-btn.copied {
+  background: var(--status-success-subtle, #ECFDF5);
+  border-color: var(--status-success-border, #A7F3D0);
+  color: var(--status-success, #10B981);
+}
+
+.chat-bubble-action-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.chat-bubble-action-btn.send {
+  background: var(--composer-accent);
+  border-color: var(--composer-accent);
+  color: white;
+}
+
+.chat-bubble-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.chat-message-copy-btn:hover:not(:disabled),
+.chat-message-edit-btn:hover:not(:disabled),
+.chat-bubble-action-btn:hover:not(:disabled) {
+  background: var(--composer-accent-subtle);
+  border-color: var(--composer-accent-border);
+  color: var(--composer-accent);
+  transform: scale(1.08);
+}
+
+.chat-message-copy-btn.copied:hover {
+  background: var(--status-success-subtle, #ECFDF5);
+  border-color: var(--status-success-border, #A7F3D0);
+  color: var(--status-success, #10B981);
+  transform: scale(1.08);
+}
+
+.chat-bubble-action-btn.send:hover:not(:disabled) {
+  background: var(--composer-accent-hover);
+  border-color: var(--composer-accent-hover);
+  color: white;
+}
+
+.chat-message-copy-btn:active,
+.chat-message-edit-btn:active,
+.chat-bubble-action-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.chat-message-row.assistant {
+  justify-content: flex-start;
+}
+
+.chat-bubble-user {
+  max-width: 100%;
+  padding: 10px 14px;
+  background: var(--user-bubble-bg);
+  border: 1px solid var(--user-bubble-border);
+  border-radius: 12px;
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 24px;
+  word-break: break-word;
+  white-space: pre-wrap;
+  box-shadow: var(--user-bubble-shadow);
+}
+
+.chat-bubble-user-expand-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0 -2px -6px;
+}
+
+.chat-bubble-user-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.chat-bubble-user-expand-btn svg {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.chat-bubble-user-expand-btn:hover {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
+}
+
+.chat-bubble-user-expand-btn:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 1px;
+}
+
+.planner-steer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.planner-steer-entry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.queued-steer-message { flex-direction: column; align-items: flex-end; gap: 4px; }
+.planner-steer-message { width: 100%; }
+.planner-steer-state { color: var(--text-secondary); font-size: 12px; text-align: right; }
+.planner-steer-entry.failed .planner-steer-state,
+.planner-steer-entry.unknown .planner-steer-state { color: var(--status-error, #dc2626); }
+
+.chat-bubble-user.editing {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
+  display: inline-flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--bg-surface, #F8FAFC);
+  border-color: var(--user-bubble-edit-border);
+  box-shadow: var(--user-bubble-edit-shadow);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+/* Sent-image previews use the image's intrinsic ratio within a compact row. */
+.chat-user-images-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+  margin-bottom: 8px;
+}
+
+.chat-user-image-thumb {
+  min-width: min(32px, 100%);
+  min-height: 32px;
+  max-width: 100%;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  appearance: none;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.15));
+  background: var(--bg-surface);
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.chat-user-image-thumb:not(:disabled):hover {
+  /* Avoid resampling the image on hover, including at fractional DPI. */
+  filter: none;
+  border-color: var(--text-tertiary);
+}
+
+.chat-user-img {
+  display: block;
+  max-width: min(160px, 100%);
+  max-height: 96px;
+}
+
+.chat-bubble-edit-grid {
+  display: inline-grid;
+  grid-template-columns: 1fr;
+  align-items: stretch;
+  position: relative;
+  min-width: 60px;
+  max-width: 100%;
+  width: 100%;
+}
+
+.chat-bubble-edit-mirror {
+  grid-area: 1 / 1 / 2 / 2;
+  visibility: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: break-word;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.chat-bubble-edit-textarea {
+  grid-area: 1 / 1 / 2 / 2;
+  display: block;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  resize: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: break-word;
+  overflow: hidden !important;
+  field-sizing: content;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.chat-bubble-edit-textarea::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.chat-bubble-edit-textarea::-webkit-scrollbar-button {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+/* The inline editor uses the bubble itself as its focus affordance. */
+.chat-bubble-edit-textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.chat-bubble-assistant,
+.chat-message-assistant {
+  width: 100%;
+  max-width: 100%;
+  padding: 2px 0 6px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--text-primary);
+  font-size: 15px;
+  /* Even integer pixel line-height (divisible by 2 and 4) keeps line wraps on
+     exact device pixels at 100% / 125% / 150% / 200% scaling without bouncing
+     older rich text, cards, or the bottom-pinned footer. */
+  line-height: 28px;
+  display: block;
+  word-break: break-word;
+}
+
+.chat-bubble-assistant.planning,
+.chat-message-assistant.planning {
+  color: var(--brand-default);
+  background: transparent;
+  border: none;
+}
+
+.chat-bubble-assistant .markdown-content,
+.chat-message-assistant .markdown-content {
+  font-size: 15px;
+  line-height: 28px;
+  color: var(--text-primary);
+}
+
+.chat-bubble-assistant .markdown-content p,
+.chat-message-assistant .markdown-content p {
+  margin: 0 0 10px;
+}
+
+.chat-bubble-assistant .markdown-content p:last-child,
+.chat-message-assistant .markdown-content p:last-child {
+  margin-bottom: 0;
+}
+
+.chat-bubble-assistant .markdown-content code:not(pre code),
+.chat-message-assistant .markdown-content code:not(pre code) {
+  font-size: 13px;
+}
+
+.chat-bubble-assistant .markdown-content pre code,
+.chat-message-assistant .markdown-content pre code {
+  font-size: 13.5px;
+  line-height: 20px;
+}
+
+/* 单节点串行执行内容（无多余卡片包裹，直接在页面里靠左展示） */
+.serial-execution-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  margin-top: 0;
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+}
+
+.serial-execution-panel .session-label {
+  margin: 4px 0 8px 0;
+  justify-content: flex-start;
+}
+
+.serial-execution-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-top: 4px;
+}
+
+/* Keep continued Serial attempts on the same 10px row rhythm as tool/message
+   items inside a single transcript, and collapse settled empty attempts that
+   only recorded metadata/lifecycle events before pausing. */
+.serial-execution-panel:not(.execution-record-panel) + .serial-execution-panel:not(.execution-record-panel) {
+  margin-top: -2px;
+}
+
+.serial-execution-panel:not(.execution-record-panel) + .serial-execution-panel:not(.execution-record-panel) > .serial-execution-body {
+  margin-top: 0;
+}
+
+.serial-execution-panel:not(.execution-record-panel):has([data-transcript-empty="true"]):not(:has([role="alert"], .transcript-loading, .transcript-history-status:not(.collapsed))) {
+  display: none;
+}
+
+/* The transcript list owns a 10px row gap. Keep record headers on that same
+   rhythm, including collapsed and provisional records. The outer conversation
+   uses 12px, so adjacent records compensate for those extra 2px. */
+.chat-messages-stream > .execution-record-panel + .execution-record-panel {
+  margin-top: -2px;
+}
+
+.execution-record-panel .session-label {
+  margin: 0;
+}
+
+.execution-record-panel .session-label[aria-expanded="true"],
+.execution-record-panel .session-label[aria-hidden="true"] {
+  margin-bottom: 10px;
+}
+
+button.session-label-toggle {
+  background: transparent;
+  border: none;
+  padding: 4px 6px;
+  margin: 4px 0 8px 0;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 10px;
+  box-sizing: border-box;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+button.session-label-toggle:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+button.session-label-toggle:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+/* 执行拓扑概览卡片 */
+.plan-summary-card {
+  width: 100%;
+  max-width: var(--conversation-content-max-width, 860px);
+  margin-left: auto;
+  margin-right: auto;
+  box-sizing: border-box;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-surface);
+  padding: 16px 18px;
+}
+
+.plan-summary-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.plan-summary-header + .plan-nodes-list {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.plan-summary-header + .plan-nodes-list:has(.plan-batches-list) {
+  padding-top: 0;
+}
+
+.plan-nodes-list:has(.plan-batches-list) + .plan-publication-details {
+  margin-top: 0;
+  padding-top: 12px;
+  border-top-color: var(--border-subtle);
+}
+
+.plan-summary-stats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-private-batch-status {
+  flex-basis: 100%;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.plan-summary-sep {
+  color: var(--text-primary);
+}
+
+.plan-summary-completed {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.plan-nodes-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.plan-batches-list {
+  position: relative;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+/* Follow the shared label column with the same 1px border as the row rules. */
+.plan-batches-list::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  grid-column: 2;
+  left: 0;
+  box-sizing: border-box;
+  width: 1px;
+  border-left: 1px solid var(--border-subtle);
+  pointer-events: none;
+}
+
+.plan-batch-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: stretch;
+}
+
+.plan-batch-row + .plan-batch-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.plan-batch-label {
+  font-size: 11.5px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 12px 12px 8px 0;
+}
+
+.plan-batch-row .nodes-chips {
+  padding: 8px 0 8px 13px;
+  align-content: start;
+  align-items: start;
+}
+
+/* The card owns the trailing inset when no publication details follow. */
+.plan-nodes-list:last-child .plan-batch-row:last-child,
+.plan-nodes-list:last-child .plan-batch-row:last-child > .plan-batch-label,
+.plan-nodes-list:last-child .plan-batch-row:last-child > .nodes-chips {
+  padding-bottom: 0;
+}
+
+.nodes-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.node-chip {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.node-chip:hover {
+  border-color: var(--brand-default);
+  background: var(--brand-subtle);
+  color: var(--brand-default);
+}
+
+.node-chip:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.chip-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--status-waiting);
+}
+
+.chip-dot.running {
+  background: var(--brand-default);
+}
+
+.chip-dot.completed {
+  background: var(--status-success);
+}
+
+.chip-dot.failed {
+  background: var(--status-danger);
+}
+
+.chip-dot.blocked {
+  background: var(--status-blocked);
+}
+
+.chip-dot.paused {
+  background: var(--status-warning);
+}
+
+.chip-dot.dirty {
+  background: var(--graph-edge-feedback);
+}
+
+.chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+@media (max-width: 520px) {
+  .plan-batches-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .plan-batches-list::before {
+    display: none;
+  }
+  .plan-batch-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+    padding: 8px 0;
+  }
+  .plan-batch-row .plan-batch-label,
+  .plan-batch-row .nodes-chips {
+    padding: 0;
+  }
+}
+
+.planning-activity {
+  border-top: none;
+  padding-top: 0;
+  margin-top: 0;
+}
+
+.planning-activity-output {
+  min-width: 0;
+}
+
+/* Saved Planner turns belong to the same scrollable conversation as live
+   turns; a fixed-height clipped transcript hides earlier cards. */
+.planning-activity-output .transcript-inline {
+  display: block;
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+}
+
+.planning-activity-output .transcript-inline .transcript-scroll-area {
+  display: block;
+  min-height: 0 !important;
+  padding: 0;
+}
+
+.pane-bottom-chat {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 0 18px 14px;
+  background: transparent;
+  flex-shrink: 0;
+  z-index: 18;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.pane-bottom-chat>* {
+  pointer-events: auto;
+}
+
+.heading-title-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.back-to-query-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+  margin-left: 6px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.back-to-query-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+

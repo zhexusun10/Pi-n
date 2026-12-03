@@ -304,8 +304,9 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     assert.equal(await page.locator(".graph-pane").isVisible(), false);
     assert.equal(await page.locator(".graph-canvas .react-flow__node").first().isVisible(), false,
       "React Flow's inline node visibility cannot expose the hidden graph");
-    assert.equal(Math.round((await page.locator(".sidebar").boundingBox()).width), 269,
-      "expanded sidebar keeps its 269px minimum width at 900px");
+    await expect.poll(() => page.locator(".sidebar").evaluate(
+      element => Math.round(element.getBoundingClientRect().width),
+    ), { message: "expanded sidebar keeps its 269px minimum width at 900px" }).toBe(269);
     assert.ok((await page.locator(".conversation-pane").boundingBox()).width > 580);
     assert.ok((await page.locator(".pane-bottom-chat .prompt-box-container").boundingBox()).width < 680,
       "composer narrows to fit the 900px single-pane conversation");

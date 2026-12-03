@@ -1,4 +1,4 @@
-import type { PlanMode, Snapshot, TranscriptItem } from "../types";
+import type { Snapshot, TranscriptItem } from "../types";
 import type { PlannerEdgeEdit, PlannerNodeEdit } from "../lib/plannerGraphEdits";
 import { plannerContentText, stripPlannerContext } from "./plannerText";
 import { closeThinkingItems, finalizeThinkingItems, updateThinkingItems } from "./thinkingTranscript";
@@ -17,7 +17,6 @@ import { extensionErrorText } from "./extensionErrors";
 
 export interface PlannerStreamState {
   runId: string;
-  initialPlanMode: PlanMode | undefined;
   stage: "idle" | "planning" | "completed" | "error";
   items: TranscriptItem[];
   plannerMessageStart: number;
@@ -35,7 +34,6 @@ export interface PlannerStreamState {
 
 export const initialPlannerStream: PlannerStreamState = {
   runId: "",
-  initialPlanMode: undefined,
   stage: "idle",
   items: [],
   plannerMessageStart: 0,

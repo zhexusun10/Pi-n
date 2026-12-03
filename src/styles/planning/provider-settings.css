@@ -1,0 +1,944 @@
+/* ==========================================================================
+   Pi 统一认证中心 (/login) & ProviderSettings
+   ========================================================================== */
+
+.provider-settings-container {
+  display: flex;
+  flex-direction: column;
+  /* Keep in sync with `collapseGap` on the supported-provider body: the collapsed
+     body still owns this gap while its exit animation runs. */
+  gap: 12px;
+}
+
+.provider-filter-select {
+  font-size: 12px;
+}
+
+.provider-filter-select:focus,
+.provider-filter-select:focus-visible,
+.provider-filter-select:active {
+  outline: none !important;
+  box-shadow: none !important;
+  border-color: var(--border-default) !important;
+}
+
+.pi-auth-header-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.pi-auth-title-group {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.pi-auth-main-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pi-auth-main-title h5 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pi-auth-actions-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+/* Short search field: it shares the row with the refresh button instead of
+   stretching across the whole card, but still flexes a little on narrow
+   windows before the row wraps. */
+.provider-search-box {
+  position: relative;
+  flex: 1 1 140px;
+  max-width: 190px;
+  min-width: 120px;
+}
+
+.provider-search-box .search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.provider-search-box input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px 0 28px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.provider-search-box input:focus,
+.provider-search-box input:focus-visible,
+.provider-search-box input:active {
+  outline: none !important;
+  box-shadow: none !important;
+  border-color: var(--border-default);
+}
+
+.compact-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.providers-grid-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 0;
+  margin: 2px -8px 0;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.providers-grid-title small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.providers-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+  /* The provider list grows with the catalogue and the Settings pane scrolls.
+     A second scroll container here meant a floating scrollbar track could sit
+     over the right-hand cards (and its appearance/narrowing reflowed the grid),
+     so the grid never scrolls on its own. */
+  padding: 2px;
+  box-sizing: border-box;
+  margin-top: 6px;
+}
+
+.provider-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  box-sizing: border-box;
+  position: relative;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+/* The cards themselves are not clickable (only the buttons inside them are), so
+ * hovering a card has no effect: a hover border made the whole grid look
+ * interactive while nothing happened. */
+.provider-card.configured {
+  border-color: var(--status-success-border);
+  background: var(--status-success-subtle);
+}
+
+.provider-card.selected {
+  border-color: var(--brand-default);
+  box-shadow: 0 0 0 1px var(--brand-default);
+}
+
+.provider-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.provider-brand-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.provider-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.provider-id {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+}
+
+.provider-badge {
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.badge-configured {
+  background: var(--bg-canvas);
+  color: var(--status-success-strong);
+  border: 1px solid var(--status-success-border);
+}
+
+.badge-unconfigured {
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+}
+
+.provider-card-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.provider-card-actions {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  justify-content: flex-end;
+}
+
+.card-action-btn {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+  border: 1px solid transparent;
+}
+
+.card-action-btn.login-btn {
+  background: var(--brand-default);
+  color: #fff;
+  font-weight: 600;
+  width: 100%;
+  justify-content: center;
+}
+
+.card-action-btn.login-btn:hover {
+  /* Hovering must not switch the label to grayscale rasterization; darken the
+     surface instead of filtering the whole button. */
+  background: var(--brand-hover);
+}
+
+.card-action-btn.reauth-btn {
+  background: var(--bg-canvas);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+.card-action-btn.logout-btn {
+  background: var(--bg-canvas);
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.2);
+}
+
+.card-action-btn.reauth-btn:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-hover);
+}
+
+.card-action-btn.logout-btn:hover {
+  background: var(--status-danger-subtle);
+  border-color: #ef4444;
+}
+
+.danger-outline-btn {
+  background: transparent;
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.danger-outline-btn:hover {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: #ef4444;
+}
+
+/* Configured Credentials Panel */
+.configured-credentials-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.configured-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* Hover feedback must stay crisp: fading the whole row with `opacity` switched
+   the label to grayscale rasterization, which made the text look like it
+   jittered while the pointer was on it. Only the chevron reacts instead. */
+.configured-card-header:hover .configured-chevron {
+  color: var(--text-primary);
+}
+
+.configured-chevron {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.configured-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.configured-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.configured-row {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.configured-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.configured-name-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.configured-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.configured-id {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+}
+
+/* Custom In-App Deletion Confirmation Modal */
+.confirm-delete-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-overlay, rgba(15, 23, 42, 0.45));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.confirm-delete-modal {
+  will-change: transform, opacity;
+  transform: translateZ(0);
+  width: 100%;
+  max-width: 440px;
+  background: #ffffff;
+  border: 1px solid var(--border-default, #e2e8f0);
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(0, 0, 0, 0.04);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.confirm-delete-header {
+  padding: 16px 18px 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  border-bottom: 1px solid var(--border-subtle, #f1f5f9);
+}
+
+.confirm-delete-icon-wrap {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--status-danger-subtle, #fef2f2);
+  color: var(--status-danger, #ef4444);
+  border: 1px solid var(--status-danger-border, #fecaca);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.confirm-delete-titles {
+  flex: 1;
+}
+
+.confirm-delete-titles h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary, #0f172a);
+}
+
+.confirm-delete-subtitle {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary, #64748b);
+}
+
+.confirm-close-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary, #64748b);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+
+.confirm-close-btn:hover {
+  background: var(--bg-surface-hover, #f0f0f2);
+  color: var(--text-primary, #0f172a);
+}
+
+.confirm-delete-body {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.confirm-delete-target-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default, #e2e8f0);
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.target-provider-header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.target-provider-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary, #0f172a);
+}
+
+.target-provider-id {
+  font-size: 12px;
+  color: var(--text-secondary, #64748b);
+  font-family: var(--font-mono, monospace);
+}
+
+.target-provider-source {
+  font-size: 12px;
+  color: var(--text-secondary, #64748b);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.source-tag {
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.source-tag.env {
+  background: var(--brand-tint);
+  color: var(--brand-default);
+  border: 1px solid var(--brand-border);
+}
+
+.source-tag.local {
+  background: var(--provider-credentials-bg);
+  color: #16a34a;
+  border: 1px solid rgba(34, 197, 94, 0.25);
+}
+
+.confirm-delete-warning {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary, #64748b);
+}
+
+.confirm-delete-footer {
+  padding: 12px 18px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  border-top: 1px solid var(--border-subtle, #f1f5f9);
+  background: var(--bg-surface);
+}
+
+.confirm-cancel-btn {
+  padding: 6px 14px;
+  font-size: 12.5px;
+}
+
+.confirm-action-btn {
+  background: #dc2626;
+  color: #fff;
+  border: none;
+  padding: 6px 16px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.confirm-action-btn:hover {
+  background: #b91c1c;
+  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.25);
+}
+
+.configured-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.env-only-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+/* Full-width details occupy the next grid row below the selected provider. */
+.active-login-reveal {
+  display: grid;
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.active-login-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Active Login Wizard Panel */
+.active-login-panel {
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.active-login-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--border-default);
+  padding-bottom: 10px;
+}
+
+.active-login-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.icon-button-close {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.icon-button-close:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.auth-method-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.auth-method-tab {
+  flex: 1 1 140px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.auth-method-tab.active {
+  background: var(--brand-subtle);
+  border-color: var(--brand-default);
+  color: var(--brand-active);
+  font-weight: 600;
+}
+
+.login-events-container {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.device-code-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.device-code-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.device-code-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.device-code-value code {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: var(--text-primary);
+  background: rgba(6, 182, 212, 0.1);
+  padding: 4px 10px;
+  border-radius: 4px;
+  border: 1px dashed var(--brand-default);
+  font-family: var(--font-mono, monospace);
+}
+
+.copy-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  font-size: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.provider-auth-link-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.provider-auth-link-row .provider-oauth-btn {
+  margin-top: 0;
+}
+
+.provider-oauth-copy-btn {
+  margin-top: 0;
+  align-self: flex-start;
+}
+
+.provider-oauth-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  background: var(--brand-default, #2563EB);
+  color: #fff;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  margin-top: 6px;
+  align-self: flex-start;
+  transition: background-color 0.15s ease;
+}
+
+.provider-oauth-btn:hover {
+  background: var(--brand-hover);
+}
+
+.pending-poll-indicator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-primary);
+  padding: 6px 0;
+}
+
+.pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand-default);
+  animation: pulse-dot-anim 1.5s infinite ease-in-out;
+}
+
+@keyframes pulse-dot-anim {
+  0%, 100% {
+    transform: scale(0.8);
+    opacity: 0.5;
+  }
+
+  50% {
+    transform: scale(1.3);
+    opacity: 1;
+  }
+}
+
+.oauth-manual-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-default);
+}
+
+.oauth-fallback-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.oauth-fallback-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.oauth-fallback-input-row .auth-input-field {
+  flex: 1;
+  padding: 6px 10px;
+}
+
+.auth-prompt-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prompt-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.secret-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.auth-input-field {
+  width: 100%;
+  padding: 8px 36px 8px 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+}
+
+.secret-input-wrap .auth-input-field:focus,
+.secret-input-wrap .auth-input-field:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--border-default);
+}
+
+.eye-toggle-btn {
+  position: absolute;
+  right: 8px;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.eye-toggle-btn:hover {
+  color: var(--text-primary);
+}
+
+.auth-input-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -2px 0 0;
+  font-size: 12px;
+  color: var(--status-danger-text);
+}
+
+.prompt-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.submit-key-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 16px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.login-status-alert {
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.login-status-alert.success {
+  background: #ffffff;
+  border: 1px solid var(--provider-credentials-border);
+  color: var(--provider-credentials-text);
+  box-shadow: 0 1px 4px rgba(34, 197, 94, 0.08);
+}
+
+.login-status-alert.error {
+  background: #ffffff;
+  border: 1px solid #fca5a5;
+  color: #b91c1c;
+  box-shadow: 0 1px 4px rgba(239, 68, 68, 0.08);
+}
+
+.login-status-alert.warning {
+  background: #ffffff;
+  border: 1px solid #fde68a;
+  color: #b45309;
+  box-shadow: 0 1px 4px rgba(245, 158, 11, 0.08);
+}
+
+.spin-icon {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}

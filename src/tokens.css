@@ -112,9 +112,6 @@
   --running-node-border: var(--brand-border);
   --running-node-shadow: 0 2px 10px rgba(37, 99, 235, 0.08);
   --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) var(--brand-subtle), 0 4px 12px rgba(37, 99, 235, 0.1);
-  --route-undecided-bg: rgba(37, 99, 235, 0.08);
-  --route-undecided-border: rgba(37, 99, 235, 0.24);
-  --route-undecided-shadow: 0 2px 10px rgba(37, 99, 235, 0.05);
 }
 
 /* 重点色体系（黑色 — 灰色信息卡片与侧边栏卡片 + 黑色输入框/运行描边/呼吸灯/按钮） */
@@ -157,7 +154,4 @@
   --running-node-border: rgba(24, 24, 27, 0.42);
   --running-node-shadow: 0 2px 10px rgba(24, 24, 27, 0.1);
   --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) rgba(24, 24, 27, 0.09), 0 4px 12px rgba(24, 24, 27, 0.1);
-  --route-undecided-bg: rgba(15, 23, 42, 0.06);
-  --route-undecided-border: rgba(24, 24, 27, 0.22);
-  --route-undecided-shadow: 0 2px 10px rgba(24, 24, 27, 0.06);
 }

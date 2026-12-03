@@ -75,7 +75,6 @@ export function summarizeActivityGroup(
   let editCount = 0;
   let bashCount = 0;
   let webCount = 0;
-  let routeCount = 0;
   let readGraphCount = 0;
   let editGraphCount = 0;
   let otherToolCount = 0;
@@ -143,8 +142,6 @@ export function summarizeActivityGroup(
         if (item.status === "running") bashRunning = true;
       } else if (WEB_TOOLS.has(toolName)) {
         webCount += 1;
-      } else if (toolName === "route_task") {
-        routeCount += 1;
       } else if (toolName === "read_graph") {
         readGraphCount += 1;
       } else if (toolName === "edit_graph") {
@@ -302,9 +299,6 @@ export function summarizeActivityGroup(
       icon: "web",
       label: webCount === 1 ? tr("已搜索网络") : tr("已搜索 {0} 次网络", webCount),
     });
-  }
-  if (routeCount > 0) {
-    segments.push({ icon: "graph", label: tr("已决策任务路线") });
   }
   if (readGraphCount > 0) {
     segments.push({ icon: "graph", label: tr("已读取任务图") });

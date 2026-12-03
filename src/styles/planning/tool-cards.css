@@ -1,0 +1,512 @@
+/* ==========================================================================
+   Tool Call Card Component
+   ========================================================================== */
+
+.tool-call-card {
+  position: relative;
+  width: calc(100% - 4px);
+  max-width: calc(100% - 4px);
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+  /* Vertical rhythm belongs to the transcript list's own gap. A vertical
+     margin here added to that gap, so two adjacent cards sat 16px apart while
+     a card next to a text row sat 12px apart: the card spacing alternated.
+     Only the horizontal inset stays. */
+  margin: 0 2px;
+  transition: border-color 0.25s ease, background-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.thinking-card.streaming {
+  --active-card-rgb: 240 144 130;
+}
+
+.tool-call-card.running {
+  --active-card-rgb: var(--running-card-rgb);
+}
+
+/* Keep the active highlight at the edges of both transcript cards. */
+.thinking-card.streaming,
+.tool-call-card.running {
+  border-color: rgb(var(--active-card-rgb) / 0.42);
+  box-shadow: 0 0 14px rgb(var(--active-card-rgb) / 0.09), inset 0 1px 0 rgb(var(--active-card-rgb) / 0.11);
+}
+
+.tool-call-card.error {
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.03);
+}
+
+.tool-call-card.warning {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.03);
+}
+
+.tool-call-card.interrupted {
+  border-color: rgba(148, 163, 184, 0.4);
+  background: rgba(148, 163, 184, 0.03);
+}
+
+.tool-call-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  cursor: pointer;
+  user-select: none;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 20px;
+}
+
+.thinking-card-header:focus-visible,
+.compacted-card-header:focus-visible,
+.tool-call-header:focus-visible {
+  outline: 2px solid var(--brand-default);
+  outline-offset: -2px;
+  border-radius: 10px;
+}
+
+.transcript-error-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  background: transparent;
+}
+
+.transcript-error-toggle {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  color: var(--text-primary);
+  text-align: left;
+  background: transparent;
+}
+
+button.transcript-error-toggle {
+  cursor: pointer;
+}
+
+.transcript-error-toggle:focus-visible,
+.transcript-error-copy:focus-visible {
+  outline: 2px solid var(--brand-default);
+  outline-offset: 2px;
+}
+
+.transcript-error-copy {
+  flex-shrink: 0;
+}
+
+.transcript-error-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  line-height: 18px;
+}
+
+.transcript-error-icon,
+.transcript-error-count {
+  flex-shrink: 0;
+  color: #ef4444;
+}
+
+.transcript-error-label {
+  color: #ef4444;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.transcript-error-count {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.transcript-error-preview {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.transcript-error-details {
+  border-top: 1px solid rgba(239, 68, 68, 0.16);
+  padding: 0 12px 9px;
+}
+
+.transcript-error-detail {
+  margin: 0;
+  padding: 9px 0;
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.transcript-error-detail + .transcript-error-detail {
+  border-top: 1px solid var(--border-default);
+}
+
+.tool-header-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.tool-expand-icon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+}
+
+.tool-expand-chevron,
+.thinking-expand-chevron {
+  color: var(--text-muted);
+}
+
+.tool-icon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+
+.tool-badge {
+  flex-shrink: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  font-weight: 600;
+  padding-left: 2px;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.tool-icon.bash {
+  color: #10b981;
+}
+
+.tool-icon.read {
+  color: var(--pi-blue, #4D9ABF);
+}
+
+.tool-icon.write {
+  color: #d97757;
+}
+
+.tool-icon.edit {
+  color: var(--pi-yellow, #F1BE58);
+}
+
+.tool-icon.node,
+.tool-icon.edge {
+  color: #ec4899;
+}
+
+.tool-icon.web {
+  color: #3d99a6;
+}
+
+.tool-summary {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+/* Code-like summaries (shell commands, file paths) keep the terminal look;
+   prose summaries use the UI font so CJK does not fall back to a second face. */
+.tool-call-card.terminal .tool-summary,
+.tool-call-card.file .tool-summary {
+  font-family: var(--font-mono, monospace);
+}
+
+.tool-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tool-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+@keyframes tool-icon-pop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.2;
+  }
+
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.copy-icon-check {
+  color: #10b981;
+  animation: tool-icon-pop 0.22s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+.copy-icon-copy {
+  transition: transform 0.15s ease;
+}
+
+.tool-status.running {
+  color: var(--running-status-color);
+}
+
+.tool-status.success {
+  color: #10b981;
+}
+
+.tool-status.error {
+  color: #ef4444;
+}
+
+.tool-status.warning {
+  color: #f59e0b;
+}
+
+.tool-status.interrupted {
+  color: #94a3b8;
+}
+
+.tool-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* Bottom line of an expanded tool body: the duration reported by the runtime. */
+.tool-timing {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px;
+  color: var(--text-primary);
+}
+
+.tool-timing-lbl {
+  white-space: nowrap;
+  user-select: none;
+}
+
+.tool-timing-val {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.tool-meta-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.meta-lbl {
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.meta-val {
+  font-weight: 600;
+}
+
+.meta-val.success {
+  color: #10b981;
+}
+
+.meta-val.error {
+  color: #ef4444;
+}
+
+.meta-val.warning {
+  color: #f59e0b;
+}
+
+.meta-val.neutral {
+  color: var(--text-primary);
+}
+
+.tool-copy-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.tool-copy-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.tool-call-body {
+  border-top: 1px solid var(--border-default);
+  padding: 9px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  line-height: 18px;
+  background: var(--bg-canvas);
+}
+
+.section-label {
+  font-weight: 600;
+  line-height: 16px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+
+.tool-command-code,
+.tool-args-code,
+.tool-result-code {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 20px;
+  background: #0f141c;
+  color: #e2e8f0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  overflow-x: auto;
+  max-height: 220px;
+  /* At a vertical edge, continue scrolling the surrounding conversation.
+     ToolCallCard contains horizontal overflow only when it actually exists. */
+  overscroll-behavior-y: auto;
+  overscroll-behavior-x: contain;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.tool-result-code.error {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.2);
+}
+
+/* ==========================================================================
+   Markdown Content Styling
+   ========================================================================== */
+
+.tool-call-body,
+.markdown-content {
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 24px;
+  word-break: break-word;
+}
+
+.markdown-content > :first-child,
+.markdown-content > .markdown-blocks-host:first-child > :first-child {
+  margin-top: 0;
+}
+
+.markdown-content > :last-child,
+.markdown-content > .markdown-blocks-host:last-child > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-content .markdown-blocks-host {
+  display: block;
+}
+
+.markdown-content .markdown-blocks-host + .markdown-blocks-host {
+  margin-top: 10px;
+}
+
+.markdown-content p {
+  margin: 0 0 10px;
+}
+
+.markdown-content p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-content strong {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.markdown-content hr {
+  border: none;
+  border-top: 1px solid var(--border-default);
+  margin: 16px 0;
+}
+
+.markdown-content img {
+  display: block;
+  max-width: min(100%, 664px);
+  max-height: 415px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 10px;
+  margin: 8px 0;
+}
+
+.markdown-content img[src]:not([aria-busy="true"]) {
+  cursor: zoom-in;
+}
+
+.markdown-content img[data-workspace-path]:not([src]),
+.markdown-content img[data-workspace-path][aria-busy="true"] {
+  min-height: 80px;
+  background: var(--bg-surface, #FAFAFA);
+  color: transparent;
+}
+
+.markdown-image-error {
+  display: block;
+  margin: 8px 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+

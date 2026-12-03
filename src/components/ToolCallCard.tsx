@@ -10,7 +10,6 @@ import {
   FileEdit,
   GitFork,
   Network,
-  Compass,
   Globe,
   Wrench,
   ChevronDown,
@@ -196,20 +195,6 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
             summary: args.path || t("代码编辑与修改"),
             type: "file",
           };
-        case "route_task": {
-          const planLabel =
-            args.plan_type === "serial"
-              ? "Direct"
-              : args.plan_type === "graph"
-                ? "Compile"
-                : args.plan_type;
-          return {
-            icon: <Compass size={14} className="tool-icon route" />,
-            badge: "route_task",
-            summary: planLabel ? t("决定任务路线: [{0}]", planLabel) : t("任务路线决策"),
-            type: "route",
-          };
-        }
         case "read_graph":
           return {
             icon: <Network size={14} className="tool-icon read" />,

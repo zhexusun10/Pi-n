@@ -260,6 +260,9 @@ pub(super) fn control_with_request_id(
         }
         let (target, already_submitted) = {
             let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+            if runtime.state.run_id != run {
+                return Err("Run changed; reload this conversation before controlling it".into());
+            }
             let submitted = request_id.as_ref().is_some_and(|id| {
                 runtime.state.events.iter().any(|event| match &event.kind {
                     EventKind::PlannerSteerSubmitted { request_id, .. } if planner => {
@@ -405,9 +408,10 @@ pub(super) fn control_with_request_id(
                 return Ok(runtime.state.clone());
             }
         }
-        if active_run_id
-            .as_ref()
-            .is_some_and(|id| id != &runtime.state.run_id)
+        if runtime.state.run_id != planner_run
+            || active_run_id
+                .as_ref()
+                .is_some_and(|id| id != &runtime.state.run_id)
         {
             return Err("Run changed while steering Planner".into());
         }
@@ -1017,6 +1021,9 @@ pub(super) fn control_with_request_id(
         // agents, mergers and the Run's pause state stay untouched.
         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
         let active_id = runtime.state.run_id.clone();
+        if run_id.as_deref().is_some_and(|id| id != active_id) {
+            return Err("Run changed; reload this conversation before controlling it".into());
+        }
         let snapshot = runtime.state.clone();
         drop(runtime);
         if !active_id.is_empty() {
@@ -1099,6 +1106,12 @@ pub(super) fn control_with_request_id(
     }
     let approval_lock = if action == "approve" {
         let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+        if run_id
+            .as_deref()
+            .is_some_and(|expected| runtime.state.run_id != expected)
+        {
+            return Err("Run changed; reload this conversation before controlling it".into());
+        }
         if runtime.state.phase == "awaiting_approval" {
             let repository = runtime
                 .state
@@ -1120,6 +1133,12 @@ pub(super) fn control_with_request_id(
         .map(|lock| lock.lock().map_err(|e| e.to_string()))
         .transpose()?;
     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    if run_id
+        .as_deref()
+        .is_some_and(|expected| runtime.state.run_id != expected)
+    {
+        return Err("Run changed; reload this conversation before controlling it".into());
+    }
     if !matches!(
         action.as_str(),
         "pause" | "resume" | "resume_after_intervention"
@@ -1356,4 +1375,82 @@ pub(super) fn edit_node(
     drop(runtime);
     drive(service.clone());
     Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approve_rejects_when_active_run_changes_while_waiting_for_source_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        crate::workspace::git(&repo, &["init", "-q"]).unwrap();
+        fs::write(repo.join("file.txt"), "hello\n").unwrap();
+        crate::workspace::git(&repo, &["add", "-A"]).unwrap();
+        crate::workspace::git(&repo, &["commit", "-qm", "init"]).unwrap();
+        let data = temp.path().join("data");
+        let service = Arc::new(Service {
+            runtime: Mutex::new(Runtime::open(&data).unwrap()),
+            driving: AtomicBool::new(false),
+            drive_signal: (Mutex::new(0), Condvar::new()),
+            planning: AtomicBool::new(false),
+            extension: data.join("pi-n-planner.ts"),
+        });
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "repository": repo.to_string_lossy(),
+            "model": "test/model",
+        }))
+        .unwrap();
+        let graph = |goal: &str| Graph {
+            original_goal: goal.into(),
+            nodes: vec![Node {
+                id: "task".into(),
+                task: goal.into(),
+            }],
+            edges: vec![],
+        };
+        let (run_a, run_b) = {
+            let mut runtime = service.runtime.lock().unwrap();
+            runtime.create(graph("Run A"), config.clone()).unwrap();
+            let run_a = runtime.state.run_id.clone();
+            runtime.create(graph("Run B"), config.clone()).unwrap();
+            let run_b = runtime.state.run_id.clone();
+            runtime.load_run(&run_a).unwrap();
+            (run_a, run_b)
+        };
+
+        // Hold source_lock so `approve(run_a)` passes the initial run_id check
+        // and blocks waiting for source_lock; switch the active Run to `run_b`
+        // before releasing source_lock.
+        let lock = source_lock(&repo).unwrap();
+        let guard = lock.lock().unwrap();
+        let svc = service.clone();
+        let expected_run = run_a.clone();
+        let worker = thread::spawn(move || {
+            control(
+                "approve".into(),
+                None,
+                None,
+                Some(expected_run),
+                None,
+                None,
+                &svc,
+            )
+        });
+        // Give the worker a moment to pass the initial check and block on source_lock.
+        thread::sleep(std::time::Duration::from_millis(40));
+        service.runtime.lock().unwrap().load_run(&run_b).unwrap();
+        drop(guard);
+
+        let err = worker.join().unwrap().unwrap_err();
+        assert!(err.contains("Run changed"), "{err}");
+        let runtime = service.runtime.lock().unwrap();
+        assert_eq!(runtime.state.run_id, run_b);
+        assert!(
+            !runtime.state.approved,
+            "switching Runs while approve waited on source_lock must never approve the new Run"
+        );
+    }
 }

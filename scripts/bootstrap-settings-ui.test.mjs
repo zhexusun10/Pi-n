@@ -280,12 +280,11 @@ test("authoritative polling resolves a recovered route without a browser routed 
   });
   try {
     await page.getByRole("region", { name: "Planning activity" }).getByText("Recovered Graph follow-up", { exact: true }).waitFor();
-    assert.equal(await page.locator(".route-decision-pill.undecided").count(), 1,
-      "a pending planning snapshot without a route still shows evaluation");
+    assert.equal(await page.locator(".route-decision-pill").count(), 0);
     current = { ...graph, approved: false, phase: "awaiting_approval", planning: { ...graph.planning, status: "success" } };
     await page.clock.runFor(2500);
     await until(async () => await page.locator(".graph-canvas .task-node").count() === 80);
-    assert.equal(await page.locator(".route-decision-pill.undecided").count(), 0);
+    assert.equal(await page.locator(".route-decision-pill").count(), 0);
     assert.equal(await page.locator(".pane-bottom-chat textarea").isEnabled(), true);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
