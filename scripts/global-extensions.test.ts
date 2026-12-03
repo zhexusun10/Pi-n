@@ -767,15 +767,23 @@ test('layered MCP loading matches upstream for a single agent directory, includi
   const f = fixture();
   try {
     mkdirSync(join(f.workspace, '.pi'));
-    writeFileSync(join(f.global, 'mcp.json'), JSON.stringify({ autoEnableCodemode: false, mcpServers: { docs: {
-      command: 'probe', exposure: 'codemode-deferred', toolExposure: { read: 'direct' },
-    } } }));
+    writeFileSync(join(f.global, 'mcp.json'), JSON.stringify({
+      $schema: 'https://pi.dev/schemas/mcp.schema.json',
+      autoEnableCodemode: false,
+      mcpServers: { docs: {
+        command: 'probe', protocol: '2026-07-28', exposure: 'codemode-deferred', toolExposure: { read: 'direct' },
+      } },
+    }));
     for (const projectTrusted of [false, true]) {
       for (const patch of [{ enabled: false }, { exposure: 'codemode-deferred' }, { toolExposure: { read: 'hidden' } },
         { enabled: true }, { enabled: 'bad' }, { description: 'not an override' }]) {
-        writeFileSync(join(f.workspace, '.pi/mcp.json'), JSON.stringify({ autoEnableCodemode: true, mcpServers: {
-          docs: patch, extra: { command: 'extra' }, missing: { enabled: false },
-        } }));
+        writeFileSync(join(f.workspace, '.pi/mcp.json'), JSON.stringify({
+          $schema: 'https://pi.dev/schemas/mcp.schema.json',
+          autoEnableCodemode: true,
+          mcpServers: {
+            docs: patch, extra: { command: 'extra', protocol: '2026-07-28' }, missing: { enabled: false },
+          },
+        }));
         assert.deepEqual(loadPiNMcpConfig({ globalDir: f.global, agentDir: f.global, cwd: f.workspace, projectTrusted }),
           loadMcpConfig({ agentDir: f.global, cwd: f.workspace, projectTrusted }));
       }

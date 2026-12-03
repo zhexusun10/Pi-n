@@ -331,30 +331,38 @@ pub(super) fn control_with_request_id(
             {
                 return Err("Invalid Planner steer request ID".into());
             }
+        }
+        {
             let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-            if let Some(existing) =
-                runtime
-                    .state
-                    .events
-                    .iter()
-                    .find_map(|event| match &event.kind {
-                        EventKind::PlannerSteerSubmitted {
-                            request_id,
-                            instruction,
-                            images,
-                            ..
-                        } if request_id == id => Some((instruction, images)),
-                        _ => None,
-                    })
-            {
-                if existing.0 != instruction.trim()
-                    || serde_json::to_value(existing.1).ok() != serde_json::to_value(&images).ok()
+            if runtime.state.run_id != planner_run {
+                return Err("Run changed while steering Planner".into());
+            }
+            if let Some(id) = request_id.as_deref() {
+                if let Some(existing) =
+                    runtime
+                        .state
+                        .events
+                        .iter()
+                        .find_map(|event| match &event.kind {
+                            EventKind::PlannerSteerSubmitted {
+                                request_id,
+                                instruction,
+                                images,
+                                ..
+                            } if request_id == id => Some((instruction, images)),
+                            _ => None,
+                        })
                 {
-                    return Err(
-                        "Planner steer request ID was already used for another message".into(),
-                    );
+                    if existing.0 != instruction.trim()
+                        || serde_json::to_value(existing.1).ok()
+                            != serde_json::to_value(&images).ok()
+                    {
+                        return Err(
+                            "Planner steer request ID was already used for another message".into(),
+                        );
+                    }
+                    return Ok(runtime.state.clone());
                 }
-                return Ok(runtime.state.clone());
             }
         }
         if !service.planning.load(Ordering::SeqCst) {
@@ -380,6 +388,13 @@ pub(super) fn control_with_request_id(
             }
         };
         let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+        if runtime.state.run_id != planner_run
+            || active_run_id
+                .as_ref()
+                .is_some_and(|id| id != &runtime.state.run_id)
+        {
+            return Err("Run changed while steering Planner".into());
+        }
         // Another HTTP retry may have passed the first check while waiting for
         // Planner registration. Recheck under the same lock used to enqueue.
         if let Some(id) = request_id.as_deref() {
@@ -407,13 +422,6 @@ pub(super) fn control_with_request_id(
                 }
                 return Ok(runtime.state.clone());
             }
-        }
-        if runtime.state.run_id != planner_run
-            || active_run_id
-                .as_ref()
-                .is_some_and(|id| id != &runtime.state.run_id)
-        {
-            return Err("Run changed while steering Planner".into());
         }
         let include_rework_note =
             planner_rework_note_pending(&runtime.state, active_run_id.as_deref());
@@ -1121,7 +1129,10 @@ pub(super) fn control_with_request_id(
                 .repository
                 .clone();
             crate::workspace::validate_binding(std::path::Path::new(&repository))?;
-            Some(source_lock(std::path::Path::new(&repository))?)
+            Some((
+                runtime.state.run_id.clone(),
+                source_lock(std::path::Path::new(&repository))?,
+            ))
         } else {
             None
         }
@@ -1130,12 +1141,15 @@ pub(super) fn control_with_request_id(
     };
     let _approval_guard = approval_lock
         .as_ref()
-        .map(|lock| lock.lock().map_err(|e| e.to_string()))
+        .map(|(_, lock)| lock.lock().map_err(|e| e.to_string()))
         .transpose()?;
     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
     if run_id
         .as_deref()
         .is_some_and(|expected| runtime.state.run_id != expected)
+        || approval_lock
+            .as_ref()
+            .is_some_and(|(expected, _)| runtime.state.run_id != *expected)
     {
         return Err("Run changed; reload this conversation before controlling it".into());
     }
@@ -1451,6 +1465,121 @@ mod tests {
         assert!(
             !runtime.state.approved,
             "switching Runs while approve waited on source_lock must never approve the new Run"
+        );
+    }
+
+    #[test]
+    fn approve_without_explicit_run_id_rejects_when_run_changes_during_source_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        crate::workspace::git(&repo, &["init", "-q"]).unwrap();
+        fs::write(repo.join("file.txt"), "hello\n").unwrap();
+        crate::workspace::git(&repo, &["add", "-A"]).unwrap();
+        crate::workspace::git(&repo, &["commit", "-qm", "init"]).unwrap();
+        let data = temp.path().join("data");
+        let service = Arc::new(Service {
+            runtime: Mutex::new(Runtime::open(&data).unwrap()),
+            driving: AtomicBool::new(false),
+            drive_signal: (Mutex::new(0), Condvar::new()),
+            planning: AtomicBool::new(false),
+            extension: data.join("pi-n-planner.ts"),
+        });
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "repository": repo.to_string_lossy(),
+            "model": "test/model",
+        }))
+        .unwrap();
+        let graph = |goal: &str| Graph {
+            original_goal: goal.into(),
+            nodes: vec![Node {
+                id: "task".into(),
+                task: goal.into(),
+            }],
+            edges: vec![],
+        };
+        let (run_a, run_b) = {
+            let mut runtime = service.runtime.lock().unwrap();
+            runtime.create(graph("Run A"), config.clone()).unwrap();
+            let run_a = runtime.state.run_id.clone();
+            runtime.create(graph("Run B"), config.clone()).unwrap();
+            let run_b = runtime.state.run_id.clone();
+            runtime.load_run(&run_a).unwrap();
+            (run_a, run_b)
+        };
+
+        let lock = source_lock(&repo).unwrap();
+        let guard = lock.lock().unwrap();
+        let svc = service.clone();
+        let worker = thread::spawn(move || {
+            control("approve".into(), None, None, None, None, None, &svc)
+        });
+        thread::sleep(std::time::Duration::from_millis(40));
+        service.runtime.lock().unwrap().load_run(&run_b).unwrap();
+        drop(guard);
+
+        let err = worker.join().unwrap().unwrap_err();
+        assert!(err.contains("Run changed"), "{err}");
+        let runtime = service.runtime.lock().unwrap();
+        assert_eq!(runtime.state.run_id, run_b);
+        assert!(!runtime.state.approved);
+        assert_ne!(run_a, run_b);
+    }
+
+    #[test]
+    fn steer_planner_fails_fast_when_active_run_changed_while_another_run_is_planning() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        crate::workspace::git(&repo, &["init", "-q"]).unwrap();
+        fs::write(repo.join("file.txt"), "hello\n").unwrap();
+        crate::workspace::git(&repo, &["add", "-A"]).unwrap();
+        crate::workspace::git(&repo, &["commit", "-qm", "init"]).unwrap();
+        let data = temp.path().join("data");
+        let service = Arc::new(Service {
+            runtime: Mutex::new(Runtime::open(&data).unwrap()),
+            driving: AtomicBool::new(false),
+            drive_signal: (Mutex::new(0), Condvar::new()),
+            planning: AtomicBool::new(true),
+            extension: data.join("pi-n-planner.ts"),
+        });
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "repository": repo.to_string_lossy(),
+            "model": "test/model",
+        }))
+        .unwrap();
+        let graph = |goal: &str| Graph {
+            original_goal: goal.into(),
+            nodes: vec![Node {
+                id: "task".into(),
+                task: goal.into(),
+            }],
+            edges: vec![],
+        };
+        let run_a = {
+            let mut runtime = service.runtime.lock().unwrap();
+            runtime.create(graph("Run A"), config.clone()).unwrap();
+            let run_a = runtime.state.run_id.clone();
+            runtime.create(graph("Run B"), config).unwrap();
+            run_a
+        };
+
+        let start = std::time::Instant::now();
+        let err = control(
+            "steer_planner".into(),
+            None,
+            Some("follow up".into()),
+            Some(run_a),
+            None,
+            None,
+            &service,
+        )
+        .unwrap_err();
+        assert!(err.contains("Run changed"), "{err}");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "stale steer_planner must fail immediately instead of polling for 8s: {:?}",
+            start.elapsed()
         );
     }
 }

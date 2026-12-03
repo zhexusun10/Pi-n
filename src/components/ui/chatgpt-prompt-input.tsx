@@ -548,7 +548,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         ? [...restoredImages, ...structuredImages]
         : undefined;
 
-      const wasExpandedBeforeSubmit = isExpanded;
+      const wasExpandedBeforeSubmit = isExpandedRef.current;
       try {
         if (!isCurrent()) return;
         if (onSubmit) {

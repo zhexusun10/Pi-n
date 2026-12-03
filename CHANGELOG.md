@@ -7,18 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-03
+
 ### Fixed
 
-- Validate bound Merger repairs against the original conflict input, both before committing a pending merge and after a Merger commits or stacks more changes. This rejects leftover or newly introduced markers without rejecting literal markers in automatically merged fixtures (`backend/src/graph_merge.rs`, `backend/src/workspace_view.rs`).
+- Make dragged sidebar workspace and conversation cards cast an even, centered elevation shadow without top/bottom/left scroll-container clipping (`src/styles/confirm-and-lists.css`, `src/hooks/useSidebarCardDrag.ts`).
+- Show “No file changes” in the file changes panel summary once loaded with zero changes, leaving the summary empty while loading (`src/components/changes/WorkspaceChangesPanel.tsx`).
+- Validate bound Merger repairs against the original conflict input across pending commits, post-commit/stacked repairs, and `retry_publication`, while clearing stale patch baselines on merge completion and slot re-preparation so later clean merges and reused slots do not falsely reject inherited literal-marker fixtures (`backend/src/graph_merge.rs`, `backend/src/workspace_view.rs`, `backend/src/workspace.rs`).
 - Keep the last line visible when typing at the end of a long draft during collapse, and restore the send arrow animation on typing (`src/components/ui/chatgpt-prompt-input.tsx`).
 - Clear stale command notices when typing resumes so `@` and `/` suggestions can reopen (`src/components/ui/chatgpt-prompt-input.tsx`).
 - Keep Planner follow-up deduplication stable across repeated renders, including React StrictMode (`src/components/views/workbench/usePlannerConversationState.ts`).
-- Close run-switch TOCTOU races in `interrupt_steer`, `interrupt_steer_planner`, `steer_planner`, `stop_planner`, and `approve` (including after waiting on the source repository lock) by re-verifying `runtime.state.run_id` under the runtime lock (`backend/src/server/controls.rs`).
+- Close run-switch TOCTOU races in `interrupt_steer`, `interrupt_steer_planner`, `steer_planner` (failing fast before its registration wait loop), `stop_planner`, and `approve` (including after waiting on the source repository lock, even when `run_id` is omitted) by verifying `runtime.state.run_id` under the runtime lock (`backend/src/server/controls.rs`).
 - Clear unstarted node task edit mode synchronously inside the accepted snapshot commit to prevent stale edit state in React StrictMode, and track prompt expansion via `isExpandedRef` so rapid submit-collapse / rejection-reexpand cycles never read stale closure state (`src/App.tsx`, `src/components/views/GraphWorkbench.tsx`, `src/components/ui/chatgpt-prompt-input.tsx`).
 - Fix `--lib workspace_view::tests` filter in `docs/development/testing.md` and stabilize responsive sidebar width polling in `scripts/responsive-layout.test.mjs`.
 
 ### Changed
 
+- Upgrade the pinned Pi baseline and root extension peers from `1.7.0` (`fb0fe8235`) to `1.8.0` (`867444aa6`), refreshing the reviewed model catalog (`engine/model-data/`, `engine/pi-lock.json`) and source dependency profile (`engine/pi-dependencies/`), allowing the external `@earendil-works/pi-images` npm package in offline build ordering (`scripts/build-pi.mjs`), and removing the superseded `cross-spawn` / `minimatch` dependency overrides (`scripts/pi-dependencies.mjs`).
+- Soften the "Latest" scroll-to-bottom button shadow into a lighter, even centered shadow (`src/styles/planning/virtualized-stream.css`).
 - Move the engine's inline tests to `backend/src/engine/tests.rs` without changing their test names, and extract workspace Git command adaptation into `backend/src/workspace/git_command.rs` without changing command behavior or workspace call sites.
 - Move inline tests for conversation search, environment discovery, and file-change tracking into dedicated `tests.rs` submodules without changing production code or Rust test filters (`backend/src/server/search/tests.rs`, `backend/src/environment_discovery/tests.rs`, `backend/src/file_changes/tests.rs`).
 - Split workspace collection, shadow Git reclamation, and snapshots; project Git bindings, view records, and composition; and model metrics and event replay into focused submodules (`backend/src/workspace/`, `backend/src/workspace_view/`, `backend/src/model/`). Keep existing call sites, lock order, and persisted formats unchanged.

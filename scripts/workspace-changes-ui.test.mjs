@@ -142,6 +142,9 @@ for (const paths of [[], ["src/node.ts"]]) {
       const trigger = page.getByTestId("workspace-changes-trigger");
       await expect(trigger).toHaveText(paths.length ? /1 files changed/ : /No file changes/);
       await trigger.click();
+      await expect(page.getByTestId("workspace-changes-summary")).toHaveText(
+        paths.length ? /^1 file\b/ : "No file changes",
+      );
       const panel = page.getByTestId("workspace-changes-panel");
       await expect(panel.getByTestId("changed-file-item")).toHaveCount(paths.length);
       assert.deepEqual(await filePaths(page), paths);
@@ -328,6 +331,30 @@ test("metadata scope switches reject late responses from the previous conversati
     release();
     await page.waitForTimeout(250);
     await expect.poll(() => filePaths(page)).toEqual(["src/main.ts"]);
+    assert.deepEqual(errors, []);
+  } finally { release(); await context.close(); }
+});
+
+test("file changes summary stays blank while a scope switch is still loading", { timeout: 30_000 }, async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const { page, context, errors } = await fixture("node&metadata=1", undefined, async body => {
+    if (!body.executionIds) {
+      await pending;
+      return changesResult([]);
+    }
+    return changesResult(["src/node.ts"]);
+  });
+  try {
+    const trigger = page.getByTestId("workspace-changes-trigger");
+    await expect(trigger).toContainText("1 files changed");
+    await trigger.click();
+    await expect(page.getByTestId("workspace-changes-summary")).toHaveText(/^1 file\b/);
+    await page.evaluate(() => window.changesAudit.select(""));
+    await expect(page.getByTestId("workspace-changes-panel")).toContainText("Reading file changes…");
+    await expect(page.getByTestId("workspace-changes-summary")).toHaveText("");
+    release();
+    await expect(page.getByTestId("workspace-changes-summary")).toHaveText("No file changes");
     assert.deepEqual(errors, []);
   } finally { release(); await context.close(); }
 });

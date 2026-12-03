@@ -840,6 +840,16 @@ test('refreshed catalog exposes reviewed API changes and does not resurrect reti
   ]) {
     assert.equal(runtime.getModel(provider, id), undefined, `${provider}/${id}: retired in Pi 1.7.0`);
   }
+  // Pi 1.8.0 moves OpenCode's default off retired kimi-k2.7-code to kimi-k3.1-pro,
+  // splits OpenRouter image APIs into openrouter-chat-images and openrouter-images,
+  // and adds Baseten + OpenCode decision models.
+  assert.equal(runtime.getModel('opencode', 'kimi-k2.7-code'), undefined, 'opencode/kimi-k2.7-code: retired in Pi 1.8.0');
+  assert.equal(runtime.getModel('opencode', 'kimi-k3.1-pro')?.api, 'openai-completions');
+  const openrouterApis = new Set(runtime.getAllModels('openrouter').map(model => model.api));
+  assert.ok(openrouterApis.has('openrouter-chat-images'), 'openrouter exposes openrouter-chat-images');
+  assert.ok(openrouterApis.has('openrouter-images'), 'openrouter exposes openrouter-images');
+  assert.ok(runtime.getAllModels('baseten').some(model => model.type === 'classifier' && model.id === 'decision-models/baseten-bison-latest'),
+    'baseten exposes decision models in Pi 1.8.0');
 });
 
 test('installQueueIdentity tags emitted message_start/message_end with piNRequestId even when text is rewritten', async () => {

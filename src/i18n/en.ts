@@ -642,7 +642,6 @@ export const en: Record<string, string> = {
   "剩余 {0} 行": "{0} lines remaining",
   "1 个文件": "1 file",
   "{0} 个文件": "{0} files",
-  "当前工作区变更": "Working tree changes",
   "正在读取文件变更…": "Reading file changes…",
   "右侧面板": "Right panel",
   "返回执行拓扑图": "Back to execution graph",

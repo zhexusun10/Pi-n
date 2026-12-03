@@ -2470,6 +2470,9 @@ pub(crate) fn prepare_with_merger_expected_for_run_scoped(
         }
         None
     };
+    if private_slot_layout(path) {
+        crate::workspace_view::clear_merge_patch_evidence(path)?;
+    }
     let mut resolved_merger_heads = Vec::new();
     for incoming in independent_heads(path, &resolved_heads)? {
         if git(path, &["merge-base", "--is-ancestor", &incoming, "HEAD"]).is_ok() {

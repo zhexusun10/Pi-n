@@ -37,6 +37,11 @@ export function verifyBuildScripts(directory) {
   }
 }
 
+// External npm packages published under the @earendil-works scope (not local
+// workspace packages under pi/packages/). Any new @earendil-works/* dependency
+// must be reviewed either into corePackages or into this set.
+const externalScopedPackages = new Set(['@earendil-works/pi-images']);
+
 // Upstream's root build order is not dependency-safe: chord depends on
 // pi-telemetry, so typechecking chord first resolves a stale telemetry copy or
 // fails outright. Order Pi^n's per-package builds by workspace dependencies.
@@ -45,7 +50,8 @@ export function resolveBuildOrder(directory) {
     const pkg = JSON.parse(readFileSync(join(directory, 'packages', name, 'package.json'), 'utf8'));
     return [pkg.name, {
       name,
-      dependencies: Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies }).filter(dependency => dependency.startsWith('@earendil-works/')),
+      dependencies: Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })
+        .filter(dependency => dependency.startsWith('@earendil-works/') && !externalScopedPackages.has(dependency)),
     }];
   }));
   for (const entry of packages.values()) {

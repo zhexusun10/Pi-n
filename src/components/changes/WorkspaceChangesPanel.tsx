@@ -182,9 +182,12 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
       onLoadMore();
     }
   }, [canLoadMoreLocal, onLoadMore, orderedFiles.length]);
-  const fileCountLabel = summary.totalFiles === 1
-    ? t("1 个文件")
-    : t("{0} 个文件", summary.totalFiles);
+  const hasChanges = summary.totalFiles > 0;
+  const fileCountLabel = hasChanges
+    ? (summary.totalFiles === 1 ? t("1 个文件") : t("{0} 个文件", summary.totalFiles))
+    : isLoaded
+      ? t("暂无文件变更")
+      : "";
 
   return (
     <div className="changes-pane" data-testid="workspace-changes-pane">
@@ -237,17 +240,13 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
 
       <div className="changes-pane-subtoolbar">
         <div className="changes-pane-summary" data-testid="workspace-changes-summary">
-          {summary.totalFiles > 0 ? (
-            <>
-              <span className="changes-pane-file-count">{fileCountLabel}</span>
-              <ChangeDiffStats
-                additions={summary.totalAdditions}
-                deletions={summary.totalDeletions}
-                hideZero
-              />
-            </>
-          ) : (
-            <span className="changes-pane-file-count">{t("当前工作区变更")}</span>
+          {fileCountLabel && <span className="changes-pane-file-count">{fileCountLabel}</span>}
+          {hasChanges && (
+            <ChangeDiffStats
+              additions={summary.totalAdditions}
+              deletions={summary.totalDeletions}
+              hideZero
+            />
           )}
         </div>
       </div>

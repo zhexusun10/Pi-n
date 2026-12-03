@@ -190,12 +190,10 @@ fn finish_merge_checked_paths(
                 "Merger left unresolved conflicts: {unmerged}"
             )));
         }
-        // Bound imports have an immutable snapshot of the original merge
-        // index. Check the whole repair against it, not just the paths that
-        // were conflicted or whatever now happens to be in HEAD.
-        let patch_base = if matches!(index, ResolutionIndex::Imported)
-            && crate::workspace_view::is_bound(repository)
-        {
+        // Bound workspaces pin an immutable snapshot of the original merge
+        // index. Check the whole repair against it on both Merger import and
+        // publication retry, not just the originally conflicted paths or HEAD.
+        let patch_base = if crate::workspace_view::is_bound(repository) {
             crate::workspace_view::merge_patch_base(repository)?
         } else {
             None
@@ -288,6 +286,9 @@ fn finish_merge_checked_paths(
             "Merge left uncommitted changes; inspect the affected workspace".into(),
         ));
     }
+    if resolved && crate::workspace_view::is_bound(repository) {
+        crate::workspace_view::clear_merge_patch_evidence(repository)?;
+    }
     Ok(())
 }
 
@@ -311,6 +312,12 @@ pub(crate) fn finish_project_resolution(
             None,
         )
         .map_err(|error| error.to_string())?;
+    } else if crate::workspace_view::is_bound(repository)
+        && crate::workspace_view::merge_patch_base(repository)?.is_some()
+    {
+        validate_bound_post_commit_resolution(repository, "")
+            .map_err(|error| error.to_string())?;
+        crate::workspace_view::clear_merge_patch_evidence(repository)?;
     }
     Ok(())
 }
@@ -443,6 +450,16 @@ fn compose_graph_scoped(
                 &["commit", "-m", workspace::SNAPSHOT_COMMIT_MESSAGE],
             )?;
         }
+    }
+    // A failed Merger may have self-committed conflict markers (clearing
+    // MERGE_HEAD while keeping all incoming heads as ancestors). Revalidate
+    // against the pinned baseline before retry skips the merge loop.
+    if crate::workspace_view::is_bound(repository)
+        && crate::workspace_view::merge_patch_base(repository)?.is_some()
+    {
+        validate_bound_post_commit_resolution(repository, "")
+            .map_err(|error| error.to_string())?;
+        crate::workspace_view::clear_merge_patch_evidence(repository)?;
     }
     // Complete a pending merge above before pruning, so publication retries
     // retain their original incoming commit even if it is now redundant.
@@ -991,8 +1008,9 @@ pub(crate) fn continue_merger_for_node_scoped(
                 workspace::snapshot_merger_scoped(
                     repository, Path::new(&config.repository), run_id, &execution.id, exclusions,
                 )
-                .map(|_| ())
-                .map_err(ResolutionError::from)
+                .map_err(ResolutionError::from)?;
+                crate::workspace_view::clear_merge_patch_evidence(repository)
+                    .map_err(ResolutionError::from)
             } else if !workspace::repository_status(repository, exclusions)?.is_empty() {
                 Err(ResolutionError::Repair(
                     "Merger left uncommitted changes; commit or discard them".into(),
@@ -1765,5 +1783,149 @@ mod tests {
             )
             .unwrap_err(),
         );
+    }
+
+    #[test]
+    fn publication_retry_rejects_failed_merger_markers_in_new_files_and_self_commits() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let worktrees = temp.path().join(".pi-n-worktrees").join(&run_id);
+        let pub_slot = worktrees.join("publication");
+        std::fs::create_dir_all(&source).unwrap();
+        let git_in = |dir: &std::path::Path, args: &[&str]| crate::workspace::git(dir, args).unwrap();
+        git_in(&source, &["init", "-q"]);
+        std::fs::write(source.join("shared.txt"), "base\n").unwrap();
+        git_in(&source, &["add", "-A"]);
+        git_in(&source, &["commit", "-qm", "base"]);
+        let base = crate::workspace::snapshot_repository(&source).unwrap();
+
+        let markers = "<<<<<<< conflict\nleft\n=======\nright\n>>>>>>> conflict\n";
+        let branch_a = worktrees.join("a");
+        crate::workspace::prepare(&source, &branch_a, &base, &[]).unwrap();
+        std::fs::write(branch_a.join("shared.txt"), "branch a\n").unwrap();
+        let head_a =
+            crate::workspace::snapshot_node_for_run(&branch_a, &source, "a", Some(&run_id))
+                .unwrap();
+
+        let branch_b = worktrees.join("b");
+        crate::workspace::prepare(&source, &branch_b, &base, &[]).unwrap();
+        std::fs::write(branch_b.join("shared.txt"), "branch b\n").unwrap();
+        let head_b =
+            crate::workspace::snapshot_node_for_run(&branch_b, &source, "b", Some(&run_id))
+                .unwrap();
+
+        // Case 1: failed Merger cleared U entries by fixing shared.txt, wrote
+        // conflict markers into a new file, and left MERGE_HEAD pending.
+        // Retrying publication (ResolutionIndex::Collect) must still reject it.
+        let heads = vec![head_a.clone(), head_b.clone()];
+        let err = super::merge_graph_scoped_at(&source, &heads, &[], &pub_slot, |ws| {
+            crate::workspace_view::prepare_conflicts_scoped(&source, ws, &[])?;
+            std::fs::write(ws.join("shared.txt"), "resolved\n").map_err(|e| e.to_string())?;
+            std::fs::write(ws.join("new-module.txt"), markers).map_err(|e| e.to_string())?;
+            crate::workspace_view::import_resolution_scoped(ws, &[])
+                .map_err(|e| e.to_string())?;
+            Err("simulated failed merger with pending MERGE_HEAD".into())
+        })
+        .unwrap_err();
+        assert!(err.contains("simulated failed merger"), "{err}");
+        assert!(super::pending(&pub_slot).is_some());
+        assert!(super::unmerged_paths(&pub_slot).unwrap().is_empty());
+
+        let retry_err =
+            super::merge_graph_scoped_at(&source, &heads, &[], &pub_slot, |_| Ok(())).unwrap_err();
+        assert!(
+            retry_err.contains("new-module.txt:1: leftover conflict marker"),
+            "retry_publication must reject markers in newly added files: {retry_err}"
+        );
+
+        // Case 2: failed Merger self-committed conflict markers (clearing
+        // MERGE_HEAD so all heads are ancestors of HEAD). Retrying publication
+        // must still validate against merge-patch-base and reject it.
+        git_in(&pub_slot, &["commit", "--no-edit"]);
+        assert!(super::pending(&pub_slot).is_none());
+        let retry_self_commit_err =
+            super::merge_graph_scoped_at(&source, &heads, &[], &pub_slot, |_| Ok(())).unwrap_err();
+        assert!(
+            retry_self_commit_err.contains("new-module.txt:1: leftover conflict marker"),
+            "retry_publication must reject self-committed conflict markers: {retry_self_commit_err}"
+        );
+
+        // Removing the markers lets retry_publication succeed cleanly and clears evidence.
+        std::fs::write(pub_slot.join("new-module.txt"), "clean\n").unwrap();
+        super::merge_graph_scoped_at(&source, &heads, &[], &pub_slot, |_| Ok(())).unwrap();
+        assert_eq!(std::fs::read_to_string(source.join("new-module.txt")).unwrap(), "clean\n");
+        assert!(crate::workspace_view::merge_patch_base(&pub_slot).unwrap().is_none());
+    }
+
+    #[test]
+    fn completed_merge_and_slot_reprepare_clear_stale_patch_base_for_later_fixtures() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let worktrees = temp.path().join(".pi-n-worktrees").join(&run_id);
+        let slot = worktrees.join("slot");
+        std::fs::create_dir_all(&source).unwrap();
+        let git_in = |dir: &std::path::Path, args: &[&str]| crate::workspace::git(dir, args).unwrap();
+        git_in(&source, &["init", "-q"]);
+        std::fs::write(source.join("shared.txt"), "base\n").unwrap();
+        git_in(&source, &["add", "-A"]);
+        git_in(&source, &["commit", "-qm", "base"]);
+        let base = crate::workspace::snapshot_repository(&source).unwrap();
+
+        let markers = "<<<<<<< fixture\nleft\n=======\nright\n>>>>>>> fixture\n";
+        let branch = |name: &str, files: &[(&str, &str)]| {
+            let dir = worktrees.join(name);
+            crate::workspace::prepare(&source, &dir, &base, &[]).unwrap();
+            for (path, content) in files {
+                std::fs::write(dir.join(path), content).unwrap();
+            }
+            crate::workspace::snapshot_node_for_run(&dir, &source, name, Some(&run_id)).unwrap()
+        };
+        let head_a = branch("a", &[("shared.txt", "branch a\n")]);
+        let head_b = branch("b", &[("shared.txt", "branch b\n")]);
+        let head_c = branch("c", &[("fixture-c.txt", markers)]);
+
+        // Merge 1 (a + b) conflicts and resolves cleanly; merge 2 (c) merges cleanly
+        // introducing a literal-marker fixture. Post-commit validation (e.g. a later
+        // continue_merger) must not falsely flag fixture-c.txt against Merge 1's base.
+        assert!(crate::workspace::prepare(&source, &slot, &base, &[head_a.clone(), head_b.clone()]).is_err());
+        crate::workspace_view::prepare_conflicts_scoped(&source, &slot, &[]).unwrap();
+        let incoming = super::pending(&slot).unwrap();
+        let conflict_paths = crate::workspace_view::merge_input_paths(&slot).unwrap();
+        let before = git_in(&slot, &["rev-parse", "HEAD"]);
+        std::fs::write(slot.join("shared.txt"), "resolved\n").unwrap();
+        crate::workspace_view::import_resolution_scoped(&slot, &[]).unwrap();
+        super::finish_merge_checked_paths(
+            &slot,
+            &incoming,
+            &[],
+            true,
+            super::ResolutionIndex::Imported,
+            &conflict_paths,
+            Some(&before),
+        )
+        .unwrap();
+        assert!(crate::workspace_view::merge_patch_base(&slot).unwrap().is_none());
+        assert!(crate::workspace_view::merge_input_paths(&slot).unwrap().is_empty());
+
+        git_in(&slot, &["merge", "--no-edit", "--no-ff", &head_c]);
+        let merged_c = git_in(&slot, &["rev-parse", "HEAD"]);
+        super::validate_bound_post_commit_resolution(&slot, &merged_c)
+            .expect("cleanly merged fixture from a later parent must not be rejected");
+
+        // Reusing the same bound slot on a later revision clears any leftover
+        // merge-patch-base before new conflicts so manual resolution accepts new fixtures.
+        assert!(crate::workspace::prepare(&source, &slot, &base, &[head_a.clone(), head_b.clone()]).is_err());
+        crate::workspace_view::prepare_conflicts_scoped(&source, &slot, &[]).unwrap();
+        assert!(crate::workspace_view::merge_patch_base(&slot).unwrap().is_some());
+
+        let head_a2 = branch("a2", &[("shared.txt", "rev2 a\n"), ("fixture-v2.txt", markers)]);
+        let head_b2 = branch("b2", &[("shared.txt", "rev2 b\n")]);
+        assert!(crate::workspace::prepare(&source, &slot, &base, &[head_a2, head_b2]).is_err());
+        assert!(crate::workspace_view::merge_patch_base(&slot).unwrap().is_none());
+        std::fs::write(slot.join("shared.txt"), "rev2 resolved\n").unwrap();
+        super::finish_project_resolution(&slot, &[])
+            .expect("reused slot must not compare rev2 fixture against rev1 patch base");
     }
 }

@@ -582,6 +582,33 @@
   cursor: grabbing;
 }
 
+/* Expand the scroll clip box symmetrically while dragging so the lifted card's
+   shadow renders evenly on all sides (especially top/bottom edges) without
+   shifting card geometry. */
+.sidebar:not(.is-collapsed) .projects-list.is-dragging,
+.sidebar:not(.is-collapsed) .runs-list.is-dragging {
+  --drag-shadow-bleed: 12px;
+  margin-top: calc(-1 * var(--drag-shadow-bleed));
+  margin-left: calc(-1 * var(--drag-shadow-bleed));
+  padding-top: var(--drag-shadow-bleed);
+  padding-bottom: var(--drag-shadow-bleed);
+  padding-left: var(--drag-shadow-bleed);
+  width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px) + var(--drag-shadow-bleed));
+  min-width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px) + var(--drag-shadow-bleed));
+  transition: none;
+}
+
+.sidebar:not(.is-collapsed) .projects-list.is-dragging {
+  margin-bottom: calc(12px - var(--drag-shadow-bleed));
+  max-height: calc(min(228px, 30vh, max(54px, 100vh - 310px)) + 2 * var(--drag-shadow-bleed));
+  max-height: calc(min(228px, 30dvh, max(54px, 100dvh - 310px)) + 2 * var(--drag-shadow-bleed));
+  max-height: calc(max(0px, calc(round(down, calc(min(228px, 30dvh, max(54px, 100dvh - 310px)) + var(--workspace-card-gap)), calc(var(--workspace-card-height) + var(--workspace-card-gap))) - var(--workspace-card-gap))) + 2 * var(--drag-shadow-bleed));
+}
+
+.sidebar:not(.is-collapsed) .runs-list.is-dragging {
+  margin-bottom: calc(-1 * var(--drag-shadow-bleed));
+}
+
 .projects-list.is-dragging .project-workspace-item:not(.is-drag-source),
 .runs-list.is-dragging .run-item:not(.is-drag-source) {
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -599,7 +626,7 @@
   cursor: grabbing;
   background: var(--bg-canvas, #FFFFFF);
   border-color: var(--border-hover, #CBD5E1);
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 0 12px rgba(15, 23, 42, 0.10), 0 0 3px rgba(15, 23, 42, 0.05);
   transition: box-shadow 0.15s ease, border-color 0.15s ease;
 }
 

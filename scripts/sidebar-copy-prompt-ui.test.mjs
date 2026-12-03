@@ -1467,12 +1467,39 @@ test("workspace and conversation cards can be reordered by dragging without acci
   const dragCard = async (page, sourceLocator, targetLocator, extraY = 0) => {
     const src = await sourceLocator.boundingBox();
     const dst = await targetLocator.boundingBox();
+    const runsLabelTop = () => page.locator(".runs-label").evaluate((el) => el.offsetTop);
+    const runsLabelBefore = await runsLabelTop();
     assert.ok(src && dst, "source and target cards must have bounding boxes");
     await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2);
     await page.mouse.down();
     await page.mouse.move(dst.x + dst.width / 2, dst.y + dst.height / 2 + extraY);
-    assert.equal(await sourceLocator.and(page.locator(".is-drag-source")).count(), 1, "moving the card starts a drag without a hold");
+    const activeSource = sourceLocator.and(page.locator(".is-drag-source"));
+    assert.equal(await activeSource.count(), 1, "moving the card starts a drag without a hold");
+    const dragMetrics = await activeSource.evaluate((el) => {
+      const list = el.closest(".projects-list, .runs-list");
+      const cardRect = el.getBoundingClientRect();
+      const listRect = list.getBoundingClientRect();
+      return {
+        topHeadroom: cardRect.top - listRect.top,
+        bottomHeadroom: listRect.bottom - cardRect.bottom,
+        leftHeadroom: cardRect.left - listRect.left,
+      };
+    });
+    assert.ok(
+      dragMetrics.topHeadroom >= 11 && dragMetrics.bottomHeadroom >= 11 && dragMetrics.leftHeadroom >= 11,
+      `dragged card keeps symmetric shadow headroom inside its scroll container: ${JSON.stringify(dragMetrics)}`,
+    );
+    const runsLabelDuring = await runsLabelTop();
+    assert.ok(
+      Math.abs(runsLabelDuring - runsLabelBefore) < 1,
+      `drag shadow bleed does not shift sibling sections: before=${runsLabelBefore}, during=${runsLabelDuring}`,
+    );
     await page.mouse.up();
+    const runsLabelAfter = await runsLabelTop();
+    assert.ok(
+      Math.abs(runsLabelAfter - runsLabelBefore) < 1,
+      `releasing drag does not shift sibling sections: before=${runsLabelBefore}, after=${runsLabelAfter}`,
+    );
   };
   try {
     await context.addInitScript(({ ws1, ws2, ws3, wsConfig }) => {

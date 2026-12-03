@@ -2369,6 +2369,21 @@ pub(crate) fn merge_patch_base(path: &Path) -> Result<Option<String>, String> {
     Ok((!tree.is_empty()).then_some(tree))
 }
 
+pub(crate) fn clear_merge_patch_evidence(path: &Path) -> Result<(), String> {
+    if workspace::has_private_git(path) {
+        workspace::git(path, &["update-ref", "-d", MERGE_PATCH_BASE_REF])?;
+    }
+    if is_bound(path) {
+        let proof = crate::workspace_state::process_root(path)?.join(".merge-input.json");
+        match fs::remove_file(proof) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Cannot clear project conflict evidence: {e}")),
+        }
+    }
+    Ok(())
+}
+
 fn pin_merge_patch_base(path: &Path, process_root: &Path) -> Result<(), String> {
     use std::ops::Bound::{Included, Unbounded};
 

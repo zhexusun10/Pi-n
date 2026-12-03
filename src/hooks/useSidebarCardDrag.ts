@@ -272,8 +272,14 @@ export function useSidebarCardDrag({
       active = false;
       armClickSuppression();
       document.body.style.cursor = prevBodyCursor;
+      // Snap the drag-bleed padding/margin/max-height back immediately so
+      // `.projects-list`'s collapse transitions never animate on drop.
+      const prevListTransition = list.style.transition;
+      list.style.transition = "none";
       list.classList.remove("is-dragging");
       delete list.dataset.dragging;
+      void list.offsetHeight;
+      list.style.transition = prevListTransition;
 
       const dragged = cards[originIndex];
       for (const item of cards) {

@@ -108,6 +108,9 @@ test('Pi package builds follow workspace dependency order', t => {
     if (dependencies[name]?.length) {
       spec.dependencies = Object.fromEntries(dependencies[name].map(dependency => [internal(dependency), '1.0.0']));
     }
+    if (name === 'durable') {
+      spec.dependencies['@earendil-works/pi-images'] = '0.1.1';
+    }
     writeFileSync(join(directory, 'packages', name, 'package.json'), JSON.stringify(spec));
   }
   const order = resolveBuildOrder(directory);
@@ -118,7 +121,13 @@ test('Pi package builds follow workspace dependency order', t => {
     }
   }
   assert.equal(order.at(-1), 'coding-agent', 'the CLI bundle builds last');
+  // Unreviewed @earendil-works/* dependencies must fail loudly for review.
+  writeFileSync(join(directory, 'packages', 'durable', 'package.json'),
+    JSON.stringify({ name: internal('durable'), dependencies: { '@earendil-works/unreviewed-pkg': '1.0.0' } }));
+  assert.throws(() => resolveBuildOrder(directory), /unreviewed Pi workspace dependency/);
   // A cycle must fail loudly instead of silently picking an order.
+  writeFileSync(join(directory, 'packages', 'durable', 'package.json'),
+    JSON.stringify({ name: internal('durable'), dependencies: {} }));
   writeFileSync(join(directory, 'packages', 'telemetry', 'package.json'),
     JSON.stringify({ name: internal('telemetry'), dependencies: { [internal('chord')]: '1.0.0' } }));
   assert.throws(() => resolveBuildOrder(directory), /dependency cycle/);

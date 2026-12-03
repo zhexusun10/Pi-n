@@ -286,7 +286,7 @@
   border: none;
   border-radius: 16px;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.18);
   transition: transform 0.15s ease, opacity 0.15s ease, visibility 0.15s ease, background-color 0.15s ease;
   z-index: 20;
   opacity: 0;
