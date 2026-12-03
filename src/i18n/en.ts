@@ -164,7 +164,7 @@ export const en: Record<string, string> = {
   "清空全部": "Clear all",
   "保存设置失败：{0}": "Failed to save settings: {0}",
   "另一个对话仍在规划中；请等待规划完成后再提交新对话，旧会话不会被中断。": "Another conversation is still being planned. Wait for planning to finish before starting a new one. The existing session will not be interrupted.",
-  "请先在左侧工作区选择绑定的本地 Git 仓库。": "Select a bound local Git repository in the workspace sidebar first.",
+  "请先在左侧工作区选择工作文件夹": "Select a working folder in the workspace sidebar first.",
   "请先在设置中配置 {0} 的模型。": "Configure a model for {0} in Settings first.",
   "{0} 模型标识 \"{1}\" 需使用 provider/model 格式。": "The {0} model identifier \"{1}\" must use the provider/model format.",
   "{0} 所选服务商 \"{1}\" 尚未认证，请在设置中配置 API Key 或登录。": "The provider \"{1}\" selected for {0} is not authenticated. Configure an API Key or sign in through Settings.",

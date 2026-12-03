@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.3] - 2026-12-04
+
+### Changed
+
+- Darken inline code and file name chips in rich text in the black accent so they stand out against hovered sidebar cards.
+
+### Fixed
+
+- Keep the Workbench steady when changing a conversation model or thinking level by returning the same browser snapshot projection used to load the conversation.
+- Keep ordinary Direct follow-up messages in place while `Working…` fades in. When completion reaches the workbench ahead of the reply, keep the status row at its current height until the reply arrives.
+- Keep the home composer open when sending without a selected workspace and show a banner asking the user to select a working folder in the sidebar.
+
 ## [2.1.2] - 2026-12-04
 
 ### Changed
@@ -1617,7 +1629,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.2...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.3...HEAD
+[2.1.3]: https://github.com/zhexusun10/pi-n/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/zhexusun10/pi-n/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/zhexusun10/pi-n/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/zhexusun10/pi-n/compare/v2.0.16...v2.1.0

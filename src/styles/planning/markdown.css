@@ -439,7 +439,7 @@
   font-family: var(--font-mono, monospace);
   font-size: 13px;
   line-height: 18px;
-  background: rgb(var(--code-chip-rgb) / 0.055);
+  background: var(--inline-code-bg);
   color: var(--text-primary);
   padding: 2px 5px;
   margin: 0 1px;

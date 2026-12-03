@@ -48,6 +48,10 @@ interface WorkspaceDetailsPanelProps {
   open: boolean;
   onToggle: () => void;
   showWorking?: boolean;
+  /** Reserve the row with a new message so the fade cannot scroll it again. */
+  revealWorkingInPlace?: boolean;
+  /** Keep an existing row until its replacement reply has been laid out. */
+  holdWorkingForReply?: boolean;
   compacting?: boolean;
   /** Overrides the generic Working label for a known lifecycle phase. */
   workingLabel?: string;
@@ -63,7 +67,9 @@ interface WorkspaceDetailsPanelProps {
 export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   open,
   onToggle,
-  showWorking,
+  showWorking = false,
+  revealWorkingInPlace = false,
+  holdWorkingForReply = false,
   compacting,
   workingLabel,
   label,
@@ -78,8 +84,10 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   const workingInnerRef = useRef<HTMLDivElement>(null);
   const workingRafRef = useRef<number | null>(null);
   const reduceMotion = useReducedMotion();
-  const working = Boolean(showWorking);
-  const [renderedWorking, setRenderedWorking] = useState(working);
+  const [renderedWorking, setRenderedWorking] = useState(showWorking);
+  const holdingWorking = !showWorking && holdWorkingForReply && renderedWorking;
+  const working = showWorking || holdingWorking;
+  const wasHoldingWorkingRef = useRef(holdingWorking);
   const prevWorkingRef = useRef(working);
   const workingProgressRef = useRef(working ? 1 : 0);
   const workingTotalRef = useRef(working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0);
@@ -115,7 +123,10 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
         workingRafRef.current = null;
       }
     };
-    if (reduceMotion) {
+    // Release the reserved row in the same paint as the reply that replaces it.
+    const replaceWithReply = wasHoldingWorkingRef.current && !working;
+    wasHoldingWorkingRef.current = holdingWorking;
+    if (reduceMotion || replaceWithReply) {
       cancel();
       prevWorkingRef.current = working;
       workingProgressRef.current = working ? 1 : 0;
@@ -138,12 +149,12 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
 
     const startProgress = workingProgressRef.current;
     const targetProgress = working ? 1 : 0;
-    const startTotal = workingTotalRef.current;
     const targetTotal = working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0;
-    const duration = Math.max(
-      60,
-      Math.round((WORKING_INDICATOR_DURATION_MS * Math.abs(targetTotal - startTotal)) / WORKING_INDICATOR_TOTAL_HEIGHT),
-    );
+    const inPlaceReveal = working && revealWorkingInPlace;
+    const startTotal = inPlaceReveal ? targetTotal : workingTotalRef.current;
+    workingTotalRef.current = startTotal;
+    const distance = inPlaceReveal ? 1 - startProgress : Math.abs(targetTotal - startTotal) / WORKING_INDICATOR_TOTAL_HEIGHT;
+    const duration = Math.max(60, Math.round(WORKING_INDICATOR_DURATION_MS * distance));
     applyWorkingIndicatorFrame(element, workingInnerRef.current, startTotal, startProgress);
     notifyTranscriptContentGrowth(panelRef.current, { syncOnly: true });
 
@@ -153,10 +164,9 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       const t = duration > 0 ? Math.min(1, Math.max(0, now - startTime) / duration) : 1;
       const eased = easeOutCubic(t);
       const progress = startProgress + (targetProgress - startProgress) * eased;
-      const pixelStep = scrollPixelStep();
-      const total = t >= 1
+      const total = inPlaceReveal || t >= 1
         ? targetTotal
-        : Math.max(0, Math.round(startTotal + quantizeTransitionStep(targetTotal - startTotal, eased, pixelStep, !working)));
+        : Math.max(0, Math.round(startTotal + quantizeTransitionStep(targetTotal - startTotal, eased, scrollPixelStep(), !working)));
       const totalChanged = total !== workingTotalRef.current;
       workingProgressRef.current = progress;
       workingTotalRef.current = total;
@@ -177,7 +187,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       }
     };
     workingRafRef.current = requestAnimationFrame(step);
-  }, [working, reduceMotion]);
+  }, [working, holdingWorking, reduceMotion, revealWorkingInPlace]);
 
   return (
     <div ref={panelRef} className={`workspace-details ${open ? "open" : ""}`}>

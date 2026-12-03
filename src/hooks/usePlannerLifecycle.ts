@@ -165,8 +165,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
     const effectiveMode: PlanMode = mode || (isContinuing ? "graph" : planMode);
     const targetRepo = config.repository;
     if (!targetRepo) {
-      setModal("settings");
-      setError(t("请先在左侧工作区选择绑定的本地 Git 仓库。"));
+      setError(t("请先在左侧工作区选择工作文件夹"));
       return { accepted: false, completion: Promise.resolve(false) };
     }
     if (repositoryStatus?.repository === targetRepo && !repositoryStatus.valid) {

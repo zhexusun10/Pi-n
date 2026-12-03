@@ -459,7 +459,7 @@ test("Markdown tables keep inline code unboxed without changing prose or fenced 
         assert.equal(cell.color, cell.surroundingColor);
         assert.equal(cell.font, appearance.prose.font, "keep code in the shared monospace font");
       }
-      assert.equal(appearance.prose.background, "rgba(24, 24, 24, 0.055)", `${shell}: prose inline code uses a neutral chip in the black accent`);
+      assert.equal(appearance.prose.background, "rgba(24, 24, 24, 0.1)", `${shell}: prose inline code uses a neutral chip in the black accent`);
       assert.notEqual(appearance.prose.padding, "0px", "prose inline code keeps its chip padding");
       assert.notEqual(appearance.prose.radius, "0px", "prose inline code keeps its chip radius");
       assert.equal(appearance.blockText, "P6_006_v1\n");

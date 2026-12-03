@@ -1579,7 +1579,12 @@ for (const [mode, turn] of [
         currentOutput = assistant("FIRST_MODEL_OUTPUT");
         settled = true;
         await page.evaluate(() => window.audit.finish());
-        await working.waitFor({ state: "detached" });
+        if (mode === "serial") {
+          await page.locator('[data-execution-id="current"][aria-busy="true"]').waitFor({ state: "attached" });
+          assert.equal(await working.isVisible(), true, "the waiting row remains in place until the Serial reply arrives");
+        } else {
+          await working.waitFor({ state: "detached" });
+        }
         const completedGap = await gapToFooter();
         assert.ok(Math.abs(completedGap - runningGap) <= 1,
           `waiting for the final reply shifted the transcript spacing from ${runningGap}px to ${completedGap}px`);

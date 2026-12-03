@@ -37,6 +37,8 @@ type Props = {
   onLoadingChange?: (executionId: string, loading: boolean) => void;
   onUserResize?: (expanded?: boolean, card?: HTMLElement) => void;
   onInitialOutputReady?: (executionId: string) => void;
+  /** The final page or its read error has reached the layout. */
+  onFinalOutputReady?: (executionId: string) => void;
   onCompactingChange?: (executionId: string, compacting: boolean) => void;
   /** Render only these steer turns inline; the surrounding chat owns the task
    * and continuation turns. */
@@ -119,6 +121,7 @@ export const ExecutionTranscript = memo(function ExecutionTranscript(props: Prop
   prev.onLoadingChange === next.onLoadingChange &&
   prev.onUserResize === next.onUserResize &&
   prev.onInitialOutputReady === next.onInitialOutputReady &&
+  prev.onFinalOutputReady === next.onFinalOutputReady &&
   prev.onCompactingChange === next.onCompactingChange &&
   prev.onInlineUserTurnsChange === next.onInlineUserTurnsChange &&
   prev.onEditUser === next.onEditUser &&
@@ -206,7 +209,11 @@ export function ExecutionTranscriptPlaceholder() {
   </div>;
 }
 
-function ExecutionHistory({ runId, execution, endOffset, deferredReveal = false, loadInPlace, onLoadingChange, onUserResize, onInitialOutputReady, onCompactingChange, inlineUserTurnTexts, inlineUserTurnRequestIds, onInlineUserTurnsChange, onEditUser, liveSteers, inlineSteerAttachments, cardsCollapsed = false, cardsTransition = "idle" }: Props & { deferredReveal?: boolean }) {
+function ExecutionHistory({
+  runId, execution, endOffset, deferredReveal = false, loadInPlace, onLoadingChange, onUserResize,
+  onInitialOutputReady, onFinalOutputReady, onCompactingChange, inlineUserTurnTexts, inlineUserTurnRequestIds,
+  onInlineUserTurnsChange, onEditUser, liveSteers, inlineSteerAttachments, cardsCollapsed = false, cardsTransition = "idle",
+}: Props & { deferredReveal?: boolean }) {
   const fullCacheKey = `${runId}:${execution.id}${endOffset !== undefined ? `:${endOffset}` : ""}`;
   const cardsCacheKey = executionTranscriptKey(fullCacheKey, "cards");
   const summaryCacheKey = executionTranscriptKey(fullCacheKey, "summary");
@@ -685,7 +692,13 @@ function ExecutionHistory({ runId, execution, endOffset, deferredReveal = false,
   const activeProjection = normalizeTranscriptProjection(window);
   // Completion can reach the view before the output reader. Until its final
   // page arrives, a live window may still be empty and need the same spacing.
-  const awaitingOutput = settled && !error && (!window?.settled || window.end < window.total);
+  const finalPageRead = Boolean(window?.settled && window.end === window.total);
+  const awaitingOutput = settled && !error && !finalPageRead;
+  const finalOutputReady = finalPageRead || (settled && Boolean(error));
+  useLayoutEffect(() => {
+    if (finalOutputReady) onFinalOutputReady?.(execution.id);
+  }, [execution.id, finalOutputReady, onFinalOutputReady]);
+  const showOutput = !showHistoryLoader || deferredReveal || announcedRef.current || initialReady || revealFallback || Boolean(error);
 
   return <div ref={wrapperRef} data-execution-id={execution.id} data-run-id={runId} aria-busy={!initialReady || awaitingOutput}>
     {error && <p role="alert">{localizeError(error)} <button type="button" onClick={() => {
@@ -699,7 +712,7 @@ function ExecutionHistory({ runId, execution, endOffset, deferredReveal = false,
     <TranscriptHistoryStatus loading={loadingOlder && showOlderLoading} reserve={false} />
     {awaitingOutput && !window && showHistoryLoader ? <div key="loading" className="transcript-loading" style={deferredReveal ? { minHeight: 120 } : undefined} role="status" aria-label={t("正在加载历史记录…")}>
       <Loader2 size={14} className="spin" aria-hidden="true" />
-    </div> : <div key="output" className="execution-transcript-content" style={{ opacity: deferredReveal || announcedRef.current || !settled || initialReady || revealFallback || error ? 1 : 0 }}>
+    </div> : <div key="output" className="execution-transcript-content" style={{ opacity: showOutput ? 1 : 0 }}>
       <VirtualizedTranscript compact output={displayedText} startOffset={window?.start ?? 0} settled={settled} awaitingOutput={awaitingOutput}
       suppressInitialAppear={suppressInitialAppear}
       parseCacheKey={`${runId}:execution:${execution.id}:${endOffset ?? "full"}${activeProjection ? `:${activeProjection}` : ""}`}

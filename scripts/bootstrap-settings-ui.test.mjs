@@ -801,6 +801,28 @@ test("first-launch discovery never restores a deliberately empty workspace list"
   } finally { await context.close(); }
 });
 
+test("sending without a workspace shows a working-folder banner and keeps Settings closed", { timeout: 30_000 }, async () => {
+  const fresh = { ...bootstrap, config: { ...config, repository: "" }, snapshot: empty,
+    runs: [], conversations: [], repositoryInfo: null };
+  const { context, page, calls } = await app(async (route, command) => {
+    if (command !== "bootstrap") return false;
+    await route.fulfill({ json: { result: fresh } });
+    return true;
+  }, []);
+  try {
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("pi-n-format-1:/mock:pi_n_config"))?.repository === "");
+    const composer = page.locator(".landing-screen textarea");
+    const draft = "Start a conversation";
+    await composer.fill(draft);
+    await composer.press("Enter");
+
+    await page.getByRole("alert").getByText(/select a working folder.*sidebar/i).waitFor();
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    assert.equal(await composer.inputValue(), draft);
+    assert.equal(calls.some(call => call.command === "plan_goal_stream"), false);
+  } finally { await context.close(); }
+});
+
 test("a cold browser restores the configured workspace without repository detection", { timeout: 30_000 }, async () => {
   const { context, page, errors, calls } = await app(async (route, command) => {
     if (command === "bootstrap") {

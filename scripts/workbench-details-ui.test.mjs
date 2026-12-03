@@ -310,10 +310,11 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     page.setDefaultTimeout(12_000);
     await page.goto(origin, { waitUntil: "networkidle" });
     await page.locator('[data-run-id="serial-followup-jitter"]').click();
-    await page.locator(".workspace-details-summary").waitFor();
-    await page.waitForTimeout(120);
+    await page.locator(".conversation-ready").waitFor();
+    await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".initial-query-scroll")).opacity) === 1);
 
     const input = page.locator(".pane-bottom-chat textarea");
+    const idlePlaceholder = await input.getAttribute("placeholder");
     await input.fill("Follow-up message");
     const baselineTop = await page.locator(".workspace-details-summary").evaluate(el => el.getBoundingClientRect().top);
 
@@ -325,11 +326,14 @@ test("follow-up send and completion keep the bottom session-details bar free of 
         const summary = document.querySelector(".workspace-details-summary");
         const working = document.querySelector(".workspace-details > .working-indicator");
         const inner = working?.querySelector(".working-indicator-inner");
+        const followUp = document.querySelector(".serial-turns-container > .planner-follow-up");
+        const output = document.querySelector('[data-execution-id="exec-2"] .execution-transcript-content');
         if (summary) {
           const summaryTop = summary.getBoundingClientRect().top;
           window.__footerSamples.push({
             top: summaryTop,
-            workH: working ? working.getBoundingClientRect().height : null,
+            followTop: followUp?.getBoundingClientRect().top ?? null,
+            replyVisible: Boolean(output?.querySelector(".chat-message-assistant") && Number(getComputedStyle(output).opacity) > 0),
             innerGap: inner ? summaryTop - inner.getBoundingClientRect().bottom : null,
           });
         }
@@ -343,7 +347,9 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     });
 
     await input.press("Enter");
-    await page.waitForFunction(() => document.querySelector(".workspace-details > .working-indicator")?.getBoundingClientRect().height === 30);
+    const working = page.getByRole("status", { name: "Working…" });
+    await working.waitFor();
+    await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".working-indicator-inner")).opacity) === 1);
 
     // The snapshot can report a finished follow-up before the browser ever
     // sees it running. Hold its first output page while the execution mounts.
@@ -353,20 +359,30 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     const completeTurn = await firstCompletion.promise;
     await completeTurn();
     await page.locator('[data-execution-id="exec-2"][aria-busy="true"]').waitFor({ state: "attached" });
+    await page.waitForFunction(placeholder => document.querySelector(".pane-bottom-chat textarea")?.placeholder === placeholder, idlePlaceholder);
     const loadingGap = await gapToFooter();
     assert.ok(Math.abs(loadingGap - pendingGap) <= 1,
       `the follow-up gained ${loadingGap - pendingGap}px of blank space while waiting for its first reply`);
+
+    const frames = await page.evaluate(() => window.__footerSamples.filter(frame => frame.followTop !== null));
+    assert.ok(frames.length > 2, "sample the plain follow-up across submission and receipt");
+    assert.ok(frames.every(frame => Math.abs(frame.followTop - frames[0].followTop) <= 1),
+      `the plain follow-up moved before any reply was added: ${JSON.stringify(frames)}`);
+    assert.equal(await working.isVisible(), true, "the indicator stays visible while the completed reply is loading");
     firstReply.resolve();
     await page.getByText("Follow-up 2 completed.", { exact: true }).waitFor();
-    await page.locator(".workspace-details > .working-indicator").waitFor({ state: "detached" });
-    await page.waitForTimeout(80);
+    await working.waitFor({ state: "detached" });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
     const samples = await page.evaluate(() => {
       window.__recordingFooter = false;
       return window.__footerSamples;
     });
-    assert.ok(samples.some(sample => sample.workH !== null && sample.workH > 0 && sample.workH < 24),
-      `working indicator should animate through intermediate heights: ${JSON.stringify(samples.slice(0, 20))}`);
+    const replyFrames = samples.filter(frame => frame.followTop !== null);
+    assert.ok(replyFrames.every(frame => frame.innerGap !== null || frame.replyVisible),
+      `the waiting row disappeared before the reply was visible: ${JSON.stringify(replyFrames)}`);
+    assert.ok(replyFrames.every((frame, i) => i === 0 || frame.followTop <= replyFrames[i - 1].followTop + 1),
+      `replacing Working… with the completed reply pulled the bubble back down: ${JSON.stringify(replyFrames)}`);
     const maxDrift = Math.max(...samples.map(sample => Math.abs(sample.top - baselineTop)));
     assert.ok(maxDrift < 0.1,
       `bottom session-details bar drifted by ${maxDrift.toFixed(3)}px during follow-up send/completion: ${JSON.stringify(samples.filter(s => Math.abs(s.top - baselineTop) >= 0.1))}`);
@@ -402,7 +418,6 @@ test("follow-up send and completion keep the bottom session-details bar free of 
           window.__multiSamples.push({
             summaryTop: summary.getBoundingClientRect().top,
             innerTop: inner ? inner.getBoundingClientRect().top : null,
-            workH: working.getBoundingClientRect().height,
             followTop: lastFollow ? lastFollow.getBoundingClientRect().top : null,
           });
         }
@@ -424,8 +439,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
       window.__recordingMulti = false;
       return window.__multiSamples;
     });
-    assert.ok(multiSamples.some(s => s.workH > 0 && s.workH < 24),
-      `multi-line follow-up working indicator should animate through intermediate heights: ${JSON.stringify(multiSamples.slice(0, 15))}`);
+    assert.ok(multiSamples.length > 2, "sample the multiline follow-up while Working… is visible");
     const multiSummaryDrift = Math.max(...multiSamples.map(s => Math.abs(s.summaryTop - baselineTop)));
     assert.ok(multiSummaryDrift < 0.5,
       `multi-line + image follow-up drifted session-details bar by ${multiSummaryDrift.toFixed(3)}px while Working… was visible: ${JSON.stringify(multiSamples.filter(s => Math.abs(s.summaryTop - baselineTop) >= 0.5))}`);
@@ -433,22 +447,9 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     const multiInnerDrift = Math.max(...innerTops) - Math.min(...innerTops);
     assert.ok(multiInnerDrift < 0.5,
       `multi-line + image follow-up drifted Working… vertically by ${multiInnerDrift.toFixed(3)}px: ${JSON.stringify(multiSamples.slice(0, 15))}`);
-    // Check the reveal phase (before Working… starts collapsing on completion)
-    // has no downward reversal on the follow-up bubble.
-    const revealFollowTops = [];
-    for (const s of multiSamples) {
-      if (revealFollowTops.length > 0 && s.workH < multiSamples[revealFollowTops.length - 1].workH) break;
-      if (s.followTop !== null) revealFollowTops.push(s.followTop);
-    }
-    let followUps = 0;
-    let followDowns = 0;
-    for (let i = 1; i < revealFollowTops.length; i++) {
-      const delta = revealFollowTops[i] - revealFollowTops[i - 1];
-      if (delta < -0.5) followUps += 1;
-      if (delta > 0.5) followDowns += 1;
-    }
-    assert.equal(followDowns, 0,
-      `follow-up bubble bounced vertically during Working… reveal (ups=${followUps}, downs=${followDowns}): ${JSON.stringify(revealFollowTops)}`);
+    const followTops = multiSamples.map(sample => sample.followTop);
+    assert.ok(followTops.every(top => top !== null && Math.abs(top - followTops[0]) <= 1),
+      `the multiline follow-up moved while Working… was visible: ${JSON.stringify(followTops)}`);
   } finally {
     firstReply.resolve();
     await context?.close();

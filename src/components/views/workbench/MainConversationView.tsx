@@ -288,8 +288,19 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   retryPublication,
   onContinuePlanner,
   mainComposerDisabled,
-}) => (
-  <div className="initial-query-view" data-transcript-budget-key={conversationViewKey}>
+}) => {
+  const latestSerialTurn = serialTurns.at(-1);
+  const latestFollowUp = latestSerialTurn && !latestSerialTurn.isInitial && latestSerialTurn.userMessage.delivery !== "steered"
+    ? latestSerialTurn : undefined;
+  const [finalOutputKey, setFinalOutputKey] = React.useState("");
+  const handleFinalOutputReady = React.useCallback((executionId: string) => {
+    setFinalOutputKey(`${state.runId}:${executionId}`);
+  }, [state.runId]);
+  const holdWorkingForReply = serialExecution?.status === "completed" &&
+    latestFollowUp?.executions.at(-1)?.id === serialExecution.id &&
+    finalOutputKey !== `${state.runId}:${serialExecution.id}`;
+
+  return <div className="initial-query-view" data-transcript-budget-key={conversationViewKey}>
     <div
       className={`initial-query-scroll ${isConversationReady ? "conversation-ready" : "conversation-preparing"}`}
       data-transcript-preparing={(!isConversationReady || initialFillPending) && !isUserScrolledUpRef.current ? "true" : undefined}
@@ -376,6 +387,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                               foregroundReady={isConversationReady && foregroundExecutionReady}
                               onUserResize={handleExpandableContentChange}
                               onInitialOutputReady={handleExecutionOutputReady}
+                              onFinalOutputReady={turn.id === latestFollowUp?.id && exec.id === serialExecution?.id ? handleFinalOutputReady : undefined}
                               onLoadingChange={handleExecutionLoadingChange}
                               onCompactingChange={handleAttemptCompacting}
                               inlineUserTurnTexts={inlineSteerTexts}
@@ -410,6 +422,8 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
               onToggle={toggleDetailsPanel}
               label={t("会话信息")}
               showWorking={isMainViewWorking}
+              revealWorkingInPlace={Boolean(latestFollowUp)}
+              holdWorkingForReply={holdWorkingForReply}
               compacting={isMainViewWorking && !!serialExecution?.id && !!compactingAttempts[serialExecution.id]}
               workingLabel={nodeCompletionStatusText(activity, serialNode?.id) ?? publicationWorkingLabel}
               summaryAction={footerSummaryActions}
@@ -712,5 +726,5 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
         disabled={mainComposerDisabled}
       />
     </motion.div>
-  </div>
-);
+  </div>;
+};

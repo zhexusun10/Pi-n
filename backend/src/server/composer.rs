@@ -70,7 +70,12 @@ pub(super) fn models(body: &Value, service: &Arc<Service>) -> Result<Value, Stri
     } else {
         runtime.update_node_models(&config)?;
     }
-    serde_json::to_value(&runtime.state).map_err(|e| e.to_string())
+    // Keep the workbench on the same graph and execution projection as its reads.
+    if body["detail"] == "metadata" {
+        crate::snapshot_view::snapshot_metadata(&runtime.state)
+    } else {
+        serde_json::to_value(&runtime.state).map_err(|e| e.to_string())
+    }
 }
 
 pub(super) fn rename(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
@@ -663,6 +668,16 @@ mod tests {
                 planning: None,
             })
             .unwrap();
+        let mut preview = runtime.state.graph.clone();
+        preview.nodes.push(Node {
+            id: "preview".into(),
+            task: "Uncommitted task".into(),
+        });
+        runtime
+            .emit(EventKind::PlannerPreviewProgress {
+                graph: preview.clone(),
+            })
+            .unwrap();
         let service = Arc::new(Service {
             runtime: Mutex::new(runtime),
             driving: AtomicBool::new(false),
@@ -675,7 +690,20 @@ mod tests {
             &service
         )
         .is_err());
-        let changed = models(&json!({"runId":run_id, "role":"planner", "settings":{"model":"planner/new", "thinkingLevel":"high"}}), &service).unwrap();
+        let read = json!({"runId":run_id, "detail":"metadata"});
+        let before = dispatch(&service, "snapshot", read.clone()).unwrap();
+        let changed = dispatch(
+            &service,
+            "composer_models",
+            json!({"runId":run_id, "role":"planner", "settings":{"model":"planner/new", "thinkingLevel":"high"}, "detail":"metadata"}),
+        )
+        .unwrap();
+        assert_eq!(before["graph"], json!(preview));
+        assert_eq!(
+            changed["graph"], before["graph"],
+            "saving a model must keep the visible Planner draft"
+        );
+        assert_eq!(changed, dispatch(&service, "snapshot", read).unwrap());
         assert_eq!(
             changed["modelConfig"]["roleModels"]["planner"]["model"],
             "planner/new"
