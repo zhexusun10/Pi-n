@@ -9,7 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Further darken inline code and file name chips in the black accent to distinguish them from sidebar hover backgrounds.
+- Split large browser and Rust test files into focused groups while keeping existing suite entry points and a shared Chromium browser.
+
+- Restore Blue as the default accent and list it first in Settings without changing saved choices. Refresh the UI screenshots in both READMEs.
+- Deepen user message bubbles and selected sidebar cards in the black accent.
+- Use the same light gray for rich-text inline code and file name chips in both accents, matching the black accent's sidebar hover background.
+- Lighten scrollbar thumbs at rest, on hover, and while dragging.
+
+### Fixed
+
+- Show a preview of the first error directly in collapsed activity summaries that start with a transcript error, without needing to expand the cards.
 
 ## [2.1.3] - 2026-12-04
 

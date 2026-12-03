@@ -409,6 +409,26 @@ test("collapsed activity summaries show confirmed creations from tool results", 
   }], en).text, "Created b.txt");
 });
 
+test("activity summaries preview a leading transcript error without waiting for the group to close", () => {
+  const en = (key: string, ...values: unknown[]) => translate("en", key, ...values);
+  const error: TranscriptItem = { id: "err-1", type: "system", isError: true, content: "HTTP 429\n  Try again later." };
+  const thinking: TranscriptItem = { id: "think-1", type: "thinking", status: "success" };
+  const command: TranscriptItem = { id: "cmd-1", type: "tool_call", toolName: "bash", status: "success" };
+  const summarize = (...items: TranscriptItem[]) => summarizeActivityGroup(items, en, { isOpen: true });
+
+  const message = /HTTP 429 Try again later\./;
+  const leading = summarize(thinking, error);
+  assert.equal(leading.icon, "error");
+  assert.match(leading.text, message);
+  const afterRetry = summarize(thinking, error, command);
+  assert.equal(afterRetry.icon, "error");
+  assert.ok(afterRetry.text.startsWith(leading.text));
+  assert.notEqual(afterRetry.text, leading.text, "the later command is still summarized");
+  assert.doesNotMatch(summarize(thinking, command, error).text, message);
+  assert.match(summarize({ ...error, content: " \n " }).text, /1 error/);
+  assert.match(summarize({ ...error, content: `HTTP 429 ${"detail ".repeat(100)}` }).text, /HTTP 429.{0,160}…$/);
+});
+
 test("summarizeActivityGroup formats Codex-style summaries in Chinese and English", () => {
   const zh = (key: string, ...values: unknown[]) => translate("zh-CN", key, ...values);
   const en = (key: string, ...values: unknown[]) => translate("en", key, ...values);
@@ -476,7 +496,7 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
   ], zh);
   assert.equal(errors.icon, "error");
   assert.equal(errors.hasError, true);
-  assert.equal(errors.text, "发生 2 个错误");
+  assert.equal(errors.text, "发生 2 个错误：err 1");
 
   // Case-insensitive tool classification and mixed path / pathless read counts.
   // Non-zero bash exit codes (such as rg/grep/test returning 1) stay visually neutral.

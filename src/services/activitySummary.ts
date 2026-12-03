@@ -318,11 +318,23 @@ export function summarizeActivityGroup(
       label: compactionCount === 1 ? tr("已压缩上下文") : tr("已压缩 {0} 次上下文", compactionCount),
     });
   }
-  if (errorCount > 0) {
-    segments.push({
-      icon: "error",
-      label: errorCount === 1 ? tr("发生 1 个错误") : tr("发生 {0} 个错误", errorCount),
-    });
+  if (hasError) {
+    const firstActivity = items.find(item => item.type !== "thinking" && item.type !== "notice");
+    const detail = firstActivity && isActivitySummaryError(firstActivity)
+      ? compactText(firstActivity.errorItems?.[0]?.content ?? firstActivity.content)
+      : undefined;
+    if (detail) {
+      // A leading failure is worth showing even while the group can still grow.
+      segments.unshift({
+        icon: "error",
+        label: errorCount === 1 ? tr("错误：{0}", detail) : tr("发生 {0} 个错误：{1}", errorCount, detail),
+      });
+    } else {
+      segments.push({
+        icon: "error",
+        label: errorCount === 1 ? tr("发生 1 个错误") : tr("发生 {0} 个错误", errorCount),
+      });
+    }
   }
 
   if (segments.length === 0) {

@@ -1,0 +1,1147 @@
+use super::*;
+
+#[test]
+fn reopening_a_paused_run_does_not_append_pause_events() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let primary = Runtime::open(temp.path()).unwrap();
+    let id = Uuid::new_v4().to_string();
+    assert!(primary.open_run(&id).is_err());
+    let mut run = primary.open_run("").unwrap();
+    run.state.run_id = id.clone();
+    let config = serde_json::from_value(serde_json::json!({
+        "repository": temp.path(), "model": "test", "maxParallel": 1, "maxFeedback": 0
+    }))
+    .unwrap();
+    run.emit(EventKind::Created {
+        graph: Graph {
+            original_goal: "test".into(),
+            nodes: vec![Node {
+                id: "task".into(),
+                task: "test".into(),
+            }],
+            edges: vec![],
+        },
+        config,
+        planning_id: None,
+        planning: None,
+    })
+    .unwrap();
+    run.emit(EventKind::Approved {
+        base: String::new(),
+    })
+    .unwrap();
+    run.emit(EventKind::Paused { paused: true }).unwrap();
+    let count = run.state.events.len();
+    drop(run);
+    for _ in 0..3 {
+        let reopened = primary.open_run(&id).unwrap();
+        assert_eq!(reopened.state.events.len(), count);
+    }
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn intervention_unpause_control_does_not_retry_unknown_failure() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let source = temp.path().join("source");
+    fs::create_dir_all(&source).unwrap();
+    let mut runtime = Runtime::open(&temp.path().join("runtime")).unwrap();
+    runtime.state.run_id = Uuid::new_v4().to_string();
+    runtime
+        .emit(EventKind::Created {
+            graph: Graph {
+                original_goal: "test".into(),
+                nodes: vec![Node {
+                    id: "task".into(),
+                    task: "test".into(),
+                }],
+                edges: vec![],
+            },
+            config: serde_json::from_value(serde_json::json!({
+                "repository": source, "model": "test", "maxParallel": 1,
+            }))
+            .unwrap(),
+            planning_id: None,
+            planning: None,
+        })
+        .unwrap();
+    runtime.set_route("serial").unwrap();
+    runtime
+        .emit(EventKind::Approved {
+            base: String::new(),
+        })
+        .unwrap();
+    let failed = runtime.jobs().unwrap().remove(0);
+    runtime
+        .finish(&failed.execution, Err("unrecognized failure".into()))
+        .unwrap();
+    runtime.pause(true).unwrap();
+    let run_id = runtime.state.run_id.clone();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        // Prevent an asynchronous driver from racing the returned snapshots.
+        driving: AtomicBool::new(true),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: temp.path().join("unused.ts"),
+    });
+    let snapshot = control(
+        "resume_after_intervention".into(),
+        None,
+        None,
+        Some(run_id.clone()),
+        None,
+        None,
+        &service,
+    )
+    .unwrap();
+    assert!(!snapshot.paused);
+    assert_eq!(snapshot.nodes["task"].status, "failed");
+    assert!(snapshot.can_resume());
+    let snapshot = control(
+        "resume".into(),
+        None,
+        None,
+        Some(run_id),
+        None,
+        None,
+        &service,
+    )
+    .unwrap();
+    assert_eq!(snapshot.nodes["task"].status, "waiting");
+    assert!(snapshot.nodes["task"].continuation);
+    assert_eq!(snapshot.executions[0].status, "failed");
+}
+
+#[test]
+fn completed_node_message_control_does_not_wait_for_planner_or_start_driver() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut runtime = Runtime::open(temp.path()).unwrap();
+    runtime.state.run_id = Uuid::new_v4().to_string();
+    runtime
+        .emit(EventKind::Created {
+            graph: Graph {
+                original_goal: "test".into(),
+                nodes: vec![Node {
+                    id: "task".into(),
+                    task: "test".into(),
+                }],
+                edges: vec![],
+            },
+            config: serde_json::from_value(serde_json::json!({
+                "repository": temp.path(), "model": "test", "maxParallel": 1,
+            }))
+            .unwrap(),
+            planning_id: None,
+            planning: None,
+        })
+        .unwrap();
+    runtime
+        .emit(EventKind::Approved {
+            base: String::new(),
+        })
+        .unwrap();
+    runtime.state.nodes.get_mut("task").unwrap().status = "completed".into();
+    let run_id = runtime.state.run_id.clone();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(true),
+        extension: temp.path().join("unused.ts"),
+    });
+    let snap = control(
+        "message_node".into(),
+        Some("task".into()),
+        Some("hi".into()),
+        Some(run_id.clone()),
+        None,
+        None,
+        &service,
+    )
+    .unwrap();
+    assert_eq!(snap.nodes["task"].status, "completed");
+    assert!(snap.executions.is_empty());
+    assert!(matches!(
+        snap.events.last().unwrap().kind,
+        EventKind::NodeMessaged { .. }
+    ));
+    assert!(control(
+        "message_node".into(),
+        Some("task".into()),
+        Some("wrong run".into()),
+        Some("old-run".into()),
+        None,
+        None,
+        &service
+    )
+    .is_err());
+    assert!(!service.driving.load(Ordering::SeqCst));
+}
+
+#[test]
+fn publication_merger_continuation_control_validates_phase_and_workspace() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut runtime = Runtime::open(temp.path()).unwrap();
+    runtime.state.run_id = Uuid::new_v4().to_string();
+    runtime
+        .emit(EventKind::Created {
+            graph: Graph {
+                original_goal: "test".into(),
+                nodes: vec![Node {
+                    id: "task".into(),
+                    task: "test".into(),
+                }],
+                edges: vec![],
+            },
+            config: serde_json::from_value(serde_json::json!({
+                "repository": temp.path(), "model": "test", "maxParallel": 1,
+            }))
+            .unwrap(),
+            planning_id: None,
+            planning: None,
+        })
+        .unwrap();
+    runtime
+        .emit(EventKind::Approved {
+            base: String::new(),
+        })
+        .unwrap();
+    let workspace = temp.path().join("source");
+    fs::create_dir_all(&workspace).unwrap();
+    let execution = |id: &str, node: &str, status: &str| Execution {
+        id: id.into(),
+        node: node.into(),
+        revision: 1,
+        attempt: 1,
+        session_id: format!("session-{id}"),
+        worktree: workspace.to_string_lossy().into(),
+        before: String::new(),
+        workspace_lineage: vec![],
+        after: None,
+        input: None,
+        result: None,
+        status: status.into(),
+        output: String::new(),
+        output_bytes: 0,
+        pid: None,
+        started_at: now(),
+        completed_at: None,
+        metrics: None,
+    };
+    let merger = execution("publication-merger", "merger", "completed");
+    runtime
+        .emit(EventKind::MergerStarted {
+            execution: merger.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        runtime.state.phase, "running",
+        "a standalone merger must not own publication phase"
+    );
+    runtime
+        .emit(EventKind::MergerFinished {
+            execution_id: merger.id.clone(),
+            head: String::new(),
+            output_bytes: 0,
+            metrics: None,
+        })
+        .unwrap();
+    let run_id = runtime.state.run_id.clone();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: temp.path().join("unused.ts"),
+    });
+    let attempt = |node: &str, execution: &str| {
+        control(
+            "continue_merger".into(),
+            Some(node.into()),
+            Some("append a message".into()),
+            Some(run_id.clone()),
+            Some(execution.into()),
+            None,
+            &service,
+        )
+    };
+    // Node-composition mergers are read-only when completed, but failed node mergers can be continued.
+    assert!(attempt("merge:task", &merger.id).is_err());
+    assert!(attempt("merger", "missing").is_err());
+
+    let completed_node_merger = execution("node-merger-1", "merge:task", "completed");
+    service
+        .runtime
+        .lock()
+        .unwrap()
+        .emit(EventKind::MergerStarted {
+            execution: completed_node_merger.clone(),
+        })
+        .unwrap();
+    service
+        .runtime
+        .lock()
+        .unwrap()
+        .emit(EventKind::MergerFinished {
+            execution_id: completed_node_merger.id.clone(),
+            head: String::new(),
+            output_bytes: 0,
+            metrics: None,
+        })
+        .unwrap();
+    assert!(attempt("merge:task", &completed_node_merger.id).is_err());
+
+    let failed_node_merger = execution("node-merger-2", "merge:task", "failed");
+    service
+        .runtime
+        .lock()
+        .unwrap()
+        .emit(EventKind::MergerStarted {
+            execution: failed_node_merger.clone(),
+        })
+        .unwrap();
+    service
+        .runtime
+        .lock()
+        .unwrap()
+        .emit(EventKind::MergerFailed {
+            execution_id: failed_node_merger.id.clone(),
+            error: "merge conflict".into(),
+            output_bytes: 0,
+            metrics: None,
+        })
+        .unwrap();
+    // A node merger cannot be continued unless its target node is still failed/blocked.
+    assert!(attempt("merge:task", &failed_node_merger.id).is_err());
+    service
+        .runtime
+        .lock()
+        .unwrap()
+        .emit(EventKind::Blocked {
+            node: "task".into(),
+            error: "merge conflict".into(),
+        })
+        .unwrap();
+    let cont_res = attempt("merge:task", &failed_node_merger.id);
+    assert!(
+        cont_res.is_ok(),
+        "failed node merger must be continuable: {:?}",
+        cont_res.err()
+    );
+
+    // An active publication owns the source directory.
+    service.runtime.lock().unwrap().state.phase = "publishing".into();
+    assert!(attempt("merger", &merger.id).is_err());
+    service.runtime.lock().unwrap().state.phase = "completed".into();
+    // A running writer in the same workspace blocks the follow-up.
+    let busy = execution("node-1", "task", "running");
+    service
+        .runtime
+        .lock()
+        .unwrap()
+        .emit(EventKind::Started {
+            execution: busy,
+            message_sequences: None,
+            fresh_restart: false,
+        })
+        .unwrap();
+    assert!(attempt("merger", &merger.id).is_err());
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn control_resume_node_targets_the_requested_run_and_node() {
+    let temp = tempfile::tempdir().unwrap();
+    let repository = crate::fixture::repository(temp.path()).unwrap();
+    let mut runtime = Runtime::open(&temp.path().join("runtime")).unwrap();
+    runtime
+        .create(
+            Graph {
+                original_goal: "two branches".into(),
+                nodes: ["left", "right"]
+                    .into_iter()
+                    .map(|name| Node {
+                        id: name.into(),
+                        task: name.into(),
+                    })
+                    .collect(),
+                edges: vec![],
+            },
+            serde_json::from_value(serde_json::json!({
+                "repository": repository, "model": "mock/model", "maxParallel": 2,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    runtime.approve().unwrap();
+    let jobs = runtime.jobs().unwrap();
+    let left = jobs
+        .iter()
+        .find(|job| job.execution.node == "left")
+        .unwrap();
+    runtime
+        .finish(&left.execution, Err("provider failure".into()))
+        .unwrap();
+    let run_id = runtime.state.run_id.clone();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(true),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: temp.path().join("unused.ts"),
+    });
+    let invoke = |node: Option<&str>, run: &str| {
+        control(
+            "resume_node".into(),
+            node.map(str::to_owned),
+            None,
+            Some(run.into()),
+            None,
+            None,
+            &service,
+        )
+    };
+    assert!(invoke(None, &run_id).is_err());
+    assert!(invoke(Some("right"), &run_id).is_err());
+    assert!(invoke(Some("left"), "different-run").is_err());
+    let snapshot = invoke(Some("left"), &run_id).unwrap();
+    assert_eq!(snapshot.nodes["left"].status, "waiting");
+    assert_eq!(snapshot.nodes["right"].status, "running");
+    assert_eq!(*service.drive_signal.0.lock().unwrap(), 1);
+    assert!(
+        invoke(Some("left"), &run_id).is_err(),
+        "duplicate requests cannot queue another attempt"
+    );
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn topology_pause_and_node_stop_recover_unlaunched_workers_without_a_phantom_session() {
+    for global in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = crate::fixture::repository(temp.path()).unwrap();
+        let mut runtime = Runtime::open(&temp.path().join("runtime")).unwrap();
+        runtime
+            .create(
+                Graph {
+                    original_goal: "pause".into(),
+                    nodes: ["left", "right"]
+                        .into_iter()
+                        .map(|name| Node {
+                            id: name.into(),
+                            task: name.into(),
+                        })
+                        .collect(),
+                    edges: vec![],
+                },
+                serde_json::from_value(serde_json::json!({
+                    "repository": repository, "model": "mock/model", "maxParallel": 2,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        runtime.approve().unwrap();
+        let jobs = runtime.jobs().unwrap();
+        let run_id = runtime.state.run_id.clone();
+        let service = Arc::new(Service {
+            runtime: Mutex::new(runtime),
+            driving: AtomicBool::new(true),
+            drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+            planning: AtomicBool::new(true),
+            extension: temp.path().join("unused.ts"),
+        });
+        let paused = control(
+            if global { "pause" } else { "stop" }.into(),
+            if global { None } else { Some("left".into()) },
+            None,
+            Some(run_id.clone()),
+            None,
+            None,
+            &service,
+        )
+        .unwrap();
+        assert_eq!(paused.paused, global);
+        assert!(
+            !paused.stop_requested,
+            "node/topology pause must not cancel the Planner"
+        );
+        assert!(service.planning.load(Ordering::SeqCst));
+        assert_eq!(
+            paused.execution_stop_requests.len(),
+            if global { 2 } else { 1 }
+        );
+        assert!(control(
+            "resume".into(),
+            None,
+            None,
+            Some(run_id.clone()),
+            None,
+            None,
+            &service
+        )
+        .is_err());
+        {
+            let mut runtime = service.runtime.lock().unwrap();
+            for job in &jobs {
+                if global || job.execution.node == "left" {
+                    runtime
+                        .finish(&job.execution, Err("Pi exited with exit code: 1".into()))
+                        .unwrap();
+                } else {
+                    let head = runtime.state.base.clone();
+                    runtime
+                        .finish(&job.execution, Ok((head, "completed".into())))
+                        .unwrap();
+                }
+            }
+            let view = snapshot_metadata(&runtime.state).unwrap();
+            assert_eq!(view["nodes"]["left"]["status"], "paused");
+            assert_eq!(
+                view["nodes"]["right"]["status"],
+                if global { "paused" } else { "completed" }
+            );
+        }
+        let resumed = control(
+            "resume".into(),
+            None,
+            None,
+            Some(run_id),
+            None,
+            None,
+            &service,
+        )
+        .unwrap();
+        assert!(!resumed.paused);
+        assert_eq!(resumed.nodes["left"].status, "waiting");
+        let mut runtime = service.runtime.lock().unwrap();
+        let retry = runtime.jobs().unwrap();
+        assert_eq!(retry.len(), if global { 2 } else { 1 });
+        for job in retry {
+            let prior = jobs
+                .iter()
+                .find(|prior| prior.execution.node == job.execution.node)
+                .unwrap();
+            assert!(
+                !job.continuation,
+                "these workers were paused before Pi launched"
+            );
+            assert!(job.initial_recovery);
+            assert_eq!(job.task, job.execution.node);
+            assert_eq!(job.execution.session_id, prior.execution.session_id);
+            assert_eq!(job.execution.worktree, prior.execution.worktree);
+        }
+    }
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn planner_conversation_stop_does_not_pause_running_nodes_and_restart_offers_continue() {
+    let temp = tempfile::tempdir().unwrap();
+    let repository = crate::fixture::repository(temp.path()).unwrap();
+    let root = temp.path().join("runtime");
+    let mut runtime = Runtime::open(&root).unwrap();
+    runtime
+        .create(
+            Graph {
+                original_goal: "keep nodes running".into(),
+                nodes: ["left", "right"]
+                    .into_iter()
+                    .map(|name| Node {
+                        id: name.into(),
+                        task: name.into(),
+                    })
+                    .collect(),
+                edges: vec![],
+            },
+            serde_json::from_value(serde_json::json!({
+                "repository": repository, "model": "mock/model", "engine": "fixture",
+                "maxParallel": 2, "maxFeedback": 0,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    runtime.approve().unwrap();
+    assert_eq!(runtime.jobs().unwrap().len(), 2);
+    let run_id = runtime.state.run_id.clone();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(true),
+        extension: temp.path().join("unused.ts"),
+    });
+    let stopped = control(
+        "stop_planner".into(),
+        None,
+        None,
+        Some(run_id.clone()),
+        None,
+        None,
+        &service,
+    )
+    .unwrap();
+    assert!(
+        !stopped.paused,
+        "stopping the Planner conversation must not pause the Run"
+    );
+    assert!(!stopped.stop_requested, "it is not a run-wide stop");
+    assert!(
+        stopped.execution_stop_requests.is_empty(),
+        "node agents keep running"
+    );
+    assert!(stopped.nodes.values().all(|node| node.status == "running"));
+    assert!(
+        service.planning.load(Ordering::SeqCst),
+        "the owning Planner turn observes cancellation and clears its own flag"
+    );
+    crate::process_control::clear_owner_stop(&crate::process_control::planning_owner(&run_id));
+    drop(service);
+
+    // Restart interrupts the still-running node attempts. The Run remains a
+    // recoverable paused conversation, so Continue is offered rather than
+    // being stranded without a failed or paused recovery root.
+    let reopened = Runtime::open(&root).unwrap();
+    assert_eq!(reopened.state.run_id, run_id);
+    assert!(reopened.state.paused);
+    assert!(
+        reopened.state.can_resume(),
+        "restart keeps Continue available"
+    );
+    assert!(reopened
+        .state
+        .nodes
+        .values()
+        .all(|node| node.status == "failed"));
+    CANCELLED_PLANNING
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .remove(&run_id);
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn failed_node_instruction_control_starts_a_new_running_execution() {
+    for route in ["graph", "serial"] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().join("runtime");
+        let repository = crate::fixture::repository(temp.path()).unwrap();
+        let mut runtime = Runtime::open(&root).unwrap();
+        runtime
+            .create(
+                Graph {
+                    original_goal: "test".into(),
+                    nodes: vec![Node {
+                        id: "task".into(),
+                        task: "test".into(),
+                    }],
+                    edges: vec![],
+                },
+                serde_json::from_value(serde_json::json!({
+                    "repository": repository, "model": "mock/model", "engine": "fixture",
+                    "maxParallel": 1, "maxFeedback": 0,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        runtime.set_route(route).unwrap();
+        runtime.approve().unwrap();
+        let failed = runtime.jobs().unwrap().remove(0);
+        runtime
+            .finish(&failed.execution, Err("Provider failed".into()))
+            .unwrap();
+        runtime.jobs().unwrap();
+        let run_id = runtime.state.run_id.clone();
+        let service = Arc::new(Service {
+            runtime: Mutex::new(runtime),
+            driving: AtomicBool::new(false),
+            drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+            planning: AtomicBool::new(false),
+            extension: temp.path().join("unused.ts"),
+        });
+        let snapshot = control(
+            "intervene".into(),
+            Some("task".into()),
+            Some("try again".into()),
+            Some(run_id),
+            None,
+            None,
+            &service,
+        )
+        .unwrap();
+        assert_eq!(snapshot.phase, "running");
+        assert_eq!(snapshot.nodes["task"].error, None);
+        // A fixture retry still pays full worktree/publication overhead, which
+        // measured ~8s on CI runners before the post-task review settles.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let runtime = service.runtime.lock().unwrap();
+            if runtime.state.executions.len() == 2 {
+                let next = &runtime.state.executions[1];
+                assert_eq!(next.status, "running");
+                assert_eq!(runtime.state.nodes["task"].status, "running");
+                assert_eq!(next.session_id, failed.execution.session_id);
+                assert_eq!(next.worktree, failed.execution.worktree);
+                assert_eq!(runtime.state.executions[0].status, "failed");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "retry did not start");
+            drop(runtime);
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        while service.driving.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "retry driver did not settle"
+            );
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let runtime = service.runtime.lock().unwrap();
+        assert_eq!(runtime.state.phase, "completed");
+        assert_eq!(runtime.state.nodes["task"].status, "completed");
+    }
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn edit_planner_api_branches_the_same_run_and_keeps_the_previous_turn() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path().join("runtime");
+    let repository = crate::fixture::repository(temp.path()).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut runtime = Runtime::open(&root).unwrap();
+    runtime.create_with_planning(Graph {
+        original_goal: "original".into(), nodes: vec![Node { id: "task".into(), task: "old".into() }], edges: vec![],
+    }, serde_json::from_value(serde_json::json!({
+        "repository": repository, "model": "mock/model", "engine": "fixture", "maxParallel": 1, "maxFeedback": 0,
+    })).unwrap(), Some(id.clone()), None).unwrap();
+    runtime.set_route("graph").unwrap();
+    let run_id = runtime.state.run_id.clone();
+    let session = root.join("planner-sessions").join(&run_id);
+    fs::create_dir_all(&session).unwrap();
+
+    let path = session.join(format!("session_{run_id}.jsonl"));
+    fs::write(
+        &path,
+        [
+            serde_json::json!({"type":"session", "version":3, "piNFormat":1, "piNRunId":run_id, "id":run_id, "cwd":repository}),
+            serde_json::json!({"type":"message", "id":"first", "parentId":null,
+          "message":{"role":"user", "content":"User query:\n\noriginal", "timestamp":1}}),
+            serde_json::json!({"type":"message", "id":"answer", "parentId":"first",
+          "message":{"role":"assistant", "content":[]}}),
+        ]
+        .iter()
+        .map(|entry| format!("{entry}\n"))
+        .collect::<String>(),
+    )
+    .unwrap();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: temp.path().join("unused.ts"),
+    });
+    let result = dispatch(&service, "edit_planner", serde_json::json!({
+        "runId":run_id, "oldText":"original", "instruction":"replacement", "compact":true, "detail":"metadata",
+    })).unwrap();
+    assert_eq!(result["runId"], run_id);
+    assert_eq!(result["graph"]["originalGoal"], "replacement");
+    assert!(fs::read_to_string(&path).unwrap().contains("pi-n-edit"));
+    assert!(fs::read_to_string(&path).unwrap().contains("User query:"));
+    let edited_event = result["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(edited_event["type"], "planner_conversation_edited");
+    assert_eq!(edited_event["from_message_timestamp"], 1);
+    assert_eq!(edited_event["from_occurrence"], 0);
+    drop(service);
+    let restored = Runtime::open(&root).unwrap();
+    assert_eq!(restored.state.run_id, run_id);
+    assert_eq!(restored.state.graph.original_goal, "replacement");
+    assert!(restored.state.events.iter().any(|event| matches!(
+        event.kind,
+        EventKind::PlannerConversationEdited {
+            from_message_timestamp: Some(1),
+            from_occurrence: Some(0),
+            ..
+        }
+    )));
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn edit_planner_api_branches_a_first_turn_that_never_committed_a_graph() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path().join("runtime");
+    let repository = crate::fixture::repository(temp.path()).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let run_id = Uuid::new_v4().to_string();
+    let mut runtime = Runtime::open(&root).unwrap();
+    runtime.state = Snapshot {
+        run_id: run_id.clone(),
+        ..Default::default()
+    };
+    let config = serde_json::from_value(serde_json::json!({
+        "repository": repository, "model": "mock/model", "engine": "fixture", "maxParallel": 1, "maxFeedback": 0,
+    })).unwrap();
+    runtime
+        .emit(EventKind::PlanningStarted {
+            goal: "original".into(),
+            config,
+            planning: PlanningSummary {
+                planning_id: id.clone(),
+                status: Some("running".into()),
+                plan_type: Some("graph".into()),
+                goal: Some("original".into()),
+                run_id: Some(run_id.clone()),
+                ..Default::default()
+            },
+            plan_type: Some("graph".into()),
+        })
+        .unwrap();
+    let session = root.join("planner-sessions").join(&run_id);
+    fs::create_dir_all(&session).unwrap();
+
+    let path = session.join(format!("session_{run_id}.jsonl"));
+    fs::write(
+        &path,
+        [
+            serde_json::json!({"type":"session", "version":3, "piNFormat":1, "piNRunId":run_id, "id":run_id, "cwd":repository}),
+            serde_json::json!({"type":"message", "id":"first", "parentId":null,
+          "message":{"role":"user", "content":"original", "timestamp":1}}),
+            serde_json::json!({"type":"message", "id":"answer", "parentId":"first",
+          "message":{"role":"assistant", "content":[]}}),
+        ]
+        .iter()
+        .map(|entry| format!("{entry}\n"))
+        .collect::<String>(),
+    )
+    .unwrap();
+    runtime
+        .emit(EventKind::PlanningFailed {
+            planning: PlanningSummary {
+                planning_id: id.clone(),
+                status: Some("failed".into()),
+                error: Some("Planning was stopped for this Run".into()),
+                plan_type: Some("graph".into()),
+                goal: Some("original".into()),
+                run_id: Some(run_id.clone()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: temp.path().join("unused.ts"),
+    });
+    let result = dispatch(&service, "edit_planner", serde_json::json!({
+        "runId":run_id, "oldText":"original", "instruction":"replacement", "compact":true, "detail":"metadata",
+    })).unwrap();
+    assert_eq!(result["graph"]["originalGoal"], "replacement");
+    assert!(fs::read_to_string(&path).unwrap().contains("pi-n-edit"));
+    assert_eq!(
+        result["events"].as_array().unwrap().last().unwrap()["type"],
+        "planner_conversation_edited"
+    );
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn edit_node_api_branches_the_pi_session_before_driving_a_new_turn() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path().join("runtime");
+    let repository = crate::fixture::repository(temp.path()).unwrap();
+    let mut runtime = Runtime::open(&root).unwrap();
+    runtime
+        .create(
+            Graph {
+                original_goal: "original".into(),
+                nodes: vec![Node {
+                    id: "task".into(),
+                    task: "original".into(),
+                }],
+                edges: vec![],
+            },
+            serde_json::from_value(serde_json::json!({
+                "repository": repository, "model": "mock/model", "engine": "fixture",
+                "maxParallel": 1, "maxFeedback": 0,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    runtime.set_route("serial").unwrap();
+    runtime.approve().unwrap();
+    let job = runtime.jobs().unwrap().remove(0);
+    runtime
+        .finish(
+            &job.execution,
+            Ok((runtime.state.base.clone(), "completed".into())),
+        )
+        .unwrap();
+    runtime.jobs().unwrap();
+    let run_id = runtime.state.run_id.clone();
+    let dir = root.join("sessions").join(&job.execution.id);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("test_{}.jsonl", job.execution.session_id));
+    fs::write(&path, [
+        serde_json::json!({"type":"session", "version":3,"piNFormat":1,"piNRunId":run_id,"id":job.execution.session_id, "cwd":job.execution.worktree}),
+        serde_json::json!({"type":"message", "id":"one", "parentId":null,
+            "message":{"role":"user", "content":"original", "timestamp":job.execution.started_at}}),
+    ].iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: temp.path().join("unused.ts"),
+    });
+    let reply = dispatch(
+        &service,
+        "edit_node",
+        serde_json::json!({
+            "node":"task", "executionId":job.execution.id, "oldText":"original",
+            "instruction":"replacement", "runId":run_id, "compact":true, "detail":"metadata",
+        }),
+    )
+    .unwrap();
+    assert_eq!(reply["graph"]["originalGoal"], "replacement");
+    assert_eq!(reply["supersededExecutionIds"].as_array().unwrap().len(), 1);
+    assert!(fs::read_to_string(&path).unwrap().contains("pi-n-edit"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while service.driving.load(Ordering::SeqCst) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "edit driver did not settle"
+        );
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn unscoped_planner_control_routes_only_to_active_planning_run() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let primary = Arc::new(Service {
+        runtime: Mutex::new(Runtime::open(temp.path()).unwrap()),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: temp.path().join("unused.ts"),
+    });
+    let unknown_id = Uuid::new_v4().to_string();
+    assert!(service_for_run(&primary, &unknown_id, false).is_err());
+    let child = service_for_run(&primary, &Uuid::new_v4().to_string(), true).unwrap();
+    child.planning.store(true, Ordering::SeqCst);
+    let selected = api_service(&primary, "control", &serde_json::json!({"action":"stop"})).unwrap();
+    assert!(Arc::ptr_eq(&selected, &child));
+    let other = service_for_run(&primary, &Uuid::new_v4().to_string(), true).unwrap();
+    other.planning.store(true, Ordering::SeqCst);
+    assert!(api_service(&primary, "control", &serde_json::json!({"action":"stop"})).is_err());
+    other.planning.store(false, Ordering::SeqCst);
+    child.planning.store(false, Ordering::SeqCst);
+    assert!(api_service(&primary, "control", &serde_json::json!({"action":"stop"})).is_err());
+}
+
+#[test]
+fn stale_conversation_cannot_stop_active_run() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(Runtime::open(temp.path()).unwrap()),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: temp.path().join("unused.ts"),
+    });
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        runtime.state.run_id = "active-run".into();
+        runtime.state.phase = "running".into();
+    }
+    let error = control(
+        "stop".into(),
+        None,
+        None,
+        Some("old-run".into()),
+        None,
+        None,
+        &service,
+    )
+    .unwrap_err();
+    assert!(error.contains("Run changed"));
+    let runtime = service.runtime.lock().unwrap();
+    assert_eq!(runtime.state.run_id, "active-run");
+    assert_eq!(runtime.state.phase, "running");
+}
+
+#[test]
+fn user_stopped_node_is_recognized_as_interrupted_and_recoverable() {
+    let mut snapshot = Snapshot {
+        approved: true,
+        phase: "running".into(),
+        graph: Graph {
+            original_goal: "test goal".into(),
+            nodes: vec![Node {
+                id: "stopped_worker".into(),
+                task: "do work".into(),
+            }],
+            edges: vec![],
+        },
+        ..Snapshot::default()
+    };
+
+    let node_state = NodeState {
+        status: "failed".into(),
+        error: Some("用户已停止本次执行；可以修改消息或重新运行。".into()),
+        ..NodeState::default()
+    };
+    snapshot.nodes.insert("stopped_worker".into(), node_state);
+
+    snapshot.executions.push(Execution {
+        id: "exec-stop".into(),
+        node: "stopped_worker".into(),
+        revision: 1,
+        attempt: 1,
+        session_id: "sess-stop".into(),
+        worktree: "".into(),
+        before: "base".into(),
+        after: None,
+        input: None,
+        result: None,
+        workspace_lineage: vec![],
+        status: "failed".into(),
+        output: String::new(),
+        output_bytes: 0,
+        pid: None,
+        started_at: 100,
+        completed_at: Some(200),
+        metrics: None,
+    });
+
+    assert_eq!(
+        snapshot.interrupted_nodes(),
+        vec!["stopped_worker".to_string()]
+    );
+    assert!(snapshot.can_resume_interrupted());
+    assert!(snapshot.is_node_user_paused("stopped_worker"));
+    assert!(!snapshot.is_node_failed("stopped_worker"));
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn stopping_a_concurrent_planner_does_not_stop_the_other_run() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let repository = crate::fixture::repository(&project).unwrap();
+    let primary = Arc::new(Service {
+        runtime: Mutex::new(Runtime::open(&temp.path().join("runtime")).unwrap()),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: temp.path().join("unused.ts"),
+    });
+    let first = service_for_run(&primary, &Uuid::new_v4().to_string(), true).unwrap();
+    let second = service_for_run(&primary, &Uuid::new_v4().to_string(), true).unwrap();
+    let stopped_id = second.runtime.lock().unwrap().state.run_id.clone();
+    let started = temp.path().join("first-started");
+    let release = temp.path().join("release");
+    let second_started = temp.path().join("second-started");
+    let second_release = temp.path().join("second-release");
+    let first_script = temp.path().join("first.sh");
+    let second_script = temp.path().join("second.sh");
+    let graph = "printf '%s' '{\"originalGoal\":\"test\",\"nodes\":[{\"id\":\"worker\",\"task\":\"test\"}],\"edges\":[]}' > \"$PI_N_GRAPH_PATH\"\nprintf '%s\\n' '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Planned\"}]}}'\n";
+    fs::write(
+        &first_script,
+        format!(
+            "cat >/dev/null\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\n{graph}",
+            started.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &second_script,
+        format!(
+            "cat >/dev/null\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\n{graph}",
+            second_started.display(),
+            second_release.display()
+        ),
+    )
+    .unwrap();
+    let config = |script: &std::path::Path| Config {
+        feedback_enabled: false,
+        isolate_parallel_nodes: true,
+        environment: None,
+        repository: repository.to_string_lossy().into(),
+        engine: "pi".into(),
+        pi_command: "/bin/sh".into(),
+        pi_args: vec![script.to_string_lossy().into()],
+        model: "mock/model".into(),
+        thinking_level: "medium".into(),
+        post_task_review: false,
+        planner_write_tools: true,
+        max_parallel: 1,
+        max_feedback: 0,
+        auto_approve: false,
+        role_models: Default::default(),
+    };
+    let first_config = config(&first_script);
+    let second_config = config(&second_script);
+    let first_worker = thread::spawn(move || {
+        plan_goal_internal(
+            "first".into(),
+            first_config,
+            Some("graph"),
+            None,
+            None,
+            &first,
+            |_| {},
+            |_| {},
+        )
+    });
+    let mut deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !started.exists() && std::time::Instant::now() < deadline {
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(started.exists());
+    let second_worker = thread::spawn({
+        let second = second.clone();
+        move || {
+            plan_goal_internal(
+                "second".into(),
+                second_config,
+                Some("graph"),
+                None,
+                None,
+                &second,
+                |_| {},
+                |_| {},
+            )
+        }
+    });
+    deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !second.planning.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    while !second_started.exists() && std::time::Instant::now() < deadline {
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let concurrent = second_started.exists();
+    let result = control(
+        "stop".into(),
+        None,
+        None,
+        Some(stopped_id),
+        None,
+        None,
+        &second,
+    );
+    fs::write(&release, "go").unwrap();
+    fs::write(&second_release, "go").unwrap();
+    assert!(concurrent, "same-project Planners did not run concurrently");
+    assert!(result.is_ok());
+    assert!(first_worker.join().unwrap().is_ok());
+    assert!(second_worker.join().unwrap().is_err());
+}

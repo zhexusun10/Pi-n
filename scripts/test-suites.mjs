@@ -3,7 +3,8 @@
 // platform-specific acceptance, browser builds and expensive stress probes.
 const files = names => names.map(name => `scripts/${name}`);
 const nodeTests = (...names) => ['--test', ...files(names)];
-const uiTests = (...names) => ['scripts/run-ui-tests.mjs', '--test-concurrency=3', ...files(names)];
+const uiTests = (...args) => ['scripts/run-ui-tests.mjs', '--test-concurrency=3',
+  ...args.map(arg => arg.startsWith('--') ? arg : `scripts/${arg}`)];
 const sourceTests = (...names) => ['scripts/node-ts.mjs', '--test', ...files(names)];
 const tsxTests = (...names) => ['--import', 'tsx', '--test', ...files(names)];
 const cargo = (command, ...args) => ['scripts/cargo.mjs', command, '--manifest-path', 'backend/Cargo.toml', ...args];
@@ -49,6 +50,7 @@ export const suites = {
     steps: [uiTests(
       'background-settings-ui.test.mjs', 'workspace-ui.test.mjs', 'workspace-search-ui.test.mjs', 'sidebar-copy-prompt-ui.test.mjs',
       'manual-node-ui.test.mjs', 'workspace-changes-ui.test.mjs', 'diff-cache-version-ui.test.mjs', 'bootstrap-settings-ui.test.mjs',
+      'transcript-summary-loading-ui.test.mjs', 'transcript-summary-motion-ui.test.mjs',
       'dialog-accessibility.test.mjs', 'steer-order-ui.test.mjs', 'composer-continuation-ui.test.mjs',
       'composer-commands-ui.test.mjs', 'planner-handoff-ui.test.mjs', 'graph-switching.test.mjs',
       'graph-planning-fit.test.mjs', 'responsive-layout.test.mjs', 'workbench-details-ui.test.mjs',
@@ -58,7 +60,15 @@ export const suites = {
   },
   'ui:audit': {
     description: 'Deep mocked-API transcript/history/audit browser suites; Chromium/PI_N_BROWSER_CHANNEL, no production build.',
-    steps: [uiTests('frontend-audit.test.mjs', 'conversation-history-ui.test.mjs')],
+    steps: [uiTests(
+      '--classic-scrollbars',
+      'frontend-audit.test.mjs', 'markdown-rendering-ui.test.mjs', 'provider-auth-ui.test.mjs',
+      'composer-input-ui.test.mjs', 'composer-attachments-ui.test.mjs', 'thinking-stream-ui.test.mjs',
+      'transcript-following-ui.test.mjs', 'transcript-scrollbar-gutters-ui.test.mjs', 'snapshot-polling-ui.test.mjs',
+      'planner-recovery-ui.test.mjs', 'topology-controls-ui.test.mjs', 'node-followups-ui.test.mjs',
+      'conversation-history-ui.test.mjs', 'conversation-history-cache-ui.test.mjs', 'conversation-history-scroll-ui.test.mjs',
+      'conversation-session-details-ui.test.mjs', 'conversation-planner-turns-ui.test.mjs', 'conversation-navigation-ui.test.mjs',
+    )],
   },
   'ui-polish': {
     description: 'Opt-in bilingual home/settings viewport sweep; optional PI_N_UI_SCREENSHOTS output.',

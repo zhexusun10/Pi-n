@@ -1,0 +1,484 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { expect } from "@playwright/test";
+import { registerWorkspaceChanges } from "./fixtures/workspace-changes-ui.mjs";
+
+const { ui } = registerWorkspaceChanges(import.meta.url);
+
+test("collapsed conversations fetch compact transcripts without tool results and upgrade on demand", { timeout: 30_000 }, async () => {
+  const requests = [];
+  const compactLog = [
+    JSON.stringify({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "" },
+          { type: "toolCall", id: "c-1", name: "bash", arguments: { command: "npm test" } },
+        ],
+      },
+    }),
+    JSON.stringify({ type: "tool_execution_end", toolCallId: "c-1", toolName: "bash", isError: false }),
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "All tests passed." }] },
+    }),
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "thinking", thinking: "" }] },
+    }),
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "Final wrap-up." }] },
+    }),
+  ].join("\n") + "\n";
+  const fullLog = [
+    JSON.stringify({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "Full chain of thought details." },
+          { type: "toolCall", id: "c-1", name: "bash", arguments: { command: "npm test" } },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: "tool_execution_end",
+      toolCallId: "c-1",
+      toolName: "bash",
+      isError: false,
+      result: { content: [{ type: "text", text: "FULL_TOOL_RESULT_PAYLOAD_OK " + "R".repeat(800) }], details: { exitCode: 0 } },
+    }),
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "All tests passed." }] },
+    }),
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "thinking", thinking: "FULL_SECOND_THINKING_BODY" }] },
+    }),
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "Final wrap-up." }] },
+    }),
+  ].join("\n") + "\n";
+  const fullBytes = Buffer.from(fullLog).length;
+
+  const context = await ui.browser.newContext({ viewport: { width: 1280, height: 850 }, locale: "en-US" });
+  await context.addInitScript(() => {
+    localStorage.setItem("pi_n_language_v1", "en");
+    localStorage.setItem("pi_n_collapse_cards_v1", "1");
+  });
+  const errors = [];
+  let page;
+  await context.route("**/api/*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    if (command === "get_execution_output") {
+      const body = route.request().postDataJSON();
+      requests.push({ summaryOnly: Boolean(body.summaryOnly), tail: Boolean(body.tail), limit: body.limit });
+      if (body.summaryOnly) {
+        await route.fulfill({ json: { result: {
+          runId: body.runId, executionId: body.executionId,
+          content: compactLog, startOffset: 0, nextOffset: fullBytes, totalBytes: fullBytes,
+          complete: true, status: "completed", summaryOnly: true,
+        } } });
+      } else {
+        // Arrive halfway through the 260ms expand animation to verify the
+        // expanded summary stays open even when offset-based IDs change.
+        await new Promise(resolve => setTimeout(resolve, 90));
+        await route.fulfill({ json: { result: {
+          runId: body.runId, executionId: body.executionId,
+          content: fullLog, startOffset: 0, nextOffset: fullBytes, totalBytes: fullBytes,
+          complete: true, status: "completed",
+        } } });
+      }
+      return;
+    }
+    if (command === "get_file_changes") {
+      const body = route.request().postDataJSON();
+      const summary = await page.evaluate(() => window.changesAudit.summary);
+      await route.fulfill({ json: { result: { runId: body.runId, executionId: null, executionIds: body.executionIds ?? null, summary } } });
+      return;
+    }
+    const defaults = { list_files: { files: [] }, list_skills: { skills: [] }, get_merger_prompt: { prompt: "Resolve the conflict." } };
+    await route.fulfill({ json: { result: defaults[command] ?? {} } });
+  });
+  page = await context.newPage();
+  page.on("pageerror", error => errors.push(String(error)));
+  try {
+    await page.goto(`${ui.origin}/__changes?mode=node&settled=1&bytes=${fullBytes}`, { waitUntil: "domcontentloaded" });
+    await page.locator(".initial-query-scroll.conversation-ready").waitFor();
+
+    // Opening with cards collapsed fetches ONLY summary-only output (never full tool results)
+    // and requests the larger summary history window (1 MiB compacted).
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].summaryOnly, true);
+    assert.equal(requests[0].limit, 1024 * 1024);
+    await expect(page.getByText("All tests passed.")).toBeVisible();
+    const summaries = page.getByTestId("activity-summary-trigger");
+    await expect(summaries).toHaveCount(2);
+    await expect(summaries.nth(0)).toContainText("Ran npm test");
+    await expect(summaries.nth(1)).toContainText("Thought");
+
+    // Clicking the thinking-only summary triggers an on-demand full upgrade
+    // whose response arrives mid-animation and shifts the thinking block's
+    // byte offset. The summary must stay expanded (never expand halfway and
+    // snap back closed) and expose the full thinking body.
+    await summaries.nth(1).click();
+    await expect.poll(() => requests.some(req => !req.summaryOnly)).toBe(true);
+    await page.waitForTimeout(320);
+    await expect(summaries.nth(1)).toHaveAttribute("aria-expanded", "true");
+    const thinkingToggle = page.getByTestId("activity-summary-cards").locator(".thinking-card-header");
+    await thinkingToggle.click();
+    await expect(page.getByText("FULL_SECOND_THINKING_BODY")).toBeVisible();
+
+    // Expanding the first summary exposes the already-upgraded tool result too.
+    await summaries.nth(0).click();
+    const toolHeader = page.getByTestId("activity-summary-cards").first().getByTestId("tool-call-card").locator(".tool-call-header");
+    await toolHeader.click();
+    await expect(page.getByText(/FULL_TOOL_RESULT_PAYLOAD_OK/)).toBeVisible();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("collapsed summary rows with raw ranges hydrate only the clicked group without full-log upgrade", { timeout: 30_000 }, async () => {
+  const requests = [];
+  const summaryLog = [
+    JSON.stringify({
+      type: "tool_execution_start",
+      toolCallId: "r-call-1",
+      toolName: "bash",
+      args: { command: "npm test" },
+    }),
+    JSON.stringify({
+      type: "tool_execution_end",
+      toolCallId: "r-call-1",
+      toolName: "bash",
+      isError: false,
+      result: { details: { exitCode: 0 } },
+      piNBodyOmitted: true,
+      piNRawRange: [100, 1200],
+    }),
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "First step done." }] },
+    }),
+    JSON.stringify({
+      type: "message_end",
+      piNRawRange: [2000, 3200],
+      message: {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "", piNBodyOmitted: true, piNThinkingChars: 2400 }],
+      },
+    }),
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "All finished." }] },
+    }),
+  ].join("\n") + "\n";
+
+  const hydratedByRange = {
+    "100:1200": JSON.stringify({
+      type: "tool_execution_end",
+      toolCallId: "r-call-1",
+      toolName: "bash",
+      isError: false,
+      result: { content: [{ type: "text", text: "TARGETED_BASH_RESULT_OK" }], details: { exitCode: 0 } },
+      piNRawRange: [100, 1200],
+    }) + "\n",
+    "2000:3200": JSON.stringify({
+      type: "message_end",
+      piNRawRange: [2000, 3200],
+      message: { role: "assistant", content: [{ type: "thinking", thinking: "TARGETED_THINKING_BODY_OK" }] },
+    }) + "\n",
+  };
+
+  const context = await ui.browser.newContext({ viewport: { width: 1280, height: 850 }, locale: "en-US" });
+  await context.addInitScript(() => {
+    localStorage.setItem("pi_n_language_v1", "en");
+    localStorage.setItem("pi_n_collapse_cards_v1", "1");
+  });
+  const errors = [];
+  let page;
+  await context.route("**/api/*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    const body = route.request().postDataJSON();
+    if (command === "get_execution_output") {
+      requests.push(body);
+      if (Array.isArray(body.ranges)) {
+        const content = body.ranges.map(([s, e]) => hydratedByRange[`${s}:${e}`] ?? "").join("");
+        await route.fulfill({ json: { result: {
+          runId: body.runId, executionId: body.executionId,
+          content, startOffset: body.ranges[0][0], nextOffset: body.ranges.at(-1)[1], totalBytes: 5000,
+          complete: true, status: "completed", projection: "hydrated",
+        } } });
+        return;
+      }
+      await route.fulfill({ json: { result: {
+        runId: body.runId, executionId: body.executionId,
+        content: summaryLog, startOffset: 0, nextOffset: 5000, totalBytes: 5000,
+        complete: true, status: "completed", summaryOnly: true, projection: "summary",
+      } } });
+      return;
+    }
+    if (command === "get_file_changes") {
+      const summary = await page.evaluate(() => window.changesAudit.summary);
+      await route.fulfill({ json: { result: { runId: body.runId, executionId: null, executionIds: body.executionIds ?? null, summary } } });
+      return;
+    }
+    await route.fulfill({ json: { result: { list_files: { files: [] }, list_skills: { skills: [] } }[command] ?? {} } });
+  });
+  page = await context.newPage();
+  page.on("pageerror", error => errors.push(String(error)));
+  try {
+    await page.goto(`${ui.origin}/__changes?mode=node&settled=1&bytes=5000`, { waitUntil: "domcontentloaded" });
+    await page.locator(".initial-query-scroll.conversation-ready").waitFor();
+
+    const summaries = page.getByTestId("activity-summary-trigger");
+    await expect(summaries).toHaveCount(2);
+
+    // Expanding the second summary hydrates ONLY [2000, 3200] — never re-fetching full output.
+    await summaries.nth(1).click();
+    await expect.poll(() => requests.some(req => Array.isArray(req.ranges))).toBe(true);
+    assert.equal(requests.some(req => !req.summaryOnly && !req.ranges && req.projection !== "cards"), false,
+      "must not upgrade whole execution to raw full log");
+    const hydrateReq = requests.find(req => Array.isArray(req.ranges));
+    assert.deepEqual(hydrateReq.ranges, [[2000, 3200]]);
+
+    const thinkingHeader = page.getByTestId("activity-summary-cards").locator(".thinking-card-header");
+    await thinkingHeader.click();
+    await expect(page.getByText("TARGETED_THINKING_BODY_OK")).toBeVisible();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("expanded settled history uses CardShell projection and hydrates large cards on click", { timeout: 30_000 }, async () => {
+  const requests = [];
+  const cardsShellLog = [
+    JSON.stringify({
+      type: "tool_execution_start",
+      toolCallId: "inline-read",
+      toolName: "read",
+      args: { path: "README.md" },
+    }),
+    JSON.stringify({
+      type: "tool_execution_end",
+      toolCallId: "inline-read",
+      toolName: "read",
+      isError: false,
+      result: { content: [{ type: "text", text: "INLINE_SMALL_BODY_OK" }] },
+    }),
+    JSON.stringify({
+      type: "tool_execution_start",
+      toolCallId: "large-bash",
+      toolName: "bash",
+      args: { command: "npm run test:all" },
+    }),
+    JSON.stringify({
+      type: "tool_execution_end",
+      toolCallId: "large-bash",
+      toolName: "bash",
+      isError: false,
+      result: { details: { exitCode: 0 } },
+      piNBodyOmitted: true,
+      piNRawRange: [400, 8400],
+      piNSubcommandWarning: true,
+    }),
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "Checks completed." }] },
+    }),
+  ].join("\n") + "\n";
+
+  const context = await ui.browser.newContext({ viewport: { width: 1280, height: 850 }, locale: "en-US" });
+  await context.addInitScript(() => {
+    localStorage.setItem("pi_n_language_v1", "en");
+    localStorage.setItem("pi_n_collapse_cards_v1", "0");
+  });
+  const errors = [];
+  let page;
+  await context.route("**/api/*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    const body = route.request().postDataJSON();
+    if (command === "get_execution_output") {
+      requests.push(body);
+      if (Array.isArray(body.ranges)) {
+        await route.fulfill({ json: { result: {
+          runId: body.runId, executionId: body.executionId,
+          content: JSON.stringify({
+            type: "tool_execution_end",
+            toolCallId: "large-bash",
+            toolName: "bash",
+            isError: false,
+            result: { content: [{ type: "text", text: "HYDRATED_LARGE_BASH_OUTPUT_OK\nnot ok 1 - detail" }], details: { exitCode: 0 } },
+            piNRawRange: [400, 8400],
+          }) + "\n",
+          startOffset: 400, nextOffset: 8400, totalBytes: 10_000,
+          complete: true, status: "completed", projection: "hydrated",
+        } } });
+        return;
+      }
+      await route.fulfill({ json: { result: {
+        runId: body.runId, executionId: body.executionId,
+        content: cardsShellLog, startOffset: 0, nextOffset: 10_000, totalBytes: 10_000,
+        complete: true, status: "completed", projection: "cards",
+      } } });
+      return;
+    }
+    if (command === "get_file_changes") {
+      const summary = await page.evaluate(() => window.changesAudit.summary);
+      await route.fulfill({ json: { result: { runId: body.runId, executionId: null, executionIds: body.executionIds ?? null, summary } } });
+      return;
+    }
+    await route.fulfill({ json: { result: { list_files: { files: [] }, list_skills: { skills: [] } }[command] ?? {} } });
+  });
+  page = await context.newPage();
+  page.on("pageerror", error => errors.push(String(error)));
+  try {
+    await page.goto(`${ui.origin}/__changes?mode=node&settled=1&bytes=10000`, { waitUntil: "domcontentloaded" });
+    await page.locator(".initial-query-scroll.conversation-ready").waitFor();
+
+    // Initial load requests projection="cards" with the standard 512 KiB limit.
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].projection, "cards");
+    assert.equal(requests[0].limit, 512 * 1024);
+
+    // The omitted bash card still displays its warning badge from shell metadata before hydration.
+    const cards = page.getByTestId("tool-call-card");
+    await expect(cards).toHaveCount(2);
+    await expect(cards.nth(1)).toHaveClass(/warning/);
+
+    // Clicking the small inline card opens immediately with zero extra network calls.
+    await cards.nth(0).locator(".tool-call-header").click();
+    await expect(page.getByText("INLINE_SMALL_BODY_OK")).toBeVisible();
+    assert.equal(requests.length, 1);
+
+    // Clicking the large omitted card hydrates ONLY [400, 8400] and renders its full output.
+    await cards.nth(1).locator(".tool-call-header").click();
+    await expect.poll(() => requests.some(req => Array.isArray(req.ranges))).toBe(true);
+    assert.deepEqual(requests.find(req => Array.isArray(req.ranges)).ranges, [[400, 8400]]);
+    await expect(page.getByText(/HYDRATED_LARGE_BASH_OUTPUT_OK/)).toBeVisible();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("already-expanded running tool card inside a collapsed summary auto-hydrates its omitted result on completion", { timeout: 30_000 }, async () => {
+  const step1Summary = [
+    JSON.stringify({ type: "tool_execution_start", toolCallId: "hyd-t1", toolName: "bash", args: { command: "echo first" } }),
+    JSON.stringify({
+      type: "tool_execution_end",
+      toolCallId: "hyd-t1",
+      toolName: "bash",
+      isError: false,
+      result: { details: { exitCode: 0 } },
+      piNBodyOmitted: true,
+      piNRawRange: [100, 220],
+    }),
+    JSON.stringify({ type: "tool_execution_start", toolCallId: "hyd-t2", toolName: "bash", args: { command: "npm run verify" } }),
+  ].join("\n") + "\n";
+  const step2Suffix = JSON.stringify({
+    type: "tool_execution_end",
+    toolCallId: "hyd-t2",
+    toolName: "bash",
+    isError: false,
+    result: { details: { exitCode: 0 } },
+    piNBodyOmitted: true,
+    piNRawRange: [300, 480],
+  }) + "\n";
+
+  let stage = 1;
+  const hydratedRanges = [];
+  const context = await ui.browser.newContext({ viewport: { width: 1280, height: 700 }, locale: "en-US" });
+  await context.addInitScript(() => {
+    localStorage.setItem("pi_n_language_v1", "en");
+    localStorage.setItem("pi_n_collapse_cards_v1", "1");
+  });
+  const errors = [];
+  let page;
+  await context.route("**/api/*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    const body = route.request().postDataJSON();
+    if (command === "get_execution_output") {
+      if (Array.isArray(body.ranges)) {
+        hydratedRanges.push(body.ranges);
+        const lines = [];
+        for (const [start] of body.ranges) {
+          if (start === 100) {
+            lines.push(JSON.stringify({
+              type: "tool_execution_end",
+              toolCallId: "hyd-t1",
+              toolName: "bash",
+              isError: false,
+              result: { content: [{ type: "text", text: "HYDRATED_T1_BODY" }], details: { exitCode: 0 } },
+              piNRawRange: [100, 220],
+            }));
+          } else if (start === 300) {
+            lines.push(JSON.stringify({
+              type: "tool_execution_end",
+              toolCallId: "hyd-t2",
+              toolName: "bash",
+              isError: false,
+              result: { content: [{ type: "text", text: "HYDRATED_T2_LIVE_RESULT_OK" }], details: { exitCode: 0 } },
+              piNRawRange: [300, 480],
+            }));
+          }
+        }
+        await route.fulfill({ json: { result: {
+          runId: body.runId, executionId: body.executionId,
+          content: lines.join("\n") + "\n",
+          startOffset: body.ranges[0][0], nextOffset: body.ranges.at(-1)[1], totalBytes: stage === 1 ? 260 : 500,
+          complete: true, status: "running", projection: "hydrated",
+        } } });
+        return;
+      }
+      const totalBytes = stage === 1 ? 260 : 500;
+      const startOffset = body.tail ? 0 : (body.offset ?? 0);
+      const content = startOffset === 0
+        ? (stage === 1 ? step1Summary : step1Summary + step2Suffix)
+        : (stage === 2 && startOffset === 260 ? step2Suffix : "");
+      await route.fulfill({ json: { result: {
+        runId: body.runId, executionId: body.executionId,
+        content,
+        startOffset, nextOffset: totalBytes, totalBytes,
+        complete: true, status: "running", summaryOnly: true, projection: "summary",
+      } } });
+      return;
+    }
+    if (command === "get_file_changes") {
+      const summary = await page.evaluate(() => window.changesAudit.summary);
+      await route.fulfill({ json: { result: { runId: body.runId, executionId: null, executionIds: body.executionIds ?? null, summary } } });
+      return;
+    }
+    await route.fulfill({ json: { result: {} } });
+  });
+  page = await context.newPage();
+  page.on("pageerror", error => errors.push(String(error)));
+  try {
+    await page.goto(`${ui.origin}/__changes?mode=serial&settled=0&bytes=260`, { waitUntil: "domcontentloaded" });
+    await page.locator(".initial-query-scroll.conversation-ready").waitFor();
+
+    const trigger = page.getByTestId("activity-summary-trigger").first();
+    await trigger.click();
+    await page.waitForTimeout(320);
+
+    const toolCards = page.getByTestId("activity-summary-cards").getByTestId("tool-call-card");
+    await expect(toolCards).toHaveCount(2);
+
+    // Open the currently running second tool card before its result arrives.
+    const tool2Header = toolCards.nth(1).locator(".tool-call-header");
+    await tool2Header.click();
+    await page.waitForTimeout(260);
+    await expect(tool2Header).toHaveAttribute("aria-expanded", "true");
+
+    // Now tool 2 completes in summary projection with piNBodyOmitted + piNRawRange.
+    stage = 2;
+    await page.evaluate(() => window.changesAudit.update());
+
+    await expect(tool2Header).toHaveAttribute("aria-expanded", "true");
+    await expect(toolCards.nth(1)).toContainText("HYDRATED_T2_LIVE_RESULT_OK");
+    assert.ok(hydratedRanges.some(ranges => ranges.some(([start, end]) => start === 300 && end === 480)),
+      `expected targeted range hydration for completed running tool: ${JSON.stringify(hydratedRanges)}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});

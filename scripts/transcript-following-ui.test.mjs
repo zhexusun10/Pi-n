@@ -1,0 +1,652 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { registerFrontendAudit } from "./fixtures/frontend-audit-ui.mjs";
+
+const { fixture } = registerFrontendAudit(import.meta.url);
+
+test("a row measured before a pending wheel scroll is corrected when the gesture lands", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("virtualScroll&count=25");
+  try {
+    const scroller = page.locator("[data-virtual-scroll]");
+    await scroller.evaluate(element => { element.scrollTop = 200; });
+    await page.waitForTimeout(250);
+    const result = await scroller.evaluate(async element => {
+      const top = element.getBoundingClientRect().top;
+      const row = [...element.querySelectorAll("[data-transcript-id]")].find(row => row.getBoundingClientRect().top > top + 140);
+      const previous = row.previousElementSibling;
+      const start = row.getBoundingClientRect().top;
+      row.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -50 }));
+      previous.firstElementChild.style.height = "124px";
+      // Let ResizeObserver and the measurement commit run while Chromium's
+      // synthetic wheel is still waiting for its default scroll.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const beforeScroll = row.getBoundingClientRect().top;
+      element.scrollTop -= 50;
+      element.dispatchEvent(new Event("scroll"));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return { start, beforeScroll, end: row.getBoundingClientRect().top };
+    });
+    assert.ok(result.beforeScroll - result.start > 90, `the resize must actually precede the scroll: ${JSON.stringify(result)}`);
+    assert.ok(Math.abs(result.end - result.start - 50) <= 3,
+      `the resize must not steal or add to the pending wheel motion: ${JSON.stringify(result)}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+for (const type of ["thinking", "tool"]) {
+  test(`${type} card hands vertical scrolling back to the conversation at its edges`, { timeout: 30_000 }, async () => {
+    const { context, page, errors } = await fixture(`latestScroll&layout=${type}-card`, undefined, "reduce");
+    try {
+      const card = page.locator(type === "thinking" ? ".thinking-card" : ".tool-call-card").last();
+      await card.locator(type === "thinking" ? ".thinking-card-header" : ".tool-call-header").click();
+      const body = card.locator(type === "thinking" ? ".thinking-card-body" : ".tool-result-code");
+      await body.waitFor();
+      await page.waitForTimeout(350);
+      const scroller = page.locator(".initial-query-scroll");
+      const metrics = () => body.evaluate(element => {
+        const scroll = element.closest(".initial-query-scroll");
+        return { inner: element.scrollTop, max: element.scrollHeight - element.clientHeight,
+          outer: scroll.scrollTop, following: scroll.dataset.transcriptFollowing ?? null };
+      });
+      const initial = await metrics();
+      assert.ok(initial.max > 200 && initial.outer > 200, `both viewports must be scrollable: ${JSON.stringify(initial)}`);
+      await body.evaluate(element => { element.scrollTop = (element.scrollHeight - element.clientHeight) / 2; });
+      await body.hover();
+      const before = await metrics();
+      await page.mouse.wheel(0, -80);
+      await page.waitForTimeout(120);
+      const inside = await metrics();
+      assert.ok(inside.inner < before.inner - 40 && Math.abs(inside.outer - before.outer) <= 2,
+        `the card consumes scrolling while it has room: ${JSON.stringify({ before, inside })}`);
+
+      await body.evaluate(element => { element.scrollTop = 0; });
+      await page.waitForTimeout(80);
+      const atTop = await metrics();
+      await page.mouse.wheel(0, -100);
+      await page.waitForTimeout(150);
+      const pastTop = await metrics();
+      assert.ok(pastTop.outer < atTop.outer - 40 && pastTop.following === null,
+        `upward scrolling at the card's top must continue through history: ${JSON.stringify({ atTop, pastTop })}`);
+
+      // Reach the actual compositor boundary with a wheel rather than an
+      // assigned rounded scrollHeight (the real range can be fractional).
+      await body.evaluate(element => { element.scrollTop = element.scrollHeight - element.clientHeight - 5; });
+      await body.hover();
+      await page.mouse.wheel(0, 30);
+      await page.waitForTimeout(150);
+      const atBottom = await metrics();
+      await page.mouse.wheel(0, 100);
+      await page.waitForTimeout(150);
+      const pastBottom = await metrics();
+      assert.ok(pastBottom.outer > atBottom.outer + 40,
+        `downward scrolling at the card's bottom must return to the conversation: ${JSON.stringify({ atBottom, pastBottom })}`);
+      assert.equal(pastBottom.following, "true", "returning to the latest output resumes following");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
+for (const gesture of ["touch", "keyboard"]) {
+  test(`${gesture} scroll at a reasoning boundary transfers control to the conversation`, { timeout: 30_000 }, async () => {
+    const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node", undefined, "reduce");
+    try {
+      await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+      await page.evaluate(() => window.audit.appendToolEvents([
+        { type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } },
+        { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0,
+          delta: Array.from({ length: 60 }, (_, index) => `EDGE_REASONING_${index}\n\n`).join("") } },
+      ]));
+      const body = page.locator(".thinking-card-body"), scroller = page.locator(".initial-query-scroll");
+      await body.waitFor();
+      await page.waitForTimeout(350);
+      assert.ok(await body.evaluate(element => element.scrollHeight - element.clientHeight > 200));
+      const send = edge => body.evaluate((element, { gesture, edge }) => {
+        element.scrollTop = edge ? 0 : (element.scrollHeight - element.clientHeight) / 2;
+        if (gesture === "touch") {
+          const touch = clientY => new Touch({ identifier: 7, target: element, clientY });
+          element.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [touch(100)] }));
+          element.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, touches: [touch(150)] }));
+        } else {
+          element.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowUp" }));
+        }
+      }, { gesture, edge });
+      await send(false);
+      assert.equal(await scroller.getAttribute("data-transcript-following"), "true",
+        "a gesture the card can consume must leave the outer view following");
+      await send(true);
+      assert.equal(await scroller.getAttribute("data-transcript-following"), null,
+        "a gesture chained past the card must release outer following before it scrolls");
+      // Synthetic touch and key events do not run Chromium's default scroll.
+      await scroller.evaluate(element => { element.scrollTop -= 80; element.dispatchEvent(new Event("scroll")); });
+      const before = await scroller.evaluate(element => element.scrollTop);
+      await page.evaluate(() => window.audit.appendToolEvents([{
+        type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: " MORE_STREAMING" },
+      }]));
+      await page.waitForTimeout(250);
+      const after = await scroller.evaluate(element => element.scrollTop);
+      assert.ok(Math.abs(after - before) <= 3, `live output must not pull the history reader back: ${JSON.stringify({ before, after })}`);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
+test("an upward gesture with no conversation scroll range keeps following", { timeout: 30_000 }, async () => {
+  for (const gesture of ["wheel", "keyboard", "touch"]) {
+    const { context, page, errors } = await fixture("latestScroll&layout=live-empty&view=node");
+    try {
+      const scroller = page.locator(".initial-query-scroll.conversation-ready");
+      await scroller.waitFor();
+      await page.waitForTimeout(200);
+      const initial = await scroller.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }));
+      assert.ok(initial.top <= 1 && initial.gap <= 2, `the empty conversation cannot scroll: ${JSON.stringify(initial)}`);
+      await scroller.evaluate((el, gesture) => {
+        if (gesture === "wheel") el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+        else if (gesture === "keyboard") el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+        else {
+          el.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [new Touch({ identifier: 1, target: el, clientY: 100 })] }));
+          el.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, touches: [new Touch({ identifier: 1, target: el, clientY: 140 })] }));
+        }
+      }, gesture);
+      await page.evaluate(() => window.audit.appendToolEvents([{
+        type: "message_end", message: { role: "assistant", content: [{ type: "text",
+          text: Array.from({ length: 30 }, (_, index) => `EMPTY_GESTURE_${index} ${"detail ".repeat(20)}\n\n`).join("") }] },
+      }]));
+      await page.getByText(/EMPTY_GESTURE_29/).waitFor({ state: "attached" });
+      await page.waitForTimeout(200);
+      const gap = await scroller.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+      assert.ok(gap <= 2, `${gesture} without movement must not disable following: ${gap}`);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+});
+
+test("a scrollbar-edge click without movement does not disable following", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node");
+  try {
+    await page.setViewportSize({ width: 1280, height: 1100 });
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.waitForTimeout(400);
+    const scroller = page.locator(".initial-query-scroll");
+    const box = await scroller.boundingBox();
+    await page.mouse.click(box.x + box.width - 7, box.y + box.height - 8);
+    await page.waitForTimeout(100);
+    assert.ok(await scroller.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight) <= 2,
+      "the click must not have scrolled the conversation");
+    await page.evaluate(() => window.audit.appendToolEvents([{
+      type: "message_update", assistantMessageEvent: { type: "text_delta",
+        delta: Array.from({ length: 35 }, (_, index) => `EDGE_ANSWER_${index} ${"detail ".repeat(20)}\n\n`).join("") },
+    }]));
+    await page.getByText(/EDGE_ANSWER_34/).waitFor({ state: "attached" });
+    await page.waitForTimeout(300);
+    const gap = await scroller.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+    assert.ok(gap <= 2, `output still follows after a stationary scrollbar click: ${gap}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("a stationary scrollbar click preserves a reader just above the bottom", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node");
+  try {
+    await page.setViewportSize({ width: 1280, height: 1100 });
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.waitForTimeout(300);
+    const scroller = page.locator(".initial-query-scroll");
+    await scroller.evaluate(el => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -10, bubbles: true }));
+      el.scrollTop -= 10;
+    });
+    await page.waitForTimeout(100);
+    const before = await scroller.evaluate(el => el.scrollTop);
+    const box = await scroller.boundingBox();
+    await page.mouse.click(box.x + box.width - 7, box.y + box.height - 8);
+    await page.evaluate(() => window.audit.appendToolEvents([{
+      type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "NEAR_BOTTOM_READER" },
+    }]));
+    await page.getByText(/NEAR_BOTTOM_READER/).waitFor({ state: "attached" });
+    await page.waitForTimeout(200);
+    assert.ok(Math.abs(await scroller.evaluate(el => el.scrollTop) - before) <= 3,
+      "a click without movement must not convert an existing reader to a follower");
+    await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); });
+    await page.waitForFunction(() => document.querySelector(".initial-query-scroll").dataset.transcriptFollowing === "true");
+    const smallDrag = await scroller.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 8, clientX: rect.right - 7, clientY: rect.top + 40 }));
+      el.scrollTop -= 10; el.dispatchEvent(new Event("scroll"));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 8 }));
+      return { top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight, following: el.dataset.transcriptFollowing };
+    });
+    assert.ok(smallDrag.gap >= 8 && !smallDrag.following,
+      `the small upward drag must not immediately snap back: ${JSON.stringify(smallDrag)}`);
+    await page.evaluate(() => window.audit.appendToolEvents([{
+      type: "message_update", assistantMessageEvent: { type: "text_delta", delta: " SMALL_DRAG_READER" },
+    }]));
+    await page.getByText(/SMALL_DRAG_READER/).waitFor({ state: "attached" });
+    await page.waitForTimeout(200);
+    assert.ok(Math.abs(await scroller.evaluate(el => el.scrollTop) - smallDrag.top) <= 3,
+      "even a small intentional upward drag must take over from following");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("a scrollbar drag that starts near the bottom remains a reading gesture", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node");
+  try {
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.waitForTimeout(300);
+    const scroller = page.locator(".initial-query-scroll");
+    await scroller.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 5, clientX: rect.right - 7, clientY: rect.top + 40 }));
+      el.scrollTop -= 10;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    await page.waitForTimeout(50);
+    await scroller.evaluate(el => { el.scrollTop -= 160; el.dispatchEvent(new Event("scroll")); });
+    await page.waitForTimeout(50);
+    await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 5 })));
+    const before = await scroller.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }));
+    assert.ok(before.gap > 100, `the drag moved away from the newest output: ${JSON.stringify(before)}`);
+    await page.evaluate(() => window.audit.appendToolEvents([{
+      type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "DRAG_READING_NEW_OUTPUT" },
+    }]));
+    await page.getByText(/DRAG_READING_NEW_OUTPUT/).waitFor({ state: "attached" });
+    await page.waitForTimeout(250);
+    const after = await scroller.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }));
+    assert.ok(Math.abs(after.top - before.top) <= 3 && after.gap > 100,
+      `a drag must not be mistaken for layout movement: ${JSON.stringify({ before, after })}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+for (const gesture of ["wheel", "touch", "keyboard"]) {
+  test(`${gesture} scrolling the final answer does not let a draining CoT push it out of view`, { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node", undefined, "no-preference");
+  try {
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_start", message: { role: "assistant", content: [] } },
+      { type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } },
+      { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "SEED" } },
+    ]));
+    await page.locator(".thinking-card-body").waitFor();
+    await page.waitForTimeout(80);
+    const scroller = page.locator(".initial-query-scroll");
+    await scroller.evaluate(el => {
+      if (el.dataset.auditWheelAttached) return;
+      el.dataset.auditWheelAttached = "1";
+      el.addEventListener("wheel", event => {
+        if (event.deltaY >= 0 || window.audit.readingAnchorStart) return;
+        const marker = [...el.querySelectorAll("p")].find(p => p.textContent.includes("ANSWER_READING_ANCHOR"));
+        if (!marker) return;
+        window.audit.readingAnchorStart = { top: marker.getBoundingClientRect().top,
+          cardHeight: el.querySelector(".thinking-card")?.getBoundingClientRect().height,
+          scrollTop: el.scrollTop, target: event.target.closest("[data-transcript-id]")?.dataset.transcriptId,
+          answerRow: marker.closest("[data-transcript-id]")?.dataset.transcriptId };
+      }, { capture: true });
+      window.audit.readingScrollSamples = [];
+      el.addEventListener("scroll", () => {
+        if (window.audit.readingScrollSamples.length < 30) window.audit.readingScrollSamples.push({ top: el.scrollTop,
+          following: el.dataset.transcriptFollowing ?? null });
+      });
+    });
+    // The provider can finish reasoning while its typewriter still has a
+    // backlog. The card keeps growing above the already-started final answer.
+    await page.evaluate(() => {
+      window.audit.appendToolEvents([
+        { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0,
+          delta: Array.from({ length: 500 }, (_, index) => `ANCHOR_REASON_${index} ${"detail ".repeat(18)}\n\n`).join("") } },
+        { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0 } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta",
+          delta: "ANSWER_READING_ANCHOR\n\n" + "Visible answer detail ".repeat(24) } },
+      ]);
+      let index = 0;
+      window.audit.answerStreamTimer = setInterval(() => window.audit.appendToolEvents([{
+        type: "message_update", assistantMessageEvent: { type: "text_delta", delta: ` continued_${index++}` },
+      }]), 90);
+    });
+    const marker = page.getByText(/ANSWER_READING_ANCHOR/);
+    await marker.waitFor();
+    if (gesture === "wheel" || gesture === "wheel-small") {
+      const box = await marker.locator("xpath=ancestor::*[@data-transcript-id][1]").boundingBox();
+      await page.mouse.move(box.x + 10, box.y + box.height / 2);
+      await page.mouse.wheel(0, gesture === "wheel-small" ? -10 : -50);
+    } else {
+      await scroller.evaluate((el, gesture) => {
+        const marker = [...el.querySelectorAll("p")].find(p => p.textContent.includes("ANSWER_READING_ANCHOR"));
+        window.audit.readingAnchorStart = { top: marker.getBoundingClientRect().top,
+          cardHeight: el.querySelector(".thinking-card").getBoundingClientRect().height };
+        if (gesture === "touch") {
+          const touch = clientY => new Touch({ identifier: 9, target: marker, clientY });
+          marker.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [touch(100)] }));
+          marker.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, touches: [touch(150)] }));
+        } else if (gesture === "keyboard") {
+          marker.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowUp" }));
+        } else {
+          const rect = el.getBoundingClientRect();
+          el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 9, clientX: rect.right - 7, clientY: rect.top + 40 }));
+        }
+        el.scrollTop -= 50;
+        el.dispatchEvent(new Event("scroll"));
+        if (gesture === "scrollbar") window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 9 }));
+      }, gesture);
+    }
+    await page.waitForTimeout(800);
+    const state = await scroller.evaluate(el => {
+      clearInterval(window.audit.answerStreamTimer);
+      const marker = [...el.querySelectorAll("p")].find(p => p.textContent.includes("ANSWER_READING_ANCHOR"));
+      const card = el.querySelector(".thinking-card"), view = el.getBoundingClientRect();
+      const composer = el.closest(".initial-query-view").querySelector(".pane-bottom-chat")?.getBoundingClientRect();
+      return { start: window.audit.readingAnchorStart, marker: marker?.getBoundingClientRect().toJSON(),
+        cardHeight: card?.getBoundingClientRect().height, visibleBottom: Math.min(view.bottom, composer?.top ?? view.bottom),
+        following: el.dataset.transcriptFollowing ?? null, samples: window.audit.readingScrollSamples };
+    });
+    assert.ok(state.start && state.cardHeight > state.start.cardHeight + 100,
+      `the CoT must keep growing after the user starts reading: ${JSON.stringify(state)}`);
+    assert.equal(state.following, null, `the upward gesture must stop bottom-following: ${JSON.stringify(state)}`);
+    if (gesture === "wheel" || gesture === "wheel-small") assert.equal(state.start.target, state.start.answerRow,
+      `the real wheel must target the answer, not the growing card: ${JSON.stringify(state)}`);
+    const scrollDelta = gesture === "wheel-small" ? 10 : 50;
+    assert.ok(state.marker && Math.abs(state.marker.top - (state.start.top + scrollDelta)) <= 25 && state.marker.bottom <= state.visibleBottom,
+      `the answer being read must stay in view rather than being pushed down by CoT: ${JSON.stringify(state)}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+  });
+}
+
+test("paged Node output keeps the answer being read visible while CoT drains", { timeout: 30_000 }, async () => {
+  const line = event => JSON.stringify(event) + "\n";
+  const history = Array.from({ length: 80 }, (_, index) => line({ type: "message_end", message: { role: "assistant",
+    content: [{ type: "text", text: `Virtualized message ${index}` }] } })).join("");
+  let output = history + [
+    { type: "message_start", message: { role: "assistant", content: [] } },
+    { type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } },
+    { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "SEED " } },
+  ].map(line).join("");
+  let timer;
+  const { context, page, errors } = await fixture("latestScroll&layout=live-paged&view=node", async (route, command, body) => {
+    if (command !== "get_execution_output") return false;
+    const bytes = Buffer.from(output), start = body.tail ? 0 : body.offset, end = bytes.length;
+    await route.fulfill({ json: { result: { runId: body.runId, executionId: body.executionId,
+      content: bytes.subarray(start, end).toString(), startOffset: start, nextOffset: end,
+      totalBytes: end, complete: true, status: "running" } } });
+    return true;
+  }, "no-preference");
+  try {
+    await page.locator(".thinking-card-body").waitFor();
+    output += line({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0,
+      delta: "thought ".repeat(3000) } });
+    await page.waitForFunction(() => document.querySelector(".thinking-card-body")?.textContent.includes("thought"));
+    output += [
+      { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0 } },
+      { type: "message_update", assistantMessageEvent: { type: "text_delta",
+        delta: "PAGED_READING_ANCHOR\n\n" + "Visible answer detail ".repeat(24) } },
+    ].map(line).join("");
+    const marker = page.getByText("PAGED_READING_ANCHOR", { exact: true });
+    await marker.waitFor();
+    const scroller = page.locator(".initial-query-scroll");
+    await scroller.evaluate(el => el.addEventListener("wheel", () => {
+      const marker = [...el.querySelectorAll("p")].find(p => p.textContent === "PAGED_READING_ANCHOR");
+      window.audit.pagedAnchorStart = { top: marker.getBoundingClientRect().top,
+        height: el.querySelector(".thinking-card").getBoundingClientRect().height };
+    }, { capture: true, once: true }));
+    timer = setInterval(() => { output += line({ type: "message_update", assistantMessageEvent: {
+      type: "text_delta", delta: " continued output" } }); }, 100);
+    const box = await marker.locator("xpath=ancestor::*[@data-transcript-id][1]").boundingBox();
+    await page.mouse.move(box.x + 10, box.y + box.height / 2);
+    await page.mouse.wheel(0, -50);
+    await page.waitForTimeout(1200);
+    const state = await scroller.evaluate(el => {
+      const marker = [...el.querySelectorAll("p")].find(p => p.textContent === "PAGED_READING_ANCHOR");
+      const card = el.querySelector(".thinking-card"), composer = el.closest(".initial-query-view").querySelector(".pane-bottom-chat");
+      return { start: window.audit.pagedAnchorStart, top: marker?.getBoundingClientRect().top,
+        bottom: marker?.getBoundingClientRect().bottom, cardHeight: card?.getBoundingClientRect().height,
+        visibleBottom: composer.getBoundingClientRect().top, following: el.dataset.transcriptFollowing ?? null };
+    });
+    assert.ok(state.start && state.cardHeight > state.start.height + 70,
+      `paged CoT must keep growing after the answer starts: ${JSON.stringify(state)}`);
+    assert.ok(state.following === null && Math.abs(state.top - (state.start.top + 50)) <= 25 && state.bottom <= state.visibleBottom,
+      `paged output must preserve the line being read: ${JSON.stringify(state)}`);
+    assert.deepEqual(errors, []);
+  } finally { clearInterval(timer); await context.close(); }
+});
+
+test("a reader who scrolls past the answer is not anchored back to it while CoT grows", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node", undefined, "no-preference");
+  try {
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_start", message: { role: "assistant", content: [] } },
+      { type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } },
+      { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "SEED" } },
+    ]));
+    await page.locator(".thinking-card-body").waitFor();
+    await page.waitForTimeout(80);
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0 } },
+      { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ANSWER_SCROLL_PAST" } },
+    ]));
+    const marker = page.getByText("ANSWER_SCROLL_PAST", { exact: true });
+    await marker.waitFor();
+    const scroller = page.locator(".initial-query-scroll");
+    await scroller.evaluate(el => {
+      const answer = [...el.querySelectorAll("p")].find(p => p.textContent === "ANSWER_SCROLL_PAST");
+      answer.dispatchEvent(new WheelEvent("wheel", { deltaY: -180, bubbles: true }));
+      el.scrollTop -= 180;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    await page.waitForTimeout(100);
+    const snapshot = () => scroller.evaluate(el => {
+      const card = el.querySelector(".thinking-card"), answer = [...el.querySelectorAll("p")]
+        .find(p => p.textContent === "ANSWER_SCROLL_PAST"), composer = el.closest(".initial-query-view").querySelector(".pane-bottom-chat");
+      return { cardTop: card.getBoundingClientRect().top, cardHeight: card.getBoundingClientRect().height,
+        answerTop: answer.getBoundingClientRect().top, visibleBottom: composer.getBoundingClientRect().top,
+        following: el.dataset.transcriptFollowing ?? null };
+    });
+    const before = await snapshot();
+    assert.ok(before.answerTop > before.visibleBottom, `the reader intentionally moved past the answer: ${JSON.stringify(before)}`);
+    // Deliver the remaining reasoning only after the scroll. This still checks
+    // post-stream drainage, but cannot race a fast browser reaching the card's
+    // height cap before the initial measurement.
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0,
+        delta: Array.from({ length: 500 }, (_, index) => `PAST_REASON_${index} ${"detail ".repeat(5)}\n\n`).join("") } },
+      { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0 } },
+    ]));
+    await page.waitForTimeout(700);
+    const after = await snapshot();
+    assert.ok(after.cardHeight > before.cardHeight + 100, `the CoT must still be draining: ${JSON.stringify({ before, after })}`);
+    assert.ok(Math.abs(after.cardTop - before.cardTop) <= 25 && after.following === null,
+      `growth must not drag the reader back toward the offscreen answer: ${JSON.stringify({ before, after })}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("manual outer scrollback is preserved through streamed and completed output", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node");
+  try {
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.waitForTimeout(300);
+    const scroller = page.locator(".initial-query-scroll");
+    await scroller.hover({ position: { x: 20, y: 80 } });
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(200);
+    const before = await scroller.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }));
+    assert.ok(before.gap > 100, `the reader intentionally scrolled back: ${JSON.stringify(before)}`);
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_start", message: { role: "assistant", content: [] } },
+      { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "READING_STREAM " } },
+    ]));
+    await page.getByText(/READING_STREAM/).waitFor({ state: "attached" });
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "READING_FINAL" } },
+      { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "READING_STREAM READING_FINAL" }] } },
+    ]));
+    await page.getByText(/READING_FINAL/).waitFor({ state: "attached" });
+    await page.waitForTimeout(200);
+    const during = await scroller.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }));
+    assert.ok(Math.abs(during.top - before.top) <= 3 && during.gap > 100,
+      `new and completed output must not override scrollback: ${JSON.stringify({ before, during })}`);
+    await scroller.evaluate(el => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: 1000, bubbles: true }));
+      el.scrollTop = el.scrollHeight;
+    });
+    await page.waitForTimeout(100);
+    await page.evaluate(() => window.audit.appendToolEvents([{
+      type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "FOLLOW_RESUMED" }] },
+    }]));
+    await page.getByText("FOLLOW_RESUMED", { exact: true }).waitFor({ state: "attached" });
+    await page.waitForTimeout(200);
+    assert.ok(await scroller.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight) <= 2,
+      "returning to the bottom resumes following new output");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("a scrollbar drag back to the bottom releases the history-reading anchor", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node");
+  try {
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.waitForTimeout(300);
+    const scroller = page.locator(".initial-query-scroll");
+    await scroller.evaluate(el => {
+      el.scrollTop -= 300;
+      el.dataset.transcriptHistoryReading = "true";
+      el.dispatchEvent(new Event("pi-n:history-prepend"));
+      el.dispatchEvent(new Event("scroll"));
+      const rect = el.getBoundingClientRect();
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 6, clientX: rect.right - 7, clientY: rect.top + 40 }));
+      el.scrollTop = el.scrollHeight;
+      el.dispatchEvent(new Event("scroll"));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 6 }));
+    });
+    const state = await scroller.evaluate(el => ({ gap: el.scrollHeight - el.scrollTop - el.clientHeight,
+      reading: el.dataset.transcriptHistoryReading, following: el.dataset.transcriptFollowing }));
+    assert.ok(state.gap <= 2 && !state.reading && state.following === "true",
+      `returning to the bottom must release the history anchor: ${JSON.stringify(state)}`);
+    await page.evaluate(() => window.audit.appendToolEvents([{
+      type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "AFTER_HISTORY_DRAG" }] },
+    }]));
+    await page.getByText("AFTER_HISTORY_DRAG", { exact: true }).waitFor({ state: "attached" });
+    await page.waitForTimeout(200);
+    assert.ok(await scroller.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight) <= 2);
+    const reversed = await scroller.evaluate(el => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true }));
+      el.scrollTop -= 300; el.dispatchEvent(new Event("scroll"));
+      const rect = el.getBoundingClientRect();
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 7, clientX: rect.right - 7, clientY: rect.top + 40 }));
+      el.scrollTop -= 80; el.dispatchEvent(new Event("scroll"));
+      el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll"));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7 }));
+      return { gap: el.scrollHeight - el.scrollTop - el.clientHeight, following: el.dataset.transcriptFollowing };
+    });
+    assert.ok(reversed.gap <= 2 && reversed.following === "true",
+      `a drag that reverses direction and reaches the bottom must resume following: ${JSON.stringify(reversed)}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("clicking to interrupt Latest does not let new output resume it", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node", undefined, "no-preference");
+  try {
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.waitForTimeout(300);
+    const scroller = page.locator(".initial-query-scroll");
+    await scroller.evaluate(el => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, bubbles: true }));
+      el.scrollTop = 400;
+    });
+    const button = page.getByRole("button", { name: "Latest", exact: true });
+    await button.waitFor({ state: "visible" });
+    await button.click();
+    await page.waitForFunction(() => document.querySelector(".initial-query-scroll").dataset.transcriptScrollMode === "latest");
+    const box = await scroller.boundingBox();
+    await page.mouse.click(box.x + 12, box.y + 120);
+    await page.waitForTimeout(100);
+    const before = await scroller.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }));
+    assert.ok(before.gap > 100, `the click interrupted Latest in transit: ${JSON.stringify(before)}`);
+    await scroller.evaluate(el => {
+      window.audit.outputNotifications = 0;
+      el.addEventListener("pi-n:transcript-final-output", () => { window.audit.outputNotifications += 1; });
+    });
+    await page.evaluate(() => window.audit.appendToolEvents([{
+      type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "AFTER_LATEST_CANCEL" }] },
+    }]));
+    await page.waitForFunction(() => window.audit.outputNotifications > 0);
+    await page.waitForTimeout(200);
+    const after = await scroller.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }));
+    assert.ok(Math.abs(after.top - before.top) <= 3 && after.gap > 100,
+      `output must respect a deliberate Latest cancellation: ${JSON.stringify({ before, after })}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("a reflow displacement never parks a follower, and a gesture still wins", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node");
+  try {
+    await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+    await page.waitForTimeout(300);
+    const state = await page.locator(".initial-query-scroll").evaluate(async el => {
+      el.dispatchEvent(new Event("pi-n:transcript-content-growth"));
+      el.dispatchEvent(new Event("pi-n:transcript-final-output"));
+      // Model a reflow-induced upward scroll after both notifications but
+      // before the shared animation frame; no reader gesture occurred.
+      el.scrollTop -= 120;
+      el.dispatchEvent(new Event("scroll"));
+      const displaced = el.scrollHeight - el.scrollTop - el.clientHeight;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const following = el.dataset.transcriptFollowing;
+      // A real user gesture between notification and frame must win over the
+      // same scheduled recovery, even if it was queued while following.
+      el.dispatchEvent(new Event("pi-n:transcript-final-output"));
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+      el.scrollTop -= 120;
+      el.dispatchEvent(new Event("scroll"));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { displaced, gap, following, readingGap: el.scrollHeight - el.scrollTop - el.clientHeight };
+    });
+    assert.ok(state.gap <= 2 && state.following === "true",
+      `a gesture-free displacement must not park the follower: ${JSON.stringify(state)}`);
+    assert.ok(state.readingGap > 100, `a user gesture must cancel the pending recovery: ${JSON.stringify(state)}`);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+for (const kind of ["inline", "batched", "completed-only"]) {
+  test(`${kind} assistant output keeps a follower on the rendered last line after a reflow`, { timeout: 30_000 }, async () => {
+    const { context, page, errors } = await fixture("latestScroll&layout=live-tool&view=node");
+    try {
+      await page.getByText("Virtualized message 79", { exact: true }).waitFor();
+      await page.waitForTimeout(300);
+      const scroller = page.locator(".initial-query-scroll");
+      const initial = await scroller.evaluate((el, kind) => {
+        el.scrollTop -= 160;
+        el.dispatchEvent(new Event("scroll"));
+        const displaced = el.scrollHeight - el.scrollTop - el.clientHeight;
+        const followingAfterReflow = el.dataset.transcriptFollowing;
+        const answer = Array.from({ length: 20 }, (_, index) => `${kind.toUpperCase()}_OUTPUT_${index} ${"detail ".repeat(20)}\n\n`).join("");
+        const events = [{ type: "message_start", message: { role: "assistant", content: [] } }];
+        if (kind !== "completed-only") events.push({ type: "message_update", assistantMessageEvent: { type: "text_delta",
+          delta: kind === "inline" ? `<think>reason</think>${answer}` : answer } });
+        if (kind !== "inline") events.push({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: answer }] } });
+        window.audit.appendToolEvents(events);
+        return { displaced, followingAfterReflow };
+      }, kind);
+      assert.ok(initial.displaced <= 2 && initial.followingAfterReflow === "true",
+        `a reflow must not disable following: ${JSON.stringify(initial)}`);
+      await page.getByText(new RegExp(`${kind.toUpperCase()}_OUTPUT_19`)).waitFor({ state: "attached" });
+      await page.waitForTimeout(300);
+      const state = await scroller.evaluate((el, kind) => {
+        const marker = [...el.querySelectorAll("p")].find(p => p.textContent.includes(`${kind.toUpperCase()}_OUTPUT_19`));
+        const rect = marker?.getBoundingClientRect(), view = el.getBoundingClientRect();
+        const composer = el.closest(".initial-query-view").querySelector(".pane-bottom-chat")?.getBoundingClientRect();
+        return { gap: el.scrollHeight - el.scrollTop - el.clientHeight,
+          visible: !!rect && rect.bottom > view.top && rect.bottom <= Math.min(view.bottom, composer?.top ?? view.bottom) + 1 };
+      }, kind);
+      assert.ok(state.gap <= 2 && state.visible, `the actual last paragraph must be visible: ${JSON.stringify(state)}`);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}

@@ -965,16 +965,18 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     await page.locator(".landing-screen textarea").fill("Hello accent");
     await page.locator(".landing-screen .prompt-box-send-btn.active").waitFor();
 
-    assert.equal((await readHomeAccentStyles()).attr, "black");
+    assert.equal((await readHomeAccentStyles()).attr, "blue");
 
-    // Staging Blue in Settings and cancelling leaves the default black accent untouched.
+    // Staging Black in Settings and cancelling leaves the default blue accent untouched.
     await openSettings(page);
     const accentGroup = page.getByRole("group", { name: "Accent color", exact: true });
-    assert.equal(await accentGroup.getByRole("radio", { name: /Black/ }).isChecked(), true);
+    const blackOption = accentGroup.getByRole("radio", { name: /Black/ });
+    const blueOption = accentGroup.getByRole("radio", { name: /Blue/ });
+    assert.equal(await blueOption.isChecked(), true);
     assert.deepEqual(
-      await page.locator('input[name="accent-color"]').evaluateAll(inputs => inputs.map(input => input.value)),
-      ["black", "blue"],
-      "the default black option appears first",
+      await accentGroup.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)),
+      ["blue", "black"],
+      "the default blue option appears first",
     );
     const accentTops = await page.locator(".settings-accent-option").evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
     assert.equal(new Set(accentTops).size, 1, "the two accent options share one row");
@@ -986,35 +988,34 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
         sendBg: getComputedStyle(preview.querySelector(".settings-accent-preview-send")).backgroundColor,
       };
     });
-    await accentGroup.getByRole("radio", { name: /Blue/ }).check();
+    await blackOption.check();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    assert.equal((await readHomeAccentStyles()).attr, "black");
+    assert.equal((await readHomeAccentStyles()).attr, "blue");
 
-    // Failed save also leaves the live accent untouched.
+    // Failed save keeps the Black draft without changing the live accent.
     await openSettings(page);
-    await accentGroup.getByRole("radio", { name: /Blue/ }).check();
+    await blackOption.check();
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-save-error").waitFor();
-    assert.equal((await readHomeAccentStyles()).attr, "black");
-
-    await accentGroup.getByRole("radio", { name: /Black/ }).check();
+    assert.equal((await readHomeAccentStyles()).attr, "blue");
+    assert.equal(await blackOption.isChecked(), true);
     failSave = false;
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.ok(saves.every(saved => !("accentColor" in saved)), "accent color stays out of backend config");
 
-    await page.waitForFunction(() => {
+    await page.waitForFunction(previewBg => {
       const ws = document.querySelector(".project-workspace-item.active");
       const send = document.querySelector(".landing-screen .prompt-box-send-btn.active");
       const pill = document.querySelector(".landing-screen .prompt-box-mode-pill-indicator");
       const pulse = document.querySelector(".run-dot.running-pulse");
       return ws && send && pill && pulse
-        && getComputedStyle(ws).backgroundColor === "rgba(24, 24, 24, 0.055)"
+        && getComputedStyle(ws).backgroundColor === previewBg
         && getComputedStyle(send).backgroundColor === "rgb(24, 24, 24)"
         && getComputedStyle(pill).backgroundColor === "rgb(24, 24, 24)"
         && getComputedStyle(pulse).backgroundColor === "rgb(24, 24, 24)";
-    });
+    }, blackPreview.bubbleBg);
     const blackStyles = await readHomeAccentStyles();
     assert.equal(blackStyles.attr, "black");
     assert.equal(blackStyles.wsBg, blackPreview.bubbleBg);
@@ -1024,10 +1025,10 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     await page.locator('.run-item[data-run-id="accent-run"]').click();
     await page.locator(".chat-bubble-user").waitFor();
     await page.locator(".tool-call-card.running").waitFor();
-    await page.waitForFunction(() => {
+    await page.waitForFunction(previewBg => {
       const chosen = document.querySelector(".run-item.chosen");
-      return chosen && getComputedStyle(chosen).backgroundColor === "rgba(24, 24, 24, 0.055)";
-    });
+      return chosen && getComputedStyle(chosen).backgroundColor === previewBg;
+    }, blackPreview.bubbleBg);
     const blackConv = await page.evaluate(() => {
       const bubble = getComputedStyle(document.querySelector(".chat-bubble-user"));
       const chosen = document.querySelector(".run-item.chosen");
@@ -1062,8 +1063,8 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_accent_color_v1")), "black");
 
     await openSettings(page);
-    assert.equal(await accentGroup.getByRole("radio", { name: /Black/ }).isChecked(), true);
-    await accentGroup.getByRole("radio", { name: /Blue/ }).check();
+    assert.equal(await blackOption.isChecked(), true);
+    await blueOption.check();
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await page.locator('.run-item[data-run-id="accent-run"]').click();

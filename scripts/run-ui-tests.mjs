@@ -4,9 +4,10 @@ import { constants } from "node:os";
 import { chromium } from "@playwright/test";
 import { browserLaunchOptions } from "./fixtures/ui-browser.mjs";
 
-const args = process.argv.slice(2);
+const classicScrollbars = process.argv.includes("--classic-scrollbars");
+const args = process.argv.slice(2).filter(arg => arg !== "--classic-scrollbars");
 if (!args.length || args.includes("--help")) {
-  console.log("Usage: node scripts/run-ui-tests.mjs [node --test flags...] <test-files...>");
+  console.log("Usage: node scripts/run-ui-tests.mjs [--classic-scrollbars] [node --test flags...] <test-files...>");
   console.log("Starts one shared Playwright Chromium server across all given UI test files.");
   process.exit(args.includes("--help") ? 0 : 2);
 }
@@ -65,7 +66,8 @@ for (const [signal, handler] of signalHandlers) {
 try {
   let wsEndpoint = process.env.PI_N_TEST_BROWSER_WS_ENDPOINT;
   if (!wsEndpoint) {
-    const launched = await chromium.launchServer(browserLaunchOptions());
+    const options = classicScrollbars ? { ignoreDefaultArgs: ["--hide-scrollbars"] } : {};
+    const launched = await chromium.launchServer(browserLaunchOptions(options));
     if (interruptedSignal) {
       await launched.close().catch(() => {});
       process.exitCode = 128 + (constants.signals[interruptedSignal] ?? 1);

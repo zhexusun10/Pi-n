@@ -474,29 +474,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
               <p className="section-desc">{t("选择卡片、输入框控件与运行呼吸灯的重点色风格。")}</p>
               <fieldset className="settings-accent-options" disabled={saving}>
                 <legend className="sr-only">{t("重点色")}</legend>
-                <label className={`settings-accent-option ${accentColor === "black" ? "is-selected" : ""}`}>
-                  <span className="settings-background-preview settings-accent-preview is-black" aria-hidden="true">
-                    <span className="settings-accent-preview-sidebar">
-                      <span className="settings-accent-preview-card">
-                        <span className="settings-accent-preview-dot" />
-                        <span className="settings-accent-preview-line" />
-                      </span>
-                      <span className="settings-accent-preview-line is-muted" />
-                    </span>
-                    <span className="settings-accent-preview-main">
-                      <span className="settings-accent-preview-bubble" />
-                      <span className="settings-accent-preview-composer">
-                        <span className="settings-accent-preview-pill" />
-                        <span className="settings-accent-preview-send" />
-                      </span>
-                    </span>
-                  </span>
-                  <span className="settings-background-option-label">
-                    <input type="radio" name="accent-color" value="black" checked={accentColor === "black"}
-                      onChange={() => setAccentColorDraft("black")} />
-                    <span><strong>{t("黑色")}</strong><small>{t("灰色卡片搭配黑色输入框与呼吸灯")}</small></span>
-                  </span>
-                </label>
                 <label className={`settings-accent-option ${accentColor === "blue" ? "is-selected" : ""}`}>
                   <span className="settings-background-preview settings-accent-preview is-blue" aria-hidden="true">
                     <span className="settings-accent-preview-sidebar">
@@ -518,6 +495,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                     <input type="radio" name="accent-color" value="blue" checked={accentColor === "blue"}
                       onChange={() => setAccentColorDraft("blue")} />
                     <span><strong>{t("蓝色")}</strong><small>{t("淡蓝色卡片搭配蓝色输入框与呼吸灯")}</small></span>
+                  </span>
+                </label>
+                <label className={`settings-accent-option ${accentColor === "black" ? "is-selected" : ""}`}>
+                  <span className="settings-background-preview settings-accent-preview is-black" aria-hidden="true">
+                    <span className="settings-accent-preview-sidebar">
+                      <span className="settings-accent-preview-card">
+                        <span className="settings-accent-preview-dot" />
+                        <span className="settings-accent-preview-line" />
+                      </span>
+                      <span className="settings-accent-preview-line is-muted" />
+                    </span>
+                    <span className="settings-accent-preview-main">
+                      <span className="settings-accent-preview-bubble" />
+                      <span className="settings-accent-preview-composer">
+                        <span className="settings-accent-preview-pill" />
+                        <span className="settings-accent-preview-send" />
+                      </span>
+                    </span>
+                  </span>
+                  <span className="settings-background-option-label">
+                    <input type="radio" name="accent-color" value="black" checked={accentColor === "black"}
+                      onChange={() => setAccentColorDraft("black")} />
+                    <span><strong>{t("黑色")}</strong><small>{t("灰色卡片搭配黑色输入框与呼吸灯")}</small></span>
                   </span>
                 </label>
               </fieldset>

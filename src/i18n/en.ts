@@ -686,6 +686,8 @@ export const en: Record<string, string> = {
   "已压缩 {0} 次上下文": "Compacted context {0} times",
   "发生 1 个错误": "1 error",
   "发生 {0} 个错误": "{0} errors",
+  "错误：{0}": "Error: {0}",
+  "发生 {0} 个错误：{1}": "{0} errors: {1}",
   "已思考": "Thought",
   "正在思考…": "Thinking…",
   "收起": "Hide",

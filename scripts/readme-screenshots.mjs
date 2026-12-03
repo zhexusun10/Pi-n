@@ -1176,6 +1176,7 @@ try {
     }) => {
       try {
         Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+        Object.defineProperty(navigator, 'userAgentData', { value: { platform: 'macOS' }, configurable: true });
       } catch {
         // Ignore if non-configurable.
       }

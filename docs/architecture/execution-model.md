@@ -81,7 +81,7 @@ Gate updates atomically replace the previous marker only after view capture
 succeeds. Ordinary workspace discovery never performs this recovery.
 
 Focused evidence: [Planner workspace regressions](../../backend/src/planner_workspace_tests.rs)
-and the Planner details browser case in [conversation UI tests](../../scripts/conversation-history-ui.test.mjs).
+and the Planner details browser case in [session details tests](../../scripts/conversation-session-details-ui.test.mjs).
 
 ### Post-task Planner review
 

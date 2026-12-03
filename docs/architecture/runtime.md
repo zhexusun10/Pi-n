@@ -54,7 +54,7 @@ conversation. Earlier turns keep replaying underneath, the failed turn is
 withheld from that replay while it is still live, and a reader who was following
 the output is taken to the failure notice rather than the top of the shortened
 conversation. A deliberate scroll-up is preserved. Focused evidence:
-[edited follow-up failure regression](../../scripts/conversation-history-ui.test.mjs).
+[edited follow-up failure regression](../../scripts/conversation-planner-turns-ui.test.mjs).
 
 Planner lifecycle updates for a running turn never own the viewed
 conversation. Starting, settling, recovering or polling a running Planner turn
@@ -62,7 +62,7 @@ in the current Run updates the transcript, graph and status in place without
 clearing the node conversation the reader opened; only an actual Run switch, a
 failed attempt's outcome, or the reader returning to the Planner resets that
 selection. Focused evidence:
-[live node conversation regression](../../scripts/conversation-history-ui.test.mjs).
+[live node conversation regression](../../scripts/conversation-planner-turns-ui.test.mjs).
 
 ## Manual graph nodes
 
@@ -429,7 +429,7 @@ as the fallback for missed events or disconnected clients.
 
 Focused evidence: [queue/replay regressions](../../backend/src/node_message_queue_tests.rs),
 [live delivery regressions](../../backend/src/node_message_delivery_tests.rs) and
-[Graph/Serial browser interactions](../../scripts/frontend-audit.test.mjs).
+[Graph/Serial browser interactions](../../scripts/node-followups-ui.test.mjs).
 
 ## Event and output storage
 

@@ -4,7 +4,7 @@
 
 ## Authoring rules
 
-- **Keep tests short and focused.** Prefer pure unit tests (`scripts/*.test.ts` or Rust `--lib`) over browser tests whenever DOM/layout is not under test. Avoid growing large monolith UI test files (`frontend-audit.test.mjs`, `conversation-history-ui.test.mjs`, `workspace-changes-ui.test.mjs`); keep each regression concise and isolated.
+- **Keep tests short and focused.** Prefer pure unit tests (`scripts/*.test.ts` or Rust `--lib`) over browser tests whenever DOM/layout is not under test. Keep each regression concise and in the file that owns the behavior; don't append unrelated coverage to browser audit or history files.
 - **Never wake up Chromium multiple times in frontend UI tests.** Every browser test file must use `connectOrLaunchBrowser()` from [ui-browser.mjs](../../scripts/fixtures/ui-browser.mjs) at most once in `before`/`after` (sharing one Vite server and closing only per-test `context`/`page`), never inside individual `test()` calls. When running multiple UI test files together, invoke [run-ui-tests.mjs](../../scripts/run-ui-tests.mjs) so one `chromium.launchServer()` instance is shared across all files (`test-runner.test.mjs` enforces this contract).
 - **Assert observable behavior.** Reuse existing coverage and add small regressions for changed behavior and meaningful failure paths — not source spelling, exact copy, decorative CSS, or workflow indentation. An unavailable browser, platform tool, or build environment is a validation gap, not a reason to retry unrelated suites.
 
@@ -40,13 +40,13 @@ npm run test:inventory               # verify wiring, missing/unregistered/dupli
 npm run test:scripts                 # runner/setup/dev/build-isolation/release-helper regressions
 ```
 
-Add every new `scripts/**/*.test.{mjs,ts}` file to a suite in [test-suites.mjs](../../scripts/test-suites.mjs) so `npm run test:inventory` passes.
+Add every new `scripts/**/*.test.{mjs,ts}` file to a suite in [test-suites.mjs](../../scripts/test-suites.mjs) so `npm run test:inventory` passes. `npm run test:ui:audit -- --list` previews the focused audit files for Markdown, providers, composer, streaming, polling, and conversation history; `npm run test:ui -- --list` includes the File changes and transcript-summary cases. When targeting `transcript-scrollbar-gutters-ui.test.mjs` through the shared runner, pass `--classic-scrollbars` (the audit suite does this already).
 
 | Location / entry | Responsibility |
 | --- | --- |
 | `scripts/*.test.*`, `scripts/fixtures/` | JS/TS regressions and shared helpers (`ui-browser.mjs`, `current-api.mjs`). |
 | `scripts/run-ui-tests.mjs` | Multi-file Playwright runner sharing one `chromium.launchServer()` (`PI_N_TEST_BROWSER_WS_ENDPOINT`). |
-| `backend/src/*tests*`, `backend/tests/` | Rust library and integration tests, filtered with Cargo. |
+| `backend/src/*tests*`, `backend/tests/` | Rust library and integration tests, filtered with Cargo. Runtime, workspace policy, workspace view, and server prompt roots keep shared helpers; their sibling subdirectories contain the themed cases. |
 | `src-tauri/src/`, `src-tauri/tests/` | Desktop shell Rust unit and sidecar lifecycle tests. |
 | `benchmark/test_*.py` | Harbor adapter tests; see [Harbor](../benchmarks/harbor.md#adapter-tests). |
 | `probe:*`, `scripts/readme-screenshots.mjs`, `scripts/planning-trajectory.mjs` | Opt-in diagnostics/asset generation, not routine validation. |

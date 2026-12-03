@@ -17,9 +17,9 @@
 /* App-painted scrollbars: identical tracks and rounded thumbs on Windows/macOS. */
 :root {
   --scrollbar-size: 10px;
-  --scrollbar-thumb: rgba(24, 24, 27, 0.14);
-  --scrollbar-thumb-hover: rgba(24, 24, 27, 0.28);
-  --scrollbar-thumb-active: rgba(24, 24, 27, 0.42);
+  --scrollbar-thumb: rgba(24, 24, 27, 0.10);
+  --scrollbar-thumb-hover: rgba(24, 24, 27, 0.20);
+  --scrollbar-thumb-active: rgba(24, 24, 27, 0.35);
 }
 
 *::-webkit-scrollbar {
