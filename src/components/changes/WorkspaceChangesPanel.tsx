@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, FileDiff, Loader2, Network, X } from "lucide-react";
+import { ChevronRight, FileDiff, Loader2, X } from "lucide-react";
 import { t } from "../../i18n";
 import { runtimeService } from "../../services/runtime";
 import type { FileChangeItem, FileChangeSummary, FileDiffResult } from "../../types";
@@ -203,7 +203,6 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
                 data-testid="right-pane-tab-graph"
                 onClick={onSelectGraph}
               >
-                <Network size={14} aria-hidden="true" />
                 <span>{t("执行拓扑图")}</span>
               </button>
               <button

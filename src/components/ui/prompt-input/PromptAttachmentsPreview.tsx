@@ -45,9 +45,12 @@ export const PromptAttachmentsPreview: React.FC<PromptAttachmentsPreviewProps> =
   setRestoredImages,
 }) => (
   <>
-    {/* Keep the preview mounted during exit so the box can shrink smoothly. */}
-    <AnimatePresence initial={false}>
-      {!isAwaitingAcceptance && draftAttachments.length > 0 && (
+    {/* Keep the preview mounted during manual removal so the box can shrink
+        smoothly, but tear down immediately on submit so its exit animation
+        never fights the follow-up message and Working… reveal. */}
+    {!isAwaitingAcceptance && (
+      <AnimatePresence initial={false}>
+        {draftAttachments.length > 0 && (
         <motion.div
           key="attachment-preview"
           className="prompt-box-attachment-slot"
@@ -136,8 +139,9 @@ export const PromptAttachmentsPreview: React.FC<PromptAttachmentsPreviewProps> =
             </div>
           )}
         </motion.div>
-      )}
-    </AnimatePresence>
+        )}
+      </AnimatePresence>
+    )}
 
     {!isAwaitingAcceptance && restoredImages.length > 0 && (
       <div className="prompt-box-image-preview-wrapper">

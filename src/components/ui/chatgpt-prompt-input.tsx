@@ -296,6 +296,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     usePromptLayoutMotion({
       compact,
       isExpanded,
+      isAwaitingAcceptance,
       currentText,
       reduceMotion,
       expandDelay,

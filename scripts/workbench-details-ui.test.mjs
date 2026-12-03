@@ -264,27 +264,30 @@ test("follow-up send and completion keep the bottom session-details bar free of 
         case "provider_auth": result = { providers: [{ id: "test", name: "Test", configured: true, methods: [] }], models: [], warning: null }; break;
         case "control": {
           if (body.action === "intervene") {
+            const turnNum = current.executions.length + 1;
+            const seq = current.events.length + 1;
             version += 1;
             current = {
               ...current, phase: "followup",
-              nodes: { task: { status: "dirty", revision: 2, instruction: body.instruction, error: null, pendingMessages: [{ sequence: 4, instruction: body.instruction }] } },
-              events: [...current.events, { type: "invalidated", sequence: 4, nodes: ["task"], target: "task", instruction: body.instruction, human: true, request_id: body.requestId, timestamp: Date.now() }],
+              nodes: { task: { status: "dirty", revision: turnNum, instruction: body.instruction, error: null, pendingMessages: [{ sequence: seq, instruction: body.instruction }] } },
+              events: [...current.events, { type: "invalidated", sequence: seq, nodes: ["task"], target: "task", instruction: body.instruction, images: body.images, human: true, request_id: body.requestId, timestamp: Date.now() }],
             };
             result = current;
             setTimeout(() => {
               version += 1;
-              const out = assistant("Follow-up completed.");
-              const exec2 = { id: "exec-2", node: "task", status: "completed", revision: 2, attempt: 2,
+              const out = assistant(`Follow-up ${turnNum} completed.`);
+              const execId = `exec-${turnNum}`;
+              const execNext = { id: execId, node: "task", status: "completed", revision: turnNum, attempt: turnNum,
                 startedAt: Date.now(), completedAt: Date.now(), sessionId: "s1", worktree: repository,
-                before: "h1", after: "h2", output: out, outputBytes: Buffer.byteLength(out) };
+                before: `h${turnNum - 1}`, after: `h${turnNum}`, output: out, outputBytes: Buffer.byteLength(out) };
               current = {
                 ...current, phase: "completed",
-                nodes: { task: { status: "completed", revision: 2, instruction: "", error: null, pendingMessages: [] } },
-                executions: [exec1, exec2],
+                nodes: { task: { status: "completed", revision: turnNum, instruction: "", error: null, pendingMessages: [] } },
+                executions: [...current.executions, execNext],
                 events: [
                   ...current.events,
-                  { type: "started", sequence: 5, execution: exec2, timestamp: Date.now() },
-                  { type: "finished", sequence: 6, execution_id: "exec-2", timestamp: Date.now() },
+                  { type: "started", sequence: seq + 1, execution: execNext, message_sequences: [seq], timestamp: Date.now() },
+                  { type: "finished", sequence: seq + 2, execution_id: execId, timestamp: Date.now() },
                 ],
               };
               push("snapshot_changed", { runId: current.runId, version: String(version) });
@@ -351,6 +354,80 @@ test("follow-up send and completion keep the bottom session-details bar free of 
     const maxInnerGapDrift = Math.max(...innerGapSamples.map(sample => Math.abs(sample.innerGap - 6)));
     assert.ok(maxInnerGapDrift < 0.5,
       `working indicator text drifted vertically relative to footer by ${maxInnerGapDrift.toFixed(3)}px: ${JSON.stringify(innerGapSamples.filter(s => Math.abs(s.innerGap - 6) >= 0.5))}`);
+
+    // Multi-line + image attachment follow-up must collapse the composer before
+    // Working… reveals so the follow-up bubble and Working… never bounce up and down.
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    await input.fill("Multi-line line 1\nMulti-line line 2\nMulti-line line 3");
+    await page.locator(".pane-bottom-chat input[type=file]").setInputFiles({
+      name: "attach.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(pngBase64, "base64"),
+    });
+    await page.waitForFunction(() => !document.querySelector(".pane-bottom-chat .prompt-box-container")?.hasAttribute("data-resizing"));
+    await page.waitForTimeout(80);
+
+    await page.evaluate(() => {
+      window.__multiSamples = [];
+      window.__recordingMulti = true;
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        const summary = document.querySelector(".workspace-details-summary");
+        const working = document.querySelector(".workspace-details > .working-indicator");
+        const inner = working?.querySelector(".working-indicator-inner");
+        const followUps = document.querySelectorAll(".chat-message-row.user.planner-follow-up");
+        const lastFollow = followUps[followUps.length - 1];
+        if (working && summary) {
+          window.__multiSamples.push({
+            summaryTop: summary.getBoundingClientRect().top,
+            innerTop: inner ? inner.getBoundingClientRect().top : null,
+            workH: working.getBoundingClientRect().height,
+            followTop: lastFollow ? lastFollow.getBoundingClientRect().top : null,
+          });
+        }
+      };
+      const tick = () => {
+        if (!window.__recordingMulti) return;
+        ch.port2.postMessage(null);
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+
+    await input.press("Enter");
+    await page.locator(".workspace-details > .working-indicator").waitFor({ state: "attached" });
+    await page.locator(".workspace-details > .working-indicator").waitFor({ state: "detached" });
+    await page.waitForTimeout(80);
+
+    const multiSamples = await page.evaluate(() => {
+      window.__recordingMulti = false;
+      return window.__multiSamples;
+    });
+    assert.ok(multiSamples.some(s => s.workH > 0 && s.workH < 24),
+      `multi-line follow-up working indicator should animate through intermediate heights: ${JSON.stringify(multiSamples.slice(0, 15))}`);
+    const multiSummaryDrift = Math.max(...multiSamples.map(s => Math.abs(s.summaryTop - baselineTop)));
+    assert.ok(multiSummaryDrift < 0.5,
+      `multi-line + image follow-up drifted session-details bar by ${multiSummaryDrift.toFixed(3)}px while Working… was visible: ${JSON.stringify(multiSamples.filter(s => Math.abs(s.summaryTop - baselineTop) >= 0.5))}`);
+    const innerTops = multiSamples.map(s => s.innerTop).filter(v => v !== null);
+    const multiInnerDrift = Math.max(...innerTops) - Math.min(...innerTops);
+    assert.ok(multiInnerDrift < 0.5,
+      `multi-line + image follow-up drifted Working… vertically by ${multiInnerDrift.toFixed(3)}px: ${JSON.stringify(multiSamples.slice(0, 15))}`);
+    // Check the reveal phase (before Working… starts collapsing on completion)
+    // has no downward reversal on the follow-up bubble.
+    const revealFollowTops = [];
+    for (const s of multiSamples) {
+      if (revealFollowTops.length > 0 && s.workH < multiSamples[revealFollowTops.length - 1].workH) break;
+      if (s.followTop !== null) revealFollowTops.push(s.followTop);
+    }
+    let followUps = 0;
+    let followDowns = 0;
+    for (let i = 1; i < revealFollowTops.length; i++) {
+      const delta = revealFollowTops[i] - revealFollowTops[i - 1];
+      if (delta < -0.5) followUps += 1;
+      if (delta > 0.5) followDowns += 1;
+    }
+    assert.equal(followDowns, 0,
+      `follow-up bubble bounced vertically during Working… reveal (ups=${followUps}, downs=${followDowns}): ${JSON.stringify(revealFollowTops)}`);
   } finally {
     await context?.close();
   }

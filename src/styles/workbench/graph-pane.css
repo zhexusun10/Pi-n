@@ -3,6 +3,7 @@
   --workbench-split-ratio: 0.6;
   --workbench-left-width: 60%;
   --workbench-pane-duration: 450ms;
+  --workbench-header-height: 52px;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -109,7 +110,7 @@
 
 
 .conversation-heading {
-  height: 68px;
+  height: var(--workbench-header-height, 52px);
   box-sizing: border-box;
   display: flex;
   gap: 10px;
@@ -315,7 +316,7 @@
 }
 
 .graph-toolbar {
-  height: 68px;
+  height: var(--workbench-header-height, 52px);
   box-sizing: border-box;
   display: flex;
   align-items: center;

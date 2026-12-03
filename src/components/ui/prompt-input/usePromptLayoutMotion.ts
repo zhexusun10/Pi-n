@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, type MutableRefObject } from "react";
+import { COMPOSER_HEIGHT_SYNC_EVENT } from "../../../services/transcriptScroll";
 import {
   activeComposers,
   departingComposerSnapshots,
@@ -12,6 +13,7 @@ import {
 interface UsePromptLayoutMotionParams {
   compact: boolean;
   isExpanded: boolean;
+  isAwaitingAcceptance: boolean;
   currentText: string;
   reduceMotion: boolean | null;
   expandDelay: number;
@@ -40,6 +42,7 @@ interface UsePromptLayoutMotionParams {
 export function usePromptLayoutMotion({
   compact,
   isExpanded,
+  isAwaitingAcceptance,
   currentText,
   reduceMotion,
   expandDelay,
@@ -106,7 +109,24 @@ export function usePromptLayoutMotion({
     const target = box.getBoundingClientRect();
     const measuredBefore = hasMeasuredHeightRef.current;
     hasMeasuredHeightRef.current = true;
-    if (!measuredBefore || reduceMotion || Math.abs(from - target.height) < 1) {
+    // Collapse synchronously on submit instead of running a 240ms shrink WAAPI
+    // animation whose ResizeObserver ticks fight the follow-up message and
+    // Working… reveal. Sync the reserved flow height and notify the scroller
+    // before paint so bottom padding settles in the same commit.
+    if (!measuredBefore || reduceMotion || isAwaitingAcceptance || Math.abs(from - target.height) < 1) {
+      if (isAwaitingAcceptance) {
+        let flowChanged = false;
+        if (layoutId && flowRef.current && !handoffAnimationRef.current) {
+          const settledHeight = `${Math.round(target.height)}px`;
+          if (flowRef.current.style.height !== settledHeight) {
+            flowRef.current.style.height = settledHeight;
+            flowChanged = true;
+          }
+        }
+        if (flowChanged || Math.abs(from - target.height) >= 1) {
+          box.dispatchEvent(new Event(COMPOSER_HEIGHT_SYNC_EVENT, { bubbles: true }));
+        }
+      }
       revealInputEnd();
       followInputEndRef.current = false;
       return;
@@ -132,7 +152,7 @@ export function usePromptLayoutMotion({
       revealInputEnd();
       followInputEndRef.current = false;
     };
-  }, [compact, isExpanded, currentText, reduceMotion, expandDelay, revealInputEnd, setCanExpand]);
+  }, [compact, isExpanded, isAwaitingAcceptance, currentText, layoutId, reduceMotion, expandDelay, revealInputEnd, setCanExpand]);
 
   resizeTextareaRef.current = resizeTextarea;
 

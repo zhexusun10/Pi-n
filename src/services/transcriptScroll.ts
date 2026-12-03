@@ -5,6 +5,9 @@ export const FOLLOW_LATEST_EVENT = "pi-n:follow-latest";
 /** A virtualized row-height correction moved the outer viewport; it is not a
  * reader scrolling back down to the latest output. */
 export const TRANSCRIPT_SCROLL_ADJUSTED_EVENT = "pi-n:transcript-scroll-adjusted";
+/** The overlaid composer snapped to a settled height (e.g. on submit); update
+ * the conversation scroller's bottom padding synchronously before paint. */
+export const COMPOSER_HEIGHT_SYNC_EVENT = "pi-n:composer-height-sync";
 
 export function transcriptScrollParent(element: HTMLElement | null): HTMLElement | null {
   for (let parent = element?.parentElement; parent; parent = parent.parentElement) {

@@ -977,7 +977,7 @@ try {
 
     const summaryText = zh
       ? '已编译为 **7 个节点、4 个执行批次** 的并行执行图（含 1 条有界反馈回路）并启动调度：\n\n- **基础层（`01`–`02`）**：Postgres 迁移与 Stripe 客户端均已完成。\n- **三条并行功能线（`03`–`05`）**：计费 API 已完成，React 仪表盘与用量计量 Worker 正在隔离工作区并行开发中。\n- **全栈审计与交付（`06`–`07`）**：`06_e2e_security_audit` 挂载指向 `05_usage_metering` 的有界 `<FEEDBACK>` 回路，通过后由 `07_docs_and_release` 完成文档与发布打包。'
-      : 'Compiled and launched a **7-node, 4-batch** parallel execution graph with one bounded feedback loop:\n\n- **Foundation (`01`–`02`)**: Postgres schema migration and Stripe client completed.\n- **Parallel feature lanes (`03`–`05`)**: Billing API completed; React UI and usage metering worker are running concurrently in isolated workspaces.\n- **Verification & release (`06`–`07`)**: `06_e2e_security_audit` gates delivery with bounded `<FEEDBACK>` to `05_usage_metering` before `07_docs_and_release` publishes docs and the runbook.';
+      : 'Compiled and launched a **7-node, 4-batch** parallel execution graph with one bounded feedback loop:\n\n- **Foundation (`01`–`02`)**: Schema migration and Stripe client completed.\n- **Parallel feature lanes (`03`–`05`)**: Billing API completed; React UI and usage metering worker are running concurrently in isolated workspaces.\n- **Verification & release (`06`–`07`)**: `06_e2e_security_audit` gates delivery with `<FEEDBACK>` to `05_usage_metering` before `07_docs_and_release` publishes.';
 
     const plannerEvents = [
       {

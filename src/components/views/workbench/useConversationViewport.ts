@@ -8,8 +8,8 @@ import {
 } from "../../ActivitySummaryRow";
 import { setCollapseCards } from "../../../services/displayPreferences";
 import {
-  HISTORY_PREPEND_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT, TRANSCRIPT_FINAL_OUTPUT_EVENT,
-  TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture,
+  COMPOSER_HEIGHT_SYNC_EVENT, HISTORY_PREPEND_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT,
+  TRANSCRIPT_FINAL_OUTPUT_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture,
 } from "../../../services/transcriptScroll";
 import { TRANSCRIPT_REVEAL_FALLBACK_MS } from "../../../services/transcriptPaging";
 import { smoothScrollToLatest } from "../../../services/smoothConversationScroll";
@@ -636,16 +636,27 @@ export function useConversationViewport({
     const view = chatScrollRef.current?.parentElement;
     const composer = view?.querySelector<HTMLElement>(".pane-bottom-chat");
     if (!view || !composer) return;
+    let wasExpanded = false;
     const update = () => {
+      const box = composer.querySelector<HTMLElement>(".prompt-box-container");
+      const isExpanded = Boolean(box?.classList.contains("expanded"));
+      const isResizing = Boolean(box?.hasAttribute("data-resizing"));
+      if (isExpanded) {
+        // The 80dvh expanded editor is an overlay; keep the conversation's
+        // scroll padding at its pre-expanded height instead of shoving content
+        // off the top of the viewport and dropping it back down on collapse.
+        wasExpanded = true;
+        return;
+      }
+      if (isResizing && wasExpanded) return;
+      if (!isResizing) wasExpanded = false;
       const composerHeight = Math.round(composer.getBoundingClientRect().height);
       view.style.setProperty("--composer-height", `${composerHeight}px`);
       // Also track the settled (collapsed and idle) composer height. The Latest
       // button anchors to it while the input box is expanding so it fades out in
       // place instead of riding the growing height; it never binds this while
       // collapsing (.expanded is gone), so it still lands at rest on reveal.
-      const isSettled = !composer.querySelector(".prompt-box-container.expanded")
-        && !composer.querySelector(".prompt-box-container[data-resizing]");
-      if (isSettled) {
+      if (!isResizing) {
         view.style.setProperty("--composer-height-resting", `${composerHeight}px`);
       }
       // The composer is overlaid; changing its height changes the scroll area's
@@ -662,7 +673,11 @@ export function useConversationViewport({
     update();
     const observer = new ResizeObserver(update);
     observer.observe(composer);
-    return () => observer.disconnect();
+    view.addEventListener(COMPOSER_HEIGHT_SYNC_EVENT, update);
+    return () => {
+      view.removeEventListener(COMPOSER_HEIGHT_SYNC_EVENT, update);
+      observer.disconnect();
+    };
   }, [conversationViewKey, setScrollBottomVisible, shouldFollowOutput]);
 
   useEffect(() => () => {
