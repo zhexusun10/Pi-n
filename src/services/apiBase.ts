@@ -93,11 +93,15 @@ export function isMacosTauriDesktop(): boolean {
   return isTauriDesktop() && isMacosPlatform();
 }
 
-export function isWindowsTauriDesktop(): boolean {
-  if (!isTauriDesktop() || typeof navigator === "undefined") return false;
+export function isWindowsPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
   const platform = nav.userAgentData?.platform || navigator.platform || navigator.userAgent || "";
-  return /win/i.test(platform);
+  return /\bwin(?:32|64|dows)\b/i.test(platform);
+}
+
+export function isWindowsTauriDesktop(): boolean {
+  return isTauriDesktop() && isWindowsPlatform();
 }
 
 export function getDesktopTitlebarInset(): number {

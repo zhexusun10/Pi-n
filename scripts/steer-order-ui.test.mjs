@@ -51,19 +51,17 @@ function withdrawSnapshot(events) {
 }
 
 for (const mode of ["serial", "graph"]) {
-  test(`${mode}: Alt+Q restores only queued messages and Alt+S sends an interruption`, { timeout: 30_000 }, async () => {
+  const platform = mode === "graph" ? "Windows" : "macOS";
+  test(`${mode}: Alt+Q restores only queued messages and Alt+S sends an interruption on ${platform}`, { timeout: 30_000 }, async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
-    await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
+    await context.addInitScript(platform => {
+      localStorage.setItem("pi_n_language_v1", "en");
+      Object.defineProperty(navigator, "userAgentData", { value: { platform } });
+      window.__TAURI_INTERNALS__ = { invoke: async () => location.origin };
+    }, platform);
     let withdrawals = 0;
     let fail = false;
     let events = [];
-    const windowsDesktop = mode === "graph";
-    if (windowsDesktop) {
-      await context.addInitScript(() => {
-        Object.defineProperty(navigator, "userAgentData", { value: { platform: "Windows" } });
-        window.__TAURI_INTERNALS__ = { invoke: async () => location.origin };
-      });
-    }
     const withdrawn = { type: "steers_withdrawn", sequence: 3, timestamp: 3, execution_id: "exec", message_sequences: [2] };
     await context.route("**/api/*", async route => {
       const body = route.request().postDataJSON();
@@ -93,7 +91,7 @@ for (const mode of ["serial", "graph"]) {
       await expect(bubbles).toHaveCount(2);
       events = await page.evaluate(() => window.steerAudit.events);
       assert.equal(new Set(events.map(event => event.request_id)).size, 2);
-      const expectedModifier = !windowsDesktop && process.platform === "darwin" ? "Option" : "Alt";
+      const expectedModifier = platform === "macOS" ? "Option" : "Alt";
       await expect(page.getByText(`${expectedModifier} + Q to restore queued messages · ${expectedModifier} + S to interrupt tools and send`).first()).toBeVisible();
       await page.evaluate(() => window.steerAudit.consume("SAME"));
       await page.getByText("OUTPUT AFTER STEER", { exact: true }).waitFor();
@@ -118,7 +116,26 @@ for (const mode of ["serial", "graph"]) {
       await input.press("Alt+s");
       assert.equal(await page.evaluate(() => window.steerAudit.submissions.length), 2, "empty interruption does nothing");
       await input.fill("SAME");
-      await input.press("Alt+s");
+      await input.evaluate(element => element.blur());
+      await expect(input).not.toBeFocused();
+      const body = page.locator("body");
+      // macOS Option+S can produce ß instead of s; the physical code stays KeyS.
+      const shortcut = { key: platform === "macOS" ? "ß" : "s", code: "KeyS", altKey: true };
+      const pressInterrupt = () => platform === "macOS"
+        ? body.dispatchEvent("keydown", shortcut)
+        : page.keyboard.press("Alt+s");
+      for (const extra of [{ repeat: true }, { isComposing: true }]) {
+        await body.dispatchEvent("keydown", { ...shortcut, ...extra });
+      }
+      await page.evaluate(() => {
+        const dialog = document.createElement("div");
+        dialog.setAttribute("role", "dialog");
+        document.body.append(dialog);
+      });
+      await pressInterrupt();
+      await page.getByRole("dialog").evaluate(element => element.remove());
+      await expect(input).toHaveValue("SAME");
+      await pressInterrupt();
       await expect(input).toHaveValue("");
       assert.deepEqual(await page.evaluate(() => window.steerAudit.submissions.map(item => item.interrupt)), [false, false, true]);
       await expect(bubbles).toHaveCount(2);

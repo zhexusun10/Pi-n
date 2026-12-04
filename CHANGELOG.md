@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS and Windows, `Option+S` / `Alt+S` now interrupts and sends the current draft even after focus leaves the composer, while its agent is running.
+
 ## [2.1.5] - 2026-12-04
 
 ### Changed

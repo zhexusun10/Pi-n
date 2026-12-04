@@ -12,6 +12,7 @@ import {
   TerminalSquare,
 } from "lucide-react";
 import { useWorkspaceTerminalControl } from "../../hooks/useWorkspaceTerminals";
+import { isMacosPlatform, isWindowsPlatform } from "../../services/apiBase";
 import { runtimeService } from "../../services/runtime";
 import { ComposerDrafts } from "../../services/composerDrafts";
 import { useComposerCommands } from "../../hooks/useComposerCommands";
@@ -56,6 +57,14 @@ import { PromptSuggestionsPopover } from "./prompt-input/PromptSuggestionsPopove
 import { PromptAttachmentsPreview } from "./prompt-input/PromptAttachmentsPreview";
 
 export { PROMPT_BOX_RESIZE_DURATION, type PromptBoxSubmitOptions };
+
+function composerShortcutKey(event: KeyboardEvent) {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.code) return event.code;
+  if (event.key === "œ" || event.key === "Œ") return "KeyQ";
+  if (event.key === "ß") return "KeyS";
+  return `Key${event.key.toUpperCase()}`;
+}
 
 export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
   (
@@ -643,30 +652,34 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       }
     };
 
+    // On macOS and Windows, send after focus moves to the transcript or body
+    // only when a live conversation has a draft. Alt+Q already works outside
+    // the composer on all platforms.
+    const canInterruptFromWindow = (isWorking || isExecuting) && (hasText || hasAttachment) &&
+      !!onSubmit && (isMacosPlatform() || isWindowsPlatform());
     useEffect(() => {
-      if (!onWithdraw || !isPresent) return;
+      if (!isPresent || (!onWithdraw && !canInterruptFromWindow)) return;
       const handleWindowKeyDown = (event: KeyboardEvent) => {
-        if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
-            event.ctrlKey || event.metaKey || event.shiftKey || !event.altKey) return;
-        const key = event.code || (event.key === "œ" || event.key === "Œ" ? "KeyQ" : `Key${event.key.toUpperCase()}`);
-        if (key !== "KeyQ") return;
+        if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
+        const key = composerShortcutKey(event);
+        const withdraw = key === "KeyQ" && !!onWithdraw;
+        const interrupt = key === "KeyS" && canInterruptFromWindow && !composingRef.current;
+        if (!withdraw && !interrupt) return;
         if (event.target instanceof Element && event.target.closest(
-          'input, textarea, [contenteditable="true"], [role="dialog"], [role="menu"]',
+          'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="menu"]',
         )) return;
         const textarea = internalTextareaRef.current;
         if (!textarea || !textarea.isConnected || textarea.closest("[inert]")) return;
-        if (document.querySelector('[role="dialog"]')) return;
-        // Disabling the textarea while sending blurs it to <body>, and readers
-        // may also click the transcript before recalling a queued turn. Capture
-        // Option+Q / Alt+Q at the window on every platform so withdrawal works
-        // reliably even when the composer is not focused.
+        if (interrupt && textarea.disabled) return;
+        if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        void handleWithdraw();
+        if (withdraw) void handleWithdraw();
+        else void handleSubmitAction(false, true);
       };
       window.addEventListener("keydown", handleWindowKeyDown, true);
       return () => window.removeEventListener("keydown", handleWindowKeyDown, true);
-    }, [handleWithdraw, isPresent, onWithdraw]);
+    }, [canInterruptFromWindow, handleSubmitAction, handleWithdraw, isPresent, onWithdraw]);
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(e.key)) {
@@ -678,17 +691,15 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       // is open. Its final Enter may arrive just after compositionend.
       if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229 ||
           (e.key === "Enter" && Date.now() - compositionEndedAtRef.current < 50)) return;
-      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-        const key = e.code || (e.key === "œ" || e.key === "Œ" ? "KeyQ" : `Key${e.key.toUpperCase()}`);
-        if ((key === "KeyQ" && onWithdraw) || key === "KeyS") {
-          e.preventDefault();
-          e.stopPropagation();
-          if (!e.repeat) {
-            if (key === "KeyQ") void handleWithdraw();
-            else if (hasText || hasAttachment) void handleSubmitAction(false, true);
-          }
-          return;
+      const shortcut = composerShortcutKey(e.nativeEvent);
+      if ((shortcut === "KeyQ" && onWithdraw) || shortcut === "KeyS") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
+          if (shortcut === "KeyQ") void handleWithdraw();
+          else if (hasText || hasAttachment) void handleSubmitAction(false, true);
         }
+        return;
       }
       if (showSuggestions) {
         if (e.key === "Escape") {
