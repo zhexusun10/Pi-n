@@ -318,16 +318,17 @@ export function summarizeActivityGroup(
       label: compactionCount === 1 ? tr("已压缩上下文") : tr("已压缩 {0} 次上下文", compactionCount),
     });
   }
+  const firstActivity = hasError ? items.find(item => item.type !== "thinking" && item.type !== "notice") : undefined;
+  const leadingErrorPreview = firstActivity && isActivitySummaryError(firstActivity)
+    ? compactText(firstActivity.errorItems?.[0]?.content ?? firstActivity.content)
+    : undefined;
   if (hasError) {
-    const firstActivity = items.find(item => item.type !== "thinking" && item.type !== "notice");
-    const detail = firstActivity && isActivitySummaryError(firstActivity)
-      ? compactText(firstActivity.errorItems?.[0]?.content ?? firstActivity.content)
-      : undefined;
-    if (detail) {
-      // A leading failure is worth showing even while the group can still grow.
-      segments.unshift({
+    if (leadingErrorPreview) {
+      // Keep the error icon, but give activity labels priority over the preview
+      // when the single-line bar runs out of space.
+      segments.push({
         icon: "error",
-        label: errorCount === 1 ? tr("错误：{0}", detail) : tr("发生 {0} 个错误：{1}", errorCount, detail),
+        label: errorCount === 1 ? tr("错误：{0}", leadingErrorPreview) : tr("发生 {0} 个错误：{1}", errorCount, leadingErrorPreview),
       });
     } else {
       segments.push({
@@ -348,7 +349,7 @@ export function summarizeActivityGroup(
   }
 
   return {
-    icon: segments[0].icon,
+    icon: leadingErrorPreview ? "error" : segments[0].icon,
     text: segments.map(segment => segment.label).join(" · "),
     isRunning,
     hasError,

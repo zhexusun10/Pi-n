@@ -1,9 +1,8 @@
 import { t, localizeError } from "../../../i18n";
 import React, { useRef, useState, useEffect, useCallback, useMemo } from "react";
-import { Execution, Status } from "../../../types";
+import { Execution } from "../../../types";
 import { copyTextToClipboard } from "../../../services/externalLink";
 import { ExecutionTiming } from "../../ExecutionTiming";
-import { statusText } from "../../graph/TaskNode";
 
 /** Node failures can carry multi-line backend/stderr detail; keep it readable
  * and copyable instead of collapsing it into a single opaque line. */
@@ -62,7 +61,7 @@ export function ExecutionRecordHeader({ execution, expanded, onToggle, placehold
   >
     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
       <span className={`status-badge ${execution.status}`}>
-        {statusText[execution.status as Status] ?? execution.status}
+        {execution.status.charAt(0).toUpperCase() + execution.status.slice(1)}
       </span>
       <span style={{ fontSize: 13, fontWeight: 500 }}>{t("#{0} 尝试", execution.attempt || 1)}</span>
       <ExecutionTiming execution={execution} />

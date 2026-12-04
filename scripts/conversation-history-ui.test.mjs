@@ -84,6 +84,8 @@ for (const mode of ["graph", "merger", "node-merger"]) {
       await page.waitForFunction(() => !!window.audit?.setExecutions);
       await page.evaluate(items => window.audit.setExecutions(items), executions);
       await page.getByText("latest-failed reply", { exact: true }).waitFor();
+      assert.deepEqual(await headers().locator(".status-badge").allInnerTexts(),
+        ["Failed", "Paused", "Aborted", "Cancelled", "Completed", "Failed"]);
       assert.deepEqual(await expansion(), ["false", "false", "false", "false", "true", "true"],
         "only past unsuccessful attempts default closed; successful history and the newest failure stay open");
       const scroller = page.locator(".initial-query-scroll");
@@ -114,6 +116,7 @@ for (const mode of ["graph", "merger", "node-merger"]) {
       await headers().last().click();
       await page.evaluate(items => window.audit.setExecutions(items), [...next, attempt("newest-live", "running", next.length)]);
       await page.getByText("newest-live reply", { exact: true }).waitFor();
+      assert.equal(await headers().last().locator(".status-badge").innerText(), "Running");
       assert.deepEqual(await expansion(), ["false", "false", "false", "false", "true", "false", "false", "true"],
         "explicit collapse remains in force while the new active attempt opens");
       assert.deepEqual(errors, []);

@@ -422,8 +422,7 @@ test("activity summaries preview a leading transcript error without waiting for 
   assert.match(leading.text, message);
   const afterRetry = summarize(thinking, error, command);
   assert.equal(afterRetry.icon, "error");
-  assert.ok(afterRetry.text.startsWith(leading.text));
-  assert.notEqual(afterRetry.text, leading.text, "the later command is still summarized");
+  assert.equal(afterRetry.text, `Ran 1 command · ${leading.text}`, "later activity takes precedence over error detail when clipped");
   assert.doesNotMatch(summarize(thinking, command, error).text, message);
   assert.match(summarize({ ...error, content: " \n " }).text, /1 error/);
   assert.match(summarize({ ...error, content: `HTTP 429 ${"detail ".repeat(100)}` }).text, /HTTP 429.{0,160}…$/);

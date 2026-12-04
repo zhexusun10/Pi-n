@@ -22,6 +22,7 @@ export type TauriInvoke = <T = unknown>(cmd: string, args?: Record<string, unkno
 
 interface TauriRuntimeGlobal {
   isTauri?: boolean;
+  __PI_N_WINDOWS_AUTOSTART__?: boolean;
   __TAURI_INTERNALS__?: {
     invoke?: TauriInvoke;
   };
@@ -226,6 +227,7 @@ function classifyBackendUrlError(error: unknown): DesktopBackendError {
 }
 
 let cachedBaseUrl: string | null = null;
+let hasResolvedBackendUrl = false;
 let inFlightResolution: Promise<string> | null = null;
 let resolutionGeneration = 0;
 const responseGenerations = new WeakMap<Response, number>();
@@ -329,14 +331,16 @@ export function resolveBackendBaseUrl(options?: {
         closed: false,
       });
     }
-    // Bound the shared IPC attempt, not each waiter. The sidecar's readiness
-    // handshake alone can take up to 30s. A late IPC reply must not publish
-    // ready once this attempt timed out and callers stopped waiting for it.
-    const task = withRequestTimeout(invokeBackendUrl, 45_000,
+    // Windows login can spend up to 90s on the sidecar handshake alone, plus
+    // native preparation before it. Give only the initial IPC a longer budget;
+    // keep reconnects bounded as before. All callers share this attempt.
+    const windowsLoginStartup = !hasResolvedBackendUrl && getTauriGlobal()?.__PI_N_WINDOWS_AUTOSTART__ === true;
+    const task = withRequestTimeout(invokeBackendUrl, windowsLoginStartup ? 120_000 : 45_000,
       t("桌面后端尚未就绪，请稍后重试。")).then(
       baseUrl => {
         if (generation !== resolutionGeneration) return resolveBackendBaseUrl();
         cachedBaseUrl = baseUrl;
+        hasResolvedBackendUrl = true;
         publishDesktopState({
           isDesktop: true,
           phase: "ready",
@@ -491,6 +495,7 @@ export function isCurrentApiResponse(response: Response): boolean {
 
 export function resetApiBaseForTest(): void {
   cachedBaseUrl = null;
+  hasResolvedBackendUrl = false;
   inFlightResolution = null;
   resolutionGeneration++;
   const next = isTauriDesktop()

@@ -3,17 +3,6 @@ import React from "react";
 import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
 import { type FeedbackExhaustion, type Status } from "../../types";
 
-// Execution records retain uppercase labels; topology cards capitalize the status value.
-export const statusText: Record<Status, string> = {
-  waiting: "WAITING",
-  running: "RUNNING",
-  paused: "PAUSED",
-  blocked: "BLOCKED",
-  completed: "COMPLETED",
-  failed: "FAILED",
-  dirty: "DIRTY",
-};
-
 export const phaseText: Record<string, string> = {
   draft: t("草稿"),
   planning: t("规划中"),

@@ -477,6 +477,35 @@ for (const platformOverride of [
   });
 }
 
+test("Windows login waits quietly through slow sidecar startup before bootstrapping", async () => {
+  const { context, page, requests, pageErrors } = await setupContext({
+    tauriMode: true,
+    platformOverride: { platform: "Win32", uaPlatform: "Windows", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+    initialBackendResult: { kind: "pending" },
+  });
+  try {
+    await context.addInitScript(() => {
+      window.__PI_N_WINDOWS_AUTOSTART__ = true;
+      window.__PI_N_START_HIDDEN__ = true;
+    });
+    await page.clock.install();
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => window.__TEST_TAURI__.invokedCommands.includes("backend_url"));
+    await page.clock.fastForward(50_000);
+    assert.equal(requests.length, 0, "do not send HTTP requests before the sidecar signals readiness");
+    assert.equal(await page.locator(".floating-error-banner-container .workbench-module-status").count(), 0);
+    assert.equal(await page.evaluate(() => window.__TEST_WINDOW__.state.showAttempts), 0, "login launch stays in the tray");
+
+    const dynamicOrigin = "http://127.0.0.1:45129";
+    await page.evaluate(url => window.__TEST_TAURI__.resolvePending(url), dynamicOrigin);
+    await page.waitForFunction(() => localStorage.getItem("pi_n_data_path") === "/mock/desktop-data");
+    assert.ok(requests.some(r => r.origin === dynamicOrigin && r.command === "bootstrap"));
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await context.close();
+  }
+});
+
 test("visible desktop animations keep running after blur and resume when shown", async () => {
   const { context, page } = await setupContext({
     tauriMode: true, initialBackendResult: { kind: "pending" }, reducedMotion: "no-preference",

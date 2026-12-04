@@ -81,7 +81,7 @@ For Compile runs with **Auto Approve** off, inspect tasks and dependencies, then
 
 | What you want | Action and effect |
 | --- | --- |
-| Use minimalist collapsed-cards view | Click **Collapse cards** in the workbench footer to fold consecutive reasoning, tool-call, and error cards into scannable single-line activity summaries. If a group starts with a transcript error, its summary shows a preview without expanding. Click any summary row to expand its cards individually, or **Expand cards** to restore all cards. The choice is remembered across conversations in this browser. |
+| Use minimalist collapsed-cards view | Click **Collapse cards** in the workbench footer to fold consecutive reasoning, tool-call, and error cards into scannable single-line activity summaries. If a group starts with a transcript error, its summary shows an error icon and a preview after any activity labels. Click any summary row to expand its cards individually, or **Expand cards** to restore all cards. The choice is remembered across conversations in this browser. |
 | Open the built-in workspace terminal | Click the terminal button beside the attachment button in the composer (available in both desktop and browser modes) to open a docked native PTY shell (`xterm.js`) in your active workspace. One live shell persists per workspace across minimize and conversation switches; closing the terminal, removing the workspace, or exiting the app terminates it. |
 | Search conversations in a workspace | Press **⌘G** (macOS) or **Ctrl+G** (Windows/Linux), or click the sidebar search icon, to search across conversations in the selected workspace. |
 | Guide a running task | Send an instruction to that node's live conversation. |

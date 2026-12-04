@@ -22,13 +22,14 @@ use managed_git::{
 };
 use migration::{default_legacy_candidates, migrate_legacy_data_if_needed, MigrationOutcome};
 use paths::{resolve_desktop_user_path, resolve_runtime_paths_with_path, ResolvedRuntimePaths};
-use sidecar::{BackendSidecar, SidecarConfig};
+use sidecar::{BackendSidecar, SidecarConfig, DEFAULT_STARTUP_TIMEOUT};
 use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
+    time::Duration,
 };
 use tauri::{Emitter, Manager, Resource, RunEvent};
 
@@ -1270,6 +1271,7 @@ fn initialize_backend(
     current_exe: Option<&Path>,
     dev_root: Option<&Path>,
     require_bundled_node: bool,
+    startup_timeout: Duration,
 ) -> Result<(BackendSidecar, GitBootstrapManager), String> {
     let desktop_user_path = resolve_desktop_user_path();
     let resolved: ResolvedRuntimePaths = resolve_runtime_paths_with_path(
@@ -1315,6 +1317,7 @@ fn initialize_backend(
     );
     config.managed_git_path = expected_managed_git_path(app_data_dir);
     config.base_path = desktop_user_path;
+    config.startup_timeout = startup_timeout;
     let sidecar = BackendSidecar::start(config)?;
     Ok((sidecar, git_bootstrap))
 }
@@ -1466,20 +1469,25 @@ fn set_windows_webview_hidden_state(window: &tauri::WebviewWindow, hidden: bool)
 }
 
 #[cfg(target_os = "windows")]
-fn mark_windows_webview_start_hidden(window: &tauri::WebviewWindow) {
-    use windows_core::w;
+fn mark_windows_webview_autostart(window: &tauri::WebviewWindow, start_hidden: bool) {
+    use windows_core::PCWSTR;
 
-    let _ = window.with_webview(|webview| unsafe {
+    let script = if start_hidden {
+        "window.__PI_N_WINDOWS_AUTOSTART__ = true; window.__PI_N_START_HIDDEN__ = true;"
+    } else {
+        "window.__PI_N_WINDOWS_AUTOSTART__ = true;"
+    };
+    let source: Vec<u16> = script.encode_utf16().chain([0]).collect();
+    let _ = window.with_webview(move |webview| unsafe {
         if let Ok(core) = webview.controller().CoreWebView2() {
-            let _ = core.AddScriptToExecuteOnDocumentCreated(
-                w!("window.__PI_N_START_HIDDEN__ = true;"),
-                None,
-            );
+            let _ = core.AddScriptToExecuteOnDocumentCreated(PCWSTR(source.as_ptr()), None);
         }
     });
-    let _ = window.eval("window.__PI_N_START_HIDDEN__ = true;");
-    set_windows_webview_hidden_state(window, true);
-    let _ = window.hide();
+    let _ = window.eval(script);
+    if start_hidden {
+        set_windows_webview_hidden_state(window, true);
+        let _ = window.hide();
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1918,6 +1926,8 @@ pub fn run() {
         })
         .setup(|app| {
             app.manage(WindowsTrayState::default());
+            let windows_autostart = cfg!(target_os = "windows")
+                && launched_from_autostart(&std::env::args().collect::<Vec<_>>());
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
                 macos_window::configure_main_window(&window);
@@ -1929,16 +1939,12 @@ pub fn run() {
                     set_windows_corner_preference(&window);
                     windows_dialog::install_webview_dialog_centering(&window);
                 }
-                let start_hidden = launched_from_autostart(&std::env::args().collect::<Vec<_>>());
                 match setup_windows_tray(app) {
                     Ok(()) => {
                         if let Some(tray_state) = app.try_state::<WindowsTrayState>() {
                             tray_state.set_tray_available(true);
-                            if start_hidden {
+                            if windows_autostart {
                                 tray_state.mark_hidden_to_tray();
-                                if let Some(window) = app.get_webview_window("main") {
-                                    mark_windows_webview_start_hidden(&window);
-                                }
                             }
                         }
                     }
@@ -1946,6 +1952,12 @@ pub fn run() {
                         eprintln!(
                             "[Pi^n-desktop] Warning: failed to register Windows system tray icon (close will exit normally): {error}"
                         );
+                    }
+                }
+                if windows_autostart {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let start_hidden = app.state::<WindowsTrayState>().is_hidden_to_tray();
+                        mark_windows_webview_autostart(&window, start_hidden);
                     }
                 }
             }
@@ -2014,6 +2026,13 @@ pub fn run() {
                 current_exe.as_deref(),
                 dev_repo_root().as_deref(),
                 require_bundled_node,
+                // Login services compete for CPU and disk during recovery. Do
+                // not terminate the sidecar at the normal interactive deadline.
+                if windows_autostart {
+                    Duration::from_secs(90)
+                } else {
+                    DEFAULT_STARTUP_TIMEOUT
+                },
             ) {
                 Ok((sidecar, git_bootstrap)) => {
                     eprintln!(
@@ -2116,9 +2135,16 @@ mod tests {
         let empty_res = temp.path().join("empty-resources");
         fs::create_dir_all(&empty_res).unwrap();
 
-        let err = initialize_backend(&app_data, Some(&empty_res), None, None, true)
-            .err()
-            .unwrap();
+        let err = initialize_backend(
+            &app_data,
+            Some(&empty_res),
+            None,
+            None,
+            true,
+            DEFAULT_STARTUP_TIMEOUT,
+        )
+        .err()
+        .unwrap();
         assert!(
             err.contains("Bundled Pi^n runtime resources are missing"),
             "{err}"

@@ -50,6 +50,30 @@ async function fixture(height = 760, deviceScaleFactor = 1) {
   return { page, context };
 }
 
+test("a long leading error does not clip the later activities in a collapsed summary", async () => {
+  const { page, context } = await fixture();
+  try {
+    await page.evaluate(() => window.changesAudit.setPlannerItems([
+      { id: "error", type: "system", status: "error", content: `HTTP 429: ${"Retry after the rate limit resets. ".repeat(12)}` },
+      { id: "read", type: "tool_call", toolName: "read", args: { path: "README.md" }, result: "ok", status: "success" },
+      { id: "bash", type: "tool_call", toolName: "bash", args: { command: "pwd" }, result: "ok", status: "success" },
+    ]));
+    const label = page.locator(".activity-summary-text").filter({ hasText: "HTTP 429" });
+    await label.waitFor();
+    const activitiesFit = await label.evaluate(element => {
+      const text = element.firstChild;
+      const activities = "Viewed 1 file · Ran 1 command";
+      const start = text.textContent.indexOf(activities);
+      if (start === -1) return false;
+      const range = document.createRange();
+      range.setStart(text, start);
+      range.setEnd(text, start + activities.length);
+      return range.getBoundingClientRect().right <= element.getBoundingClientRect().right;
+    });
+    assert.ok(activitiesFit, "the error preview must not push the activity text beyond the summary's visible width");
+  } finally { await context.close(); }
+});
+
 test("card interiors and reply text stay aligned at desktop display scaling", async () => {
   const { page, context } = await fixture(535, 1.5);
   try {
