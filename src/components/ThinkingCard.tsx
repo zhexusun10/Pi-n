@@ -71,11 +71,8 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
     const cardRef = useRef<HTMLDivElement>(null);
     const bodyRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
+    // Only a reader gesture may pause following; a layout clamp is not one.
     const userScrolledUpRef = useRef(false);
-    // Only an explicit upward gesture may stop the card's own following.
-    // Reflow, remount and scrollbar clamping move scrollTop without reader
-    // intent and must not leave the reasoning body parked at its top.
-    const readerUpIntentRef = useRef(false);
     // A held pointer (selecting reasoning text) owns the inner position.
     const pointerHeldRef = useRef(false);
     const isStreamingRef = useRef(isStreaming);
@@ -106,7 +103,6 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
     useLayoutEffect(() => {
       if (!isExpanded) return;
       userScrolledUpRef.current = false;
-      readerUpIntentRef.current = false;
       pinBodyToBottom();
     }, [isExpanded]);
 
@@ -134,12 +130,7 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
       const followContent = () => {
         if (!(isStreaming || stillTyping)) return;
         notifyTranscriptContentGrowth(cardRef.current);
-        if (userScrolledUpRef.current) return;
-        const target = body.scrollHeight - body.clientHeight;
-        if (body.scrollTop < target - 1) {
-          body.scrollTop = target;
-          lastScrollTopRef.current = target;
-        }
+        if (!userScrolledUpRef.current) pinBodyToBottom();
       };
       const onResize = () => {
         // A short body cannot scroll; containing its overscroll would swallow
@@ -165,20 +156,15 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
       const prevScrollTop = lastScrollTopRef.current;
       lastScrollTopRef.current = scrollTop;
 
-      if (distFromBottom <= 32) {
+      // A small upward step (or a queued scroll event from our last pin) can
+      // still be near the bottom. Resume only on movement back to the bottom.
+      if (distFromBottom <= 1 && scrollTop > prevScrollTop) {
         userScrolledUpRef.current = false;
-        readerUpIntentRef.current = false;
-        return;
-      }
-
-      if (scrollTop < prevScrollTop - 1) {
-        // Only a real gesture holds the reader's position. A clamp caused by a
-        // shrinking layout or a remounted body keeps following the newest line.
-        if (readerUpIntentRef.current || pointerHeldRef.current) {
-          userScrolledUpRef.current = true;
-          return;
+      } else if (scrollTop < prevScrollTop - 1) {
+        if (pointerHeldRef.current) userScrolledUpRef.current = true;
+        if (!userScrolledUpRef.current && (isStreamingRef.current || stillTypingRef.current)) {
+          pinBodyToBottom();
         }
-        if (isStreamingRef.current || stillTypingRef.current) pinBodyToBottom();
       }
     };
 
@@ -187,7 +173,6 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
     // scroll event itself can arrive after that update, so waiting for
     // handleScroll to notice the direction would lose the race.
     const stopFollowingInsideCard = () => {
-      readerUpIntentRef.current = true;
       userScrolledUpRef.current = true;
     };
 
@@ -201,7 +186,7 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
     };
 
     const handleWheel = (event: React.WheelEvent) => {
-      if (event.deltaY < -0.5 && cardBodyCanScroll()) stopFollowingInsideCard();
+      if (event.deltaY < 0 && cardBodyCanScroll()) stopFollowingInsideCard();
     };
 
     const handleTouchStart = (event: React.TouchEvent) => {
@@ -266,10 +251,6 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = React.memo(
     const toggleExpand = () => {
       const nextExpanded = !isExpanded;
       setUserToggled(nextExpanded);
-      if (nextExpanded) {
-        userScrolledUpRef.current = false;
-        readerUpIntentRef.current = false;
-      }
       onExpandedChange?.(nextExpanded, cardRef.current ?? undefined);
     };
 

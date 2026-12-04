@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On macOS and Windows, `Option+S` / `Alt+S` now interrupts and sends the current draft even after focus leaves the composer, while its agent is running.
 - Keep activity labels visible in collapsed transcript summaries when the first card is a long error.
 - Allow more time for the desktop backend to become ready when Pi^n launches at Windows login.
+- Keep streaming reasoning cards from snapping back to the latest line after a small upward mouse-wheel scroll.
 
 ## [2.1.5] - 2026-12-04
 

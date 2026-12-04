@@ -412,25 +412,33 @@ test("scrolling inside a live thinking card leaves the conversation following it
       max: element.scrollHeight - element.clientHeight }));
     assert.ok(innerBefore.max > 200, `the reasoning body must have its own scroll range: ${JSON.stringify(innerBefore)}`);
     await body.hover();
-    await page.mouse.wheel(0, -240);
+    // A small wheel step leaves the reader close to the bottom, but it must
+    // still pause following before more reasoning appears.
+    await page.mouse.wheel(0, -20);
     await page.waitForTimeout(250);
     const innerAfter = await body.evaluate(element => element.scrollTop);
-    assert.ok(innerAfter < innerBefore.top - 20, `the wheel must move only the inner reasoning viewport: ${innerAfter}`);
+    assert.ok(innerAfter < innerBefore.top - 10, `the wheel must move only the inner reasoning viewport: ${innerAfter}`);
     assert.ok(await scroller.evaluate(scroll => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight) <= 2,
       "an inner scroll must not turn off the conversation's bottom follow state");
-    // More reasoning keeps streaming while the reader is scrolled inside the
-    // card. The card must not snap the reader back to the latest line.
-    for (let chunk = 0; chunk < 4; chunk++) {
-      await page.evaluate(chunk => window.audit.appendToolEvents([{
+    const appendReasoning = async (line) => {
+      await page.evaluate(line => window.audit.appendToolEvents([{
         type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0,
-          delta: `INNER_SCROLL_MORE_${chunk} ` + "reasoning detail ".repeat(20) },
-      }]), chunk);
-      await page.waitForTimeout(80);
-    }
-    const innerWhileStreaming = await body.evaluate(element => ({
-      top: element.scrollTop, bottomGap: element.scrollHeight - element.scrollTop - element.clientHeight }));
-    assert.ok(innerWhileStreaming.bottomGap > 100,
-      `streaming must not force an inner reader back to the latest line: ${JSON.stringify(innerWhileStreaming)}`);
+          delta: `\n\n${line}\n\n` },
+      }]), line);
+      await body.getByText(line, { exact: true }).waitFor({ state: "attached" });
+    };
+    await appendReasoning("More reasoning while reading");
+    assert.ok(Math.abs(await body.evaluate(el => el.scrollTop) - innerAfter) <= 2,
+      "streaming must not force an inner reader back to the latest line after a small wheel step");
+
+    const innerGap = () => body.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+    await page.mouse.wheel(0, Math.ceil(await innerGap()) + 2);
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".thinking-card-body");
+      return el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+    });
+    await appendReasoning("More reasoning after returning to bottom");
+    assert.ok(await innerGap() <= 2, "returning to the bottom resumes following inside the card");
     await page.evaluate(() => window.audit.appendToolEvents([{
       type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "AFTER_INNER_CARD_SCROLL" }] },
     }]));
