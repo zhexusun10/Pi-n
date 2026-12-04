@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { registerFrontendAudit, deferred, waitFor } from "./fixtures/frontend-audit-ui.mjs";
 
-const { fixture } = registerFrontendAudit(import.meta.url);
+const { fixture } = registerFrontendAudit(import.meta.url, { classicScrollbars: true });
 
 test("Markdown cannot execute HTML handlers or reach local APIs in live or replay views", { timeout: 30_000 }, async () => {
   const apiCalls = [];
@@ -392,7 +392,8 @@ test("Markdown long code blocks reserve horizontal scroll inside the card from f
     await page.evaluate(longLine => {
       window.audit.setMarkdown(`\`\`\`text\n${longLine}\n\`\`\`\n\n\`\`\`bash\npwd\n\`\`\``, false);
     }, longLine);
-    await page.waitForFunction(() => document.querySelectorAll(".code-block-wrapper").length === 2);
+    const longBlock = page.locator(".code-block-wrapper pre").filter({ hasText: longLine.trim() });
+    await longBlock.waitFor();
     const initial = await page.evaluate(() => [...document.querySelectorAll(".code-block-wrapper")].map(wrapper => {
       const pre = wrapper.querySelector("pre");
       const wr = wrapper.getBoundingClientRect();
@@ -416,6 +417,22 @@ test("Markdown long code blocks reserve horizontal scroll inside the card from f
     assert.equal(initial[1].preOverflowX, "auto");
     assert.equal(initial[1].preOverflowY, "hidden");
     assert.equal(initial[1].preInsideWrapper, true);
+
+    // Sample the painted scrollbar at rest, away from the code above it.
+    const screenshot = await longBlock.screenshot({ scale: "css" });
+    const hasVisibleThumb = await page.evaluate(async png => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width - 8;
+      canvas.height = 6;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(image, -4, canvas.height - image.height + 2);
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      return pixels.some((channel, i) => i % 4 === 0 && channel >= 96);
+    }, screenshot.toString("base64"));
+    assert.ok(hasVisibleThumb, "the horizontal scrollbar thumb stands out against the dark block");
 
     // Narrowing the viewport until the short line overflows must promote it,
     // and widening it again must restore the compact state.

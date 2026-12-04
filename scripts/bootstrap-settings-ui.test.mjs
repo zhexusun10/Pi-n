@@ -177,6 +177,44 @@ test("workspace selection survives reload without repository detection", { timeo
   } finally { await context.close(); }
 });
 
+test("switching workspaces fades the conversation list in place as a group", { timeout: 30_000 }, async () => {
+  const second = "/second-workspace";
+  const secondRuns = ["second-first", "second-later"].map(runId => ({ ...summary(fast), runId, repository: second }));
+  const { context, page, errors } = await app(async (route, command) => {
+    if (command !== "bootstrap") return false;
+    await route.fulfill({ json: { result: { ...bootstrap, runs: ["fast", ...secondRuns.map(run => run.runId)],
+      conversations: [summary(fast), ...secondRuns] } } });
+    return true;
+  }, [{ ...info, id: repository, lastOpened: 2 }, { id: second, path: second, name: "Second", lastOpened: 1 }],
+  undefined, false, "no-preference");
+  try {
+    await page.locator('[data-run-id="fast"]').waitFor();
+    await page.evaluate(() => {
+      const list = document.querySelector(".runs-list");
+      window.nextConversationPaint = new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          const cards = [...list.querySelectorAll('[data-run-id^="second-"]')];
+          if (cards.length !== 2) return;
+          observer.disconnect();
+          resolve({
+            opacity: Number(getComputedStyle(list.querySelector(".runs-list-view")).opacity),
+            cards: cards.map(card => ({ opacity: getComputedStyle(card).opacity, top: card.getBoundingClientRect().top })),
+          });
+        });
+        observer.observe(list, { childList: true, subtree: true });
+      });
+    });
+    await page.getByRole("button", { name: `Second\n${second}`, exact: true }).click();
+    await page.locator('[data-run-id="second-later"]').waitFor();
+    const firstFrame = await page.evaluate(() => window.nextConversationPaint);
+    assert.ok(firstFrame.opacity > 0 && firstFrame.opacity < 1, "the incoming list is visible during its fade");
+    await page.waitForFunction(() => getComputedStyle(document.querySelector(".runs-list-view")).opacity === "1");
+    assert.deepEqual(firstFrame.cards, await page.locator('[data-run-id^="second-"]').evaluateAll(cards =>
+      cards.map(card => ({ opacity: "1", top: card.getBoundingClientRect().top }))));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("a missing workspace is retired after switching without repository detection", { timeout: 30_000 }, async () => {
   const missing = "/missing-workspace";
   const { context, page, errors, calls } = await app(async (route, command, body) => {

@@ -109,16 +109,16 @@ fn test_python() -> String {
 
 #[cfg(feature = "fixture")]
 #[test]
-fn feedback_source_signal_does_not_modify_user_message() {
+fn node_settings_reach_the_agent_without_modifying_the_user_message() {
     let _guard = lock_env();
     let temp = tempfile::tempdir().unwrap();
     let script = temp.path().join("capture_task.py");
     fs::write(&script, r#"import json, os, sys
 assert 'PI_N_NODE_NAME' not in os.environ, 'node identity must not reach the agent process'
 text = sys.stdin.read()
-print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':json.dumps({'task':text,'feedback':os.environ.get('PI_N_FEEDBACK_SOURCE')})}]}}), flush=True)
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':json.dumps({'task':text,'feedback':os.environ.get('PI_N_FEEDBACK_SOURCE'),'isolation':os.environ.get('PI_N_ISOLATE_PARALLEL_NODES')})}]}}), flush=True)
 "#).unwrap();
-    let config = Config {
+    let mut config = Config {
         feedback_enabled: false,
         environment: None,
         engine: "pi".into(),
@@ -156,7 +156,8 @@ print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[
         metrics: None,
     };
     let task = "Inspect the result";
-    for feedback_source in [false, true] {
+    for (feedback_source, isolate) in [(false, true), (true, false)] {
+        config.isolate_parallel_nodes = isolate;
         let captured = execute(
             "",
             &config,
@@ -175,6 +176,7 @@ print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[
         let captured: serde_json::Value = serde_json::from_str(&captured).unwrap();
         assert_eq!(captured["task"], task);
         assert_eq!(captured["feedback"], feedback_source.to_string());
+        assert_eq!(captured["isolation"], isolate.to_string());
     }
 }
 

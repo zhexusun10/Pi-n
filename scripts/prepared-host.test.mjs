@@ -502,6 +502,7 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
       ...nodeBinding.environment,
       PI_N_AGENT_KIND: 'node',
       PI_N_NODE_EXECUTION_ID: 'source-direct-graph-node',
+      PI_N_ISOLATE_PARALLEL_NODES: 'false',
       PI_N_FEEDBACK_SOURCE: null,
     } };
     const sourceNodeReply = await sourceNode.request(sourceNodeBinding);
@@ -510,6 +511,10 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
     assert.equal(sourceNodeState.success, true, sourceNode.diagnostics);
     sourceNode.child.stdin.write(`${JSON.stringify({ id: 'source-node-prompt', type: 'prompt', message: 'SENTINEL-source-direct-node' })}\n`);
     await sourceNode.wait(() => sourceNode.events.find(event => event.type === 'agent_settled'));
+    const sourceNodeSystem = requests.at(-1).messages
+      .filter(message => ['system', 'developer'].includes(message.role)).map(message => message.content).join('\n');
+    assert.match(sourceNodeSystem, /Show file paths clearly when working with files/);
+    assert.doesNotMatch(sourceNodeSystem, /Use project-root-relative paths/);
     const boundSources = (await readFile(bashSources, 'utf8')).trim().split(/\r?\n/).map(JSON.parse);
     const sourceNodeTool = boundSources.find(value => value.role === 'node' && value.agentKind === 'node')?.bash;
     assert.ok(sourceNodeTool?.path.includes('pi-n-workspace-policy'), 'source-direct Graph Node Agent uses Pi^n Bash');

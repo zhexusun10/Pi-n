@@ -1298,6 +1298,14 @@ fn run_pi_with_timeout(
             PiRole::Merger => "merger",
         },
     );
+    if request.role == PiRole::NodeAgent && request_agent_kind(&request) == Some("node") {
+        command.env(
+            "PI_N_ISOLATE_PARALLEL_NODES",
+            config.isolate_parallel_nodes.to_string(),
+        );
+    } else {
+        command.env_remove("PI_N_ISOLATE_PARALLEL_NODES");
+    }
     if request.role == PiRole::Planner {
         command.env(
             "PI_N_FEEDBACK_ENABLED",

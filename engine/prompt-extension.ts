@@ -111,21 +111,22 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
     activePaths = createWorkspacePaths(cwd, project, process.env.PI_N_SOURCE_ALIAS || project);
   }
   const view = (value: any): any => activePaths ? activePaths.view(value) : value;
-  // Private mapped roles receive path guidance directly; Planner need not repeat it in handoffs.
-  const pathGuideline = 'Use project-root-relative paths in Bash commands and project files.';
+  const pathGuideline = 'Use project-root-relative paths when working with files';
   const graphNode = process.env.PI_N_MODE === 'node' &&
     (graph || process.env.PI_N_AGENT_KIND === 'node');
+  const nodePathGuidance = graphNode && process.env.PI_N_ISOLATE_PARALLEL_NODES !== 'false';
+  const merger = process.env.PI_N_MODE === 'merger';
   if (graphNode) {
-    // Pi owns the default rules and unconditionally adds its final path rule.
-    // Replace only that top-level rule in request projections, including
-    // mid-session system updates, without modifying stored history or custom prompts.
+    // Project the Node rules into model requests, including mid-session
+    // updates. Pi owns the stored rules, including its default path rule.
     pi.on('context_with_system', event => {
       let changed = false;
       const messages = event.messages.map(message => {
         if (message.role !== 'system' || typeof message.sections?.rules !== 'string') return message;
-        const rules = message.sections.rules
-          .replace(/^- Be concise in your responses(?:\r?\n|$)/gm, '')
-          .replace(/^- Show file paths clearly when working with files\r?$/gm, `- ${pathGuideline}`);
+        let rules = message.sections.rules.replace(/^- Be concise in your responses(?:\r?\n|$)/gm, '');
+        if (nodePathGuidance) {
+          rules = rules.replace(/^- Show file paths clearly when working with files\r?$/gm, `- ${pathGuideline}`);
+        }
         if (rules === message.sections.rules) return message;
         changed = true;
         return { ...message, sections: { ...message.sections, rules } };
@@ -165,7 +166,7 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
       if (planner) return;
       // Serial is the ordinary source-project Pi session. It has no path
       // adapter, so its prompt stays exactly as Pi and the project defined it.
-      if (!graphNode && process.env.PI_N_MODE !== 'merger') return;
+      if (!graphNode && !merger) return;
       if (process.env.PI_N_MODE === 'node' && process.env.PI_N_FEEDBACK_SOURCE === 'true') {
         // A custom rules section replaces Pi's generated rules, even when the
         // preamble is the default. Inject there rather than into guidelines
@@ -187,7 +188,7 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
       }
       // Extension-supplied rules replace Pi's defaults entirely. In that case
       // the request-time default-rule replacement has nothing to match.
-      if (graphNode && !options.customPrompt && options.forceSystemPrompt === undefined && options.sections?.rules) {
+      if (nodePathGuidance && !options.customPrompt && options.forceSystemPrompt === undefined && options.sections?.rules) {
         let rules = options.sections.rules.replace(
           /^- Show file paths clearly when working with files\r?$/gm, `- ${pathGuideline}`,
         );
@@ -199,10 +200,9 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
       }
       const rawHints = process.env.PI_N_PREVIOUS_AGENT_ENVIRONMENT_HINTS?.trim();
       const hints = rawHints && activePaths ? activePaths.visible(rawHints) : rawHints;
-      // Custom/forced prompts have no Pi rules section to replace. Preserve
-      // their existing guidance behavior; default graph nodes need only hints.
-      const useRules = graphNode && !options.customPrompt && options.forceSystemPrompt === undefined;
-      const guidance = useRules ? hints : (hints ? `${pathGuideline}\n${hints}` : pathGuideline);
+      // Merger and custom/forced Node prompts receive path guidance as an addendum.
+      const appendPathGuidance = merger || (nodePathGuidance && (options.customPrompt || options.forceSystemPrompt !== undefined));
+      const guidance = appendPathGuidance ? [pathGuideline, hints].filter(Boolean).join('\n') : hints;
       if (!guidance) return;
       if (options.forceSystemPrompt !== undefined) {
         // Respect an explicit override supplied by another extension. Such

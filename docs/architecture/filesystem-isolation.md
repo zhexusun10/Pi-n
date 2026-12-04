@@ -72,7 +72,7 @@ output. The precise project/Git contract and capability gaps belong to
 
 ## Path convention
 
-Serial is a separate source-native agent, not a Graph Node Agent running at a different cwd. It keeps the ordinary source-project Pi prompt and native Pi Bash; Graph Node Agents use Pi^n's workspace adapters and receive the relative-path convention.
+Serial keeps the ordinary source-project Pi prompt and native Pi Bash. Graph Node Agents use Pi^n's workspace adapters. When the Run has **Isolate parallel node workspaces** enabled, Graph Node Agents receive the relative-path convention in their prompt, including small batches that share the source directory. With the setting off, they keep Pi's default file-path rule.
 
 Use project-root-relative paths for tasks, handoffs, and generated configuration:
 

@@ -102,7 +102,7 @@ export default async function () {
     assert.equal(options.forceSystemPrompt, undefined, 'Adapter must not override pi-trim request transforms');
     const system = buildSystemPrompt(options);
     assert.ok(system.startsWith('base\n\n'));
-    assert.match(system, /Use project-root-relative paths in Bash commands and project files/);
+    assert.match(system, /Use project-root-relative paths when working with files/);
     assert.doesNotMatch(system, /handoffs|generated configuration|after cd/);
     const withCwd = normalizeBuildSystemPromptOptions({ customPrompt: `Original instructions.\nCurrent working directory: ${cwd}`, cwd });
     await hooks.get('before_agent_start')![0]({ systemPromptOptions: withCwd });

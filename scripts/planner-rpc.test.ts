@@ -11,6 +11,7 @@ writeFileSync(graphPath, JSON.stringify({ originalGoal: "RPC test", nodes: [], e
 
 const calls: Array<{ url: string; auth: string | undefined; body: any }> = [];
 let committedWithoutAck: { id: string; task: string } | undefined;
+let returnEmptyGraph = false;
 const server = http.createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", chunk => chunks.push(chunk));
@@ -44,11 +45,13 @@ const server = http.createServer((req, res) => {
         rerunRisk: 2,
       }));
     } else if (req.url === "/internal/planner/read_graph") {
-      res.end(JSON.stringify({
-        ok: true,
-        nodes: [{ id: "ok", task: "Do work" }, ...(committedWithoutAck ? [committedWithoutAck] : [])],
-        edges: [],
-      }));
+      res.end(JSON.stringify(returnEmptyGraph
+        ? { ok: true, nodes: [], edges: [] }
+        : {
+          ok: true,
+          nodes: [{ id: "ok", task: "Do work" }, ...(committedWithoutAck ? [committedWithoutAck] : [])],
+          edges: [],
+        }));
     } else {
       res.statusCode = 404;
       res.end(JSON.stringify({ ok: false, error: "not found" }));
@@ -105,6 +108,11 @@ try {
 
   assert.match(readRes.content[0].text, /"id": "lost-ack"/);
   assert.equal(calls.length, 5);
+  returnEmptyGraph = true;
+  const emptyRead = await readTool.execute("empty-read", {} as any, undefined, undefined, {} as any);
+  assert.equal(emptyRead.content[0].text, "The graph is currently empty.");
+  assert.deepEqual(emptyRead.details, {});
+  assert.equal(calls.length, 6);
   assert.ok(calls.every(call => call.auth === "Bearer secret-turn-token"));
   console.log("planner-rpc.test.ts passed");
 } finally {

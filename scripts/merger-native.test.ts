@@ -100,7 +100,7 @@ test('production Planner writes source directly; legacy private Runs retain node
         assert.ok(system.includes('You are a coding assistant.'), 'Merger must retain the default coding prompt');
         assert.ok(!system.includes('<tools>') && !system.includes('Additional tools may be available.'), 'Merger defaults to aggressive pi-trim without <tools> summary');
         assert.ok(system.includes('<rules>'), 'Merger must retain Pi rules');
-        const pathGuideline = 'Use project-root-relative paths in Bash commands and project files.';
+        const pathGuideline = 'Use project-root-relative paths when working with files';
         assert.ok(system.includes(pathGuideline), 'all Merger turns retain the shared path convention');
         if (continuation) {
           assert.ok(!system.includes('Continue the previous conflict-repair conversation'), 'follow-ups must not append continuation instructions');

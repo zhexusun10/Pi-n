@@ -341,7 +341,9 @@ try {
   process.env.PI_N_COMPILER_PATH = join(root, "no-compiler-for-reads");
   process.env.PI_N_PLANNER_RUN_ID = "read-without-impact-context";
   try {
-    assert.deepEqual(await snapshot(), { nodes: [], edges: [] });
+    const emptyRead = await call("read_graph", {});
+    assert.equal(emptyRead.content[0].text, "The graph is currently empty.");
+    assert.deepEqual(emptyRead.details, {});
     const candidate = { originalGoal: "Private original goal: " + "g".repeat(DEFAULT_MAX_BYTES), nodes: [{ id: "new", task: 'Pending work; keep {"name":"literal"} unchanged.' }],
       edges: [{ from: "new", to: "absent", feedback: false }] };
     const candidateBytes = JSON.stringify(candidate);
@@ -368,7 +370,7 @@ try {
       const next = await loadExtensions([join(source, "backend/resources/planner.ts")], root);
       assert.deepEqual(next.errors, []);
       const rebound = await next.extensions[0].tools.get("read_graph")!.definition.execute("resumed", {}, undefined, undefined, context);
-      assert.deepEqual(JSON.parse(rebound.content[0].text), graphReadView(nextCandidate));
+      assert.equal(rebound.content[0].text, "The graph is currently empty.");
     } finally {
       process.env.PI_N_GRAPH_PATH = savedPath;
       process.chdir(repository);
@@ -423,7 +425,8 @@ try {
     const shellRead = await call("bash", { command: `wc -c < ${quoted}` });
     assert.equal(Number(shellRead.content[0].text.trim()), Buffer.byteLength(readFileSync(outputPath)));
     writeFileSync(process.env.PI_N_GRAPH_PATH!, emptyCandidate);
-    assert.deepEqual(await snapshot(), { nodes: [], edges: [] });
+    const emptyRead = await call("read_graph", {});
+    assert.equal(emptyRead.content[0].text, "The graph is currently empty.");
     assert.deepEqual(JSON.parse(readFileSync(outputPath, "utf8")), graphReadView(candidate), "Later graph changes never rewrite a read's overflow snapshot");
     writeFileSync(outputPath, "{}");
     assert.equal(readFileSync(process.env.PI_N_GRAPH_PATH!, "utf8"), emptyCandidate, "Overflow files are never imported as candidates");
@@ -1820,7 +1823,7 @@ fn main() {
     assert.equal(await hooks.get("before_agent_start")![0]({ systemPromptOptions: mergerOptions }), undefined);
     assert.equal(mergerOptions.forceSystemPrompt, undefined);
     const mergerPrompt = buildSystemPrompt(mergerOptions);
-    assert.match(mergerPrompt, /Use project-root-relative paths in Bash commands and project files/);
+    assert.match(mergerPrompt, /Use project-root-relative paths when working with files/);
     assert.doesNotMatch(mergerPrompt, /handoffs|generated configuration/);
   }
   // Exercise the production node adapter with real read/write/edit/bash tools.

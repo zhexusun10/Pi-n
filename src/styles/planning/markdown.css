@@ -459,6 +459,13 @@
   overflow-y: hidden;
 }
 
+/* Use light thumbs against the dark code surface. */
+.markdown-content:not(.thinking-markdown) pre {
+  --scrollbar-thumb: rgba(226, 232, 240, 0.55);
+  --scrollbar-thumb-hover: rgba(226, 232, 240, 0.75);
+  --scrollbar-thumb-active: rgba(226, 232, 240, 0.9);
+}
+
 .markdown-content pre code {
   font-family: var(--font-mono, monospace);
   font-size: 12px;

@@ -483,7 +483,7 @@ export default function piNPlanner(pi: ExtensionAPI) {
     async execute(_id, _parameters, signal) {
       return withFileMutationQueue(graphPath, async () => {
         if (signal?.aborted) throw new Error("Operation aborted");
-        let projected: { nodes: unknown; edges: unknown };
+        let projected: { nodes: unknown[]; edges: unknown[] };
         if (hasBackendRpc) {
           const rpc = await callBackendRpc("read_graph", {}, signal);
           if (signal?.aborted) throw new Error("Operation aborted");
@@ -499,6 +499,9 @@ export default function piNPlanner(pi: ExtensionAPI) {
             ? edges
             : edges.filter(edge => !edge.feedback).map(({ from, to }) => ({ from, to }));
           projected = { nodes, edges: projectedEdges };
+        }
+        if (projected.nodes.length === 0 && projected.edges.length === 0) {
+          return { content: [{ type: "text", text: "The graph is currently empty." }], details: {} };
         }
         const text = JSON.stringify(projected, null, 2);
         const truncation = truncateHead(text);
@@ -786,11 +789,11 @@ export default function piNPlanner(pi: ExtensionAPI) {
         const notes: string[] = [
           ...(visibleRemovals.length
             ? [`Removed ${visibleRemovals.length} incident ${visibleRemovals.length === 1 ? "edge" : "edges"}:`,
-              ...visibleRemovals.map(edge => `${edge.from} → ${edge.to}${edge.feedback ? " (feedback)" : ""}`)]
+            ...visibleRemovals.map(edge => `${edge.from} → ${edge.to}${edge.feedback ? " (feedback)" : ""}`)]
             : []),
           ...(pruned.length
             ? [`Auto-removed ${pruned.length} redundant direct ${pruned.length === 1 ? "dependency" : "dependencies"} (already provided by indirect ${pruned.length === 1 ? "path" : "paths"}):`,
-              ...pruned.map(edge => `${edge.from} → ${edge.to} (via ${edge.path.join(" → ")})`)]
+            ...pruned.map(edge => `${edge.from} → ${edge.to} (via ${edge.path.join(" → ")})`)]
             : []),
         ];
         const singlePrunedEdge = nodes.length === 0 && edges.length === 1 && !edges[0].delete && !edges[0].feedback

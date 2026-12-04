@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.5] - 2026-12-04
+
+### Changed
+
+- Return `The graph is currently empty.` from Planner `read_graph` when the candidate has no nodes or edges, instead of an empty JSON graph.
+- Update the path guidance shared by Graph nodes and the Merger to `Use project-root-relative paths when working with files`.
+- Keep Pi’s default path rule for Graph nodes in Runs with “Isolate parallel node workspaces” turned off.
+- Fade in the Conversation list as a group when switching workspaces.
+
+### Fixed
+
+- Restore a visible horizontal scrollbar in dark Markdown code blocks when long lines overflow.
+- Synchronize conversation scrolling with the reasoning-card expansion so the card does not shift in two stages.
+
 ## [2.1.4] - 2026-12-04
 
 ### Changed
@@ -1645,7 +1659,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.4...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.5...HEAD
+[2.1.5]: https://github.com/zhexusun10/pi-n/compare/v2.1.4...v2.1.5
 [2.1.4]: https://github.com/zhexusun10/pi-n/compare/v2.1.3...v2.1.4
 [2.1.3]: https://github.com/zhexusun10/pi-n/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/zhexusun10/pi-n/compare/v2.1.1...v2.1.2

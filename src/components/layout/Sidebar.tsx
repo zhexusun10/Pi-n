@@ -50,6 +50,11 @@ const LIST_VIEW_VARIANTS = {
   }),
 };
 
+const RUN_LIST_VIEW_VARIANTS = {
+  ...LIST_VIEW_VARIANTS,
+  workspaceEnter: { opacity: 0.55 },
+};
+
 // `.projects-list` separates its cards with a flex `gap`; `.runs-list` spaces
 // them with a card margin instead.
 const PROJECT_LIST_GAP = 4;
@@ -445,7 +450,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   // composer keeps its room. Collapsing remains session-local.
   const [isCollapsed, setIsCollapsed] = useState(startsCollapsed);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
-  const [showArchivedRuns, setShowArchivedRuns] = useState(false);
+  const [archivedRunsWorkspace, setArchivedRunsWorkspace] = useState<string | null>(null);
   const [lastPinColor, setLastPinColor] = useState(() => {
     const stored = readStorageString(STORAGE_KEYS.lastPinColor);
     return isPinDotColor(stored) ? stored : DEFAULT_PIN_DOT_COLOR;
@@ -468,6 +473,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const projectsPlaceholderRef = React.useRef<HTMLDivElement | null>(null);
   const projectsPlaceholderHeightRef = React.useRef<number>(34);
   const activeRepoKey = React.useMemo(() => workspaceKey(activeRepo), [activeRepo]);
+  const showArchivedRuns = archivedRunsWorkspace === activeRepoKey;
 
   const visibleProjects = React.useMemo(
     () => projects.filter((project) => Boolean(project.archived) === showArchivedProjects)
@@ -559,7 +565,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   React.useEffect(() => {
     if (activeRepoKey === lastActiveRepoRef.current) return;
     lastActiveRepoRef.current = activeRepoKey;
-    setShowArchivedRuns(false);
+    setArchivedRunsWorkspace(null);
     setRunContextMenu(null);
   }, [activeRepoKey]);
 
@@ -570,7 +576,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const addedPending = previous && [...nextPending].some(id => !previous.has(id));
     previousPendingRunsRef.current = nextPending;
     if (addedPending) {
-      setShowArchivedRuns(false);
+      setArchivedRunsWorkspace(null);
       setRunContextMenu(null);
       if (runsListRef.current) runsListRef.current.scrollTop = 0;
     }
@@ -586,13 +592,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const toggleArchivedRuns = () => {
     setProjectContextMenu(null);
     setRunContextMenu(null);
-    setShowArchivedRuns((prev) => !prev);
+    setArchivedRunsWorkspace(prev => prev === activeRepoKey ? null : activeRepoKey);
     if (runsListRef.current) runsListRef.current.scrollTop = 0;
   };
 
   const handleNewConversationClick = () => {
     setRunContextMenu(null);
-    setShowArchivedRuns(false);
+    setArchivedRunsWorkspace(null);
     onNewConversation();
   };
 
@@ -800,10 +806,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         placeholderHeight={projectsPlaceholderHeightRef.current}
         isActive={isActive}
         menuOpen={projectContextMenu?.project.path === proj.path}
-        onClick={() => {
-          if (key !== activeRepoKey) setShowArchivedRuns(false);
-          onSelectProject(proj);
-        }}
+        onClick={() => onSelectProject(proj)}
         onPointerDown={(event) => {
           if (!onReorderProjects) return;
           projectDrag.startDrag(event, index, { minIndex: 0, maxIndex: visibleProjects.length - 1 });
@@ -821,21 +824,19 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   });
 
   const prevRunsState = previousRunsStateRef.current;
+  const isWorkspaceSwitch = prevRunsState.activeRepo !== activeRepoKey;
+  const fadeWorkspaceSwitch = isWorkspaceSwitch && prevRunsState.wasReady && visibleRuns.length > 0;
   const isRunViewSwitch = prevRunsState.showArchived !== showArchivedRuns;
   const runCards = visibleRuns.map((id, index) => {
     const cardKey = runCardKeys[id] ?? id;
     const isRestored = restoredRunKeys.has(cardKey);
-    const isNewRun = isReady && !isRunViewSwitch && !isRestored &&
-      (prevRunsState.activeRepo !== activeRepoKey || !prevRunsState.wasReady || !prevRunsState.keys.has(cardKey));
+    const isNewRun = isReady && !isWorkspaceSwitch && !isRunViewSwitch && !isRestored &&
+      (!prevRunsState.wasReady || !prevRunsState.keys.has(cardKey));
     let entranceMode: CardEntranceMode = "none";
     if (!reduceMotion && isNewRun) {
-      if (prevRunsState.wasReady && prevRunsState.activeRepo === activeRepoKey) {
-        if (prevRunsState.keys.size > 0) entranceMode = "fade-delayed";
-        else if (visibleRuns.length === 1) entranceMode = "fade";
-        else entranceMode = "stagger";
-      } else {
-        entranceMode = "stagger";
-      }
+      if (prevRunsState.wasReady && prevRunsState.keys.size > 0) entranceMode = "fade-delayed";
+      else if (prevRunsState.wasReady && visibleRuns.length === 1) entranceMode = "fade";
+      else entranceMode = "stagger";
     }
     const indicator = runIndicators[id];
     const isThisRunActive = Boolean(indicator?.working);
@@ -936,7 +937,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     <>
       {reduceMotion
         ? runCards
-        : <AnimatePresence key={activeRepoKey}>{runCards}</AnimatePresence>}
+        : <AnimatePresence>{runCards}</AnimatePresence>}
       {visibleRuns.length === 0 && (
         <div className="run-placeholder">
           <span>{showArchivedRuns ? t("暂无已归档对话") : t("暂无对话记录")}</span>
@@ -1096,13 +1097,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         ) : reduceMotion ? (
           <div className="runs-list-view">{runsListContent}</div>
         ) : (
-          <AnimatePresence mode="wait" initial={false} custom={runsViewDirection}>
+          <AnimatePresence key={activeRepoKey} mode="wait" initial={fadeWorkspaceSwitch} custom={runsViewDirection}>
             <motion.div
               key={runsViewKey}
               className="runs-list-view"
               custom={runsViewDirection}
-              variants={LIST_VIEW_VARIANTS}
-              initial="enter"
+              variants={RUN_LIST_VIEW_VARIANTS}
+              initial={fadeWorkspaceSwitch ? "workspaceEnter" : "enter"}
               animate="center"
               exit="exit"
             >
@@ -1157,7 +1158,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               setProjectContextMenu(null);
               if (isMenuProjectArchived) onUnarchiveProject(project);
               else {
-                if (workspaceKey(project.path) === activeRepoKey) setShowArchivedRuns(false);
+                if (workspaceKey(project.path) === activeRepoKey) setArchivedRunsWorkspace(null);
                 onArchiveProject(project);
               }
             }}

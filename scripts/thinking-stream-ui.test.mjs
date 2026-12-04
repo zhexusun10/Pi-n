@@ -104,6 +104,51 @@ test("expanding a thinking card while following keeps the conversation at the bo
   } finally { await context.close(); }
 });
 
+test("thinking card reveal scrolls with the expansion from the first visible growth", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("latestScroll&layout=thinking-card", undefined, "no-preference", false);
+  try {
+    await page.evaluate(() => window.audit.appendToolEvents([
+      { type: "message_end", message: { role: "assistant", content: [
+        { type: "thinking", thinking: Array.from({ length: 6 }, (_, i) => `Reasoning line ${i + 1}`).join("\n\n") },
+      ] } },
+      ...Array.from({ length: 12 }, (_, i) => ({ type: "message_end", message: { role: "assistant", content: [
+        { type: "text", text: `REPLY_AFTER_REASONING_${i}` },
+      ] } })),
+    ]));
+    const card = page.locator(".thinking-card").last();
+    await page.getByText("REPLY_AFTER_REASONING_11", { exact: true }).waitFor();
+    await card.evaluate(el => {
+      const scroll = el.closest(".initial-query-scroll");
+      const composer = scroll.parentElement.querySelector(".pane-bottom-chat");
+      scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+      scroll.scrollTop += el.getBoundingClientRect().bottom - (composer.getBoundingClientRect().top - 110);
+    });
+    const geometry = () => card.evaluate(el => {
+      const scroll = el.closest(".initial-query-scroll");
+      return { scrollTop: scroll.scrollTop, height: el.getBoundingClientRect().height,
+        bottom: el.getBoundingClientRect().bottom, composerTop: scroll.parentElement.querySelector(".pane-bottom-chat").getBoundingClientRect().top };
+    });
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    const start = await geometry();
+    await card.locator(".thinking-card-header").evaluate(header => header.click());
+    const frames = [];
+    for (let i = 0; i < 18; i++) {
+      await page.clock.runFor(16);
+      frames.push(await geometry());
+    }
+    await page.clock.runFor(200);
+    const end = await geometry();
+    const early = frames.find(frame => frame.height - start.height > 20);
+    assert.ok(end.scrollTop - start.scrollTop > 30 && end.bottom <= end.composerTop - 10,
+      `the opened card should be revealed above the composer: ${JSON.stringify({ start, end })}`);
+    assert.ok(early && early.scrollTop > start.scrollTop + 4,
+      `scrolling should start with the card's visible expansion: ${JSON.stringify({ start, early })}`);
+    assert.ok(Math.abs(frames.at(-1).scrollTop - end.scrollTop) <= 1, "scrolling ends with the card animation");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 for (const [view, motion] of [["serial", "reduce"], ["node", "no-preference"], ["planner", "reduce"]]) {
     test(`${view} completed reasoning opens at its newest line while following (${motion})`, { timeout: 30_000 }, async () => {
       const name = view === "planner" ? "plannerRoute&longThinking=1" : `latestScroll&layout=thinking-card&view=${view}`;

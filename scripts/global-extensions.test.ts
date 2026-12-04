@@ -170,7 +170,7 @@ test('mandatory workspace policy reuses native ESM code but binds fresh tools an
 test('execution path guidance directly follows existing prompts without a blank line', async () => {
   const keys = ['PI_N_MODE', 'PI_N_EXECUTION_KIND', 'PI_N_ORIGINAL_ROOT', 'PI_N_SOURCE_ALIAS', 'PI_N_FEEDBACK_SOURCE'];
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
-  const guideline = 'Use project-root-relative paths in Bash commands and project files.';
+  const guideline = 'Use project-root-relative paths when working with files';
   try {
     for (const role of ['node', 'merger', 'planner']) {
       for (const kind of ['source', 'graph']) {
@@ -219,24 +219,29 @@ test('execution path guidance directly follows existing prompts without a blank 
   }
 });
 
-test('graph node removes the concise rule and replaces the default rule in model requests without changing other roles or stored messages', async () => {
-  const keys = ['PI_N_MODE', 'PI_N_EXECUTION_KIND', 'PI_N_ORIGINAL_ROOT', 'PI_N_SOURCE_ALIAS', 'PI_N_PREVIOUS_AGENT_ENVIRONMENT_HINTS'];
+test('graph node replaces the default path rule only with workspace isolation enabled', async () => {
+  const keys = ['PI_N_MODE', 'PI_N_EXECUTION_KIND', 'PI_N_AGENT_KIND', 'PI_N_ISOLATE_PARALLEL_NODES', 'PI_N_ORIGINAL_ROOT', 'PI_N_SOURCE_ALIAS', 'PI_N_PREVIOUS_AGENT_ENVIRONMENT_HINTS'];
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   const oldRule = '- Show file paths clearly when working with files';
   const conciseRule = '- Be concise in your responses';
-  const newRule = '- Use project-root-relative paths in Bash commands and project files.';
+  const newRule = '- Use project-root-relative paths when working with files';
   try {
     delete process.env.PI_N_PREVIOUS_AGENT_ENVIRONMENT_HINTS;
-    for (const [role, kind] of [['node', 'graph'], ['node', 'source'], ['planner', 'graph'], ['merger', 'graph']]) {
-      Object.assign(process.env, { PI_N_MODE: role, PI_N_EXECUTION_KIND: kind,
-        PI_N_ORIGINAL_ROOT: process.cwd(), PI_N_SOURCE_ALIAS: process.cwd() });
+    for (const [role, kind, agentKind, isolate] of [
+      ['node', 'graph', 'node', 'true'], ['node', 'source', 'node', 'true'],
+      ['node', 'graph', 'node', 'false'], ['node', 'source', 'node', 'false'],
+      ['node', 'source', 'serial', 'true'], ['planner', 'graph', '', 'true'], ['merger', 'graph', '', 'true'],
+    ]) {
+      Object.assign(process.env, { PI_N_MODE: role, PI_N_EXECUTION_KIND: kind, PI_N_AGENT_KIND: agentKind,
+        PI_N_ISOLATE_PARALLEL_NODES: isolate, PI_N_ORIGINAL_ROOT: process.cwd(), PI_N_SOURCE_ALIAS: process.cwd() });
       const hooks = new Map<string, any>();
       workspacePolicy({ registerTool() {}, on(name: string, handler: any) { hooks.set(name, handler); } } as any);
       const hook = hooks.get('context_with_system');
-      if (role !== 'node' || kind !== 'graph') {
-        assert.equal(hook, undefined, `${role}/${kind} must not replace rules`);
+      if (role !== 'node' || agentKind !== 'node') {
+        assert.equal(hook, undefined, `${role}/${agentKind} must not replace rules`);
         continue;
       }
+      const replacesPath = isolate === 'true';
       const options = { appendSystemPrompt: '', forceSystemPrompt: undefined };
       await hooks.get('before_agent_start')({ systemPromptOptions: options });
       assert.equal(options.appendSystemPrompt, '', 'default graph node does not create an addendum');
@@ -252,12 +257,13 @@ test('graph node removes the concise rule and replaces the default rule in model
       const snapshot = structuredClone(messages);
       const result = await hook({ messages });
       assert.deepEqual(messages, snapshot, 'request projection must not mutate stored messages');
-      assert.ok(result.messages[0].sections.rules.includes(newRule));
-      assert.ok(!result.messages[0].sections.rules.includes(oldRule));
+      assert.equal(result.messages[0].sections.rules.includes(newRule), replacesPath);
+      assert.equal(result.messages[0].sections.rules.includes(oldRule), !replacesPath);
       assert.ok(!result.messages[0].sections.rules.includes(conciseRule));
       assert.ok(result.messages[0].sections.project_context.includes(oldRule));
       assert.strictEqual(result.messages[1], messages[1]);
-      assert.ok(result.messages[2].sections.rules.includes(newRule));
+      assert.equal(result.messages[2].sections.rules.includes(newRule), replacesPath);
+      assert.equal(result.messages[2].sections.rules.includes(oldRule), !replacesPath);
       assert.ok(!result.messages[2].sections.rules.includes(conciseRule));
       assert.equal(result.messages[2].sections.obsolete, null);
       assert.strictEqual(result.messages[3], messages[3]);
@@ -267,6 +273,13 @@ test('graph node removes the concise rule and replaces the default rule in model
       await hooks.get('before_agent_start')({ systemPromptOptions: hinted });
       assert.equal(hinted.appendSystemPrompt, 'Existing user addendum.\nprevious agent environment hint');
       delete process.env.PI_N_PREVIOUS_AGENT_ENVIRONMENT_HINTS;
+      const custom = { customPrompt: 'Custom prompt.', appendSystemPrompt: 'Existing addendum.' };
+      const forced = { forceSystemPrompt: 'Forced prompt.' };
+      await hooks.get('before_agent_start')({ systemPromptOptions: custom });
+      await hooks.get('before_agent_start')({ systemPromptOptions: forced });
+      const addendum = replacesPath ? `\n${newRule.slice(2)}` : '';
+      assert.equal(custom.appendSystemPrompt, `Existing addendum.${addendum}`);
+      assert.equal(forced.forceSystemPrompt, `Forced prompt.${addendum}`);
     }
   } finally {
     for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
@@ -313,30 +326,31 @@ test('feedback protocol is a per-turn system rule, scoped to the feedback source
   }
 });
 
-test('extension-supplied rules retain graph path guidance and the feedback protocol', async () => {
-  const keys = ['PI_N_MODE', 'PI_N_EXECUTION_KIND', 'PI_N_ORIGINAL_ROOT', 'PI_N_SOURCE_ALIAS', 'PI_N_FEEDBACK_SOURCE'];
+test('extension-supplied rules follow workspace isolation and retain the feedback protocol', async () => {
+  const keys = ['PI_N_MODE', 'PI_N_EXECUTION_KIND', 'PI_N_ISOLATE_PARALLEL_NODES', 'PI_N_ORIGINAL_ROOT', 'PI_N_SOURCE_ALIAS', 'PI_N_FEEDBACK_SOURCE'];
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
-  const pathRule = '- Use project-root-relative paths in Bash commands and project files.';
+  const pathRule = '- Use project-root-relative paths when working with files';
   const oldPathRule = '- Show file paths clearly when working with files';
   const feedbackRule = 'End your response with exactly one standalone final line:';
   try {
     Object.assign(process.env, { PI_N_MODE: 'node', PI_N_EXECUTION_KIND: 'graph',
       PI_N_ORIGINAL_ROOT: process.cwd(), PI_N_SOURCE_ALIAS: process.cwd() });
-    for (const [existing, feedback] of [
-      ['- Extension rule', 'true'],
-      [`- Extension rule\n${oldPathRule}`, 'true'],
-      [`- Extension rule\n${pathRule}`, 'true'],
-      ['- Extension rule', 'false'],
+    for (const [existing, feedback, isolate] of [
+      ['- Extension rule', 'true', 'true'],
+      [`- Extension rule\n${oldPathRule}`, 'true', 'true'],
+      [`- Extension rule\n${pathRule}`, 'true', 'true'],
+      ['- Extension rule', 'false', 'true'],
+      [`- Extension rule\n${oldPathRule}`, 'true', 'false'],
     ]) {
-      process.env.PI_N_FEEDBACK_SOURCE = feedback;
+      Object.assign(process.env, { PI_N_FEEDBACK_SOURCE: feedback, PI_N_ISOLATE_PARALLEL_NODES: isolate });
       const hooks = new Map<string, any>();
       workspacePolicy({ registerTool() {}, on(name: string, handler: any) { hooks.set(name, handler); } } as any);
       const options = normalizeBuildSystemPromptOptions({ cwd: process.cwd(), sections: { rules: existing } });
       await hooks.get('before_agent_start')({ systemPromptOptions: options });
       const state = buildSystemPromptState(options);
       assert.ok(state.sections!.rules.includes('- Extension rule'));
-      assert.equal(state.sections!.rules.split(pathRule).length - 1, 1);
-      assert.ok(!state.sections!.rules.includes(oldPathRule));
+      assert.equal(state.sections!.rules.split(pathRule).length - 1, isolate === 'true' ? 1 : 0);
+      assert.equal(state.sections!.rules.includes(oldPathRule), isolate === 'false');
       assert.equal(state.sections!.rules.includes(feedbackRule), feedback === 'true');
       assert.ok(!state.sections?.addendum?.includes(feedbackRule));
       assert.ok(!state.sections?.addendum?.includes(pathRule));

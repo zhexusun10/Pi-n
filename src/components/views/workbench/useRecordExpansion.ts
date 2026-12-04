@@ -104,6 +104,8 @@ export function useRecordExpansion({
         finishResize();
       }, CARDS_TRANSITION_MAX_DURATION_MS + 40);
     } else if (expanded && card) {
+      let previousThinkingHeight = !followOutput && card.classList.contains("thinking-card")
+        ? card.getBoundingClientRect().height : undefined;
       const reveal = () => {
         const scroll = chatScrollRef.current;
         if (!scroll || !scroll.contains(card)) return;
@@ -125,6 +127,8 @@ export function useRecordExpansion({
         const header = card.querySelector<HTMLElement>("[aria-expanded]") ?? card;
         const headerBounds = header.getBoundingClientRect();
         const cardBounds = card.getBoundingClientRect();
+        const previousHeight = previousThinkingHeight;
+        if (previousHeight !== undefined) previousThinkingHeight = cardBounds.height;
         // Check the full target height first so a card that will end up taller
         // than the viewport never scrolls partway while it briefly looks short
         // enough. Once we know the full card fits, reveal against the live
@@ -148,10 +152,17 @@ export function useRecordExpansion({
           cardBounds,
           viewport.top, viewport.bottom,
         );
-        if (liveDelta > 0.5) {
-          const step = scrollPixelStep();
+        const step = scrollPixelStep();
+        let delta = liveDelta > 0.5 ? Math.ceil(liveDelta / step) * step : 0;
+        if (previousHeight !== undefined && targetHeight > previousHeight && cardBounds.height > previousHeight) {
+          // Scroll by each frame's share of the remaining distance. Waiting
+          // for the body to reach the composer starts scrolling mid-reveal.
+          const growthShare = (cardBounds.height - previousHeight) / (targetHeight - previousHeight);
+          delta = Math.max(delta, Math.round(targetDelta * growthShare / step) * step);
+        }
+        if (delta > 0) {
           const prevTop = scroll.scrollTop;
-          scroll.scrollTop += Math.ceil(liveDelta / step) * step;
+          scroll.scrollTop += delta;
           lastScrollTopRef.current = scroll.scrollTop;
           prevScrollHeightRef.current = scroll.scrollHeight;
           if (scroll.scrollTop !== prevTop) {
