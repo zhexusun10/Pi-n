@@ -748,11 +748,8 @@
 }
 
 .image-preview-close-btn:focus-visible {
-  outline: none;
-}
-
-.image-preview-close-btn:focus-visible svg {
-  stroke-width: 3;
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .image-preview-nav-btn {

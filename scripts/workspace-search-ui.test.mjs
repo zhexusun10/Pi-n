@@ -296,8 +296,18 @@ test("Cmd+G / Ctrl+G toggles minimalist search, flushes Enter during debounce, a
     await page.keyboard.press("Escape");
     await modal.waitFor({ state: "detached" });
 
-    // Reopen via sidebar button and search
-    await page.getByRole("button", { name: "Search workspace conversations (⌘G / Ctrl+G)" }).click();
+    // The search shortcut is revealed beside Archive when hovering the Conversation row.
+    const searchButton = page.getByRole("button", { name: "Search workspace conversations (⌘G / Ctrl+G)" });
+    const archiveButton = page.getByRole("button", { name: "View archived conversations" });
+    const searchBox = await searchButton.boundingBox();
+    const archiveBox = await archiveButton.boundingBox();
+    const gap = searchBox.x - (archiveBox.x + archiveBox.width);
+    assert.ok(gap >= 0 && gap <= 4);
+    const openFromSidebar = async () => {
+      await page.locator(".runs-label .sidebar-section-title").hover();
+      await searchButton.click();
+    };
+    await openFromSidebar();
     await modal.waitFor();
     await input.fill("index");
     await options.nth(1).waitFor();
@@ -360,8 +370,7 @@ test("Cmd+G / Ctrl+G toggles minimalist search, flushes Enter during debounce, a
     await page.locator('[data-run-id="run-search-1"].chosen').waitFor();
     // Enter on the default (first) result navigates without focusing the whole
     // workbench, even briefly during dialog exit, or returning to the search icon.
-    const searchButton = page.getByRole("button", { name: "Search workspace conversations (⌘G / Ctrl+G)" });
-    await searchButton.click();
+    await openFromSidebar();
     await input.fill("index");
     await options.first().waitFor();
     await page.evaluate(() => {
@@ -376,18 +385,18 @@ test("Cmd+G / Ctrl+G toggles minimalist search, flushes Enter during debounce, a
     assert.equal(await page.evaluate(() => window.workbenchFocused), false);
     assert.equal(await searchButton.evaluate(button => button === document.activeElement), false);
 
-    await searchButton.click();
+    await openFromSidebar();
     await input.press("Escape");
     await modal.waitFor({ state: "detached" });
     assert.ok(await searchButton.evaluate(button => button === document.activeElement));
 
     // Reopening Search while its post-Enter exit animation is still running
     // must reset opener restoration so a subsequent Escape returns focus.
-    await searchButton.click();
+    await openFromSidebar();
     await input.fill("index");
     await options.first().waitFor();
     await input.press("Enter");
-    await searchButton.click();
+    await openFromSidebar();
     await modal.waitFor({ state: "visible" });
     await input.press("Escape");
     await modal.waitFor({ state: "detached" });

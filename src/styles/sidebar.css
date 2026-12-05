@@ -1,7 +1,7 @@
 /* 侧边栏 (悬浮圆角卡片模式) */
 .sidebar {
-  /* Grow from 269px at 1200px to 310px at 1440px. */
-  --sidebar-width: clamp(269px, calc(17.0833333vw + 64px), 310px);
+  /* Keep the base sizing curve and add up to 8px on wider windows. */
+  --sidebar-width: calc(clamp(269px, 17.0833333vw + 64px, 310px) + clamp(0px, 4vw - 42px, 8px));
   --sidebar-content-width: calc(var(--sidebar-width) - 30px);
   --sidebar-scrollbar-offset: var(--scrollbar-size, 10px);
   --sidebar-anim-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -96,10 +96,11 @@
     transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
 }
 
-.sidebar .nav-section>span {
-  display: inline-block;
-  max-width: 160px;
-  overflow: hidden;
+.sidebar .sidebar-section-heading {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 220px;
   white-space: nowrap;
   opacity: 1;
   visibility: visible;
@@ -111,26 +112,22 @@
     transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
 }
 
-.sidebar .projects-list {
+.sidebar :is(.projects-list, .runs-list) {
+  --sidebar-list-fade:
+    opacity var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
+    visibility var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
+    transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
   opacity: 1;
   visibility: visible;
   transform: none;
-  transition:
-    opacity var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
-    visibility var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
-    max-height var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    margin-bottom var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
+  transition: var(--sidebar-list-fade);
 }
 
-.sidebar .runs-list {
-  opacity: 1;
-  visibility: visible;
-  transform: none;
+.sidebar .projects-list {
   transition:
-    opacity var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
-    visibility var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
-    transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
+    var(--sidebar-list-fade),
+    max-height var(--sidebar-width-duration) var(--sidebar-anim-ease),
+    margin-bottom var(--sidebar-width-duration) var(--sidebar-anim-ease);
 }
 
 .sidebar .sidebar-bottom-btn>span {
@@ -176,7 +173,7 @@
 }
 
 .sidebar-toggle-btn:hover {
-  background: var(--bg-surface-hover);
+  background: var(--sidebar-hover-bg);
   color: var(--text-primary);
 }
 
@@ -206,8 +203,9 @@
     transform 0.15s var(--sidebar-anim-ease);
 }
 
-.sidebar.is-collapsed .nav-section>span {
+.sidebar.is-collapsed .sidebar-section-heading {
   max-width: 0;
+  overflow: hidden;
   opacity: 0;
   visibility: hidden;
   transform: translateX(-8px);
@@ -281,6 +279,11 @@
   height: 32px;
 }
 
+.sidebar.is-collapsed .sidebar-section-main {
+  flex: none;
+  padding: 0;
+}
+
 .sidebar.is-collapsed .sidebar-bottom {
   display: flex;
   justify-content: center;
@@ -290,27 +293,7 @@
 }
 
 .sidebar.is-collapsed .section-actions {
-  gap: 0;
-}
-
-.sidebar.is-collapsed .sidebar-archive-btn {
-  width: 0;
-  max-width: 0;
-  min-width: 0;
-  opacity: 0;
-  visibility: hidden;
-  padding: 0;
-  margin: 0;
-  border-width: 0;
-  pointer-events: none;
-  overflow: hidden;
-  transform: translateX(-8px);
-  transition:
-    opacity 0.15s var(--sidebar-anim-ease),
-    visibility 0.15s var(--sidebar-anim-ease),
-    width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    max-width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    transform 0.15s var(--sidebar-anim-ease);
+  display: none;
 }
 
 .sidebar.is-collapsed .icon-tiny-btn,
@@ -366,8 +349,11 @@
   .sidebar,
   .sidebar .brand,
   .sidebar .nav-section,
-  .sidebar .nav-section>span,
+  .sidebar .sidebar-section-heading,
+  .sidebar .section-actions,
   .sidebar .sidebar-archive-btn,
+  .sidebar .sidebar-list-toggle svg,
+  .sidebar .sidebar-list-disclosure,
   .sidebar .projects-list,
   .sidebar .runs-list,
   .sidebar .sidebar-bottom,
@@ -427,6 +413,76 @@
   margin-bottom: 8px;
 }
 
+.sidebar-section-main {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  padding-inline-start: 4px;
+}
+
+.sidebar-section-title {
+  line-height: 1.2;
+  padding-inline-end: 4px;
+}
+
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+@media (hover: hover) {
+  /* The permanent Add button is outside this hover target. */
+  .sidebar-section-heading > .section-actions {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+  }
+
+  /* Pointer clicks can leave focus on Archive after the mouse moves away. */
+  .sidebar-section-main:hover .section-actions,
+  .sidebar-section-heading:is(:has(:focus-visible), .is-folded) > .section-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.sidebar-list-toggle svg {
+  transition: transform var(--sidebar-content-duration) var(--sidebar-anim-ease);
+}
+
+.sidebar-list-toggle[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
+/* Animate the height of the scroll viewport, not the full card list. */
+.sidebar-list-disclosure {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  transition: grid-template-rows var(--sidebar-width-duration) var(--sidebar-anim-ease);
+}
+
+/* Reserve the remaining room without adding empty space to the animation. */
+.runs-list-slot {
+  flex: 1;
+  min-height: 0;
+  container-type: size;
+}
+
+.sidebar-list-disclosure.is-folded {
+  grid-template-rows: minmax(0, 0fr);
+}
+
+.sidebar .sidebar-list-disclosure.is-folded > :is(.projects-list, .runs-list) {
+  opacity: 0;
+  visibility: hidden;
+  margin-bottom: 0;
+  overflow-y: hidden;
+}
+
 .projects-list {
   /* Keep the viewport aligned to whole cards, including the gaps between them.
      Reserve room for the conversation and pinned footer in short windows. */
@@ -484,7 +540,7 @@
 }
 
 .project-workspace-item:hover {
-  background: var(--bg-surface-hover);
+  background: var(--sidebar-hover-bg);
   border-color: var(--border-default);
 }
 

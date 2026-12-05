@@ -28,7 +28,6 @@ import {
 } from "./rowGeometry";
 
 export {
-  CARDS_TRANSITION_DURATION_MS,
   CARDS_TRANSITION_MAX_DURATION_MS,
   type CardsTransitionPhase,
   type PendingTransitionRow,
@@ -561,7 +560,7 @@ export function beginCardsTransitionAnchor(
   }
   if (scroller) {
     // User scroll/touch/pointer interrupts only the scroll anchor so the user
-    // immediately regains scroll control while the 260ms row transition still
+    // immediately regains scroll control while the row transition still
     // finishes cleanly instead of freezing half-open until the fallback timer.
     if (carriedRoom) scroller.style.setProperty(TAIL_ROOM, `${carriedRoom}px`);
     const cancel = (event: Event) => {

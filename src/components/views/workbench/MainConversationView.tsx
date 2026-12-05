@@ -21,7 +21,6 @@ import { markUserTurnPresented } from "../../../services/messageAnimations";
 import type { ComposerDrafts, RecalledMessage } from "../../../services/composerDrafts";
 import type { ConversationExecution } from "../../../services/conversationBranch";
 import { inlineSteerKey, nodeInstructionText, type InlineSteerAttachment, type LiveSteerMarker } from "../../../lib/pendingSteers";
-import { NodeErrorPanel } from "./ExecutionRecord";
 import { WorkspaceDetailsPanel } from "./WorkspaceDetailsPanel";
 import { PlannerSessionDetails } from "./PlannerSessionDetails";
 import { ExecutionOverview } from "./ExecutionOverview";
@@ -444,12 +443,6 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                 </div>
               )}
             </WorkspaceDetailsPanel>
-
-            {serialNodeState?.error && serialNodeState.status !== "paused" && (
-              <div ref={planningFailure ? undefined : failureNoticeRef}>
-                <NodeErrorPanel error={serialNodeState.error} />
-              </div>
-            )}
           </div>
         ) : (
           <>

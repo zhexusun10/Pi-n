@@ -26,7 +26,6 @@ import { TranscriptErrorCard } from "./TranscriptErrorCard";
 import { TranscriptNoticeCard } from "./TranscriptNoticeCard";
 import { noticeGapTarget } from "./activity-summary/rowGeometry";
 import {
-  CARDS_TRANSITION_DURATION_MS,
   CARDS_TRANSITION_MAX_DURATION_MS,
   LIVE_EXPAND_PREFETCH_WAIT_MS,
   beginCardsTransitionAnchor,
@@ -43,7 +42,6 @@ import {
 } from "./activity-summary/transitionCoordinator";
 
 export {
-  CARDS_TRANSITION_DURATION_MS,
   CARDS_TRANSITION_MAX_DURATION_MS,
   LIVE_EXPAND_PREFETCH_WAIT_MS,
   beginCardsTransitionAnchor,
@@ -56,6 +54,8 @@ export {
   syncCardsTransitionAnchorScroll,
   type CardsTransitionPhase,
 };
+
+export const SUMMARY_DISCLOSURE_DURATION_MS = 260;
 
 interface ActivitySummaryRowProps {
   item: TranscriptItem;
@@ -128,29 +128,29 @@ export function NoticeTransitionRow({ transitionPhase = "idle", ...props }: Reac
 function renderSummaryIcon(icon: ActivitySummaryIcon) {
   switch (icon) {
     case "folder":
-      return <Folder size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <Folder size={14} className="activity-summary-icon" />;
     case "search":
-      return <Search size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <Search size={14} className="activity-summary-icon" />;
     case "read":
-      return <FileText size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <FileText size={14} className="activity-summary-icon" />;
     case "write":
-      return <FileCode size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <FileCode size={14} className="activity-summary-icon" />;
     case "edit":
-      return <FileEdit size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <FileEdit size={14} className="activity-summary-icon" />;
     case "terminal":
-      return <SquareTerminal size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <SquareTerminal size={14} className="activity-summary-icon" />;
     case "web":
-      return <Globe size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <Globe size={14} className="activity-summary-icon" />;
     case "graph":
-      return <Network size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <Network size={14} className="activity-summary-icon" />;
     case "compaction":
-      return <Layers size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <Layers size={14} className="activity-summary-icon" />;
     case "error":
-      return <AlertCircle size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <AlertCircle size={14} className="activity-summary-icon" />;
     case "thinking":
-      return <Sparkles size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <Sparkles size={14} className="activity-summary-icon" />;
     default:
-      return <Wrench size={14} strokeWidth={1.85} className="activity-summary-icon" />;
+      return <Wrench size={14} className="activity-summary-icon" />;
   }
 }
 
@@ -417,7 +417,7 @@ export const ActivitySummaryRow: React.FC<ActivitySummaryRowProps> = memo(({
           <div ref={bodyInnerRef} style={{ width: "100%", minWidth: 0, flexShrink: 0 }}>
             <CollapsibleCardBody
               expanded={isGlobalTransition ? true : isExpanded}
-              durationMs={isGlobalTransition || wasGlobalTransition ? 0 : CARDS_TRANSITION_DURATION_MS}
+              durationMs={isGlobalTransition || wasGlobalTransition ? 0 : SUMMARY_DISCLOSURE_DURATION_MS}
               clampToViewport={true}
             >
               {renderCards}

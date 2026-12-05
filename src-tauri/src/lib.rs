@@ -15,6 +15,8 @@ pub mod runtime_lock;
 pub mod sidecar;
 #[cfg(desktop)]
 pub mod terminal;
+#[cfg(target_os = "windows")]
+mod windows_backdrop;
 pub mod windows_dialog;
 
 use managed_git::{
@@ -1937,6 +1939,7 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") {
                     disable_windows_browser_accelerators(&window);
                     set_windows_corner_preference(&window);
+                    windows_backdrop::configure_mica(&window);
                     windows_dialog::install_webview_dialog_centering(&window);
                 }
                 match setup_windows_tray(app) {

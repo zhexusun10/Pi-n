@@ -1,50 +1,12 @@
-import { t, localizeError } from "../../../i18n";
-import React, { useRef, useState, useEffect, useCallback, useMemo } from "react";
-import { Execution } from "../../../types";
-import { copyTextToClipboard } from "../../../services/externalLink";
+import { t } from "../../../i18n";
+import type { MouseEventHandler } from "react";
+import type { Execution } from "../../../types";
 import { ExecutionTiming } from "../../ExecutionTiming";
-
-/** Node failures can carry multi-line backend/stderr detail; keep it readable
- * and copyable instead of collapsing it into a single opaque line. */
-export function NodeErrorPanel({ error }: { error: string }) {
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
-  const detail = useMemo(() => localizeError(error), [error]);
-  const copy = useCallback(() => {
-    void copyTextToClipboard(detail).then((ok) => {
-      if (!ok || !mountedRef.current) return;
-      setCopied(true);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current) setCopied(false);
-      }, 1500);
-    }).catch(() => {});
-  }, [detail]);
-  return (
-    <div className="node-error" style={{ marginTop: 12 }}>
-      <div className="node-error-head">
-        <span>{t("执行失败")}</span>
-        <button type="button" className="node-error-copy" onClick={copy}>
-          {copied ? t("已复制") : t("复制错误")}
-        </button>
-      </div>
-      <pre className="node-error-detail">{detail}</pre>
-    </div>
-  );
-}
 
 export function ExecutionRecordHeader({ execution, expanded, onToggle, placeholder = false }: {
   execution: Execution;
   expanded: boolean;
-  onToggle?: React.MouseEventHandler<HTMLButtonElement>;
+  onToggle?: MouseEventHandler<HTMLButtonElement>;
   placeholder?: boolean;
 }) {
   return <button

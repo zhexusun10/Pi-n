@@ -2,7 +2,7 @@ import { formatManagedAttachmentDisplayLabel } from "../../utils/attachmentPath"
 import { t } from "../../i18n";
 import React, { useState } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
-import { Plus, Settings2, Trash2, Copy, PanelLeftClose, PanelLeftOpen, Loader2, Inbox, RotateCcw, Search, Pin, PinOff, Check } from "lucide-react";
+import { Plus, Settings2, Trash2, Copy, PanelLeftClose, PanelLeftOpen, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
 import { DEFAULT_PIN_DOT_COLOR, isPinDotColor, PIN_DOT_COLORS, type PinDotColor, type ProjectItem } from "../../types";
 import { readStorageString, STORAGE_KEYS, writeStorageString } from "../../services/appStorage";
 import type { RunIndicator } from "../../services/runIndicators";
@@ -14,6 +14,11 @@ import { ContextMenu, ContextMenuSubmenu, contextMenuAnchor, type ContextMenuAnc
 import { PiBrandMark } from "../ui/PiBrandMark";
 
 export { normalizeWorkspacePath } from "../../services/workspaceConversations";
+
+const ArchiveDrawer = createLucideIcon("ArchiveDrawer", [
+  ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2", key: "drawer" }],
+  ["path", { d: "M10 10h4", key: "handle" }],
+]);
 
 // Match the previous CSS entrance while giving cards a real exit, so removing a
 // workspace or conversation fades out before the list closes the gap.
@@ -411,6 +416,44 @@ interface SidebarProps {
   loadingRunId?: string | null;
 }
 
+function SidebarSectionHeader({
+  title, className, railCollapsed, folded, listId, toggleLabel, onToggle, children, addAction,
+}: {
+  title: string;
+  className: string;
+  railCollapsed: boolean;
+  folded: boolean;
+  listId: string;
+  toggleLabel: string;
+  onToggle: () => void;
+  children: React.ReactNode;
+  addAction: React.ReactNode;
+}) {
+  return (
+    <div className={`nav-section ${className}`}>
+      <div className="sidebar-section-main" inert={railCollapsed}>
+        <div className={`sidebar-section-heading${folded ? " is-folded" : ""}`}>
+          <span className="sidebar-section-title">{title}</span>
+          <div className="section-actions">
+            <button
+              type="button"
+              className="sidebar-list-toggle icon-tiny-btn"
+              aria-label={toggleLabel}
+              aria-expanded={!folded}
+              aria-controls={listId}
+              onClick={onToggle}
+            >
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>
+            {!folded && children}
+          </div>
+        </div>
+      </div>
+      {addAction}
+    </div>
+  );
+}
+
 export const Sidebar: React.FC<SidebarProps> = React.memo(({
   projects,
   activeRepo,
@@ -449,6 +492,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   // Wide launches start expanded; narrow windows start with the rail so the
   // composer keeps its room. Collapsing remains session-local.
   const [isCollapsed, setIsCollapsed] = useState(startsCollapsed);
+  const [projectsCollapsed, setProjectsCollapsed] = useState(false);
+  const [runsCollapsed, setRunsCollapsed] = useState(false);
+  const projectsListId = React.useId();
+  const runsListId = React.useId();
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [archivedRunsWorkspace, setArchivedRunsWorkspace] = useState<string | null>(null);
   const [lastPinColor, setLastPinColor] = useState(() => {
@@ -557,6 +604,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   React.useEffect(() => {
     if (openedProjectSeq === lastOpenedProjectSeqRef.current) return;
     lastOpenedProjectSeqRef.current = openedProjectSeq;
+    setProjectsCollapsed(false);
     setShowArchivedProjects(false);
     setProjectContextMenu(null);
   }, [openedProjectSeq]);
@@ -576,20 +624,33 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const addedPending = previous && [...nextPending].some(id => !previous.has(id));
     previousPendingRunsRef.current = nextPending;
     if (addedPending) {
+      setRunsCollapsed(false);
       setArchivedRunsWorkspace(null);
       setRunContextMenu(null);
       if (runsListRef.current) runsListRef.current.scrollTop = 0;
     }
   }, [runs]);
 
+  const toggleProjectsCollapsed = () => {
+    setProjectsCollapsed(prev => !prev);
+    setProjectContextMenu(null);
+  };
+
   const toggleArchivedProjects = () => {
+    setProjectsCollapsed(false);
     setProjectContextMenu(null);
     setRunContextMenu(null);
     setShowArchivedProjects((prev) => !prev);
     if (projectsListRef.current) projectsListRef.current.scrollTop = 0;
   };
 
+  const toggleRunsCollapsed = () => {
+    setRunsCollapsed(prev => !prev);
+    setRunContextMenu(null);
+  };
+
   const toggleArchivedRuns = () => {
+    setRunsCollapsed(false);
     setProjectContextMenu(null);
     setRunContextMenu(null);
     setArchivedRunsWorkspace(prev => prev === activeRepoKey ? null : activeRepoKey);
@@ -975,20 +1036,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         </button>
       </div>
 
-      <div className="nav-section projects-label">
-        <span>Workspace</span>
-        <div className="section-actions">
-          <button
-            type="button"
-            className={`sidebar-archive-btn${showArchivedProjects ? " is-active" : ""}`}
-            aria-label={showArchivedProjects ? t("返回工作区列表") : t("查看已归档工作区")}
-            aria-pressed={showArchivedProjects}
-            aria-hidden={isCollapsed || undefined}
-            tabIndex={isCollapsed ? -1 : undefined}
-            onClick={toggleArchivedProjects}
-          >
-            <Inbox size={16} strokeWidth={1.75} />
-          </button>
+      <SidebarSectionHeader
+        title="Workspace"
+        className="projects-label"
+        railCollapsed={isCollapsed}
+        folded={projectsCollapsed}
+        listId={projectsListId}
+        toggleLabel={projectsCollapsed ? t("展开工作区列表") : t("收起工作区列表")}
+        onToggle={toggleProjectsCollapsed}
+        addAction={(
           <button
             type="button"
             className="sidebar-add-btn icon-tiny-btn"
@@ -999,60 +1055,56 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           >
             {isOpeningProject ? <Loader2 size={16} className="sidebar-btn-spin" /> : <Plus size={18} />}
           </button>
+        )}
+      >
+        <button
+          type="button"
+          className={`sidebar-archive-btn${showArchivedProjects ? " is-active" : ""}`}
+          aria-label={showArchivedProjects ? t("返回工作区列表") : t("查看已归档工作区")}
+          aria-pressed={showArchivedProjects}
+          onClick={toggleArchivedProjects}
+        >
+          <ArchiveDrawer size={16} />
+        </button>
+      </SidebarSectionHeader>
+
+      <div className={`sidebar-list-disclosure projects-list-disclosure${projectsCollapsed ? " is-folded" : ""}`}>
+        <div
+          ref={projectsListRef}
+          id={projectsListId}
+          className={`projects-list${projectExitActive ? " is-removing" : ""}`}
+          inert={isCollapsed || projectsCollapsed}
+          onClickCapture={projectDrag.onListClickCapture}
+        >
+          {reduceMotion ? (
+            <div className="projects-list-view">{projectsListContent}</div>
+          ) : (
+            <AnimatePresence mode="wait" initial={false} custom={projectsViewDirection}>
+              <motion.div
+                key={projectsViewKey}
+                className="projects-list-view"
+                custom={projectsViewDirection}
+                variants={LIST_VIEW_VARIANTS}
+                initial="enter"
+                animate="center"
+                exit="exit"
+              >
+                {projectsListContent}
+              </motion.div>
+            </AnimatePresence>
+          )}
         </div>
       </div>
 
-      <div
-        ref={projectsListRef}
-        className={`projects-list${projectExitActive ? " is-removing" : ""}`}
-        inert={isCollapsed}
-        onClickCapture={projectDrag.onListClickCapture}
-      >
-        {reduceMotion ? (
-          <div className="projects-list-view">{projectsListContent}</div>
-        ) : (
-          <AnimatePresence mode="wait" initial={false} custom={projectsViewDirection}>
-            <motion.div
-              key={projectsViewKey}
-              className="projects-list-view"
-              custom={projectsViewDirection}
-              variants={LIST_VIEW_VARIANTS}
-              initial="enter"
-              animate="center"
-              exit="exit"
-            >
-              {projectsListContent}
-            </motion.div>
-          </AnimatePresence>
-        )}
-      </div>
-
-      <div className="nav-section runs-label">
-        <span>Conversation</span>
-        <div className="section-actions">
-          {onOpenSearch && (
-            <button
-              type="button"
-              className="sidebar-archive-btn"
-              aria-label={t("搜索当前工作区对话 (⌘G / Ctrl+G)")}
-              aria-hidden={isCollapsed || undefined}
-              tabIndex={isCollapsed ? -1 : undefined}
-              onClick={onOpenSearch}
-            >
-              <Search size={15} strokeWidth={1.85} />
-            </button>
-          )}
-          <button
-            type="button"
-            className={`sidebar-archive-btn${showArchivedRuns ? " is-active" : ""}`}
-            aria-label={showArchivedRuns ? t("返回对话列表") : t("查看已归档对话")}
-            aria-pressed={showArchivedRuns}
-            aria-hidden={isCollapsed || undefined}
-            tabIndex={isCollapsed ? -1 : undefined}
-            onClick={toggleArchivedRuns}
-          >
-            <Inbox size={16} strokeWidth={1.75} />
-          </button>
+      <SidebarSectionHeader
+        title="Conversation"
+        className="runs-label"
+        railCollapsed={isCollapsed}
+        folded={runsCollapsed}
+        listId={runsListId}
+        toggleLabel={runsCollapsed ? t("展开对话列表") : t("收起对话列表")}
+        onToggle={toggleRunsCollapsed}
+        addAction={(
           <button
             type="button"
             className="sidebar-add-btn icon-tiny-btn"
@@ -1061,56 +1113,81 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           >
             <Plus size={18} />
           </button>
-        </div>
-      </div>
-
-      <div
-        ref={runsListRef}
-        className="runs-list"
-        inert={isCollapsed}
-        onClickCapture={runDrag.onListClickCapture}
-      >
-        {!isReady ? (
-          <div className="sidebar-skeleton-wrap" aria-hidden="true">
-            <div className="sidebar-skeleton-item">
-              <div className="sidebar-skeleton-dot" />
-              <div className="sidebar-skeleton-lines">
-                <div className="sidebar-skeleton-line title" style={{ width: "75%" }} />
-                <div className="sidebar-skeleton-line sub" style={{ width: "45%" }} />
-              </div>
-            </div>
-            <div className="sidebar-skeleton-item">
-              <div className="sidebar-skeleton-dot" />
-              <div className="sidebar-skeleton-lines">
-                <div className="sidebar-skeleton-line title" style={{ width: "60%" }} />
-                <div className="sidebar-skeleton-line sub" style={{ width: "35%" }} />
-              </div>
-            </div>
-            <div className="sidebar-skeleton-item">
-              <div className="sidebar-skeleton-dot" />
-              <div className="sidebar-skeleton-lines">
-                <div className="sidebar-skeleton-line title" style={{ width: "80%" }} />
-                <div className="sidebar-skeleton-line sub" style={{ width: "50%" }} />
-              </div>
-            </div>
-          </div>
-        ) : reduceMotion ? (
-          <div className="runs-list-view">{runsListContent}</div>
-        ) : (
-          <AnimatePresence key={activeRepoKey} mode="wait" initial={fadeWorkspaceSwitch} custom={runsViewDirection}>
-            <motion.div
-              key={runsViewKey}
-              className="runs-list-view"
-              custom={runsViewDirection}
-              variants={RUN_LIST_VIEW_VARIANTS}
-              initial={fadeWorkspaceSwitch ? "workspaceEnter" : "enter"}
-              animate="center"
-              exit="exit"
-            >
-              {runsListContent}
-            </motion.div>
-          </AnimatePresence>
         )}
+      >
+        <button
+          type="button"
+          className={`sidebar-archive-btn${showArchivedRuns ? " is-active" : ""}`}
+          aria-label={showArchivedRuns ? t("返回对话列表") : t("查看已归档对话")}
+          aria-pressed={showArchivedRuns}
+          onClick={toggleArchivedRuns}
+        >
+          <ArchiveDrawer size={16} />
+        </button>
+        {onOpenSearch && (
+          <button
+            type="button"
+            className="icon-tiny-btn"
+            aria-label={t("搜索当前工作区对话 (⌘G / Ctrl+G)")}
+            onClick={onOpenSearch}
+          >
+            <Search size={15} />
+          </button>
+        )}
+      </SidebarSectionHeader>
+
+      <div className="runs-list-slot">
+        <div className={`sidebar-list-disclosure runs-list-disclosure${runsCollapsed ? " is-folded" : ""}`}>
+          <div
+            ref={runsListRef}
+            id={runsListId}
+            className="runs-list"
+            inert={isCollapsed || runsCollapsed}
+            onClickCapture={runDrag.onListClickCapture}
+          >
+            {!isReady ? (
+              <div className="sidebar-skeleton-wrap" aria-hidden="true">
+                <div className="sidebar-skeleton-item">
+                  <div className="sidebar-skeleton-dot" />
+                  <div className="sidebar-skeleton-lines">
+                    <div className="sidebar-skeleton-line title" style={{ width: "75%" }} />
+                    <div className="sidebar-skeleton-line sub" style={{ width: "45%" }} />
+                  </div>
+                </div>
+                <div className="sidebar-skeleton-item">
+                  <div className="sidebar-skeleton-dot" />
+                  <div className="sidebar-skeleton-lines">
+                    <div className="sidebar-skeleton-line title" style={{ width: "60%" }} />
+                    <div className="sidebar-skeleton-line sub" style={{ width: "35%" }} />
+                  </div>
+                </div>
+                <div className="sidebar-skeleton-item">
+                  <div className="sidebar-skeleton-dot" />
+                  <div className="sidebar-skeleton-lines">
+                    <div className="sidebar-skeleton-line title" style={{ width: "80%" }} />
+                    <div className="sidebar-skeleton-line sub" style={{ width: "50%" }} />
+                  </div>
+                </div>
+              </div>
+            ) : reduceMotion ? (
+              <div className="runs-list-view">{runsListContent}</div>
+            ) : (
+              <AnimatePresence key={activeRepoKey} mode="wait" initial={fadeWorkspaceSwitch} custom={runsViewDirection}>
+                <motion.div
+                  key={runsViewKey}
+                  className="runs-list-view"
+                  custom={runsViewDirection}
+                  variants={RUN_LIST_VIEW_VARIANTS}
+                  initial={fadeWorkspaceSwitch ? "workspaceEnter" : "enter"}
+                  animate="center"
+                  exit="exit"
+                >
+                  {runsListContent}
+                </motion.div>
+              </AnimatePresence>
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="sidebar-bottom">
@@ -1163,7 +1240,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               }
             }}
           >
-            {isMenuProjectArchived ? <RotateCcw size={14} strokeWidth={1.85} /> : <Inbox size={14} strokeWidth={1.85} />}
+            {isMenuProjectArchived ? <RotateCcw size={14} /> : <ArchiveDrawer size={14} />}
             <span>{isMenuProjectArchived ? t("取消归档工作区") : t("归档工作区")}</span>
           </button>
           <div className="context-menu-divider" />
@@ -1235,7 +1312,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     onUnpinRun(runId);
                   }}
                 >
-                  <PinOff size={14} strokeWidth={1.85} />
+                  <PinOff size={14} />
                   <span>{t("取消置顶")}</span>
                 </button>
                 <ContextMenuSubmenu
@@ -1276,7 +1353,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 disabled={isMenuRunPending}
                 triggerContent={
                   <>
-                    <Pin size={14} strokeWidth={1.85} />
+                    <Pin size={14} />
                     <span>{t("置顶对话")}</span>
                   </>
                 }
@@ -1312,7 +1389,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               else onArchiveRun(runId);
             }}
           >
-            {isMenuRunArchived ? <RotateCcw size={14} strokeWidth={1.85} /> : <Inbox size={14} strokeWidth={1.85} />}
+            {isMenuRunArchived ? <RotateCcw size={14} /> : <ArchiveDrawer size={14} />}
             <span>{isMenuRunArchived ? t("取消归档对话") : t("归档对话")}</span>
           </button>
           <div className="context-menu-divider" />

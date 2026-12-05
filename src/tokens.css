@@ -10,6 +10,7 @@
   /* 容器与表面 */
   --bg-surface: #FAFAFA;
   --bg-surface-hover: #F0F0F2;
+  --sidebar-hover-bg: var(--bg-surface-hover);
   --code-chip-rgb: 15 23 42;
   --inline-code-bg: #F0F0F0;
 
@@ -48,7 +49,8 @@
   /* 黑色重点色与设置预览共用的中性色 */
   --black-accent-rgb: 24 24 24;
   --black-accent-color: rgb(var(--black-accent-rgb));
-  --black-accent-card-bg: rgb(var(--black-accent-rgb) / 6.1%);
+  --black-accent-card-rgb: 240 240 240;
+  --black-accent-card-bg: rgb(var(--black-accent-card-rgb));
   --black-accent-card-border: #E7E7E7;
   --black-accent-card-shadow: 0 1px 2px rgb(var(--black-accent-rgb) / 0.03), 0 1px 3px rgb(var(--black-accent-rgb) / 0.02);
 
@@ -129,7 +131,8 @@
 
 /* 黑色重点色：灰色信息卡片与侧边栏卡片 + 黑色输入框/呼吸灯/按钮 */
 :root[data-accent-color="black"] {
-  --bg-surface-hover: #F0F0F0;
+  --bg-surface-hover: var(--black-accent-card-bg);
+  --sidebar-hover-bg: rgb(var(--black-accent-card-rgb) / 50%);
   --code-chip-rgb: var(--black-accent-rgb);
   --border-default: var(--black-accent-card-border);
   --border-hover: #D4D4D4;

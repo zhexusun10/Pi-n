@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.7] - 2026-12-06
+
+### Changed
+
+- Shorten the Workbench footer’s Expand cards / Collapse cards animation so clipped strips spend less time on screen near the end.
+- Widen the sidebar by up to 8 px on medium and large windows. Workspace and Conversation use the same animation to fold their lists independently. Hover to the left of Add or use keyboard focus to reveal list actions, with conversation Search immediately after the new drawer icon for Archive. Mouse clicks on Archive do not keep the actions open after the pointer leaves. When folded, only the expand chevron stays visible beside the title.
+- Standardize outline icons across the interface on a 1.3 px stroke without changing their sizes or filled symbols.
+- Default to the Black accent without changing saved accent choices.
+- Use the Black accent’s previous sidebar hover gray for user bubbles and selected sidebar cards. Reduce the sidebar hover fill to 50% opacity.
+- Remove the standalone execution-failure card from Direct and Graph node conversations, while keeping transcript errors and retry controls.
+- Use native Mica for the desktop titlebar on Windows 11 22H2 and newer, keeping a solid white titlebar on Windows 10 and when the backdrop cannot be initialized.
+
 ## [2.1.6] - 2026-12-05
 
 ### Changed
@@ -1673,7 +1685,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.6...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.7...HEAD
+[2.1.7]: https://github.com/zhexusun10/pi-n/compare/v2.1.6...v2.1.7
 [2.1.6]: https://github.com/zhexusun10/pi-n/compare/v2.1.5...v2.1.6
 [2.1.5]: https://github.com/zhexusun10/pi-n/compare/v2.1.4...v2.1.5
 [2.1.4]: https://github.com/zhexusun10/pi-n/compare/v2.1.3...v2.1.4

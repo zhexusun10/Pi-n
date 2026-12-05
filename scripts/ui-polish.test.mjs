@@ -99,7 +99,9 @@ for (const language of ["en", "zh-CN"]) {
         await page.setViewportSize({ width, height });
         await expectHomeLayout(page);
         if (width > 720) {
-          const expectedSidebarWidth = Math.round(269 + 41 * Math.max(0, Math.min(1, (width - 1200) / 240)));
+          const baseWidth = Math.min(310, Math.max(269, 269 + 41 * (width - 1200) / 240));
+          const extraWidth = Math.min(8, Math.max(0, (width - 1050) * 0.04));
+          const expectedSidebarWidth = Math.round(baseWidth + extraWidth);
           // Wait for the sidebar width transition across viewport changes (e.g. 1920 -> 1440, 320 -> 900).
           await expect.poll(() => page.locator(".sidebar").evaluate(el => Math.round(el.getBoundingClientRect().width)), {
             message: `expanded sidebar resolves to ${expectedSidebarWidth}px at ${width}x${height}`,

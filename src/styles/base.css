@@ -84,6 +84,16 @@ body {
   background: var(--bg-canvas);
 }
 
+/* Keep outline icons the same weight at every size. The solid composer glyphs,
+   brand mark and decorative SVG artwork retain their own styling. */
+svg.lucide[fill="none"]:not(.prompt-box-stop-icon) > *,
+.desktop-window-control > svg > *,
+.terminal-traffic-btn > svg > [stroke],
+.code-copy-btn > svg > * {
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.3px;
+}
+
 button,
 input,
 textarea,
@@ -253,6 +263,35 @@ h3 {
   background: var(--bg-canvas);
   display: flex;
   flex-direction: column;
+}
+
+/* Native DWM supplies the backdrop only when the Windows shell opted in.
+   Paint the canvas below the strip, including when fullscreen hides the bar. */
+:root[data-windows-titlebar-mica],
+:where(html[data-windows-titlebar-mica]) body,
+:where(html[data-windows-titlebar-mica]) .app-background-root,
+:where(html[data-windows-titlebar-mica]) .desktop-titlebar.is-windows {
+  background: transparent;
+}
+
+:where(html[data-windows-titlebar-mica]) .app-background-root > .relative {
+  background: var(--bg-canvas);
+  overflow: clip;
+}
+
+@media (prefers-color-scheme: dark) {
+  :where(html[data-windows-titlebar-mica]) .desktop-window-control {
+    color: #F8FAFC;
+  }
+
+  :where(html[data-windows-titlebar-mica]) .desktop-window-control:not(.is-close):hover {
+    background: rgb(255 255 255 / 12%);
+    color: #FFFFFF;
+  }
+
+  :where(html[data-windows-titlebar-mica]) .desktop-window-control:not(.is-close):active {
+    background: rgb(255 255 255 / 18%);
+  }
 }
 
 /* Reserve the macOS transparent overlay titlebar inset inside the shell so

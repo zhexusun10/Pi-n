@@ -35,7 +35,7 @@ If Pi^n also has its own `models.json`, local Pi definitions win on conflicts an
 
 ## Customize the home screen
 
-In **Settings → UI settings**, choose the **Tri-color grid** (the default), the static **Dot pattern** or **Animated paths**, then save. Under **Accent color**, choose **Blue** (the default) or **Black**. In the same card you can also configure **Auto-expand chain of thought while running**, **Show execution graph overview** (off by default), **Completion notifications** (system alerts when a background task finishes, with a desktop OS permission button when needed), and **Notification sound**. These preferences are stored in the current browser and do not change a conversation or backend settings.
+In **Settings → UI settings**, choose the **Tri-color grid** (the default), the static **Dot pattern** or **Animated paths**, then save. Under **Accent color**, choose **Black** (the default) or **Blue**. In the same card you can also configure **Auto-expand chain of thought while running**, **Show execution graph overview** (off by default), **Completion notifications** (system alerts when a background task finishes, with a desktop OS permission button when needed), and **Notification sound**. These preferences are stored in the current browser and do not change a conversation or backend settings.
 
 ## Choose node workspace isolation
 
@@ -83,7 +83,8 @@ For Compile runs with **Auto Approve** off, inspect tasks and dependencies, then
 | --- | --- |
 | Use minimalist collapsed-cards view | Click **Collapse cards** in the workbench footer to fold consecutive reasoning, tool-call, and error cards into scannable single-line activity summaries. If a group starts with a transcript error, its summary shows an error icon and a preview after any activity labels. Click any summary row to expand its cards individually, or **Expand cards** to restore all cards. The choice is remembered across conversations in this browser. |
 | Open the built-in workspace terminal | Click the terminal button beside the attachment button in the composer (available in both desktop and browser modes) to open a docked native PTY shell (`xterm.js`) in your active workspace. One live shell persists per workspace across minimize and conversation switches; closing the terminal, removing the workspace, or exiting the app terminates it. |
-| Search conversations in a workspace | Press **⌘G** (macOS) or **Ctrl+G** (Windows/Linux), or click the sidebar search icon, to search across conversations in the selected workspace. |
+| Hide or show workspace or conversation cards | Hover the **Workspace** or **Conversation** row to the left of **+** and click its chevron. Only the expand chevron remains beside the title while the list is collapsed. The selected workspace and conversation stay unchanged. |
+| Search conversations in a workspace | Press **⌘G** (macOS) or **Ctrl+G** (Windows/Linux), or hover the expanded **Conversation** row and click the search icon to the right of Archive. |
 | Guide a running task | Send an instruction to that node's live conversation. |
 | Add input to a node that has not started or is waiting after feedback | Send a message to queue it. It accompanies the task/feedback turn when dependencies and scheduling allow; it does not start the node early or resume a paused Run. |
 | Add work to a completed node | Send a follow-up; it starts another execution using that node's own conversation. After publication, it edits the source directly. |

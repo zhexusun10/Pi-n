@@ -16,7 +16,7 @@ import type { CardsTransitionPhase } from "../../ActivitySummaryRow";
 import type { ComposerDrafts, RecalledMessage } from "../../../services/composerDrafts";
 import type { ConversationExecution } from "../../../services/conversationBranch";
 import { inlineSteerKey, nodeInstructionText, type InlineSteerAttachment, type LiveSteerMarker } from "../../../lib/pendingSteers";
-import { NodeErrorPanel, ExecutionRecordHeader } from "./ExecutionRecord";
+import { ExecutionRecordHeader } from "./ExecutionRecord";
 import { WorkspaceDetailsPanel } from "./WorkspaceDetailsPanel";
 import { nodeCompletionStatusText } from "./workbenchLabels";
 import type { NodeTurn } from "./useSelectedNodeState";
@@ -460,10 +460,6 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
             </div>
           )}
         </WorkspaceDetailsPanel>
-
-        {selectedState?.error && selectedState.status !== "paused" && (
-          <NodeErrorPanel error={selectedState.error} />
-        )}
       </div>
     </div>
     <button

@@ -2,9 +2,10 @@ import { quantizeTransitionStep, scrollPixelStep } from "../../services/pixelQua
 
 export type CardsTransitionPhase = "idle" | "collapsing" | "expanding";
 
-export const CARDS_TRANSITION_DURATION_MS = 260;
-export const CARDS_TRANSITION_MAX_DURATION_MS = 320;
-const CARDS_COLLAPSE_MIN_DURATION_MS = 160;
+// Keep the footer toggle brief so the last few clipped pixels don't linger.
+export const CARDS_TRANSITION_DURATION_MS = 200;
+export const CARDS_TRANSITION_MAX_DURATION_MS = 250;
+const CARDS_COLLAPSE_MIN_DURATION_MS = 130;
 const CARDS_COLLAPSE_RAMP_START_PX = 48;
 export const LIVE_GROWTH_MIN_DURATION_MS = 80;
 export const LIVE_GROWTH_MAX_DURATION_MS = 180;

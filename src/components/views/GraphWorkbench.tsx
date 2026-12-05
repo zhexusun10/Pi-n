@@ -728,11 +728,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     setPlannerHistoryLoading, savedPlannerViewKey, failureNoticeRef,
   } = useConversationViewport({
     state, conversationViewKey, currentRunKey, selected, hasSelectedNode: Boolean(selectedNode), isUnrunNode, isPlanning,
-    failureNoticeKey: planningFailure
-      ? `${failedPlanning?.planningId}:${planningFailure}`
-      : isSerialExecution && serialNodeState?.error && serialNodeState.status !== "paused"
-        ? `serial:${serialExecution?.id ?? serialNode?.id ?? ""}:${serialNodeState.error}`
-        : "",
+    failureNoticeKey: planningFailure ? `${failedPlanning?.planningId}:${planningFailure}` : "",
     hidePlannerResultCards, plannerStream, effectiveMessages, execution,
     foregroundExecution: routeType === "serial" ? serialExecutions.at(-1) : attempts.at(-1),
     routeType, showExecutionRecords, showExecutionOverview, savedPlannerCount: savedPlannerIds.length,
@@ -1198,7 +1194,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
           aria-expanded={false}
           onClick={expandGraphPane}
         >
-          <ChevronLeft size={18} strokeWidth={1.6} aria-hidden="true" />
+          <ChevronLeft size={18} aria-hidden="true" />
         </button>
       )}
 

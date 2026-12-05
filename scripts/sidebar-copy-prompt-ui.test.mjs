@@ -357,10 +357,115 @@ test("collapsed sidebar lists immediately leave the keyboard tab order", { timeo
     assert.equal(await page.getByRole("button", { name: "Settings", exact: true }).evaluate(item => item === document.activeElement), true);
     await page.getByRole("button", { name: "Expand sidebar" }).click();
     await page.locator(".project-workspace-item").waitFor({ state: "visible" });
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Tab");
+    for (let index = 0; index < 4; index++) await page.keyboard.press("Tab");
     assert.equal(await page.locator(".project-workspace-item").evaluate(item => item === document.activeElement), true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("the Workspace chevron animates only the workspace list", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await openApp(async () => false, "en", "no-preference");
+  try {
+    const workspace = page.getByRole("button", { name: `Sidebar ${repository}`, exact: true });
+    const conversation = page.getByRole("button", { name: "Old summary a", exact: true });
+    const collapse = page.getByRole("button", { name: "Collapse workspace list" });
+    const expand = page.getByRole("button", { name: "Expand workspace list" });
+    const archive = page.getByRole("button", { name: "View archived workspaces" });
+    const track = page.locator(".projects-list-disclosure");
+    const sampleHeight = () => track.evaluate(async el => {
+      const initial = el.getBoundingClientRect().height;
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+      return [initial, el.getBoundingClientRect().height];
+    });
+    await workspace.waitFor();
+    const openHeight = (await track.boundingBox()).height;
+    await collapse.press("Enter");
+    assert.equal(await expand.getAttribute("aria-expanded"), "false");
+    assert.equal(await archive.count(), 0);
+    const [closing, closed] = await sampleHeight();
+    assert.ok(closing > 0 && closed === 0, "the list animates down to zero height");
+    await workspace.waitFor({ state: "hidden" });
+    assert.equal(await conversation.isVisible(), true);
+    await expand.press("Space");
+    const [opening, opened] = await sampleHeight();
+    assert.ok(opening < openHeight && Math.abs(opened - openHeight) < 1, "the list animates back to its original height");
+    assert.equal(await collapse.getAttribute("aria-expanded"), "true");
+    assert.equal(await workspace.getAttribute("aria-current"), "true");
+
+    await archive.click();
+    await page.getByText("No archived workspaces", { exact: true }).waitFor();
+    assert.equal(await conversation.isVisible(), true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("Conversation actions exclude Add from hover and hide Archive and Search when folded", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await openApp(async () => false);
+  try {
+    const header = page.locator(".runs-label");
+    const workspace = page.getByRole("button", { name: `Sidebar ${repository}`, exact: true });
+    const conversation = page.getByRole("button", { name: "Old summary a", exact: true });
+    const collapse = page.getByRole("button", { name: "Collapse conversation list" });
+    const expand = page.getByRole("button", { name: "Expand conversation list" });
+    const opacity = button => button.evaluate(el => getComputedStyle(el.parentElement).opacity);
+    await workspace.hover();
+    assert.equal(await opacity(collapse), "0");
+    await header.hover({ position: { x: 2, y: 2 } });
+    assert.equal(await opacity(collapse), "1", "the header padding also reveals the actions");
+    const search = page.getByRole("button", { name: /Search workspace conversations/ });
+    await search.hover();
+    assert.equal(await opacity(search), "1", "the revealed search button stays visible under the pointer");
+    const add = page.getByRole("button", { name: "New conversation", exact: true });
+    await add.hover();
+    assert.equal(await opacity(collapse), "0", "hovering the add button does not reveal the actions");
+    const { width } = await header.boundingBox();
+    await header.hover({ position: { x: Math.floor(width) - 2, y: 2 } });
+    assert.equal(await opacity(collapse), "0", "the padding to the right of Add is also outside the hover target");
+    await header.hover({ position: { x: 2, y: 2 } });
+    await collapse.click();
+    await workspace.hover();
+    await workspace.focus();
+    await conversation.waitFor({ state: "hidden" });
+    const archive = page.getByRole("button", { name: "View archived conversations" });
+    assert.equal(await archive.count(), 0);
+    assert.equal(await search.count(), 0);
+    assert.equal(await opacity(expand), "1", "expand stays visible without hover or focus");
+    await add.hover();
+    assert.equal(await opacity(expand), "1", "the add button does not hide expand");
+    await expand.press("Space");
+    await conversation.waitFor();
+    assert.equal(await archive.count(), 1);
+    assert.equal(await workspace.isVisible(), true);
+    assert.equal(await opacity(collapse), "1", "keyboard focus reveals the actions");
+
+    await archive.click();
+    const back = page.getByRole("button", { name: "Back to conversations" });
+    assert.equal(await back.getAttribute("aria-pressed"), "true");
+    await back.click();
+    assert.equal(await archive.getAttribute("aria-pressed"), "false");
+    await add.hover();
+    assert.equal(await opacity(archive), "0", "click focus does not keep the hover actions open");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("Conversation folds its cards without animating the empty space above Settings", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await openApp(async () => false, "en", "no-preference");
+  try {
+    const track = page.locator(".runs-list-disclosure");
+    const footer = page.locator(".sidebar-bottom");
+    const openHeight = (await track.boundingBox()).height;
+    const contentHeight = (await page.locator(".runs-list-view").boundingBox()).height;
+    assert.ok(Math.abs(openHeight - contentHeight) < 1, "a short list excludes the spare sidebar height");
+    const initialFooterTop = await footer.evaluate(el => el.offsetTop);
+    await page.getByRole("button", { name: "Collapse conversation list" }).press("Enter");
+    const [closing, closed] = await track.evaluate(async el => {
+      const start = el.getBoundingClientRect().height;
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+      return [start, el.getBoundingClientRect().height];
+    });
+    assert.ok(closing > 0 && closed === 0, "the list animates down to zero height");
+    assert.equal(await footer.evaluate(el => el.offsetTop), initialFooterTop);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1015,11 +1120,17 @@ for (const reducedMotion of ["no-preference"]) {
       await page.locator('.run-item[data-run-id="a1"]').waitFor();
       await page.locator('.run-item[data-run-id="a2"]').waitFor();
 
-      // Archive buttons sit directly to the left of each section's + button.
-      const wsArchiveBtn = page.locator(".projects-label .sidebar-archive-btn[aria-pressed]");
-      const wsAddBtn = page.locator(".projects-label .sidebar-add-btn");
-      const runArchiveBtn = page.locator(".runs-label .sidebar-archive-btn[aria-pressed]");
-      const runAddBtn = page.locator(".runs-label .sidebar-add-btn");
+      // Archive buttons sit to the left of each section's + button.
+      const wsHeader = page.locator(".projects-label");
+      const runHeader = page.locator(".runs-label");
+      const wsArchiveBtn = wsHeader.locator(".sidebar-archive-btn[aria-pressed]");
+      const wsAddBtn = wsHeader.locator(".sidebar-add-btn");
+      const runArchiveBtn = runHeader.locator(".sidebar-archive-btn[aria-pressed]");
+      const runAddBtn = runHeader.locator(".sidebar-add-btn");
+      const toggleArchive = async (header, button) => {
+        await header.hover();
+        await button.click();
+      };
       const [wsArchBox, wsAddBox, runArchBox, runAddBox] = await Promise.all([
         wsArchiveBtn.boundingBox(), wsAddBtn.boundingBox(),
         runArchiveBtn.boundingBox(), runAddBtn.boundingBox(),
@@ -1056,7 +1167,7 @@ for (const reducedMotion of ["no-preference"]) {
           requestAnimationFrame(sample);
         });
       }
-      await runArchiveBtn.click();
+      await toggleArchive(runHeader, runArchiveBtn);
       assert.equal(await runArchiveBtn.getAttribute("aria-pressed"), "true");
       await page.locator('.run-item[data-run-id="a1"]').waitFor();
       assert.equal(await page.locator('.run-item[data-run-id="a2"]').count(), 0);
@@ -1078,7 +1189,7 @@ for (const reducedMotion of ["no-preference"]) {
       await page.locator(".run-placeholder", { hasText: "No archived conversations" }).waitFor();
 
       // Toggle back to active conversations: a1 is restored alongside a2.
-      await runArchiveBtn.click();
+      await toggleArchive(runHeader, runArchiveBtn);
       assert.equal(await runArchiveBtn.getAttribute("aria-pressed"), "false");
       await page.locator('.run-item[data-run-id="a1"]').waitFor();
       await page.locator('.run-item[data-run-id="a2"]').waitFor();
@@ -1100,14 +1211,14 @@ for (const reducedMotion of ["no-preference"]) {
       assert.equal(await page.locator(".project-workspace-item", { hasText: "Alpha" }).count(), 0);
 
       // Toggle archived workspaces, inspect Alpha, and verify a2 is still archived inside Alpha.
-      await wsArchiveBtn.click();
+      await toggleArchive(wsHeader, wsArchiveBtn);
       assert.equal(await wsArchiveBtn.getAttribute("aria-pressed"), "true");
       await page.locator(".project-workspace-item", { hasText: "Alpha" }).waitFor();
       assert.equal(await page.locator(".project-workspace-item", { hasText: "Beta" }).count(), 0);
       await page.locator(".project-workspace-item", { hasText: "Alpha" }).click();
       await page.locator('.run-item[data-run-id="a1"]').waitFor();
       assert.equal(await page.locator('.run-item[data-run-id="a2"]').count(), 0);
-      await runArchiveBtn.click();
+      await toggleArchive(runHeader, runArchiveBtn);
       await page.locator('.run-item[data-run-id="a2"]').waitFor();
 
       // Unarchive Alpha from archived workspaces view, then toggle back to active workspaces.
@@ -1115,7 +1226,7 @@ for (const reducedMotion of ["no-preference"]) {
       await page.getByRole("menuitem", { name: "Unarchive workspace", exact: true }).click();
       await page.locator(".project-workspace-item", { hasText: "Alpha" }).waitFor({ state: "detached" });
       await page.locator(".projects-placeholder", { hasText: "No archived workspaces" }).waitFor();
-      await wsArchiveBtn.click();
+      await toggleArchive(wsHeader, wsArchiveBtn);
       await page.locator(".project-workspace-item", { hasText: "Alpha" }).waitFor();
       await page.locator(".project-workspace-item", { hasText: "Beta" }).waitFor();
       assert.deepEqual(errors, []);

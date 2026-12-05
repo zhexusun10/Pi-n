@@ -965,18 +965,18 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     await page.locator(".landing-screen textarea").fill("Hello accent");
     await page.locator(".landing-screen .prompt-box-send-btn.active").waitFor();
 
-    assert.equal((await readHomeAccentStyles()).attr, "blue");
+    assert.equal((await readHomeAccentStyles()).attr, "black");
 
-    // Staging Black in Settings and cancelling leaves the default blue accent untouched.
+    // Staging Blue in Settings and cancelling leaves the default Black accent untouched.
     await openSettings(page);
     const accentGroup = page.getByRole("group", { name: "Accent color", exact: true });
     const blackOption = accentGroup.getByRole("radio", { name: /Black/ });
     const blueOption = accentGroup.getByRole("radio", { name: /Blue/ });
-    assert.equal(await blueOption.isChecked(), true);
+    assert.equal(await blackOption.isChecked(), true);
     assert.deepEqual(
       await accentGroup.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)),
-      ["blue", "black"],
-      "the default blue option appears first",
+      ["black", "blue"],
+      "the default Black option appears first",
     );
     const accentTops = await page.locator(".settings-accent-option").evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
     assert.equal(new Set(accentTops).size, 1, "the two accent options share one row");
@@ -988,22 +988,20 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
         sendBg: getComputedStyle(preview.querySelector(".settings-accent-preview-send")).backgroundColor,
       };
     });
-    await blackOption.check();
+    await blueOption.check();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    assert.equal((await readHomeAccentStyles()).attr, "blue");
+    assert.equal((await readHomeAccentStyles()).attr, "black");
 
-    // Failed save keeps the Black draft without changing the live accent.
+    // Failed save keeps the Blue draft without changing the live accent.
     await openSettings(page);
-    await blackOption.check();
+    await blueOption.check();
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-save-error").waitFor();
-    assert.equal((await readHomeAccentStyles()).attr, "blue");
-    assert.equal(await blackOption.isChecked(), true);
-    failSave = false;
-    await page.locator(".save-config-btn").click();
+    assert.equal((await readHomeAccentStyles()).attr, "black");
+    assert.equal(await blueOption.isChecked(), true);
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    assert.ok(saves.every(saved => !("accentColor" in saved)), "accent color stays out of backend config");
 
     await page.waitForFunction(previewBg => {
       const ws = document.querySelector(".project-workspace-item.active");
@@ -1021,8 +1019,16 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     assert.equal(blackStyles.wsBg, blackPreview.bubbleBg);
     assert.equal(blackStyles.sendBg, blackPreview.sendBg);
 
-    // Open conversation and verify user bubble, chosen sidebar card, Latest button, and running tool card match Black, then survive reload.
-    await page.locator('.run-item[data-run-id="accent-run"]').click();
+    assert.equal(blackPreview.bubbleBg, "rgb(240, 240, 240)");
+    const runCard = page.locator('.run-item[data-run-id="accent-run"]');
+    await runCard.hover();
+    await page.waitForFunction(() => {
+      const card = document.querySelector(".sidebar .run-item:hover");
+      return card && getComputedStyle(card).backgroundColor === "rgba(240, 240, 240, 0.5)";
+    });
+
+    // Open the conversation and verify that the user bubble, chosen sidebar card, Latest button and running tool card match Black.
+    await runCard.click();
     await page.locator(".chat-bubble-user").waitFor();
     await page.locator(".tool-call-card.running").waitFor();
     await page.waitForFunction(previewBg => {
@@ -1056,23 +1062,23 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     assert.equal(blackConv.runningToolShadow, "rgba(24, 24, 24, 0.09) 0px 0px 14px 0px, rgba(24, 24, 24, 0.11) 0px 1px 0px 0px inset");
     assert.equal(blackConv.runningStatusColor, "rgb(24, 24, 24)");
 
-    // Reload preserves Black, and switching back to Blue restores light-blue cards + blue controls/outlines.
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.locator(".project-workspace-item.active").waitFor();
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.accentColor), "black");
-    assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_accent_color_v1")), "black");
-
+    // Saving Blue applies light-blue cards and blue controls, including after reload.
+    failSave = false;
     await openSettings(page);
     assert.equal(await blackOption.isChecked(), true);
     await blueOption.check();
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    await page.locator('.run-item[data-run-id="accent-run"]').click();
+    assert.equal(saves.length, 1);
+    assert.ok(!("accentColor" in saves[0]), "accent color stays out of backend config");
     await page.locator(".chat-bubble-user").waitFor();
     await page.locator(".tool-call-card.running").waitFor();
     await page.waitForFunction(() => {
       const chosen = document.querySelector(".run-item.chosen");
-      return chosen && getComputedStyle(chosen).backgroundColor === "rgb(239, 246, 255)";
+      const runningTool = document.querySelector(".tool-call-card.running");
+      return chosen && runningTool && getComputedStyle(chosen).backgroundColor === "rgb(239, 246, 255)"
+        && getComputedStyle(runningTool).borderTopColor === "rgba(59, 130, 246, 0.42)"
+        && runningTool.getAnimations().length === 0;
     });
     const blueConv = await page.evaluate(() => {
       const bubble = document.querySelector(".chat-bubble-user");

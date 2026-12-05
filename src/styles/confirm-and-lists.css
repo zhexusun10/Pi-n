@@ -165,12 +165,6 @@
 }
 
 
-.section-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
 .icon-tiny-btn {
   background: transparent;
   border: none;
@@ -221,7 +215,7 @@
 .sidebar-add-btn:hover,
 .sidebar-archive-btn:hover,
 .nav-section .icon-tiny-btn:hover {
-  background: var(--bg-surface-hover);
+  background: var(--sidebar-hover-bg);
   color: var(--text-primary);
 }
 
@@ -284,7 +278,7 @@
   font-weight: 600;
   text-transform: none;
   color: var(--text-secondary);
-  padding: 0 4px;
+  padding-inline-end: 4px;
   box-sizing: border-box;
   transition: padding var(--sidebar-width-duration) var(--sidebar-anim-ease);
 }
@@ -297,13 +291,6 @@
 .nav-section.runs-label {
   animation: sidebarItemFadeIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   animation-delay: 60ms;
-}
-
-.nav-section>span {
-  font-size: 13.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  line-height: 1.2;
 }
 
 .runs-label {
@@ -320,8 +307,8 @@
   flex-direction: column;
   overflow-y: auto;
   overflow-x: hidden;
-  flex: 1;
   min-height: 0;
+  max-height: 100cqh;
   margin-right: calc(-1 * var(--sidebar-scrollbar-offset, 10px));
   padding-right: 0;
   width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px));
@@ -451,7 +438,7 @@
 }
 
 .run-item:hover {
-  background: var(--bg-surface-hover);
+  background: var(--sidebar-hover-bg);
   border-color: var(--border-default);
 }
 
@@ -594,6 +581,7 @@
 
 .sidebar:not(.is-collapsed) .runs-list.is-dragging {
   margin-bottom: calc(-1 * var(--drag-shadow-bleed));
+  max-height: calc(100cqh + 2 * var(--drag-shadow-bleed));
 }
 
 .projects-list.is-dragging .project-workspace-item:not(.is-drag-source),
@@ -699,7 +687,7 @@
 }
 
 .sidebar-bottom-btn:hover {
-  background: var(--bg-surface-hover);
+  background: var(--sidebar-hover-bg);
   color: var(--text-primary);
   border-color: var(--border-default);
 }

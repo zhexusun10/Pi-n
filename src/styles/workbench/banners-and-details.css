@@ -350,50 +350,6 @@ div:has(> .activity-summary-row:last-child:not(.expanded):not(.expanding):not(.c
   word-break: break-word;
 }
 
-.node-error-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-  font-weight: 600;
-}
-
-.node-error-copy {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  margin-top: 0;
-  padding: 2px 8px;
-  font: inherit;
-  font-weight: 500;
-  color: inherit;
-  background: transparent;
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  opacity: 0.75;
-  cursor: pointer;
-}
-
-.node-error-copy:hover {
-  opacity: 1;
-}
-
-.node-error-detail {
-  margin: 0;
-  font: inherit;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  max-height: 360px;
-  overflow: auto;
-}
-
-.node-error button {
-  margin-top: 10px;
-  display: flex;
-}
-
 /* 时间线 */
 .timeline {
   overflow: auto;

@@ -4,7 +4,7 @@ import { type ConversationExecution } from "../../../services/conversationBranch
 import { calculateExpandedCardScrollDelta } from "../../../services/conversationScroll";
 import { scrollPixelStep } from "../../../services/pixelQuantization";
 import { TRANSCRIPT_SCROLL_ADJUSTED_EVENT } from "../../../services/transcriptScroll";
-import { CARDS_TRANSITION_MAX_DURATION_MS } from "../../ActivitySummaryRow";
+import { SUMMARY_DISCLOSURE_DURATION_MS } from "../../ActivitySummaryRow";
 import { getConversationViewport } from "../../AnimatedDisclosure";
 import { COLLAPSIBLE_BODY_FRAME_EVENT } from "../../CollapsibleCardBody";
 
@@ -102,7 +102,7 @@ export function useRecordExpansion({
       expandedCardTimerRef.current = setTimeout(() => {
         expandedCardTimerRef.current = null;
         finishResize();
-      }, CARDS_TRANSITION_MAX_DURATION_MS + 40);
+      }, SUMMARY_DISCLOSURE_DURATION_MS + 100);
     } else if (expanded && card) {
       let previousThinkingHeight = !followOutput && card.classList.contains("thinking-card")
         ? card.getBoundingClientRect().height : undefined;

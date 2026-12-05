@@ -1325,8 +1325,13 @@ for (const planType of ["graph", "serial"]) {
       assert.equal(await page.getByRole("button", { name: "Resume", exact: true }).count(), 0,
         "Serial has no run-wide topology control");
     } else {
-      await page.locator('.task-node[data-node-id="task"] .status', { hasText: "Failed" }).waitFor();
+      const node = page.locator('.task-node[data-node-id="task"]');
+      await node.locator('.status', { hasText: "Failed" }).waitFor();
+      await node.click();
+      await page.locator(".back-to-query-btn").waitFor();
     }
+    assert.equal(await page.getByRole("button", { name: "Copy error", exact: true }).count(), 0);
+    if (planType === "graph") await page.locator(".back-to-query-btn").click();
     const button = page.getByRole("button", {
       name: planType === "serial" ? "Continue this agent (without adding a message)" : "Resume", exact: true,
     });

@@ -144,13 +144,13 @@ export function useLandingBackground(): LandingBackground {
   return useSyncExternalStore(subscribeToBackground, currentLandingBackground, currentLandingBackground);
 }
 
-/** Blue is the default; preserve a saved black accent. */
+/** Black is the default; preserve a saved blue accent. */
 export function readAccentColor(storage?: ReadableStorage): AccentColor {
   try {
     const value = readableStorage(storage)?.getItem(ACCENT_COLOR_KEY);
-    return value === "black" ? "black" : "blue";
+    return value === "blue" ? "blue" : "black";
   } catch {
-    return "blue";
+    return "black";
   }
 }
 

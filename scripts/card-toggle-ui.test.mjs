@@ -174,8 +174,10 @@ test("the last visible cards hold their position through the end of a virtualize
         return { phase: track ? track.getBoundingClientRect().height : "idle", tops: cards.map(card => card.getBoundingClientRect().top) };
       }));
     }
-    const lastAnimated = frames.findLastIndex(frame => frame.phase === 0);
-    assert.ok(lastAnimated >= 0 && frames.at(-1).phase === "idle");
+    const lastAnimated = frames.findLastIndex(frame => frame.phase !== "idle");
+    assert.ok(frames.some(frame => typeof frame.phase === "number" && frame.phase > 0));
+    assert.equal(frames[lastAnimated]?.phase, 0, "the summary strip closes before handoff");
+    assert.ok((lastAnimated + 1) * 16 < 288, "a settled, viewport-sized expansion shouldn't linger at the end");
     const { tops } = frames[lastAnimated];
     assert.equal(tops.length, 3);
     for (const frame of frames.slice(lastAnimated + 1)) assert.deepEqual(frame.tops, tops);

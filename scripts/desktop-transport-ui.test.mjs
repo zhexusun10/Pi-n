@@ -1015,6 +1015,38 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
   }
 });
 
+test("Windows Mica titlebar exposes the native backdrop without exposing the canvas", async () => {
+  const { context, page, pageErrors } = await setupContext({
+    tauriMode: true,
+    platformOverride: {
+      platform: "Win32",
+      uaPlatform: "Windows",
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    },
+  });
+  try {
+    await page.addInitScript(() => {
+      document.addEventListener("DOMContentLoaded", () => {
+        document.documentElement.setAttribute("data-windows-titlebar-mica", "");
+      }, { once: true });
+    });
+    await page.goto(origin);
+    const bar = page.locator(".desktop-titlebar.is-windows");
+    const canvas = page.locator(".app-background-root > .relative");
+    await bar.waitFor();
+    for (const layer of ["html", "body", "#root", ".app-background-root", ".desktop-titlebar.is-windows"]) {
+      assert.equal(await page.locator(layer).evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", layer);
+    }
+    assert.equal(await canvas.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(255, 255, 255)");
+    await page.evaluate(() => window.__TEST_WINDOW__.setFullscreen(true));
+    await bar.waitFor({ state: "hidden" });
+    assert.equal(await canvas.evaluate(el => el.getBoundingClientRect().top), 0);
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await context.close();
+  }
+});
+
 test("SettingsModal launch-at-login reads OS state, survives unrelated config save failure, rolls back errors, and cleans up on close", async () => {
   const { context, page, pageErrors } = await setupContext({
     tauriMode: true,

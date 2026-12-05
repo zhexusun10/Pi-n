@@ -458,7 +458,7 @@ export const MarkdownImageStack: React.FC<MarkdownImageStackProps> = React.memo(
               step(-1);
             }}
           >
-            <ChevronLeft size={16} strokeWidth={2.2} />
+            <ChevronLeft size={16} />
           </button>
 
           <button
@@ -471,7 +471,7 @@ export const MarkdownImageStack: React.FC<MarkdownImageStackProps> = React.memo(
               step(1);
             }}
           >
-            <ChevronRight size={16} strokeWidth={2.2} />
+            <ChevronRight size={16} />
           </button>
 
           {!activeHasError ? (
@@ -485,7 +485,7 @@ export const MarkdownImageStack: React.FC<MarkdownImageStackProps> = React.memo(
                 openPreviewAt(activeIndex);
               }}
             >
-              <Maximize2 size={13} strokeWidth={2.1} />
+              <Maximize2 size={13} />
             </button>
           ) : null}
         </div>
