@@ -122,7 +122,7 @@
 | **[`pi-trim`](https://github.com/zhexusun10/pi-trim)** | 始终启用 | 系统提示词中的 tool section 与工具 description 重复，附带的 Pi 文档对 99% 任务无用 | *"Less Pi in Pi."* 剥离冗余工具文本列表与 Pi 自身样板文档（将 Pi 1.5.0 默认系统文本削减 **70.4%**），完整保留工具 Schema、`<rules>` 与你的指令。 |
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | 默认启用 | 触及 output limit、流式中断或瞬时失败时直接报错，无法优雅断点续跑 | 通过 Pi 公共会话边界自动恢复输出截断、流式断连、冷却等待、额度轮询、空回复与工具调用尾挂，绝不注入伪造的 `"Continue"` 提示词。 |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | 默认启用 | 模型漏写超时参数时，测试或命令行可能无限挂起卡死整个任务 | 为内置 `bash` 工具配置默认 **180 秒**超时（支持 `/timeout` 实时调整），杜绝阻塞命令拖死运行。 |
-| **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | 默认启用 | 出厂不带 `web_search`，无法检索最新文档、规范与报错信息 | 统一的 `web_search` 与网页抓取工具，支持 **Parallel、Keenable、Exa、Perplexity、DeepSeek** 跨源回退；默认启用 **Keenable 免费公共端点**，配置私有 API Key 后自动切换。 |
+| **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | 默认启用 | 出厂不带 `web_search`，无法检索最新文档、规范与报错信息 | 统一的 `web_search` 与网页抓取工具，支持 **Parallel、Octen、Keenable、Exa、Perplexity、DeepSeek**；Parallel 和 Octen 使用独立 schema 且不跨源回退，其他路由支持自动回退。默认启用 **Keenable 免费公共端点**，配置私有 API Key 后自动切换。 |
 
 > **完整兼容 Pi 生态：** 自动发现 `~/.pi/agent` 外部扩展（Settings 中按需启用），支持 Pi 内置 **MCP** 客户端（在 `mcp.json` 或 `.pi/mcp.json` 配置后通过 `/mcp` 管理），加载工作区与全局 **Skills**（`/skill:...`），并与 `~/.pi/agent/models.json` 保持同步。
 

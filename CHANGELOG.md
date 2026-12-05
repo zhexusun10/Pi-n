@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Upgrade bundled `pi-better-web-search` from 1.0.6 to 1.0.7, adding Octen Premier search and URL extraction. Octen uses its own locked schema/routing (no provider fallback); Parallel takes priority when both are configured.
 - Use initial capitals for Graph/Compile node execution history status labels, such as `Paused` and `Running`, instead of all caps.
 
 ### Fixed

@@ -21,7 +21,7 @@ Pi^n ships four purpose-built Pi extensions managed visually under **Settings â†
 - **`pi-trim`** *(always enabled)*: trims Pi's redundant system-prompt boilerplate while preserving tool schemas, `<rules>`, and your instructions.
 - **`pi-continuity`**: automatically recovers interrupted streams, output-length truncations, cooldowns, and dangling tool-call tails without injecting synthetic "Continue" prompts.
 - **`pi-simple-timeout`**: adds a configurable default timeout (180s by default; live-adjustable via `/timeout`) to `bash` commands so stalled processes do not hang a run.
-- **`pi-better-web-search`**: provides `web_search` and URL fetching via Parallel, Keenable, Exa, Perplexity, or DeepSeek. By default it uses Keenable's free public endpoint (do not send sensitive queries over the public endpoint) and automatically switches to your private API once you configure a Parallel, Keenable, Exa, or Perplexity key.
+- **`pi-better-web-search`**: provides `web_search` and URL fetching via Parallel, Octen, Keenable, Exa, Perplexity, or DeepSeek. Parallel and Octen use dedicated schemas without cross-provider fallback; Parallel takes priority if both are configured. By default it uses Keenable's free public endpoint (do not send sensitive queries over the public endpoint) and automatically switches to a private API when configured.
 
 External extensions discovered from `~/.pi/agent` start disabled (opt-in) in **Settings â†’ Global Pi extensions** so unrelated extensions cannot unexpectedly conflict with Pi^n's built-in tool adapters.
 

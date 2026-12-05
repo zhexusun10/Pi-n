@@ -15,7 +15,7 @@ async function fixture(run: (paths: { own: string; global: string; key: (directo
     PI_CODING_AGENT_DIR: own, PI_N_GLOBAL_PI_AGENT_DIR: global,
     PI_BETTER_WEB_SEARCH_AUTH: undefined, PI_N_ISOLATED_PI_SEARCH: undefined,
     PI_BETTER_WEB_SEARCH_SETTINGS: join(own, 'settings.json'), PI_BETTER_WEB_SEARCH_CACHE: join(own, 'cache.json'),
-    EXA_API_KEY: 'fake-environment-key', PARALLEL_API_KEY: undefined,
+    EXA_API_KEY: 'fake-environment-key', PARALLEL_API_KEY: undefined, OCTEN_API_KEY: undefined,
   };
   const before = Object.fromEntries(Object.keys(changes).map(key => [key, process.env[key]]));
   for (const [key, value] of Object.entries(changes)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
@@ -175,7 +175,7 @@ test('Pi^n Keenable public default activates public endpoint until opted out or 
     'PI_CODING_AGENT_DIR', 'PI_N_GLOBAL_PI_AGENT_DIR',
     'PI_BETTER_WEB_SEARCH_AUTH', 'PI_N_ISOLATED_PI_SEARCH',
     'PI_BETTER_WEB_SEARCH_SETTINGS', 'PI_BETTER_WEB_SEARCH_CACHE',
-    'KEENABLE_API_KEY', 'EXA_API_KEY', 'PARALLEL_API_KEY', 'PERPLEXITY_API_KEY', 'DEEPSEEK_API_KEY',
+    'KEENABLE_API_KEY', 'EXA_API_KEY', 'PARALLEL_API_KEY', 'OCTEN_API_KEY', 'PERPLEXITY_API_KEY', 'DEEPSEEK_API_KEY',
   ];
   const before = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
   for (const key of envKeys) delete process.env[key];
@@ -191,7 +191,10 @@ test('Pi^n Keenable public default activates public endpoint until opted out or 
     const target = String(url);
     const headers = new Headers(init?.headers);
     requests.push({ url: target, apiKey: headers.get('x-api-key'), auth: headers.get('authorization') });
-    return new Response(JSON.stringify({ results: [{ title: 'Result', url: 'https://example.com' }] }), { status: 200 });
+    const payload = target.startsWith('https://api.octen.ai/')
+      ? { data: { results: [{ title: 'Result', url: 'https://example.com', highlight: 'Result' }] } }
+      : { results: [{ title: 'Result', url: 'https://example.com' }] };
+    return new Response(JSON.stringify(payload), { status: 200 });
   }) as typeof globalThis.fetch;
   try {
     const tools = new Map();
@@ -221,25 +224,32 @@ test('Pi^n Keenable public default activates public endpoint until opted out or 
     assert.equal(requests.at(-1)?.apiKey, 'fake-exa-key');
     delete process.env.EXA_API_KEY;
 
-    // 3. Perplexity key inherited from global Pi -> stops using Keenable public endpoint and uses Perplexity.
+    // 3. Octen key configured -> stops using Keenable public endpoint and uses Octen.
+    process.env.OCTEN_API_KEY = 'fake-octen-key';
+    assert.notEqual((await run()).isError, true);
+    assert.ok(requests.at(-1)?.url.startsWith('https://api.octen.ai/'));
+    assert.notEqual(requests.at(-1)?.url, 'https://api.keenable.ai/v1/search/public');
+    delete process.env.OCTEN_API_KEY;
+
+    // 4. Perplexity key inherited from global Pi -> stops using Keenable public endpoint and uses Perplexity.
     writeFileSync(join(global, 'better-web-search-auth.json'), JSON.stringify({ version: 1, keys: { perplexity: 'fake-pplx-key' } }));
     assert.notEqual((await run()).isError, true);
     assert.equal(requests.at(-1)?.url, 'https://api.perplexity.ai/search');
     assert.equal(requests.at(-1)?.auth, 'Bearer fake-pplx-key');
 
-    // 4. Keenable private key saved -> uses Keenable private endpoint (not /public).
+    // 5. Keenable private key saved -> uses Keenable private endpoint (not /public).
     writeFileSync(join(global, 'better-web-search-auth.json'), JSON.stringify({ version: 1, keys: { keenable: 'fake-keenable-key' } }));
     assert.notEqual((await run()).isError, true);
     assert.equal(requests.at(-1)?.url, 'https://api.keenable.ai/v1/search');
     assert.equal(requests.at(-1)?.apiKey, 'fake-keenable-key');
 
-    // 5. Explicit keenable: false in better-web-search-settings.json overrides Pi^n's keenablePublic default.
+    // 6. Explicit keenable: false in better-web-search-settings.json overrides Pi^n's keenablePublic default.
     writeFileSync(join(global, 'better-web-search-auth.json'), JSON.stringify({ version: 1, keys: {} }));
     writeFileSync(join(own, 'better-web-search-settings.json'), JSON.stringify({ version: 1, apis: { keenable: false } }));
     await hooks.get('session_start')({}, ctx);
     assert.ok(!active.includes('web_search'));
 
-    // 6. Explicit keenablePublic: false in Pi^n extensions.json disables the public default.
+    // 7. Explicit keenablePublic: false in Pi^n extensions.json disables the public default.
     rmSync(join(own, 'better-web-search-settings.json'));
     writeFileSync(join(own, 'extensions.json'), JSON.stringify({
       overrides: { 'npm:pi-better-web-search': true },
@@ -256,7 +266,7 @@ test('Pi^n Keenable public default activates public endpoint until opted out or 
 
 test('withPiNSearchPreferences does not leak synthetic keenable:true when unrelated preferences or other APIs are saved', () => {
   const directory = mkdtempSync(join(tmpdir(), 'pi-n-search-prefs-write-'));
-  const envKeys = ['KEENABLE_API_KEY', 'EXA_API_KEY', 'PARALLEL_API_KEY', 'PERPLEXITY_API_KEY'];
+  const envKeys = ['KEENABLE_API_KEY', 'EXA_API_KEY', 'PARALLEL_API_KEY', 'OCTEN_API_KEY', 'PERPLEXITY_API_KEY'];
   const before = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
   for (const key of envKeys) delete process.env[key];
   try {
