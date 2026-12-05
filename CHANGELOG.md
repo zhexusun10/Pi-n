@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove the standalone execution-failure card from Direct and Graph node conversations, while keeping transcript errors and retry controls.
 - Use native Mica for the desktop titlebar on Windows 11 22H2 and newer, keeping a solid white titlebar on Windows 10 and when the backdrop cannot be initialized.
 
+### Fixed
+
+- Prevent duplicate minimize, restore, and close icons on the maximized Windows Mica titlebar.
+
 ## [2.1.6] - 2026-12-05
 
 ### Changed

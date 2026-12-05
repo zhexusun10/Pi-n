@@ -6,11 +6,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Controller2, CO
 use windows_core::{Interface, HRESULT, PCWSTR};
 use windows_sys::Win32::{
     Foundation::HWND,
-    Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW,
-        DWMWA_SYSTEMBACKDROP_TYPE,
+    Graphics::{
+        Dwm::{
+            DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW,
+            DWMWA_SYSTEMBACKDROP_TYPE, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
+        },
+        Gdi::{CreateRectRgn, DeleteObject},
     },
-    UI::Controls::MARGINS,
 };
 
 const MARK_MICA: &str = r#"
@@ -33,6 +35,27 @@ fn set_backdrop(hwnd: HWND, backdrop: i32) -> windows_core::Result<()> {
     }
 }
 
+fn enable_backdrop_alpha(hwnd: HWND) -> windows_core::Result<()> {
+    // Like Tao's transparent windows, enable alpha with an empty blur region.
+    // Extending the glass frame instead makes DWM draw its own caption buttons
+    // over the custom ones when the borderless window is maximized.
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region.is_null() {
+            return Err(windows_core::Error::from_thread());
+        }
+        let blur = DWM_BLURBEHIND {
+            dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+            fEnable: 1,
+            hRgnBlur: region,
+            fTransitionOnMaximized: 0,
+        };
+        let result = DwmEnableBlurBehindWindow(hwnd, &blur);
+        DeleteObject(region);
+        HRESULT(result).ok()
+    }
+}
+
 pub fn configure_mica(window: &WebviewWindow) {
     let main_window = window.clone();
     if let Err(error) = window.with_webview(move |webview| {
@@ -44,16 +67,13 @@ pub fn configure_mica(window: &WebviewWindow) {
         }
 
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            let margins = MARGINS {
-                cxLeftWidth: -1,
-                ..Default::default()
-            };
             let controller = webview.controller();
-            let native_window = main_window.as_ref().window();
+            enable_backdrop_alpha(hwnd.0)?;
+            main_window
+                .as_ref()
+                .window()
+                .set_background_color(Some(Color(0, 0, 0, 0)))?;
             unsafe {
-                HRESULT(DwmExtendFrameIntoClientArea(hwnd.0, &margins)).ok()?;
-                // A zeroed native background lets DWM paint through the extended frame.
-                native_window.set_background_color(Some(Color(0, 0, 0, 0)))?;
                 controller
                     .cast::<ICoreWebView2Controller2>()?
                     .SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
@@ -73,7 +93,11 @@ pub fn configure_mica(window: &WebviewWindow) {
         })();
         if let Err(error) = result {
             let _ = main_window.set_background_color(Some(Color(255, 255, 255, 255)));
-            let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd.0, &MARGINS::default()) };
+            let blur = DWM_BLURBEHIND {
+                dwFlags: DWM_BB_ENABLE,
+                ..Default::default()
+            };
+            let _ = unsafe { DwmEnableBlurBehindWindow(hwnd.0, &blur) };
             let _ = set_backdrop(hwnd.0, DWMSBT_AUTO);
             eprintln!("[Pi^n-desktop] Warning: failed to configure Mica: {error}");
         }
