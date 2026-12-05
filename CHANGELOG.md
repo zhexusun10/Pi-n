@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.6] - 2026-12-05
+
 ### Changed
 
 - Use initial capitals for Graph/Compile node execution history status labels, such as `Paused` and `Running`, instead of all caps.
@@ -1670,7 +1672,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.5...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.6...HEAD
+[2.1.6]: https://github.com/zhexusun10/pi-n/compare/v2.1.5...v2.1.6
 [2.1.5]: https://github.com/zhexusun10/pi-n/compare/v2.1.4...v2.1.5
 [2.1.4]: https://github.com/zhexusun10/pi-n/compare/v2.1.3...v2.1.4
 [2.1.3]: https://github.com/zhexusun10/pi-n/compare/v2.1.2...v2.1.3
