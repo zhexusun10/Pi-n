@@ -1,7 +1,7 @@
 /* 侧边栏 (悬浮圆角卡片模式) */
 .sidebar {
-  /* Keep the base sizing curve and add up to 10px on wider windows. */
-  --sidebar-width: calc(clamp(270px, 310px + (100vw - 1440px) * 41 / 240, 310px) + clamp(0px, 4vw - 42px, 10px));
+  /* Keep the base sizing curve with a 280px floor and add up to 20px on wider windows. */
+  --sidebar-width: calc(clamp(280px, 310px + (100vw - 1440px) * 41 / 240, 310px) + clamp(0px, 8vw - 84px, 20px));
   --sidebar-content-width: calc(var(--sidebar-width) - 30px);
   --sidebar-scrollbar-offset: var(--scrollbar-size, 10px);
   --sidebar-anim-ease: cubic-bezier(0.22, 1, 0.36, 1);

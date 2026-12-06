@@ -1646,29 +1646,55 @@ test("workspace and conversation cards can be reordered by dragging without acci
     { runId: "u2", repository: ws1, title: "Unpinned Two", phase: "completed", planType: "serial" },
   ];
   const dragCard = async (page, sourceLocator, targetLocator, extraY = 0) => {
-    const src = await sourceLocator.boundingBox();
+    const beforeCard = await sourceLocator.evaluate((el) => {
+      const cardRect = el.getBoundingClientRect();
+      const sidebarRect = el.closest(".sidebar").getBoundingClientRect();
+      return {
+        x: cardRect.left,
+        y: cardRect.top,
+        width: cardRect.width,
+        height: cardRect.height,
+        offsetX: cardRect.left - sidebarRect.left,
+      };
+    });
     const dst = await targetLocator.boundingBox();
     const runsLabelTop = () => page.locator(".runs-label").evaluate((el) => el.offsetTop);
     const runsLabelBefore = await runsLabelTop();
-    assert.ok(src && dst, "source and target cards must have bounding boxes");
-    await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2);
+    assert.ok(dst, "target card must have a bounding box");
+    await page.mouse.move(beforeCard.x + beforeCard.width / 2, beforeCard.y + beforeCard.height / 2);
     await page.mouse.down();
     await page.mouse.move(dst.x + dst.width / 2, dst.y + dst.height / 2 + extraY);
     const activeSource = sourceLocator.and(page.locator(".is-drag-source"));
     assert.equal(await activeSource.count(), 1, "moving the card starts a drag without a hold");
     const dragMetrics = await activeSource.evaluate((el) => {
       const list = el.closest(".projects-list, .runs-list");
+      const sidebar = el.closest(".sidebar");
       const cardRect = el.getBoundingClientRect();
       const listRect = list.getBoundingClientRect();
+      const sidebarRect = sidebar.getBoundingClientRect();
+      const scrollportRight = listRect.left + list.clientWidth;
+      const sidebarInnerRight = sidebarRect.right - 1;
       return {
         topHeadroom: cardRect.top - listRect.top,
         bottomHeadroom: listRect.bottom - cardRect.bottom,
         leftHeadroom: cardRect.left - listRect.left,
+        rightHeadroom: Math.min(scrollportRight, sidebarInnerRight) - cardRect.right,
+        scrollportRightHeadroom: scrollportRight - cardRect.right,
+        cardOffsetX: cardRect.left - sidebarRect.left,
+        cardWidth: cardRect.width,
+        scrollbarWidth: list.offsetWidth - list.clientWidth,
       };
     });
     assert.ok(
-      dragMetrics.topHeadroom >= 11 && dragMetrics.bottomHeadroom >= 11 && dragMetrics.leftHeadroom >= 11,
+      dragMetrics.topHeadroom >= 11
+      && dragMetrics.bottomHeadroom >= 11
+      && dragMetrics.leftHeadroom >= 11
+      && dragMetrics.rightHeadroom >= 11,
       `dragged card keeps symmetric shadow headroom inside its scroll container: ${JSON.stringify(dragMetrics)}`,
+    );
+    assert.ok(
+      Math.abs(dragMetrics.cardOffsetX - beforeCard.offsetX) < 1 && Math.abs(dragMetrics.cardWidth - beforeCard.width) < 1,
+      `dragged card keeps horizontal geometry: before=${JSON.stringify({ offsetX: beforeCard.offsetX, width: beforeCard.width })}, during=${JSON.stringify({ offsetX: dragMetrics.cardOffsetX, width: dragMetrics.cardWidth })}`,
     );
     const runsLabelDuring = await runsLabelTop();
     assert.ok(
@@ -1762,6 +1788,19 @@ test("workspace and conversation cards can be reordered by dragging without acci
     await page.locator('.run-item[data-run-id="u1"]').waitFor();
     assert.deepEqual(await wsOrder(), ["Gamma", "Alpha", "Beta"]);
     assert.deepEqual(await runOrder(), ["p2", "p1", "u2", "u1"]);
+
+    // 6. When a list overflows (with or without classic scrollbars), right shadow headroom stays symmetric.
+    await page.setViewportSize({ width: 1280, height: 460 });
+    await page.waitForFunction(() => {
+      const list = document.querySelector(".projects-list");
+      return list && list.scrollHeight > list.clientHeight && list.clientHeight <= 112 && list.getAnimations().length === 0;
+    });
+    await dragCard(
+      page,
+      page.locator(".project-workspace-item", { hasText: "Alpha" }),
+      page.locator(".project-workspace-item", { hasText: "Gamma" }),
+      -8,
+    );
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

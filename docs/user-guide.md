@@ -35,7 +35,7 @@ If Pi^n also has its own `models.json`, local Pi definitions win on conflicts an
 
 ## Customize the home screen
 
-In **Settings → UI settings**, choose the **Tri-color grid** (the default), the static **Dot pattern** or **Animated paths**, then save. Under **Accent color**, choose **Black** (the default) or **Blue**. In the same card you can also configure **Auto-expand chain of thought while running**, **Show execution graph overview** (off by default), **Completion notifications** (system alerts when a background task finishes, with a desktop OS permission button when needed), and **Notification sound**. These preferences are stored in the current browser and do not change a conversation or backend settings.
+In **Settings → UI settings**, choose the **Tri-color grid** (the default), the static **Dot pattern** or **Animated paths**, then save. Under **Accent color**, choose **Blue** (the default) or **Black**. In the same card you can also configure **Auto-expand chain of thought while running**, **Show execution graph overview** (off by default), **Completion notifications** (system alerts when a background task finishes, with a desktop OS permission button when needed), and **Notification sound**. These preferences are stored in the current browser and do not change a conversation or backend settings.
 
 ## Choose node workspace isolation
 

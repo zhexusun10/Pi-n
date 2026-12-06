@@ -564,11 +564,13 @@
   --drag-shadow-bleed: 12px;
   margin-top: calc(-1 * var(--drag-shadow-bleed));
   margin-left: calc(-1 * var(--drag-shadow-bleed));
+  margin-right: calc(-1 * (var(--sidebar-scrollbar-offset, 10px) + var(--drag-shadow-bleed)));
   padding-top: var(--drag-shadow-bleed);
   padding-bottom: var(--drag-shadow-bleed);
   padding-left: var(--drag-shadow-bleed);
-  width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px) + var(--drag-shadow-bleed));
-  min-width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px) + var(--drag-shadow-bleed));
+  padding-right: var(--drag-shadow-bleed);
+  width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px) + 2 * var(--drag-shadow-bleed));
+  min-width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px) + 2 * var(--drag-shadow-bleed));
   transition: none;
 }
 

@@ -37,8 +37,8 @@
   --brand-default: #2563EB;
   --brand-hover: #1D4ED8;
   --brand-active: #1E40AF;
-  --brand-subtle: #EFF6FF;
-  --brand-border: #C7E0FF;
+  --brand-subtle: #F2F8FF;
+  --brand-border: #CDE3FF;
   --brand-tint: rgba(59, 130, 246, 0.12);
   --brand-tint-strong: rgba(37, 99, 235, 0.14);
   --brand-shadow-sm: rgba(37, 99, 235, 0.2);
@@ -98,13 +98,13 @@
 
   /* 执行拓扑图的运行状态固定为蓝色 */
   --graph-running-color: #2563EB;
-  --graph-running-subtle: #EFF6FF;
-  --graph-running-border: #C7E0FF;
+  --graph-running-subtle: #F2F8FF;
+  --graph-running-border: #CDE3FF;
   --graph-running-shadow: 0 2px 10px rgba(37, 99, 235, 0.08);
 
   /* 蓝色重点色：淡蓝色信息卡片与侧边栏卡片 + 蓝色输入框/呼吸灯/按钮 */
   --user-bubble-bg: var(--brand-subtle);
-  --tinted-card-border: #D6E8FF;
+  --tinted-card-border: #E5F1FF;
   --user-bubble-border: var(--tinted-card-border);
   --user-bubble-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
   --user-bubble-edit-border: var(--brand-default);

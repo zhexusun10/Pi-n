@@ -127,10 +127,6 @@
   color: currentColor;
 }
 
-.activity-summary-row.has-error .activity-summary-icon-wrap {
-  color: var(--status-danger-strong);
-}
-
 .activity-summary-text {
   flex: 0 1 auto;
   min-width: 0;

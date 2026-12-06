@@ -965,21 +965,29 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     await page.locator(".landing-screen textarea").fill("Hello accent");
     await page.locator(".landing-screen .prompt-box-send-btn.active").waitFor();
 
-    assert.equal((await readHomeAccentStyles()).attr, "black");
+    assert.equal((await readHomeAccentStyles()).attr, "blue");
 
-    // Staging Blue in Settings and cancelling leaves the default Black accent untouched.
+    // Staging Black in Settings and cancelling leaves the default Blue accent untouched.
     await openSettings(page);
     const accentGroup = page.getByRole("group", { name: "Accent color", exact: true });
-    const blackOption = accentGroup.getByRole("radio", { name: /Black/ });
     const blueOption = accentGroup.getByRole("radio", { name: /Blue/ });
-    assert.equal(await blackOption.isChecked(), true);
+    const blackOption = accentGroup.getByRole("radio", { name: /Black/ });
+    assert.equal(await blueOption.isChecked(), true);
     assert.deepEqual(
       await accentGroup.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)),
-      ["black", "blue"],
-      "the default Black option appears first",
+      ["blue", "black"],
+      "the default Blue option appears first",
     );
     const accentTops = await page.locator(".settings-accent-option").evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
     assert.equal(new Set(accentTops).size, 1, "the two accent options share one row");
+    const bluePreview = await accentGroup.locator(".settings-accent-preview.is-blue").evaluate(preview => {
+      const bubble = getComputedStyle(preview.querySelector(".settings-accent-preview-bubble"));
+      return {
+        bubbleBg: bubble.backgroundColor,
+        bubbleBorder: bubble.borderTopColor,
+        sendBg: getComputedStyle(preview.querySelector(".settings-accent-preview-send")).backgroundColor,
+      };
+    });
     const blackPreview = await accentGroup.locator(".settings-accent-preview.is-black").evaluate(preview => {
       const bubble = getComputedStyle(preview.querySelector(".settings-accent-preview-bubble"));
       return {
@@ -988,18 +996,18 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
         sendBg: getComputedStyle(preview.querySelector(".settings-accent-preview-send")).backgroundColor,
       };
     });
-    await blueOption.check();
+    await blackOption.check();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    assert.equal((await readHomeAccentStyles()).attr, "black");
+    assert.equal((await readHomeAccentStyles()).attr, "blue");
 
-    // Failed save keeps the Blue draft without changing the live accent.
+    // Failed save keeps the Black draft without changing the live accent.
     await openSettings(page);
-    await blueOption.check();
+    await blackOption.check();
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-save-error").waitFor();
-    assert.equal((await readHomeAccentStyles()).attr, "black");
-    assert.equal(await blueOption.isChecked(), true);
+    assert.equal((await readHomeAccentStyles()).attr, "blue");
+    assert.equal(await blackOption.isChecked(), true);
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
 
@@ -1010,76 +1018,28 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       const pulse = document.querySelector(".run-dot.running-pulse");
       return ws && send && pill && pulse
         && getComputedStyle(ws).backgroundColor === previewBg
-        && getComputedStyle(send).backgroundColor === "rgb(24, 24, 24)"
-        && getComputedStyle(pill).backgroundColor === "rgb(24, 24, 24)"
-        && getComputedStyle(pulse).backgroundColor === "rgb(24, 24, 24)";
-    }, blackPreview.bubbleBg);
-    const blackStyles = await readHomeAccentStyles();
-    assert.equal(blackStyles.attr, "black");
-    assert.equal(blackStyles.wsBg, blackPreview.bubbleBg);
-    assert.equal(blackStyles.sendBg, blackPreview.sendBg);
+        && getComputedStyle(send).backgroundColor === "rgb(37, 99, 235)"
+        && getComputedStyle(pill).backgroundColor === "rgb(37, 99, 235)"
+        && getComputedStyle(pulse).backgroundColor === "rgb(37, 99, 235)";
+    }, bluePreview.bubbleBg);
+    const blueStyles = await readHomeAccentStyles();
+    assert.equal(blueStyles.attr, "blue");
+    assert.equal(blueStyles.wsBg, bluePreview.bubbleBg);
+    assert.equal(blueStyles.sendBg, bluePreview.sendBg);
+    assert.equal(bluePreview.bubbleBg, "rgb(242, 248, 255)");
 
-    assert.equal(blackPreview.bubbleBg, "rgb(240, 240, 240)");
+    // Open the conversation and verify that the user bubble, chosen sidebar card, Latest button and running tool card match Blue.
     const runCard = page.locator('.run-item[data-run-id="accent-run"]');
-    await runCard.hover();
-    await page.waitForFunction(() => {
-      const card = document.querySelector(".sidebar .run-item:hover");
-      return card && getComputedStyle(card).backgroundColor === "rgba(240, 240, 240, 0.5)";
-    });
-
-    // Open the conversation and verify that the user bubble, chosen sidebar card, Latest button and running tool card match Black.
     await runCard.click();
     await page.locator(".chat-bubble-user").waitFor();
     await page.locator(".tool-call-card.running").waitFor();
     await page.waitForFunction(previewBg => {
       const chosen = document.querySelector(".run-item.chosen");
-      return chosen && getComputedStyle(chosen).backgroundColor === previewBg;
-    }, blackPreview.bubbleBg);
-    const blackConv = await page.evaluate(() => {
-      const bubble = getComputedStyle(document.querySelector(".chat-bubble-user"));
-      const chosen = document.querySelector(".run-item.chosen");
-      const latest = document.querySelector(".scroll-to-bottom-btn");
       const runningTool = document.querySelector(".tool-call-card.running");
-      const runningStatus = document.querySelector(".tool-status.running");
-      return {
-        bubbleBg: bubble.backgroundColor,
-        bubbleBorder: bubble.borderTopColor,
-        bubbleText: bubble.color,
-        chosenBg: chosen ? getComputedStyle(chosen).backgroundColor : null,
-        latestBg: latest ? getComputedStyle(latest).backgroundColor : null,
-        runningToolBorder: runningTool ? getComputedStyle(runningTool).borderTopColor : null,
-        runningToolShadow: runningTool ? getComputedStyle(runningTool).boxShadow : null,
-        runningStatusColor: runningStatus ? getComputedStyle(runningStatus).color : null,
-      };
-    });
-    assert.equal(blackConv.bubbleBg, blackPreview.bubbleBg);
-    assert.equal(blackConv.bubbleBorder, "rgb(231, 231, 231)");
-    assert.equal(blackConv.bubbleBorder, blackPreview.bubbleBorder);
-    assert.equal(blackConv.bubbleText, "rgb(24, 24, 24)");
-    assert.equal(blackConv.chosenBg, blackPreview.bubbleBg);
-    assert.equal(blackConv.latestBg, "rgb(24, 24, 24)");
-    assert.equal(blackConv.runningToolBorder, "rgba(24, 24, 24, 0.42)");
-    assert.equal(blackConv.runningToolShadow, "rgba(24, 24, 24, 0.09) 0px 0px 14px 0px, rgba(24, 24, 24, 0.11) 0px 1px 0px 0px inset");
-    assert.equal(blackConv.runningStatusColor, "rgb(24, 24, 24)");
-
-    // Saving Blue applies light-blue cards and blue controls, including after reload.
-    failSave = false;
-    await openSettings(page);
-    assert.equal(await blackOption.isChecked(), true);
-    await blueOption.check();
-    await page.locator(".save-config-btn").click();
-    await page.locator(".settings-modal").waitFor({ state: "detached" });
-    assert.equal(saves.length, 1);
-    assert.ok(!("accentColor" in saves[0]), "accent color stays out of backend config");
-    await page.locator(".chat-bubble-user").waitFor();
-    await page.locator(".tool-call-card.running").waitFor();
-    await page.waitForFunction(() => {
-      const chosen = document.querySelector(".run-item.chosen");
-      const runningTool = document.querySelector(".tool-call-card.running");
-      return chosen && runningTool && getComputedStyle(chosen).backgroundColor === "rgb(239, 246, 255)"
+      return chosen && runningTool && getComputedStyle(chosen).backgroundColor === previewBg
         && getComputedStyle(runningTool).borderTopColor === "rgba(59, 130, 246, 0.42)"
         && runningTool.getAnimations().length === 0;
-    });
+    }, bluePreview.bubbleBg);
     const blueConv = await page.evaluate(() => {
       const bubble = document.querySelector(".chat-bubble-user");
       const chosen = document.querySelector(".run-item.chosen");
@@ -1097,15 +1057,62 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       };
     });
     assert.equal(blueConv.attr, "blue");
-    assert.equal(blueConv.bubbleBg, "rgb(239, 246, 255)");
-    assert.equal(blueConv.chosenBg, "rgb(239, 246, 255)");
+    assert.equal(blueConv.bubbleBg, "rgb(242, 248, 255)");
+    assert.equal(blueConv.chosenBg, "rgb(242, 248, 255)");
     assert.equal(blueConv.latestBg, "rgb(37, 99, 235)");
     assert.equal(blueConv.runningToolBorder, "rgba(59, 130, 246, 0.42)");
     assert.equal(blueConv.runningToolShadow, "rgba(59, 130, 246, 0.09) 0px 0px 14px 0px, rgba(59, 130, 246, 0.11) 0px 1px 0px 0px inset");
     assert.equal(blueConv.runningStatusColor, "rgb(59, 130, 246)");
+
+    // Saving Black applies neutral gray cards and black controls, including after reload.
+    failSave = false;
+    await openSettings(page);
+    assert.equal(await blueOption.isChecked(), true);
+    await blackOption.check();
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    assert.equal(saves.length, 1);
+    assert.ok(!("accentColor" in saves[0]), "accent color stays out of backend config");
+    await page.locator(".chat-bubble-user").waitFor();
+    await page.locator(".tool-call-card.running").waitFor();
+    await page.waitForFunction(previewBg => {
+      const chosen = document.querySelector(".run-item.chosen");
+      const runningTool = document.querySelector(".tool-call-card.running");
+      return chosen && runningTool && getComputedStyle(chosen).backgroundColor === previewBg
+        && getComputedStyle(runningTool).borderTopColor === "rgba(24, 24, 24, 0.42)";
+    }, blackPreview.bubbleBg);
+    const blackConv = await page.evaluate(() => {
+      const bubble = getComputedStyle(document.querySelector(".chat-bubble-user"));
+      const chosen = document.querySelector(".run-item.chosen");
+      const latest = document.querySelector(".scroll-to-bottom-btn");
+      const runningTool = document.querySelector(".tool-call-card.running");
+      const runningStatus = document.querySelector(".tool-status.running");
+      return {
+        attr: document.documentElement.dataset.accentColor,
+        bubbleBg: bubble.backgroundColor,
+        bubbleBorder: bubble.borderTopColor,
+        bubbleText: bubble.color,
+        chosenBg: chosen ? getComputedStyle(chosen).backgroundColor : null,
+        latestBg: latest ? getComputedStyle(latest).backgroundColor : null,
+        runningToolBorder: runningTool ? getComputedStyle(runningTool).borderTopColor : null,
+        runningToolShadow: runningTool ? getComputedStyle(runningTool).boxShadow : null,
+        runningStatusColor: runningStatus ? getComputedStyle(runningStatus).color : null,
+      };
+    });
+    assert.equal(blackConv.attr, "black");
+    assert.equal(blackPreview.bubbleBg, "rgb(240, 240, 240)");
+    assert.equal(blackConv.bubbleBg, blackPreview.bubbleBg);
+    assert.equal(blackConv.bubbleBorder, "rgb(231, 231, 231)");
+    assert.equal(blackConv.bubbleBorder, blackPreview.bubbleBorder);
+    assert.equal(blackConv.bubbleText, "rgb(24, 24, 24)");
+    assert.equal(blackConv.chosenBg, blackPreview.bubbleBg);
+    assert.equal(blackConv.latestBg, "rgb(24, 24, 24)");
+    assert.equal(blackConv.runningToolBorder, "rgba(24, 24, 24, 0.42)");
+    assert.equal(blackConv.runningToolShadow, "rgba(24, 24, 24, 0.09) 0px 0px 14px 0px, rgba(24, 24, 24, 0.11) 0px 1px 0px 0px inset");
+    assert.equal(blackConv.runningStatusColor, "rgb(24, 24, 24)");
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator(".project-workspace-item.active").waitFor();
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.accentColor), "blue");
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.accentColor), "black");
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

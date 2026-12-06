@@ -86,13 +86,13 @@ test("home background persists locally and remains usable when storage writes fa
   }
 });
 
-test("accent color defaults to black and preserves saved choices", () => {
-  for (const value of [null, "unknown", "", "black"]) {
-    assert.equal(readAccentColor({ getItem: () => value }), "black");
+test("accent color defaults to blue and preserves saved choices", () => {
+  for (const value of [null, "unknown", "", "blue"]) {
+    assert.equal(readAccentColor({ getItem: () => value }), "blue");
   }
-  assert.equal(readAccentColor({ getItem: () => "blue" }), "blue");
-  assert.equal(readAccentColor(), "black", "unavailable storage uses the default");
-  assert.equal(readAccentColor({ getItem: () => { throw new Error("blocked"); } }), "black");
+  assert.equal(readAccentColor({ getItem: () => "black" }), "black");
+  assert.equal(readAccentColor(), "blue", "unavailable storage uses the default");
+  assert.equal(readAccentColor({ getItem: () => { throw new Error("blocked"); } }), "blue");
 });
 
 test("accent color persists locally and remains usable when storage writes fail", () => {
