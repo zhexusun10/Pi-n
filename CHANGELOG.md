@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.8] - 2026-12-07
+
 ### Changed
 
 - Widen the expanded sidebar range to `280px`–`330px` (up from `270px`–`320px`), reaching `330px` at `1440px+`.
@@ -1714,7 +1716,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.7...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.8...HEAD
+[2.1.8]: https://github.com/zhexusun10/pi-n/compare/v2.1.7...v2.1.8
 [2.1.7]: https://github.com/zhexusun10/pi-n/compare/v2.1.6...v2.1.7
 [2.1.6]: https://github.com/zhexusun10/pi-n/compare/v2.1.5...v2.1.6
 [2.1.5]: https://github.com/zhexusun10/pi-n/compare/v2.1.4...v2.1.5
