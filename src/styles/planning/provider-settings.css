@@ -23,10 +23,10 @@
 }
 
 .pi-auth-header-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: 12px;
-  padding: 10px 14px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0 0 2px;
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -37,7 +37,7 @@
 
 .pi-auth-title-group {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: center;
   flex: 0 0 auto;
 }
@@ -48,10 +48,24 @@
   gap: 10px;
 }
 
+.pi-auth-title-icon {
+  width: 26px;
+  height: 26px;
+  padding: 5px;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  color: var(--text-primary);
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
 .pi-auth-main-title h5 {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.015em;
   color: var(--text-primary);
 }
 
@@ -65,35 +79,43 @@
   margin-left: auto;
 }
 
-/* Short search field: it shares the row with the refresh button instead of
-   stretching across the whole card, but still flexes a little on narrow
-   windows before the row wraps. */
+/* Short search field: it shares the row cleanly without stretching across the
+   section header, while still flexing gracefully on narrow windows. */
 .provider-search-box {
   position: relative;
-  flex: 1 1 140px;
-  max-width: 190px;
-  min-width: 120px;
+  flex: 1 1 150px;
+  max-width: 210px;
+  min-width: 130px;
 }
 
 .provider-search-box .search-icon {
   position: absolute;
-  left: 9px;
+  left: 10px;
   top: 50%;
   transform: translateY(-50%);
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   pointer-events: none;
 }
 
 .provider-search-box input {
   width: 100%;
   box-sizing: border-box;
-  height: 28px;
-  padding: 0 8px 0 28px;
-  background: var(--bg-canvas);
+  height: 31px;
+  padding: 0 10px 0 30px;
+  background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: 10px;
+  border-radius: 9px;
   font-size: 12px;
   color: var(--text-primary);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.provider-search-box input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.provider-search-box input:hover {
+  border-color: var(--border-hover);
 }
 
 .provider-search-box input:focus,
@@ -101,7 +123,8 @@
 .provider-search-box input:active {
   outline: none !important;
   box-shadow: none !important;
-  border-color: var(--border-default);
+  background: var(--bg-canvas);
+  border-color: var(--border-hover);
 }
 
 .compact-btn {
@@ -116,16 +139,25 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px 0;
-  margin: 2px -8px 0;
-  border-radius: 10px;
-  font-size: 12.5px;
-  font-weight: 600;
+  gap: 10px;
+  padding: 11px 14px;
+  margin: 0;
+  border-radius: 13px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+  font-size: 13px;
+  font-weight: 550;
   color: var(--text-primary);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.providers-grid-title:hover {
+  background: var(--bg-surface);
+  border-color: var(--border-hover);
 }
 
 .providers-grid-title small {
+  margin-top: 2px;
   font-size: 12px;
   font-weight: 400;
   color: var(--text-secondary);
@@ -139,20 +171,20 @@
      A second scroll container here meant a floating scrollbar track could sit
      over the right-hand cards (and its appearance/narrowing reflowed the grid),
      so the grid never scrolls on its own. */
-  padding: 2px;
+  padding: 1px;
   box-sizing: border-box;
-  margin-top: 6px;
+  margin-top: 2px;
 }
 
 .provider-card {
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border: 1px solid var(--border-default);
   border-radius: 12px;
-  padding: 12px;
+  padding: 12px 13px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 10px;
+  gap: 11px;
   box-sizing: border-box;
   position: relative;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -162,13 +194,13 @@
  * hovering a card has no effect: a hover border made the whole grid look
  * interactive while nothing happened. */
 .provider-card.configured {
-  border-color: var(--status-success-border);
-  background: var(--status-success-subtle);
+  border-color: color-mix(in srgb, var(--status-success-border) 72%, var(--border-default));
+  background: color-mix(in srgb, var(--status-success-subtle) 45%, var(--bg-canvas));
 }
 
 .provider-card.selected {
-  border-color: var(--brand-default);
-  box-shadow: 0 0 0 1px var(--brand-default);
+  border-color: color-mix(in srgb, var(--brand-default) 55%, var(--border-default));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-default) 12%, transparent);
 }
 
 .provider-card-header {
@@ -186,8 +218,9 @@
 }
 
 .provider-name {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: -0.005em;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -195,15 +228,15 @@
 }
 
 .provider-id {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-secondary);
   font-family: var(--font-mono, monospace);
 }
 
 .provider-badge {
-  font-size: 11.5px;
+  font-size: 11px;
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -218,7 +251,7 @@
 }
 
 .badge-unconfigured {
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   color: var(--text-secondary);
   border: 1px solid var(--border-default);
 }
@@ -237,20 +270,21 @@
 
 .card-action-btn {
   font-size: 12px;
-  padding: 4px 8px;
-  border-radius: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   gap: 4px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
   border: 1px solid transparent;
 }
 
 .card-action-btn.login-btn {
   background: var(--brand-default);
   color: #fff;
-  font-weight: 600;
+  font-weight: 550;
   width: 100%;
   justify-content: center;
 }
@@ -269,8 +303,8 @@
 
 .card-action-btn.logout-btn {
   background: var(--bg-canvas);
-  color: #ef4444;
-  border-color: rgba(239, 68, 68, 0.2);
+  color: var(--status-danger-strong);
+  border-color: var(--status-danger-border);
 }
 
 .card-action-btn.reauth-btn:hover {
@@ -280,34 +314,34 @@
 
 .card-action-btn.logout-btn:hover {
   background: var(--status-danger-subtle);
-  border-color: #ef4444;
+  border-color: var(--status-danger);
 }
 
 .danger-outline-btn {
   background: transparent;
-  color: #ef4444;
-  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: var(--status-danger-strong);
+  border: 1px solid var(--status-danger-border);
   padding: 5px 10px;
   font-size: 12px;
-  border-radius: 10px;
+  border-radius: 9px;
   display: flex;
   align-items: center;
   gap: 5px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .danger-outline-btn:hover {
-  background: rgba(239, 68, 68, 0.1);
-  border-color: #ef4444;
+  background: var(--status-danger-subtle);
+  border-color: var(--status-danger);
 }
 
 /* Configured Credentials Panel */
 .configured-credentials-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: 12px;
-  padding: 12px 14px;
+  border-radius: 13px;
+  padding: 11px 14px;
   display: flex;
   flex-direction: column;
 }
@@ -336,8 +370,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-primary);
+}
+
+.configured-title-group strong {
+  font-weight: 550;
 }
 
 .configured-list {
@@ -351,7 +389,7 @@
   background: var(--bg-canvas);
   border: 1px solid var(--border-default);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 9px 12px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -605,8 +643,8 @@
   color: var(--text-primary);
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: 12px;
-  padding: 14px 16px;
+  border-radius: 13px;
+  padding: 15px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -616,7 +654,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  border-bottom: 1px solid var(--border-default);
+  border-bottom: 1px solid var(--border-subtle);
   padding-bottom: 10px;
 }
 
@@ -634,7 +672,7 @@
   color: var(--text-secondary);
   cursor: pointer;
   padding: 4px;
-  border-radius: 6px;
+  border-radius: 7px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -649,30 +687,39 @@
 .auth-method-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-surface-hover);
 }
 
 .auth-method-tab {
   flex: 1 1 140px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-default);
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid transparent;
   color: var(--text-secondary);
   font-size: 12px;
+  font-weight: 500;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.auth-method-tab:hover:not(.active) {
+  color: var(--text-primary);
 }
 
 .auth-method-tab.active {
-  background: var(--brand-subtle);
-  border-color: var(--brand-default);
-  color: var(--brand-active);
+  background: var(--bg-canvas);
+  border-color: var(--border-default);
+  color: var(--text-primary);
   font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 
 .login-events-container {

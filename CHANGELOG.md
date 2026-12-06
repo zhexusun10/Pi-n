@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Redesign the Settings dialog with a minimalist two-pane layout (gliding scroll-spy navigation rail on desktop, horizontal pill strip on narrow viewports), unboxed hairline-divided sections with single-depth inset control groups, custom pill toggle switches, bespoke select chevrons, and a rounded-rectangle scope badge beside Model configuration.
+- Regenerate English and Chinese README screenshots with the updated UI in 16:9 framing.
+- Use a shared 10 px gap between the sidebar, workbench and docked terminal, and around the window edges.
+- Set the expanded sidebar's width range to 270–320 px, reaching 320 px at a viewport width of 1440 px.
+- Remove the divider above Settings in the sidebar.
+- Use a shared default shadow with a 4 px blur and 3% opacity for the sidebar (including its overlay mode), workbench, terminal and composer.
+- Reduce the composer shadow blur on hover and focus from 18 px to 8 px, keeping 6% opacity.
+- Planner `read_graph` now shows node IDs and statuses alongside edges by default. Pass `node_id` to read one node's full task and status. The tool documents the default overview and status meanings; `dirty` and `blocked` nodes are reported as `waiting`.
+- Stop injecting workspace announcements and node status lists into Planner follow-ups (Planner can inspect statuses with `read_graph`), and inject the one-shot rework note on completed-graph manual follow-ups as well.
+- Register `switch_workspace` for Planner whenever **Isolate parallel node workspaces** is enabled (instead of only on follow-ups with another workspace), accept `node_id` (or `"source"` to return to the source workspace), document that execution completion automatically returns to the source workspace, and return explicit reasons when a target workspace cannot be switched to.
+- Stop automatically moving Planner follow-ups into the latest node workspace: Planner now stays in the source workspace by default, enters node workspaces only via `switch_workspace`, preserves an explicit switch while the graph is unfinished, and automatically returns to source on the next turn once graph execution completes (reserving node ID `"source"` for the source workspace). Planner turns consistently run with host-user permissions plus workspace path/environment adaptation (no OS filesystem sandbox), keeping source prewarm and background-service retention working across platforms while Node Agents and Mergers retain full OS sandbox isolation.
 - Shorten the Workbench footer’s Expand cards / Collapse cards animation so clipped strips spend less time on screen near the end.
 - Widen the sidebar by up to 8 px on medium and large windows. Workspace and Conversation use the same animation to fold their lists independently. Hover to the left of Add or use keyboard focus to reveal list actions, with conversation Search immediately after the new drawer icon for Archive. Mouse clicks on Archive do not keep the actions open after the pointer leaves. When folded, only the expand chevron stays visible beside the title.
 - Standardize outline icons across the interface on a 1.3 px stroke without changing their sizes or filled symbols.
@@ -21,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Prevent two-stage displacement and direction reversals of cards when clicking the footer `Expand cards` / `Collapse cards` toggle: allow `quantizeTargetStep` to reach its target step naturally without stalling for several frames before jumping on the final frame, coordinate summary header tracks with incoming top shift on multi-summary and overflow-crossing toggles (and keep pivot-straddling rows same-sign), release unclipped expanding tracks as soon as they reach full height, and start the transition clock from the real display frame interval instead of a hardcoded 16 ms leap on high-refresh-rate monitors (`src/services/pixelQuantization.ts`, `src/components/activity-summary/rowGeometry.ts`, `src/components/activity-summary/transitionCoordinator.ts`, `scripts/card-toggle-ui.test.mjs`).
+- Prevent the docked terminal's side shadows from appearing abruptly at the end of its opening animation.
 - Prevent duplicate minimize, restore, and close icons on the maximized Windows Mica titlebar.
 
 ## [2.1.6] - 2026-12-05

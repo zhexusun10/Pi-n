@@ -127,15 +127,16 @@
   }
 
   .settings-modal-content .settings-sections {
-    padding: 12px 14px 14px;
+    padding: 14px 16px 20px;
   }
 
   .settings-card {
-    padding: 14px;
+    padding: 18px 0;
   }
 
   .landing-screen {
-    padding: clamp(16px, 4vh, 32px) 16px 20px;
+    padding-inline: 16px;
+    padding-bottom: calc(var(--shell-gap) + 8px);
   }
 }
 
@@ -168,6 +169,16 @@
   cursor: not-allowed;
 }
 
+.autostart-settings > .settings-toggle-row {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 13px;
+}
+
+.autostart-settings > .settings-toggle-row:hover:not(.is-disabled) {
+  border-color: var(--border-hover);
+}
+
 .autostart-settings-browser {
   margin-bottom: 0;
 }
@@ -192,13 +203,13 @@
 
 .update-settings-version-pill {
   font-family: var(--font-mono, monospace);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--text-secondary);
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: 999px;
-  padding: 2px 8px;
+  border-radius: 6px;
+  padding: 2px 7px;
   line-height: 1.4;
 }
 
@@ -209,9 +220,9 @@
   gap: 6px;
   height: 30px;
   padding: 0 11px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
-  border-radius: 10px;
+  border-radius: 9px;
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
@@ -241,9 +252,9 @@
 .update-settings-status-row {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
+  gap: 9px;
+  padding: 11px 14px;
+  border-radius: 12px;
   font-size: 12.5px;
   line-height: 1.5;
   margin-bottom: 12px;

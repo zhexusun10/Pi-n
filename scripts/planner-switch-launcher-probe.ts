@@ -17,12 +17,12 @@ export default async function (pi: any) {
   const switchTool = tools.find(tool => tool.name === 'switch_workspace');
   assert.equal(switchTool.prepareArguments, undefined);
   assert.equal(switchTool.promptSnippet, undefined);
-  assert.deepEqual(Object.keys(switchTool.parameters.properties), ['id']);
-  const switched = JSON.parse(text(await call('switch_workspace', { id: 'target' })));
-  assert.equal(switched.requestedId, 'target');
-  assert.equal(switched.actualId, target.actualNode);
-  assert.equal('requestedNode' in switched, false);
-  assert.equal('actualNode' in switched, false);
+  assert.deepEqual(Object.keys(switchTool.parameters.properties), ['node_id']);
+  const switched = await call('switch_workspace', { node_id: 'target' });
+  assert.equal(switched.isError, undefined);
+  assert.equal(switched.details.requestedId, 'target');
+  assert.equal(switched.details.actualId, target.actualNode);
+  assert.match(text(switched), /Switched to node/);
   assert.equal(process.cwd(), realpathSync.native(target.workspace));
   assert.equal(readFileSync('business.txt', 'utf8'), 'target');
   assert.equal(process.env.HOME, target.runtimeEnvironment.HOME);
@@ -31,11 +31,8 @@ export default async function (pi: any) {
   assert.equal(text(await call('bash', { command: 'git config --global --get user.name' })).trim(), 'target-state');
   writeFileSync(join(process.env.HOME!, 'planner-written'), 'target-owned');
   await call('write', { path: 'task.txt', content: 'selected target' });
-  if (process.platform !== 'win32') {
-    assert.throws(() => readFileSync(join(process.env.PI_N_TEST_DENIED!, 'business.txt')));
-    assert.throws(() => readFileSync(process.env.PI_N_TEST_PRIVATE_LOG!));
-    assert.throws(() => writeFileSync(process.env.PI_N_PLANNER_WORKSPACES_FILE!, '{}'));
-  }
+  const deniedSwitch = await call('switch_workspace', { node_id: 'denied' });
+  assert.equal(deniedSwitch.isError, true);
   process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'planner-switch-ok' }] } }) + '\n');
   process.exit(0);
 }

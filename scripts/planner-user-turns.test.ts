@@ -7,6 +7,10 @@ import { firstPlannerUserIsSteer, plannerHistoryMessageSources, plannerUserTurns
 import type { ChatMessage, PlanningSummary } from "../src/types.ts";
 
 test("Planner status context is not shown as conversation text", () => {
+  const rework = "Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.";
+  assert.equal(stripPlannerContext("You are now at source's workspace.\n\n继续优化"), "继续优化");
+  assert.equal(stripPlannerContext(`You are now at backend's workspace. You can use the switch_workspace tool to move to another node's latest workspace state.\n\n${rework}\n\n继续优化`), "继续优化");
+  assert.equal(stripPlannerContext(`${rework}\n\n继续优化`), "继续优化");
   assert.equal(stripPlannerContext("Current graph node status:\n- worker: completed\n继续优化"), "继续优化");
   assert.equal(stripPlannerContext("You are now at backend's workspace. You can move to another node's workspace by outputting exactly one line containing only the target node name.\nCurrent graph node status:\n- worker: completed\n\nModifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.\n\n继续优化"), "继续优化");
   assert.equal(stripPlannerContext("You are now at backend's workspace. This is a retained workspace from a superseded or removed execution, not the pending node's current input. Your writes here are retained separately and are not automatically inherited by current graph nodes.\nCurrent graph node status:\n- worker: waiting\n\n继续优化"), "继续优化");
@@ -27,9 +31,10 @@ test("Planner status context is not shown as conversation text", () => {
 
 test("Planner status context preserves a follow-up starting with a task list", () => {
   const status = "You are now at source's workspace.\nCurrent graph node status:\n- worker: running\n\n";
+  const workspace = "You are now at source's workspace.\n\n";
   const instruction = "- API: add pagination\n- UI: show the next page";
-  const note = "Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.\n";
-  for (const prefix of [status, status + note]) {
+  const note = "Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.";
+  for (const prefix of [status, `${status}${note}\n`, workspace, `${workspace}${note}\n\n`, `${note}\n\n`]) {
     const event = { type: "message_start", message: { role: "user", content: prefix + instruction } };
     assert.deepEqual(plannerUserTurns(JSON.stringify(event)), [instruction]);
   }

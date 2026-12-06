@@ -5,7 +5,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 0 12px;
+  padding: 0 var(--shell-gap);
   background: transparent;
   position: relative;
   overflow: hidden;
@@ -122,8 +122,8 @@
   display: flex;
   align-items: stretch;
   justify-content: center;
-  /* Match workbench margin (12), border (1), and chat bottom padding (14). */
-  padding: var(--landing-padding-top) 24px 27px;
+  /* Match the workbench's outer gap plus its border (1) and chat padding (14). */
+  padding: var(--landing-padding-top) 24px calc(var(--shell-gap) + 15px);
   width: 100%;
   height: 100%;
   position: relative;
@@ -131,13 +131,10 @@
   overscroll-behavior: none;
 }
 
-/* On macOS, .sidebar and .workbench drop their 12px top margin beneath the
-   32px overlay titlebar (forming the symmetric [inset - 12px, H] frame used by
-   .landing-page-grid). Drop the same 12px from .landing-screen's top padding
-   so the slogan's vertical center receives the same (inset - 12px) / 2 offset
-   and restores automatically in fullscreen. */
+/* Match the sidebar/workbench's omitted top gap beneath the macOS overlay
+   titlebar so the slogan and grid shift by the same amount. */
 .has-desktop-titlebar .app-shell.is-tauri-macos .landing-screen {
-  padding-top: max(0px, calc(var(--landing-padding-top) - 12px));
+  padding-top: max(0px, calc(var(--landing-padding-top) - var(--shell-gap)));
 }
 
 /* Let the title-anchored dots reach the canvas behind the sidebar, while the
@@ -248,13 +245,10 @@
   background-repeat: repeat-x, repeat-x, repeat-x, repeat-y, repeat-y, repeat-y;
 }
 
-/* On macOS the transparent overlay titlebar floats over the full-bleed grid and
-   sidebar/workbench cards drop their 12px top margin (spanning y = inset..H-12).
-   Center the grid on the symmetric 12px-padded frame around those cards
-   ([inset - 12px, H]) — even though that top margin overlaps the titlebar —
-   while keeping tiles continuous through the titlebar. */
+/* Keep the full-bleed grid centered on the cards when the macOS overlay
+   replaces their top gap and leaves the bottom gap in place. */
 .has-desktop-titlebar > .desktop-titlebar.is-macos ~ * .landing-page-grid {
-  --grid-offset-y: calc((var(--desktop-titlebar-inset, 32px) - 12px) / 2);
+  --grid-offset-y: calc((var(--desktop-titlebar-inset, 32px) - var(--shell-gap)) / 2);
 }
 
 /* Copy fade/exit motion must not overwrite the responsive horizontal placement. */

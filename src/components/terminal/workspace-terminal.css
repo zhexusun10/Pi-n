@@ -16,8 +16,7 @@
   unicode-range: U+2580-2590, U+2594-259F;
 }
 
-/* When a docked terminal is open, keep a crisp 10px splitter gap below the
-   workbench and bring the landing composer right above the terminal card. */
+/* The terminal splitter takes over the workbench's bottom gap when docked. */
 .main .workbench {
   transition: margin-bottom 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
@@ -53,14 +52,18 @@
 .workspace-terminal-dock.is-docked {
   flex: 0 0 auto;
   width: 100%;
-  margin: 0 0 12px 0;
+  margin-bottom: var(--shell-gap);
   z-index: 25;
+}
+
+/* Clip the animated height without cutting off the card's side shadows. */
+.workspace-terminal-dock.is-clipping-height:not(.is-restoring-from-max) {
+  clip-path: inset(0 -32px);
 }
 
 /* During maximized -> docked restore animation, pin the card to the bottom edge
    of the dock so it shrinks smoothly downward from full workbench height. */
 .workspace-terminal-dock.is-restoring-from-max {
-  overflow: visible !important;
   z-index: 30;
 }
 
@@ -77,15 +80,11 @@
   z-index: 30;
 }
 
-/* Maximized mode matches .workbench's exact bounding box and 16px radius on
-   both Windows (top: 12px) and macOS with overlay titlebar (top: 0).
+/* Maximized mode uses the same bounds as the workbench.
    justify-content: flex-end pins the bottom edge during expand animations. */
 .workspace-terminal-dock.is-maximized {
   position: absolute;
-  top: 12px;
-  right: 12px;
-  bottom: 12px;
-  left: 12px;
+  inset: var(--shell-gap);
   width: auto;
   height: auto;
   margin: 0;
@@ -102,8 +101,8 @@
 }
 
 .workspace-terminal-resizer {
-  flex: 0 0 10px;
-  height: 10px;
+  flex: 0 0 var(--shell-gap);
+  height: var(--shell-gap);
   width: 100%;
   display: flex;
   align-items: center;

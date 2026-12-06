@@ -2,11 +2,11 @@
 use super::*;
 
 impl Runtime {
-    /// The latest usable workspace is the preferred cwd. A latest slot whose
-    /// preparation has not completed (or that fails the readiness/binding gate)
-    /// is retired for this selection instead of failing the turn: the Planner
-    /// still has to answer the user, so it falls back to the source project
-    /// rather than blocking the conversation or silently using an older slot.
+    /// Keep Planner in the source project by default. Only an explicit
+    /// `switch_workspace` selection from an earlier turn is retained across
+    /// follow-ups while that workspace remains valid and unpublished; once
+    /// graph execution completes, the caller stops selecting a node workspace
+    /// and returns to source automatically.
     pub(crate) fn planner_workspace(&self) -> Result<Option<Execution>, String> {
         if self.shared_source_workspace() {
             return Ok(None);
@@ -23,11 +23,11 @@ impl Runtime {
                 .planner_workspace_owner(&execution)
                 .is_none_or(|owner| owner.id != execution.id)
         {
-            eprintln!("[Pi^n] Retiring the latest Planner workspace for node '{}': its physical owner is a different execution. Planning in the source project instead", execution.node);
+            eprintln!("[Pi^n] Retiring the selected Planner workspace for node '{}': its physical owner is a different execution. Planning in the source project instead", execution.node);
             return Ok(None);
         }
         if let Err(error) = self.validate_planner_workspace(&execution, &repository) {
-            eprintln!("[Pi^n] Retiring the latest Planner workspace for node '{}': {error}. Planning in the source project instead", execution.node);
+            eprintln!("[Pi^n] Retiring the selected Planner workspace for node '{}': {error}. Planning in the source project instead", execution.node);
             return Ok(None);
         }
         Ok(Some(execution))
@@ -129,11 +129,20 @@ impl Runtime {
     }
 
     fn planner_workspace_candidate(&self) -> Result<Option<Execution>, String> {
+        let Some(current_id) = self
+            .state
+            .planning
+            .as_ref()
+            .filter(|planning| planning.workspace_explicit)
+            .and_then(|planning| planning.workspace_execution_id.as_deref())
+        else {
+            return Ok(None);
+        };
         let root = PathBuf::from(workspace::normalize_workspace_display_path(
             &self.run_workspace_root(),
         ));
         // Retained published slots can be older than subsequent source edits.
-        // Only work recorded since publication can supersede the source cwd.
+        // Only work recorded since publication can remain selected after publication.
         let unpublished: BTreeSet<_> = self
             .state
             .events
@@ -157,191 +166,54 @@ impl Runtime {
                     .map(|execution| execution.id.as_str()),
             )
             .collect();
-
-        // A Planner may explicitly ask to move to another existing node
-        // workspace. Keep that choice for another follow-up when no newer node
-        // execution has produced a workspace. This is important because the
-        // Planner's current cwd is conversation state too: reselecting the
-        // globally newest execution on every message would undo the explicit
-        // move even when the graph has not changed.
-        if let Some(current_id) = self
+        if self.state.published_head.is_some() && !unpublished.contains(current_id) {
+            return Ok(None);
+        }
+        let Some(current) = self
             .state
-            .planning
-            .as_ref()
-            .and_then(|planning| planning.workspace_execution_id.as_deref())
+            .executions
+            .iter()
+            .find(|execution| execution.id == current_id)
+        else {
+            return Ok(None);
+        };
+        if self.state.superseded_execution_ids.contains(&current.id)
+            || !self.state.nodes.contains_key(&current.node)
         {
-            let current_index = self
-                .state
-                .executions
-                .iter()
-                .position(|execution| execution.id == current_id);
-            let selection_sequence = self.state.events.iter().rev().find_map(|event| {
-                matches!(&event.kind, EventKind::PlannerWorkspaceSelected { planning }
-                    if planning.workspace_execution_id.as_deref() == Some(current_id))
-                .then_some(event.sequence)
-            });
-            let newer_workspace = if let Some(sequence) = selection_sequence {
-                self.state
-                    .events
-                    .iter()
-                    .filter(|event| event.sequence > sequence)
-                    .any(|event| {
-                        let execution_id = match &event.kind {
-                            EventKind::Started { execution, .. } => Some(execution.id.as_str()),
-                            EventKind::Prepared { execution_id, .. }
-                            | EventKind::Finished { execution_id, .. }
-                            | EventKind::PlannerWorkspaceSnapshotted { execution_id, .. }
-                            | EventKind::WorkspaceResolved { execution_id, .. } => {
-                                Some(execution_id.as_str())
-                            }
-                            EventKind::Failed {
-                                execution_id: Some(execution_id),
-                                ..
-                            } => Some(execution_id.as_str()),
-                            _ => None,
-                        };
-                        execution_id.is_some_and(|execution_id| execution_id != current_id)
-                    })
-            } else {
-                current_index.is_some_and(|index| {
-                    self.state
-                        .executions
-                        .iter()
-                        .skip(index + 1)
-                        .any(|execution| {
-                            !self.state.superseded_execution_ids.contains(&execution.id)
-                                && self.state.nodes.contains_key(&execution.node)
-                        })
-                })
-            };
-            let current_is_new =
-                self.state.published_head.is_none() || unpublished.contains(current_id);
-            if current_index.is_some() && !newer_workspace && current_is_new {
-                if let Some(current) = self
-                    .state
-                    .executions
-                    .iter()
-                    .find(|execution| execution.id == current_id)
-                {
-                    let path = Path::new(&current.worktree);
-                    if self.path_is_running(path) {
-                        return Ok(Some(current.clone()));
-                    }
-                    if path.is_dir() {
-                        if self.state.config.as_ref().is_some_and(|config| {
-                            Path::new(&config.repository).is_dir()
-                                && crate::path_identity::same_path(
-                                    path,
-                                    Path::new(&config.repository),
-                                )
-                        }) {
-                            return Ok(Some(current.clone()));
-                        }
-                        let actual = match crate::path_safety::real_child_path(&root, path, false) {
-                            Ok(actual) => actual,
-                            Err(error) => {
-                                eprintln!("[Pi^n] The explicit Planner workspace for node '{}' is unavailable: {error}", current.node);
-                                None
-                            }
-                        };
-                        if let Some(actual) = actual {
-                            if workspace::has_private_git(&actual) {
-                                let mut selected = current.clone();
-                                selected.worktree =
-                                    workspace::normalize_workspace_display_path(&actual);
-                                return Ok(Some(selected));
-                            }
-                        }
-                    }
-                }
-            }
+            return Ok(None);
         }
-
-        let mut seen = BTreeSet::new();
-        let mut reserved = false;
-        for execution in self.state.executions.iter().rev() {
-            if self.state.superseded_execution_ids.contains(&execution.id)
-                || !self.state.nodes.contains_key(&execution.node)
-                || (self.state.published_head.is_some()
-                    && !unpublished.contains(execution.id.as_str()))
-                || !seen.insert(execution.worktree.clone())
-            {
-                continue;
-            }
-            let path = Path::new(&execution.worktree);
-            // Even an active frontier is the latest workspace. Planner starts
-            // directly in it; the writer snapshots the shared directory later.
-            if self.path_is_running(path) {
-                return Ok(Some(execution.clone()));
-            }
-            // Published-node follow-ups can use source directly, outside the
-            // private Run root. Once their writer drains, Planner uses source too.
-            if self.state.published_head.is_some()
-                && self.state.config.as_ref().is_some_and(|config| {
-                    path.is_dir()
-                        && Path::new(&config.repository).is_dir()
-                        && crate::path_identity::same_path(path, Path::new(&config.repository))
-                })
-            {
-                return Ok(None);
-            }
-            // Do not retreat to an ancestor just because its current child is
-            // reserved. Another parallel frontier is valid; a stale ancestor isn't.
-            let descendants = downstream(&self.state.graph, &execution.node);
-            if descendants.iter().any(|name| {
-                name != &execution.node
-                    && self.state.nodes.get(name).is_some_and(|node| {
-                        matches!(node.status.as_str(), "completed" | "failed" | "running")
-                    })
-                    && self.state.executions.iter().any(|child| {
-                        child.node == *name
-                            && Path::new(&child.worktree).is_dir()
-                            && !self.state.superseded_execution_ids.contains(&child.id)
-                    })
-            }) {
-                continue;
-            }
-            if !path.is_dir() {
-                // An unusable latest slot never becomes an older-slot fallback;
-                // Planner answers from the source project for this selection.
+        let owner = self.planner_workspace_owner(current).unwrap_or(current);
+        if self.state.superseded_execution_ids.contains(&owner.id)
+            || !self.state.nodes.contains_key(&owner.node)
+        {
+            return Ok(None);
+        }
+        let path = Path::new(&owner.worktree);
+        if !path.is_dir() {
+            return Ok(None);
+        }
+        if self.state.config.as_ref().is_some_and(|config| {
+            Path::new(&config.repository).is_dir()
+                && crate::path_identity::same_path(path, Path::new(&config.repository))
+        }) {
+            return Ok(None);
+        }
+        let actual = match crate::path_safety::real_child_path(&root, path, false) {
+            Ok(actual) => actual,
+            Err(error) => {
                 eprintln!(
-                    "[Pi^n] Retiring the latest Planner workspace for node '{}': {}",
-                    execution.node,
-                    path.display()
+                    "[Pi^n] The selected Planner workspace for node '{}' is unavailable: {error}",
+                    owner.node
                 );
-                return Ok(None);
+                None
             }
-            // Only a recorded, real child of this Run may become a Planner cwd.
-            // A slot that fails that gate is retired like an unready one: the
-            // Planner keeps answering from the source project.
-            let actual = match crate::path_safety::real_child_path(&root, path, false) {
-                Ok(Some(actual)) => actual,
-                Ok(None) => {
-                    eprintln!("[Pi^n] Retiring the latest Planner workspace for node '{}': {} is outside this Run. Planning in the source project instead", execution.node, path.display());
-                    return Ok(None);
-                }
-                Err(error) => {
-                    eprintln!("[Pi^n] Retiring the latest Planner workspace for node '{}': {error}. Planning in the source project instead", execution.node);
-                    return Ok(None);
-                }
-            };
-            if self.workspace_reserved(path, None) {
-                reserved = true;
-                continue;
+        };
+        if let Some(actual) = actual {
+            if workspace::has_private_git(&actual) {
+                let mut selected = owner.clone();
+                selected.worktree = workspace::normalize_workspace_display_path(&actual);
+                return Ok(Some(selected));
             }
-            if !workspace::has_private_git(&actual) {
-                eprintln!("[Pi^n] Retiring the latest Planner workspace for node '{}': {} is not a private Git repository. Planning in the source project instead", execution.node, actual.display());
-                return Ok(None);
-            }
-            let mut selected = execution.clone();
-            selected.worktree = workspace::normalize_workspace_display_path(&actual);
-            return Ok(Some(selected));
-        }
-        if reserved {
-            return Err(
-                "Current workspaces are reserved for feedback; continue the repair before planning"
-                    .into(),
-            );
         }
         Ok(None)
     }
@@ -419,6 +291,7 @@ impl Runtime {
             }
             let owner = self.planner_workspace_owner(requested).unwrap_or(requested);
             if self.state.superseded_execution_ids.contains(&owner.id)
+                || !self.state.nodes.contains_key(&owner.node)
                 || !Path::new(&owner.worktree).is_dir()
             {
                 return Ok(None);
@@ -450,6 +323,7 @@ impl Runtime {
         Ok(None)
     }
 
+    #[cfg(test)]
     pub(crate) fn planner_workspace_targets(
         &self,
         current_node: Option<&str>,
@@ -522,6 +396,167 @@ impl Runtime {
             );
         }
         Ok(serde_json::Value::Object(targets))
+    }
+
+    /// Build the authoritative workspace catalog for Planner's permanent
+    /// `switch_workspace` tool, including `"source"` and explicit reasons for
+    /// nodes that cannot currently be switched to.
+    pub(crate) fn planner_workspace_catalog(
+        &self,
+        current_workspace: &Path,
+        allow_node_workspaces: bool,
+    ) -> Result<serde_json::Value, String> {
+        let repository = resolve_repository(
+            &self.root,
+            self.state.config.as_ref().ok_or("Missing config")?,
+        )?;
+        let source_path = workspace::normalize_workspace_display_path(&repository);
+        let current_is_source = Self::same_workspace_path(current_workspace, &repository);
+        let mut targets = serde_json::Map::new();
+        targets.insert(
+            "source".into(),
+            serde_json::json!({
+                "requestedNode": "source",
+                "actualNode": "source",
+                "executionId": "",
+                "workspace": source_path,
+                "isSource": true,
+                "sourceEnvironment": crate::native::source_workspace_environment(),
+            }),
+        );
+        let mut unavailable = serde_json::Map::new();
+        let run_reason = if !self.state.approved || self.state.phase == "awaiting_approval" {
+            Some("the graph has not been approved for execution yet; no node workspaces exist")
+        } else if self.shared_source_workspace() {
+            Some("this run executes directly in the source workspace rather than isolated node workspaces")
+        } else if !allow_node_workspaces {
+            if current_is_source {
+                Some("graph execution has completed and the workspace automatically returned to the source workspace")
+            } else {
+                Some("graph execution has completed; pass \"source\" to switch back to the source workspace now, or the next turn will return automatically")
+            }
+        } else {
+            None
+        };
+        if let Some(reason) = run_reason {
+            return Ok(serde_json::json!({
+                "__piNWorkspaceCatalog": 1,
+                "targets": targets,
+                "unavailable": unavailable,
+                "runReason": reason,
+            }));
+        }
+
+        let mut checked = std::collections::BTreeMap::<String, Result<(), String>>::new();
+        for node in &self.state.graph.nodes {
+            if node.id == "source" {
+                continue;
+            }
+            let resolution = match self.planner_workspace_for_node_candidate(&node.id) {
+                Ok(Some(resolution)) => resolution,
+                Ok(None) => {
+                    let has_active_execution = self.state.executions.iter().any(|execution| {
+                        execution.node == node.id
+                            && !self.state.superseded_execution_ids.contains(&execution.id)
+                    });
+                    let reason = if self.state.published_head.is_some()
+                        && has_active_execution
+                        && self
+                            .state
+                            .nodes
+                            .get(&node.id)
+                            .is_some_and(|state| state.status == "completed")
+                    {
+                        "its result has already been published to the source workspace; pass \"source\" to inspect it"
+                    } else if has_active_execution {
+                        "its workspace is no longer available on disk (it may still be preparing or was reclaimed)"
+                    } else {
+                        "it has not started executing yet and has no workspace"
+                    };
+                    unavailable.insert(node.id.clone(), serde_json::json!(reason));
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[Pi^n] Planner workspace for '{}' is unavailable: {error}",
+                        node.id
+                    );
+                    unavailable.insert(
+                        node.id.clone(),
+                        serde_json::json!("its workspace is currently unavailable"),
+                    );
+                    continue;
+                }
+            };
+            let path = Path::new(&resolution.execution.worktree);
+            if Self::same_workspace_path(path, &repository) {
+                unavailable.insert(
+                    node.id.clone(),
+                    serde_json::json!(
+                        "it executed directly in the source workspace; pass \"source\" to use the source workspace"
+                    ),
+                );
+                continue;
+            }
+            if !current_is_source
+                && !path
+                    .parent()
+                    .zip(current_workspace.parent())
+                    .is_some_and(|(target, current)| Self::same_workspace_path(target, current))
+            {
+                unavailable.insert(
+                    node.id.clone(),
+                    serde_json::json!(
+                        "its workspace belongs to another execution root and is not accessible from this turn"
+                    ),
+                );
+                continue;
+            }
+            let id = resolution.execution.id.clone();
+            if !checked.contains_key(&id) {
+                let result = self.validate_planner_workspace(&resolution.execution, &repository);
+                if let Err(error) = &result {
+                    eprintln!(
+                        "[Pi^n] Planner workspace for '{}' is unavailable: {error}",
+                        resolution.execution.node
+                    );
+                }
+                checked.insert(id.clone(), result);
+            }
+            if checked[&id].is_err() {
+                let reason = if self
+                    .require_planner_workspace_prepared(&resolution.execution)
+                    .is_err()
+                {
+                    "its workspace is still preparing (or failed before preparation) and is not ready yet"
+                } else {
+                    "its workspace failed readiness validation and is currently unavailable"
+                };
+                unavailable.insert(node.id.clone(), serde_json::json!(reason));
+                continue;
+            }
+            let runtime_environment = if crate::workspace_view::is_bound(path) {
+                Some(crate::native::workspace_environment(path)?)
+            } else {
+                None
+            };
+            targets.insert(
+                node.id.clone(),
+                serde_json::json!({
+                    "requestedNode": node.id,
+                    "actualNode": resolution.execution.node,
+                    "executionId": resolution.execution.id,
+                    "workspace": resolution.execution.worktree,
+                    "runtimeEnvironment": runtime_environment,
+                    "redirected": resolution.redirected_from.is_some(),
+                }),
+            );
+        }
+        Ok(serde_json::json!({
+            "__piNWorkspaceCatalog": 1,
+            "targets": targets,
+            "unavailable": unavailable,
+        }))
     }
 
     pub(crate) fn capture_planner_workspace(&mut self, execution_id: &str) -> Result<(), String> {

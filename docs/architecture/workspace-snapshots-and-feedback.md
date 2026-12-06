@@ -193,8 +193,7 @@ For a shared batch:
   still need Git delivery before this batch starts.
 - Feedback keeps its atomic verdict/budget/invalidation rules and target history;
   batch delivery replaces physical sender-to-target workspace transfers.
-- Planner stays in source with no workspace targets, so `switch_workspace` is not
-  registered. A failed Planner turn pinned to an earlier private batch cannot
+- Planner stays in source with no isolated node workspace targets: `switch_workspace` is omitted when `isolateParallelNodes` is disabled; when enabled on a shared-source batch, calling `switch_workspace` for a node explains that the run executes directly in source while `"source"` confirms the current workspace. A failed Planner turn pinned to an earlier private batch cannot
   bypass this policy through continuation: it is rejected before launch, retaining
   its workspace, draft and history. A new Planner message uses source instead;
   an unfinished private turn is never silently relocated. Existing prompt text is

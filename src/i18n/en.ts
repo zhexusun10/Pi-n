@@ -864,4 +864,13 @@ export const en: Record<string, string> = {
   "选择模型与思维等级": "Select model and thinking level",
   "选择模型与思维等级：{0}": "Select model and thinking level: {0}",
   "模型列表加载失败，请重试。": "Failed to load models. Please try again.",
+  "设置导航": "Settings navigation",
+  "当前对话": "Current chat",
+  "全局默认": "Defaults",
+  "扩展": "Extensions",
+  "外观": "Appearance",
+  "语言": "Language",
+  "桌面": "Desktop",
+  "更新": "Updates",
+  "存储": "Storage",
 };

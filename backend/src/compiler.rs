@@ -580,6 +580,14 @@ pub fn apply_graph_patch(
 
     let mut missing = Vec::new();
     for edit in &patch.nodes {
+        if !edit.delete && edit.id == "source" && !graph.nodes.iter().any(|node| node.id == "source")
+        {
+            missing.push(Diagnostic {
+                code: "reserved-node-id".into(),
+                message: "Node id \"source\" is reserved for the source workspace. Choose a different node id. The graph is unchanged.".into(),
+                dependency_path: None,
+            });
+        }
         if edit.delete && !graph.nodes.iter().any(|node| node.id == edit.id) {
             missing.push(Diagnostic {
                 code: "not-found".into(),

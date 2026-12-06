@@ -8,7 +8,7 @@ Scope: Pi^n-side integration, not an upstream Pi implementation guide. [CONTRIBU
 
 | Role | Pi^n loading policy |
 | --- | --- |
-| Planner | `edit_graph`, `read_graph`, `read`, `bash`, selected extensions/MCP/skills; `write`/`edit` only when `plannerWriteTools` is enabled (default true; explicit opt-outs are preserved). Eligible [follow-ups](../architecture/execution-model.md#planner-follow-up-workspaces) expose `switch_workspace`. No automatic project context files. |
+| Planner | `edit_graph`, `read_graph`, `read`, `bash`, selected extensions/MCP/skills; `write`/`edit` only when `plannerWriteTools` is enabled (default true; explicit opt-outs are preserved); `switch_workspace` when `isolateParallelNodes` is enabled (default true; see [Planner follow-up workspaces](../architecture/execution-model.md#planner-follow-up-workspaces)). No automatic project context files. |
 | Serial Agent | Pi's native file/shell tools, selected extensions/MCP/skills, trusted source resources and the ordinary source-project prompt. |
 | Graph Node Agent | Pi^n's path-adapted tools, selected extensions/MCP/skills and trusted workspace resources; private Graph nodes receive the relative-path convention. |
 | Merger | Native file/shell tools, bundled `pi-trim`, and selected `pi-continuity` and `pi-simple-timeout`; no user extensions, MCP, skills, or automatic context files. Git repair appends the repair addendum; follow-ups retain the user's instruction. |

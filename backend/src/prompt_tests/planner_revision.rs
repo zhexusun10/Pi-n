@@ -7,7 +7,8 @@ fn planner_revision_updates_approved_run_without_reapproval() {
     let repo = crate::fixture::repository(temp.path()).unwrap();
     let script = temp.path().join("revise.sh");
     fs::write(&script, r#"input="$(cat)"
-printf '%s' "$input" | grep -q -- '- keep: waiting' || exit 11
+printf '%s' "$input" | grep -q "You are now at " && exit 11
+printf '%s' "$input" | grep -q 'Current graph node status:' && exit 13
 printf '%s' "$input" | grep -q 'Add a node' || exit 12
 printf '%s' '{"originalGoal":"test","nodes":[{"id":"keep","task":"keep"},{"id":"added","task":"added"}],"edges":[]}' > "$PI_N_GRAPH_PATH"
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Revised"}]}}'
@@ -53,7 +54,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     );
     assert_eq!(
         planner_followup_prompt("Follow up", Some(&run_id), &runtime.state),
-        format!("You are now at source's workspace.\nCurrent graph node status:\n- keep: waiting\n\n{PLANNER_REWORK_NOTE}\nFollow up")
+        format!("{PLANNER_REWORK_NOTE}\n\nFollow up")
     );
     let base = runtime.state.base.clone();
     let service = Arc::new(Service {
@@ -433,10 +434,6 @@ fn manually_created_graph_uses_one_planner_session_even_before_first_revision_su
         planner_session_directory(&root, &attempt, &repo, Some(&runtime.state)).unwrap(),
         (expected, runtime.state.run_id.clone())
     );
-    assert_eq!(
-        planner_node_status(&runtime.state),
-        "Current graph node status:\n- first: waiting\n".to_string()
-    );
 }
 
 #[test]
@@ -534,25 +531,13 @@ fn planner_node_status_distinguishes_user_paused_and_failed_nodes() {
     assert!(real_failures.contains(&"failed_task".to_string()));
     assert!(!real_failures.contains(&"paused_task".to_string()));
 
-    // Verify planner_node_status prompt content
-    let status_text = planner_node_status(&snapshot);
-    assert!(status_text.contains("- completed_task: completed\n"));
-    assert!(status_text.contains("- paused_task: paused (manually paused by user)\n"));
-    assert!(status_text.contains("- app_interrupted_task: paused (manually paused by user)\n"));
-    assert!(status_text
-        .contains("- failed_task: failed (error: TypeError: unsupported operand type(s))\n"));
-    assert!(status_text.contains("- waiting_task: waiting\n"));
-
-    // Verify planner_followup_prompt carries the distinguished status
+    // Follow-ups carry only the one-shot rework note (no workspace announcement
+    // or node status list; Planner uses switch_workspace and read_graph).
     let followup = planner_followup_prompt("Please replan", Some("test-run"), &snapshot);
-    assert!(
-        followup.starts_with("You are now at source's workspace.\nCurrent graph node status:\n")
+    assert_eq!(
+        followup,
+        format!("{PLANNER_REWORK_NOTE}\n\nPlease replan")
     );
-    assert!(followup.contains("- completed_task: completed\n"));
-    assert!(followup.contains("- paused_task: paused (manually paused by user)\n"));
-    assert!(followup
-        .contains("- failed_task: failed (error: TypeError: unsupported operand type(s))\n"));
-    assert!(followup.ends_with("\nPlease replan"));
 }
 
 #[test]
@@ -585,47 +570,148 @@ fn planner_followup_context_is_omitted_when_there_is_no_active_work() {
         };
         snapshot.nodes.insert(name.into(), node);
     }
+    // A completed graph injects the one-shot rework note on the first manual
+    // follow-up, and sends the bare instruction afterwards.
     assert_eq!(
-        planner_followup_prompt_for_workspace(
-            "Please review",
-            Some("second"),
-            &snapshot,
-            true,
-            true,
-            Some("workspace notice"),
-        ),
+        planner_followup_prompt_text("Please review", &snapshot, true),
+        format!("{PLANNER_REWORK_NOTE}\n\nPlease review")
+    );
+    assert_eq!(
+        planner_followup_prompt_text("Please review", &snapshot, false),
         "Please review"
     );
 
-    // A new draft awaiting approval has no execution status to report either.
+    // A new draft awaiting approval receives only the user's instruction.
     snapshot.approved = false;
     snapshot.phase = "awaiting_approval".into();
     snapshot.nodes.get_mut("second").unwrap().status = "waiting".into();
     assert_eq!(
-        planner_followup_prompt_for_workspace("Draft feedback", None, &snapshot, true, true, None,),
+        planner_followup_prompt_text("Draft feedback", &snapshot, true),
         "Draft feedback"
     );
 
     // Legacy snapshots may still carry approval while showing a draft phase.
     snapshot.approved = true;
     assert_eq!(
-        planner_followup_prompt_for_workspace("Still a draft", None, &snapshot, false, false, None,),
+        planner_followup_prompt_text("Still a draft", &snapshot, true),
         "Still a draft"
     );
 
-    // An executing graph still receives the workspace and status context.
+    // An executing graph injects no workspace announcement or status list;
+    // once the rework note is already consumed, the prompt is bare.
     snapshot.phase = "running".into();
-    let prompt = planner_followup_prompt_for_workspace(
-        "Rework",
-        Some("second"),
-        &snapshot,
-        false,
-        true,
-        None,
+    assert_eq!(
+        planner_followup_prompt_text("Rework", &snapshot, false),
+        "Rework"
     );
-    assert!(prompt.starts_with("You are now at second's workspace."));
-    assert!(prompt.contains("Current graph node status:\n- first: completed\n- second: waiting\n"));
-    assert!(prompt.ends_with("\nRework"));
+}
+
+#[test]
+fn planner_workspace_catalog_reports_source_and_unavailable_reasons() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let mut runtime = Runtime::open(&temp.path().join("runtime")).unwrap();
+    let mut config: Config = serde_json::from_value(serde_json::json!({
+        "repository": repo,
+        "model": "mock/model",
+        "isolateParallelNodes": true,
+    }))
+    .unwrap();
+    let graph = Graph {
+        original_goal: "test".into(),
+        nodes: vec![
+            Node { id: "first".into(), task: "first".into() },
+            Node { id: "second".into(), task: "second".into() },
+        ],
+        edges: vec![],
+    };
+    runtime.create(graph, config.clone()).unwrap();
+    runtime.set_route("graph").unwrap();
+
+    // Unapproved draft exposes only source and explains why node workspaces do not exist.
+    let draft = runtime.planner_workspace_catalog(&repo, false).unwrap();
+    assert_eq!(draft["__piNWorkspaceCatalog"], 1);
+    assert_eq!(draft["targets"]["source"]["isSource"], true);
+    assert!(draft["runReason"].as_str().unwrap().contains("not been approved"));
+
+    // Shared-source mode explains that nodes share the source workspace.
+    runtime.state.approved = true;
+    runtime.state.phase = "running".into();
+    runtime.state.isolated_workspaces = Some(false);
+    let shared = runtime.planner_workspace_catalog(&repo, true).unwrap();
+    assert!(shared["runReason"].as_str().unwrap().contains("directly in the source workspace"));
+
+    // Completed graph explains automatic return to source when already in source,
+    // and instructs mid-turn private Planner sessions to pass "source" now.
+    runtime.state.isolated_workspaces = Some(true);
+    let completed = runtime.planner_workspace_catalog(&repo, false).unwrap();
+    assert!(completed["runReason"].as_str().unwrap().contains("automatically returned to the source workspace"));
+    let mid_turn_completed = runtime
+        .planner_workspace_catalog(&temp.path().join("other-slot"), false)
+        .unwrap();
+    assert!(mid_turn_completed["runReason"]
+        .as_str()
+        .unwrap()
+        .contains("next turn will return automatically"));
+
+    // Legacy planning summary with workspace_execution_id but workspace_explicit == false
+    // must not be treated as an explicit switch.
+    runtime.state.planning = Some(PlanningSummary {
+        planning_id: "legacy".into(),
+        workspace_execution_id: Some("exec-old".into()),
+        workspace_explicit: false,
+        ..Default::default()
+    });
+    assert!(runtime.planner_workspace().unwrap().is_none());
+
+    // Creating a new node literally named "source" is rejected by edit_graph.
+    let mut candidate = runtime.state.graph.clone();
+    let reserved_err = crate::compiler::apply_graph_patch(
+        &mut candidate,
+        &crate::compiler::GraphPatch {
+            nodes: vec![crate::compiler::NodeEdit {
+                id: "source".into(),
+                task: Some("Should be rejected".into()),
+                delete: false,
+            }],
+            edges: vec![],
+        },
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(reserved_err[0].code, "reserved-node-id");
+
+    // Active private graph reports per-node reasons for unstarted nodes and retains source.
+    config.isolate_parallel_nodes = true;
+    runtime.state.config = Some(config);
+    let active = runtime.planner_workspace_catalog(&repo, true).unwrap();
+    assert!(active.get("runReason").is_none());
+    assert_eq!(active["targets"]["source"]["isSource"], true);
+    assert!(active["unavailable"]["first"]
+        .as_str()
+        .unwrap()
+        .contains("not started executing yet"));
+
+    // Active private graph stays in source by default (no automatic jump to latest execution).
+    assert!(runtime.planner_workspace().unwrap().is_none());
+
+    // Mid-turn grant restriction moves newly created workspaces into unavailable with an explanation.
+    let mut restricted = serde_json::json!({
+        "__piNWorkspaceCatalog": 1,
+        "targets": {
+            "source": { "requestedNode": "source", "actualNode": "source", "executionId": "", "workspace": repo, "isSource": true },
+            "later": { "requestedNode": "later", "actualNode": "later", "executionId": "exec-later", "workspace": temp.path().join("slot-later") },
+        },
+        "unavailable": {},
+    });
+    restrict_planner_workspace_targets(&mut restricted, &[repo.to_string_lossy().into_owned()]);
+    assert!(restricted["targets"].get("later").is_none());
+    assert!(restricted["targets"].get("source").is_some());
+    assert!(restricted["unavailable"]["later"]
+        .as_str()
+        .unwrap()
+        .contains("created after this turn started"));
 }
 
 #[test]
@@ -785,8 +871,8 @@ fn planner_revises_without_waiting_for_a_running_node() {
     let repo = crate::fixture::repository(temp.path()).unwrap();
     let script = temp.path().join("live-revise.sh");
     fs::write(&script, r#"input="$(cat)"
-printf '%s' "$input" | grep -q -- '- keep: running' || exit 11
-printf '%s' "$input" | grep -q -- '- pending: waiting' || exit 12
+printf '%s' "$input" | grep -q "You are now at " && exit 11
+printf '%s' "$input" | grep -q 'Current graph node status:' && exit 12
 printf '%s' "$input" | grep -q 'Update pending' || exit 13
 printf '%s' '{"originalGoal":"test","nodes":[{"id":"keep","task":"keep"},{"id":"pending","task":"updated"}],"edges":[{"from":"keep","to":"pending","feedback":false}]}' > "$PI_N_GRAPH_PATH"
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Updated"}]}}'
@@ -879,8 +965,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     assert_eq!(snapshot.run_id, run_id);
     assert!(snapshot.approved);
     assert!(!snapshot.paused);
-    // The running frontier is the latest workspace: Planner starts directly
-    // in it without waiting, and the writer remains active.
+    // Planner stays in source by default without waiting for running nodes;
+    // the active writer remains running undisturbed.
     assert_eq!(snapshot.nodes["keep"].status, "running");
     assert_eq!(
         snapshot
@@ -893,13 +979,12 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     );
     assert_eq!(snapshot.nodes["pending"].status, "waiting");
     let planning = snapshot.planning.as_ref().unwrap();
+    assert_eq!(planning.workspace_execution_id, None);
     assert_eq!(
-        planning.workspace_execution_id.as_deref(),
-        Some(running.id.as_str())
-    );
-    assert_eq!(
-        planning.worktree.as_deref(),
-        Some(running.worktree.as_str())
+        PathBuf::from(planning.worktree.as_deref().unwrap())
+            .canonicalize()
+            .unwrap(),
+        repo.canonicalize().unwrap()
     );
     assert_eq!(
         snapshot

@@ -36,7 +36,7 @@ export function quantizeTargetStep(delta: number, eased: number, step: number): 
   const abs = Math.abs(delta);
   const maxRemSteps = Math.floor((abs + 1e-4) / step);
   if (maxRemSteps <= 0) return delta;
-  const remSteps = Math.min(maxRemSteps, Math.max(1, Math.round((abs * (1 - eased)) / step)));
+  const remSteps = Math.min(maxRemSteps, Math.round((abs * (1 - eased)) / step));
   return Math.sign(delta) * (abs - remSteps * step);
 }
 

@@ -657,16 +657,7 @@ pub fn snapshot_metadata(state: &Snapshot) -> Result<Value, String> {
         .nodes
         .iter()
         .map(|(name, node)| {
-            let status = if node.is_user_paused() {
-                "paused"
-            } else if node.status == "running" && running_merge_targets.contains(name.as_str()) {
-                // While a node-composition merger is resolving conflicts for `name`,
-                // the node's own execution has not started yet; expose it as waiting
-                // until the merger settles and preparation advances to the node.
-                "waiting"
-            } else {
-                node.status.as_str()
-            };
+            let status = node.visible_status(running_merge_targets.contains(name.as_str()));
             let view = NodeStateView {
                 status,
                 revision: node.revision,

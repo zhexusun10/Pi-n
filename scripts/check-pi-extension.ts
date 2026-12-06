@@ -38,7 +38,7 @@ function readGraph() {
 
 function graphReadView(graph: any, feedbackEnabled = process.env.PI_N_FEEDBACK_ENABLED === "true") {
   return {
-    nodes: graph.nodes,
+    nodes: graph.nodes.map(({ id }: any) => ({ id, status: "waiting" })),
     edges: feedbackEnabled
       ? graph.edges
       : graph.edges.filter((edge: any) => !edge.feedback).map(({ from, to }: any) => ({ from, to })),
@@ -241,7 +241,7 @@ try {
   writeFileSync(process.env.PI_N_GRAPH_PATH!, JSON.stringify({ originalGoal: "Test", nodes: [], edges: [] }));
   const loaded = await loadExtensions([join(source, "backend/resources/planner.ts"), adapterPath], repository);
   assert.deepEqual(loaded.errors, []);
-  assert.deepEqual([...loaded.extensions[1].tools.keys()].sort(), ["bash", "edit", "read", "write"], "Planner adapter preserves its tool surface");
+  assert.deepEqual([...loaded.extensions[1].tools.keys()].sort(), ["bash", "edit", "read", "switch_workspace", "write"], "Planner adapter preserves its tool surface");
   assert.equal(loaded.extensions[1].handlers.has("tool_call"), false, "Planner graph tools must not get shell hooks");
   const extension = loaded.extensions[0];
   assert.deepEqual([...extension.tools.keys()].sort(), ["edit_graph", "read_graph"]);
@@ -299,17 +299,17 @@ try {
     "Pi does not inject tool guidelines into user-owned custom prompts");
   assert.doesNotMatch(edgeDescription, /->|maxFeedback|retry budget|reviewer|ignored|non-Git|drain|fork/i);
   const context = { cwd: repository, sessionManager: { getSessionId: () => "planner-test", getSessionFile: () => undefined } } as unknown as ExtensionContext;
-  async function call(name: string, parameters: Record<string, unknown>) {
+  async function call(name: string, parameters: Record<string, unknown>, callId = "test") {
     if (name === "node" || name === "edge") {
       parameters = graphInput(name, parameters);
       name = "edit_graph";
     }
     const tool = (extension.tools.get(name) ?? loaded.extensions[1].tools.get(name))!.definition;
     const prepared = tool.prepareArguments ? tool.prepareArguments(parameters) as Record<string, unknown> : parameters;
-    const args = validateToolArguments(tool, { type: "toolCall", id: "test", name, arguments: prepared });
+    const args = validateToolArguments(tool, { type: "toolCall", id: callId, name, arguments: prepared });
     const before = name === "edit_graph"
       ? JSON.parse(readFileSync(process.env.PI_N_GRAPH_PATH!, "utf8")) : undefined;
-    const response = await tool.execute("test", args, undefined, undefined, context);
+    const response = await tool.execute(callId, args, undefined, undefined, context);
     if (name === "edit_graph") {
       const feedback = graphResult(response);
       const saved = readGraph();
@@ -320,26 +320,27 @@ try {
   }
   const node = (edit: Record<string, unknown>) => call("node", edit);
   const edge = (edit: Record<string, unknown>) => call("edge", edit);
-  const snapshot = async () => JSON.parse((await call("read_graph", {})).content[0].text);
+  const snapshot = async (parameters: Record<string, unknown> = {}) => JSON.parse((await call("read_graph", parameters)).content[0].text);
   const readWire = convertResponsesTools([readTool])[0] as any;
   assert.equal(readWire.strict, true);
-  assert.deepEqual(readWire.parameters.properties, {});
+  assert.deepEqual(Object.keys(readWire.parameters.properties), ["node_id"]);
+  assert.deepEqual(readWire.parameters.properties.node_id.anyOf.map((variant: any) => variant.type), ["string", "null"]);
   assert.equal(readWire.parameters.additionalProperties, false);
   assert.throws(() => validateToolArguments(readTool, { type: "toolCall", id: "read-path", name: "read_graph", arguments: { path: "other.json" } }));
+  assert.throws(() => validateToolArguments(readTool, { type: "toolCall", id: "read-invalid-id", name: "read_graph", arguments: { node_id: {} } }));
   assert.equal(readTool.promptGuidelines, undefined, "Discovery belongs to the tool description, not an extra reading workflow");
   assert.equal(readTool.promptSnippet, undefined, "read_graph must not inject a <tools> snippet into generated system prompts");
   assert.doesNotMatch(readWire.description, /truncat|full snapshot|full output/i,
     "Overflow guidance belongs to truncated results, not the standing tool description");
   assert.doesNotMatch(readFileSync(join(source, "backend/resources/prompts/planner.md"), "utf8"), /read_graph/);
 
-  // Reads bind to this planning attempt, not cwd, a previous response, or the
-  // current environment of some other loaded Planner. No compiler/runtime
-  // impact snapshot is needed, including when inspecting an invalid topology.
+  // Reads bind to this planning attempt, not cwd or another loaded Planner.
+  // They inspect invalid topology without invoking the compiler.
   const emptyCandidate = readFileSync(process.env.PI_N_GRAPH_PATH!, "utf8");
   const readCompiler = process.env.PI_N_COMPILER_PATH;
   const readRun = process.env.PI_N_PLANNER_RUN_ID;
   process.env.PI_N_COMPILER_PATH = join(root, "no-compiler-for-reads");
-  process.env.PI_N_PLANNER_RUN_ID = "read-without-impact-context";
+  delete process.env.PI_N_PLANNER_RUN_ID;
   try {
     const emptyRead = await call("read_graph", {});
     assert.equal(emptyRead.content[0].text, "The graph is currently empty.");
@@ -351,13 +352,23 @@ try {
     const inspectedResult = await call("read_graph", {});
     const inspected = JSON.parse(inspectedResult.content[0].text);
     assert.deepEqual(inspected, {
-      nodes: [{ id: "new", task: candidate.nodes[0].task }], edges: candidate.edges },
-      "Read returns only nodes and edges without rewriting tasks or validating topology");
+      nodes: [{ id: "new", status: "waiting" }], edges: candidate.edges },
+      "Overview omits task text and does not validate or rewrite the candidate");
     assert.deepEqual(inspectedResult.details, {}, "A long stored goal must not trigger output truncation or a snapshot file");
-    const reusable = validateToolArguments(editTool, { type: "toolCall", id: "read-node-ids", name: "edit_graph",
-      arguments: { nodes: inspected.nodes } });
-    assert.deepEqual(reusable.nodes, inspected.nodes, "Read node entries fit edit_graph without renaming fields");
+    assert.deepEqual(await snapshot({ node_id: null }), inspected, "Pi's nullable optional ID is omitted");
+    assert.deepEqual(await snapshot({ node_id: "new" }), {
+      status: "waiting", task: candidate.nodes[0].task,
+    }, "node_id returns the selected task and status without validating topology");
+    await assert.rejects(call("read_graph", { node_id: "absent" }), /does not exist in the current planning candidate/);
     assert.equal(readFileSync(process.env.PI_N_GRAPH_PATH!, "utf8"), candidateBytes, "Read leaves the stored graph and original goal untouched");
+    const readStatusContext = `${process.env.PI_N_GRAPH_PATH}.impact-f9e6e6ef197c2b25.json`; // tool id "test"
+    process.env.PI_N_PLANNER_RUN_ID = "read-with-runtime-status";
+    writeFileSync(readStatusContext, JSON.stringify({ toolCallId: "test", nodeStatuses: { new: "running" } }));
+    assert.deepEqual(await snapshot({ node_id: "new" }), {
+      status: "running", task: candidate.nodes[0].task,
+    }, "The no-RPC runtime snapshot supplies the current candidate status");
+    assert.equal(fs.existsSync(readStatusContext), false, "Read consumes its per-call runtime snapshot");
+    delete process.env.PI_N_PLANNER_RUN_ID;
     const savedPath = process.env.PI_N_GRAPH_PATH!;
     const nextPath = join(root, "next-planning-attempt.json");
     const nextCandidate = { originalGoal: "Next attempt", nodes: [], edges: [] };
@@ -397,29 +408,29 @@ try {
   }
 
   // Pi's bounded-output convention also handles an individually oversized
-  // task string: the complete per-read snapshot is available to read/Bash,
+  // selected task string: the complete per-read snapshot is available to read/Bash,
   // without exposing the mutable candidate as a file editing entrypoint.
-  for (const [nodes, truncatedBy] of [
-    [Array.from({ length: 600 }, (_, i) => ({ id: `n${i}`, task: "work" })), "lines"],
-    [[{ id: "long", task: "文".repeat(DEFAULT_MAX_BYTES) }], "bytes"],
+  for (const [nodes, truncatedBy, nodeId] of [
+    [Array.from({ length: 600 }, (_, i) => ({ id: `n${i}`, task: "work" })), "lines", undefined],
+    [[{ id: "long", task: "文".repeat(DEFAULT_MAX_BYTES) }], "bytes", "long"],
   ] as const) {
     const candidate = { originalGoal: "Large graph", nodes, edges: [] };
     const bytes = JSON.stringify(candidate);
     writeFileSync(process.env.PI_N_GRAPH_PATH!, bytes);
-    const response = await call("read_graph", {});
+    const response = await call("read_graph", nodeId === undefined ? {} : { node_id: nodeId });
     assert.equal(response.details.truncation.truncatedBy, truncatedBy);
     assert.ok(response.details.truncation.outputLines <= DEFAULT_MAX_LINES);
     assert.ok(Buffer.byteLength(response.content[0].text) < DEFAULT_MAX_BYTES + 1024);
     const outputPath = response.details.fullOutputPath;
     assert.notEqual(outputPath, process.env.PI_N_GRAPH_PATH);
     const fullSnapshot = JSON.parse(readFileSync(outputPath, "utf8"));
-    assert.deepEqual(fullSnapshot, graphReadView(candidate));
-    assert.deepEqual(Object.keys(fullSnapshot), ["nodes", "edges"], "Full snapshots must omit originalGoal too");
-    assert.deepEqual(Object.keys(fullSnapshot.nodes[0]), ["id", "task"], "Overflow uses the same node fields as inline reads");
+    assert.deepEqual(fullSnapshot, nodeId === undefined
+      ? graphReadView(candidate)
+      : { status: "waiting", task: nodes[0].task });
     assertOutputFile(response, "graph-snapshot");
     assert.equal(readFileSync(process.env.PI_N_GRAPH_PATH!, "utf8"), bytes);
     const fileRead = await call("read", { path: outputPath, offset: 1, limit: 4 });
-    assert.match(fileRead.content[0].text, /"id"/);
+    assert.match(fileRead.content[0].text, nodeId === undefined ? /"id"/ : /"status"/);
     assert.doesNotMatch(fileRead.content[0].text, /originalGoal|Large graph/);
     const quoted = `'${outputPath.replaceAll("'", "'\\''")}'`;
     const shellRead = await call("bash", { command: `wc -c < ${quoted}` });
@@ -427,7 +438,7 @@ try {
     writeFileSync(process.env.PI_N_GRAPH_PATH!, emptyCandidate);
     const emptyRead = await call("read_graph", {});
     assert.equal(emptyRead.content[0].text, "The graph is currently empty.");
-    assert.deepEqual(JSON.parse(readFileSync(outputPath, "utf8")), graphReadView(candidate), "Later graph changes never rewrite a read's overflow snapshot");
+    assert.deepEqual(JSON.parse(readFileSync(outputPath, "utf8")), fullSnapshot, "Later graph changes never rewrite a read's overflow snapshot");
     writeFileSync(outputPath, "{}");
     assert.equal(readFileSync(process.env.PI_N_GRAPH_PATH!, "utf8"), emptyCandidate, "Overflow files are never imported as candidates");
   }
@@ -624,7 +635,7 @@ try {
   }
   const recoveredWrite = await atomicNode({ id: "atomic", task: "Recovered" });
   assert.equal(graphResult(recoveredWrite).applied, true, JSON.stringify(recoveredWrite));
-  assert.equal((await snapshot()).nodes[0].task, "Recovered");
+  assert.deepEqual(await snapshot({ node_id: "atomic" }), { status: "waiting", task: "Recovered" });
   writeFileSync(process.env.PI_N_GRAPH_PATH!, emptyCandidate);
 
   // Output preparation is inside the mutation transaction, before publication.
@@ -724,7 +735,7 @@ try {
   assert.match(dependent.content[0].text, /bad-create/);
   assert.doesNotMatch(dependent.content[0].text, /unrelated-error|elsewhere/);
   assert.match(dependent.content[0].text, /Earlier successful edits remain/);
-  assert.deepEqual((await snapshot()).nodes, [{ id: "survivor", task: "Keep successful work" }]);
+  assert.deepEqual((await snapshot()).nodes, [{ id: "survivor", status: "waiting" }]);
   const unrelatedMissing = await lifecycleCall("edge", "unrelated-missing", { from: "survivor", to: "never-created" });
   assert.equal(unrelatedMissing.details.relatedFailures, undefined);
   const invalidArgs = await lifecycleCall("node", "schema-error", { id: "bad-schema", task: {} });
@@ -1528,19 +1539,22 @@ fn main() {
   }
   ready("queue-second");
   ready("queue-edge");
+  for (const id of ["queue-read", "queue-final-read"]) {
+    writeFileSync(impactPath(id), JSON.stringify({ toolCallId: id, nodeStatuses: {} }));
+  }
   const firstQueued = concurrentCall("node", "queue-first", { id: "a", task: "Build" });
   let readSettled = false;
-  const intermediateRead = call("read_graph", {}).then(response => { readSettled = true; return JSON.parse(response.content[0].text); });
+  const intermediateRead = call("read_graph", {}, "queue-read").then(response => { readSettled = true; return JSON.parse(response.content[0].text); });
   const secondQueued = concurrentCall("node", "queue-second", { id: "b", task: "Review" });
   const edgeQueued = concurrentCall("edge", "queue-edge", { from: "a", to: "b" });
-  const finalRead = snapshot();
+  const finalRead = call("read_graph", {}, "queue-final-read").then(response => JSON.parse(response.content[0].text));
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.deepEqual(JSON.parse(readFileSync(process.env.PI_N_GRAPH_PATH, "utf8")), concurrentGraph,
     "A ready later call must not overtake a call waiting for revision context");
   assert.equal(readSettled, false, "read_graph must wait behind an earlier pending mutation");
   ready("queue-first");
   const queuedResults = (await Promise.all([firstQueued, secondQueued, edgeQueued])).map(graphResult);
-  assert.deepEqual((await intermediateRead).nodes, [{ id: "a", task: "Build" }]);
+  assert.deepEqual((await intermediateRead).nodes, [{ id: "a", status: "waiting" }]);
   assert.deepEqual(await finalRead, graphReadView(readGraph()));
   assert.ok(queuedResults.every(result => result.applied));
   assert.match(queuedResults[0].text, /node "a"/);

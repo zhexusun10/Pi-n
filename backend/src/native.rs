@@ -703,6 +703,36 @@ pub(crate) fn workspace_environment(
     Ok(bindings)
 }
 
+/// Host environment snapshot for returning a private-launched Planner back to
+/// the source workspace. Keys unset on the host are emitted as `None` so the
+/// engine deletes the private-slot override (`GIT_CONFIG_GLOBAL`,
+/// `GIT_CEILING_DIRECTORIES`, private caches, etc.).
+pub(crate) fn source_workspace_environment(
+) -> std::collections::BTreeMap<String, Option<String>> {
+    let mut bindings = std::collections::BTreeMap::new();
+    for key in [
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CEILING_DIRECTORIES",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "npm_config_cache",
+        "PIP_CACHE_DIR",
+        "CONDA_ENVS_PATH",
+        "CONDA_PKGS_DIRS",
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "RUSTUP_HOME",
+        "CARGO_HOME",
+    ] {
+        bindings.insert(key.to_string(), std::env::var(key).ok());
+    }
+    bindings
+}
+
 fn is_managed_worktrees_or_workspaces_bucket(path: &Path) -> bool {
     crate::workspace_state::is_managed_worktrees_bucket(path)
         || path
@@ -1281,14 +1311,27 @@ pub(crate) fn execution_command_scoped(
     let source = crate::path_identity::actual_path(repository).map_err(|e| e.to_string())?;
     let current = crate::path_identity::actual_path(cwd).map_err(|e| e.to_string())?;
     let mut allowances = Vec::new();
+    let mut run_parent = (!crate::path_identity::same_path(&source, &current))
+        .then(|| current.parent().map(Path::to_path_buf))
+        .flatten();
     for workspace in workspaces {
         if role != PiRole::Planner {
             return Err("Only Planner can switch authorized workspaces".into());
         }
         validate_workspace(role, repository, workspace)?;
         let target = crate::path_identity::actual_path(workspace).map_err(|e| e.to_string())?;
-        if target.parent() != current.parent() {
-            return Err("Planner workspace belongs to a different physical Run owner".into());
+        if crate::path_identity::same_path(&target, &source) {
+            continue;
+        }
+        let target_parent = target
+            .parent()
+            .ok_or("Planner workspace has no parent Run directory")?;
+        if let Some(expected) = &run_parent {
+            if target_parent != expected.as_path() {
+                return Err("Planner workspace belongs to a different physical Run owner".into());
+            }
+        } else {
+            run_parent = Some(target_parent.to_path_buf());
         }
         let state = crate::workspace_state::prepare(&target)?;
         let home = state.join(".agent-home");
@@ -1321,6 +1364,17 @@ pub(crate) fn execution_command_scoped(
     let engine = prepared_runtime()?;
     crate::path_identity::ensure_windows_path(&engine, "Native engine")?;
     crate::path_identity::ensure_windows_path(session, "Execution session")?;
+    // Planner runs with host-user permissions rather than a per-turn OS
+    // filesystem sandbox: it already owns `source` access, uses path adaptation
+    // and per-slot HOME/Git/cache bindings when visiting a private node slot,
+    // and keeps source prewarm and Linux background-service retention intact.
+    if role == PiRole::Planner {
+        let mut command = unsandboxed_command(&engine, &current)?;
+        bind_source_case(&mut command, &source);
+        bind_process_paths(&mut command, session);
+        bind_workspace_state(&mut command, &current)?;
+        return Ok(command);
+    }
     // A bound project view keeps its composition merge (MERGE_HEAD and the
     // unmerged index) in the hidden graph Git; the Merger is the only role that
     // targets it (through GIT_DIR). Expose exactly that repository to the
@@ -2188,7 +2242,7 @@ export default async function () {
     const { default: policy } = await import(pathToFileURL(join(process.env.PI_N_TEST_RUNTIME, 'engine/prompt-extension.ts')).href);
     const tools = new Map(), hooks = new Map();
     policy({ registerTool(tool) { tools.set(tool.name, tool); }, on(name, hook) { hooks.set(name, hook); } });
-    assert.deepEqual([...tools.keys()].sort(), ['bash', 'edit', 'read', 'write']);
+    assert.deepEqual([...tools.keys()].sort(), ['bash', 'edit', 'read', 'switch_workspace', 'write']);
     const bash = tools.get('bash');
     const text = result => result.content.filter(part => part.type === 'text').map(part => part.text).join('\n').trim();
     await bash.execute('planner-cwd', { command: 'printf frontier > planner-probe.txt' });

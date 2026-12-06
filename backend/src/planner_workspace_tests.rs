@@ -54,25 +54,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 let input = ''; for await (const chunk of process.stdin) input += chunk;
   if (process.env.PI_N_MODE === 'planner') {
-  const context = input.startsWith('You are now at ') && input.includes('\nCurrent graph node status:\n');
+  const rework = `Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.`;
+  if (input.includes('Current graph node status:') || input.includes('You are now at '))
+    throw Error('Planner follow-up must not inject workspace announcements or node status lists');
+  const withRework = input === `${rework}\n\nadditional information`;
   const bare = input === 'additional information';
-  if (!context && !bare)
-    throw Error('Planner follow-up must be either transport context or a bare instruction');
-  if (context && !input.endsWith('\nadditional information'))
-    throw Error('Transport context must end with the user instruction');
-  if (context && process.env.PI_N_PLANNER_FOLLOWUP !== 'true')
-    throw Error('Context-bearing Planner turn must expose follow-up workspace mode');
-  if (bare && process.env.PI_N_PLANNER_FOLLOWUP !== 'false')
-    throw Error('Context-free Planner turn must not expose switch_workspace');
+  if (!withRework && !bare)
+    throw Error('Planner follow-up must be either the one-shot rework note or a bare instruction');
   const arg = name => process.argv[process.argv.indexOf(name)+1];
   const directory = arg('--session-dir'), id = arg('--session-id');
   const file = path.join(directory, `pi_n_${id}.jsonl`);
-  const rework = `Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.`;
   const priorTurn = fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes('preserved history');
-  if (bare && input.includes(rework))
-    throw Error('A bare Planner turn must not contain the rework note');
-  if (context && input.includes(rework) !== !priorTurn)
-    throw Error('Planner rework note must appear only on the first context-bearing follow-up');
+  if (input.includes(rework) !== !priorTurn)
+    throw Error('Planner rework note must appear only on the first follow-up');
   if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({type:'session',version:3,piNFormat:1,piNRunId:process.env.PI_N_ACTIVE_RUN_ID,id,cwd:process.cwd()})+'\n');
   const header = JSON.parse(fs.readFileSync(file,'utf8').split('\n')[0]);
   // Pi matches a custom-session-dir resume by the literal header cwd
@@ -83,30 +77,23 @@ let input = ''; for await (const chunk of process.stdin) input += chunk;
   const action = path.join(path.dirname(fileURLToPath(import.meta.url)), 'action');
   if (fs.existsSync(action)) {
     const actionText = fs.readFileSync(action,'utf8');
-    if (actionText === 'move-left') {
-      // An exact node-name response is a Planner workspace move command.
-    } else if (actionText !== 'delete-right-no-write') {
-      fs.writeFileSync('planner.txt', 'Planner writes at the frontier');
+    if (actionText.startsWith('switch:')) {
+      const { targets } = JSON.parse(fs.readFileSync(process.env.PI_N_PLANNER_WORKSPACES_FILE, 'utf8'));
+      for (const requestedId of actionText.slice('switch:'.length).split(',')) {
+        const target = targets[requestedId];
+        if (!target) throw Error(`Missing switch target: ${requestedId}`);
+        process.chdir(target.workspace);
+        console.log(JSON.stringify({type:'tool_execution_end',toolName:'switch_workspace',isError:false,
+          result:{details:{requestedId,actualId:target.actualNode,switched:true}}}));
+      }
+    } else {
+      fs.writeFileSync('planner.txt', 'Planner writes in the selected workspace');
       if (actionText === 'fail') throw Error('deliberate Planner failure');
-    }
-    if (actionText.startsWith('delete-right')) {
-      if (!input.includes('retained workspace from a superseded or removed execution'))
-        throw Error('Planner must know this is a historical workspace');
-      const graph = JSON.parse(fs.readFileSync(process.env.PI_N_GRAPH_PATH, 'utf8'));
-      graph.nodes = graph.nodes.filter(node => node.id !== 'right');
-      graph.edges = graph.edges.filter(edge => edge.from !== 'right' && edge.to !== 'right');
-      fs.writeFileSync(process.env.PI_N_GRAPH_PATH, JSON.stringify(graph));
     }
   }
 } else {
   const name = ['root', 'left', 'right', 'join'].includes(input.trim()) ? input.trim() : 'root';
   fs.writeFileSync(`${name}.txt`, 'node result');
-}
-const actionText = fs.existsSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'action'))
-  ? fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'action'),'utf8') : '';
-if (process.env.PI_N_MODE === 'planner' && actionText === 'move-left') {
-  const target = JSON.parse(process.env.PI_N_PLANNER_WORKSPACES || '{}').left;
-  console.log(JSON.stringify({type:'tool_execution_end',toolName:'switch_workspace',isError:false,result:{content:[{type:'text',text:JSON.stringify({requestedId:'left'})}]}}));
 }
 const finalText = 'done';
 console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:finalText}]}}));
@@ -219,6 +206,30 @@ fn turn(service: &Arc<Service>, config: &Config) -> PlanningResult {
     )
 }
 
+fn turn_with_action(
+    temp: &tempfile::TempDir,
+    service: &Arc<Service>,
+    config: &Config,
+    action: &str,
+) -> PlanningResult {
+    let path = temp.path().join("action");
+    fs::write(&path, action).unwrap();
+    let result = turn(service, config);
+    fs::remove_file(path).unwrap();
+    result
+}
+
+fn assert_planner_in_source(snapshot: &Snapshot, repo: &Path) {
+    let planning = snapshot.planning.as_ref().unwrap();
+    assert_eq!(planning.workspace_execution_id, None);
+    assert_eq!(
+        Path::new(planning.worktree.as_deref().unwrap())
+            .canonicalize()
+            .unwrap(),
+        repo.canonicalize().unwrap()
+    );
+}
+
 #[test]
 fn planner_external_state_only_write_is_sealed_and_replayed_atomically_with_code() {
     let (temp, _repo, service, _) = setup_with_environment(false, true);
@@ -298,32 +309,17 @@ fn planner_external_state_only_write_is_sealed_and_replayed_atomically_with_code
 }
 
 #[test]
-fn planner_workspace_output_move_is_persisted_and_stable_until_a_new_execution() {
-    let (temp, _repo, service, config) = setup(false);
-    {
+fn planner_workspace_preserves_an_explicit_switch_after_another_node_finishes() {
+    let (temp, repo, service, config) = setup(false);
+    let (left, right) = {
         let mut runtime = service.runtime.lock().unwrap();
-        let job = runtime.jobs().unwrap().remove(0);
-        complete(&mut runtime, job);
-    }
-    // Establish the first follow-up and complete both parallel branches so
-    // that the next turn starts in the most recently completed branch.
-    turn(&service, &config).unwrap();
-    {
-        let mut runtime = service.runtime.lock().unwrap();
-        let jobs = runtime.jobs().unwrap();
-        assert_eq!(jobs.len(), 2);
-        for job in jobs {
-            complete(&mut runtime, job);
-        }
-    }
-    fs::write(temp.path().join("action"), "move-left").unwrap();
-    let moved = turn(&service, &config).unwrap();
-    let left = moved
-        .executions
-        .iter()
-        .rev()
-        .find(|execution| execution.node == "left")
-        .unwrap();
+        let root = runtime.jobs().unwrap().remove(0);
+        complete(&mut runtime, root);
+        let mut jobs = runtime.jobs().unwrap();
+        let right = jobs.pop().unwrap();
+        (complete(&mut runtime, jobs.pop().unwrap()), right)
+    };
+    let moved = turn_with_action(&temp, &service, &config, "switch:left").unwrap();
     assert_eq!(
         moved
             .planning
@@ -338,8 +334,9 @@ fn planner_workspace_output_move_is_persisted_and_stable_until_a_new_execution()
         Some(left.worktree.as_str())
     );
 
-    // No node execution was added after the explicit move, so another user
-    // message keeps the same workspace instead of snapping back to right.
+    // The unrelated writer keeps running even after the explicit switch.
+    assert_eq!(moved.nodes["right"].status, "running");
+    complete(&mut service.runtime.lock().unwrap(), right);
     let repeated = turn(&service, &config).unwrap();
     assert_eq!(
         repeated
@@ -354,6 +351,14 @@ fn planner_workspace_output_move_is_persisted_and_stable_until_a_new_execution()
         repeated.planning.as_ref().unwrap().worktree.as_deref(),
         Some(left.worktree.as_str())
     );
+
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        let join = runtime.jobs().unwrap().remove(0);
+        complete(&mut runtime, join);
+        assert!(runtime.state.published_head.is_none());
+    }
+    assert_planner_in_source(&turn(&service, &config).unwrap(), &repo);
 }
 
 #[test]
@@ -395,45 +400,24 @@ fn planner_redirects_to_a_workspace_reused_by_a_later_node() {
     );
 }
 #[test]
-fn planner_workspace_tracks_linear_and_parallel_frontiers_across_turns_and_reload() {
+fn planner_workspace_defaults_to_source_across_turns_and_reload() {
     for shadow in [false, true] {
         let (temp, repo, mut service, config) = setup(shadow);
-        let initial = turn(&service, &config).unwrap();
-        assert_eq!(
-            PathBuf::from(initial.planning.unwrap().worktree.unwrap())
-                .canonicalize()
-                .unwrap(),
-            repo.canonicalize().unwrap()
-        );
-        let root = {
+        assert_planner_in_source(&turn(&service, &config).unwrap(), &repo);
+        {
             let mut runtime = service.runtime.lock().unwrap();
             let job = runtime.jobs().unwrap().remove(0);
-            complete(&mut runtime, job)
-        };
-        let first = turn(&service, &config).unwrap();
-        assert_eq!(
-            first
-                .planning
-                .as_ref()
-                .unwrap()
-                .workspace_execution_id
-                .as_deref(),
-            Some(root.id.as_str())
-        );
-        let (left, right) = {
+            complete(&mut runtime, job);
+        }
+        assert_planner_in_source(&turn(&service, &config).unwrap(), &repo);
+        {
             let mut runtime = service.runtime.lock().unwrap();
-            let mut jobs = runtime.jobs().unwrap();
+            let jobs = runtime.jobs().unwrap();
             assert_eq!(jobs.len(), 2);
-            let right_job = jobs.pop().unwrap();
-            let left = complete(&mut runtime, jobs.pop().unwrap());
-            let right = complete(&mut runtime, right_job);
-            (left, right)
-        };
-        assert_ne!(
-            left.worktree, right.worktree,
-            "fan-out must provide a different cwd"
-        );
-        assert_ne!(root.worktree, right.worktree);
+            for job in jobs {
+                complete(&mut runtime, job);
+            }
+        }
         // Reopen the actual store, not a cached pointer to the Planner's cwd.
         drop(service);
         service = Arc::new(Service {
@@ -443,42 +427,8 @@ fn planner_workspace_tracks_linear_and_parallel_frontiers_across_turns_and_reloa
             planning: AtomicBool::new(false),
             extension: temp.path().join("unused.ts"),
         });
-        let second = turn(&service, &config).unwrap();
-        let selected = second.planning.as_ref().unwrap();
-        assert_eq!(selected.worktree.as_deref(), Some(right.worktree.as_str()));
-        assert_eq!(
-            selected.workspace_execution_id.as_deref(),
-            Some(right.id.as_str())
-        );
-        let _join = {
-            let mut runtime = service.runtime.lock().unwrap();
-            if runtime.state.paused {
-                runtime.pause(false).unwrap();
-            }
-            let job = runtime.jobs().unwrap().remove(0);
-            complete(&mut runtime, job)
-        };
         let final_turn = turn(&service, &config).unwrap();
-        // With every node completed there is no node workspace to follow;
-        // the next turn uses source and offers no workspace switch.
-        assert_eq!(
-            final_turn.planning.as_ref().unwrap().workspace_execution_id,
-            None
-        );
-        assert_eq!(
-            PathBuf::from(
-                final_turn
-                    .planning
-                    .as_ref()
-                    .unwrap()
-                    .worktree
-                    .as_deref()
-                    .unwrap()
-            )
-            .canonicalize()
-            .unwrap(),
-            repo.canonicalize().unwrap()
-        );
+        assert_planner_in_source(&final_turn, &repo);
         let runtime = service.runtime.lock().unwrap();
         let session = runtime
             .root
@@ -492,10 +442,10 @@ fn planner_workspace_tracks_linear_and_parallel_frontiers_across_turns_and_reloa
         assert_eq!(
             files.len(),
             1,
-            "cwd changes must not create another conversation"
+            "follow-ups must resume the same conversation"
         );
         let contents = fs::read_to_string(files[0].path()).unwrap();
-        assert_eq!(contents.matches("preserved history").count(), 4);
+        assert_eq!(contents.matches("preserved history").count(), 3);
         let replay = runtime.store.load(&final_turn.run_id).unwrap();
         assert_eq!(
             replay
@@ -503,7 +453,7 @@ fn planner_workspace_tracks_linear_and_parallel_frontiers_across_turns_and_reloa
                 .iter()
                 .filter(|event| matches!(event.kind, EventKind::PlannerWorkspaceSelected { .. }))
                 .count(),
-            4
+            3
         );
         assert_eq!(
             replay
@@ -521,7 +471,7 @@ fn planner_workspace_tracks_linear_and_parallel_frontiers_across_turns_and_reloa
 }
 
 #[test]
-fn completed_graph_consumes_rework_marker_and_uses_source_without_switch() {
+fn completed_graph_consumes_rework_marker_and_uses_source() {
     let (_temp, repo, service, config) = setup(false);
     {
         let mut runtime = service.runtime.lock().unwrap();
@@ -539,14 +489,7 @@ fn completed_graph_consumes_rework_marker_and_uses_source_without_switch() {
         }
     }
     let snapshot = turn(&service, &config).unwrap();
-    let planning = snapshot.planning.as_ref().unwrap();
-    assert_eq!(planning.workspace_execution_id, None);
-    assert_eq!(
-        PathBuf::from(planning.worktree.as_deref().unwrap())
-            .canonicalize()
-            .unwrap(),
-        repo.canonicalize().unwrap()
-    );
+    assert_planner_in_source(&snapshot, &repo);
     let replay = service
         .runtime
         .lock()
@@ -562,70 +505,6 @@ fn completed_graph_consumes_rework_marker_and_uses_source_without_switch() {
             .count(),
         1
     );
-}
-
-#[test]
-fn planner_workspace_does_not_wait_for_an_unrelated_parallel_writer() {
-    let (_temp, _repo, service, config) = setup(false);
-    let (left, right) = {
-        let mut runtime = service.runtime.lock().unwrap();
-        let job = runtime.jobs().unwrap().remove(0);
-        complete(&mut runtime, job);
-        let mut jobs = runtime.jobs().unwrap();
-        let right = complete(&mut runtime, jobs.pop().unwrap());
-        (jobs.pop().unwrap(), right)
-    };
-    assert_eq!(
-        service.runtime.lock().unwrap().state.nodes["left"].status,
-        "running"
-    );
-    let snapshot = turn(&service, &config).unwrap();
-    assert_eq!(
-        snapshot.planning.unwrap().workspace_execution_id.as_deref(),
-        Some(right.id.as_str())
-    );
-    assert_eq!(snapshot.nodes["left"].status, "running");
-    complete(&mut service.runtime.lock().unwrap(), left);
-}
-
-#[test]
-fn planner_workspace_uses_the_latest_running_frontier_without_waiting() {
-    let (_temp, _repo, service, _config) = setup(false);
-    let mut runtime = service.runtime.lock().unwrap();
-    let root = runtime.jobs().unwrap().remove(0);
-    complete(&mut runtime, root);
-    // Starting both parallel children leaves the whole frontier busy.
-    let jobs = runtime.jobs().unwrap();
-    assert_eq!(jobs.len(), 2);
-    assert!(jobs
-        .iter()
-        .all(|job| runtime.state.nodes[&job.execution.node].status == "running"));
-    // A still-preparing latest slot is retired instead of failing the turn:
-    // Planner answers from the source project until preparation is recorded.
-    assert!(runtime.planner_workspace().unwrap().is_none());
-    let job = jobs.last().unwrap();
-    let head = crate::workspace::prepare(
-        Path::new(&job.config.repository),
-        Path::new(&job.execution.worktree),
-        &job.execution.before,
-        &job.parent_heads,
-    )
-    .unwrap();
-    runtime
-        .emit(EventKind::Prepared {
-            execution_id: job.execution.id.clone(),
-            head,
-        })
-        .unwrap();
-    let selected = runtime
-        .planner_workspace()
-        .unwrap()
-        .expect("a prepared frontier is selected directly");
-    assert!(
-        jobs.iter().any(|job| job.execution.id == selected.id),
-        "an active frontier is selected directly instead of falling back to source"
-    );
-    assert!(runtime.path_is_running(std::path::Path::new(&selected.worktree)));
 }
 
 #[test]
@@ -652,6 +531,7 @@ fn node_completion_retains_borrowed_workspaces_until_batch_delivery() {
             status: Some("running".into()),
             worktree: Some(job.execution.worktree.clone()),
             workspace_execution_id: Some(job.execution.id.clone()),
+            workspace_explicit: true,
             ..Default::default()
         };
         runtime
@@ -709,9 +589,9 @@ fn planner_workspace_writes_survive_success_failure_and_reach_children() {
             let job = runtime.jobs().unwrap().remove(0);
             complete(&mut runtime, job)
         };
-        fs::write(temp.path().join("action"), action).unwrap();
+        turn_with_action(&temp, &service, &config, "switch:root").unwrap();
         let graph = service.runtime.lock().unwrap().state.graph.clone();
-        let result = turn(&service, &config);
+        let result = turn_with_action(&temp, &service, &config, action);
         assert_eq!(result.is_err(), action == "fail", "{result:?}");
         assert!(
             !repo.join("planner.txt").exists(),
@@ -727,7 +607,7 @@ fn planner_workspace_writes_survive_success_failure_and_reach_children() {
             let child = complete(&mut runtime, job);
             assert_eq!(
                 fs::read_to_string(PathBuf::from(child.worktree).join("planner.txt")).unwrap(),
-                "Planner writes at the frontier"
+                "Planner writes in the selected workspace"
             );
         }
         let job = runtime.jobs().unwrap().remove(0);
@@ -743,20 +623,16 @@ fn planner_workspace_writes_survive_success_failure_and_reach_children() {
             .unwrap();
         assert_eq!(
             fs::read_to_string(repo.join("planner.txt")).unwrap(),
-            "Planner writes at the frontier"
+            "Planner writes in the selected workspace"
         );
     }
 }
 
 #[test]
-fn planner_workspace_uses_a_running_writer_and_retires_an_unusable_latest_slot() {
-    let (_temp, _repo, service, _config) = setup(false);
+fn planner_workspace_can_select_a_prepared_writer_but_not_capture_it_while_running() {
+    let (temp, repo, service, config) = setup(false);
     let mut runtime = service.runtime.lock().unwrap();
     let mut job = runtime.jobs().unwrap().remove(0);
-    assert!(
-        runtime.planner_workspace().unwrap().is_none(),
-        "an unprepared latest slot is retired instead of failing the turn"
-    );
     let exclusions = runtime.exclusions().unwrap();
     runtime.attach_job_source(&mut job, &exclusions).unwrap();
     let head = crate::workspace::prepare(
@@ -766,36 +642,48 @@ fn planner_workspace_uses_a_running_writer_and_retires_an_unusable_latest_slot()
         &[],
     )
     .unwrap();
+    assert!(runtime
+        .planner_workspace_for_node("root")
+        .unwrap()
+        .is_none());
     runtime
         .emit(EventKind::Prepared {
             execution_id: job.execution.id.clone(),
             head,
         })
         .unwrap();
+    drop(runtime);
+    let snapshot = turn_with_action(&temp, &service, &config, "switch:root").unwrap();
+    assert_eq!(snapshot.nodes["root"].status, "running");
     assert_eq!(
-        runtime.planner_workspace().unwrap().unwrap().id,
-        job.execution.id
+        snapshot.planning.unwrap().workspace_execution_id.as_deref(),
+        Some(job.execution.id.as_str())
     );
+    let mut runtime = service.runtime.lock().unwrap();
     assert!(runtime
         .capture_planner_workspace(&job.execution.id)
         .unwrap_err()
         .contains("active writer"));
+    // The selected slot can be retained while valid, but not when it vanishes
+    // or is replaced with a link.
     let root = complete(&mut runtime, job);
+    assert_eq!(runtime.planner_workspace().unwrap().unwrap().id, root.id);
     let path = PathBuf::from(&root.worktree);
     let saved = path.with_extension("saved");
     fs::rename(&path, &saved).unwrap();
     assert!(
         runtime.planner_workspace().unwrap().is_none(),
-        "a vanished latest slot retires to the source project, never an older slot"
+        "a vanished selection is not retained"
     );
     crate::path_safety::directory_link(&saved, &path);
     assert!(
         runtime.planner_workspace().unwrap().is_none(),
-        "a linked latest slot is retired instead of failing the Planner turn"
+        "a linked selection is not retained"
     );
     crate::path_safety::remove_directory_link(&path);
+    drop(runtime);
+    assert_planner_in_source(&turn(&service, &config).unwrap(), &repo);
     fs::rename(saved, path).unwrap();
-    assert_eq!(runtime.planner_workspace().unwrap().unwrap().id, root.id);
 }
 
 #[test]
@@ -823,16 +711,12 @@ fn planner_omits_unready_optional_slots_and_rechecks_after_restart() {
             .planner_workspace_for_node("left")
             .unwrap()
             .is_none());
-        let targets = runtime
-            .planner_workspace_targets(Some("right"), Path::new(&right.worktree))
-            .unwrap();
-        assert!(targets
-            .as_object()
-            .unwrap()
-            .values()
-            .all(|target| target["workspace"] != left.worktree));
+        let catalog = runtime.planner_workspace_catalog(&repo, true).unwrap();
+        assert!(catalog["targets"].get("left").is_none());
+        assert!(catalog["unavailable"]["left"].is_string());
+        assert_eq!(catalog["targets"]["right"]["executionId"], right.id);
     }
-    let snapshot = turn(&service, &config).unwrap();
+    let snapshot = turn_with_action(&temp, &service, &config, "switch:right").unwrap();
     assert_eq!(
         snapshot.planning.unwrap().workspace_execution_id.as_deref(),
         Some(right.id.as_str())
@@ -871,19 +755,8 @@ fn planner_omits_unready_optional_slots_and_rechecks_after_restart() {
             .id,
         left.id
     );
-    let targets = runtime
-        .planner_workspace_targets(Some("right"), Path::new(&right.worktree))
-        .unwrap();
-    assert_eq!(targets["left"]["executionId"], left.id);
-    assert!(
-        runtime
-            .planner_workspace_targets(None, &repo)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .is_empty(),
-        "a source-native Planner cannot grant private slots from another parent"
-    );
+    let catalog = runtime.planner_workspace_catalog(&repo, true).unwrap();
+    assert_eq!(catalog["targets"]["left"]["executionId"], left.id);
 }
 
 #[test]
@@ -972,22 +845,33 @@ fn planner_does_not_offer_an_older_slot_when_the_latest_owner_is_missing() {
         })
         .unwrap();
     assert!(
-        runtime.planner_workspace().unwrap().is_none(),
-        "an unusable latest owner retires to the source project instead of the older slot"
+        runtime
+            .planner_workspace_for_node("left")
+            .unwrap()
+            .is_none(),
+        "an older slot must not become a switch target after the latest attempt fails"
     );
 }
 
 #[test]
-fn planner_retires_an_unready_latest_slot_and_plans_in_the_source_project() {
-    let (_temp, repo, service, config) = setup(false);
-    let (latest, selections, captures) = {
+fn planner_retires_an_unready_explicit_selection_and_returns_to_source() {
+    let (temp, repo, service, config) = setup(false);
+    let right = {
         let mut runtime = service.runtime.lock().unwrap();
         let root = runtime.jobs().unwrap().remove(0);
         complete(&mut runtime, root);
         let mut jobs = runtime.jobs().unwrap();
         let right = jobs.pop().unwrap();
         complete(&mut runtime, jobs.pop().unwrap());
-        let latest = complete(&mut runtime, right);
+        complete(&mut runtime, right)
+    };
+    let selected = turn_with_action(&temp, &service, &config, "switch:right").unwrap();
+    assert_eq!(
+        selected.planning.unwrap().workspace_execution_id.as_deref(),
+        Some(right.id.as_str())
+    );
+    let (selections, captures) = {
+        let runtime = service.runtime.lock().unwrap();
         let count = |predicate: fn(&EventKind) -> bool| {
             runtime
                 .state
@@ -997,12 +881,11 @@ fn planner_retires_an_unready_latest_slot_and_plans_in_the_source_project() {
                 .count()
         };
         (
-            latest,
             count(|kind| matches!(kind, EventKind::PlannerWorkspaceSelected { .. })),
             count(|kind| matches!(kind, EventKind::PlannerWorkspaceSnapshotted { .. })),
         )
     };
-    let marker = crate::workspace_state::root(Path::new(&latest.worktree))
+    let marker = crate::workspace_state::root(Path::new(&right.worktree))
         .unwrap()
         .join("project-ready");
     let saved = fs::read(&marker).unwrap();
@@ -1013,24 +896,12 @@ fn planner_retires_an_unready_latest_slot_and_plans_in_the_source_project() {
         .unwrap()
         .latest_source_head()
         .to_string();
-    let next = turn(&service, &config)
-        .expect("an unready latest workspace must not fail the user's Planner turn");
-    let planning = next.planning.as_ref().unwrap();
-    assert_eq!(
-        planning.workspace_execution_id, None,
-        "the unready slot is retired for this turn"
-    );
-    assert_eq!(
-        PathBuf::from(planning.worktree.as_deref().unwrap())
-            .canonicalize()
-            .unwrap(),
-        repo.canonicalize().unwrap(),
-        "Planner plans in the source project instead"
-    );
+    let next = turn(&service, &config).unwrap();
+    assert_planner_in_source(&next, &repo);
     {
         let mut runtime = service.runtime.lock().unwrap();
         // Retirement is a selection decision, not a capture permission.
-        let error = runtime.capture_planner_workspace(&latest.id).unwrap_err();
+        let error = runtime.capture_planner_workspace(&right.id).unwrap_err();
         assert!(error.contains("unready Planner workspace"), "{error}");
         assert_eq!(
             runtime
@@ -1069,20 +940,12 @@ fn planner_retires_an_unready_latest_slot_and_plans_in_the_source_project() {
         assert!(runtime.planner_workspace().unwrap().is_none());
     }
     fs::write(marker, saved).unwrap();
-    assert_eq!(
-        turn(&service, &config)
-            .unwrap()
-            .planning
-            .unwrap()
-            .workspace_execution_id
-            .as_deref(),
-        Some(latest.id.as_str())
-    );
+    assert_planner_in_source(&turn(&service, &config).unwrap(), &repo);
 }
 
 #[test]
-fn planner_keeps_a_superseded_physical_owner_without_attributing_it_to_an_older_attempt() {
-    for (write, fail) in [(false, false), (true, false), (true, true)] {
+fn planner_captures_an_already_visited_superseded_workspace_without_reentering_it() {
+    for write in [false, true] {
         let (temp, repo, mut service, config) = setup(false);
         let (selected, prior, run, original_ref) = {
             let mut runtime = service.runtime.lock().unwrap();
@@ -1144,6 +1007,7 @@ fn planner_keeps_a_superseded_physical_owner_without_attributing_it_to_an_older_
                 planning_id: Uuid::new_v4().to_string(),
                 worktree: Some(selected.worktree.clone()),
                 workspace_execution_id: Some(selected.id.clone()),
+                workspace_explicit: true,
                 ..Default::default()
             };
             runtime
@@ -1151,8 +1015,8 @@ fn planner_keeps_a_superseded_physical_owner_without_attributing_it_to_an_older_
                     planning: summary.clone(),
                 })
                 .unwrap();
-            // Rewire the selected node, superseding its attempt without a new
-            // physical owner, as in the reported follow-up failure.
+            // Supersede the already visited attempt without changing the
+            // physical owner of its workspace.
             let mut graph = runtime.state.graph.clone();
             graph.nodes.push(Node {
                 id: "pre".into(),
@@ -1192,40 +1056,24 @@ fn planner_keeps_a_superseded_physical_owner_without_attributing_it_to_an_older_
             planning: AtomicBool::new(false),
             extension: temp.path().join("unused.ts"),
         });
-        assert_eq!(
-            service
-                .runtime
-                .lock()
+        {
+            let mut runtime = service.runtime.lock().unwrap();
+            if write {
+                fs::write(
+                    Path::new(&selected.worktree).join("planner.txt"),
+                    "retained",
+                )
+                .unwrap();
+            }
+            let planning_id = runtime.state.planning.as_ref().unwrap().planning_id.clone();
+            capture_planner_turn_workspaces(&mut runtime, &planning_id, None).unwrap();
+            assert!(runtime
+                .planner_workspace_for_node("right")
                 .unwrap()
-                .planner_workspace()
-                .unwrap()
-                .unwrap()
-                .id,
-            selected.id
-        );
-        let action = if fail {
-            "fail"
-        } else if write {
-            "delete-right"
-        } else {
-            "delete-right-no-write"
-        };
-        fs::write(temp.path().join("action"), action).unwrap();
-        let outcome = turn(&service, &config);
-        let snapshot = if fail {
-            assert!(
-                outcome.is_err(),
-                "the deliberate Planner error must remain visible"
-            );
-            service.runtime.lock().unwrap().state.clone()
-        } else {
-            outcome.unwrap()
-        };
-        assert_eq!(
-            snapshot.graph.nodes.iter().any(|node| node.id == "right"),
-            fail,
-            "a successful deletion commits; a failed turn retains the prior graph"
-        );
+                .is_none());
+        }
+        let snapshot = turn(&service, &config).unwrap();
+        assert_planner_in_source(&snapshot, &repo);
         assert!(snapshot.superseded_execution_ids.contains(&selected.id));
         assert_eq!(snapshot.nodes["left"].status, "waiting");
         assert_eq!(
@@ -1265,7 +1113,7 @@ fn planner_keeps_a_superseded_physical_owner_without_attributing_it_to_an_older_
             assert!(detached[0].1.is_empty());
             assert_eq!(
                 fs::read_to_string(Path::new(&selected.worktree).join("planner.txt")).unwrap(),
-                "Planner writes at the frontier"
+                "retained"
             );
             assert_eq!(
                 snapshot
@@ -1299,15 +1147,6 @@ fn planner_keeps_a_superseded_physical_owner_without_attributing_it_to_an_older_
         drop(service);
         let recovered = Runtime::open(&temp.path().join("runtime")).unwrap();
         assert_eq!(recovered.state.nodes["left"].head, None);
-        assert_eq!(
-            recovered
-                .state
-                .graph
-                .nodes
-                .iter()
-                .any(|node| node.id == "right"),
-            fail
-        );
         assert_eq!(recovered.state.events.iter().filter(|event| matches!(&event.kind,
             EventKind::PlannerWorkspaceSnapshotted { execution_id, detached: true, .. } if execution_id == &selected.id)).count(), usize::from(write));
     }
@@ -1341,6 +1180,7 @@ fn check_interrupted_detached_recovery(sealed_before_event: bool) {
             PlanningSummary {
                 planning_id: Uuid::new_v4().to_string(),
                 workspace_execution_id: Some(root.id.clone()),
+                workspace_explicit: true,
                 worktree: Some(root.worktree.clone()),
                 ..Default::default()
             },
@@ -1358,6 +1198,7 @@ fn check_interrupted_detached_recovery(sealed_before_event: bool) {
         status: Some("running".into()),
         worktree: Some(root.worktree.clone()),
         workspace_execution_id: Some(root.id.clone()),
+        workspace_explicit: true,
         ..Default::default()
     };
     write_planning_summary(&attempt, &summary).unwrap();
@@ -1518,7 +1359,12 @@ fn planner_workspace_returns_to_source_after_publication_reclaims_its_previous_c
         let job = runtime.jobs().unwrap().remove(0);
         complete(&mut runtime, job)
     };
+    turn_with_action(&temp, &service, &config, "switch:root").unwrap();
     let prior = turn(&service, &config).unwrap();
+    assert_eq!(
+        prior.planning.unwrap().workspace_execution_id.as_deref(),
+        Some(root.id.as_str())
+    );
     // Finish and publish before cleanup; the old session header still names
     // the now-reclaimed node directory.
     {
@@ -1548,12 +1394,7 @@ fn planner_workspace_returns_to_source_after_publication_reclaims_its_previous_c
     }
     assert!(!PathBuf::from(root.worktree).exists());
     let next = turn(&service, &config).unwrap();
-    assert_eq!(
-        PathBuf::from(next.planning.unwrap().worktree.unwrap())
-            .canonicalize()
-            .unwrap(),
-        repo.canonicalize().unwrap()
-    );
+    assert_planner_in_source(&next, &repo);
     assert_eq!(next.run_id, prior.run_id);
     let session = temp
         .path()
@@ -1566,35 +1407,6 @@ fn planner_workspace_returns_to_source_after_publication_reclaims_its_previous_c
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "jsonl"))
             .count(),
         1
-    );
-    // A later revision's missing unpublished slot retires to the source
-    // project; it never falls back to the older published slot.
-    let mut runtime = service.runtime.lock().unwrap();
-    let mut graph = runtime.state.graph.clone();
-    graph.nodes.push(Node {
-        id: "later".into(),
-        task: "later".into(),
-    });
-    graph.edges.push(Edge {
-        from: "join".into(),
-        to: "later".into(),
-        feedback: false,
-    });
-    runtime
-        .revise_graph(
-            graph,
-            PlanningSummary {
-                planning_id: Uuid::new_v4().to_string(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let job = runtime.jobs().unwrap().remove(0);
-    let later = complete(&mut runtime, job);
-    fs::remove_dir_all(later.worktree).unwrap();
-    assert!(
-        runtime.planner_workspace().unwrap().is_none(),
-        "a vanished latest slot must not resolve to the older published slot"
     );
 }
 
@@ -1623,6 +1435,7 @@ fn interrupted_planner_recovers_all_visited_slots_including_external_state() {
             status: Some("running".into()),
             worktree: Some(execution.worktree.clone()),
             workspace_execution_id: Some(execution.id.clone()),
+            workspace_explicit: true,
             ..Default::default()
         };
         runtime
@@ -1707,6 +1520,7 @@ fn interrupted_planner_workspace_is_snapshotted_once_before_recovery() {
         status: Some("running".into()),
         worktree: Some(root.worktree.clone()),
         workspace_execution_id: Some(root.id),
+        workspace_explicit: true,
         ..Default::default()
     };
     write_planning_summary(&attempt, &summary).unwrap();
@@ -1797,6 +1611,7 @@ fn interrupted_planner_snapshot_readiness_recovers_after_restart_once() {
             plan_type: Some("graph".into()),
             worktree: Some(execution.worktree.clone()),
             workspace_execution_id: Some(execution.id.clone()),
+            workspace_explicit: true,
             ..Default::default()
         };
         write_planning_summary(&attempt, &summary).unwrap();
@@ -2112,51 +1927,30 @@ console.log(JSON.stringify({ type: 'message_end', message: {
 }
 
 #[test]
-fn planner_can_switch_back_to_initial_workspace_in_the_same_turn() {
-    let (temp, _repo, service, mut config) = setup(false);
-    let (left, right) = {
+fn planner_can_switch_to_a_node_and_back_to_source_in_the_same_turn() {
+    let (temp, repo, service, config) = setup(false);
+    let root = {
         let mut runtime = service.runtime.lock().unwrap();
-        let root = runtime.jobs().unwrap().remove(0);
-        complete(&mut runtime, root);
-        let mut jobs = runtime.jobs().unwrap();
-        let right = complete(&mut runtime, jobs.pop().unwrap());
-        let left = complete(&mut runtime, jobs.pop().unwrap());
-        (left, right)
+        let job = runtime.jobs().unwrap().remove(0);
+        complete(&mut runtime, job)
     };
-    let script = temp.path().join("planner-roundtrip.mjs");
-    fs::write(
-        &script,
-        r#"import fs from 'node:fs';
-const targets = JSON.parse(fs.readFileSync(process.env.PI_N_PLANNER_WORKSPACES_FILE, 'utf8'));
-if (!targets.left || !targets.right) {
-  throw new Error(`Expected both initial and sibling targets, got: ${Object.keys(targets).join(',')}`);
-}
-console.log(JSON.stringify({type:'tool_execution_end',toolName:'switch_workspace',isError:false,result:{content:[{type:'text',text:JSON.stringify({requestedId:'right',actualId:'right'})}]}}));
-console.log(JSON.stringify({type:'tool_execution_end',toolName:'switch_workspace',isError:false,result:{content:[{type:'text',text:JSON.stringify({requestedId:'left',actualId:'left'})}]}}));
-console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'roundtrip ok'}]}}));
-"#,
-    )
-    .unwrap();
-    config.pi_command = crate::native::trusted_node()
-        .unwrap()
-        .to_string_lossy()
-        .into();
-    config.pi_args = vec![script.to_string_lossy().into()];
-
-    let snapshot = turn(&service, &config).unwrap();
-    let planning = snapshot.planning.as_ref().unwrap();
-    assert_eq!(
-        planning.workspace_execution_id.as_deref(),
-        Some(left.id.as_str()),
-        "Planner must be able to switch away to right and back to initial left in one turn"
-    );
-    let attempt = temp.path().join("runtime/planning").join(&planning.planning_id);
-    let refreshed: serde_json::Value = serde_json::from_slice(
-        &fs::read(planner_workspace_targets_path(&attempt)).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(refreshed["left"]["executionId"], left.id);
-    assert_eq!(refreshed["right"]["executionId"], right.id);
+    let snapshot = turn_with_action(&temp, &service, &config, "switch:root,source").unwrap();
+    assert_planner_in_source(&snapshot, &repo);
+    let planning_id = &snapshot.planning.as_ref().unwrap().planning_id;
+    let selections: Vec<_> = snapshot
+        .events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::PlannerWorkspaceSelected { planning }
+                if &planning.planning_id == planning_id =>
+            {
+                Some(planning.workspace_execution_id.as_deref())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(selections, [None, Some(root.id.as_str()), None]);
+    assert_planner_in_source(&turn(&service, &config).unwrap(), &repo);
 }
 
 #[test]

@@ -288,6 +288,7 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
         { name: 'edit_graph', args: { nodes: [{ id: 'B', task: 'Check completed work' }], edges: [{ from: 'A', to: 'B' }] } },
         { name: 'edit_graph', args: { edges: [{ from: 'A', to: 'B' }] } },
         { name: 'read_graph', args: {} },
+        { name: 'read_graph', args: { node_id: 'B' } },
       ];
       const delta = editGraph ? { role: 'assistant', tool_calls: edits.map((edit, index) => ({ index,
         id: `edit-${toolResults.length}-${index}`, type: 'function',
@@ -404,7 +405,7 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
       const tools = body.tools?.map(tool => tool.function.name) ?? [];
       if (role === 'planner') {
         assert.match(system, /You are (?:a|the) planner operating inside (?:Pi\^n, )?a (?:graph-based )?coding agent harness/);
-        assert.ok(['edit_graph', 'read_graph', 'read', 'bash', 'write', 'edit'].every(tool => tools.includes(tool)));
+        assert.ok(['edit_graph', 'read_graph', 'switch_workspace', 'read', 'bash', 'write', 'edit'].every(tool => tools.includes(tool)));
         assert.ok(['node', 'edge'].every(tool => !tools.includes(tool)), 'retired mutation tools are not advertised');
         assert.ok(['ls', 'find', 'grep'].every(tool => !tools.includes(tool)));
         const edgeDescription = body.tools.find(tool => tool.function.name === 'edit_graph').function.description;
@@ -420,7 +421,7 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
         assert.match(rejected, /The graph is unchanged/);
         const results = requests[before + 2].messages.filter(message => message.role === 'tool');
         assert.deepEqual(JSON.parse(results[1].content), {
-          nodes: [{ id: 'published', task: 'Already published' }], edges: [] }, 'read_graph returns only nodes and edges and observes the earlier rejection');
+          nodes: [{ id: 'published', status: 'waiting' }], edges: [] }, 'the graph overview observes the earlier rejection');
         assert.match(results[2].content, /created node "A"/, 'a rejected deletion must not prevent later edits');
         assert.match(results[3].content, /task/, 'Pi validates the malformed node call before execute');
         assert.match(results[4].content, /Missing: missing/, 'a dependent failure must still be reported');
@@ -450,11 +451,14 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
         assert.deepEqual(savedGraph.nodes.map(node => node.id), ['published', 'A', 'B']);
         assert.deepEqual(savedGraph.edges, [{ from: 'A', to: 'B', feedback: false }]);
         assert.equal(savedGraph.originalGoal, 'goal-planner', 'Reads do not erase the stored goal');
-        assert.deepEqual(JSON.parse(results[7].content), { nodes: savedGraph.nodes, edges: [{ from: 'A', to: 'B' }] },
-          'a read later in the same response sees only successful mutations without echoing the original goal or disabled feedback field');
+        assert.deepEqual(JSON.parse(results[7].content), {
+          nodes: savedGraph.nodes.map(({ id }) => ({ id, status: 'waiting' })), edges: [{ from: 'A', to: 'B' }],
+        }, 'a read later in the same response sees only successful mutations without echoing tasks, the goal, or disabled feedback');
+        assert.deepEqual(JSON.parse(results[8].content), { status: 'waiting', task: 'Check completed work' });
       } else {
         assert.ok(['read', 'write', 'edit', 'bash'].every(tool => tools.includes(tool)));
         assert.ok(!tools.includes('read_graph'), 'graph inspection is Planner-only');
+        assert.ok(!tools.includes('switch_workspace'), 'workspace switching is Planner-only');
         assert.ok(['ls', 'find', 'grep'].every(tool => !tools.includes(tool)), 'node tool surface excludes ls/find/grep for every project');
       }
       // Match Rust's Planner/Node steer handoff window before closing RPC.

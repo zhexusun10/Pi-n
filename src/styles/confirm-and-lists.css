@@ -656,7 +656,6 @@
 .sidebar-bottom {
   margin-top: auto;
   padding-top: 10px;
-  border-top: 1px solid var(--border-default);
   flex-shrink: 0;
   animation: sidebarItemFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   animation-delay: 90ms;

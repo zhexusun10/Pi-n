@@ -500,7 +500,8 @@ for (const platform of ["macos", "windows"]) {
       const wbCardBox = await card.boundingBox();
       assert.ok(Math.abs(wbCardBox.x - workbenchBox.x) <= 1, "terminal left edge aligns with workbench");
       assert.ok(Math.abs(wbCardBox.width - workbenchBox.width) <= 1, "terminal width aligns with workbench");
-      assert.ok(wbCardBox.y >= workbenchBox.y + workbenchBox.height, "docked terminal sits below workbench");
+      assert.ok(Math.abs(wbCardBox.y - (workbenchBox.y + workbenchBox.height) - 10) <= 1,
+        "docked terminal sits 10px below the workbench");
 
       // Switch to Conversation 2: terminal stays open with the same single PTY session.
       await page.locator(`[data-run-id="${runA2.runId}"]`).click();
@@ -738,9 +739,20 @@ test("desktop terminal animates open, maximize, restore, minimize, and close wit
     const dock = page.locator('[data-testid="workspace-terminal-dock"]');
     const card = page.locator('[data-testid="workspace-terminal-card"]');
     await card.waitFor({ state: "visible" });
-    const openAnimCount = await dock.evaluate((el) => el.getAnimations().length);
-    assert.ok(openAnimCount > 0, "opening terminal must run a live animation");
-    await page.waitForTimeout(340);
+    const shadowClip = await dock.evaluate(el => {
+      const [opening] = el.getAnimations();
+      if (!opening) return null;
+      opening.pause();
+      opening.currentTime = opening.effect.getComputedTiming().endTime;
+      const { left, top, height } = el.getBoundingClientRect();
+      return { x: Math.floor(left) - 7, y: Math.floor(top + height / 2), width: 6, height: 16 };
+    });
+    assert.ok(shadowClip, "opening terminal must run a live animation");
+    const animatingShadow = await page.screenshot({ clip: shadowClip });
+    await dock.evaluate(el => el.getAnimations()[0].finish());
+    await page.waitForFunction(() => !document.querySelector('[data-testid="workspace-terminal-dock"]').getAnimations().length);
+    const settledShadow = await page.screenshot({ clip: shadowClip });
+    assert.ok(animatingShadow.equals(settledShadow), "the left shadow must not pop in after the terminal opens");
 
     // Verify authentic macOS expand traffic-light icon (two solid triangles).
     const expandPaths = await card.locator('[data-terminal-action="maximize"] [data-traffic-glyph="expand"] path').count();

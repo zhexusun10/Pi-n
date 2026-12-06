@@ -633,7 +633,10 @@ fn prepare_user_branch(
             if planner
                 && (normalized.starts_with("Current graph node status:\n")
                     || normalized.starts_with("User query:\n")
-                    || normalized.starts_with("You are now at "))
+                    || normalized.starts_with("You are now at ")
+                    || normalized.starts_with(
+                        "Modifying a completed node's task re-runs that node in a fresh session",
+                    ))
             {
                 if normalized.ends_with(&format!("\n{old_text}")) {
                     return true;

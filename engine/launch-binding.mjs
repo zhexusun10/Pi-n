@@ -19,7 +19,22 @@ const plannerWorkspaceBindingKey = key => workspaceBindingKey(key)
   || /^(PLAYWRIGHT_BROWSERS_PATH|RUSTUP_HOME|CARGO_HOME)$/i.test(key);
 let runtimeEnvironment = process.env.PI_N_EXECUTION_KIND === 'graph'
   ? Object.fromEntries(Object.entries(process.env).filter(([key]) => workspaceBindingKey(key))) : {};
+const initialPlannerEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => plannerWorkspaceBindingKey(key)),
+);
+let reboundPlannerKeys = new Set();
 export function managedLaunch() { return active; }
+
+function deleteEnvKey(target, key) {
+  if (process.platform === 'win32') {
+    const upper = key.toUpperCase();
+    for (const existing of Object.keys(target)) {
+      if (existing.toUpperCase() === upper) delete target[existing];
+    }
+  } else {
+    delete target[key];
+  }
+}
 
 // Values come from the backend's current physical-slot target, not a frontend
 // environment choice. Planner uses host tools rather than a node's activation L.
@@ -32,8 +47,42 @@ export function rebindWorkspaceEnvironment(bindings, workspace) {
   }
   if (active) throw new Error('Managed business launch requires its own full backend rebind');
   if (workspace) process.chdir(workspace);
+  for (const key of Object.keys(bindings)) {
+    reboundPlannerKeys.add(key);
+    deleteEnvKey(runtimeEnvironment, key);
+  }
   Object.assign(runtimeEnvironment, bindings);
   Object.assign(process.env, bindings);
+}
+
+// Restore host environment keys when returning to the source workspace, both
+// for source-launched turns that visited a private slot and for private-launched
+// turns that receive a backend host-environment snapshot on the `source` target.
+export function restoreSourceWorkspaceEnvironment(workspace, sourceEnvironment) {
+  if (workspace) process.chdir(workspace);
+  if (sourceEnvironment && typeof sourceEnvironment === 'object' && !Array.isArray(sourceEnvironment)) {
+    for (const [key, value] of Object.entries(sourceEnvironment)) {
+      if (!plannerWorkspaceBindingKey(key)) continue;
+      if (typeof value === 'string' && !value.includes('\0')) {
+        process.env[key] = value;
+      } else if (value === null || value === undefined) {
+        delete process.env[key];
+      }
+      deleteEnvKey(runtimeEnvironment, key);
+    }
+    reboundPlannerKeys.clear();
+    return;
+  }
+  if (process.env.PI_N_EXECUTION_KIND === 'graph') return;
+  for (const key of reboundPlannerKeys) {
+    if (Object.hasOwn(initialPlannerEnv, key)) {
+      process.env[key] = initialPlannerEnv[key];
+    } else {
+      delete process.env[key];
+    }
+    deleteEnvKey(runtimeEnvironment, key);
+  }
+  reboundPlannerKeys.clear();
 }
 
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;

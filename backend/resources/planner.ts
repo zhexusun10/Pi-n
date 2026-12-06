@@ -6,6 +6,8 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
 type Graph = { originalGoal: string; nodes: { id: string; task: string }[]; edges: { from: string; to: string; feedback: boolean }[] };
+type NodeSummary = { id: string; status: string };
+type GraphRead = { nodes: NodeSummary[]; edges: unknown[] } | { status: string; task: string };
 
 type NodeEdit = { id: string; task?: string; delete?: boolean };
 type EdgeEdit = { from: string; to: string; feedback?: boolean; delete?: boolean };
@@ -425,9 +427,9 @@ export default function piNPlanner(pi: ExtensionAPI) {
     }
     return `${graphPath}.impact-${hash.toString(16).padStart(16, "0")}.json`;
   }
-  // Without the snapshot the compiler cannot report revision impact, so a
-  // timeout fails the call instead of silently validating with less context.
-  async function revisionContext(id: string, signal?: AbortSignal): Promise<unknown | undefined> {
+  // Without Backend RPC, the server provides the requested Runtime snapshot
+  // at tool start. A missing snapshot must not be mistaken for a fresh graph.
+  async function plannerToolSnapshot(id: string, field: "revisionContext" | "nodeStatuses", signal?: AbortSignal): Promise<JsonRecord | undefined> {
     if (!process.env.PI_N_PLANNER_RUN_ID) return;
     const path = revisionContextPath(id);
     const deadline = Date.now() + 3000;
@@ -435,9 +437,12 @@ export default function piNPlanner(pi: ExtensionAPI) {
       if (signal?.aborted) throw new Error("Operation aborted");
       try {
         const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-        if (isRecord(value) && value.toolCallId === id && isRecord(value.revisionContext)) {
-          try { unlinkSync(path); } catch { }
-          return value.revisionContext;
+        if (isRecord(value) && value.toolCallId === id) {
+          const snapshot = value[field];
+          if (isRecord(snapshot)) {
+            try { unlinkSync(path); } catch { }
+            return snapshot;
+          }
         }
       } catch { }
       await new Promise(resolve => setTimeout(resolve, 15));
@@ -478,29 +483,56 @@ export default function piNPlanner(pi: ExtensionAPI) {
   pi.registerTool(defineTool({
     name: "read_graph", label: "Read graph",
     constrainedSampling: { type: "json_schema", strict: "prefer" },
-    description: "Read the graph you have planned as JSON containing nodes and edges.",
-    parameters: Type.Object({}, { additionalProperties: false }),
-    async execute(_id, _parameters, signal) {
+    description:
+      "Read the current planning graph as JSON. Without node_id, return the edges and each node's id and status. With node_id, return only that node's status and full task."
+      + " Status is read-only: waiting (awaiting dispatch or dependencies), running (execution in progress),"
+      + " completed (finished), paused (user stopped), or failed (execution failed).",
+    parameters: Type.Object({
+      node_id: Type.Optional(Type.String({ description: "ID of the node to inspect (omit for the graph overview)" })),
+    }, { additionalProperties: false }),
+    async execute(id, { node_id }, signal) {
       return withFileMutationQueue(graphPath, async () => {
         if (signal?.aborted) throw new Error("Operation aborted");
-        let projected: { nodes: unknown[]; edges: unknown[] };
+        let projected: GraphRead;
         if (hasBackendRpc) {
-          const rpc = await callBackendRpc("read_graph", {}, signal);
+          const rpc = await callBackendRpc("read_graph", { node_id }, signal);
           if (signal?.aborted) throw new Error("Operation aborted");
-          if (!rpc.ok || !rpc.body || rpc.body.ok !== true || !Array.isArray(rpc.body.nodes) || !Array.isArray(rpc.body.edges)) {
+          if (!rpc.ok || rpc.body?.ok !== true) {
             throw new Error(rpc.error || "Cannot read the current planning candidate.");
           }
-          projected = { nodes: rpc.body.nodes, edges: rpc.body.edges };
+          if (node_id !== undefined) {
+            const { status, task } = rpc.body;
+            if (typeof status !== "string" || typeof task !== "string") {
+              throw new Error("Backend planner RPC returned an invalid node.");
+            }
+            projected = { status, task };
+          } else {
+            const { nodes, edges } = rpc.body;
+            if (!Array.isArray(nodes) || !Array.isArray(edges)
+              || !nodes.every((node): node is NodeSummary => isRecord(node) && typeof node.id === "string" && typeof node.status === "string")) {
+              throw new Error("Backend planner RPC returned an invalid graph overview.");
+            }
+            projected = { nodes: nodes.map(({ id, status }) => ({ id, status })), edges };
+          }
         } else {
           const { nodes, edges } = readCandidate();
-          // Return only the editable graph contents, not the stored user goal.
-          // Inline output and overflow snapshots share this same projection.
-          const projectedEdges = feedbackEnabled
-            ? edges
-            : edges.filter(edge => !edge.feedback).map(({ from, to }) => ({ from, to }));
-          projected = { nodes, edges: projectedEdges };
+          const node = node_id === undefined ? undefined : nodes.find(node => node.id === node_id);
+          if (node_id !== undefined && !node) {
+            throw new Error(`Node ${JSON.stringify(node_id)} does not exist in the current planning candidate.`);
+          }
+          const statuses = await plannerToolSnapshot(id, "nodeStatuses", signal);
+          if (signal?.aborted) throw new Error("Operation aborted");
+          const statusOf = (id: string) => {
+            const status = statuses?.[id];
+            return typeof status === "string" ? status : "waiting";
+          };
+          projected = node ? { status: statusOf(node.id), task: node.task } : {
+            nodes: nodes.map(({ id }) => ({ id, status: statusOf(id) })),
+            edges: feedbackEnabled ? edges
+              : edges.filter(edge => !edge.feedback).map(({ from, to }) => ({ from, to })),
+          };
         }
-        if (projected.nodes.length === 0 && projected.edges.length === 0) {
+        if ("nodes" in projected && projected.nodes.length === 0 && projected.edges.length === 0) {
           return { content: [{ type: "text", text: "The graph is currently empty." }], details: {} };
         }
         const text = JSON.stringify(projected, null, 2);
@@ -573,7 +605,7 @@ export default function piNPlanner(pi: ExtensionAPI) {
         if (signal?.aborted) throw new Error("Operation aborted");
       };
       throwIfAborted();
-      const revision = await revisionContext(id, signal);
+      const revision = await plannerToolSnapshot(id, "revisionContext", signal);
       throwIfAborted();
       const previousGraph = readCandidate();
       const graph = structuredClone(previousGraph);
@@ -744,6 +776,9 @@ export default function piNPlanner(pi: ExtensionAPI) {
         if (duplicates.length) return duplicates;
         const missing: Diagnostic[] = [];
         for (const edit of nodes) {
+          if (!edit.delete && edit.id === "source" && !graph.nodes.some(node => node.id === "source")) {
+            missing.push({ code: "reserved-node-id", message: 'Node id "source" is reserved for the source workspace. Choose a different node id. The graph is unchanged.' });
+          }
           if (edit.delete && !graph.nodes.some(node => node.id === edit.id)) {
             missing.push({ code: "not-found", message: `Node ${JSON.stringify(edit.id)} does not exist; nothing to delete.` });
           }

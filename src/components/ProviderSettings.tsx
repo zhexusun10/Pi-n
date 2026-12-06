@@ -393,6 +393,7 @@ export function ProviderSettings({ onCatalogChange, onBusyChange }: {
       <div className="pi-auth-header-card">
         <div className="pi-auth-title-group">
           <div className="pi-auth-main-title">
+            <Key size={16} className="pi-auth-title-icon" aria-hidden="true" />
             <h5 id="provider-settings-title">{t("Provider 认证")}</h5>
           </div>
         </div>

@@ -92,19 +92,12 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     assert_eq!(snapshot.nodes["other"].status, "running");
     assert_eq!(snapshot.nodes["added"].status, "waiting");
     let planning = snapshot.planning.as_ref().unwrap();
-    let selected = planning
-        .workspace_execution_id
-        .as_deref()
-        .expect("a running workspace is selected");
-    let selected_execution = snapshot
-        .executions
-        .iter()
-        .find(|execution| execution.id == selected)
-        .unwrap();
-    assert_eq!(selected_execution.status, "running");
+    assert_eq!(planning.workspace_execution_id, None);
     assert_eq!(
-        planning.worktree.as_deref(),
-        Some(selected_execution.worktree.as_str())
+        PathBuf::from(planning.worktree.as_deref().unwrap())
+            .canonicalize()
+            .unwrap(),
+        repo.canonicalize().unwrap()
     );
 }
 

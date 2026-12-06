@@ -630,6 +630,8 @@ fn finish_turn_parks_a_settled_serial_shell() {
         stderr_lines: vec![],
         raw_stdout_lines: vec![],
         first_output_ms: None,
+        #[cfg(not(feature = "fixture"))]
+        visited_private_workspace: false,
     };
     let mut output = String::new();
     let result = process_control::with_owner("linger-run", || {
@@ -1038,6 +1040,8 @@ fn source_planner_releases_its_worker_but_holds_background_services() {
         stderr_lines: vec![],
         raw_stdout_lines: vec![],
         first_output_ms: None,
+        #[cfg(not(feature = "fixture"))]
+        visited_private_workspace: false,
     };
     let mut output = String::new();
     let result = process_control::with_owner(&owner, || {

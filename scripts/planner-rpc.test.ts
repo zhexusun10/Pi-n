@@ -45,13 +45,20 @@ const server = http.createServer((req, res) => {
         rerunRisk: 2,
       }));
     } else if (req.url === "/internal/planner/read_graph") {
-      res.end(JSON.stringify(returnEmptyGraph
-        ? { ok: true, nodes: [], edges: [] }
-        : {
-          ok: true,
-          nodes: [{ id: "ok", task: "Do work" }, ...(committedWithoutAck ? [committedWithoutAck] : [])],
-          edges: [],
-        }));
+      if (body.node_id !== undefined) {
+        if (committedWithoutAck && body.node_id === committedWithoutAck.id) {
+          res.end(JSON.stringify({ ok: true, status: "waiting", task: committedWithoutAck.task }));
+        } else {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ ok: false, error: "Node does not exist in the current planning candidate." }));
+        }
+      } else {
+        const nodes = returnEmptyGraph ? [] : [
+          { id: "ok", status: "waiting" },
+          ...(committedWithoutAck ? [{ id: committedWithoutAck.id, status: "waiting" }] : []),
+        ];
+        res.end(JSON.stringify({ ok: true, nodes, edges: [] }));
+      }
     } else {
       res.statusCode = 404;
       res.end(JSON.stringify({ ok: false, error: "not found" }));
@@ -103,16 +110,20 @@ try {
   assert.match(uncertain.content[0].text, /outcome unknown.*read_graph/i);
   assert.doesNotMatch(uncertain.content[0].text, /graph is unchanged/i);
 
-  const readRes = await readTool.execute("call-read", {} as any, undefined, undefined, {} as any);
-  assert.match(readRes.content[0].text, /"id": "ok"/);
-
-  assert.match(readRes.content[0].text, /"id": "lost-ack"/);
-  assert.equal(calls.length, 5);
+  const readRes = await readTool.execute("call-read", {}, undefined, undefined, {} as any);
+  assert.deepEqual(JSON.parse(readRes.content[0].text), {
+    nodes: [{ id: "ok", status: "waiting" }, { id: "lost-ack", status: "waiting" }], edges: [],
+  });
+  const detail = await readTool.execute("read-detail", { node_id: "lost-ack" }, undefined, undefined, {} as any);
+  assert.deepEqual(JSON.parse(detail.content[0].text), { status: "waiting", task: "Saved" });
+  await assert.rejects(readTool.execute("read-missing", { node_id: "missing" }, undefined, undefined, {} as any), /does not exist/);
   returnEmptyGraph = true;
-  const emptyRead = await readTool.execute("empty-read", {} as any, undefined, undefined, {} as any);
+  const emptyRead = await readTool.execute("empty-read", {}, undefined, undefined, {} as any);
   assert.equal(emptyRead.content[0].text, "The graph is currently empty.");
   assert.deepEqual(emptyRead.details, {});
-  assert.equal(calls.length, 6);
+  assert.deepEqual(calls.filter(call => call.url.endsWith("/read_graph")).map(call => call.body), [
+    {}, { node_id: "lost-ack" }, { node_id: "missing" }, {},
+  ]);
   assert.ok(calls.every(call => call.auth === "Bearer secret-turn-token"));
   console.log("planner-rpc.test.ts passed");
 } finally {

@@ -367,6 +367,41 @@ impl Runtime {
         }
     }
 
+    /// Preview a committed revision's status transitions without changing the Run.
+    /// The Planner sees invalidated and blocked work as waiting.
+    pub(crate) fn planner_node_statuses(&self, candidate: &Graph) -> BTreeMap<String, String> {
+        let invalidated = if self.state.graph != *candidate
+            && (self.state.approved || !self.state.executions.is_empty())
+        {
+            Self::revision_invalidated_between(&self.state.graph, candidate)
+        } else {
+            BTreeSet::new()
+        };
+        let composing: BTreeSet<_> = self
+            .state
+            .mergers
+            .iter()
+            .filter(|merger| merger.status == "running")
+            .filter_map(|merger| merger.node.strip_prefix("merge:"))
+            .collect();
+        candidate
+            .nodes
+            .iter()
+            .map(|node| {
+                let status = match self.state.nodes.get(&node.id) {
+                    None => "waiting",
+                    Some(state) if invalidated.contains(&node.id) => state.invalidated_status(),
+                    Some(state) => state.visible_status(composing.contains(node.id.as_str())),
+                };
+                let status = match status {
+                    "dirty" | "blocked" => "waiting",
+                    status => status,
+                };
+                (node.id.clone(), status.into())
+            })
+            .collect()
+    }
+
     /// Nodes whose work or dependencies change, plus consumers of those nodes.
     /// Removed nodes must also finish before their execution state is discarded.
     pub fn revision_affected(&self, graph: &Graph) -> BTreeSet<String> {

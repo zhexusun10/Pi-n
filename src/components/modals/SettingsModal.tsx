@@ -1,8 +1,25 @@
 import { t, localizeError, languagePreference, restartFrontendWithLanguage, type LanguagePreference } from "../../i18n";
-import React, { useEffect, useRef, useState, useId } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useId } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
-import { RotateCcw, Terminal, Check, X, Copy, GitBranch, Languages, RefreshCw, Wallpaper, AlertTriangle, Info } from "lucide-react";
+import {
+  RotateCcw,
+  Terminal,
+  Check,
+  X,
+  Copy,
+  GitBranch,
+  Languages,
+  RefreshCw,
+  Wallpaper,
+  AlertTriangle,
+  Info,
+  KeyRound,
+  Puzzle,
+  Power,
+  ArrowUpCircle,
+  HardDrive,
+} from "lucide-react";
 import { Config, MAX_MAX_FEEDBACK, MAX_MAX_PARALLEL, MIN_MAX_FEEDBACK, MIN_MAX_PARALLEL, normalizeMaxFeedback, normalizeMaxParallel } from "../../types";
 import { normalizeModelThinkingLevels } from "../../modelConfig";
 import { providerAuth, type ProviderCatalog } from "../../services/providerAuth";
@@ -38,6 +55,17 @@ interface SettingsModalProps {
 }
 
 let cachedDesktopNotificationPermission: NotificationPermissionState | null = null;
+
+type SettingsSectionId =
+  | "provider-settings-title"
+  | "role-model-settings-title"
+  | "extension-settings-title"
+  | "execution-planning-settings-title"
+  | "ui-settings-title"
+  | "language-settings-title"
+  | "autostart-settings-title"
+  | "update-settings-title"
+  | "storage-settings-title";
 
 export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   isOpen,
@@ -149,11 +177,175 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const [catalogBusy, setCatalogBusy] = useState(() => !providerAuth.getCachedCatalog());
   const [pendingLanguage, setPendingLanguage] = useState<LanguagePreference | null>(null);
   const [languageError, setLanguageError] = useState("");
+  const [copiedPath, setCopiedPath] = useState(false);
+  const copiedPathTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sectionsRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const navIndicatorRef = useRef<HTMLSpanElement>(null);
+  const navIndicatorReadyRef = useRef(false);
+  const navButtonsRef = useRef<Partial<Record<SettingsSectionId, HTMLButtonElement | null>>>({});
+  const programmaticScrollRef = useRef(false);
+  const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
+    () => (focusUpdate ? "update-settings-title" : "provider-settings-title"),
+  );
   const languageLabels: Record<LanguagePreference, string> = {
     auto: t("跟随系统"),
     "zh-CN": t("中文"),
     en: t("英文"),
   };
+
+  useEffect(() => {
+    if (focusUpdate) setActiveSection("update-settings-title");
+  }, [focusUpdate]);
+
+  useEffect(() => () => {
+    if (copiedPathTimerRef.current) clearTimeout(copiedPathTimerRef.current);
+    if (scrollSettleTimerRef.current) clearTimeout(scrollSettleTimerRef.current);
+  }, []);
+
+  const releaseProgrammaticScroll = useCallback(() => {
+    programmaticScrollRef.current = false;
+    if (scrollSettleTimerRef.current) {
+      clearTimeout(scrollSettleTimerRef.current);
+      scrollSettleTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleProgrammaticScrollRelease = useCallback((delayMs = 140) => {
+    if (scrollSettleTimerRef.current) clearTimeout(scrollSettleTimerRef.current);
+    scrollSettleTimerRef.current = setTimeout(() => {
+      scrollSettleTimerRef.current = null;
+      programmaticScrollRef.current = false;
+    }, delayMs);
+  }, []);
+
+  const syncActiveSectionFromScroll = useCallback(() => {
+    const scroller = sectionsRef.current;
+    if (!scroller || programmaticScrollRef.current) return;
+    const sections = Array.from(
+      scroller.querySelectorAll<HTMLElement>(":scope > section[aria-labelledby]"),
+    );
+    if (sections.length === 0) return;
+    if (
+      scroller.scrollHeight > scroller.clientHeight + 8 &&
+      scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 16
+    ) {
+      const lastId = sections[sections.length - 1].getAttribute("aria-labelledby") as SettingsSectionId | null;
+      if (lastId) setActiveSection((prev) => (prev === lastId ? prev : lastId));
+      return;
+    }
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    let current = sections[0].getAttribute("aria-labelledby") as SettingsSectionId;
+    for (const section of sections) {
+      const offset = section.getBoundingClientRect().top - scrollerTop;
+      if (offset <= 64) {
+        const id = section.getAttribute("aria-labelledby") as SettingsSectionId | null;
+        if (id) current = id;
+      } else {
+        break;
+      }
+    }
+    setActiveSection((prev) => (prev === current ? prev : current));
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const scroller = sectionsRef.current;
+    if (!scroller) return;
+    let rafId = 0;
+    const onScroll = () => {
+      if (programmaticScrollRef.current) {
+        scheduleProgrammaticScrollRelease(140);
+        return;
+      }
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncActiveSectionFromScroll();
+      });
+    };
+    const onScrollEnd = () => {
+      if (programmaticScrollRef.current) releaseProgrammaticScroll();
+    };
+    const onManualInteraction = () => {
+      if (programmaticScrollRef.current) releaseProgrammaticScroll();
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("scrollend", onScrollEnd, { passive: true });
+    scroller.addEventListener("wheel", onManualInteraction, { passive: true });
+    scroller.addEventListener("pointerdown", onManualInteraction, { passive: true });
+    scroller.addEventListener("touchstart", onManualInteraction, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener("scrollend", onScrollEnd);
+      scroller.removeEventListener("wheel", onManualInteraction);
+      scroller.removeEventListener("pointerdown", onManualInteraction);
+      scroller.removeEventListener("touchstart", onManualInteraction);
+      if (rafId) cancelAnimationFrame(rafId);
+      releaseProgrammaticScroll();
+    };
+  }, [isOpen, releaseProgrammaticScroll, scheduleProgrammaticScrollRelease, syncActiveSectionFromScroll]);
+
+  const positionNavIndicator = useCallback((sectionId: SettingsSectionId, immediate: boolean) => {
+    const pill = navIndicatorRef.current;
+    const button = navButtonsRef.current[sectionId];
+    if (!pill || !button) return;
+    const animate = !immediate && !reduceMotion && navIndicatorReadyRef.current;
+    pill.classList.toggle("is-animated", animate);
+    pill.style.width = `${button.offsetWidth}px`;
+    pill.style.height = `${button.offsetHeight}px`;
+    pill.style.transform = `translate3d(${button.offsetLeft}px, ${button.offsetTop}px, 0)`;
+    pill.style.opacity = "1";
+    if (!navIndicatorReadyRef.current) {
+      // Flush initial position before enabling transitions on later switches.
+      void pill.offsetWidth;
+      navIndicatorReadyRef.current = true;
+    }
+  }, [reduceMotion]);
+
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      navIndicatorReadyRef.current = false;
+      return;
+    }
+    positionNavIndicator(activeSection, !navIndicatorReadyRef.current);
+  }, [isOpen, activeSection, positionNavIndicator]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const nav = navRef.current;
+    if (!nav || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      positionNavIndicator(activeSection, true);
+    });
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [isOpen, activeSection, positionNavIndicator]);
+
+  const jumpToSection = useCallback((sectionId: SettingsSectionId) => {
+    setActiveSection(sectionId);
+    const scroller = sectionsRef.current;
+    if (!scroller) return;
+    const target = scroller.querySelector<HTMLElement>(`:scope > section[aria-labelledby="${sectionId}"]`);
+    if (!target) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const nextTop = Math.min(maxScroll, Math.max(0, scroller.scrollTop + (targetRect.top - scrollerRect.top) - 18));
+    if (Math.abs(scroller.scrollTop - nextTop) < 1) {
+      releaseProgrammaticScroll();
+      return;
+    }
+    if (reduceMotion) {
+      releaseProgrammaticScroll();
+      scroller.scrollTo({ top: nextTop, behavior: "auto" });
+      return;
+    }
+    programmaticScrollRef.current = true;
+    scheduleProgrammaticScrollRelease(320);
+    scroller.scrollTo({ top: nextTop, behavior: "smooth" });
+  }, [reduceMotion, releaseProgrammaticScroll, scheduleProgrammaticScrollRelease]);
 
   const dialogRef = useDialogFocus<HTMLElement>({
     open: isOpen,
@@ -189,10 +381,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setSaveError("");
       setLanguageError("");
       setPendingLanguage(null);
+      setCopiedPath(false);
+      navIndicatorReadyRef.current = false;
+      releaseProgrammaticScroll();
+      setActiveSection(focusUpdate ? "update-settings-title" : "provider-settings-title");
     }
-  }, [isPresent, config]);
+  }, [isPresent, config, focusUpdate, releaseProgrammaticScroll]);
 
   if (!isOpen) return null;
+
+  const navItems: Array<{
+    id: SettingsSectionId;
+    label: string;
+    icon: React.ReactNode;
+    group: "workspace" | "system";
+  }> = [
+    { id: "provider-settings-title", label: "Provider", icon: <KeyRound size={14} aria-hidden="true" />, group: "workspace" },
+    { id: "role-model-settings-title", label: t("模型"), icon: <Terminal size={14} aria-hidden="true" />, group: "workspace" },
+    { id: "extension-settings-title", label: t("扩展"), icon: <Puzzle size={14} aria-hidden="true" />, group: "workspace" },
+    { id: "execution-planning-settings-title", label: "Compile", icon: <GitBranch size={14} aria-hidden="true" />, group: "workspace" },
+    { id: "ui-settings-title", label: t("外观"), icon: <Wallpaper size={14} aria-hidden="true" />, group: "system" },
+    { id: "language-settings-title", label: t("语言"), icon: <Languages size={14} aria-hidden="true" />, group: "system" },
+    { id: "autostart-settings-title", label: t("桌面"), icon: <Power size={14} aria-hidden="true" />, group: "system" },
+    { id: "update-settings-title", label: t("更新"), icon: <ArrowUpCircle size={14} aria-hidden="true" />, group: "system" },
+    { id: "storage-settings-title", label: t("存储"), icon: <HardDrive size={14} aria-hidden="true" />, group: "system" },
+  ];
 
   const dialogMotion = largeDialogMotion(reduceMotion);
   const veilMotion = dialogVeilMotion(reduceMotion);
@@ -227,15 +440,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       >
         <header className="settings-modal-header">
           <div className="settings-header-title-wrap">
+            <span className="settings-brand-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
             <h2 id={titleId}>Settings</h2>
           </div>
           <button type="button" className="icon-button" aria-label={t("关闭弹窗")} disabled={saving} onClick={onClose}>
-            <X size={18} />
+            <X size={16} />
           </button>
         </header>
 
         <div className="settings-modal-content">
-          <div className="settings-sections">
+          <div className="settings-body">
+            <nav className="settings-nav" ref={navRef} aria-label={t("设置导航")}>
+              <span ref={navIndicatorRef} className="settings-nav-active-pill" aria-hidden="true" />
+              {navItems.map((item, index) => {
+                const isFirstSystem = item.group === "system" && navItems[index - 1]?.group === "workspace";
+                return (
+                  <React.Fragment key={item.id}>
+                    {isFirstSystem && <div className="settings-nav-divider" aria-hidden="true" />}
+                    <button
+                      ref={(node) => { navButtonsRef.current[item.id] = node; }}
+                      type="button"
+                      className={`settings-nav-item${activeSection === item.id ? " is-active" : ""}`}
+                      aria-current={activeSection === item.id ? "location" : undefined}
+                      disabled={saving}
+                      onClick={(event) => {
+                        jumpToSection(item.id);
+                        const nav = navRef.current;
+                        const btn = event.currentTarget;
+                        if (nav && (nav.scrollWidth > nav.clientWidth || nav.scrollHeight > nav.clientHeight)) {
+                          btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+                        }
+                      }}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+            </nav>
+
+            <div className="settings-sections" ref={sectionsRef}>
             <section className="settings-card" aria-labelledby="provider-settings-title">
               <ProviderSettings onCatalogChange={setCatalog} onBusyChange={setCatalogBusy} />
             </section>
@@ -243,12 +492,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
             <section className="settings-card" aria-labelledby="role-model-settings-title">
               <div className="settings-card-title">
                 <Terminal size={16} />
-                <div className="settings-card-title-text">
-                  <h4 id="role-model-settings-title">{t("模型配置")}</h4>
-                  <span className="settings-card-inline-desc">{conversationScoped
-                    ? t("当前编辑此对话的模型配置，仅对当前对话生效。")
-                    : t("配置新对话的默认模型，不影响已有对话。")}</span>
-                </div>
+                <h4 id="role-model-settings-title">{t("模型配置")}</h4>
+                <span className={`settings-scope-badge${conversationScoped ? " is-conversation" : ""}`}>
+                  {conversationScoped ? t("当前对话") : t("全局默认")}
+                </span>
               </div>
               <RoleModelSettings config={draftConfig} setConfig={updateDraftConfig} catalog={catalog} envOverrides={envOverrides} busy={catalogBusy || saving} />
             </section>
@@ -260,6 +507,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 <GitBranch size={16} />
                 <h4 id="execution-planning-settings-title">{t("Compile模式设置")}</h4>
               </div>
+              <div className="settings-group-surface">
               <label className="settings-toggle-row">
                 <span>
                   <strong>Auto Approve</strong>
@@ -371,6 +619,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   aria-label={t("反馈预算")}
                 />
               </label>
+              </div>
             </section>
 
             <section className="settings-card" aria-labelledby="ui-settings-title">
@@ -378,6 +627,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 <Wallpaper size={16} />
                 <h4 id="ui-settings-title">{t("UI设置")}</h4>
               </div>
+              <div className="settings-group-surface">
               <label className="settings-toggle-row">
                 <span>
                   <strong>{t("执行时自动展开思维链")}</strong>
@@ -470,6 +720,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   aria-label={t("通知提示音")}
                 />
               </label>
+              </div>
               <h5 className="settings-ui-group-title">{t("重点色")}</h5>
               <p className="section-desc">{t("选择卡片、输入框控件与运行呼吸灯的重点色风格。")}</p>
               <fieldset className="settings-accent-options" disabled={saving}>
@@ -566,23 +817,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 <Languages size={16} />
                 <h4 id="language-settings-title">{t("界面语言")}</h4>
               </div>
-              <div className="settings-language-row">
-                <p className="section-desc">{t("选择界面显示语言，确认后将重新加载界面生效。")}</p>
-                <select
-                  aria-label={t("界面语言")}
-                  disabled={saving}
-                  value={languagePreference}
-                  onChange={(event) => {
-                    const next = event.target.value as LanguagePreference;
-                    if (next === languagePreference) return;
-                    setLanguageError("");
-                    setPendingLanguage(next);
-                  }}
-                >
-                  <option value="auto">{languageLabels.auto}</option>
-                  <option value="zh-CN">{languageLabels["zh-CN"]}</option>
-                  <option value="en">{languageLabels.en}</option>
-                </select>
+              <div className="settings-group-surface">
+                <div className="settings-language-row">
+                  <p className="section-desc">{t("选择界面显示语言，确认后将重新加载界面生效。")}</p>
+                  <select
+                    aria-label={t("界面语言")}
+                    disabled={saving}
+                    value={languagePreference}
+                    onChange={(event) => {
+                      const next = event.target.value as LanguagePreference;
+                      if (next === languagePreference) return;
+                      setLanguageError("");
+                      setPendingLanguage(next);
+                    }}
+                  >
+                    <option value="auto">{languageLabels.auto}</option>
+                    <option value="zh-CN">{languageLabels["zh-CN"]}</option>
+                    <option value="en">{languageLabels.en}</option>
+                  </select>
+                </div>
               </div>
               {languageError && <p role="alert" className="settings-language-error">{languageError}</p>}
             </section>
@@ -597,25 +850,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 <RotateCcw size={16} />
                 <h4 id="storage-settings-title">{t("存储与重置")}</h4>
               </div>
-              <div className="section-desc">
-                <p>{t("数据路径")}</p>
-                <div className="settings-data-path-row">
-                  <code>{normalizeWorkspacePath(dataPath) || t("本地系统应用目录")}</code>
-                  <button
-                    type="button"
-                    className="icon-tiny-btn"
-                    disabled={!dataPath}
-                    onClick={() => {
-                      const cleanPath = normalizeWorkspacePath(dataPath);
-                      if (cleanPath) void copyTextToClipboard(cleanPath);
-                    }}
-                    aria-label={t("复制路径")}
-                  >
-                    <Copy size={13} />
-                  </button>
+              <div className="settings-path-box">
+                <div className="settings-path-meta">
+                  <span className="settings-path-label">{t("数据路径")}</span>
+                  <div className="settings-data-path-row">
+                    <code>{normalizeWorkspacePath(dataPath) || t("本地系统应用目录")}</code>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  className={`settings-path-copy-btn${copiedPath ? " is-copied" : ""}`}
+                  disabled={!dataPath}
+                  onClick={() => {
+                    const cleanPath = normalizeWorkspacePath(dataPath);
+                    if (!cleanPath) return;
+                    void copyTextToClipboard(cleanPath).then((ok) => {
+                      if (!ok) return;
+                      setCopiedPath(true);
+                      if (copiedPathTimerRef.current) clearTimeout(copiedPathTimerRef.current);
+                      copiedPathTimerRef.current = setTimeout(() => setCopiedPath(false), 1600);
+                    });
+                  }}
+                  aria-label={t("复制路径")}
+                >
+                  {copiedPath ? <Check size={13} /> : <Copy size={13} />}
+                </button>
               </div>
             </section>
+            </div>
           </div>
 
           {saveError && <p role="alert" className="settings-save-error">{localizeError(saveError)}</p>}

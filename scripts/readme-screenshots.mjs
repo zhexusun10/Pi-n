@@ -1155,7 +1155,7 @@ try {
     ].join('');
 
     const context = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
+      viewport: { width: 1600, height: 900 },
       deviceScaleFactor: 1.5,
       locale: zh ? 'zh-CN' : 'en-US',
       reducedMotion: 'reduce',
@@ -1602,20 +1602,26 @@ try {
     await page.locator('.sidebar-bottom-btn').click();
     await page.locator('.settings-modal').waitFor();
     await page.locator('.extension-settings .extension-settings-row').first().waitFor();
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(400);
+    await page.locator('.settings-nav-item').nth(2).click();
+    await page.waitForTimeout(200);
     const alignExtensionsCard = () => page.locator('.settings-modal-content .settings-sections').evaluate(el => {
       const card = el.querySelector('.extension-settings');
       if (!card) return;
       const scrollerRect = el.getBoundingClientRect();
       const cardRect = card.getBoundingClientRect();
-      const centerPad = Math.max(14, Math.floor((scrollerRect.height - cardRect.height) / 2));
+      const topGap = cardRect.height <= scrollerRect.height - 24
+        ? Math.max(12, Math.floor((scrollerRect.height - cardRect.height) / 2))
+        : 6;
       const delta = cardRect.top - scrollerRect.top;
-      el.scrollTop = Math.max(0, el.scrollTop + delta - centerPad);
+      el.scrollTop = Math.max(0, el.scrollTop + delta - topGap);
     });
     await alignExtensionsCard();
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(150);
     await alignExtensionsCard();
     await page.waitForTimeout(150);
+    await page.mouse.move(10, 10);
+    await page.waitForTimeout(100);
     await page.screenshot({ path: `assets/readme-plugins${zh ? '-zh' : ''}.png`, animations: 'disabled' });
     await page.locator('.settings-modal-header .icon-button').click();
     await page.waitForTimeout(250);
@@ -1658,8 +1664,11 @@ try {
     await page.locator('.changed-file-row').first().click();
     await page.locator('[data-testid="changed-file-diff"]').waitFor();
     await page.waitForTimeout(450);
-    await page.locator('.initial-query-scroll').evaluate(el => { el.scrollTop = 0; });
-    await page.waitForTimeout(150);
+    await page.locator('.initial-query-scroll').evaluate(scroll => {
+      scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -1200, bubbles: true }));
+      scroll.scrollTop = 0;
+    });
+    await page.waitForTimeout(200);
     await page.screenshot({ path: `assets/readme-direct${zh ? '-zh' : ''}.png`, animations: 'disabled' });
 
     // -------------------------------------------------------------------------

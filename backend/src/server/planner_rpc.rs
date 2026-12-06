@@ -5,6 +5,7 @@
 //! and post-tool disk re-read for `PlannerPreviewProgress`) with a single
 //! authenticated in-memory RPC bound to one active Planner turn.
 use super::*;
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU16;
 
@@ -225,13 +226,64 @@ fn write_candidate_graph_atomic(graph_path: &std::path::Path, graph: &Graph) -> 
     Ok(())
 }
 
-fn execute_read_graph(session: &ActivePlannerRpc) -> Result<serde_json::Value, (u16, String)> {
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadGraphRequest {
+    node_id: Option<String>,
+}
+
+fn execute_read_graph(
+    session: &ActivePlannerRpc,
+    request: ReadGraphRequest,
+) -> Result<serde_json::Value, (u16, String)> {
     check_planning_cancelled(&session.owner_run_id).map_err(|error| (409, error))?;
     let _guard = session
         .mutation_lock
         .lock()
         .map_err(|error| (500, error.to_string()))?;
     let graph = read_candidate_graph(&session.graph_path).map_err(|error| (500, error))?;
+    let selected_node = if let Some(node_id) = request.node_id {
+        Some(
+            graph
+                .nodes
+                .iter()
+                .find(|node| node.id == node_id)
+                .ok_or_else(|| {
+                    (
+                        404,
+                        format!("Node {node_id:?} does not exist in the current planning candidate."),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    let statuses = if session.revision_run_id.is_some() {
+        let runtime = session
+            .service
+            .runtime
+            .lock()
+            .map_err(|error| (500, error.to_string()))?;
+        if runtime.state.run_id != session.owner_run_id {
+            return Err((409, "Run changed during Planner read".into()));
+        }
+        runtime.planner_node_statuses(&graph)
+    } else {
+        Default::default()
+    };
+    let status_of = |id: &str| statuses.get(id).map(String::as_str).unwrap_or("waiting");
+    if let Some(node) = selected_node {
+        return Ok(serde_json::json!({
+            "ok": true,
+            "status": status_of(&node.id),
+            "task": node.task,
+        }));
+    }
+    let nodes: Vec<_> = graph
+        .nodes
+        .iter()
+        .map(|node| serde_json::json!({ "id": node.id, "status": status_of(&node.id) }))
+        .collect();
     let edges: Vec<serde_json::Value> = if session.feedback_enabled {
         graph
             .edges
@@ -259,7 +311,7 @@ fn execute_read_graph(session: &ActivePlannerRpc) -> Result<serde_json::Value, (
     };
     Ok(serde_json::json!({
         "ok": true,
-        "nodes": graph.nodes,
+        "nodes": nodes,
         "edges": edges,
     }))
 }
@@ -464,7 +516,10 @@ pub(super) fn handle_planner_rpc_request(
     };
 
     let outcome = match endpoint {
-        "read_graph" => execute_read_graph(&session),
+        "read_graph" => match serde_json::from_value::<ReadGraphRequest>(body) {
+            Ok(request) => execute_read_graph(&session, request),
+            Err(error) => Err((400, format!("Invalid read_graph payload: {error}"))),
+        },
         "edit_graph" => match serde_json::from_value::<compiler::GraphPatch>(body) {
             Ok(patch) => execute_edit_graph(&session, patch),
             Err(error) => Err((400, format!("Invalid edit_graph payload: {error}"))),
@@ -524,12 +579,14 @@ mod tests {
         let data = temp.path().join("data");
         let service = test_service(&data);
 
-        // Seed a committed, published graph with completed node `a` and `b`.
+        // Seed a published graph with a completed dependency chain and an
+        // unrelated, interrupted node.
         let initial_graph = Graph {
             original_goal: "Ship feature".into(),
             nodes: vec![
                 Node { id: "a".into(), task: "A".into() },
                 Node { id: "b".into(), task: "B".into() },
+                Node { id: "independent".into(), task: "Independent".into() },
             ],
             edges: vec![Edge {
                 from: "a".into(),
@@ -546,8 +603,13 @@ mod tests {
             .unwrap();
             runtime.create(initial_graph.clone(), config).unwrap();
             runtime.set_route("graph").unwrap();
+            runtime.state.approved = true;
             runtime.state.nodes.get_mut("a").unwrap().status = "completed".into();
             runtime.state.nodes.get_mut("a").unwrap().head = Some("head-a".into());
+            runtime.state.nodes.get_mut("b").unwrap().status = "completed".into();
+            let independent = runtime.state.nodes.get_mut("independent").unwrap();
+            independent.status = "failed".into();
+            independent.error = Some("paused by user".into());
             runtime.state.published_head = Some("head-a".into());
             runtime.state.published_heads.push("head-a".into());
             runtime.state.run_id.clone()
@@ -626,7 +688,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok["ok"], true);
-        assert_eq!(ok["rerunRisk"], 1);
+        assert_eq!(ok["rerunRisk"], 2);
         assert!(ok["notes"]
             .as_array()
             .unwrap()
@@ -636,7 +698,7 @@ mod tests {
         // Disk file, Runtime preview_graph, and callback all match the reduced graph.
         let on_disk = read_candidate_graph(&graph_path).unwrap();
         assert!(!on_disk.edges.iter().any(|e| e.from == "a" && e.to == "b"));
-        assert_eq!(on_disk.nodes.len(), 3);
+        assert_eq!(on_disk.nodes.len(), 4);
         {
             let runtime = service.runtime.lock().unwrap();
             assert_eq!(runtime.state.preview_graph.as_ref(), Some(&on_disk));
@@ -644,11 +706,22 @@ mod tests {
         assert_eq!(observed_previews.lock().unwrap().len(), 1);
         assert_eq!(observed_previews.lock().unwrap()[0], on_disk);
 
-        // 3. read_graph returns the reduced graph.
-        let read_out = execute_read_graph(&session).unwrap();
-        assert_eq!(read_out["ok"], true);
-        assert_eq!(read_out["nodes"].as_array().unwrap().len(), 3);
+        // 3. The read projects the candidate, but does not change the Run.
+        let read_out = execute_read_graph(&session, ReadGraphRequest::default()).unwrap();
+        assert_eq!(read_out["nodes"], serde_json::json!([
+            { "id": "a", "status": "waiting" },
+            { "id": "b", "status": "waiting" },
+            { "id": "independent", "status": "paused" },
+            { "id": "mid", "status": "waiting" },
+        ]));
         assert_eq!(read_out["edges"].as_array().unwrap().len(), 2);
+        let detail = execute_read_graph(
+            &session,
+            ReadGraphRequest { node_id: Some("a".into()) },
+        )
+        .unwrap();
+        assert_eq!(detail, serde_json::json!({ "ok": true, "status": "waiting", "task": "A v2" }));
+        assert_eq!(service.runtime.lock().unwrap().state.nodes["a"].status, "completed");
 
         // 4. Token is revoked immediately on guard drop.
         let token = guard.token().to_string();
@@ -690,7 +763,7 @@ mod tests {
         let svc = service.clone();
         let web = web_root.clone();
         let handle = thread::spawn(move || {
-            for _ in 0..4 {
+            for _ in 0..6 {
                 if let Ok(req) = srv.recv() {
                     handle_http_request(req, &svc, &web, port);
                 }
@@ -752,7 +825,8 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["ok"], true);
 
-        // 4. Valid read_graph returns the committed node.
+        // 4. An overview returns the candidate node summary; selecting the
+        //    node returns its complete task. Unknown IDs are errors.
         let (status, body) = send(
             &[("Authorization", &auth_header)],
             "{}",
@@ -760,8 +834,21 @@ mod tests {
         );
         assert_eq!(status, 200);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(parsed["ok"], true);
-        assert_eq!(parsed["nodes"][0]["id"], "alpha");
+        assert_eq!(parsed["nodes"], serde_json::json!([{ "id": "alpha", "status": "waiting" }]));
+        let (status, body) = send(
+            &[("Authorization", &auth_header)],
+            r#"{"node_id":"alpha"}"#,
+            "/internal/planner/read_graph",
+        );
+        assert_eq!(status, 200);
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed, serde_json::json!({ "ok": true, "status": "waiting", "task": "Build alpha" }));
+        let (status, _) = send(
+            &[("Authorization", &auth_header)],
+            r#"{"node_id":"missing"}"#,
+            "/internal/planner/read_graph",
+        );
+        assert_eq!(status, 404);
 
         handle.join().unwrap();
         drop(guard);

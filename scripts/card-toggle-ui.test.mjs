@@ -1236,3 +1236,112 @@ test("expanding cards while streaming new cards or text below avoids secondary u
     }
   } finally { await context.close(); }
 });
+
+test("footer expand and collapse keep multi-summary cards free of reversals, final-frame jumps, and high-Hz frame-1 leaps", async () => {
+  const { page, context } = await fixture(535, 1.25);
+  try {
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+
+    const sampleVisibleCards = () => page.evaluate(() => {
+      const scroller = document.querySelector(".initial-query-scroll");
+      const sr = scroller.getBoundingClientRect();
+      const rows = [...document.querySelectorAll(".activity-summary-row")];
+      const cards = [...document.querySelectorAll(".tool-call-card, .thinking-card")];
+      const tops = {};
+      for (const el of cards) {
+        const clip = el.closest(".activity-summary-body-clip");
+        if (clip && getComputedStyle(clip).visibility === "hidden") continue;
+        const track = el.closest(".activity-summary-body-track");
+        if (track && track.getBoundingClientRect().height < 0.5) continue;
+        const r = el.getBoundingClientRect();
+        const cr = clip ? clip.getBoundingClientRect() : sr;
+        if (r.bottom > Math.max(sr.top, cr.top) + 0.5 && r.top < Math.min(sr.bottom, cr.bottom) - 0.5) {
+          const key = (el.textContent || "").trim().slice(0, 32);
+          tops[key] = +r.top.toFixed(2);
+        }
+      }
+      return {
+        transitioning: rows.some(el => Boolean(el.dataset.transition)),
+        tops,
+      };
+    });
+
+    // 1. Both expand and collapse at 125% DPI (4px pixel step) across the scroll
+    // overflow threshold must move every visible card monotonically without
+    // direction reversals or a multi-frame stall followed by a final-frame jump.
+    for (const label of ["expand", "collapse"]) {
+      const frames = [await sampleVisibleCards()];
+      await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+      for (let i = 0; i < 20; i++) {
+        await page.clock.runFor(16);
+        frames.push(await sampleVisibleCards());
+      }
+      await page.clock.runFor(200);
+      frames.push(await sampleVisibleCards());
+
+      const byCard = new Map();
+      for (let i = 0; i < frames.length; i++) {
+        for (const [key, top] of Object.entries(frames[i].tops)) {
+          if (!byCard.has(key)) byCard.set(key, []);
+          byCard.get(key).push({ i, top, transitioning: frames[i].transitioning });
+        }
+      }
+      assert.ok(byCard.size >= 3, `expected visible cards during ${label}`);
+      for (const [key, pts] of byCard) {
+        let sign = 0;
+        let moved = false;
+        let zeroRun = 0;
+        for (let k = 1; k < pts.length; k++) {
+          const delta = +(pts[k].top - pts[k - 1].top).toFixed(2);
+          if (Math.abs(delta) > 0.5) {
+            const curSign = Math.sign(delta);
+            assert.ok(
+              sign === 0 || curSign === sign,
+              `${label} card "${key}" reversed direction at frame ${pts[k].i}: delta=${delta}, pts=${JSON.stringify(pts)}`,
+            );
+            assert.ok(
+              !(moved && zeroRun >= 3),
+              `${label} card "${key}" stalled for ${zeroRun} frames then jumped ${delta}px at frame ${pts[k].i}: pts=${JSON.stringify(pts)}`,
+            );
+            sign = curSign;
+            moved = true;
+            zeroRun = 0;
+          } else {
+            zeroRun += 1;
+          }
+        }
+      }
+    }
+
+    // 2. On 120Hz displays (8ms rAF cadence), the first animated frame must not
+    // leap ahead by a hardcoded 16ms and then slow sharply on frame 2.
+    await page.evaluate(() => {
+      const origRaf = window.requestAnimationFrame;
+      window.__origRaf = origRaf;
+      window.requestAnimationFrame = cb => window.setTimeout(() => cb(performance.now()), 8);
+    });
+    const measureDetails = () => page.evaluate(() =>
+      +(document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? 0).toFixed(2),
+    );
+    const before120 = await measureDetails();
+    await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+    await page.clock.runFor(8); // frame 0 (awaitingFirstPaint)
+    const afterF0 = await measureDetails();
+    await page.clock.runFor(8); // frame 1 (8ms elapsed)
+    const afterF1 = await measureDetails();
+    await page.clock.runFor(8); // frame 2 (16ms elapsed)
+    const afterF2 = await measureDetails();
+    await page.evaluate(() => {
+      if (window.__origRaf) window.requestAnimationFrame = window.__origRaf;
+    });
+    const step1 = Math.abs(afterF1 - afterF0);
+    const step2 = Math.abs(afterF2 - afterF1);
+    assert.equal(afterF0, before120, "frame 0 should not move before first paint");
+    assert.ok(step1 > 0 && step2 > 0, `expected smooth motion across first two 8ms frames: step1=${step1}, step2=${step2}`);
+    assert.ok(
+      step1 <= step2 * 1.5 + 4,
+      `120Hz frame 1 should not leap far ahead of frame 2: step1=${step1}, step2=${step2}`,
+    );
+  } finally { await context.close(); }
+});

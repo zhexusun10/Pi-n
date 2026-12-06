@@ -8,7 +8,7 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
-  margin: 12px 0;
+  margin: var(--shell-gap) 0;
   border: 1px solid var(--border-default);
   background: var(--bg-canvas);
   border-radius: var(--radius-surface);

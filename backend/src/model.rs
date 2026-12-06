@@ -96,6 +96,10 @@ pub struct PlanningSummary {
     pub worktree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_execution_id: Option<String>,
+    /// True only when Planner explicitly selected a node workspace via
+    /// `switch_workspace`; legacy auto-selected slots default to false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspace_explicit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -674,6 +678,24 @@ impl NodeState {
 
     pub fn is_user_paused(&self) -> bool {
         self.status == "failed" && self.error.as_deref().is_some_and(is_interrupted_error)
+    }
+
+    pub(crate) fn visible_status(&self, composing_inputs: bool) -> &str {
+        if self.is_user_paused() {
+            "paused"
+        } else if self.status == "running" && composing_inputs {
+            // A node waiting for its workspace merger has not started executing.
+            "waiting"
+        } else {
+            &self.status
+        }
+    }
+
+    pub(crate) fn invalidated_status(&self) -> &'static str {
+        match self.status.as_str() {
+            "waiting" | "failed" | "blocked" => "waiting",
+            _ => "dirty",
+        }
     }
 
     pub fn is_real_failure(&self) -> bool {
@@ -1365,7 +1387,7 @@ impl Snapshot {
                 continue;
             };
             let was_failed_or_blocked = matches!(node.status.as_str(), "failed" | "blocked");
-            node.status = if matches!(node.status.as_str(), "waiting" | "failed" | "blocked") { "waiting" } else { "dirty" }.into();
+            node.status = node.invalidated_status().into();
             node.head = None;
             node.result = None;
             node.error = None;

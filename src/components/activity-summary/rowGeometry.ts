@@ -234,12 +234,22 @@ export function writeRowHeights(
   }
 }
 
+export function getRowTotalDelta(row: ActiveTransitionRow): number {
+  if (row.skipHeaderCollapse || row.snapCollapsed) return 0;
+  const headerTarget = row.collapsing ? row.headerHeight : 0;
+  const bodyStart = row.keepBodyOpen ? row.bodyHeight : row.startBodyHeight;
+  const bodyTarget = row.keepBodyOpen ? row.bodyHeight : (row.collapsing ? 0 : row.bodyHeight);
+  const gapTarget = row.collapsing ? 0 : row.collapseGap;
+  return (headerTarget + bodyTarget + gapTarget) - (row.startHeaderHeight + bodyStart + row.startGapOffset);
+}
+
 export function applyRowAt(
   row: ActiveTransitionRow,
   eased: number,
   totalDelta?: number,
   anchorBottom = false,
   step = scrollPixelStep(),
+  topShift?: { current: number; target: number },
 ) {
   if (row.skipHeaderCollapse || row.snapCollapsed) {
     writeRowHeights(row, row.headerHeight, 0, 0);
@@ -293,6 +303,7 @@ export function applyRowAt(
     writeRowHeights(row, row.startHeaderHeight + appliedDelta, row.bodyHeight, row.collapseGap);
     return;
   }
+  const canRelease = !row.collapsing && row.liveTargetDurationMs === 0;
 
   // Keep headerHeight + bodyHeight === targetTotal while keeping both tracks
   // monotonic, non-negative, and aligned to the card interior's device-pixel
@@ -321,7 +332,13 @@ export function applyRowAt(
     } else {
       const hHi = Math.max(headerTarget, Math.min(prevH, targetTotal - prevB));
       const hLo = Math.min(hHi, Math.max(headerTarget, targetTotal - bodyTarget));
-      const hExact = row.startHeaderHeight + (headerTarget - row.startHeaderHeight) * eased;
+      // When earlier rows or scroll shift this row's top downward while its
+      // own summary header shrinks upward, pick `nextH` so their sum
+      // (`topShift.current + nextH - startHeaderHeight`) moves monotonically
+      // along the net card travel instead of zig-zagging on alternating frames.
+      const hExact = topShift && !row.bottomAlign
+        ? row.startHeaderHeight + quantizeTransitionStep(topShift.target + (headerTarget - row.startHeaderHeight), eased, step, false) - topShift.current
+        : row.startHeaderHeight + (headerTarget - row.startHeaderHeight) * eased;
       const hSteps = Math.round((hExact - headerTarget) / step);
       const kMin = Math.ceil((hLo - headerTarget - 1e-6) / step);
       const kMax = Math.floor((hHi - headerTarget + 1e-6) / step);
@@ -351,7 +368,9 @@ export function applyRowAt(
     } else {
       const hHi = Math.min(headerTarget, targetTotal - bodyTarget);
       const hLo = Math.min(hHi, Math.max(prevH, targetTotal - prevB));
-      const growExact = Math.max(0, (headerTarget - row.startHeaderHeight) * eased);
+      const growExact = topShift && !row.bottomAlign
+        ? quantizeTransitionStep(topShift.target + (headerTarget - row.startHeaderHeight), eased, step, true) - topShift.current
+        : Math.max(0, (headerTarget - row.startHeaderHeight) * eased);
       const growSteps = Math.round(growExact / step);
       const kMin = Math.ceil((hLo - row.startHeaderHeight - 1e-6) / step);
       const kMax = Math.floor((hHi - row.startHeaderHeight + 1e-6) / step);
@@ -365,7 +384,7 @@ export function applyRowAt(
     }
   }
 
-  writeRowHeights(row, nextH, nextB);
+  writeRowHeights(row, nextH, nextB, row.collapseGap, canRelease);
 }
 
 export function clippedBodyHeight(fullHeight: number, limit: number) {

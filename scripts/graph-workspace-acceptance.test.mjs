@@ -53,17 +53,14 @@ test('private Graph paths follow launch, Planner switch and recovery', { timeout
       const turn = results.length;
       let steps;
       if (input?.includes('PATH_PLANNER_SWITCH')) {
-        // Read the initial slot through the same URI we will use after the
-        // switch; choose a different completed peer without assuming order.
-        const initial = turn && toolText(results[0]);
-        if (turn) assert.ok(ids.includes(initial.split(/\r?\n/)[0]), `Planner read ${initial}`);
-        switchTarget = initial === 'peer' ? 'backup' : 'peer';
+        // Planner starts in source by default; explicitly switch into a
+        // completed peer workspace and verify subsequent tools follow it.
+        switchTarget = 'peer';
         if (turn >= 2) {
           const switched = toolText(results[1]);
-          assert.ok(switched.startsWith('{'), `switch_workspace: ${switched}`);
-          assert.equal(JSON.parse(switched).actualId, switchTarget);
+          assert.match(switched, new RegExp(`Switched to node "${switchTarget}"'s workspace`));
         }
-        steps = [read(), tool('switch_workspace', { id: switchTarget }), read(switchTarget),
+        steps = [read(), tool('switch_workspace', { node_id: switchTarget }), read(switchTarget),
           write(`draft:${switchTarget}`), edit(`draft:${switchTarget}`, `planned:${switchTarget}`), bash(`planned:${switchTarget}`)];
       } else if (label === 'worker') {
         if (recovering) assert.ok(turn >= initialTools.length, 'Resume must retain the original tool exchanges');

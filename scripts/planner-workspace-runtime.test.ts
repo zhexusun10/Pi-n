@@ -97,9 +97,8 @@ test('Planner workspace lookup distinguishes literal ids from inherited object p
       };
       for (const id of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
         bind({});
-        assert.throws(() => switchPlannerWorkspace(id), {
-          message: `No current workspace is available for node '${id}'`,
-        }, `${id} is not a backend target merely because Object.prototype defines it`);
+        assert.throws(() => switchPlannerWorkspace(id), new RegExp(`Cannot switch to node ${JSON.stringify(id)}`),
+          `${id} is not a backend target merely because Object.prototype defines it`);
         assert.ok(samePath(process.cwd(), project), 'a missing id cannot change cwd');
         bind(Object.fromEntries([[id, {
           requestedNode: id, actualNode: 'task', executionId: 'task-execution', workspace,
@@ -118,20 +117,132 @@ test('Planner workspace lookup distinguishes literal ids from inherited object p
   }
 });
 
-test('shared-source Planner exposes no workspace switch even on a follow-up', () => {
+test('switch_workspace is permanent for Planner, accepts node_id/source, and explains why a switch is unavailable', async () => {
+  const original = process.cwd();
   const previous = { ...process.env };
+  const root = mkdtempSync(join(tmpdir(), 'pi-n-planner-perm-switch-'));
   try {
+    const project = join(root, 'source');
+    const wsA = join(root, 'ws-a');
+    mkdirSync(project);
+    mkdirSync(wsA);
+    process.chdir(project);
     process.env.PI_N_MODE = 'planner';
     process.env.PI_N_EXECUTION_KIND = 'source';
-    process.env.PI_N_ORIGINAL_ROOT = process.cwd();
-    process.env.PI_N_PLANNER_FOLLOWUP = 'true';
-    process.env.PI_N_PLANNER_WORKSPACES = '{}';
-    const tools: string[] = [];
-    workspacePolicy({ on() {}, registerTool(tool: { name: string }) { tools.push(tool.name); } } as any);
-    assert.ok(!tools.includes('switch_workspace'));
+    process.env.PI_N_ORIGINAL_ROOT = project;
+    process.env.PI_N_SOURCE_ALIAS = project;
+    delete process.env.PI_N_PLANNER_WORKSPACES_FILE;
+    process.env.PI_N_PLANNER_WORKSPACES = JSON.stringify({
+      __piNWorkspaceCatalog: 1,
+      targets: {
+        source: { requestedNode: 'source', actualNode: 'source', executionId: '', workspace: project, isSource: true },
+      },
+      unavailable: {},
+      runReason: 'this run executes directly in the source workspace rather than isolated node workspaces',
+    });
+    const tools: any[] = [];
+    workspacePolicy({ on() {}, registerTool(tool: any) { tools.push(tool); } } as any);
+    const switchTool = tools.find(tool => tool.name === 'switch_workspace');
+    assert.ok(switchTool, 'switch_workspace must be registered permanently for Planner');
+    assert.deepEqual(Object.keys(switchTool.parameters.properties), ['node_id']);
+    assert.match(switchTool.description, /source/i);
+    assert.match(switchTool.description, /automatically returns to the source workspace/i);
+
+    const alreadySource = await switchTool.execute('call-source', { node_id: 'source' });
+    assert.equal(alreadySource.isError, undefined);
+    assert.match(alreadySource.content[0].text, /Already at the source workspace/);
+    assert.equal(alreadySource.details.actualId, 'source');
+
+    const denied = await switchTool.execute('call-shared', { node_id: 'build' });
+    assert.equal(denied.isError, true);
+    assert.match(denied.content[0].text, /Cannot switch to node "build"/);
+    assert.match(denied.content[0].text, /directly in the source workspace/);
+
+    // Switch from a private workspace back to source, and explain specific node reasons.
+    process.chdir(wsA);
+    process.env.PI_N_PLANNER_WORKSPACES = JSON.stringify({
+      __piNWorkspaceCatalog: 1,
+      targets: {
+        source: { requestedNode: 'source', actualNode: 'source', executionId: '', workspace: project, isSource: true },
+        a: { requestedNode: 'a', actualNode: 'a', executionId: 'exec-a', workspace: wsA },
+      },
+      unavailable: {
+        pending: 'it has not started executing yet and has no workspace',
+      },
+    });
+    const tools2: any[] = [];
+    workspacePolicy({ on() {}, registerTool(tool: any) { tools2.push(tool); } } as any);
+    const switchTool2 = tools2.find(tool => tool.name === 'switch_workspace');
+    const pendingRes = await switchTool2.execute('call-pending', { node_id: 'pending' });
+    assert.equal(pendingRes.isError, true);
+    assert.match(pendingRes.content[0].text, /has not started executing yet/);
+    assert.match(pendingRes.content[0].text, /Available workspaces: "a", "source"/);
+
+    const toSource = await switchTool2.execute('call-to-source', { node_id: 'source' });
+    assert.equal(toSource.isError, undefined);
+    assert.match(toSource.content[0].text, /Switched to the source workspace/);
+    assert.ok(samePath(process.cwd(), project));
+
+    // Switching back to source from a private-launched Planner (`graph`) restores
+    // host HOME and clears private GIT_CONFIG_GLOBAL / GIT_CEILING_DIRECTORIES.
+    const hostHome = join(root, 'host-home');
+    const slotHome = join(root, 'slot-home');
+    const slotGitConfig = join(root, 'slot-git-config');
+    mkdirSync(hostHome);
+    mkdirSync(slotHome);
+    writeFileSync(slotGitConfig, '[user]\n\tname = slot\n');
+    process.chdir(wsA);
+    process.env.PI_N_EXECUTION_KIND = 'graph';
+    process.env.PI_N_ISOLATE_PARALLEL_NODES = 'true';
+    rebindWorkspaceEnvironment({
+      HOME: slotHome,
+      USERPROFILE: slotHome,
+      GIT_CONFIG_GLOBAL: slotGitConfig,
+      GIT_CEILING_DIRECTORIES: root,
+    }, wsA);
+    process.env.PI_N_PLANNER_WORKSPACES = JSON.stringify({
+      __piNWorkspaceCatalog: 1,
+      targets: {
+        source: {
+          requestedNode: 'source',
+          actualNode: 'source',
+          executionId: '',
+          workspace: project,
+          isSource: true,
+          sourceEnvironment: {
+            HOME: hostHome,
+            USERPROFILE: hostHome,
+            GIT_CONFIG_GLOBAL: null,
+            GIT_CEILING_DIRECTORIES: null,
+          },
+        },
+      },
+      unavailable: {},
+    });
+    const toolsGraph: any[] = [];
+    workspacePolicy({ on() {}, registerTool(tool: any) { toolsGraph.push(tool); } } as any);
+    const switchFromPrivate = toolsGraph.find(tool => tool.name === 'switch_workspace');
+    const backToSource = await switchFromPrivate.execute('call-private-to-source', { node_id: 'source' });
+    assert.equal(backToSource.isError, undefined);
+    assert.ok(samePath(process.cwd(), project));
+    assert.equal(process.env.HOME, hostHome);
+    assert.equal(process.env.GIT_CONFIG_GLOBAL, undefined);
+    assert.equal(process.env.GIT_CEILING_DIRECTORIES, undefined);
+    const bashEnv = managedBashOptions({ env: { ...process.env } }).env;
+    assert.equal(bashEnv.HOME, hostHome);
+    assert.equal(bashEnv.GIT_CONFIG_GLOBAL, undefined);
+    assert.equal(bashEnv.GIT_CEILING_DIRECTORIES, undefined);
+
+    // When isolateParallelNodes is disabled in Settings, do not register switch_workspace.
+    process.env.PI_N_ISOLATE_PARALLEL_NODES = 'false';
+    const toolsDisabled: string[] = [];
+    workspacePolicy({ on() {}, registerTool(tool: { name: string }) { toolsDisabled.push(tool.name); } } as any);
+    assert.ok(!toolsDisabled.includes('switch_workspace'), 'switch_workspace must be omitted when isolateParallelNodes is disabled');
   } finally {
+    process.chdir(original);
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
     Object.assign(process.env, previous);
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -249,7 +360,7 @@ test('Planner before_agent_start normalizes systemPromptOptions with switched ac
     } as any);
     const switchTool = tools.find(tool => tool.name === 'switch_workspace');
     assert.ok(switchTool);
-    await switchTool.execute('call-1', { id: 'b' });
+    await switchTool.execute('call-1', { node_id: 'b' });
     const options = { appendSystemPrompt: `Inspect ${wsB}/file.txt`, sections: {}, promptGuidelines: [] };
     await handlers.get('before_agent_start')!({ systemPromptOptions: options });
     assert.equal(options.appendSystemPrompt, 'Inspect ./file.txt');

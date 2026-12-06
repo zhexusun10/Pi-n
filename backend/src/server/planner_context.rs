@@ -5,8 +5,7 @@ pub(super) const PLANNER_PROMPT: &str = include_str!("../../resources/prompts/pl
 pub(super) const PLANNER_REVIEW_RULE: &str =
     "Once all nodes you assigned have completed, the harness will resume your session.";
 pub(super) const POST_TASK_REVIEW_PROMPT: &str = "All nodes are completed. Consider your next move.";
-/// Rework semantics shared by the injected Planner status block and the
-/// post-task review turn so revisions price downstream re-runs correctly.
+/// Rework semantics shared by Planner follow-ups and post-task reviews.
 /// Both consume the same durable one-shot marker.
 /// Runtime enforces the same rule in `revision_affected` regardless.
 pub(super) const PLANNER_REWORK_NOTE: &str = "Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.";
@@ -117,40 +116,10 @@ pub(super) fn review_transcript_line(
     Some(std::borrow::Cow::Owned(redacted))
 }
 
-pub(super) fn planner_node_status(snapshot: &Snapshot) -> String {
-    let mut text = String::from("Current graph node status:\n");
-    for node in &snapshot.graph.nodes {
-        if let Some(state) = snapshot.nodes.get(&node.id) {
-            let status_desc = if snapshot.is_node_user_paused(&node.id) {
-                "paused (manually paused by user)".to_string()
-            } else if state.status == "failed" {
-                if let Some(err) = &state.error {
-                    let first_line = err.lines().next().unwrap_or("").trim();
-                    if !first_line.is_empty() {
-                        let truncated = if first_line.chars().count() > 80 {
-                            format!("{}...", first_line.chars().take(80).collect::<String>())
-                        } else {
-                            first_line.to_string()
-                        };
-                        format!("failed (error: {})", truncated)
-                    } else {
-                        "failed".to_string()
-                    }
-                } else {
-                    "failed".to_string()
-                }
-            } else {
-                state.status.clone()
-            };
-            text.push_str(&format!("- {}: {}\n", node.id, status_desc));
-        }
-    }
-    text
-}
-
 pub(super) fn planner_rework_note_pending(snapshot: &Snapshot, revision_run_id: Option<&str>) -> bool {
     revision_run_id == Some(snapshot.run_id.as_str())
         && snapshot.approved
+        && snapshot.phase != "awaiting_approval"
         && snapshot.plan_type.as_deref() == Some("graph")
         && !snapshot
             .events
@@ -158,9 +127,8 @@ pub(super) fn planner_rework_note_pending(snapshot: &Snapshot, revision_run_id: 
             .any(|event| matches!(event.kind, EventKind::PlannerReworkNoteInjected))
 }
 
-/// Planner transport context narrates an executing Graph. A draft awaiting
-/// approval has no execution to report, and a finished Graph has no work left
-/// to coordinate, so those turns carry only the user's instruction.
+/// Only approved Graphs with unfinished work get workspace context. Drafts
+/// and finished Graphs carry only the user's instruction.
 pub(super) fn planner_followup_context_required(snapshot: &Snapshot) -> bool {
     snapshot.approved
         && snapshot.phase != "awaiting_approval"
@@ -178,15 +146,42 @@ pub(super) fn planner_workspace_targets_path(attempt: &std::path::Path) -> PathB
         .join("planner-workspaces.json")
 }
 
+pub(super) fn source_only_workspace_catalog(
+    repository: &std::path::Path,
+    run_reason: &str,
+) -> serde_json::Value {
+    let source_path = crate::workspace::normalize_workspace_display_path(repository);
+    serde_json::json!({
+        "__piNWorkspaceCatalog": 1,
+        "targets": {
+            "source": {
+                "requestedNode": "source",
+                "actualNode": "source",
+                "executionId": "",
+                "workspace": source_path,
+                "isSource": true,
+                "sourceEnvironment": crate::native::source_workspace_environment(),
+            }
+        },
+        "unavailable": {},
+        "runReason": run_reason,
+    })
+}
+
 /// Native sandbox grants are fixed at launch. A steering message may refresh
 /// target names, but must not introduce another physical workspace mid-turn.
 pub(super) fn planner_workspace_grants(initial: &std::path::Path, targets: &serde_json::Value) -> Vec<String> {
     let mut grants = vec![initial.to_string_lossy().into_owned()];
-    for target in targets
-        .as_object()
-        .into_iter()
-        .flat_map(|items| items.values())
+    let entries = if targets
+        .get("__piNWorkspaceCatalog")
+        .and_then(serde_json::Value::as_u64)
+        == Some(1)
     {
+        targets.get("targets").and_then(serde_json::Value::as_object)
+    } else {
+        targets.as_object()
+    };
+    for target in entries.into_iter().flat_map(|items| items.values()) {
         if let Some(path) = target.get("workspace").and_then(serde_json::Value::as_str) {
             if !grants.iter().any(|grant| {
                 crate::path_identity::same_path(
@@ -202,114 +197,91 @@ pub(super) fn planner_workspace_grants(initial: &std::path::Path, targets: &serd
 }
 
 pub(super) fn restrict_planner_workspace_targets(targets: &mut serde_json::Value, grants: &[String]) {
-    if let Some(items) = targets.as_object_mut() {
-        items.retain(|_, target| {
-            target
-                .get("workspace")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|path| {
-                    grants.iter().any(|grant| {
-                        crate::path_identity::same_path(
-                            std::path::Path::new(grant),
-                            std::path::Path::new(path),
-                        )
-                    })
+    let is_granted = |target: &serde_json::Value| {
+        target
+            .get("workspace")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|path| {
+                grants.iter().any(|grant| {
+                    crate::path_identity::same_path(
+                        std::path::Path::new(grant),
+                        std::path::Path::new(path),
+                    )
                 })
-        });
+            })
+    };
+    if targets
+        .get("__piNWorkspaceCatalog")
+        .and_then(serde_json::Value::as_u64)
+        == Some(1)
+    {
+        let mut denied = Vec::new();
+        if let Some(items) = targets
+            .get_mut("targets")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            items.retain(|id, target| {
+                let keep = is_granted(target);
+                if !keep {
+                    denied.push(id.clone());
+                }
+                keep
+            });
+        }
+        if !denied.is_empty() {
+            if let Some(unavailable) = targets
+                .get_mut("unavailable")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                for id in denied {
+                    if id == "source" {
+                        continue;
+                    }
+                    unavailable.insert(
+                        id,
+                        serde_json::json!(
+                            "its workspace was created after this turn started and cannot be accessed until the next turn"
+                        ),
+                    );
+                }
+            }
+        }
+        return;
+    }
+    if let Some(items) = targets.as_object_mut() {
+        items.retain(|_, target| is_granted(target));
     }
 }
 
-/// Expose `switch_workspace` only when at least one OTHER valid workspace
-/// exists (within `grants`, if already fixed at launch). Once switching is
-/// available, include the current/initial workspace in the target table too so
-/// Planner can switch back to it later in the same turn.
+/// Build the workspace catalog for Planner's permanent `switch_workspace` tool,
+/// restricted to launch-time `grants` when refreshing mid-turn.
 pub(super) fn planner_switchable_workspace_targets(
     runtime: &Runtime,
-    current_node: Option<&str>,
     current_workspace: &std::path::Path,
+    allow_node_workspaces: bool,
     grants: Option<&[String]>,
 ) -> Result<serde_json::Value, String> {
-    let mut other = runtime.planner_workspace_targets(current_node, current_workspace)?;
+    let mut catalog = runtime.planner_workspace_catalog(current_workspace, allow_node_workspaces)?;
     if let Some(grants) = grants {
-        restrict_planner_workspace_targets(&mut other, grants);
+        restrict_planner_workspace_targets(&mut catalog, grants);
     }
-    if other.as_object().is_none_or(|items| items.is_empty()) {
-        return Ok(serde_json::json!({}));
-    }
-    let mut all = runtime.planner_workspace_targets(None, current_workspace)?;
-    if let Some(grants) = grants {
-        restrict_planner_workspace_targets(&mut all, grants);
-    }
-    Ok(all)
+    Ok(catalog)
 }
 
 pub(super) fn planner_workspace_requested_id(result: &serde_json::Value) -> Option<&str> {
     result["requestedId"].as_str()
 }
 
-pub(super) fn planner_workspace_notice(
-    snapshot: &Snapshot,
-    execution: Option<&Execution>,
-) -> Option<&'static str> {
-    execution.filter(|execution| snapshot.superseded_execution_ids.contains(&execution.id)
-        || !snapshot.nodes.contains_key(&execution.node)).map(|_| {
-        "This is a retained workspace from a superseded or removed execution, not the pending node's current input. Your writes here are retained separately and are not automatically inherited by current graph nodes."
-    })
-}
-
-fn planner_workspace_label(snapshot: &Snapshot, selected_node: Option<&str>) -> String {
-    selected_node
-        .or_else(|| {
-            snapshot
-                .planning
-                .as_ref()
-                .and_then(|planning| planning.workspace_execution_id.as_deref())
-                .and_then(|execution_id| {
-                    snapshot
-                        .executions
-                        .iter()
-                        .find(|execution| execution.id == execution_id)
-                })
-                .map(|execution| execution.node.as_str())
-        })
-        .unwrap_or("source")
-        .to_string()
-}
-
-pub(super) fn planner_followup_prompt_for_workspace(
+pub(super) fn planner_followup_prompt_text(
     instruction: &str,
-    workspace_node: Option<&str>,
     snapshot: &Snapshot,
     include_rework_note: bool,
-    include_workspace_move: bool,
-    workspace_notice: Option<&str>,
 ) -> String {
-    if !planner_followup_context_required(snapshot) {
-        return instruction.to_string();
-    }
-    let workspace = planner_workspace_label(snapshot, workspace_node);
-    let move_instruction = if include_workspace_move {
-        " You can use the switch_workspace tool to move to another node's latest workspace state."
+    if include_rework_note && snapshot.approved && snapshot.phase != "awaiting_approval" {
+        format!("{PLANNER_REWORK_NOTE}\n\n{instruction}")
     } else {
-        ""
-    };
-    // Keep transport context on the workspace announcement line so user
-    // transcript projection can still identify the following status block.
-    let notice = workspace_notice
-        .map(|notice| format!(" {notice}"))
-        .unwrap_or_default();
-    let note = include_rework_note
-        .then_some(format!("\n{PLANNER_REWORK_NOTE}"))
-        .unwrap_or_default();
-    format!(
-        "You are now at {}'s workspace.{}{}\n{}{}\n{}",
-        workspace,
-        move_instruction,
-        notice,
-        planner_node_status(snapshot),
-        note,
-        instruction,
-    )
+        instruction.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -322,7 +294,7 @@ pub(super) fn planner_followup_prompt(
         && snapshot.approved
         && snapshot.plan_type.as_deref() == Some("graph")
     {
-        planner_followup_prompt_for_workspace(instruction, None, snapshot, true, false, None)
+        planner_followup_prompt_text(instruction, snapshot, true)
     } else {
         instruction.to_string()
     }
@@ -653,15 +625,45 @@ pub(super) fn write_planner_revision_context(
         }
         runtime.planner_revision_context()
     };
+    write_planner_tool_snapshot(graph_path, tool_call_id, serde_json::json!({
+        "toolCallId": tool_call_id,
+        "revisionContext": context,
+    }))
+}
+
+/// When the Planner has no RPC, send its read the same status projection via
+/// the existing per-call snapshot handoff used for edits.
+pub(super) fn write_planner_read_snapshot(
+    service: &Arc<Service>,
+    owner: &str,
+    graph_path: &std::path::Path,
+    tool_call_id: &str,
+) -> Result<PathBuf, String> {
+    let bytes = fs::read(graph_path).map_err(|error| error.to_string())?;
+    let candidate = serde_json::from_slice::<Graph>(&bytes).map_err(|error| error.to_string())?;
+    let statuses = {
+        let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        if runtime.state.run_id != owner {
+            return Err("Run changed during Planner read".into());
+        }
+        runtime.planner_node_statuses(&candidate)
+    };
+    write_planner_tool_snapshot(graph_path, tool_call_id, serde_json::json!({
+        "toolCallId": tool_call_id,
+        "nodeStatuses": statuses,
+    }))
+}
+
+fn write_planner_tool_snapshot(
+    graph_path: &std::path::Path,
+    tool_call_id: &str,
+    snapshot: serde_json::Value,
+) -> Result<PathBuf, String> {
     let path = planner_revision_context_path(graph_path, tool_call_id);
     let mut temporary = path.as_os_str().to_os_string();
     temporary.push(format!(".{}.tmp", Uuid::new_v4()));
     let temporary = PathBuf::from(temporary);
-    let bytes = serde_json::to_vec(&serde_json::json!({
-        "toolCallId": tool_call_id,
-        "revisionContext": context,
-    }))
-    .map_err(|error| error.to_string())?;
+    let bytes = serde_json::to_vec(&snapshot).map_err(|error| error.to_string())?;
     fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
     if let Err(error) = fs::rename(&temporary, &path) {
         let _ = fs::remove_file(&temporary);

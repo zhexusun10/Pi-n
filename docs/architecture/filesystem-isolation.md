@@ -11,7 +11,7 @@
 
 | Role | Working directory | Access boundary |
 | --- | --- | --- |
-| Planner | Source initially/after publication; selected current node worktree for follow-ups | Native Bash without write-command filtering; follows the selected workspace's platform/source policy |
+| Planner | Source by default; explicitly selected node worktree via `switch_workspace` | Host-user permissions with workspace path adaptation and per-slot `HOME`/Git/cache bindings (no OS filesystem sandbox) |
 | Serial agent | Source project | Host-user project access |
 | Graph Node Agent (private) | Current private Run repository | Platform policy below; path adaptation is not additional permission |
 | Graph Node Agent (shared source) | Source project | Host-user project access; no per-node filesystem isolation |
@@ -19,7 +19,7 @@
 
 Exact tool, extension, MCP, skill and context loading belongs to the [Pi role policy](../development/pi-integration.md#role-loading-policy).
 
-The [adaptive workspace policy](workspace-snapshots-and-feedback.md#adaptive-workspace-policy) selects shared-source versus private execution before launch; sharing is not a fallback for a failed private sandbox. Source-native Planner and shared Graph node turns use host-user permissions; private-workspace turns retain the platform boundaries below, without extra source/sibling access. A Merger gets no additional conflict-repair permissions. Tool availability and immediate-write/rollback behavior belong to [Planning and approval](execution-model.md#planning-and-approval).
+The [adaptive workspace policy](workspace-snapshots-and-feedback.md#adaptive-workspace-policy) selects shared-source versus private execution before launch; sharing is not a fallback for a failed private sandbox. Planner and shared Graph node turns use host-user permissions (with Planner still applying workspace path adaptation and per-slot `HOME`/Git/cache bindings when visiting a private node slot); private Graph Node Agent and Merger turns retain the platform boundaries below, without extra source/sibling access. A Merger gets no additional conflict-repair permissions. Tool availability and immediate-write/rollback behavior belong to [Planning and approval](execution-model.md#planning-and-approval).
 
 ## Platform boundaries
 
@@ -32,11 +32,11 @@ boundary.
 
 ### macOS
 
-Private Graph executions, Planner turns and Mergers use Seatbelt through `sandbox-exec`. Source-native Planner turns use host-user permissions. The execution profile restricts ordinary access to the source, sibling workspaces, and other sessions while permitting its current workspace/session, read-only access to the Run's external `attachment-inputs/` directories, and required host resources. The shared engine copy and the original Pi^n installation (the source checkout or packaged app) are protected from writes, so an execution cannot modify Pi^n's own code or the cache it loads from.
+Private Graph Node Agent executions and Mergers use Seatbelt through `sandbox-exec`. Planner turns use host-user permissions with workspace path and environment adaptation (no Seatbelt profile). The execution profile restricts ordinary access to the source, sibling workspaces, and other sessions while permitting its current workspace/session, read-only access to the Run's external `attachment-inputs/` directories, and required host resources. The shared engine copy and the original Pi^n installation (the source checkout or packaged app) are protected from writes, so an execution cannot modify Pi^n's own code or the cache it loads from.
 
 ### Linux
 
-Private Graph executions, Planner turns and Mergers use bubblewrap. Source-native Planner execution does not use these private-workspace mounts. The host/task container must allow unprivileged user, mount, and PID namespaces plus required bind/proc mounts. Private Graph preflight fails closed; it does not replace a rejected Graph with an unisolated execution or test fixture.
+Private Graph Node Agent executions and Mergers use bubblewrap. Planner turns use host-user permissions with workspace path and environment adaptation (no bubblewrap mount/PID namespace), preserving `source` prewarm and background-service retention on Linux. The host/task container must allow unprivileged user, mount, and PID namespaces plus required bind/proc mounts for private Graph Node Agents and Mergers. Private Graph preflight fails closed; it does not replace a rejected Graph with an unisolated execution or test fixture.
 
 The mount layout exposes the current private repository/session, bind-mounts the Run's external `attachment-inputs/` directories read-only, masks source and unrelated workspace/data paths, and makes the shared engine and original installation read-only, including linked dependency targets. A masked directory is made unreadable rather than left empty, so listing or traversing it fails with a permission error instead of a silent empty listing. The container's `/dev` is explicitly mounted and `/dev/null` read/write is checked. Network access remains available for configured providers.
 

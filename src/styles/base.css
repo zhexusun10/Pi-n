@@ -1,7 +1,8 @@
 
 :root {
   --surface-card-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
-  --shell-card-shadow: 0 0 16px rgba(15, 23, 42, 0.04);
+  --shell-card-shadow: 0 0 4px rgba(15, 23, 42, 0.03);
+  --shell-gap: 10px;
   font-family: "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   color: var(--text-primary);
   background: var(--bg-canvas);

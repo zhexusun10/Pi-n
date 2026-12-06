@@ -1,15 +1,87 @@
-.extension-settings .settings-card-title .icon-button { margin-left: auto; }
-.extension-settings ul { list-style: none; padding: 0; margin: 0; }
-.extension-settings h5 { margin: 16px 0 6px; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+.extension-settings .settings-card-title .icon-button {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+.extension-settings .settings-card-title .icon-button:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+.extension-settings ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.extension-settings ul:not(:empty) {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 13px;
+  overflow: hidden;
+}
+.extension-settings h5 {
+  margin: 14px 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+}
 .extension-settings .section-desc + .section-desc { margin-top: -6px; }
-.extension-settings-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
+.extension-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color 0.14s ease;
+}
+.extension-settings-row:hover {
+  background: color-mix(in srgb, var(--bg-canvas) 62%, transparent);
+}
 .extension-settings-row:last-child { border-bottom: none; }
 .extension-settings-row > div { flex: 1; min-width: 0; }
-.extension-settings-row strong { display: block; font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 2px; }
-.extension-settings-row code { display: block; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; color: var(--text-secondary); }
-.extension-settings-row button, .extension-settings-required { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
-.extension-settings-required { font-size: 12px; color: var(--text-secondary); }
-.extension-settings-status-note { margin: 4px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-secondary); }
+.extension-settings-row strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: -0.005em;
+  color: var(--text-primary);
+  margin-bottom: 3px;
+}
+.extension-settings-row code {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+.extension-settings-row button, .extension-settings-required {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.extension-settings-row button.secondary {
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.extension-settings-required {
+  width: 28px;
+  height: 28px;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.extension-settings-status-note { margin: 5px 0 0; font-size: 11.5px; line-height: 1.45; color: var(--text-secondary); }
 .modal-backdrop.extension-websearch-backdrop { z-index: 1500; }
 .confirm-dialog.extension-websearch-dialog { width: 520px; }
 .extension-websearch-notes { margin: 8px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }

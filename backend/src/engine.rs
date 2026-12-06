@@ -1036,7 +1036,17 @@ fn run_pi_with_timeout(
             .map_err(|e| e.to_string())?;
         targets
             .as_ref()
-            .and_then(serde_json::Value::as_object)
+            .and_then(|value| {
+                if value
+                    .get("__piNWorkspaceCatalog")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(1)
+                {
+                    value.get("targets").and_then(serde_json::Value::as_object)
+                } else {
+                    value.as_object()
+                }
+            })
             .into_iter()
             .flat_map(|targets| targets.values())
             .filter_map(|target| {
@@ -1054,6 +1064,7 @@ fn run_pi_with_timeout(
     #[cfg(all(not(feature = "fixture"), any(target_os = "macos", target_os = "linux")))]
     let read_only_data = {
         let needs_sandbox = !is_source_native_agent(&request)
+            && request.role != PiRole::Planner
             && !crate::path_identity::actual_path(Path::new(&config.repository))
                 .ok()
                 .zip(crate::path_identity::actual_path(request.cwd).ok())
@@ -1069,7 +1080,7 @@ fn run_pi_with_timeout(
                     .map(|(_, id)| id.as_str())
             })
             .flatten();
-        let mut directories = if let Some(run_id) = active_run {
+        if let Some(run_id) = active_run {
             let db = data_root.join("events.sqlite");
             let needs_store = data_root.join(crate::attachment_inputs::BUCKET).is_dir() && db.is_file();
             let store = needs_store
@@ -1082,20 +1093,7 @@ fn run_pi_with_timeout(
             )?
         } else {
             Vec::new()
-        };
-        if needs_sandbox && request.role == PiRole::Planner {
-            if let Some((_, file)) = request
-                .environment
-                .iter()
-                .find(|(key, _)| *key == "PI_N_PLANNER_WORKSPACES_FILE")
-            {
-                let file = crate::path_safety::real_child_path(&data_root, Path::new(file), true)?
-                    .ok_or("Missing Planner workspace targets file")?;
-                let directory = file.parent().ok_or("Missing Planner workspace targets directory")?;
-                directories.push(directory.to_path_buf());
-            }
         }
-        directories
     };
     #[cfg(all(
         not(feature = "fixture"),
@@ -1298,7 +1296,9 @@ fn run_pi_with_timeout(
             PiRole::Merger => "merger",
         },
     );
-    if request.role == PiRole::NodeAgent && request_agent_kind(&request) == Some("node") {
+    if request.role == PiRole::Planner
+        || (request.role == PiRole::NodeAgent && request_agent_kind(&request) == Some("node"))
+    {
         command.env(
             "PI_N_ISOLATE_PARALLEL_NODES",
             config.isolate_parallel_nodes.to_string(),
@@ -1795,6 +1795,8 @@ struct TurnOutcome {
     stderr_lines: Vec<String>,
     raw_stdout_lines: Vec<String>,
     first_output_ms: Option<u128>,
+    #[cfg(not(feature = "fixture"))]
+    visited_private_workspace: bool,
 }
 
 fn source_write_tracker(request: &PiRequest<'_>) -> Option<source_write_gate::SourceWriteTracker> {
@@ -1841,6 +1843,8 @@ fn run_turn(
     let mut timed_out = false;
     let mut agent_ended = None::<Instant>;
     let mut first_output_ms = None;
+    #[cfg(not(feature = "fixture"))]
+    let mut visited_private_workspace = false;
     let mut file_evidence = (rpc_agent && is_source_native_agent(request))
         .then(|| file_evidence::EvidenceBridge::new(request.cwd.to_owned()));
     let mut tool_output = tool_output::ToolOutputProjection::default();
@@ -2110,6 +2114,21 @@ fn run_turn(
                                 }
                             }
                         }
+                        #[cfg(not(feature = "fixture"))]
+                        "tool_execution_end"
+                            if request.role == PiRole::Planner
+                                && event["toolName"] == "switch_workspace"
+                                && event["isError"] != true
+                                && event["result"]["isError"] != true =>
+                        {
+                            let actual = event["result"]["details"]
+                                .get("actualId")
+                                .or_else(|| event["result"]["details"].get("requestedId"))
+                                .and_then(Value::as_str);
+                            if actual != Some("source") {
+                                visited_private_workspace = true;
+                            }
+                        }
                         "error" => {
                             let msg = event["error"]["message"]
                                 .as_str()
@@ -2187,6 +2206,8 @@ fn run_turn(
         stderr_lines,
         raw_stdout_lines,
         first_output_ms,
+        #[cfg(not(feature = "fixture"))]
+        visited_private_workspace,
     })
 }
 
@@ -2401,7 +2422,12 @@ fn finish_turn(
         );
     }
     #[cfg(not(feature = "fixture"))]
-    if retain_source_planner_services(request, &process_tree, settled_response, source_role) {
+    if retain_source_planner_services(
+        request,
+        &process_tree,
+        settled_response,
+        source_role && !outcome.visited_private_workspace,
+    ) {
         eprintln!("[Pi^n] Retaining source Planner background processes");
     }
     Ok(outcome.final_text)

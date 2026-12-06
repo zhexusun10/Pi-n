@@ -19,6 +19,7 @@ import {
   resolveRowCollapseGap,
   syncBodyClip,
   writeRowHeights,
+  getRowTotalDelta,
   applyRowAt,
   clippedBodyHeight,
   type CardsTransitionPhase,
@@ -40,6 +41,7 @@ let pendingFlushScheduled = false;
 let transitionRafId: number | null = null;
 let transitionCompleteRafId: number | null = null;
 let transitionStartedAt = 0;
+let firstPaintTimestamp = 0;
 let transitionDurationMs = CARDS_TRANSITION_DURATION_MS;
 let transitionSoftness = 0;
 let transitionTailCardLimit: number | null = null;
@@ -501,6 +503,7 @@ export function cancelCardsTransitionAnchor() {
   transitionOnComplete = null;
   transitionGeneration += 1;
   transitionStartedAt = 0;
+  firstPaintTimestamp = 0;
   transitionDurationMs = CARDS_TRANSITION_DURATION_MS;
   transitionSoftness = 0;
   transitionTailCardLimit = null;
@@ -548,6 +551,7 @@ export function beginCardsTransitionAnchor(
     ? Math.max(0, scroller.scrollTop - (scroller.scrollHeight - scroller.clientHeight - previous.tailRoom)) : 0;
   cancelCardsTransitionAnchor();
   transitionStartedAt = 0;
+  firstPaintTimestamp = 0;
   awaitingFirstPaint = true;
   lastAppliedEased = 0;
   transitionOnComplete = onComplete ?? null;
@@ -640,13 +644,20 @@ function tickCardsTransition(now: number) {
     // Let the browser finish Frame 0's style/layout/paint before starting the
     // animation clock so newly mounted cards never skip the start of the curve.
     awaitingFirstPaint = false;
+    firstPaintTimestamp = now;
     prepareTransitionTailRoom();
     syncTransitionAnchorScroll(false);
     transitionRafId = requestAnimationFrame(tickCardsTransition);
     return;
   }
   if (transitionStartedAt === 0) {
-    transitionStartedAt = now - 16;
+    // Advance by one real display frame (clamped to [4ms, 16ms]) instead of a
+    // hardcoded 16ms jump so 120Hz/144Hz/240Hz displays don't leap 2-4x on
+    // frame 1 and then glide more slowly on subsequent frames.
+    const frameStep = firstPaintTimestamp > 0
+      ? Math.min(16, Math.max(4, now - firstPaintTimestamp))
+      : 16;
+    transitionStartedAt = now - frameStep;
   }
   const elapsed = Math.max(0, now - transitionStartedAt);
   const progress = Math.min(1, elapsed / transitionDurationMs);
@@ -692,7 +703,8 @@ function tickCardsTransition(now: number) {
           );
           const rampDuration = Math.min(desiredDuration, remainingCap);
           row.liveTargetBodyHeight = boundedBodyH;
-          if (growthAbs > step && rampDuration > 16 && row.lastBodyHeight >= 0 && progress > 0) {
+          const alreadyReleased = row.bodyTrack.style.height === "" && row.lastBodyHeight >= 0 && (!row.headerTrack || row.lastHeaderHeight <= 0.5);
+          if (!alreadyReleased && growthAbs > step && rampDuration > 16 && row.lastBodyHeight >= 0 && progress > 0) {
             row.liveTargetStartHeight = row.bodyHeight;
             row.liveTargetStartedAt = now;
             row.liveTargetDurationMs = rampDuration;
@@ -720,9 +732,20 @@ function tickCardsTransition(now: number) {
     // Anchor outward from the clicked trigger: rows above keep their bottom
     // edge phase-locked to the trigger, rows below keep their top edge locked.
     const trigger = anchor.trigger;
+    let belowAcc = 0;
+    let belowTargetAcc = 0;
     for (const row of rows) {
       const isAbove = Boolean(row.bodyTrack.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING);
-      applyRowAt(row, eased, undefined, isAbove, step);
+      if (isAbove) {
+        applyRowAt(row, eased, undefined, true, step);
+      } else {
+        const d = getRowTotalDelta(row);
+        const q = quantizeTransitionStep(d, eased, step, row.collapsing);
+        const topShift = belowTargetAcc !== 0 ? { current: belowAcc, target: belowTargetAcc } : undefined;
+        applyRowAt(row, eased, q, false, step, topShift);
+        belowAcc += q;
+        belowTargetAcc += d;
+      }
     }
   } else if (anchor?.pinToBottom && anchor.tailRoom > 0 && eased < 1) {
     // Crossing the overflow threshold splits total height travel into a
@@ -734,21 +757,18 @@ function tickCardsTransition(now: number) {
     const { to } = projectScrollRange(overflow - anchor.tailRoom);
     const endScroll = Math.max(0, to);
     const scrollDeltaTotal = endScroll - anchor.startScroll;
-    const deltas = rows.map(row => {
-      if (row.skipHeaderCollapse || row.snapCollapsed) return 0;
-      const headerTarget = row.collapsing ? row.headerHeight : 0;
-      const bodyStart = row.keepBodyOpen ? row.bodyHeight : row.startBodyHeight;
-      const bodyTarget = row.keepBodyOpen ? row.bodyHeight : (row.collapsing ? 0 : row.bodyHeight);
-      const gapTarget = row.collapsing ? 0 : row.collapseGap;
-      return (headerTarget + bodyTarget + gapTarget) - (row.startHeaderHeight + bodyStart + row.startGapOffset);
-    });
+    const deltas = rows.map(getRowTotalDelta);
     const totalG = deltas.reduce((sum, d) => sum + d, 0);
     const dir = Math.sign(totalG);
     const pivotScroll = dir !== 0
       ? dir * Math.min(Math.abs(totalG), Math.max(0, scrollDeltaTotal * dir))
       : 0;
+    const extraScroll = scrollDeltaTotal - pivotScroll;
+    const extraQ = quantizeTransitionStep(extraScroll, eased, step, rows.every(row => row.collapsing));
     let acc = 0;
     let scrollAccum = 0;
+    let bottomAcc = -extraQ;
+    let bottomTargetAcc = -extraScroll;
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const d = deltas[i];
@@ -766,29 +786,53 @@ function tickCardsTransition(now: number) {
           scrollAccum += q;
         } else if (startAbs >= pivotAbs) {
           const q = quantizeTransitionStep(d, eased, step, row.collapsing);
-          applyRowAt(row, eased, q, false, step);
+          const topShift = bottomTargetAcc !== 0 ? { current: bottomAcc, target: bottomTargetAcc } : undefined;
+          applyRowAt(row, eased, q, false, step, topShift);
+          bottomAcc += q;
+          bottomTargetAcc += d;
         } else {
           const wScroll = pivotScroll - acc;
           const wBottom = (acc + d) - pivotScroll;
           const qScroll = quantizeTransitionStep(wScroll, eased, step, row.collapsing);
           const qBottom = quantizeTransitionStep(wBottom, eased, step, row.collapsing);
-          applyRowAt(row, eased, qScroll + qBottom, Math.abs(wScroll) >= Math.abs(wBottom), step);
+          // For a top-aligned row straddling the pivot, keep `anchorBottom = false`
+          // so `bodyTrack.top` moves by `-qScroll + (nextH - startH)` (same sign),
+          // avoiding opposing `+qBottom` vs `-nextB` steps on alternating frames.
+          applyRowAt(row, eased, qScroll + qBottom, false, step);
           scrollAccum += qScroll;
+          bottomAcc += qBottom;
+          bottomTargetAcc += wBottom;
         }
         acc += d;
       } else {
         const q = quantizeTransitionStep(d, eased, step, row.collapsing);
-        applyRowAt(row, eased, q, Math.abs(acc) < Math.abs(pivotScroll), step);
+        const isAbove = Math.abs(acc) < Math.abs(pivotScroll);
+        const topShift = !isAbove && bottomTargetAcc !== 0 ? { current: bottomAcc, target: bottomTargetAcc } : undefined;
+        applyRowAt(row, eased, q, isAbove, step, topShift);
+        if (!isAbove) {
+          bottomAcc += q;
+          bottomTargetAcc += d;
+        }
       }
     }
-    const extraScroll = scrollDeltaTotal - pivotScroll;
-    scrollAccum += quantizeTransitionStep(extraScroll, eased, step, rows.every(row => row.collapsing));
+    scrollAccum += extraQ;
     anchor.targetScroll = anchor.startScroll + scrollAccum;
   } else {
     if (anchor) anchor.targetScroll = null;
     const overflows = Boolean(anchor?.pinToBottom && (anchor.scroller.scrollHeight > anchor.scroller.clientHeight || anchor.tailRoom > 0));
+    let aboveAcc = 0;
+    let aboveTargetAcc = 0;
     for (const row of rows) {
-      applyRowAt(row, eased, undefined, overflows || row.bottomAlign, step);
+      if (overflows || row.bottomAlign) {
+        applyRowAt(row, eased, undefined, true, step);
+      } else {
+        const d = getRowTotalDelta(row);
+        const q = quantizeTransitionStep(d, eased, step, row.collapsing);
+        const topShift = aboveTargetAcc !== 0 ? { current: aboveAcc, target: aboveTargetAcc } : undefined;
+        applyRowAt(row, eased, q, false, step, topShift);
+        aboveAcc += q;
+        aboveTargetAcc += d;
+      }
     }
   }
   syncTransitionAnchorScroll(false);

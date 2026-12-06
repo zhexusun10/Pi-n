@@ -3,7 +3,7 @@ import { plannerSteerContext } from './planner-steer.ts';
 import { feedbackInputContext } from './feedback-input.ts';
 import { createTrackedWriteToolDefinition, registerWorkspaceTools } from './workspace-tools.ts';
 import { registerToolFileEvidence } from './tool-file-evidence.ts';
-import { configurePlannerWorkspace, onPlannerWorkspaceChanged, plannerWorkspaceState, switchPlannerWorkspace } from './planner-workspace.ts';
+import { configurePlannerWorkspace, onPlannerWorkspaceChanged, plannerWorkspaceState, trySwitchPlannerWorkspace } from './planner-workspace.ts';
 import { managedLaunch, managedBashOptions, managedBashCommand } from './launch-binding.mjs';
 import {
   createBashToolDefinition,
@@ -93,21 +93,14 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
   const plannerWriteTools = process.env.PI_N_PLANNER_WRITE_TOOLS === 'true';
   const graph = process.env.PI_N_EXECUTION_KIND === 'graph';
   const project = process.env.PI_N_ORIGINAL_ROOT || (planner && !graph ? cwd : undefined);
-  const plannerTargetsRaw = planner && process.env.PI_N_PLANNER_FOLLOWUP === 'true'
-    ? JSON.parse(process.env.PI_N_PLANNER_WORKSPACES || '{}')
-    : {};
-  const plannerTargets = plannerTargetsRaw && typeof plannerTargetsRaw === 'object' && !Array.isArray(plannerTargetsRaw)
-    ? plannerTargetsRaw as Record<string, unknown>
-    : {};
-  const hasPlannerWorkspaces = Boolean(planner && project && process.env.PI_N_PLANNER_FOLLOWUP === 'true' && Object.keys(plannerTargets).length > 0);
   // Planner uses the same model-facing namespace before, during and after
   // private execution. Its physical cwd is backend/UI metadata, not a prompt.
   let activePaths: ReturnType<typeof createWorkspacePaths> | undefined;
-  if (hasPlannerWorkspaces && project) {
+  if (planner && project) {
     configurePlannerWorkspace(cwd, project, process.env.PI_N_SOURCE_ALIAS || project);
     activePaths = plannerWorkspaceState().paths;
     onPlannerWorkspaceChanged(next => { activePaths = next.paths; });
-  } else if ((graph || planner) && project) {
+  } else if (graph && project) {
     activePaths = createWorkspacePaths(cwd, project, process.env.PI_N_SOURCE_ALIAS || project);
   }
   const view = (value: any): any => activePaths ? activePaths.view(value) : value;
@@ -134,24 +127,34 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
       return changed ? { messages } : undefined;
     });
   }
-  if (hasPlannerWorkspaces) {
+  if (planner && process.env.PI_N_ISOLATE_PARALLEL_NODES !== 'false') {
     pi.registerTool({
       name: 'switch_workspace',
       label: 'switch workspace',
-      description: "Switch to the latest valid workspace state for a graph node. The result tells you the actual node and workspace state selected.",
+      constrainedSampling: { type: 'json_schema', strict: 'prefer' },
+      description: 'Switch your working directory to a graph node\'s workspace, or pass "source" to return to the source workspace. Once graph execution completes, the next turn automatically returns to the source workspace.',
       parameters: obj({
-        id: str({ description: 'Id of the node whose latest workspace state you want to inspect or modify' }),
+        node_id: str({ description: 'ID of the node whose workspace to switch to, or "source" to return to the source workspace' }),
       }),
-      async execute(_id: string, params: { id: string }) {
-        const target = switchPlannerWorkspace(params.id);
-        return { content: [{ type: 'text', text: JSON.stringify({
-          switched: true,
-          requestedId: target.requestedNode,
-          actualId: target.actualNode,
-          message: target.redirected
-            ? `The requested node's workspace was inherited and modified by ${target.actualNode}; you are now at the latest downstream workspace state.`
-            : `You are now at ${target.actualNode}'s workspace.`,
-        }) }] };
+      async execute(_id: string, params: { node_id: string }) {
+        const outcome = trySwitchPlannerWorkspace(params.node_id);
+        if (!outcome.ok) {
+          return {
+            content: [{ type: 'text', text: outcome.message }],
+            details: { switched: false, requestedId: outcome.requestedId },
+            isError: true,
+          };
+        }
+        return {
+          content: [{ type: 'text', text: outcome.message }],
+          details: {
+            switched: true,
+            alreadyThere: outcome.alreadyThere,
+            requestedId: outcome.requestedId,
+            actualId: outcome.actualId,
+            ...(outcome.redirected ? { redirected: true } : {}),
+          },
+        };
       },
     } as any);
   }
@@ -249,7 +252,7 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
   // before factories run, including when a prepared host is claimed.
   const serialAgent = process.env.PI_N_AGENT_KIND === 'serial';
   const launch = managedLaunch();
-  if (!serialAgent && (launch || graph)) {
+  if (!serialAgent && (launch || graph || planner)) {
     const localOps = createLocalBashOperations(launch ? { shellPath: launch.shell } : undefined);
     pi.on('user_bash', async () => ({ operations: {
       exec: (command, workingDirectory, options) => {

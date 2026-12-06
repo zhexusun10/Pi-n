@@ -222,19 +222,22 @@ pub(super) fn plan_goal_internal_with_preview(
                             return Err(("The graph changed after this Planner turn; its draft can no longer be resumed safely".into(), None));
                         }
                     }
-                    // Freeze session-level Planner settings on the Run so mid-session
-                    // Settings edits only apply to new sessions and never bust the KV cache.
-                    if let Some(frozen) = runtime.state.config.as_ref() {
-                        config.feedback_enabled = frozen.feedback_enabled;
-                        config.post_task_review = frozen.post_task_review;
-                        config.planner_write_tools = frozen.planner_write_tools;
-                    }
                     let initial = !runtime.state.events.iter().any(|event| {
                         matches!(
                             event.kind,
                             EventKind::Created { .. } | EventKind::GraphRevised { .. }
                         )
                     });
+                    // Freeze session-level Planner settings on the Run so mid-session
+                    // Settings edits only apply to new sessions and never bust the KV cache.
+                    if let Some(frozen) = runtime.state.config.as_ref() {
+                        config.feedback_enabled = frozen.feedback_enabled;
+                        config.post_task_review = frozen.post_task_review;
+                        config.planner_write_tools = frozen.planner_write_tools;
+                        if !initial {
+                            config.isolate_parallel_nodes = frozen.isolate_parallel_nodes;
+                        }
+                    }
                     (Some(runtime.state.graph.clone()), initial)
                 } else {
                     if continue_planning_id.is_some() {
@@ -457,6 +460,9 @@ pub(super) fn plan_goal_internal_with_preview(
                             selected.as_ref().map(|execution| execution.id.clone())
                         },
                     ),
+                    workspace_explicit: continuation_data
+                        .as_ref()
+                        .is_some_and(|(_, selected, _, _, _)| selected.is_some()),
                     roles: if resolved_mode == "graph" {
                         ["planner"].as_slice()
                     } else {
@@ -595,17 +601,20 @@ pub(super) fn plan_goal_internal_with_preview(
                                         .map(|execution| PathBuf::from(&execution.worktree))
                                         .unwrap_or_else(|| repository.clone())
                                 });
-                            let planner_workspace_targets = if planner_context_required {
+                            let planner_workspace_targets = if revision_run_id.is_some() {
                                 let runtime =
                                     service.runtime.lock().map_err(|e| e.to_string())?;
                                 planner_switchable_workspace_targets(
                                     &runtime,
-                                    selected.as_ref().map(|execution| execution.node.as_str()),
                                     &planner_workspace,
+                                    planner_context_required,
                                     None,
                                 )?
                             } else {
-                                serde_json::json!({})
+                                source_only_workspace_catalog(
+                                    &repository,
+                                    "the graph has not been approved for execution yet; no node workspaces exist",
+                                )
                             };
                             let planner_workspace_targets_file = planner_workspace_targets_path(&directory);
                             crate::path_safety::write_file_no_follow(
@@ -630,6 +639,7 @@ pub(super) fn plan_goal_internal_with_preview(
                             );
                             running.workspace_execution_id =
                                 selected.as_ref().map(|execution| execution.id.clone());
+                            running.workspace_explicit = selected.is_some();
                             write_planning_summary(&directory, &running)?;
                             fs::write(
                                 directory.join("planner-workspace"),
@@ -698,30 +708,20 @@ pub(super) fn plan_goal_internal_with_preview(
                                         &runtime.state,
                                         revision_run_id.as_deref(),
                                     );
-                                let workspace_node =
-                                    selected.as_ref().map(|execution| execution.node.as_str());
-                                let include_workspace_move = is_followup
-                                    && planner_workspace_targets
-                                        .as_object()
-                                        .is_some_and(|targets| !targets.is_empty());
                                 let task = if continue_planning_id.is_some() {
                                     "__pi_n_continue_interrupted__".to_string()
                                 } else if background_review {
                                     post_task_review_task(include_rework_note)
-                                } else if is_followup {
-                                    planner_followup_prompt_for_workspace(
+                                } else if include_rework_note {
+                                    planner_followup_prompt_text(
                                         &planner_goal,
-                                        workspace_node,
                                         &runtime.state,
-                                        include_rework_note,
-                                        include_workspace_move,
-                                        planner_workspace_notice(&runtime.state, selected.as_ref()),
+                                        true,
                                     )
                                 } else {
                                     planner_goal
                                 };
-                                // Reviews and follow-ups share the one-shot marker;
-                                // follow-ups consume it even without transport context.
+                                // Reviews and follow-ups share the one-shot marker.
                                 if include_rework_note {
                                     runtime.emit(EventKind::PlannerReworkNoteInjected)?;
                                 }
@@ -818,7 +818,7 @@ pub(super) fn plan_goal_internal_with_preview(
                             let mut planning_worktree =
                                 planner_workspace.to_string_lossy().into_owned();
                             let mut log_error = None;
-                            let mut revision_context_files = Vec::new();
+                            let mut planner_snapshot_files = Vec::new();
                             check_planning_cancelled(&owner)?;
                             let planner_rpc_guard = bound_server_port_value()
                                 .map(|port| {
@@ -966,23 +966,39 @@ pub(super) fn plan_goal_internal_with_preview(
                                         if !has_planner_rpc
                                             && revision_run_id.is_some()
                                             && event["type"] == "tool_execution_start"
-                                            && event["toolName"] == "edit_graph"
                                         {
-                                            if let Some(tool_call_id) = event["toolCallId"].as_str()
-                                            {
-                                                match write_planner_revision_context(
-                                                    &service, &owner, &graph_path, tool_call_id,
-                                                ) {
-                                                    Ok(path) => revision_context_files.push(path),
-                                                    Err(error) => eprintln!("[Pi^n] [Planner] Cannot inspect revision impact: {error}"),
+                                            if let Some(tool_call_id) = event["toolCallId"].as_str() {
+                                                let snapshot = match event["toolName"].as_str() {
+                                                    Some("edit_graph") => Some(write_planner_revision_context(
+                                                        &service, &owner, &graph_path, tool_call_id,
+                                                    )),
+                                                    Some("read_graph") => Some(write_planner_read_snapshot(
+                                                        &service, &owner, &graph_path, tool_call_id,
+                                                    )),
+                                                    _ => None,
+                                                };
+                                                if let Some(snapshot) = snapshot {
+                                                    match snapshot {
+                                                        Ok(path) => planner_snapshot_files.push(path),
+                                                        Err(error) => eprintln!("[Pi^n] [Planner] Cannot snapshot runtime state: {error}"),
+                                                    }
                                                 }
                                             }
                                         }
                                         if event["type"] == "tool_execution_end"
                                             && event["toolName"] == "switch_workspace"
                                             && event["isError"] != true
+                                            && event["result"]["isError"] != true
                                         {
-                                            let result_text = event["result"]["content"]
+                                            let already_there = event["result"]["details"]
+                                                .get("alreadyThere")
+                                                .and_then(|value| value.as_bool())
+                                                .unwrap_or(false);
+                                            let requested_from_details = event["result"]["details"]
+                                                .get("requestedId")
+                                                .and_then(|value| value.as_str())
+                                                .map(str::to_owned);
+                                            let requested_from_content = event["result"]["content"]
                                                 .as_array()
                                                 .map(|parts| {
                                                     parts
@@ -990,16 +1006,69 @@ pub(super) fn plan_goal_internal_with_preview(
                                                         .filter_map(|part| part["text"].as_str())
                                                         .collect::<Vec<_>>()
                                                         .join("\n")
-                                                });
-                                            if let Some(result) = result_text.and_then(|text| {
-                                                serde_json::from_str::<serde_json::Value>(&text)
-                                                    .ok()
-                                            }) {
-                                                let requested_node =
+                                                })
+                                                .and_then(|text| {
+                                                    serde_json::from_str::<serde_json::Value>(&text)
+                                                        .ok()
+                                                })
+                                                .and_then(|result| {
                                                     planner_workspace_requested_id(&result)
-                                                        .unwrap_or_default()
-                                                        .to_string();
-                                                let resolution =
+                                                        .map(str::to_owned)
+                                                });
+                                            if let Some(requested_node) =
+                                                requested_from_details.or(requested_from_content)
+                                            {
+                                                if requested_node == "source" {
+                                                    if !already_there {
+                                                        planner_execution_id = None;
+                                                        planner_workspace = repository.clone();
+                                                        planning_worktree = planner_workspace
+                                                            .to_string_lossy()
+                                                            .into_owned();
+                                                        running.worktree = Some(
+                                                            crate::native::host_path(
+                                                                &planner_workspace,
+                                                            )
+                                                            .to_string_lossy()
+                                                            .into_owned(),
+                                                        );
+                                                        running.workspace_execution_id = None;
+                                                        running.workspace_explicit = false;
+                                                        let _ = fs::write(
+                                                            directory.join("planner-workspace"),
+                                                            planner_workspace
+                                                                .to_string_lossy()
+                                                                .as_bytes(),
+                                                        );
+                                                    }
+                                                    if let Ok(mut runtime) = service.runtime.lock()
+                                                    {
+                                                        if runtime.state.run_id == owner {
+                                                            if !already_there {
+                                                                let _ = runtime.emit(EventKind::PlannerWorkspaceSelected { planning: running.clone() });
+                                                            }
+                                                            let allow_node_workspaces =
+                                                                planner_followup_context_required(&runtime.state);
+                                                            if let Ok(refreshed) =
+                                                                planner_switchable_workspace_targets(
+                                                                    &runtime,
+                                                                    &planner_workspace,
+                                                                    allow_node_workspaces,
+                                                                    Some(&grants),
+                                                                )
+                                                            {
+                                                                if let Ok(bytes) =
+                                                                    serde_json::to_vec(&refreshed)
+                                                                {
+                                                                    let _ = crate::path_safety::write_file_no_follow(
+                                                                        &planner_workspace_targets_file,
+                                                                        &bytes,
+                                                                    );
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                } else if let Some(resolution) =
                                                     service.runtime.lock().ok().and_then(
                                                         |runtime| {
                                                             runtime
@@ -1009,34 +1078,43 @@ pub(super) fn plan_goal_internal_with_preview(
                                                                 .ok()
                                                                 .flatten()
                                                         },
-                                                    );
-                                                if let Some(resolution) = resolution {
+                                                    )
+                                                {
                                                     let target = resolution.execution;
-                                                    planner_execution_id = Some(target.id.clone());
-                                                    planner_workspace =
-                                                        PathBuf::from(&target.worktree);
-                                                    planning_worktree = planner_workspace
-                                                        .to_string_lossy()
-                                                        .into_owned();
-                                                    running.worktree = Some(
-                                                        crate::native::host_path(
-                                                            &planner_workspace,
-                                                        )
-                                                        .to_string_lossy()
-                                                        .into_owned(),
-                                                    );
-                                                    running.workspace_execution_id =
-                                                        Some(target.id.clone());
-                                                    let _ = fs::write(
-                                                        directory.join("planner-workspace"),
-                                                        planner_workspace
+                                                    if !already_there
+                                                        || planner_execution_id.as_deref()
+                                                            != Some(target.id.as_str())
+                                                    {
+                                                        planner_execution_id =
+                                                            Some(target.id.clone());
+                                                        planner_workspace =
+                                                            PathBuf::from(&target.worktree);
+                                                        planning_worktree = planner_workspace
                                                             .to_string_lossy()
-                                                            .as_bytes(),
-                                                    );
+                                                            .into_owned();
+                                                        running.worktree = Some(
+                                                            crate::native::host_path(
+                                                                &planner_workspace,
+                                                            )
+                                                            .to_string_lossy()
+                                                            .into_owned(),
+                                                        );
+                                                        running.workspace_execution_id =
+                                                            Some(target.id.clone());
+                                                        running.workspace_explicit = true;
+                                                        let _ = fs::write(
+                                                            directory.join("planner-workspace"),
+                                                            planner_workspace
+                                                                .to_string_lossy()
+                                                                .as_bytes(),
+                                                        );
+                                                    }
                                                     if let Ok(mut runtime) = service.runtime.lock()
                                                     {
                                                         if runtime.state.run_id == owner {
-                                                            let _ = runtime.emit(EventKind::PlannerWorkspaceSelected { planning: running.clone() });
+                                                            if !already_there {
+                                                                let _ = runtime.emit(EventKind::PlannerWorkspaceSelected { planning: running.clone() });
+                                                            }
                                                             if let Some(requested_node) =
                                                                 resolution.redirected_from
                                                             {
@@ -1048,23 +1126,23 @@ pub(super) fn plan_goal_internal_with_preview(
                                                                 reason: format!("the requested workspace was inherited and modified by {actual_node}; using the latest downstream workspace state"),
                                                             });
                                                             }
-                                                            if planner_context_required {
-                                                                if let Ok(refreshed) =
-                                                                    planner_switchable_workspace_targets(
-                                                                        &runtime,
-                                                                        Some(target.node.as_str()),
-                                                                        &planner_workspace,
-                                                                        Some(&grants),
-                                                                    )
+                                                            let allow_node_workspaces =
+                                                                planner_followup_context_required(&runtime.state);
+                                                            if let Ok(refreshed) =
+                                                                planner_switchable_workspace_targets(
+                                                                    &runtime,
+                                                                    &planner_workspace,
+                                                                    allow_node_workspaces,
+                                                                    Some(&grants),
+                                                                )
+                                                            {
+                                                                if let Ok(bytes) =
+                                                                    serde_json::to_vec(&refreshed)
                                                                 {
-                                                                    if let Ok(bytes) =
-                                                                        serde_json::to_vec(&refreshed)
-                                                                    {
-                                                                        let _ = crate::path_safety::write_file_no_follow(
-                                                                            &planner_workspace_targets_file,
-                                                                            &bytes,
-                                                                        );
-                                                                    }
+                                                                    let _ = crate::path_safety::write_file_no_follow(
+                                                                        &planner_workspace_targets_file,
+                                                                        &bytes,
+                                                                    );
                                                                 }
                                                             }
                                                         }
@@ -1094,7 +1172,7 @@ pub(super) fn plan_goal_internal_with_preview(
                                 },
                             );
                             drop(planner_rpc_guard);
-                            for path in revision_context_files {
+                            for path in planner_snapshot_files {
                                 let _ = fs::remove_file(path);
                             }
                             crate::file_changes::settle_planning(&owner, &planning_id);
@@ -1160,6 +1238,7 @@ pub(super) fn plan_goal_internal_with_preview(
                         repository: Some(repo_str.clone()),
                         worktree: running.worktree.clone(),
                         workspace_execution_id: running.workspace_execution_id.clone(),
+                        workspace_explicit: running.workspace_explicit,
                         plan_type: Some(route.plan_type.clone()),
                         goal: running.goal.clone(),
                         run_id: Some(owner.clone()),
@@ -1356,6 +1435,7 @@ pub(super) fn plan_goal_internal_with_preview(
                             repository: Some(repo_str.clone()),
                             worktree: running.worktree.clone(),
                             workspace_execution_id: running.workspace_execution_id.clone(),
+                            workspace_explicit: running.workspace_explicit,
                             plan_type: fs::read(directory.join("route.json"))
                                 .ok()
                                 .and_then(|bytes| serde_json::from_slice::<Route>(&bytes).ok())

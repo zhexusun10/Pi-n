@@ -58,7 +58,7 @@
 .prompt-box-container:not(.disabled):not(.dragging-over):focus,
 .prompt-box-container:not(.disabled):not(.dragging-over):focus-within,
 .prompt-box-container:not(.disabled):not(.dragging-over):focus-visible {
-  --composer-shadow: 0 0 18px rgba(15, 23, 42, 0.06);
+  --composer-shadow: 0 0 8px rgba(15, 23, 42, 0.06);
 }
 
 .prompt-box-container button:focus:not(:focus-visible) {

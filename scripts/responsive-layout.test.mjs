@@ -136,6 +136,13 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     }
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForTimeout(400);
+    const gutters = await page.evaluate(() => {
+      const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
+      const workbench = document.querySelector(".workbench").getBoundingClientRect();
+      return [sidebar.left, sidebar.top, innerHeight - sidebar.bottom, workbench.top,
+        innerHeight - workbench.bottom, workbench.left - sidebar.right, innerWidth - workbench.right];
+    });
+    assert.deepEqual(gutters, Array(7).fill(10), "the sidebar and workbench share a 10px gap and outer inset");
     const singleWorkspaceGap = await page.locator(".projects-list").evaluate(list => {
       const cards = [...list.querySelectorAll(".project-workspace-item")];
       const extra = cards.slice(1);
@@ -306,7 +313,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       "React Flow's inline node visibility cannot expose the hidden graph");
     await expect.poll(() => page.locator(".sidebar").evaluate(
       element => Math.round(element.getBoundingClientRect().width),
-    ), { message: "expanded sidebar keeps its 269px minimum width at 900px" }).toBe(269);
+    ), { message: "expanded sidebar keeps its 270px minimum width at 900px" }).toBe(270);
     assert.ok((await page.locator(".conversation-pane").boundingBox()).width > 580);
     assert.ok((await page.locator(".pane-bottom-chat .prompt-box-container").boundingBox()).width < 680,
       "composer narrows to fit the 900px single-pane conversation");
@@ -422,14 +429,10 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     assert.ok(composerFit.box <= 0 && composerFit.row <= 0, `narrow composer controls wrap instead of overflowing: ${JSON.stringify(composerFit)}`);
     const mainWidth = await page.locator(".main").evaluate(element => element.getBoundingClientRect().width);
     await page.getByRole("button", { name: "Expand sidebar" }).click();
-    await expect.poll(() => page.evaluate(() => ({
-      position: getComputedStyle(document.querySelector(".sidebar")).position,
-      sidebar: Math.round(document.querySelector(".sidebar").getBoundingClientRect().width),
-      main: document.querySelector(".main").getBoundingClientRect().width,
-    })), { message: "overlay sidebar expands to 269px" }).toMatchObject({
-      position: "absolute",
-      sidebar: 269,
-    });
+    await expect.poll(() => page.evaluate(() => {
+      const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
+      return { width: Math.round(sidebar.width), insets: [sidebar.top, innerHeight - sidebar.bottom, sidebar.left] };
+    }), { message: "the overlay keeps the same outer inset" }).toEqual({ width: 270, insets: [10, 10, 10] });
     const overlayMain = await page.locator(".main").evaluate(element => element.getBoundingClientRect().width);
     assert.ok(overlayMain >= mainWidth, "opening the overlay must not squeeze the workspace");
     await page.getByRole("button", { name: "Collapse sidebar" }).click();

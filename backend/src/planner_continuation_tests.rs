@@ -90,6 +90,20 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
                 .finish(&job.execution, Ok((head, "done".into())))
                 .unwrap();
         }
+        // Explicitly pin Planner into a private node workspace before the failed turn.
+        let pinned = runtime.state.executions.last().unwrap().clone();
+        runtime
+            .emit(EventKind::PlannerWorkspaceSelected {
+                planning: PlanningSummary {
+                    planning_id: "prior-switch".into(),
+                    status: Some("success".into()),
+                    worktree: Some(pinned.worktree.clone()),
+                    workspace_execution_id: Some(pinned.id.clone()),
+                    workspace_explicit: true,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
         runtime.state.run_id.clone()
     };
     let failed = plan_goal_internal(
@@ -258,6 +272,22 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
                 assert_eq!(error, "prepared only");
             }
             assert_eq!(runtime.shared_source_workspace(), mode == "source");
+            if mode != "source" {
+                // Explicitly pin Planner into a running private node workspace before the failed turn.
+                let pinned = runtime.state.executions.last().unwrap().clone();
+                runtime
+                    .emit(EventKind::PlannerWorkspaceSelected {
+                        planning: PlanningSummary {
+                            planning_id: "prior-switch".into(),
+                            status: Some("success".into()),
+                            worktree: Some(pinned.worktree.clone()),
+                            workspace_execution_id: Some(pinned.id.clone()),
+                            workspace_explicit: true,
+                            ..Default::default()
+                        },
+                    })
+                    .unwrap();
+            }
             runtime.state.run_id.clone()
         };
         let failed = plan_goal_internal(

@@ -753,6 +753,7 @@ test("first launch displays actionable Git / Xcode Command Line Tools diagnostic
 });
 
 test("macOS Tauri renders a transparent overlay titlebar over full-bleed background, Windows renders a bordered strip, both collapse in fullscreen, and modals stay below the safe area", async () => {
+  const shellGap = 10;
   const mac = await setupContext({
     tauriMode: true,
     platformOverride: {
@@ -830,11 +831,12 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     assert.equal(
       macLayout.gridCenterY,
       (macLayout.sidebarTop + macLayout.sidebarBottom) / 2,
-      "macOS tri-color grid centers vertically on the symmetric 12px-padded sidebar/workbench frame",
+      "macOS tri-color grid centers vertically on the sidebar/workbench frame",
     );
-    assert.equal(macLayout.gridCenterY, macLayout.viewportHeight / 2 + 10);
+    const macCenterShift = (macLayout.barBottom - shellGap) / 2;
+    assert.equal(macLayout.gridCenterY, macLayout.viewportHeight / 2 + macCenterShift);
     assert.equal(macLayout.appShellTop, 0, "app shell extends to the top edge so dot-pattern backgrounds reach behind the transparent macOS titlebar");
-    assert.equal(macLayout.sidebarTop, 32, "macOS sidebar sits directly beneath the 32px overlay titlebar without a redundant 12px top margin");
+    assert.equal(macLayout.sidebarTop, 32, "macOS sidebar sits directly beneath the overlay titlebar without a redundant top margin");
     assert.equal(macLayout.sidebarMarginTop, "0px");
     assert.equal(macLayout.mainTop, 32, "macOS workspace main area sits directly beneath the 32px overlay titlebar");
     assert.equal(macLayout.topCenterIsDragRegion, true, "transparent macOS titlebar remains hit-testable for window dragging");
@@ -882,15 +884,15 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     assert.equal(fullscreenLayout.gridCenterY, fullscreenLayout.viewportHeight / 2, "macOS fullscreen returns the grid center to the full viewport midpoint");
     assert.equal(
       macLayout.landingPaddingTop,
-      fullscreenLayout.landingPaddingTop - 12,
-      "macOS landing screen drops the same 12px top padding as sidebar/workbench beneath the overlay titlebar",
+      fullscreenLayout.landingPaddingTop - shellGap,
+      "macOS landing screen drops the same top gap as sidebar/workbench beneath the overlay titlebar",
     );
     assert.ok(
-      Math.abs((macLayout.sloganCenterY - fullscreenLayout.sloganCenterY) - 10) < 0.5,
-      `macOS slogan vertical center receives the same (inset - 12px) / 2 (+10px) offset as the grid/cards (got mac=${macLayout.sloganCenterY}, fullscreen=${fullscreenLayout.sloganCenterY})`,
+      Math.abs((macLayout.sloganCenterY - fullscreenLayout.sloganCenterY) - macCenterShift) < 0.5,
+      `macOS slogan shifts by the same ${macCenterShift}px as the grid/cards`,
     );
-    assert.equal(fullscreenLayout.sidebarTop, 12, "macOS fullscreen restores the 12px sidebar top margin");
-    assert.equal(fullscreenLayout.sidebarMarginTop, "12px");
+    assert.equal(fullscreenLayout.sidebarTop, shellGap, "macOS fullscreen restores the sidebar top gap");
+    assert.equal(fullscreenLayout.sidebarMarginTop, `${shellGap}px`);
     assert.equal(fullscreenLayout.insetVar, "0px");
 
     // Leaving macOS fullscreen can fire `resize` while NSWindowStyleMaskFullScreen
@@ -992,8 +994,8 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     assert.equal(winLayout.barBackgroundColor, "rgb(255, 255, 255)", "Windows titlebar has a pure white background");
     assert.equal(winLayout.bgStageTop, 32);
     assert.equal(winLayout.gridCenterY, 32 + (winLayout.viewportHeight - 32) / 2, "Windows grid centers vertically on the content area below its bordered titlebar");
-    assert.equal(winLayout.sidebarTop, 44, "Windows keeps the 12px sidebar top margin below its bordered titlebar");
-    assert.equal(winLayout.sidebarMarginTop, "12px");
+    assert.equal(winLayout.sidebarTop, winLayout.bgStageTop + shellGap, "Windows keeps the sidebar top gap below its bordered titlebar");
+    assert.equal(winLayout.sidebarMarginTop, `${shellGap}px`);
     assert.equal(winLayout.insetVar, "32px");
 
     await win.page.locator('[data-window-action="minimize"]').click();

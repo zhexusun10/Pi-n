@@ -74,7 +74,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
     const fitHandleRef = useRef<(() => void) | null>(null);
     const dockAnimRef = useRef<Animation | null>(null);
     const cardAnimRef = useRef<Animation | null>(null);
-    const lastCardHeightRef = useRef<number>(Math.max(150, entry.height - 10));
+    const lastCardHeightRef = useRef<number | null>(null);
     const lastDockHeightRef = useRef<number>(entry.height);
     const prevStateRef = useRef<{
       isActiveWorkspace: boolean;
@@ -98,10 +98,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
         animation.oncancel = null;
         animation.cancel();
       }
-      if (dockRef.current) {
-        dockRef.current.classList.remove("is-restoring-from-max");
-        dockRef.current.style.overflow = "";
-      }
+      dockRef.current?.classList.remove("is-restoring-from-max", "is-clipping-height");
       if (cardRef.current) cardRef.current.style.flex = "";
     }, []);
 
@@ -138,12 +135,13 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
       const cardEl = cardRef.current;
       // Read the in-flight presentation before cancelling it. Reversing a
       // transition must start where the window is now, not at its old endpoint.
-      const fromCardHeight = cardAnimRef.current && cardEl
-        ? cardEl.getBoundingClientRect().height : lastCardHeightRef.current;
+      const fromCardHeight = cardEl && (cardAnimRef.current || lastCardHeightRef.current === null)
+        ? cardEl.getBoundingClientRect().height : (lastCardHeightRef.current ?? 0);
       const fromDockHeight = dockAnimRef.current && dockEl
         ? dockEl.getBoundingClientRect().height : lastDockHeightRef.current;
-      const fromOpacity = dockAnimRef.current && dockEl
-        ? Number(getComputedStyle(dockEl).opacity) : 1;
+      const dockStyle = dockAnimRef.current && dockEl ? getComputedStyle(dockEl) : null;
+      const fromOpacity = Number(dockStyle?.opacity ?? 1);
+      const fromDockMargin = dockStyle?.marginBottom;
       const fromCardOpacity = cardEl ? Number(getComputedStyle(cardEl).opacity) : 1;
       const fromCardTransform = cardEl ? getComputedStyle(cardEl).transform : "none";
       const wasFadingCard = prev?.mode === "minimized" && Boolean(cardAnimRef.current);
@@ -188,9 +186,9 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
               { duration: CLOSE_DOCKED_DURATION_MS, fill: "both" },
             );
           }
-          dockEl.style.overflow = "hidden";
+          dockEl.classList.add("is-clipping-height");
           animation = dockEl.animate(
-            [{ height: `${fromDockHeight}px`, marginBottom: "12px", opacity: fromOpacity },
+            [{ height: `${fromDockHeight}px`, marginBottom: fromDockMargin ?? getComputedStyle(dockEl).marginBottom, opacity: fromOpacity },
              { height: "0px", marginBottom: "0px", opacity: 0 }],
             { duration: CLOSE_DOCKED_DURATION_MS, easing: TERMINAL_EASE, fill: "both" },
           );
@@ -234,11 +232,12 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
           return;
         }
         const startHeight = wasCollapsing ? fromDockHeight : 0;
-        dockEl.style.overflow = "hidden";
+        const dockMargin = getComputedStyle(dockEl).marginBottom;
+        dockEl.classList.add("is-clipping-height");
         setAnimating(true);
         const animation = dockEl.animate(
-          [{ height: `${startHeight}px`, marginBottom: wasCollapsing ? "12px" : "0px", opacity: wasCollapsing ? fromOpacity : 0 },
-           { height: `${entry.height}px`, marginBottom: "12px", opacity: 1 }],
+          [{ height: `${startHeight}px`, marginBottom: wasCollapsing ? (fromDockMargin ?? dockMargin) : "0px", opacity: wasCollapsing ? fromOpacity : 0 },
+           { height: `${entry.height}px`, marginBottom: dockMargin, opacity: 1 }],
           { duration: OPEN_DURATION_MS, easing: TERMINAL_EASE, fill: "both" },
         );
         dockAnimRef.current = animation;

@@ -11,16 +11,16 @@ fn service(root: &std::path::Path) -> Arc<Service> {
 }
 
 #[test]
-fn planner_revision_context_uses_current_run_state_at_each_tool_start() {
+fn planner_tool_snapshots_use_current_run_state_at_each_tool_start() {
     let temp = tempfile::tempdir().unwrap();
     let primary = service(temp.path());
     let graph_path = temp.path().join("graph.json");
     let owner = "run";
-    {
+    let mut candidate = {
         let mut runtime = primary.runtime.lock().unwrap();
         runtime.state.run_id = owner.into();
         runtime.state.approved = true;
-        runtime.state.graph.nodes = ["completed", "running"]
+        runtime.state.graph.nodes = ["completed", "running", "rerun", "blocked"]
             .into_iter()
             .map(|name| Node {
                 id: name.into(),
@@ -35,7 +35,10 @@ fn planner_revision_context_uses_current_run_state_at_each_tool_start() {
         }
         runtime.state.nodes.get_mut("completed").unwrap().status = "completed".into();
         runtime.state.nodes.get_mut("running").unwrap().status = "running".into();
-    }
+        runtime.state.nodes.get_mut("rerun").unwrap().status = "dirty".into();
+        runtime.state.nodes.get_mut("blocked").unwrap().status = "blocked".into();
+        runtime.state.graph.clone()
+    };
     let first = write_planner_revision_context(&primary, owner, &graph_path, "call/一").unwrap();
     assert_eq!(first, planner_revision_context_path(&graph_path, "call/一"));
     assert!(first.ends_with("graph.json.impact-3fb43c6ba852b42a.json"));
@@ -63,6 +66,17 @@ fn planner_revision_context_uses_current_run_state_at_each_tool_start() {
         serde_json::json!(["completed", "running"])
     );
     assert!(write_planner_revision_context(&primary, "other-run", &graph_path, "third").is_err());
+
+    candidate.nodes[0].task = "Updated task".into();
+    fs::write(&graph_path, serde_json::to_vec(&candidate).unwrap()).unwrap();
+    let read = write_planner_read_snapshot(&primary, owner, &graph_path, "read").unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(read).unwrap()).unwrap();
+    assert_eq!(data["nodeStatuses"], serde_json::json!({
+        "completed": "waiting",
+        "running": "completed",
+        "rerun": "waiting",
+        "blocked": "waiting",
+    }));
 }
 
 #[test]
