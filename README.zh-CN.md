@@ -81,8 +81,8 @@
 ### 详尽审查与简约阅读，一键共存
 
 <p align="center">
-  <img src="assets/readme-direct-zh.png" width="100%" alt="Pi^n Direct 详尽视图与内联 Diff：修复 OAuth 令牌刷新竞态，左侧展示 Chain of Thought、web_search、edit、带计费标签的 Compacted 上下文压缩卡片与 vitest 退出码卡片，右侧展开文件变更语法高亮 TypeScript Diff">
-  <br><sub><strong>详尽视图 + 内联 Diff：</strong>随时查看 Chain of Thought、带退出码的工具卡片、自动 <strong>Compacted</strong> 上下文压缩卡片（<code>124.6k → 18.4k tokens</code> 含计费统计），以及右侧 <strong>文件变更</strong> 面板的语法高亮 Diff。</sub>
+  <img src="assets/readme-direct-zh.png" width="100%" alt="Pi^n Direct 详尽视图与内联 Diff：修复 OAuth 令牌刷新竞态，左侧展示 Chain of Thought、read、web_search、edit 与 vitest 退出码卡片，右侧展开文件变更语法高亮 TypeScript Diff">
+  <br><sub><strong>详尽视图 + 内联 Diff：</strong>随时查看 Chain of Thought、逐步工具卡片（<code>read</code>、<code>web_search</code>、<code>edit</code> 与带退出码的 <code>bash</code>），以及右侧 <strong>文件变更</strong> 面板的语法高亮 Diff。</sub>
 </p>
 
 <p align="center">

@@ -81,8 +81,8 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 ### Inspect Every Step—or Read Just the Signal
 
 <p align="center">
-  <img src="assets/readme-direct.png" width="100%" alt="Pi^n Direct mode in detailed view solving an OAuth token refresh race: Chain of Thought, web_search for RFC 9700, edit on src/auth/session.ts, Compacted card (124.6k to 18.4k tokens with billing), vitest exit-0 card, and the right-hand File changes inline TypeScript diff">
-  <br><sub><strong>Detailed view + inline diffs:</strong> Inspect Chain of Thought, live tool exit codes, automatic <strong>Compacted</strong> cards (<code>124.6k → 18.4k tokens</code> + billing), and syntax-highlighted diffs in the <strong>File changes</strong> drawer.</sub>
+  <img src="assets/readme-direct.png" width="100%" alt="Pi^n Direct mode in detailed view solving an OAuth token refresh race: Chain of Thought, read on src/auth/session.ts, web_search for RFC 9700, edit on src/auth/session.ts, vitest exit-0 card, and the right-hand File changes inline TypeScript diff">
+  <br><sub><strong>Detailed view + inline diffs:</strong> Inspect Chain of Thought, step-by-step tool cards (<code>read</code>, <code>web_search</code>, <code>edit</code>, and <code>bash</code> with live exit codes), and syntax-highlighted diffs in the <strong>File changes</strong> drawer.</sub>
 </p>
 
 <p align="center">

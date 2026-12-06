@@ -404,12 +404,12 @@ try {
 
     // -------------------------------------------------------------------------
     // 2) Direct (detailed card mode + inline diff inspector) fixture:
-    //    short crisp tool headers, Compacted card with billing badge, and a
-    //    super readable TypeScript single-flight OAuth refresh diff.
+    //    natural read -> web_search -> edit -> bash trajectory paired with a
+    //    readable TypeScript single-flight OAuth refresh diff.
     // -------------------------------------------------------------------------
     const directThinking = zh
-      ? '先查阅 RFC 9700 关于 Refresh Token 轮换与并发刷新的安全建议，随后在 `src/auth/singleFlight.ts` 实现按 `sessionId` 合并的单飞锁，更新 `src/auth/session.ts` 原子写入轮换后的令牌，最后运行 `vitest` 验证并发场景。'
-      : 'Verify RFC 9700 refresh token rotation guidance, add a per-session single-flight lock in `src/auth/singleFlight.ts`, update `src/auth/session.ts` to persist rotated tokens atomically before waking waiters, and run the `vitest` suite.';
+      ? '先读取 `src/auth/session.ts` 定位并发刷新竞态，查阅 RFC 9700 关于 Refresh Token 轮换的安全建议，随后在 `src/auth/singleFlight.ts` 实现按 `sessionId` 合并的单飞锁并更新 `src/auth/session.ts` 原子写入轮换后的令牌，最后运行 `vitest` 验证并发场景。'
+      : 'Inspect `src/auth/session.ts` to pinpoint the concurrent refresh race, check RFC 9700 refresh token rotation guidance, add a per-session single-flight lock in `src/auth/singleFlight.ts`, update `src/auth/session.ts` to persist rotated tokens atomically before waking waiters, and run the `vitest` suite.';
 
     const directSearchOutput = JSON.stringify({
       provider: 'keenable',
@@ -422,10 +422,6 @@ try {
       ],
     }, null, 2);
 
-    const directCompactionSummary = zh
-      ? '已完成 `src/auth/session.ts` 与 RFC 9700 规范研读，保留单飞锁与令牌轮换改动上下文以执行最终并发测试。'
-      : 'Completed inspection of `src/auth/session.ts` and RFC 9700 rotation guidance; retained single-flight lock and session updates for final test verification.';
-
     const directSummary = zh
       ? '已修复 OAuth 并发刷新竞态并全部通过回归测试：\n\n- **单飞锁（`src/auth/singleFlight.ts`）**：按 `sessionId` 合并重叠刷新调用，确保同一会话只发起一次令牌轮换。\n- **原子轮换（`src/auth/session.ts`）**：先持久化新令牌再唤醒等待请求，杜绝旧 Refresh Token 被重复消费。\n- **回归验证（`tests/auth/session.test.ts`）**：`vitest` **18 / 18** 全部通过，含 10 路并发过期令牌压测。'
       : 'Fixed the concurrent OAuth refresh race and verified with tests:\n\n- **Single-flight lock (`src/auth/singleFlight.ts`)**: Coalesces overlapping refresh calls per `sessionId` so only one token rotation hits the IdP.\n- **Safe rotation (`src/auth/session.ts`)**: Persists the rotated refresh token atomically before resolving waiting callers.\n- **Regression suite (`tests/auth/session.test.ts`)**: `vitest` passed **18 / 18**, including 10 parallel requests against an expired token.';
@@ -434,6 +430,20 @@ try {
       {
         type: 'message_end',
         message: { role: 'assistant', content: [{ type: 'thinking', thinking: directThinking }] },
+      },
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'direct-read-session',
+        toolName: 'read',
+        args: { path: 'src/auth/session.ts' },
+      },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'direct-read-session',
+        toolName: 'read',
+        isError: false,
+        durationMs: 18,
+        result: { content: [{ type: 'text', text: 'export async function getValidTokens(sessionId: string) { ... }' }] },
       },
       {
         type: 'tool_execution_start',
@@ -462,18 +472,6 @@ try {
         isError: false,
         durationMs: 34,
         result: { content: [{ type: 'text', text: 'Successfully updated src/auth/session.ts' }] },
-      },
-      {
-        type: 'compaction',
-        reason: 'threshold',
-        tokensBefore: 124600,
-        estimatedTokensAfter: 18400,
-        usage: { input: 11200, output: 1900, cacheRead: 0, cacheWrite: 0, cost: { total: 0.04 } },
-        summary: directCompactionSummary,
-        details: {
-          modifiedFiles: ['src/auth/session.ts', 'src/auth/singleFlight.ts', 'tests/auth/session.test.ts'],
-          readFiles: ['src/auth/store.ts', 'src/config/oauth.ts'],
-        },
       },
       {
         type: 'tool_execution_start',
@@ -1260,6 +1258,7 @@ try {
       localStorage.setItem('pi_n_data_path', dataPath);
       localStorage.setItem('pi_n_language_v1', lang);
       localStorage.setItem('pi_n_plan_mode', 'serial');
+      localStorage.setItem('pi_n_accent_color_v1', 'blue');
       localStorage.setItem('pi_n_landing_background_v1', 'grid');
       localStorage.setItem('pi_n_collapse_cards_v1', '0');
       localStorage.setItem('pi_n_projects', JSON.stringify([
