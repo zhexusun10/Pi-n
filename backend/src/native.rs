@@ -1488,10 +1488,10 @@ pub(crate) fn execution_command_scoped(
     }
 }
 
-/// Run the verified engine without a platform sandbox. Windows uses the host
-/// boundary directly; fixture result launches cannot use production sandbox
-/// geometry because their disposable workspaces live under the test data root.
-#[cfg(any(windows, feature = "fixture"))]
+/// Run the verified engine without a platform sandbox. Planner turns use host
+/// permissions across platforms; Windows also uses the host boundary directly,
+/// and fixture result launches cannot use production sandbox geometry because
+/// their disposable workspaces live under the test data root.
 fn unsandboxed_command(engine: &Path, current: &Path) -> Result<Command, String> {
     let mut command = Command::new(trusted_node()?);
     command
