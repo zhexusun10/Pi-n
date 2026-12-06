@@ -266,33 +266,26 @@ h3 {
   flex-direction: column;
 }
 
-/* Native DWM supplies the backdrop only when the Windows shell opted in.
-   Paint the canvas below the strip, including when fullscreen hides the bar. */
+/* Native DWM supplies the backdrop only when the Windows shell opted in. */
 :root[data-windows-titlebar-mica],
 :where(html[data-windows-titlebar-mica]) body,
-:where(html[data-windows-titlebar-mica]) .app-background-root,
-:where(html[data-windows-titlebar-mica]) .desktop-titlebar.is-windows {
+:where(html[data-windows-titlebar-mica]) .app-background-root {
   background: transparent;
 }
 
+:where(html[data-windows-titlebar-mica]) .desktop-titlebar.is-windows {
+  /* Soften the native Mica without flattening its wallpaper tint. */
+  background-color: color-mix(in srgb, var(--bg-canvas) 60%, transparent);
+}
+
+:where(html[data-windows-titlebar-mica]) .desktop-window-control {
+  color: var(--text-primary);
+}
+
+/* Paint the canvas below the strip, including when fullscreen hides the bar. */
 :where(html[data-windows-titlebar-mica]) .app-background-root > .relative {
   background: var(--bg-canvas);
   overflow: clip;
-}
-
-@media (prefers-color-scheme: dark) {
-  :where(html[data-windows-titlebar-mica]) .desktop-window-control {
-    color: #F8FAFC;
-  }
-
-  :where(html[data-windows-titlebar-mica]) .desktop-window-control:not(.is-close):hover {
-    background: rgb(255 255 255 / 12%);
-    color: #FFFFFF;
-  }
-
-  :where(html[data-windows-titlebar-mica]) .desktop-window-control:not(.is-close):active {
-    background: rgb(255 255 255 / 18%);
-  }
 }
 
 /* Reserve the macOS transparent overlay titlebar inset inside the shell so

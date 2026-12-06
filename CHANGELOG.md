@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevent two-stage displacement and direction reversals of cards when clicking the footer `Expand cards` / `Collapse cards` toggle: allow `quantizeTargetStep` to reach its target step naturally without stalling for several frames before jumping on the final frame, coordinate summary header tracks with incoming top shift on multi-summary and overflow-crossing toggles (and keep pivot-straddling rows same-sign), release unclipped expanding tracks as soon as they reach full height, and start the transition clock from the real display frame interval instead of a hardcoded 16 ms leap on high-refresh-rate monitors (`src/services/pixelQuantization.ts`, `src/components/activity-summary/rowGeometry.ts`, `src/components/activity-summary/transitionCoordinator.ts`, `scripts/card-toggle-ui.test.mjs`).
 - Prevent the docked terminal's side shadows from appearing abruptly at the end of its opening animation.
 - Prevent duplicate minimize, restore, and close icons on the maximized Windows Mica titlebar.
+- Balance the Windows 11 Mica titlebar's wallpaper tint against the white workspace without washing it out, and keep the window controls dark for contrast.
 
 ## [2.1.6] - 2026-12-05
 
