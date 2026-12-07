@@ -3,7 +3,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { useConversationEdits } from "../src/hooks/useConversationEdits.ts";
-import { defaultConfig, emptySnapshot, type Execution } from "../src/types.ts";
+import { defaultConfig, emptySnapshot, type Execution, type ImageAttachment } from "../src/types.ts";
 
 type Options = Parameters<typeof useConversationEdits>[0];
 const message = { id: "msg-initial-goal", parentId: null, role: "user" as const, text: "Original" };
@@ -62,3 +62,40 @@ for (const fails of [false, true]) {
     assert.deepEqual(effects, []);
   });
 }
+
+test("image-only edits submit added or removed images even when text is unchanged", async () => {
+  const existingImage: ImageAttachment = { type: "image", mimeType: "image/png", data: "AAAA", name: "old.png" };
+  const pastedImage: ImageAttachment = { type: "image", mimeType: "image/png", data: "BBBB", name: "pasted.png" };
+  const messageWithImage = { ...message, images: [existingImage] };
+  const submitted: Array<ImageAttachment[] | undefined> = [];
+  const unapprovedState = { ...state, approved: false, runId: "" };
+
+  const { actions, effects } = fixture({
+    state: unapprovedState,
+    sessionEntries: [messageWithImage],
+    effectiveMessages: [messageWithImage],
+    startPlanGoal: (_goal, options) => {
+      submitted.push(options.images);
+      effects.push("plan");
+      return { accepted: true, completion: Promise.resolve(true) };
+    },
+  });
+
+  // Unchanged text + unchanged images is a no-op cancel.
+  await actions.handleEditMessageSubmit(messageWithImage, messageWithImage.text, undefined, [existingImage]);
+  assert.deepEqual(submitted, []);
+  assert.deepEqual(effects, ["cancel"]);
+
+  // Unchanged text + added pasted image submits both images.
+  effects.length = 0;
+  await actions.handleEditMessageSubmit(messageWithImage, messageWithImage.text, undefined, [existingImage, pastedImage]);
+  assert.deepEqual(submitted, [[existingImage, pastedImage]]);
+  assert.ok(effects.includes("plan"));
+
+  // Unchanged text + removed all images submits undefined images.
+  submitted.length = 0;
+  effects.length = 0;
+  await actions.handleEditMessageSubmit(messageWithImage, messageWithImage.text, undefined, []);
+  assert.deepEqual(submitted, [undefined]);
+  assert.ok(effects.includes("plan"));
+});

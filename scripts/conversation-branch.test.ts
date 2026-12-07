@@ -582,3 +582,26 @@ test('an old opening edit cannot discard a local replacement in a fresh conversa
   const replacement: ChatMessage = { id: 'msg-follow-up', role: 'user', node: 'task', text: 'replacement' };
   assert.deepEqual(activeLocalNodeMessages([replacement], state, 'task'), [replacement]);
 });
+
+test('first_turn edit with nonzero log header offset does not keep superseded execution as retained prefix', () => {
+  const first = { id: 'exec-1', node: 'task', revision: 1, attempt: 1, sessionId: 'sess', worktree: '', before: '', after: '', status: 'completed', output: '', startedAt: 1, completedAt: 2 };
+  const second = { ...first, id: 'exec-2', revision: 2, attempt: 2, startedAt: 3, completedAt: 4 };
+  const state: Snapshot = {
+    ...emptySnapshot,
+    runId: 'run-1',
+    supersededExecutionIds: ['exec-1'],
+    executions: [first, second],
+    events: [
+      { sequence: 1, timestamp: 1, type: 'started', execution: first },
+      { sequence: 2, timestamp: 2, type: 'conversation_edited', target: 'task', nodes: ['task'],
+        from_execution_id: 'exec-1', from_output_offset: 42, first_turn: true,
+        old_instruction: 'inspect image', instruction: 'inspect image' },
+      { sequence: 3, timestamp: 3, type: 'started', execution: second },
+    ],
+  };
+  assert.deepEqual(
+    nodeConversationExecutions(state, 'task').map(exec => exec.id),
+    ['exec-2'],
+    're-editing the opening message must target the active replacement execution, not the superseded opening execution',
+  );
+});

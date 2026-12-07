@@ -14,6 +14,26 @@ import { selectedMergerNode } from "../lib/graphNodeIdentity";
 import { createUuid } from "../lib/uuid";
 
 type PlannerInput = { displayText?: string; files?: FileAttachment[]; images?: ImageAttachment[] };
+
+function areImageAttachmentsEqual(
+  a?: readonly ImageAttachment[],
+  b?: readonly ImageAttachment[],
+): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i++) {
+    if (
+      listA[i].mimeType !== listB[i].mimeType ||
+      listA[i].data !== listB[i].data ||
+      listA[i].name !== listB[i].name ||
+      listA[i].originalPath !== listB[i].originalPath
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 interface PlannerReplacement {
   runId: string;
   generation: number;
@@ -76,7 +96,12 @@ export function useConversationEdits({
     pendingReplacement.generation === foregroundGeneration.current && pendingReplacement.runId === state.runId &&
     pendingReplacement.planningId === state.planningId ? () => startReplacement(pendingReplacement) : undefined;
 
-  const handleEditMessageSubmit = useCallback(async (targetMsg: ChatMessage, newText: string, selectedVersion?: number) => {
+  const handleEditMessageSubmit = useCallback(async (
+    targetMsg: ChatMessage,
+    newText: string,
+    selectedVersion?: number,
+    editedImages?: ImageAttachment[],
+  ) => {
     // Editing branches a durable Pi session before starting the replacement
     // turn. Never branch before settings/bootstrap are ready, or the edited
     // turn can be cut without a replacement ever being sent.
@@ -125,7 +150,11 @@ export function useConversationEdits({
 
     const parsedExisting = parseMessageAttachmentsAndText(targetMsg.text, targetMsg.files, targetMsg.images);
     const cleanExisting = stripNodePrefix(parsedExisting.cleanText);
-    if (selectedVersion === undefined && cleanText === cleanExisting) {
+    const nextImages = editedImages !== undefined
+      ? (editedImages.length > 0 ? editedImages : undefined)
+      : targetMsg.images;
+    const imagesChanged = editedImages !== undefined && !areImageAttachmentsEqual(parsedExisting.images, nextImages);
+    if (selectedVersion === undefined && cleanText === cleanExisting && !imagesChanged) {
       cancelEdit();
       return;
     }
@@ -282,12 +311,12 @@ export function useConversationEdits({
           runId: state.runId, oldText: oldBackendText, instruction: backendGoal,
         });
         if (!acceptReceipt(snap)) return false;
-        const updated: ChatMessage = { ...targetMsg, text: backendGoal, files: parsedExisting.attachments, runId: state.runId,
-          versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, timestamp: Date.now() }]),
-            { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, timestamp: Date.now() }],
+        const updated: ChatMessage = { ...targetMsg, text: backendGoal, files: parsedExisting.attachments, images: nextImages, runId: state.runId,
+          versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, images: targetMsg.images, timestamp: Date.now() }]),
+            { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: nextImages, timestamp: Date.now() }],
           currentVersionIndex: (targetMsg.versions?.length ?? 1),
         };
-        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, updated, () => {
+        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updated, () => {
           setSessionEntries([updated]);
           setGoal(cleanText);
         });
@@ -302,11 +331,11 @@ export function useConversationEdits({
       const previousEntry = previous[previous.length - 1];
       const versions = [
         ...(current.versions ?? [{ id: "v1", text: current.text, files: current.files, images: current.images, timestamp: current.timestamp || Date.now() }]),
-        { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: targetMsg.images, timestamp: Date.now(), subsequentEntries: [] },
+        { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: nextImages, timestamp: Date.now(), subsequentEntries: [] },
       ];
       const updatedPlannerMessage: ChatMessage = withoutPlannerSteerIdentity({
         ...current, id: current.id || targetMsg.id, parentId: previousEntry?.id ?? null,
-        text: backendGoal, files: parsedExisting.attachments, images: targetMsg.images, runId: state.runId,
+        text: backendGoal, files: parsedExisting.attachments, images: nextImages, runId: state.runId,
         piMessageTimestamp: undefined,
         timestamp: Date.now(), versions, currentVersionIndex: versions.length - 1,
       });
@@ -324,7 +353,7 @@ export function useConversationEdits({
           updatedPlannerMessage.id = "msg-initial-goal";
           updatedPlannerMessage.parentId = null;
         }
-        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, updatedPlannerMessage, () => {
+        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updatedPlannerMessage, () => {
           if (opening) setGoal(cleanText);
           // For a follow-up, durable replay owns the replacement row.
           setSessionEntries(opening ? [updatedPlannerMessage] : previous);
@@ -346,13 +375,13 @@ export function useConversationEdits({
           if (!await requireEditRepository()) return false;
           const snap = await runtimeService.editNode({
             runId: state.runId, node, executionId: first.id,
-            oldText: state.graph.originalGoal, instruction: backendGoal, images: targetMsg.images,
+            oldText: state.graph.originalGoal, instruction: backendGoal, images: nextImages,
           });
           if (!await acceptNodeEdit(snap)) return false;
           setGoal(cleanText);
-          setSessionEntries([{ ...targetMsg, id: "msg-initial-goal", node: undefined, text: backendGoal, files: parsedExisting.attachments,
+          setSessionEntries([{ ...targetMsg, id: "msg-initial-goal", node: undefined, text: backendGoal, files: parsedExisting.attachments, images: nextImages,
             versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, images: targetMsg.images, timestamp: Date.now() }]),
-              { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: targetMsg.images, timestamp: Date.now() }],
+              { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: nextImages, timestamp: Date.now() }],
             currentVersionIndex: (targetMsg.versions?.length ?? 1),
           }]);
           cancelEdit();
@@ -381,7 +410,7 @@ export function useConversationEdits({
         id: `v${Date.now()}`,
         text: backendGoal,
         files: parsedExisting.attachments,
-        images: targetMsg.images,
+        images: nextImages,
         timestamp: Date.now(),
         subsequentEntries: [],
       };
@@ -393,7 +422,7 @@ export function useConversationEdits({
         role: "user",
         text: backendGoal,
         files: parsedExisting.attachments,
-        images: targetMsg.images,
+        images: nextImages,
         timestamp: Date.now(),
         versions,
         currentVersionIndex: versions.length - 1,
@@ -404,7 +433,7 @@ export function useConversationEdits({
 
       await startPlanGoal(
         backendGoal,
-        { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images },
+        { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages },
         routeType === "graph" ? "graph" : "serial",
         undefined,
         true
@@ -437,7 +466,8 @@ export function useConversationEdits({
         baseEntries, targetMsg, cleanExisting, backendGoal, parsedExisting.attachments,
         msg => running ? newExecutionSteer(msg, targetMerger.id, requestId) : withoutPlannerSteerIdentity({
           ...msg, delivery: undefined, executionId: undefined,
-        })
+        }),
+        nextImages,
       );
 
       return run(async () => {
@@ -448,7 +478,7 @@ export function useConversationEdits({
             node: targetMerger.node,
             executionId: targetMerger.id,
             instruction: backendGoal,
-            images: targetMsg.images,
+            images: nextImages,
             requestId,
           });
           if (!acceptReceipt(receipt)) return false;
@@ -474,7 +504,8 @@ export function useConversationEdits({
       msg => withoutPlannerSteerIdentity({
         ...msg,
         delivery: state.nodes[targetMsg.node || selected]?.status === "completed" ? undefined : msg.delivery,
-      })
+      }),
+      nextImages,
     );
 
     const selectedNode = state.graph.nodes.find((item) => item.id === selected);
@@ -492,7 +523,7 @@ export function useConversationEdits({
         const snap = await runtimeService.editPlanner({ runId: state.runId,
           oldText: oldBackendText, instruction: backendGoal });
         if (!acceptReceipt(snap)) return false;
-        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: targetMsg.images }, updatedMsg,
+        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updatedMsg,
           () => setSessionEntries([...previousEntries, updatedMsg]));
       } catch (error) { return reportEditError(error); }
     }
@@ -502,9 +533,19 @@ export function useConversationEdits({
       const sourceEvent = Number.isInteger(eventSequence)
         ? state.events.find((event) => event.sequence === eventSequence)
         : undefined;
-      const resolvedExecutionId = sourceEvent
+      let resolvedExecutionId = sourceEvent
         ? executionIdForMessage(state, sourceEvent) ?? targetMsg.executionId
         : targetMsg.executionId ?? executionIdForVersion(state, targetNodeName, cleanExisting);
+      if (
+        targetMsg.userTurnOffset === undefined &&
+        resolvedExecutionId &&
+        state.supersededExecutionIds?.includes(resolvedExecutionId)
+      ) {
+        const activeReplacementId = executionIdForVersion(state, targetNodeName, cleanExisting);
+        if (activeReplacementId && !state.supersededExecutionIds.includes(activeReplacementId)) {
+          resolvedExecutionId = activeReplacementId;
+        }
+      }
       const execution = state.executions.find((item) => item.id === resolvedExecutionId);
       if (!execution || execution.node !== targetNodeName ||
           !["completed", "failed", "paused", "running"].includes(execution.status) ||
@@ -520,7 +561,7 @@ export function useConversationEdits({
         if (!await requireEditRepository()) return false;
         const snap = await runtimeService.editNode({
           runId: state.runId, node: targetNodeName, executionId: execution.id,
-          oldText: oldBackendText, instruction: backendGoal, images: targetMsg.images,
+          oldText: oldBackendText, instruction: backendGoal, images: nextImages,
           userTurnOffset: targetMsg.userTurnOffset,
         });
         if (!await acceptNodeEdit(snap)) return false;

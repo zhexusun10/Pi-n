@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Support pasting images with `Ctrl+V` and removing existing or pasted images while inline-editing user messages, including image-only edits without changing text.
+
+### Changed
+
+- Keep the Windows 11 titlebar bright while preserving wallpaper tinting by forcing light DWM mode (`theme: "Light"` / `DWMWA_USE_IMMERSIVE_DARK_MODE = 0`), switching the native backdrop to Mica Alt (`DWMSBT_TABBEDWINDOW`), and raising the titlebar canvas veil to `68%`.
+
 ## [2.1.9] - 2026-12-07
 
 ### Changed

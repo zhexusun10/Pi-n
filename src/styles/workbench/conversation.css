@@ -69,6 +69,7 @@
 .chat-user-message-card-wrapper {
   position: relative;
   display: flex;
+  flex-direction: column;
   align-items: flex-end;
   gap: 6px;
   max-width: 86%;
@@ -331,6 +332,48 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   /* Avoid resampling the image on hover, including at fractional DPI. */
   filter: none;
   border-color: var(--text-tertiary);
+}
+
+.chat-user-image-item {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.chat-user-image-remove-btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.chat-user-image-remove-btn:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.85);
+}
+
+.chat-user-image-remove-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chat-bubble-edit-error {
+  align-self: flex-end;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: right;
+  color: var(--status-error, #dc2626);
 }
 
 .chat-user-img {

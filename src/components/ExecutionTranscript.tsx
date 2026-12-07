@@ -65,6 +65,7 @@ type Props = {
     replacement: string,
     userTurnOffset?: number,
     images?: ImageAttachment[],
+    editedImages?: ImageAttachment[],
   ) => boolean | void | Promise<unknown>;
 };
 
@@ -282,8 +283,8 @@ function ExecutionHistory({
     steerOffsetsAuthoritative?: boolean,
   ) => onInlineUserTurnsChange?.(execution.id, texts, complete, turns, end, start, steerOffsets, steerOffsetsAuthoritative));
   const handleEditUser = useCallback(
-    (text: string, replacement: string, userTurnOffset?: number, images?: ImageAttachment[]) =>
-      onEditUser?.(execution.id, execution.node, text, replacement, userTurnOffset, images),
+    (text: string, replacement: string, userTurnOffset?: number, images?: ImageAttachment[], _piMessageTimestamp?: number, editedImages?: ImageAttachment[]) =>
+      onEditUser?.(execution.id, execution.node, text, replacement, userTurnOffset, images, editedImages),
     [onEditUser, execution.id, execution.node],
   );
   const hasOlder = ready && Boolean(window?.start);

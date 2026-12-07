@@ -8,8 +8,9 @@ use windows_sys::Win32::{
     Foundation::HWND,
     Graphics::{
         Dwm::{
-            DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW,
-            DWMWA_SYSTEMBACKDROP_TYPE, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
+            DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_TABBEDWINDOW,
+            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWM_BB_BLURREGION,
+            DWM_BB_ENABLE, DWM_BLURBEHIND,
         },
         Gdi::{CreateRectRgn, DeleteObject},
     },
@@ -22,6 +23,18 @@ if (window === window.top) {
     else document.addEventListener('DOMContentLoaded', markMica, { once: true });
 }
 "#;
+
+fn set_light_mode(hwnd: HWND) {
+    let dark_mode: i32 = 0;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark_mode as *const i32).cast::<c_void>(),
+            size_of_val(&dark_mode) as u32,
+        );
+    }
+}
 
 fn set_backdrop(hwnd: HWND, backdrop: i32) -> windows_core::Result<()> {
     unsafe {
@@ -60,9 +73,12 @@ pub fn configure_mica(window: &WebviewWindow) {
     let main_window = window.clone();
     if let Err(error) = window.with_webview(move |webview| {
         let Ok(hwnd) = main_window.hwnd() else { return };
-        // Windows 10 and early Windows 11 builds reject this public attribute.
-        // Keep both layers opaque until DWM has accepted the material.
-        if set_backdrop(hwnd.0, DWMSBT_MAINWINDOW).is_err() {
+        // Keep the DWM backdrop in light mode to match the light app canvas, and
+        // request Mica Alt for stronger wallpaper tinting under the titlebar veil.
+        // Windows 10 and early Windows 11 builds reject this public attribute;
+        // keep both layers opaque until DWM has accepted the material.
+        set_light_mode(hwnd.0);
+        if set_backdrop(hwnd.0, DWMSBT_TABBEDWINDOW).is_err() {
             return;
         }
 

@@ -80,7 +80,7 @@ interface GraphWorkbenchProps {
   recoveredPlanningId?: string;
   onSendMessage: (val: string, options?: PromptBoxSubmitOptions) => boolean | void | Promise<boolean>;
   onContinuePlanner?: () => boolean | void | Promise<boolean | void>;
-  onEditMessageSubmit?: (msg: ChatMessage, newText: string, selectedVersion?: number) => boolean | void | Promise<boolean | void>;
+  onEditMessageSubmit?: (msg: ChatMessage, newText: string, selectedVersion?: number, editedImages?: ImageAttachment[]) => boolean | void | Promise<boolean | void>;
   onSwitchMessageVersion?: (msg: ChatMessage, targetIndex: number) => void;
   /** Steer cards rolled back after a pause; their text returns to the composer. */
   rolledBackSteerKeys?: ReadonlySet<string>;
@@ -334,6 +334,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     replacement: string,
     userTurnOffset?: number,
     images?: ImageAttachment[],
+    editedImages?: ImageAttachment[],
   ) => {
     const submit = onEditMessageSubmitRef.current;
     if (!submit || userTurnOffset === undefined) return false;
@@ -346,7 +347,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
       runId: currentRunIdRef.current,
       executionId,
       userTurnOffset,
-    }, replacement);
+    }, replacement, undefined, editedImages);
   }, []);
   const canEditInlineSteer = Boolean(onEditMessageSubmit) && !locked && !completedMergerReadOnly;
   const { steeredEventsByExecution, stoppedIds } = useMemo(() => {
@@ -398,7 +399,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
           ? () => { setEditingTaskNode(""); onEditMessage(steer) }
           : undefined}
         onCancel={() => onCancelEditMessage?.()}
-        onSend={(value) => onEditMessageSubmit ? onEditMessageSubmit(steer, value) : onSendMessage(value)}
+        onSend={(value, nextImages) => onEditMessageSubmit ? onEditMessageSubmit(steer, value, undefined, nextImages) : onSendMessage(value)}
         disabled={locked}
         versions={steer.versions}
         currentVersionIndex={steer.currentVersionIndex}

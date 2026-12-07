@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { stripPlannerContext } from "../services/plannerText";
-import type { ChatMessage, TranscriptItem } from "../types";
+import type { ChatMessage, ImageAttachment, TranscriptItem } from "../types";
 import { VirtualizedList } from "./VirtualizedList";
 import { visibleTranscriptRows, matchActivitySummary, stabilizeActivitySummaryIds, type ActivitySummaryAnchor } from "../services/transcriptLayout";
 import { ToolCallCard } from "./ToolCallCard";
@@ -20,7 +20,7 @@ type Props = {
   editingMessage?: ChatMessage | null; draft: string;
   onDraftChange: (text: string) => void; onEditMessage?: (message: ChatMessage) => void;
   onCancelEdit?: () => void;
-  onEditSubmit?: (message: ChatMessage, value: string) => boolean | void | Promise<boolean | void>;
+  onEditSubmit?: (message: ChatMessage, value: string, selectedVersion?: number, images?: ImageAttachment[]) => boolean | void | Promise<boolean | void>;
   onSendMessage: (value: string) => boolean | void | Promise<boolean>;
   onUserResize: (expanded?: boolean, card?: HTMLElement) => void;
 };
@@ -42,7 +42,7 @@ const PlannerRow = memo(function PlannerRow({ item, streaming, locked, editing, 
     <EditableUserBubble text={stripPlannerContext(item.content || "")} images={item.images} files={item.files} editing={editing} draft={draft} onDraftChange={onDraftChange}
       onEdit={onEditMessage ? () => onEditMessage({ id: item.id, parentId: null, role: "user", text: stripPlannerContext(item.content || "") }) : undefined}
       onCancel={() => onCancelEdit?.()}
-      onSend={value => onEditSubmit ? onEditSubmit({ id: item.id, parentId: null, role: "user", text: stripPlannerContext(item.content || "") }, value) : onSendMessage(value)}
+      onSend={(value, nextImages) => onEditSubmit ? onEditSubmit({ id: item.id, parentId: null, role: "user", text: stripPlannerContext(item.content || ""), images: item.images, files: item.files }, value, undefined, nextImages) : onSendMessage(value)}
       disabled={locked} />
   </AnimatedUserTurn>;
   if (item.type === "divider") return <div className="transcript-divider" role="separator" aria-hidden="true" />;

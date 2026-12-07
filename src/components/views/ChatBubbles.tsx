@@ -10,10 +10,58 @@ import { ImageContextMenu } from "../ui/ImageContextMenu";
 import type { ContextMenuAnchor } from "../ui/context-menu";
 import {
   imageAttachmentFingerprint,
+  registerImageBlobUrl,
+  rememberSessionOriginalImage,
   resolveOriginalImagePath,
+  unregisterImageBlobUrl,
 } from "../../services/originalImagePreview";
 import { notifyTranscriptContentGrowth, notifyTranscriptFinalOutput, transcriptScrollParent } from "../../services/transcriptScroll";
 import { copyTextToClipboard } from "../../services/externalLink";
+import { createUuid } from "../../lib/uuid";
+import {
+  MAX_COMPOSER_ATTACHMENTS,
+  MAX_TOTAL_INLINE_IMAGE_BASE64_BYTES,
+  MAX_VISION_IMAGE_INPUT_BYTES,
+  normalizeIncomingFile,
+  visionImageMimeType,
+} from "../ui/prompt-input/shared";
+import {
+  computePerImageBase64Budget,
+  prepareVisionImageAttachment,
+} from "../../utils/imageCompress";
+
+type EditableImageItem =
+  | {
+      id: string;
+      kind: "existing";
+      image: ImageAttachment;
+      src: string;
+      originalPath?: string;
+      sessionOriginalKey?: string;
+      alt: string;
+      name?: string;
+    }
+  | {
+      id: string;
+      kind: "pasted";
+      file: File;
+      mimeType: string;
+      src: string;
+      previewIsObjectUrl: boolean;
+      alt: string;
+      name: string;
+    };
+
+function revokeEditableImageUrls(items: readonly EditableImageItem[]): void {
+  for (const item of items) {
+    if (item.kind === "pasted" && item.previewIsObjectUrl && item.src) {
+      unregisterImageBlobUrl(item.src);
+      if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(item.src);
+      }
+    }
+  }
+}
 
 export const StreamingAssistantBubble: React.FC<{ content: string; isStreaming: boolean }> = React.memo(
   ({ content, isStreaming }) => {
@@ -102,7 +150,7 @@ export function EditableUserBubble({
   onDraftChange: (value: string) => void;
   onEdit?: () => void;
   onCancel: () => void;
-  onSend: (value: string) => boolean | void | Promise<boolean | void>;
+  onSend: (value: string, images?: ImageAttachment[]) => boolean | void | Promise<boolean | void>;
   disabled?: boolean;
   versions?: ChatMessageVersion[];
   currentVersionIndex?: number;
@@ -126,6 +174,9 @@ export function EditableUserBubble({
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [imageMenu, setImageMenu] = useState<{ anchor: ContextMenuAnchor; index: number } | null>(null);
   const [visibleChars, setVisibleChars] = useState<number | null>(null);
+  const [editImages, setEditImages] = useState<EditableImageItem[]>([]);
+  const [pasteError, setPasteError] = useState("");
+  const editImagesRef = useRef<EditableImageItem[]>([]);
   const submittingRef = useRef(false);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -147,7 +198,7 @@ export function EditableUserBubble({
   const isTruncated = effectiveLimit < cleanText.length;
   const displayedText = isTruncated ? `${cleanText.slice(0, effectiveLimit)}…` : cleanText;
 
-  const previewImages = useMemo<PreviewImageItem[]>(() =>
+  const staticPreviewImages = useMemo<PreviewImageItem[]>(() =>
     allImages.map((img, idx) => ({
       src: img.data.startsWith("data:") ? img.data : `data:${img.mimeType || "image/png"};base64,${img.data}`,
       originalPath: resolveOriginalImagePath(img),
@@ -158,6 +209,19 @@ export function EditableUserBubble({
     [allImages]
   );
 
+  const previewImages = useMemo<PreviewImageItem[]>(() => {
+    if (!editing) return staticPreviewImages;
+    return editImages.map((item) => ({
+      src: item.src,
+      originalPath: item.kind === "existing" ? item.originalPath : undefined,
+      sessionOriginalKey: item.kind === "existing" ? item.sessionOriginalKey : undefined,
+      alt: item.alt,
+      name: item.name,
+    }));
+  }, [editing, editImages, staticPreviewImages]);
+
+  editImagesRef.current = editImages;
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -165,6 +229,7 @@ export function EditableUserBubble({
       if (copyTimeoutRef.current) {
         clearTimeout(copyTimeoutRef.current);
       }
+      revokeEditableImageUrls(editImagesRef.current);
     };
   }, []);
 
@@ -200,10 +265,32 @@ export function EditableUserBubble({
   };
 
   useEffect(() => {
-    if (!editing) return;
-    setCopied(false);
-    setCopyHold(false);
-  }, [editing]);
+    if (editing) {
+      setCopied(false);
+      setCopyHold(false);
+      setPasteError("");
+      setEditImages((prev) => {
+        revokeEditableImageUrls(prev);
+        return allImages.map((img, idx) => ({
+          id: `existing-${idx}`,
+          kind: "existing",
+          image: img,
+          src: img.data.startsWith("data:") ? img.data : `data:${img.mimeType || "image/png"};base64,${img.data}`,
+          originalPath: resolveOriginalImagePath(img),
+          sessionOriginalKey: imageAttachmentFingerprint(img),
+          alt: img.name || t("图片 {0}", idx + 1),
+          name: img.name,
+        }));
+      });
+    } else {
+      setPasteError("");
+      setEditImages((prev) => {
+        if (prev.length === 0) return prev;
+        revokeEditableImageUrls(prev);
+        return [];
+      });
+    }
+  }, [editing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const showCopied = copied || copyHold;
 
@@ -228,31 +315,196 @@ export function EditableUserBubble({
     editingRef.current = true;
   }, [editing, draft]);
 
+  const imagesChanged = useMemo(() => {
+    if (!editing) return false;
+    if (editImages.length !== allImages.length) return true;
+    for (let i = 0; i < editImages.length; i++) {
+      const item = editImages[i];
+      if (item.kind !== "existing" || item.image !== allImages[i]) return true;
+    }
+    return false;
+  }, [editing, editImages, allImages]);
+
+  const targetText = cleanText || text;
+  const effectiveDraftText = draft.trim() || (editing && editImages.length > 0 ? t("请查看附图。") : "");
+  const isChanged = effectiveDraftText !== targetText.trim() || imagesChanged;
+  const hasContent = Boolean(effectiveDraftText);
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (disabled || submittingRef.current) return;
+    const pastedFiles: File[] = [];
+    const items = event.clipboardData?.items;
+    if (items) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.kind !== "file") continue;
+        const file = item.getAsFile();
+        if (file && (item.type.startsWith("image/") || visionImageMimeType(file))) {
+          pastedFiles.push(file);
+        }
+      }
+    }
+    if (pastedFiles.length === 0) {
+      const clipboardFiles = event.clipboardData?.files;
+      if (clipboardFiles && clipboardFiles.length > 0) {
+        for (let i = 0; i < clipboardFiles.length; i++) {
+          const file = clipboardFiles[i];
+          if (file && (file.type.startsWith("image/") || visionImageMimeType(file))) {
+            pastedFiles.push(file);
+          }
+        }
+      }
+    }
+    if (pastedFiles.length === 0) return;
+
+    event.preventDefault();
+    let remainingSlots = Math.max(0, MAX_COMPOSER_ATTACHMENTS - (attachments.length + editImagesRef.current.length));
+    const accepted: Array<{ item: EditableImageItem & { kind: "pasted" }; needsDataUrlFallback: boolean }> = [];
+    const errors: string[] = [];
+
+    for (const rawFile of pastedFiles) {
+      if (remainingSlots <= 0) {
+        errors.push(t("单次最多添加 {0} 个附件。", MAX_COMPOSER_ATTACHMENTS));
+        break;
+      }
+      const file = normalizeIncomingFile(rawFile);
+      const mimeType = visionImageMimeType(file);
+      if (!mimeType) {
+        errors.push(t("暂不支持粘贴此格式图片「{0}」。", file.name));
+        continue;
+      }
+      if (file.size > MAX_VISION_IMAGE_INPUT_BYTES) {
+        errors.push(t("图片「{0}」体积过大，无法处理。", file.name));
+        continue;
+      }
+      let src = "";
+      let previewIsObjectUrl = false;
+      let needsDataUrlFallback = false;
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        src = registerImageBlobUrl(URL.createObjectURL(file), file);
+        previewIsObjectUrl = true;
+      } else {
+        needsDataUrlFallback = true;
+      }
+      accepted.push({
+        item: {
+          id: `pasted-${createUuid()}`,
+          kind: "pasted",
+          file,
+          mimeType,
+          src,
+          previewIsObjectUrl,
+          alt: file.name || t("上传附件预览"),
+          name: file.name,
+        },
+        needsDataUrlFallback,
+      });
+      remainingSlots -= 1;
+    }
+
+    if (accepted.length > 0) {
+      setEditImages((prev) => [...prev, ...accepted.map((entry) => entry.item)]);
+      for (const entry of accepted) {
+        if (!entry.needsDataUrlFallback) continue;
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (!mountedRef.current) return;
+          const dataUrl = typeof reader.result === "string" ? reader.result : "";
+          setEditImages((prev) => prev.map((it) => (
+            it.id === entry.item.id && it.kind === "pasted"
+              ? { ...it, src: dataUrl, previewIsObjectUrl: false }
+              : it
+          )));
+        };
+        reader.readAsDataURL(entry.item.file);
+      }
+    }
+    setPasteError(errors.length > 0 ? errors[0] : "");
+  };
+
+  const handleRemoveEditImage = (id: string) => {
+    if (submittingRef.current) return;
+    setPasteError("");
+    setEditImages((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) revokeEditableImageUrls([target]);
+      const next = prev.filter((item) => item.id !== id);
+      setPreviewIndex((currentIdx) => {
+        if (currentIdx === null) return null;
+        if (next.length === 0) return null;
+        return Math.min(currentIdx, next.length - 1);
+      });
+      return next;
+    });
+  };
+
   const submit = async () => {
-    const value = draft.trim();
+    const trimmed = draft.trim();
+    const currentEditImages = editImagesRef.current;
+    const value = trimmed || (currentEditImages.length > 0 ? t("请查看附图。") : "");
     if (!value || !isChanged || disabled || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
+    setPasteError("");
     try {
-      await onSend(value);
+      let totalImageBase64Bytes = currentEditImages.reduce(
+        (sum, item) => sum + (item.kind === "existing" ? item.image.data.length : 0),
+        0,
+      );
+      let remainingPastedImages = currentEditImages.reduce(
+        (count, item) => count + (item.kind === "pasted" ? 1 : 0),
+        0,
+      );
+      const nextImages: ImageAttachment[] = [];
+      for (const item of currentEditImages) {
+        if (item.kind === "existing") {
+          nextImages.push(item.image);
+          continue;
+        }
+        const remainingBudget = MAX_TOTAL_INLINE_IMAGE_BASE64_BYTES - totalImageBase64Bytes;
+        if (remainingBudget <= 0) {
+          throw new Error(t("图片总大小超过单次请求限制，请减少图片数量后重试。"));
+        }
+        const perImageBudget = computePerImageBase64Budget(remainingBudget, remainingPastedImages);
+        const prepared = await prepareVisionImageAttachment(
+          item.file,
+          item.mimeType,
+          item.src || null,
+          { maxBase64Bytes: perImageBudget },
+        );
+        remainingPastedImages -= 1;
+        if (!mountedRef.current) return;
+        totalImageBase64Bytes += prepared.data.length;
+        if (totalImageBase64Bytes > MAX_TOTAL_INLINE_IMAGE_BASE64_BYTES) {
+          throw new Error(t("图片总大小超过单次请求限制，请减少图片数量后重试。"));
+        }
+        if (prepared.compressed) {
+          rememberSessionOriginalImage(prepared, item.file);
+        }
+        nextImages.push({
+          type: "image",
+          mimeType: prepared.mimeType,
+          data: prepared.data,
+          name: item.name,
+        });
+      }
+      await onSend(value, nextImages);
     } catch (error) {
       // The owner reports errors; retain the editable draft for retry.
       console.error("Failed to edit message:", error);
+      if (mountedRef.current && error instanceof Error && error.message) {
+        setPasteError(error.message);
+      }
     } finally {
       submittingRef.current = false;
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 
   const beginEdit = () => {
-    if (cleanText) {
-      onDraftChange(cleanText);
-    }
+    onDraftChange(cleanText);
     onEdit?.();
   };
-
-  const targetText = cleanText || text;
-  const isChanged = draft.trim() !== targetText.trim();
 
   return (
     <div className={`chat-user-message-card-wrapper${editing ? " inline-editing" : ""}`}>
@@ -275,7 +527,7 @@ export function EditableUserBubble({
               type="button"
               className="chat-bubble-action-btn send"
               onClick={submit}
-              disabled={disabled || submitting || !isChanged || !draft.trim()}
+              disabled={disabled || submitting || !isChanged || !hasContent}
               aria-label={t("回退并重试")}
             >
               <ArrowUp size={14} />
@@ -319,27 +571,59 @@ export function EditableUserBubble({
           {previewImages.length > 0 && (
             <div className="chat-user-images-preview">
               {previewImages.map((img, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  className="chat-user-image-thumb"
-                  onClick={() => setPreviewIndex(idx)}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setImageMenu({
-                      anchor: { x: event.clientX, y: event.clientY, trigger: event.currentTarget },
-                      index: idx,
-                    });
-                  }}
-                  aria-label={t("预览图片")}
-                >
-                  <img
-                    src={img.src}
-                    alt={img.alt}
-                    className="chat-user-img"
-                  />
-                </button>
+                editing ? (
+                  <div key={editImages[idx]?.id ?? idx} className="chat-user-image-item">
+                    <button
+                      type="button"
+                      className="chat-user-image-thumb"
+                      onClick={() => setPreviewIndex(idx)}
+                      aria-label={t("预览图片")}
+                    >
+                      {img.src ? (
+                        <img
+                          src={img.src}
+                          alt={img.alt}
+                          className="chat-user-img"
+                        />
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      className="chat-user-image-remove-btn"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        const target = editImages[idx];
+                        if (target) handleRemoveEditImage(target.id);
+                      }}
+                      disabled={submitting}
+                      aria-label={t("移除图片")}
+                    >
+                      <X size={10} />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    key={idx}
+                    type="button"
+                    className="chat-user-image-thumb"
+                    onClick={() => setPreviewIndex(idx)}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setImageMenu({
+                        anchor: { x: event.clientX, y: event.clientY, trigger: event.currentTarget },
+                        index: idx,
+                      });
+                    }}
+                    aria-label={t("预览图片")}
+                  >
+                    <img
+                      src={img.src}
+                      alt={img.alt}
+                      className="chat-user-img"
+                    />
+                  </button>
+                )
               ))}
             </div>
           )}
@@ -362,6 +646,7 @@ export function EditableUserBubble({
                     disabled={submitting}
                     value={draft}
                     onChange={(event) => onDraftChange(event.target.value)}
+                    onPaste={handlePaste}
                     onCompositionStart={() => {
                       composingRef.current = true;
                     }}
@@ -442,6 +727,11 @@ export function EditableUserBubble({
           ) : null}
         </div>
       </div>
+      {editing && pasteError ? (
+        <div className="chat-bubble-edit-error" role="alert">
+          {pasteError}
+        </div>
+      ) : null}
       {imageMenu && previewImages[imageMenu.index] && (
         <ImageContextMenu
           anchor={imageMenu.anchor}

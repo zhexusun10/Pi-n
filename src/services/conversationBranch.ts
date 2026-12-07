@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatMessageVersion, Execution, FileAttachment, GraphEvent, Snapshot } from "../types";
+import type { ChatMessage, ChatMessageVersion, Execution, FileAttachment, GraphEvent, ImageAttachment, Snapshot } from "../types";
 import { nodeInstructionText } from "../lib/pendingSteers";
 import { withoutPlannerSteerIdentity } from "./plannerSteers";
 
@@ -297,6 +297,7 @@ export function sessionEntriesAfterNodeEdit(options: {
       ...updatedMsg,
       node: targetNode,
       runId: snapshot.runId || updatedMsg.runId,
+      executionId: executionIdForMessage(snapshot, latestEdit),
       steerRequestId: undefined,
     });
   }
@@ -333,6 +334,7 @@ export function branchEditedMessageEntries(
   cleanText: string,
   attachments: FileAttachment[] | undefined,
   transform: (msg: ChatMessage) => ChatMessage = msg => msg,
+  nextImages: ImageAttachment[] | undefined = targetMsg.images,
 ): { updatedMsg: ChatMessage; rolledBackEntries: ChatMessage[]; previousEntries: ChatMessage[] } {
   const now = Date.now();
   const targetIndex = findBranchTargetIndex(entries, targetMsg, cleanExisting);
@@ -352,7 +354,7 @@ export function branchEditedMessageEntries(
       id: `v${now}`,
       text: cleanText,
       files: attachments,
-      images: targetMsg.images,
+      images: nextImages,
       timestamp: now,
       subsequentEntries: [],
     };
@@ -361,6 +363,7 @@ export function branchEditedMessageEntries(
       ...current,
       text: cleanText,
       files: attachments,
+      images: nextImages,
       timestamp: now,
       parentId,
       versions,
@@ -384,7 +387,7 @@ export function branchEditedMessageEntries(
       id: `v${now}`,
       text: cleanText,
       files: attachments,
-      images: targetMsg.images,
+      images: nextImages,
       timestamp: now,
       subsequentEntries: [],
     },
@@ -393,6 +396,7 @@ export function branchEditedMessageEntries(
     ...targetMsg,
     text: cleanText,
     files: attachments,
+    images: nextImages,
     timestamp: now,
     versions,
     currentVersionIndex: versions.length - 1,
@@ -520,7 +524,7 @@ export function nodeConversationExecutions(state: Snapshot, node: string): Conve
     for (const [id, prefix] of prefixes) {
       if (prefix.sessionId === anchor.sessionId && order.get(prefix.id)! >= order.get(anchor.id)!) prefixes.delete(id);
     }
-    if (edit.from_output_offset !== undefined && edit.from_output_offset > 0) {
+    if (!edit.first_turn && edit.from_output_offset !== undefined && edit.from_output_offset > 0) {
       prefixes.set(anchor.id, { ...anchor, historyEndOffset: edit.from_output_offset,
         historyReadOnly: currentSession !== undefined && anchor.sessionId !== currentSession });
     }

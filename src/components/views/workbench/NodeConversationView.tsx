@@ -88,7 +88,7 @@ export interface NodeConversationViewProps {
   onEditPrefillTextChange?: (text: string) => void;
   onEditMessage?: (msg: ChatMessage) => void;
   onCancelEditMessage?: () => void;
-  onEditMessageSubmit?: (msg: ChatMessage, newText: string, selectedVersion?: number) => boolean | void | Promise<boolean | void>;
+  onEditMessageSubmit?: (msg: ChatMessage, newText: string, selectedVersion?: number, editedImages?: ImageAttachment[]) => boolean | void | Promise<boolean | void>;
   onSwitchMessageVersion?: (msg: ChatMessage, versionIndex: number) => void;
   onSendMessage: (val: string, options?: PromptBoxSubmitOptions) => boolean | void | Promise<boolean>;
   onUpdateUnstartedNodeTask: (runId: string, node: string, oldTask: string, task: string, onAccepted?: () => void) => Promise<boolean>;
@@ -336,7 +336,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
                       ? () => { setEditingTaskNode(""); onEditMessage(turn.userMessage!); }
                       : undefined}
                     onCancel={() => onCancelEditMessage?.()}
-                    onSend={(value) => onEditMessageSubmit ? onEditMessageSubmit(turn.userMessage!, value) : onSendMessage(value)}
+                    onSend={(value, nextImages) => onEditMessageSubmit ? onEditMessageSubmit(turn.userMessage!, value, undefined, nextImages) : onSendMessage(value)}
                     disabled={locked}
                     versions={turn.userMessage.versions}
                     currentVersionIndex={turn.userMessage.currentVersionIndex}

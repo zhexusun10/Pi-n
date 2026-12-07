@@ -134,6 +134,7 @@ export const en: Record<string, string> = {
   "单次最多添加 {0} 个附件。": "You can attach up to {0} files at once.",
   "文件「{0}」超过 22 MB 上限。": "File \"{0}\" exceeds the 22 MB limit.",
   "图片「{0}」体积过大，无法处理。": "Image \"{0}\" is too large to process.",
+  "暂不支持粘贴此格式图片「{0}」。": "Pasting this image format is not supported: \"{0}\".",
   "图片总大小超过单次请求限制，请减少图片数量后重试。": "Total image size exceeds the per-request limit. Remove some images and retry.",
   "无法预览图片「{0}」，请重新选择文件后重试。": "Unable to preview image \"{0}\". Select the file again and retry.",
   "后端未返回安全的附件路径，请更新后端后重试。": "The backend did not return a safe attachment path. Update the backend and retry.",

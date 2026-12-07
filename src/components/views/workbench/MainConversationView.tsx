@@ -143,7 +143,7 @@ export interface MainConversationViewProps {
   onEditPrefillTextChange?: (text: string) => void;
   onEditMessage?: (msg: ChatMessage) => void;
   onCancelEditMessage?: () => void;
-  onEditMessageSubmit?: (msg: ChatMessage, newText: string, selectedVersion?: number) => boolean | void | Promise<boolean | void>;
+  onEditMessageSubmit?: (msg: ChatMessage, newText: string, selectedVersion?: number, editedImages?: ImageAttachment[]) => boolean | void | Promise<boolean | void>;
   onSwitchMessageVersion?: (msg: ChatMessage, versionIndex: number) => void;
   onSendMessage: (val: string, options?: PromptBoxSubmitOptions) => boolean | void | Promise<boolean>;
   locked: boolean;
@@ -335,7 +335,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                         onDraftChange={onEditPrefillTextChange ?? (() => { })}
                         onEdit={onEditMessage && turn.userMessage.delivery !== "node_messaged" ? () => onEditMessage(turn.userMessage!) : undefined}
                         onCancel={() => onCancelEditMessage?.()}
-                        onSend={(value) => onEditMessageSubmit ? onEditMessageSubmit(turn.userMessage!, value) : onSendMessage(value)}
+                        onSend={(value, nextImages) => onEditMessageSubmit ? onEditMessageSubmit(turn.userMessage!, value, undefined, nextImages) : onSendMessage(value)}
                         disabled={locked && !isPlanning}
                         versions={turn.userMessage.versions}
                         currentVersionIndex={turn.userMessage.currentVersionIndex}
@@ -461,7 +461,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                     onDraftChange={onEditPrefillTextChange ?? (() => { })}
                     onEdit={onEditMessage ? () => onEditMessage(plannerMessages[0]) : undefined}
                     onCancel={() => onCancelEditMessage?.()}
-                    onSend={(value) => onEditMessageSubmit ? onEditMessageSubmit(plannerMessages[0], value) : onSendMessage(value)}
+                    onSend={(value, nextImages) => onEditMessageSubmit ? onEditMessageSubmit(plannerMessages[0], value, undefined, nextImages) : onSendMessage(value)}
                     disabled={locked && !isPlanning}
                     versions={plannerMessages[0].versions}
                     currentVersionIndex={plannerMessages[0].currentVersionIndex}
@@ -507,11 +507,11 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                   cardsTransition={useSavedPlanner ? cardsTransition : "idle"}
                   staged={!useSavedPlanner}
                   edits={plannerEdits}
-                  onEditUser={onEditMessageSubmit ? (text, replacement, _offset, images, piMessageTimestamp) =>
+                  onEditUser={onEditMessageSubmit ? (text, replacement, _offset, images, piMessageTimestamp, editedImages) =>
                     onEditMessageSubmit({
                       id: `planner-history-${piMessageTimestamp ?? text}`, role: "user", parentId: null,
                       text, images, piMessageTimestamp, runId: state.runId
-                    }, replacement) : undefined}
+                    }, replacement, undefined, editedImages) : undefined}
                 />
               </div>
             )}
@@ -528,7 +528,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                   onDraftChange={onEditPrefillTextChange ?? (() => { })}
                   onEdit={onEditMessage ? () => onEditMessage(msg) : undefined}
                   onCancel={() => onCancelEditMessage?.()}
-                  onSend={(value) => onEditMessageSubmit ? onEditMessageSubmit(msg, value) : onSendMessage(value)}
+                  onSend={(value, nextImages) => onEditMessageSubmit ? onEditMessageSubmit(msg, value, undefined, nextImages) : onSendMessage(value)}
                   disabled={locked && !isPlanning}
                   versions={msg.versions}
                   currentVersionIndex={msg.currentVersionIndex}
