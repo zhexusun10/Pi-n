@@ -23,6 +23,22 @@ fn p95(samples: &mut [Duration]) -> Duration {
     samples[(samples.len() * 95).div_ceil(100) - 1]
 }
 
+// Other tests deliberately hold the process-wide display cache. Like the UI,
+// retry only its explicit contention response, not validation or routing errors.
+fn read_changes(body: &serde_json::Value, service: &Arc<Service>) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match get_file_changes(body, service) {
+            Ok(value) => return value,
+            Err(error) => {
+                assert_eq!(error, "File-change cache is busy; retry the read");
+                assert!(Instant::now() < deadline, "file-change cache stayed busy");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
 fn fixture(file_count: usize) -> (tempfile::TempDir, Arc<Service>, Scope) {
     let env = tempfile::tempdir().unwrap();
     let repo = env.path().join("repo");
@@ -89,7 +105,7 @@ fn file_change_projection_reuses_pages_during_assistant_output() {
             "runId": scope.run, "executionId": "exec", "offset": offset, "limit": 1
         })
     };
-    let first = get_file_changes(&request(0), &service).unwrap();
+    let first = read_changes(&request(0), &service);
     {
         let mut runtime = service.runtime.lock().unwrap();
         let version = runtime.snapshot_version();
@@ -103,7 +119,7 @@ fn file_change_projection_reuses_pages_during_assistant_output() {
     }
 
     GIT_PROCESSES.with(|count| count.set(Some(0)));
-    let next = get_file_changes(&request(1), &service).unwrap();
+    let next = read_changes(&request(1), &service);
     let processes = GIT_PROCESSES.with(|count| count.take().unwrap());
     assert_eq!(processes, 0, "assistant output must not cause a Git rescan");
     assert_eq!(first["orderVersion"], next["orderVersion"]);
@@ -127,7 +143,7 @@ fn file_change_projection_reuses_pages_during_assistant_output() {
             ),
         }])
         .unwrap();
-    let updated = get_file_changes(&request(0), &service).unwrap();
+    let updated = read_changes(&request(0), &service);
     assert_eq!(updated["summary"]["totalFiles"], 4);
     assert_eq!(updated["summary"]["activeFilePath"], "new.txt");
 }
@@ -136,7 +152,7 @@ fn file_change_projection_reuses_pages_during_assistant_output() {
 fn file_change_projection_refreshes_rank_after_external_edit() {
     let (env, service, scope) = fixture(3);
     let body = serde_json::json!({"runId": scope.run, "executionId": "exec", "limit": 1});
-    let initial = get_file_changes(&body, &service).unwrap();
+    let initial = read_changes(&body, &service);
     fs::write(
         env.path().join("repo/file-0002.txt"),
         "base\nextra\nlines\n",
@@ -144,7 +160,7 @@ fn file_change_projection_refreshes_rank_after_external_edit() {
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(6);
     let changed = loop {
-        let page = get_file_changes(&body, &service).unwrap();
+        let page = read_changes(&body, &service);
         if page["orderVersion"] != initial["orderVersion"] {
             break page;
         }
