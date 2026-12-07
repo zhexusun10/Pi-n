@@ -605,8 +605,8 @@
 }
 
 .settings-accent-preview.is-blue {
-  --preview-card-bg: #F2F8FF;
-  --preview-card-border: #E5F1FF;
+  --preview-card-bg: var(--blue-card-bg);
+  --preview-card-border: var(--blue-card-border);
   --preview-card-shadow: 0 1px 3px rgba(37, 99, 235, 0.06);
   --preview-accent: #2563EB;
   --preview-accent-glow: rgba(37, 99, 235, 0.45);

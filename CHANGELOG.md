@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Use `#EFF6FF` fills and `#DBEAFE` borders for light-blue user messages, selected sidebar items, and the Settings preview. Running graph elements share the fill and keep a stronger border.
+
 ## [2.1.8] - 2026-12-07
 
 ### Changed

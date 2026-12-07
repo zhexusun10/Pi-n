@@ -1026,7 +1026,6 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     assert.equal(blueStyles.attr, "blue");
     assert.equal(blueStyles.wsBg, bluePreview.bubbleBg);
     assert.equal(blueStyles.sendBg, bluePreview.sendBg);
-    assert.equal(bluePreview.bubbleBg, "rgb(242, 248, 255)");
 
     // Open the conversation and verify that the user bubble, chosen sidebar card, Latest button and running tool card match Blue.
     const runCard = page.locator('.run-item[data-run-id="accent-run"]');
@@ -1041,14 +1040,15 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
         && runningTool.getAnimations().length === 0;
     }, bluePreview.bubbleBg);
     const blueConv = await page.evaluate(() => {
-      const bubble = document.querySelector(".chat-bubble-user");
+      const bubble = getComputedStyle(document.querySelector(".chat-bubble-user"));
       const chosen = document.querySelector(".run-item.chosen");
       const latest = document.querySelector(".scroll-to-bottom-btn");
       const runningTool = document.querySelector(".tool-call-card.running");
       const runningStatus = document.querySelector(".tool-status.running");
       return {
         attr: document.documentElement.dataset.accentColor,
-        bubbleBg: bubble ? getComputedStyle(bubble).backgroundColor : null,
+        bubbleBg: bubble.backgroundColor,
+        bubbleBorder: bubble.borderTopColor,
         chosenBg: chosen ? getComputedStyle(chosen).backgroundColor : null,
         latestBg: latest ? getComputedStyle(latest).backgroundColor : null,
         runningToolBorder: runningTool ? getComputedStyle(runningTool).borderTopColor : null,
@@ -1057,8 +1057,9 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       };
     });
     assert.equal(blueConv.attr, "blue");
-    assert.equal(blueConv.bubbleBg, "rgb(242, 248, 255)");
-    assert.equal(blueConv.chosenBg, "rgb(242, 248, 255)");
+    assert.equal(blueConv.bubbleBg, bluePreview.bubbleBg);
+    assert.equal(blueConv.bubbleBorder, bluePreview.bubbleBorder);
+    assert.equal(blueConv.chosenBg, bluePreview.bubbleBg);
     assert.equal(blueConv.latestBg, "rgb(37, 99, 235)");
     assert.equal(blueConv.runningToolBorder, "rgba(59, 130, 246, 0.42)");
     assert.equal(blueConv.runningToolShadow, "rgba(59, 130, 246, 0.09) 0px 0px 14px 0px, rgba(59, 130, 246, 0.11) 0px 1px 0px 0px inset");
