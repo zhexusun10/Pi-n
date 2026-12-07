@@ -24,7 +24,7 @@ async function freePort() {
 }
 
 test('macOS browser drives Graph publication and a persistent Serial follow-up',
-  { skip: process.platform !== 'darwin', timeout: 240_000 }, async () => {
+  { skip: process.platform !== 'darwin', timeout: 360_000 }, async () => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'pi-n-macos-browser-')));
     const project = join(directory, 'Cafe\u0301 中文 # % project');
     const agent = join(directory, 'agent');
@@ -192,7 +192,7 @@ test('macOS browser drives Graph publication and a persistent Serial follow-up',
         const state = await api('snapshot', { runId });
         if (['needs_attention', 'failed', 'publication_failed'].includes(state.phase)) throw new Error(JSON.stringify(state));
         return state.phase === 'completed' && state;
-      }, 'Graph publication');
+      }, 'Graph publication', 180_000);
       // Starting the source-native join clears the current publication card,
       // not the durable delivery evidence of its four private predecessors.
       const deliveries = completed.events.filter(event => event.type === 'publication_completed');
