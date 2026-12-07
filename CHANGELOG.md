@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.9] - 2026-12-07
+
 ### Changed
 
 - Use `#EFF6FF` fills and `#DBEAFE` borders for light-blue user messages, selected sidebar items, and the Settings preview. Running graph elements share the fill and keep a stronger border.
@@ -1727,7 +1729,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.8...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.9...HEAD
+[2.1.9]: https://github.com/zhexusun10/pi-n/compare/v2.1.8...v2.1.9
 [2.1.8]: https://github.com/zhexusun10/pi-n/compare/v2.1.7...v2.1.8
 [2.1.7]: https://github.com/zhexusun10/pi-n/compare/v2.1.6...v2.1.7
 [2.1.6]: https://github.com/zhexusun10/pi-n/compare/v2.1.5...v2.1.6
