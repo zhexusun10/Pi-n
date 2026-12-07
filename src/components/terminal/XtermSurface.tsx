@@ -1,8 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { Terminal as XtermTerminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import { isMacosPlatform, isWindowsTauriDesktop } from "../../services/apiBase";
-import { copyTextToClipboard } from "../../services/externalLink";
+import { copyTextToClipboard, openExternalUrl, resolveExternalHttpUrl } from "../../services/externalLink";
 import "@xterm/xterm/css/xterm.css";
 
 interface XtermSurfaceProps {
@@ -116,13 +117,20 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
     const host = hostRef.current;
     if (!host) return;
 
+    const isMacos = isMacosPlatform();
+    const activateLink = (event: MouseEvent, url: string) => {
+      const openModifier = isMacos ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (event.button !== 0 || !openModifier || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      void openExternalUrl(url);
+    };
     const term = new XtermTerminal({
       cursorBlink: true,
       cursorStyle: "bar",
       // Integer fontSize with lineHeight: 1.0 keeps half-block logos (such as Pi's)
       // aligned across rows in the lightweight native DOM renderer without WebGL
       // flicker or variable-font layout overhead.
-      fontFamily: isMacosPlatform() ? MACOS_TERMINAL_FONT_FAMILY : BASE_TERMINAL_FONT_FAMILY,
+      fontFamily: isMacos ? MACOS_TERMINAL_FONT_FAMILY : BASE_TERMINAL_FONT_FAMILY,
       fontSize: 13,
       lineHeight: 1.0,
       letterSpacing: 0,
@@ -134,6 +142,7 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
+    term.loadAddon(new WebLinksAddon(activateLink));
     term.open(host);
 
     terminalRef.current = term;
@@ -143,6 +152,16 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       const key = event.key.toLowerCase();
+      // Keep the shell's Ctrl+K binding unless exactly one URL is selected.
+      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && key === "k") {
+        const selection = term.getSelection().trim();
+        const url = /^https?:\/\/[^\s]+$/i.test(selection) ? resolveExternalHttpUrl(selection) : null;
+        if (url) {
+          event.preventDefault();
+          if (!event.repeat) void openExternalUrl(url);
+          return false;
+        }
+      }
       // Cmd+K (macOS) clears scrollback cleanly.
       if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && key === "k") {
         term.clear();

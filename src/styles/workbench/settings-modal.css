@@ -402,7 +402,7 @@
   background: var(--bg-canvas);
 }
 
-.settings-modal-footer {
+.modal .settings-modal-footer {
   display: flex;
   align-items: center;
   justify-content: flex-end;

@@ -122,7 +122,7 @@
   }
 
   .modal.settings-modal > .settings-modal-header,
-  .settings-modal-footer {
+  .modal .settings-modal-footer {
     padding: 12px 16px;
   }
 

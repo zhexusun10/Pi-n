@@ -198,7 +198,7 @@ async function setupDesktopPage({ platform = "macos", tauriMode = true, reducedM
             ptyBackend,
           };
         }
-        if (cmd === "terminal_write" || cmd === "terminal_resize" || cmd === "terminal_kill") {
+        if (cmd === "terminal_write" || cmd === "terminal_resize" || cmd === "terminal_kill" || cmd === "open_external_url") {
           terminalCalls.push({ cmd, args });
           return null;
         }
@@ -377,6 +377,59 @@ test("browser terminal uses HTTP for creation, output, input, resize and close",
     await context.close();
   }
 });
+
+for (const { mode, platform, tauriMode, modifier } of [
+  { mode: "browser", platform: "windows", tauriMode: false, modifier: "Control" },
+  { mode: "desktop", platform: "macos", tauriMode: true, modifier: "Meta" },
+]) {
+  test(`${mode} terminal opens loopback links on modified click and Ctrl+K`, async () => {
+    const { context, page, webSessions } = await setupDesktopPage({ platform, tauriMode });
+    try {
+      await page.evaluate(() => {
+        window.__terminalOpenedUrls = [];
+        window.open = (url) => { window.__terminalOpenedUrls.push(url); return null; };
+      });
+      const openedUrls = () => page.evaluate((desktop) => desktop
+        ? window.__terminalTest.calls.filter(c => c.cmd === "open_external_url").map(c => c.args.url)
+        : window.__terminalOpenedUrls, tauriMode);
+
+      await page.getByTestId("composer-terminal-toggle").click();
+      await waitForTerminalText(page, "welcome:");
+      const url = "http://127.0.0.1:1420/";
+      const data = Buffer.from(`\r\n${url}\r\n$ `).toString("base64");
+      if (tauriMode) {
+        await page.evaluate(data => window.__terminalTest.emit("pi-n://terminal-output", { sessionId: "pty-1", data }), data);
+      } else {
+        webSessions.get("web-pty-1").chunks.push(data);
+      }
+
+      const row = page.locator(".xterm-rows > div").filter({ hasText: url });
+      const { x, y, width, height } = await row.boundingBox({ timeout: 3_000 });
+      const midY = y + height / 2;
+      await page.mouse.click(x + 12, midY);
+      assert.deepEqual(await openedUrls(), [], "plain click must not open the URL");
+      await page.keyboard.down(modifier);
+      await page.mouse.click(x + 12, midY);
+      await page.keyboard.up(modifier);
+      assert.deepEqual(await openedUrls(), [url]);
+
+      await page.mouse.move(x + 1, midY);
+      await page.mouse.down();
+      await page.mouse.move(x + width / 2, midY, { steps: 6 });
+      await page.mouse.up();
+      await page.keyboard.press("Control+k");
+      assert.deepEqual(await openedUrls(), [url, url]);
+
+      if (tauriMode) {
+        await page.mouse.click(x + width / 2, midY);
+        await page.keyboard.press("Control+k");
+        await page.waitForFunction(() => window.__terminalTest.calls.some(c =>
+          c.cmd === "terminal_write" && c.args.data === "\x0b"), null, { timeout: 3_000 });
+        assert.deepEqual(await openedUrls(), [url, url], "unselected Ctrl+K must reach the shell");
+      }
+    } finally { await context.close(); }
+  });
+}
 
 test("desktop terminal recovers when registering an exit listener fails", { timeout: 15_000 }, async () => {
   const { context, page, pageErrors } = await setupDesktopPage({ platform: "windows", failExitListener: true });

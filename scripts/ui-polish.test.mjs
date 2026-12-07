@@ -159,6 +159,8 @@ for (const language of ["en", "zh-CN"]) {
         assert.equal(await sections.evaluate(element => element.scrollWidth <= element.clientWidth), true, `settings do not overflow horizontally at ${width}px`);
         const footer = await page.locator(".settings-modal-footer").boundingBox();
         assert.ok(footer.x >= 0 && footer.x + footer.width <= width && footer.y + footer.height <= height, "dialog actions stay on screen");
+        const contentBottom = await sections.evaluate(element => element.getBoundingClientRect().bottom);
+        assert.ok(Math.abs(footer.y - contentBottom) < 1, `settings content meets the footer divider at ${width}px`);
         await sections.evaluate(element => { element.scrollTop = element.scrollHeight; });
         assert.ok(await sections.evaluate(element => element.scrollTop > 0), "all settings remain reachable");
       }

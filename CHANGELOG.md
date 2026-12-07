@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Use `#EFF6FF` fills and `#DBEAFE` borders for light-blue user messages, selected sidebar items, and the Settings preview. Running graph elements share the fill and keep a stronger border.
+- Lighten the shared surface background from `#FAFAFA` to `#FCFCFC`.
+- Align the top edge of the first user message bubble with the sidebar collapse button by setting the conversation scroll container's top padding to `24px`.
+
+### Fixed
+
+- Open HTTP(S) links in workspace terminal output, including local development URLs, with Ctrl/Command-click or by selecting the URL and pressing Ctrl+K.
+- Remove the white gap above the Settings dialog’s footer divider.
 
 ## [2.1.8] - 2026-12-07
 

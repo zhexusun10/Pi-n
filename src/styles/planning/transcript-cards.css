@@ -39,7 +39,7 @@
   width: 100%;
   overscroll-behavior-y: contain;
   overflow-anchor: none;
-  padding: 20px 18px calc(var(--composer-height, 100px) + 16px);
+  padding: 24px 18px calc(var(--composer-height, 100px) + 16px);
 }
 
 .conversation-pane .chat-messages-stream,

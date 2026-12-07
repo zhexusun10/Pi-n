@@ -8,7 +8,7 @@
   --bg-canvas: #FFFFFF;
 
   /* 容器与表面 */
-  --bg-surface: #FAFAFA;
+  --bg-surface: #FCFCFC;
   --bg-surface-hover: #F0F0F2;
   --sidebar-hover-bg: var(--bg-surface-hover);
   --code-chip-rgb: 15 23 42;

@@ -52,7 +52,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-surface, #FAFAFA);
+  background: var(--bg-surface, #FCFCFC);
   overflow: hidden;
 }
 
@@ -71,7 +71,7 @@
 .markdown-content .markdown-image-stack-frame img[data-workspace-path]:not([src]),
 .markdown-content .markdown-image-stack-frame img[data-workspace-path][aria-busy="true"] {
   min-height: 0;
-  background: var(--bg-surface, #FAFAFA);
+  background: var(--bg-surface, #FCFCFC);
   color: transparent;
   opacity: 0;
 }
