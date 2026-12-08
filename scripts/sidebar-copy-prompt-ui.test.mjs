@@ -106,6 +106,33 @@ test("the sidebar always opens expanded, even with a stale collapsed preference"
   } finally { await context.close(); }
 });
 
+test("workspace and conversation list expansion states persist independently", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await openApp(async () => false);
+  try {
+    const workspaces = page.locator(".projects-list-disclosure");
+    const conversations = page.locator(".runs-list-disclosure");
+    await page.locator(".projects-label .sidebar-section-main").hover();
+    await page.getByRole("button", { name: "Collapse workspace list", exact: true }).click();
+    await page.locator(".runs-label .sidebar-section-main").hover();
+    await page.getByRole("button", { name: "Collapse conversation list", exact: true }).click();
+    assert.equal(await workspaces.evaluate(element => element.classList.contains("is-folded")), true);
+    assert.equal(await conversations.evaluate(element => element.classList.contains("is-folded")), true);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator('.run-item[data-run-id="a"]').waitFor({ state: "attached" });
+    assert.equal(await workspaces.evaluate(element => element.classList.contains("is-folded")), true);
+    assert.equal(await conversations.evaluate(element => element.classList.contains("is-folded")), true);
+
+    await page.locator(".projects-label .sidebar-section-main").hover();
+    await page.getByRole("button", { name: "Expand workspace list", exact: true }).click();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator('.run-item[data-run-id="a"]').waitFor({ state: "attached" });
+    assert.equal(await workspaces.evaluate(element => element.classList.contains("is-folded")), false);
+    assert.equal(await conversations.evaluate(element => element.classList.contains("is-folded")), true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("sidebar titles and composer multi-line CJK prose wrap cleanly", { timeout: 30_000 }, async () => {
   const prose = "检查有没有问题，主要是侧边栏中文标题应该在用完这行剩余空间后才换行";
   const url = "中https://example.com/a/very/long/path";

@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Remember the Sidebar's Workspace and Conversation list expanded/collapsed states across reloads, independently.
 - Widen the expanded sidebar range to `280px`–`330px` (up from `270px`–`320px`), reaching `330px` at `1440px+`.
 - Soften the blue accent's light-blue card fill and borders (`#F2F8FF`, `#E5F1FF`, `#CDE3FF`) across message bubbles, active sidebar items, running graph cards, and the Settings preview.
 - Make **Blue** the default accent color in Settings (listed before **Black**, while preserving any previously saved choice) and refresh the English and Chinese README demo screenshots with the updated UI.

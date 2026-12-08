@@ -490,10 +490,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   loadingRunId = null,
 }) => {
   // Wide launches start expanded; narrow windows start with the rail so the
-  // composer keeps its room. Collapsing remains session-local.
+  // composer keeps its room. Rail collapsing remains session-local.
   const [isCollapsed, setIsCollapsed] = useState(startsCollapsed);
-  const [projectsCollapsed, setProjectsCollapsed] = useState(false);
-  const [runsCollapsed, setRunsCollapsed] = useState(false);
+  const [projectsCollapsed, setProjectsCollapsed] = useState(() => readStorageString(STORAGE_KEYS.sidebarProjectsCollapsed) === "true");
+  const [runsCollapsed, setRunsCollapsed] = useState(() => readStorageString(STORAGE_KEYS.sidebarRunsCollapsed) === "true");
   const projectsListId = React.useId();
   const runsListId = React.useId();
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
@@ -599,6 +599,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   }
   const restoredProjectKeys = restoredKeysRef.current.projects;
   const restoredRunKeys = restoredKeysRef.current.runs;
+
+  React.useEffect(() => {
+    writeStorageString(STORAGE_KEYS.sidebarProjectsCollapsed, String(projectsCollapsed));
+  }, [projectsCollapsed]);
+  React.useEffect(() => {
+    writeStorageString(STORAGE_KEYS.sidebarRunsCollapsed, String(runsCollapsed));
+  }, [runsCollapsed]);
 
   const lastOpenedProjectSeqRef = React.useRef(openedProjectSeq);
   React.useEffect(() => {

@@ -10,6 +10,8 @@ export const STORAGE_KEYS = {
   archivedRuns: "pi_n_archived_runs",
   pinnedRuns: "pi_n_pinned_runs",
   lastPinColor: "pi_n_last_pin_color_v1",
+  sidebarProjectsCollapsed: "pi_n_sidebar_projects_collapsed_v1",
+  sidebarRunsCollapsed: "pi_n_sidebar_runs_collapsed_v1",
   runLabels: "pi_n_run_labels",
   runModes: "pi_n_run_modes",
   config: "pi_n_config",
