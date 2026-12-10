@@ -549,6 +549,7 @@ export const en: Record<string, string> = {
   "点击刷新分支状态": "Click to refresh branch status",
   "分支状态": "Branch status",
   "检查中…": "Checking…",
+  "检查远程更新": "Check for remote updates",
   "拉取中…": "Pulling…",
   "从 {0} 拉取到 {1}": "Pull from {0} into {1}",
   "无法读取工作区分支状态。": "Could not read the workspace branch status.",

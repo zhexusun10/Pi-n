@@ -596,6 +596,76 @@
   text-overflow: ellipsis;
 }
 
+/* Branch chip on the workspace card; fits in the existing 54px card height. */
+.proj-name-row strong { min-width: 0; flex: 1 1 auto; }
+.proj-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.proj-branch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.proj-branch-detail { flex-shrink: 0; }
+.proj-branch.behind { color: var(--brand-default); }
+
+/* Branch summary at the top of the active workspace card's menu. */
+.workspace-branch-menu-summary {
+  padding: 3px 7px 2px;
+  font-size: 12px;
+  /* Tall enough that overflow:hidden children do not clip descenders (g, p). */
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.workspace-branch-menu-status {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+.workspace-branch-menu-upstream {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* overflow clips at the padding box; pad it so descenders (g) are not cut. */
+  padding-block: 3px;
+  margin-block: -3px;
+}
+.workspace-branch-menu-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 1px;
+  color: var(--text-primary);
+}
+.workspace-branch-menu-title strong {
+  min-width: 0;
+  padding-block: 3px;
+  margin-block: -3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-branch-menu-title code {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.workspace-branch-menu-divider { margin: 1px 2px; }
+.workspace-branch-menu-summary ~ [aria-disabled="true"] { opacity: 0.6; cursor: wait; }
+.workspace-branch-error {
+  margin-top: 6px;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* 工作区右键上下文菜单 */
 .context-menu {
   position: fixed;
@@ -606,7 +676,7 @@
   -webkit-backdrop-filter: none;
   border: 1px solid var(--border-default, rgba(0, 0, 0, 0.12));
   border-radius: 10px;
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--floating-card-shadow);
   padding: 4px;
   display: flex;
   flex-direction: column;

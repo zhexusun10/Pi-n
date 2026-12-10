@@ -37,7 +37,6 @@ import {
 } from "../../hooks/useWorkbenchResizer";
 import { markUserTurnPresented } from "../../services/messageAnimations";
 import { useFileReviewPane } from "./workbench/useFileReviewPane";
-import { WorkspaceBranchStatus } from "../changes/WorkspaceBranchStatus";
 import { WorkspaceChangesTrigger } from "../changes/WorkspaceChangesPanel";
 import { useExecutionOverview } from "../../services/displayPreferences";
 import { useSerialConversation } from "./workbench/useSerialConversation";
@@ -902,11 +901,9 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
         : <ChevronsDownUp size={12} className="workspace-details-chevron" aria-hidden="true" />}
     </button>
   );
-  const repository = config.repository || repoInfo?.path;
   const footerSummaryActions = <>
     {changesTrigger}
     {collapseCardsTrigger}
-    {repository && <WorkspaceBranchStatus key={repository} repository={repository} />}
   </>;
 
   return (

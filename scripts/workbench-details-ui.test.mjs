@@ -562,50 +562,43 @@ test("working indicator and footer controls follow the message stream bottom ins
     await page.locator(".workspace-details > .working-indicator").waitFor();
     await page.waitForFunction(() => document.querySelector('[data-testid="workspace-changes-trigger"]')?.textContent?.includes("3 个文件变更"));
     await page.waitForTimeout(80);
-    const branch = page.locator('.workspace-changes-trigger + .workspace-cards-toggle-trigger + .workspace-branch-trigger');
-    await branch.waitFor();
-    assert.match(await branch.textContent(), /main· 已同步/);
-    // Hovering must not raise a native tooltip card; the menu opens on click only.
-    assert.equal(await branch.getAttribute('title'), null);
-    const menu = page.getByRole('menu', { name: '分支状态' });
+    // Branch status lives on the active workspace card, not in the footer.
+    assert.equal(await page.locator('.workspace-branch-trigger').count(), 0);
+    const card = page.locator('.project-workspace-item.active');
+    const chip = card.locator('.proj-branch');
+    await chip.waitFor();
+    assert.equal((await chip.textContent()).trim(), 'main');
+    assert.equal(await chip.getAttribute('title'), null);
+    const menu = page.getByRole('menu', { name: 'FixedFooter' });
     const pull = menu.getByRole('menuitem', { name: 'Pull', exact: true });
-    const fetchItem = menu.getByRole('menuitem', { name: '刷新', exact: true });
-    const syncedColor = await branch.evaluate(el => getComputedStyle(el).color);
-    assert.equal(await pull.count(), 0);
+    const fetchItem = menu.getByRole('menuitem', { name: '检查远程更新', exact: true });
+    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 54);
     branchStatus = { ...branchStatus, behind: 1 };
-    await branch.click();
-    // Opening the status menu must never touch the remote on its own.
+    await card.click({ button: 'right' });
+    await menu.getByRole('status').waitFor();
+    assert.equal(await pull.count(), 0);
+    // Opening the menu must never touch the remote on its own.
     assert.deepEqual(branchOperations, []);
     await fetchItem.click();
     await pull.waitFor();
     assert.deepEqual(branchOperations, ['fetch']);
-    assert.match(await branch.textContent(), /main· 1↓/);
-    // Pointer away: the colour is unchanged by status updates; hovering darkens it like the other footer controls.
-    await page.mouse.move(0, 0);
-    assert.equal(await branch.evaluate(el => getComputedStyle(el).color), syncedColor);
-    await branch.hover();
-    assert.notEqual(await branch.evaluate(el => getComputedStyle(el).color), syncedColor);
-    assert.equal(await branch.evaluate(el => getComputedStyle(el).columnGap), '4px');
-    await page.waitForFunction(() => {
-      const trigger = document.querySelector('.workspace-branch-trigger[aria-expanded="true"]');
-      const menu = document.querySelector('.workspace-branch-menu-summary')?.parentElement;
-      return trigger && menu && menu.getBoundingClientRect().bottom <= trigger.getBoundingClientRect().top;
-    });
-    assert.equal((await menu.boundingBox()).width, 140);
+    assert.match(await chip.textContent(), /main\s*1↓/);
+    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 54);
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
-    assert.ok(await branch.evaluate(el => document.activeElement === el));
-    await branch.click();
+    assert.ok(await card.evaluate(el => document.activeElement === el));
+    await card.click({ button: 'right' });
     await pull.click();
     await menu.getByRole('alert').waitFor();
     assert.match(await menu.getByRole('alert').textContent(), /Local changes/);
     await pull.click();
     await menu.waitFor({ state: 'detached' });
     assert.deepEqual(branchOperations, ['fetch', 'pull', 'pull']);
-    assert.match(await branch.textContent(), /main· 已同步/);
+    assert.equal((await chip.textContent()).trim(), 'main');
+    // Without live status (e.g. a plain folder) the card shows no chip.
     branchStatus = null;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await branch.waitFor({ state: 'detached' });
+    await chip.waitFor({ state: 'detached' });
     const shortLayout = await page.evaluate(() => {
       const scroll = document.querySelector(".initial-query-scroll");
       const stream = document.querySelector(".chat-messages-stream");

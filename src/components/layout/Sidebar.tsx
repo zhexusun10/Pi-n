@@ -13,6 +13,8 @@ import { workspacePathDisplay } from "./workspacePathDisplay";
 import { RunHoverPreview } from "./RunHoverPreview";
 import { ContextMenu, ContextMenuSubmenu, contextMenuAnchor, type ContextMenuAnchor } from "../ui/context-menu";
 import { PiBrandMark } from "../ui/PiBrandMark";
+import { branchAheadBehind, useWorkspaceBranchStatus } from "../../hooks/useWorkspaceBranchStatus";
+import { WorkspaceBranchMenuSection } from "./WorkspaceBranchMenuSection";
 
 export { normalizeWorkspacePath } from "../../services/workspaceConversations";
 
@@ -572,6 +574,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       .map(project => ({ project, key: workspaceKey(project.path) })),
     [projects, showArchivedProjects],
   );
+  // Only the active workspace is polled and shows a branch chip.
+  const branchRepository = visibleProjects.find(({ key }) => key === activeRepoKey)?.project.path ?? null;
+  const activeBranch = useWorkspaceBranchStatus(branchRepository);
   const visibleProjectKeys = React.useMemo(() => new Set(visibleProjects.map(({ key }) => key)), [visibleProjects]);
   const today = useTodayStart();
   const runGroups = React.useMemo(() => {
@@ -939,6 +944,19 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         <span className="proj-details">
           <span className="proj-name-row">
             <strong>{proj.name}</strong>
+            {(() => {
+              // Live status only: plain folders and stale cached names never show a chip.
+              const live = isActive ? activeBranch.status : null;
+              const name = live && (live.branch ?? live.commit);
+              if (!live || !name) return null;
+              const detail = branchAheadBehind(live);
+              return (
+                <span className={`proj-branch${live.behind ? " behind" : ""}`}>
+                  <span className="proj-branch-name">{name}</span>
+                  {detail && <span className="proj-branch-detail">{detail}</span>}
+                </span>
+              );
+            })()}
           </span>
           <small className="proj-path-text">{workspacePathDisplay(proj.path)}</small>
         </span>
@@ -1279,6 +1297,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           label={projectContextMenu.project.name}
           onClose={() => setProjectContextMenu(null)}
         >
+          {workspaceKey(projectContextMenu.project.path) === activeRepoKey && (
+            <WorkspaceBranchMenuSection
+              branch={activeBranch}
+              onSynced={(restoreFocus) => {
+                if (restoreFocus && projectContextMenu.trigger.isConnected) projectContextMenu.trigger.focus({ preventScroll: true });
+                setProjectContextMenu(null);
+              }}
+            />
+          )}
           <button
             type="button"
             role="menuitem"

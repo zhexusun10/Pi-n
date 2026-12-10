@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add a reproducible repository-instruction benchmark based on the conversation deletion and cleanup recovery regression.
 - Show the first prompt above an “Updated at” timestamp in a compact preview with a subtle, even shadow when hovering over a conversation in the sidebar.
-- Show the workspace branch and upstream sync status in gray beside the card toggle. Click a branch such as `main · 1↓` to open a 140px-wide status menu with a compact text-only heading, upstream, commit, refresh and Pull actions, and the same even shadow as the sidebar conversation preview. Opening the menu only shows the last polled status—clicking never runs Git automatically, so refreshing the remote takes an explicit 刷新 click.
+- Show the active Git workspace’s branch on its sidebar workspace card as a small chip (`main`, or `main ↑1 2↓` when ahead/behind, highlighted when behind upstream) without changing the card height; plain folders show none, and the chip no longer flickers when switching workspaces. Right-click the card to open a status menu with the upstream, commit, Pull and 检查远程更新 (fetch) actions. Opening the menu only shows the last polled status—it never runs Git automatically. All sidebar context menus now use the same even shadow as the conversation preview.
 - Show full execution graph cards at every zoom level, with dependency-chain highlighting, animated feedback routes, and a borderless status filter.
 - Support pasting images with `Ctrl+V` and removing existing or pasted images while inline-editing user messages, including image-only edits without changing text.
 
@@ -28,7 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Stop showing a native hover tooltip over the workbench Git branch status; its status card now appears only on click. Hovering darkens it to the primary text colour like the other footer controls, and the gap between the branch name and its status is 4px.
 - Hide the sidebar “Earlier” heading when there are no conversations from today or yesterday.
 - Hide the scrollbar in the composer model list (it still scrolls with the wheel and keyboard).
 - Remove the glow around the workbench jump-to-latest arrow button.
