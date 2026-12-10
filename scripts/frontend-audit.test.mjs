@@ -324,16 +324,26 @@ for (const [type, source] of [["thinking", "direct"], ["tool", "node"]]) {
           // Reload to reset presentation history before the first live presentation.
           await page.reload({ waitUntil: "domcontentloaded" });
           await page.waitForFunction(() => !!window.audit?.showCards);
-          await page.addStyleTag({ content: ".appear-active, .card-reveal.entering { animation-duration: 10s !important; }" });
-          await page.evaluate(() => window.audit.showCards());
+          await page.addStyleTag({ content: ".appear-active { animation-duration: 10s !important; }" });
+          await page.evaluate(() => {
+            window.audit.revealHeights = [];
+            window.audit.showCards();
+            const sample = () => {
+              const reveal = document.querySelector(".card-reveal");
+              if (reveal) window.audit.revealHeights.push(reveal.offsetHeight);
+              if (!reveal || reveal.classList.contains("entering")) requestAnimationFrame(sample);
+            };
+            requestAnimationFrame(sample);
+          });
           await card.waitFor({ state: "attached" });
           assert.equal(await pauseCardEntrance(card), reducedMotion === "no-preference",
             "StrictMode must not consume presentation before commit; reduced motion disables entrance");
           // The card takes its height over the entrance so the rows above are
           // pushed up instead of jumping; reduced motion reserves it at once.
-          assert.equal(await page.locator(".card-reveal").last().evaluate(reveal => reveal.getAnimations()
-            .some(animation => animation.animationName === "transcript-card-reveal")), reducedMotion === "no-preference",
-          "a presented card grows into its height unless motion is reduced");
+          await page.waitForFunction(() => window.audit.revealHeights.length && !document.querySelector(".card-reveal.entering"));
+          const heights = await page.evaluate(() => window.audit.revealHeights);
+          assert.equal(Math.min(...heights) < heights.at(-1), reducedMotion === "no-preference",
+            "a presented card grows into its height unless motion is reduced");
           assert.deepEqual(errors, []);
         } finally { await context.close(); }
       }
@@ -350,6 +360,8 @@ for (const [view, completion] of [["serial", "during"], ["node", "after"]]) {
         const samples = await scroller.evaluate(async (scroll, completion) => {
           scroll.scrollTop = scroll.scrollHeight;
           const id = "natural-entrance-tool";
+          const working = scroll.querySelector(".working-indicator-inner");
+          const workingTop = working.getBoundingClientRect().top;
           window.audit.appendToolEvents([{ type: "message_update",
             assistantMessageEvent: { type: "toolcall_start", contentIndex: 0, id } }]);
           const samples = [];
@@ -370,7 +382,8 @@ for (const [view, completion] of [["serial", "during"], ["node", "after"]]) {
                 // The row above the new card: its glide upward is the entrance.
                 const priorTop = row?.previousElementSibling?.getBoundingClientRect().top ?? null;
                 samples.push({ top: rect.top, layoutTop: rect.top - dy, height: card.offsetHeight,
-                  scrollTop: scroll.scrollTop, rowHeight: row.offsetHeight, priorTop });
+                  scrollTop: scroll.scrollTop, rowHeight: row.offsetHeight, priorTop,
+                  workingDrift: working.getBoundingClientRect().top - workingTop });
                 const progress = entrance?.effect.getComputedTiming().progress;
                 if (!executionStarted && (progress >= 0.2 || entrance?.playState === "finished")) {
                   executionStarted = true;
@@ -393,6 +406,8 @@ for (const [view, completion] of [["serial", "during"], ["node", "after"]]) {
         }, completion);
         assert.ok(samples.sawEntrance && samples.settled, "exercise a real, unpaused entrance and tool completion");
         const frames = samples.samples;
+        assert.ok(frames.every(frame => Math.abs(frame.workingDrift) <= 1),
+          `card growth displaced Working…: ${JSON.stringify(frames.map(frame => frame.workingDrift))}`);
         const steps = (values, compare) => values.every((value, index) => index === 0 || compare(value, values[index - 1]));
         const rises = (value, previous) => value <= previous + 1;
         const grows = (value, previous) => value >= previous - 1;

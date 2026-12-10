@@ -25,7 +25,7 @@ const positiveMs = (value?: string | number | null): number | undefined => {
 
 /** Wall time of one attempt, including workspace preparation and result sealing.
  * The Agent's process duration uses different boundaries and is not this clock. */
-export function calculateExecutionDurationMs(execution?: Execution | null, now = Date.now()): number | null {
+export function calculateExecutionDurationMs(execution?: Pick<Execution, "startedAt" | "completedAt"> | null, now = Date.now()): number | null {
   if (!execution?.startedAt) return null;
   return Math.max(0, (execution.completedAt ?? now) - execution.startedAt);
 }

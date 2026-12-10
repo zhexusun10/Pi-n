@@ -295,11 +295,16 @@
 
 .runs-label {
   margin-top: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 2px;
   flex-shrink: 0;
   transition:
     margin-top var(--sidebar-width-duration) var(--sidebar-anim-ease),
     margin-bottom var(--sidebar-width-duration) var(--sidebar-anim-ease);
+}
+
+.runs-label .sidebar-section-title {
+  /* Centering 16px in the 32px row leaves 8px, plus 2px below the row. */
+  line-height: 16px;
 }
 
 .runs-list {
@@ -403,11 +408,22 @@
   height: 7.5px;
 }
 
+.run-group-heading {
+  margin: 6px 0 2px;
+  padding-inline: 11px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.run-group-heading:first-child { margin-top: 0; }
+
 .run-item {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 0;
+  gap: 9px;
   width: min(var(--sidebar-content-width, 230px), 100%);
   min-width: 0;
   min-height: 40px;
@@ -507,10 +523,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 12px;
+  order: 1;
+  flex: 0 0 12px;
   height: 12px;
-  margin-right: 8px;
-  flex-shrink: 0;
 }
 
 .run-dot {
@@ -521,19 +536,23 @@
   transition: background-color 0.18s ease, box-shadow 0.18s ease;
 }
 
-.run-dot.run-pin-dot {
+.run-dot.run-pin-dot:not(.is-color-royal-blue.is-working) {
   width: 8px;
   height: 8px;
 }
 
-.run-dot.run-pin-dot.is-working {
+.run-dot.run-pin-dot.is-working:not(.is-color-royal-blue) {
   box-shadow: 0 0 6px var(--pin-glow, rgba(24, 24, 27, 0.35));
   animation: pin-pulse-glow 2s infinite ease-in-out;
 }
 
 .run-dot.running-pulse {
   background: var(--running-pulse-color);
-  box-shadow: 0 0 6px var(--running-pulse-glow);
+}
+
+.run-dot.running-pulse,
+.run-dot.run-pin-dot.is-color-royal-blue.is-working {
+  box-shadow: 0 0 6px var(--pin-glow, var(--running-pulse-glow));
   animation: pulse-glow 2s infinite ease-in-out;
 }
 
@@ -656,6 +675,7 @@
 }
 
 .sidebar-bottom {
+  border-top: 1px solid var(--border-subtle);
   margin-top: auto;
   padding-top: 10px;
   flex-shrink: 0;

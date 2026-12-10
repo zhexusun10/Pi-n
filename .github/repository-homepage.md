@@ -52,7 +52,6 @@ gh repo view zhexusun10/pi-n --json description,homepageUrl,repositoryTopics
 
 - [English product homepage](../README.md)
 - [Chinese product homepage](../README.zh-CN.md)
-- [Canonical documentation index](../docs/index.md)
 
 The English and Chinese README screenshots show the current Pi^n frontend across six views: the Home screen (default Tri-color grid, Direct / Compile controls, Auto hidden), the Direct collapsed-cards minimalist mode (`Collapse cards` active with single-line activity summary rows and `Expand cards`), Direct detailed card inspection paired with inline File Changes diffs and a `Compacted` context card, the docked workspace terminal with the Pi `/` slash-command palette, Settings → Global Pi extensions (highlighting all four bundled plugins), and a Compile mode multi-node execution graph with parallel lanes and a bounded feedback edge.
 

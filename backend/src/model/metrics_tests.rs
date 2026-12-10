@@ -23,6 +23,23 @@ fn execution_metrics_track_the_prompt_size_of_the_newest_turn() {
 }
 
 #[test]
+fn live_tool_names_follow_overlapping_calls() {
+    let mut execution = session_execution("live", "session-a", 0, 0, (0, 0));
+    for line in [
+        r#"{"type":"tool_execution_start","toolName":"read","toolCallId":"a"}"#,
+        r#"{"type":"tool_execution_start","toolName":"bash","toolCallId":"b"}"#,
+        r#"{"type":"tool_execution_end","toolCallId":"a","isError":true}"#,
+    ] {
+        append_live_output(&mut execution, &format!("{line}\n"));
+    }
+    let metrics = execution.metrics.as_ref().unwrap();
+    assert_eq!(metrics.active_tools.len(), 1);
+    assert_eq!(metrics.active_tools["b"], "bash");
+    append_live_output(&mut execution, "{\"type\":\"tool_execution_end\",\"toolCallId\":\"b\"}\n");
+    assert!(execution.metrics.unwrap().active_tools.is_empty());
+}
+
+#[test]
 fn live_output_updates_session_usage_before_the_terminal_event() {
     let mut state = Snapshot::default();
     let mut execution = session_execution("live", "session-a", 0, 0, (0, 0));

@@ -6,6 +6,20 @@
   row-gap: 0;
 }
 
+.workspace-branch-trigger {
+  min-width: 0;
+  max-width: min(100%, 32ch);
+}
+.workspace-branch-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.workspace-branch-detail { white-space: nowrap; }
+.workspace-details .workspace-branch-trigger[data-tone="info"] { color: color-mix(in srgb, var(--border-focus) 62%, var(--text-secondary)); }
+.workspace-details .workspace-branch-trigger[data-tone="warning"] { color: color-mix(in srgb, var(--status-warning-text) 70%, var(--text-secondary)); }
+.workspace-branch-trigger:focus-visible { outline: 2px solid var(--border-focus); }
+
 /* A pending summary keeps the same appearance as the ready trigger; only its
    interaction is disabled until the backend supplies an authoritative list. */
 .workspace-details .workspace-changes-trigger:disabled {

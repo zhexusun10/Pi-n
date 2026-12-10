@@ -51,7 +51,7 @@ pub(crate) use shadow_gc::{
     prune_shadow_unreachable_for_source_with_retention,
 };
 pub(crate) use snapshot::{
-    live_tree_scoped, recover_snapshot_readiness, snapshot_detached_planner_scoped,
+    commit_summary_record, live_tree_scoped, recover_snapshot_readiness, snapshot_detached_planner_scoped,
     snapshot_merger_scoped, snapshot_node_scoped, snapshot_repository_scoped,
     SNAPSHOT_COMMIT_MESSAGE,
 };

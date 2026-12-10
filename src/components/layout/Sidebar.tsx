@@ -10,6 +10,7 @@ import { useSidebarCardDrag } from "../../hooks/useSidebarCardDrag";
 import { normalizeWorkspacePath, workspaceKey } from "../../services/workspaceConversations";
 import { copyTextToClipboard } from "../../services/externalLink";
 import { workspacePathDisplay } from "./workspacePathDisplay";
+import { RunHoverPreview } from "./RunHoverPreview";
 import { ContextMenu, ContextMenuSubmenu, contextMenuAnchor, type ContextMenuAnchor } from "../ui/context-menu";
 import { PiBrandMark } from "../ui/PiBrandMark";
 
@@ -269,6 +270,23 @@ function useCardEntrance(
   }, [isPresent, ref]);
 }
 
+function localMidnight(date = new Date()) {
+  return date.setHours(0, 0, 0, 0);
+}
+
+function useTodayStart() {
+  const [today, setToday] = useState(localMidnight);
+  React.useEffect(() => {
+    const sync = () => setToday(localMidnight());
+    const nextDay = new Date(today);
+    nextDay.setDate(nextDay.getDate() + 1);
+    const timer = window.setTimeout(sync, Math.max(0, nextDay.getTime() - Date.now()));
+    window.addEventListener("focus", sync);
+    return () => { window.clearTimeout(timer); window.removeEventListener("focus", sync); };
+  }, [today]);
+  return today;
+}
+
 function renderRunTitle(label: string) {
   // Keep an adjoining URL with its preceding CJK character, not the whole clause.
   return label.split(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]https?:\/\/)/giu)
@@ -278,7 +296,7 @@ function renderRunTitle(label: string) {
 function pinColorLabel(color: PinDotColor): string {
   switch (color) {
     case "black": return t("黑色");
-    case "white": return t("白色");
+    case "royal-blue": return t("宝蓝色");
     case "coral": return t("珊瑚红");
     case "blue": return t("蓝色");
     case "yellow": return t("黄色");
@@ -353,30 +371,55 @@ const RunItem: React.FC<{
   selected: boolean;
   busy: boolean;
   menuOpen: boolean;
+  previewEnabled: boolean;
+  provisionalPrompt?: string;
   children: React.ReactNode;
-}> = ({ runId, index, reduceMotion, entranceMode, pinColor, className = "", onClick, onPointerDown, onContextMenu, selected, busy, menuOpen, children }) => {
+}> = ({ runId, index, reduceMotion, entranceMode, pinColor, className = "", onClick, onPointerDown, onContextMenu, selected, busy, menuOpen, previewEnabled, provisionalPrompt, children }) => {
   const ref = React.useRef<HTMLButtonElement | null>(null);
+  const previewId = React.useId();
+  const [previewAnchor, setPreviewAnchor] = useState<HTMLButtonElement | null>(null);
+  const closePreview = React.useCallback(() => setPreviewAnchor(null), []);
+  const isPresent = useIsPresent();
+  const showPreview = previewEnabled && isPresent && previewAnchor;
   useCardEntrance(ref, entranceMode, index, reduceMotion, 0);
   return (
-    <motion.button
-      ref={ref}
-      type="button"
-      aria-current={selected ? "true" : undefined}
-      aria-busy={busy}
-      aria-haspopup="menu"
-      aria-expanded={menuOpen}
-      data-run-id={runId}
-      data-pinned={pinColor ? "true" : undefined}
-      data-pin-color={pinColor}
-      className={`run-item ${className}`.trim()}
-      onClick={onClick}
-      onPointerDown={onPointerDown}
-      onContextMenu={onContextMenu}
-      onKeyDown={onContextMenu}
-      {...cardMotion(reduceMotion)}
-    >
-      {children}
-    </motion.button>
+    <>
+      <motion.button
+        ref={ref}
+        type="button"
+        aria-current={selected ? "true" : undefined}
+        aria-busy={busy}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        aria-describedby={showPreview ? previewId : undefined}
+        data-run-id={runId}
+        data-pinned={pinColor ? "true" : undefined}
+        data-pin-color={pinColor}
+        className={`run-item ${className}`.trim()}
+        onClick={onClick}
+        onPointerEnter={event => {
+          if (previewEnabled && event.pointerType !== "touch" && event.buttons === 0) setPreviewAnchor(event.currentTarget);
+        }}
+        onPointerLeave={closePreview}
+        onFocus={event => {
+          if (previewEnabled && event.currentTarget.matches(":focus-visible")) setPreviewAnchor(event.currentTarget);
+        }}
+        onBlur={closePreview}
+        onPointerDown={event => {
+          closePreview();
+          onPointerDown(event);
+        }}
+        onContextMenu={onContextMenu}
+        onKeyDown={onContextMenu}
+        {...cardMotion(reduceMotion)}
+      >
+        {children}
+      </motion.button>
+      {showPreview && (
+        <RunHoverPreview key={runId} id={previewId} runId={runId} anchor={previewAnchor}
+          provisionalPrompt={provisionalPrompt} onDismiss={closePreview} />
+      )}
+    </>
   );
 };
 
@@ -409,6 +452,7 @@ interface SidebarProps {
   onOpenSettings: () => void;
   hasUpdateAvailable?: boolean;
   runLabels?: Record<string, string>;
+  runUpdatedAt?: Record<string, number>;
   runCardKeys?: Record<string, string>;
   initialRunIds?: readonly string[];
   isReady?: boolean;
@@ -483,6 +527,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onOpenSettings,
   hasUpdateAvailable = false,
   runLabels = {},
+  runUpdatedAt = {},
   runCardKeys = {},
   initialRunIds = [],
   isReady = true,
@@ -528,19 +573,27 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     [projects, showArchivedProjects],
   );
   const visibleProjectKeys = React.useMemo(() => new Set(visibleProjects.map(({ key }) => key)), [visibleProjects]);
-  const visibleRuns = React.useMemo(
-    () => runs.filter((id) => Boolean(archivedRunIds?.has(id)) === showArchivedRuns),
-    [runs, archivedRunIds, showArchivedRuns],
-  );
-  const pinnedVisibleCount = React.useMemo(() => {
-    if (showArchivedRuns) return 0;
-    let count = 0;
-    for (const id of visibleRuns) {
-      if (pinnedRuns[id]) count += 1;
-      else break;
+  const today = useTodayStart();
+  const runGroups = React.useMemo(() => {
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const buckets: Record<string, string[]> = { "置顶": [], "今天": [], "昨天": [], "更早": [] };
+    for (const id of runs) {
+      if (Boolean(archivedRunIds?.has(id)) !== showArchivedRuns) continue;
+      const key = runCardKeys[id] ?? id;
+      const updated = runUpdatedAt[id] ?? (key.startsWith("pending-") ? Number(key.slice(8)) : 0);
+      const label = !showArchivedRuns && pinnedRuns[id] ? "置顶"
+        : updated >= today ? "今天" : updated >= yesterday.getTime() ? "昨天" : "更早";
+      buckets[label].push(id);
     }
-    return count;
-  }, [pinnedRuns, showArchivedRuns, visibleRuns]);
+    let start = 0;
+    return Object.entries(buckets).filter(([, ids]) => ids.length).map(([label, ids]) => {
+      const group = { label, ids, start };
+      start += ids.length;
+      return group;
+    });
+  }, [runs, archivedRunIds, showArchivedRuns, pinnedRuns, runCardKeys, runUpdatedAt, today]);
+  const visibleRuns = React.useMemo(() => runGroups.flatMap(group => group.ids), [runGroups]);
 
   const skipNextRunReorderAnimRef = React.useRef(false);
 
@@ -568,8 +621,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       setRunContextMenu(null);
     },
     onCommit: (fromIndex, toIndex) => {
+      const group = runGroups.find(({ start, ids }) => fromIndex >= start && fromIndex < start + ids.length);
+      if (!group) return;
       skipNextRunReorderAnimRef.current = true;
-      onReorderRuns?.(visibleRuns, fromIndex, toIndex);
+      onReorderRuns?.(group.ids, fromIndex - group.start, toIndex - group.start);
     },
   });
 
@@ -895,7 +950,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const isWorkspaceSwitch = prevRunsState.activeRepo !== activeRepoKey;
   const fadeWorkspaceSwitch = isWorkspaceSwitch && prevRunsState.wasReady && visibleRuns.length > 0;
   const isRunViewSwitch = prevRunsState.showArchived !== showArchivedRuns;
-  const runCards = visibleRuns.map((id, index) => {
+  const renderRun = (id: string, index: number, dragBounds: { minIndex: number; maxIndex: number }) => {
     const cardKey = runCardKeys[id] ?? id;
     const isRestored = restoredRunKeys.has(cardKey);
     const isNewRun = isReady && !isWorkspaceSwitch && !isRunViewSwitch && !isRestored &&
@@ -917,11 +972,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     if (labelText) {
       displayLabel = formatManagedAttachmentDisplayLabel(labelText);
     }
-    const dragBounds = showArchivedRuns
-      ? { minIndex: 0, maxIndex: visibleRuns.length - 1 }
-      : (pinColor
-        ? { minIndex: 0, maxIndex: Math.max(0, pinnedVisibleCount - 1) }
-        : { minIndex: pinnedVisibleCount, maxIndex: visibleRuns.length - 1 });
     return (
       <RunItem
         // A provisional card keeps its key when the durable Run ID arrives so
@@ -941,6 +991,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         selected={isChosen}
         busy={isLoadingThisRun}
         menuOpen={runContextMenu?.runId === id}
+        previewEnabled={!isCollapsed && !runsCollapsed && !runContextMenu && !projectContextMenu}
+        provisionalPrompt={id.startsWith("pending-") ? labelText : undefined}
         onContextMenu={(e) => {
           const anchor = contextMenuAnchor(e);
           if (!anchor) return;
@@ -983,6 +1035,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         </span>
       </RunItem>
     );
+  };
+  const runCards = runGroups.flatMap(({ label, ids, start }) => {
+    const bounds = { minIndex: start, maxIndex: start + ids.length - 1 };
+    return [
+      <h3 key={`group:${label}`} className="run-group-heading">{t(label)}</h3>,
+      ...ids.map((id, i) => renderRun(id, start + i, bounds)),
+    ];
   });
 
   const projectsViewDirection = showArchivedProjects ? 1 : -1;

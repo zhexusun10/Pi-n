@@ -150,12 +150,28 @@ data: ${JSON.stringify({ runId: running.runId })}
     return route.fulfill({ json: { result } });
   });
   try {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await context.addInitScript(() => localStorage.setItem("pi_n_execution_overview_v1", "1"));
     await page.goto(ui.origin, { waitUntil: "networkidle" });
     await page.locator('[data-run-id="stalled-run"]').click();
     await page.locator(".pane-bottom-chat").first().waitFor();
     const input = page.locator(".pane-bottom-chat textarea");
-    await input.fill("APPEND_DURING_RUN"); await input.press("Enter");
+    await input.fill("APPEND_DURING_RUN");
+    await page.getByText("Old planner turn", { exact: true }).waitFor();
+    await page.evaluate(() => {
+      window.workingTops = [];
+      const sample = () => {
+        const inner = document.querySelector(".working-indicator-inner");
+        if (inner) window.workingTops.push(inner.getBoundingClientRect().top);
+        if (!inner || getComputedStyle(inner).opacity !== "1") requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+    await input.press("Enter");
+    await page.waitForFunction(() => window.workingTops.length > 0 &&
+      getComputedStyle(document.querySelector(".working-indicator-inner")).opacity === "1");
+    const tops = await page.evaluate(() => window.workingTops);
+    assert.ok(Math.max(...tops) - Math.min(...tops) <= 1, `Working slid on Planner follow-up entry: ${tops}`);
     await page.locator('.chat-bubble-user', { hasText: "APPEND_DURING_RUN" }).waitFor();
     for (let i = 0; !streamed && i < 100; i++) await page.waitForTimeout(20);
     assert.ok(streamed, "the stalled Planner turn started");

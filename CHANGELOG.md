@@ -9,11 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Show the first prompt above a “Created at” timestamp in a compact, shadow-free preview when hovering over a conversation in the sidebar.
+- Show the workspace branch and upstream sync status to the right of the card toggle, with a commit tooltip and click-to-refresh.
+- Add semantic zoom, dependency-chain highlighting, animated feedback routes, status filters, and optional active-node following to the execution graph.
 - Support pasting images with `Ctrl+V` and removing existing or pasted images while inline-editing user messages, including image-only edits without changing text.
 
 ### Changed
 
+- Upgrade bundled Pi and its extension peers to `1.9.0`, including the refreshed model catalog and updated Codemode discovery and MCP tool handling. If a saved model such as `opencode-go/hy4-preview` or `qwen-token-plan/kimi-k2.5` is missing from the catalog, pick a replacement in Model settings.
+- Group sidebar conversations by pin and last activity, use a consistent 10px gap above group headings, keep drag reordering within each group, align their status dots with the header controls and reserve title space only while a dot is displayed, reveal list scrollbars on hover, and separate Settings from the list. The jump-to-latest shortcut is now a circular arrow button.
+- Replace the white sidebar pin option with Royal Blue, using the blue theme’s accent color and running pulse.
 - Keep the Windows 11 titlebar bright while preserving wallpaper tinting by forcing light DWM mode (`theme: "Light"` / `DWMWA_USE_IMMERSIVE_DARK_MODE = 0`), switching the native backdrop to Mica Alt (`DWMSBT_TABBEDWINDOW`), and raising the titlebar canvas veil to `68%`.
+
+### Fixed
+
+- Keep `Working…` steady in a bottom-following conversation while incoming tool and reasoning cards grow into view.
 
 ## [2.1.9] - 2026-12-07
 
@@ -33,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Remember the Sidebar's Workspace and Conversation list expanded/collapsed states across reloads, independently.
+- Enforce repository architecture, boundary, secret-hygiene, version-sync, UI, link, and Planner warning-suppression contracts via `scripts/repo-contracts.test.mjs` and CI (`npm run api:check`), and prune 485 KB of unreferenced agent-facing/architecture Markdown prose down to minimal root `AGENTS.md` after a blinded 18-replicate ablation study.
+- Show the **当前对话** badge in the Model configuration settings in primary (black) text instead of blue.
 - Widen the expanded sidebar range to `280px`–`330px` (up from `270px`–`320px`), reaching `330px` at `1440px+`.
 - Soften the blue accent's light-blue card fill and borders (`#F2F8FF`, `#E5F1FF`, `#CDE3FF`) across message bubbles, active sidebar items, running graph cards, and the Settings preview.
 - Make **Blue** the default accent color in Settings (listed before **Black**, while preserving any previously saved choice) and refresh the English and Chinese README demo screenshots with the updated UI.
@@ -40,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep `Working…` from bouncing vertically when an ordinary follow-up starts or finishes in Direct, Planner, and node conversations.
 - Expand the right-side scroll-container bleed while dragging sidebar workspace and conversation cards so the lifted card's drop shadow renders symmetrically on the right edge (including when the list has a vertical scrollbar).
 
 ## [2.1.7] - 2026-12-06

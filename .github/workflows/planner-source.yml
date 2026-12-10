@@ -87,6 +87,9 @@ jobs:
       - name: Type-check the frontend
         if: runner.os == 'Linux'
         run: npm run check
+      - name: Verify Rust-to-TypeScript API wire contract alignment
+        if: runner.os == 'Linux'
+        run: npm run api:check
       - name: Verify frontend state, i18n and transcript contracts
         if: runner.os == 'Linux'
         run: npm run test:frontend

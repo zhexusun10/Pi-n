@@ -34,7 +34,10 @@
   --pi-blue: #4D9ABF;
   --pi-yellow: #F1BE58;
   --pi-ink: #262B34;
-  --brand-default: #2563EB;
+  --blue-accent-rgb: 37 99 235;
+  --blue-accent-color: rgb(var(--blue-accent-rgb));
+  --blue-accent-pulse-glow: rgb(var(--blue-accent-rgb) / 0.4);
+  --brand-default: var(--blue-accent-color);
   --brand-hover: #1D4ED8;
   --brand-active: #1E40AF;
   --brand-subtle: #F2F8FF;
@@ -43,8 +46,8 @@
   --brand-tint-strong: rgba(37, 99, 235, 0.14);
   --brand-shadow-sm: rgba(37, 99, 235, 0.2);
   --brand-ring: rgba(37, 99, 235, 0.12);
-  --accent: #2563EB;
-  --accent-color: #2563EB;
+  --accent: var(--blue-accent-color);
+  --accent-color: var(--blue-accent-color);
 
   /* 黑色重点色与设置预览共用的中性色 */
   --black-accent-rgb: 24 24 24;
@@ -126,7 +129,7 @@
   --composer-banner-border: rgba(59, 130, 246, 0.25);
   --composer-banner-shadow: 0 1px 4px rgba(59, 130, 246, 0.08);
   --running-pulse-color: var(--brand-default);
-  --running-pulse-glow: rgba(37, 99, 235, 0.4);
+  --running-pulse-glow: var(--blue-accent-pulse-glow);
   --running-card-rgb: 59 130 246;
   --running-status-color: #3B82F6;
   --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) var(--brand-subtle), 0 4px 12px rgba(37, 99, 235, 0.1);

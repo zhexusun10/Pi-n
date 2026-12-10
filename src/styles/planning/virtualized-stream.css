@@ -273,14 +273,14 @@
   right: 32px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  font-size: 12px;
-  font-weight: 500;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   background: var(--composer-accent);
   color: var(--text-inverse);
   border: none;
-  border-radius: 16px;
+  border-radius: 50%;
   cursor: pointer;
   box-shadow: 0 0 10px rgba(0, 0, 0, 0.18);
   transition: transform 0.15s ease, opacity 0.15s ease, visibility 0.15s ease, background-color 0.15s ease;
@@ -313,7 +313,7 @@
 }
 
 .conversation-pane.full-width .scroll-to-bottom-btn {
-  left: min(calc(100% - 70px), calc(50% + 430px + 14px));
+  left: min(calc(100% - 54px), calc(50% + 430px + 14px));
   right: auto;
 }
 

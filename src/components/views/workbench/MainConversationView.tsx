@@ -421,7 +421,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
               onToggle={toggleDetailsPanel}
               label={t("会话信息")}
               showWorking={isMainViewWorking}
-              revealWorkingInPlace={Boolean(latestFollowUp)}
+              workingInPlace={Boolean(latestFollowUp)}
               holdWorkingForReply={holdWorkingForReply}
               compacting={isMainViewWorking && !!serialExecution?.id && !!compactingAttempts[serialExecution.id]}
               workingLabel={nodeCompletionStatusText(activity, serialNode?.id) ?? publicationWorkingLabel}
@@ -627,6 +627,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
             onToggle={toggleDetailsPanel}
             label={t("规划会话信息")}
             showWorking={isMainViewWorking}
+            workingInPlace={plannerStream.isContinuation && plannerStream.runId === state.runId}
             compacting={isMainViewCompacting}
             workingLabel={publicationWorkingLabel}
             summaryAction={footerSummaryActions}
@@ -665,10 +666,11 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
       ref={scrollBottomBtnRef}
       type="button"
       className="scroll-to-bottom-btn"
+      aria-label={t("跳到最新消息")}
+      title={t("跳到最新消息")}
       onClick={scrollToBottom}
     >
-      <ArrowDown size={14} />
-      <span>{t("最新")}</span>
+      <ArrowDown size={16} aria-hidden="true" />
     </button>
     <motion.div
       className="pane-bottom-chat"

@@ -1,18 +1,30 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { getViewportForBounds, type Edge, type Node, type ReactFlowInstance } from "@xyflow/react";
-import { graphFitOptions, runningViewportForGraph } from "../lib/graphFit";
+import { type Edge, type Node, type ReactFlowInstance } from "@xyflow/react";
+import { overviewViewport, runningViewportForGraph } from "../lib/graphFit";
 
 const LAYOUT_SETTLE_MS = 80;
 
 /** Keep the measured, currently rendered layout centered throughout a topology change. */
 export function useGraphViewport(runKey: string, visible: boolean, nodes: Node[], edges: Edge[], planning: boolean,
-  canvasRef: RefObject<HTMLDivElement | null>) {
+  canvasRef: RefObject<HTMLDivElement | null>, followId?: string) {
   const [flow, setFlow] = useState<{ instance: ReactFlowInstance; key: string } | null>(null);
   const [readyKey, setReadyKey] = useState("");
   const ready = visible && readyKey === runKey && flow?.key === runKey;
   const targets = useRef(nodes);
   targets.current = nodes;
   const activeKey = useRef(runKey);
+  const followed = useRef(followId);
+  followed.current = followId;
+  const centerFollowed = useCallback((instance: ReactFlowInstance) => {
+    const node = followed.current && instance.getInternalNode(followed.current);
+    if (!node || !node.measured.width || !node.measured.height) return false;
+    const bounds = instance.getNodesBounds([node]);
+    void instance.setCenter(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, { zoom: instance.getZoom() });
+    return true;
+  }, []);
+  useLayoutEffect(() => {
+    if (ready && followId && flow) centerFollowed(flow.instance);
+  }, [ready, flow, followId, centerFollowed]);
   const synchronizeRef = useRef<(() => void) | null>(null);
   const manualFitRef = useRef<(() => void) | null>(null);
   const synchronize = useCallback(() => synchronizeRef.current?.(), []);
@@ -72,10 +84,11 @@ export function useGraphViewport(runKey: string, visible: boolean, nodes: Node[]
       // Recenter in the same animation, rather than waiting and then panning a
       // second time. The first measured node can be revealed immediately.
       const bounds = instance.getNodesBounds(rendered);
-      const viewport = (preferRunning && runningViewportForGraph(instance, canvas.clientWidth, canvas.clientHeight)) ||
-        getViewportForBounds(bounds, canvas.clientWidth, canvas.clientHeight,
-          graphFitOptions.minZoom, graphFitOptions.maxZoom, graphFitOptions.padding);
-      void instance.setViewport(viewport, { duration: 0 });
+      if (!centerFollowed(instance)) {
+        const viewport = (preferRunning && runningViewportForGraph(instance, canvas.clientWidth, canvas.clientHeight)) ||
+          overviewViewport(bounds, rendered, canvas.clientWidth, canvas.clientHeight);
+        void instance.setViewport(viewport, { duration: 0 });
+      }
       setReadyKey(current => current === runKey ? current : runKey);
 
       const layout = atDestination ? JSON.stringify([canvas.clientWidth, canvas.clientHeight, bounds]) : "";
@@ -107,7 +120,7 @@ export function useGraphViewport(runKey: string, visible: boolean, nodes: Node[]
       manualFitRef.current = null;
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [flow, runKey, visible, layoutKey, planning, canvasRef]);
+  }, [flow, runKey, visible, layoutKey, planning, canvasRef, centerFollowed]);
 
   return { ready, initialize, synchronize, manualFit };
 }

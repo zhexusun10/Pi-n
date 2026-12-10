@@ -253,7 +253,7 @@
 .settings-scope-badge.is-conversation {
   background: var(--brand-subtle);
   border-color: var(--brand-border);
-  color: var(--brand-default);
+  color: var(--text-primary);
 }
 
 .settings-modal-content {

@@ -44,7 +44,7 @@ function useTimeTookClock(running: boolean, startedAt?: number | null, attemptId
 }
 
 export function ExecutionTimeTookText({ execution, priorDurationSeconds }: {
-  execution?: Execution | null;
+  execution?: Pick<Execution, "id" | "status" | "startedAt" | "completedAt"> | null;
   /** Active seconds of this Pi session's earlier attempts. */
   priorDurationSeconds?: number | null;
 }) {

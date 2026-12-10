@@ -773,6 +773,14 @@ pub(crate) fn resolve_with_merger_for_node_revision(
             eprintln!(
                 "[Pi^n] [Merger] Finished resolving conflicts for '{node}' (HEAD: {head})"
             );
+            if let Some(text) = workspace::commit_summary_record(repository, &before_head, head) {
+                persist_output(&mut log, text, |text| {
+                    emit(EventKind::Output {
+                        execution_id: id.clone(),
+                        text,
+                    })
+                })?;
+            }
             emit(EventKind::MergerFinished {
                 execution_id: id.clone(),
                 head: head.clone(),
@@ -1031,6 +1039,12 @@ pub(crate) fn continue_merger_for_node_scoped(
     match &result {
         Ok(head) => {
             eprintln!("[Pi^n] [Merger] Continued publication repair (HEAD: {head})");
+            if let Some(text) = workspace::commit_summary_record(repository, &execution.before, head) {
+                emit(EventKind::Output {
+                    execution_id: id.clone(),
+                    text,
+                })?;
+            }
             emit(EventKind::MergerFinished {
                 execution_id: id,
                 head: head.clone(),

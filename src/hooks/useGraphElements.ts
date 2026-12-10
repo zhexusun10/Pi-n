@@ -5,6 +5,7 @@ import type { Edge } from "@xyflow/react";
 import { type FeedbackExhaustion, type Graph, type Plan, type RuntimeActivity, type Snapshot } from "../types";
 import { graphCardIds } from "../lib/graphNodeIdentity";
 import { tokens } from "../tokens";
+import { consumedTokenCount } from "../utils/tokenUsage";
 import type { WorkNode } from "../components/graph/TaskNode";
 
 // Topology geometry. Column pitch leaves a full card of horizontal room for the
@@ -172,6 +173,18 @@ export function computeExecutionLayers(graph: Graph, plan?: Plan | null): string
 export function graphFeedbackEnabled(state: Pick<Snapshot, "graph" | "config">, draftEnabled = false): boolean {
   return state.graph.edges.some(edge => edge.feedback)
     || (state.config ? (state.config.feedbackEnabled ?? false) : draftEnabled);
+}
+
+function executionDetails(execution?: Snapshot["executions"][number]) {
+  if (!execution) return undefined;
+  const { id, startedAt, completedAt, status, metrics, after, before } = execution;
+  return {
+    id, startedAt, completedAt, status,
+    tool: status === "running" ? Object.values(metrics?.activeTools ?? {}).join(", ") : "",
+    tokens: consumedTokenCount(metrics?.usage),
+    commit: after && after !== before ? after : undefined,
+    commitSubject: after && metrics?.commit?.head === after ? metrics.commit.subject : undefined,
+  };
 }
 
 /** Derive topology from the snapshot only when its graph/execution inputs change. */
@@ -417,6 +430,7 @@ export function useGraphElements(
           // A merger conversation is its own selected card; the node card is not
           // highlighted while one of its merger attempts is addressed.
           selected: selected === node.id && !selectedMergerId,
+          execution: executionDetails(nodeAttempts.at(-1)),
           worktree: nodeAttempts.at(-1)?.worktree ?? "",
           hasTop: !!mergerPlacement || incoming.some((edge) => route(edge)?.targetHandle === "top"),
           hasBottom: outgoing.some((edge) => route(edge)?.sourceHandle === "bottom") ||
@@ -441,6 +455,7 @@ export function useGraphElements(
           status: merger.status === "completed" ? "completed" : merger.status === "running" ? "running" : "failed",
           attempts, hint: t("合并至 {0}", target), reviewer: false,
           selected: selected === cardIds.mergers.get(target) || merger.id === selectedMergerId,
+          execution: executionDetails(merger),
           worktree: merger.worktree, hasTop: true, hasBottom: true,
           hasLeftTarget: false, hasLeftSource: false,
           hasRightTarget: false, hasRightSource: false,
@@ -457,6 +472,7 @@ export function useGraphElements(
         status: publicationMerger.status === "completed" ? "completed" : publicationMerger.status === "running" ? "running" : "failed",
         attempts: publicationAttempts, hint: t("合并至源目录"), reviewer: false,
         selected: publicationMerger.id === selectedMergerId,
+        execution: executionDetails(publicationMerger),
         worktree: publicationMerger.worktree, hasTop: true, hasBottom: publicationHasDownstream,
         hasLeftTarget: false, hasLeftSource: false, hasRightTarget: false, hasRightSource: false,
       },
@@ -518,10 +534,10 @@ export function useGraphElements(
         type: "workflow",
         sourceHandle: routing?.sourceHandle ?? "bottom",
         targetHandle: routing?.targetHandle ?? "top",
-        className: isNew ? "edge-entering" : undefined,
+        className: [isNew && "edge-entering", isFeedback && "feedback-edge"].filter(Boolean).join(" ") || undefined,
         animated,
         markerEnd: isFeedback ? "workflow-arrow-feedback" : "workflow-arrow-default",
-        data: { isNew, routeX: routing?.routeX, routeSide: routing?.routeSide },
+        data: { isNew, isFeedback, routeX: routing?.routeX, routeSide: routing?.routeSide },
         style: {
           stroke: isFeedback ? tokens.graphEdgeFeedback : tokens.graphEdgeDefault,
           strokeWidth: 1.5,

@@ -234,9 +234,11 @@ export function useSidebarCardDrag({
       }));
       cards = rawSnapshots.map((item, idx) => {
         let pitch = item.height;
-        if (idx < rawSnapshots.length - 1) {
+        // Headers separate groups. Only neighboring cards inside this drag's
+        // bounds contribute to the distance displaced by the source card.
+        if (idx < bounds.maxIndex) {
           pitch = rawSnapshots[idx + 1].top - item.top;
-        } else if (idx > 0) {
+        } else if (idx > bounds.minIndex) {
           const gap = item.top - (rawSnapshots[idx - 1].top + rawSnapshots[idx - 1].height);
           pitch = item.height + Math.max(0, gap);
         }

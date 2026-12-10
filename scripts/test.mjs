@@ -105,7 +105,7 @@ function main(args) {
   const [name, option, ...extra] = args;
   if (!name || name.startsWith('-') || (option && option !== '--list') || extra.length) {
     console.error('Usage: node scripts/test.mjs <suite> [--list] | --list | --check');
-    console.error('For a single case, invoke its test file directly; see docs/development/testing.md.');
+    console.error('For a single case, invoke its test file directly or use --list to preview a suite.');
     return 2;
   }
   if (!Object.hasOwn(suites, name)) {

@@ -68,7 +68,7 @@
 我们非常认同 Pi 守住极简内核的克制——**也正是这份边界，催生了 Pi<sup>n</sup> 的诞生。** Pi<sup>n</sup> 完整保留 Pi 纯粹无偏置的核心循环，将其打磨为真正开箱即用的工程产品：
 
 - **四款精准插件，开箱补齐短板** — **`pi-trim`**、**`pi-continuity`**、**`pi-simple-timeout`** 与 **`pi-better-web-search`** 默认协同启用，逐一解决上述四类真实痛点，同时绝不向模型注入多余先验偏置。
-- **30 秒零配置原生桌面端** — macOS / Windows 安装包（及 Linux 浏览器发布包）内置 Rust 后端、锁定版本 Pi `1.8.0`、私有 Node.js `22.19.0` 与按需便携 Git，同时 100% 兼容 Pi 的 OAuth / API Key、`models.json`、MCP、Skills 与外部扩展。
+- **30 秒零配置原生桌面端** — macOS / Windows 安装包（及 Linux 浏览器发布包）内置 Rust 后端、锁定版本 Pi `1.9.0`、私有 Node.js `22.19.0` 与按需便携 Git，同时 100% 兼容 Pi 的 OAuth / API Key、`models.json`、MCP、Skills 与外部扩展。
 - **阅读时极度克制，审查时纤毫毕现** — 一键在“完整思维链 + 工具卡片 + 语法高亮内联 Diff”与“单行简约摘要”之间切换，配合停靠式原生终端、可翻阅图表堆叠与执行中随时打断引导。
 - **按需无摩擦扩展至 `n` 个 Pi（`Compile` 模式）** — 当任务自然拆分为例如数据库、API、前端、Worker 与测试等独立工作流时，编译为**确定性（Deterministic）**的 Rust 执行图——**No more lost in translation**，**No Supervisor in the Execution Loop**，以真实 Git 工作区交接状态。
 
@@ -204,7 +204,7 @@
 
 - **数据存储：** 桌面端运行数据保存在系统应用数据目录（macOS 为 `~/Library/Application Support/io.github.zhexusun10.pi-n/data`，Windows 为 `%APPDATA%\io.github.zhexusun10.pi-n\data`），模型凭据共享 `~/.pi-n/pi-agent`。
 - **无感迁移：** 首次启动若检测到旧版 `.pi-n` 目录（或 `PI_N_LEGACY_DATA_DIR`），会在独占锁保护下原子复制并完整保留原目录。
-- **应用内更新：** 已签名发布版本可在 **Settings → 应用更新** 中完成签名校验并自动更新（macOS 原地替换并重启；Windows 交由已签名 NSIS 安装程序完成）。详见[桌面端能力矩阵](docs/development/desktop-releases.md#updater--install-capability-matrix)。
+- **应用内更新：** 已签名发布版本可在 **Settings → 应用更新** 中完成签名校验并自动更新（macOS 原地替换并重启；Windows 交由已签名 NSIS 安装程序完成）。
 
 </details>
 
@@ -248,11 +248,8 @@ npm run dev
 | 文档 | 内容概览 |
 | --- | --- |
 | **[使用指南（User Guide）](docs/user-guide.md)** | 日常操作流程、斜杠指令、节点干预、工作区隔离与异常恢复 |
-| **[桌面端发布与密钥指南](docs/development/desktop-releases.md)** | Tauri v2 构建、安装包、更新签名密钥、macOS 公证与发布 CI |
-| **[架构契约（Architecture Contracts）](docs/architecture/overview.md)** | 系统组件边界、编译器规则、Rust 运行时与 Git 工作区交接 |
-| **[基准评测（Benchmarks）](docs/benchmarks/harbor.md)** | Harbor 评测框架接入与基准测试方法 |
-| **[贡献指南](CONTRIBUTING.md)** 与 **[测试指南](docs/development/testing.md)** | 开发环境搭建、模块归属边界与按需验证测试套件 |
-| **[文档索引](docs/index.md)** 与 **[安全政策](SECURITY.md)** | 完整文档路由、Agent 仓库约束（[AGENTS.md](AGENTS.md)）与漏洞报告 |
+| **[贡献指南](CONTRIBUTING.md)** | 开发环境搭建与按需验证测试套件 |
+| **[安全政策](SECURITY.md)** | 安全边界与漏洞报告 |
 
 ## 参考文献
 

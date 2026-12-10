@@ -313,9 +313,8 @@ export function useRecordExpansion({
     return exec.historyEndOffset !== undefined || openedAttemptIds.has(exec.id) || isDefaultAttemptExpanded(exec, latestId);
   }, [collapsedAttemptIds, openedAttemptIds]);
 
-  const handleToggleAttempt = useCallback((exec: Execution, records: readonly Execution[], panelEl?: HTMLElement | null) => {
+  const handleToggleAttempt = useCallback((exec: Execution, records: readonly Execution[], latestId: string | undefined, panelEl?: HTMLElement | null) => {
     const execId = exec.id;
-    const latestId = records.at(-1)?.id;
     const currentlyExpanded = isAttemptExpanded(exec, latestId);
     const willExpand = !currentlyExpanded;
 

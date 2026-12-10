@@ -140,34 +140,15 @@
   animation: transcript-card-appear 0.3s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@property --card-reveal-progress {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 1;
-}
-
-/* A presented card takes its height over the same window, so the rows above it
-   are pushed up smoothly instead of jumping by the card's full height at once.
-   The track carries the growth; the card stays one stretched grid item, keeps its
-   final width and wrapping, and clips its own content while it is squashed.
-   Quantizing to integer pixels avoids fractional scrollHeight rounding that
-   would bounce the bottom-pinned footer during entrance. */
+/* The track grows with the incoming card while its content keeps its final
+   width and wrapping. CardReveal supplies pixel-quantized frame heights. */
 .card-reveal {
   display: grid;
   grid-template-rows: 1fr;
 }
 
 .card-reveal.entering {
-  /* Slower and gentler than the fade: a long layout push that snaps at the end
-     reads as a jump, which is exactly what this replaces. Anchor to the final
-     height on the shared CSS/device-pixel step so rich text and cards above
-     stay on one device-pixel phase throughout the reveal at fractional DPI. */
-  grid-template-rows: calc(var(--card-reveal-height) - round(down, calc(var(--card-reveal-height) * (1 - var(--card-reveal-progress))), var(--card-reveal-step, 1px)));
-  animation: transcript-card-reveal 0.34s cubic-bezier(0.25, 1, 0.5, 1) both;
-}
-
-.card-reveal.entering:not([data-reveal-measured]) {
-  grid-template-rows: 0fr;
+  grid-template-rows: var(--card-reveal-height, 0px);
 }
 
 .card-reveal>.tool-call-card,
@@ -175,16 +156,6 @@
 .card-reveal>.compacted-card,
 .card-reveal>.transcript-notice-card {
   min-height: 0;
-}
-
-@keyframes transcript-card-reveal {
-  from {
-    --card-reveal-progress: 0;
-  }
-
-  to {
-    --card-reveal-progress: 1;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

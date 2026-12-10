@@ -2,7 +2,7 @@
 //! inspection, schema changes or runtime lock. Only business metadata is reduced;
 //! the canonical reducer remains the authority for phase and active work.
 use crate::model::{apply_without_metrics, Event, Snapshot};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -17,9 +17,50 @@ pub struct ConversationSummary {
     pub run_id: String,
     pub repository: String,
     pub title: String,
+    pub updated_at: u64,
     pub plan_type: Option<String>,
     pub phase: String,
     pub has_active_executions: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConversationPreview {
+    created_at: u64,
+    first_prompt: String,
+}
+
+impl super::Store {
+    pub(crate) fn conversation_preview(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<ConversationPreview>, String> {
+        self.connection
+            .query_row(
+                "SELECT timestamp, (
+                    SELECT CASE kind
+                        WHEN 'planning_started' THEN json_extract(payload, '$.goal')
+                        WHEN 'created' THEN json_extract(payload, '$.graph.originalGoal')
+                    END
+                    FROM events
+                    WHERE run_id = ?1 AND kind IN ('planning_started', 'created')
+                    ORDER BY sequence LIMIT 1
+                 )
+                 FROM events
+                 WHERE run_id = ?1 AND NOT EXISTS (SELECT 1 FROM deleted_runs WHERE run_id = ?1)
+                 ORDER BY sequence LIMIT 1",
+                [run_id],
+                |row| {
+                    let prompt: Option<String> = row.get(1)?;
+                    Ok(ConversationPreview {
+                        created_at: row.get(0)?,
+                        first_prompt: truncate_summary_title(prompt.as_deref().unwrap_or("").trim()),
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| error.to_string())
+    }
 }
 
 #[derive(Clone, Default)]
@@ -254,9 +295,11 @@ fn read_single_run_summary_from(
     let mut rows = statement
         .query(params![id, after_sequence])
         .map_err(|e| e.to_string())?;
+    let mut updated_at = None;
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         let sequence = row.get(0).map_err(|e| e.to_string())?;
         let timestamp = row.get(1).map_err(|e| e.to_string())?;
+        updated_at = Some(timestamp);
         let payload: Option<String> = row.get(2).map_err(|e| e.to_string())?;
         let kind = payload
             .as_deref()
@@ -283,7 +326,7 @@ fn read_single_run_summary_from(
         state.events.clear();
         state.run_metrics = None;
     }
-    let summary = build_summary(&state);
+    let summary = updated_at.and_then(|time| build_summary(&state, time));
     Ok((CachedRunOutcome::Summary(summary), Some(state)))
 }
 
@@ -302,7 +345,7 @@ pub(crate) fn truncate_summary_title(raw: &str) -> String {
     }
 }
 
-fn build_summary(state: &Snapshot) -> Option<ConversationSummary> {
+fn build_summary(state: &Snapshot, updated_at: u64) -> Option<ConversationSummary> {
     let config = state.config.as_ref()?;
     if state.run_id.is_empty() || config.repository.is_empty() {
         return None;
@@ -332,6 +375,7 @@ fn build_summary(state: &Snapshot) -> Option<ConversationSummary> {
         run_id: state.run_id.clone(),
         repository: config.repository.clone(),
         title,
+        updated_at,
         plan_type: state.plan_type.clone(),
         phase: state.phase.clone(),
         has_active_executions,

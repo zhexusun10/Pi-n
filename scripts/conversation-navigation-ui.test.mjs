@@ -113,6 +113,54 @@ for (const [mode, turn] of [
   });
 }
 
+for (const mode of ["serial", "graph"]) {
+  test(`${mode}: ordinary follow-up keeps Working in place through a reply-first completion`, async () => {
+    const reply = assistant("Follow-up reply");
+    const { context, page, errors } = await newPage(route => {
+      const body = route.request().postDataJSON();
+      const content = body.executionId === "previous" ? assistant("Earlier reply") : reply;
+      return route.fulfill({ json: { result: { runId: body.runId, executionId: body.executionId,
+        content: content.slice(body.offset ?? 0), startOffset: body.offset ?? 0, nextOffset: content.length,
+        totalBytes: content.length, complete: true, status: "completed" } } });
+    });
+    try {
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.goto(`${ui.origin}/__workspace-footer?mode=${mode}&turn=follow-up`);
+      await page.getByText("Earlier reply", { exact: true }).waitFor();
+      if (mode === "graph") {
+        // The latest failed attempt is open until the next turn owns that slot.
+        await page.evaluate(() => window.audit.setExecutions(previous => previous.map(exec => ({ ...exec, status: "failed" }))));
+      }
+      const working = page.locator(".working-indicator-inner");
+      await page.evaluate(() => {
+        window.audit.frames = [];
+        const sample = () => {
+          const inner = document.querySelector(".working-indicator-inner");
+          if (inner) window.audit.frames.push(inner.getBoundingClientRect().top);
+          window.audit.sampleFrame = requestAnimationFrame(sample);
+        };
+        sample();
+        window.audit.send();
+      });
+      await page.waitForFunction(() => window.audit.frames.length >= 3 &&
+        getComputedStyle(document.querySelector(".working-indicator-inner")).opacity === "1");
+      if (mode === "graph") assert.equal(await page.getByText("Earlier reply", { exact: true }).count(), 0);
+      const waiting = await page.evaluate(() => window.audit.frames);
+      assert.ok(Math.max(...waiting) - Math.min(...waiting) <= 1, `Working slid on entry: ${waiting}`);
+
+      // The output endpoint can finish before the snapshot stops the execution.
+      await page.evaluate(bytes => window.audit.startExecution(bytes), reply.length);
+      await page.getByText("Follow-up reply", { exact: true }).waitFor();
+      const replyTop = await working.evaluate(el => el.getBoundingClientRect().top);
+      await page.evaluate(() => { window.audit.frames = []; window.audit.finish(); });
+      await working.waitFor({ state: "detached" });
+      const exit = await page.evaluate(() => { cancelAnimationFrame(window.audit.sampleFrame); return window.audit.frames; });
+      assert.ok(exit.every(top => Math.abs(top - replyTop) <= 1), `Working slid back up on completion: ${exit}`);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
 test("actual App: first Serial message keeps the footer still through approval and execution startup", { timeout: 30_000 }, async () => {
   const config = { repository: "/mock/first-serial", model: "test/model", thinkingLevel: "off", maxParallel: 2, maxFeedback: 3, autoApprove: false };
   const empty = { runId: "", config: null, graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {},

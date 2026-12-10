@@ -1,7 +1,6 @@
 # Using Pi^n: plan, run, recover
 
 > **Audience:** Users running coding tasks. Start with the [English](../README.md#quick-start) or [Chinese](../README.zh-CN.md#快速开始) README for installation.
-> Developers changing these behaviors should use the [architecture contracts](architecture/overview.md#contract-ownership).
 
 **Review the plan. Watch the work. Check the published result.** A finished agent response is not the same as a successfully delivered Compile result.
 
@@ -73,7 +72,7 @@ assigning overlapping edits. Each node still has its own conversation.
 - Bind an actual project directory, not your desktop. Adding a workspace and running Direct mode do not enforce a workspace size limit; when starting a Compile conversation with **Isolate parallel node workspaces** enabled, workspaces over 15 GB are rejected with a warning (you can move large files outside the workspace, choose a deeper subfolder, or turn off **Isolate parallel node workspaces** in Settings). If an already-admitted Compile Run grows beyond 15 GB, it continues normally.
 - Use trusted projects, extensions and tools. Private workspaces are not credential vaults. **Windows has no per-node filesystem sandbox**; macOS/Linux have private-execution access restrictions, but these are not a general malicious-code guarantee.
 
-Start with a disposable project and keep an independent backup of important work. Detailed access limits are in [Filesystem isolation](architecture/filesystem-isolation.md#platform-boundaries).
+Start with a disposable project and keep an independent backup of important work.
 
 ## Follow and steer the work
 
@@ -103,7 +102,7 @@ For Compile runs with **Auto Approve** off, inspect tasks and dependencies, then
 
 On macOS, the backend keeps the display and system awake while it runs and refreshes user activity so the idle screen saver cannot lock the session during a long task. This does not override a manual lock or closing the lid. Set `PI_N_KEEP_AWAKE=0` to allow normal sleep and locking.
 
-A completed Direct agent and any server it started stay running for follow-ups. Editing its history or resuming with different model/thinking settings stops that shell and its services. A successful Planner turn in the source project can also leave background services running, while its Planner worker exits; later planning uses a separate worker. Deleting the Run or workspace, resetting the workspace, clearing history, or stopping the backend stops both retained Direct shells and Planner services. Private Planner and Compile node agents are reclaimed after their turns. See [Process lifecycle](architecture/filesystem-isolation.md#parked-serial-shells-and-held-planner-services).
+A completed Direct agent and any server it started stay running for follow-ups. Editing its history or resuming with different model/thinking settings stops that shell and its services. A successful Planner turn in the source project can also leave background services running, while its Planner worker exits; later planning uses a separate worker. Deleting the Run or workspace, resetting the workspace, clearing history, or stopping the backend stops both retained Direct shells and Planner services. Private Planner and Compile node agents are reclaimed after their turns.
 
 ### Steers and attachments
 
@@ -127,7 +126,7 @@ Feedback is optional and **off by default**. Enable **Settings → Compile mode 
 
 When enabled, review nodes can send bounded feedback to their graph-defined target. The target continues its own conversation with explicit instructions and completed file state. Reviewers and other affected nodes retain their own conversations too: after their dependencies update, they receive a new message and recheck their tasks against current files instead of starting over. Old results still need fresh verification; agent chat histories are never passed between nodes. An exhausted feedback budget means the requested rework was **not applied**, not that the review passed.
 
-Separate continuation notices are provided for feedback senders and other affected nodes. If a custom [notice template](architecture/runtime.md#feedback-continuation-notices) is empty or unreadable, history and pending work remain intact; fix the template before Continue. No placeholder message is sent.
+Separate continuation notices are provided for feedback senders and other affected nodes. If a custom notice template is empty or unreadable, history and pending work remain intact; fix the template before Continue. No placeholder message is sent.
 
 ## Recover without starting over
 
@@ -166,7 +165,7 @@ Publication combines terminal results with source changes privately and writes f
 
 **Post-task Planner review** defaults on for new Compile Runs. After publication or shared-source completion, the Planner can inspect, report, wrap up or propose more work. With **Auto Approve**, further work and model calls can run without another click; publication still writes files without commits. Set review before creating the Run; Auto Approve applies live, including to a waiting or planning Compile run. Interrupted reviews are not silently repeated.
 
-Native environment support is **experimental**. There is no user environment-mode selector; tasks use native tools and backend-verified bindings when available. Reuse is best-effort, not a promise of portable environments. New private automatic launches retain ordinary host business settings and rebind project-local tool paths to the selected workspace. Node options and module paths apply to business commands, not Pi^n's engine. Private HOME/cache bindings remain separate; tools relying only on host-HOME configuration still need explicit setup. See the [native launch contract](architecture/native-environments.md#admission-and-configuration). Inherited variable values are not stored in environment descriptors. Project-local installed dependencies and runnable artifacts are retained in new snapshots, including ignored `node_modules`, `.next` and standalone Python bytecode; larger dependency trees therefore increase snapshot cost. Copied venv activation scripts are still not portable. Observed calls that select a source-bound environment tool from a private workspace are refused with a recreation diagnostic, including after the local copy is removed; use the project's documented setup at the current path. Managed environments are not copied into source. New snapshots can restore recorded project and private-state environment scopes at their original layout, including inactive prefixes. Older records may lack that evidence; caches, external link targets and host state are not reconstructed. See [recovery coverage](architecture/native-environments.md#current-state-historical-evidence-and-ownership). Published result descriptors and launch/retry/cancel controls are not exposed in the interface; they remain available only through the local API.
+Native environment support is **experimental**. There is no user environment-mode selector; tasks use native tools and backend-verified bindings when available. Reuse is best-effort, not a promise of portable environments. New private automatic launches retain ordinary host business settings and rebind project-local tool paths to the selected workspace. Node options and module paths apply to business commands, not Pi^n's engine. Private HOME/cache bindings remain separate; tools relying only on host-HOME configuration still need explicit setup. Inherited variable values are not stored in environment descriptors. Project-local installed dependencies and runnable artifacts are retained in new snapshots, including ignored `node_modules`, `.next` and standalone Python bytecode; larger dependency trees therefore increase snapshot cost. Copied venv activation scripts are still not portable. Observed calls that select a source-bound environment tool from a private workspace are refused with a recreation diagnostic, including after the local copy is removed; use the project's documented setup at the current path. Managed environments are not copied into source. New snapshots can restore recorded project and private-state environment scopes at their original layout, including inactive prefixes. Older records may lack that evidence; caches, external link targets and host state are not reconstructed. Published result descriptors and launch/retry/cancel controls are not exposed in the interface; they remain available only through the local API.
 
 ## Desktop app, updates & data migration
 
@@ -185,4 +184,4 @@ In browser/archive mode (`npm run dev`, `npm start`, `./start.sh`, `start.bat`),
 
 Removing a workspace in the UI deletes its conversations through the backend, including ones not loaded in that browser. Active conversations prevent removal; cleanup failures are retained for retry. Source projects and shared engine caches are not workspace-removal targets.
 
-For exact paths and configuration variables, see [Storage and cleanup](architecture/storage.md). For building, signing, and releasing desktop installers, see [Desktop Releases & Secrets](development/desktop-releases.md). For implementation details, use the [developer documentation index](index.md#task-routes).
+For contributor setup and targeted checks, see [CONTRIBUTING.md](../CONTRIBUTING.md).

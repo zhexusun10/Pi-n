@@ -458,6 +458,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
 
 test("working indicator and footer controls follow the message stream bottom instead of pinning to the viewport", { timeout: 60_000 }, async () => {
   const repository = "/mock/fixed-footer";
+  let branchStatus = { branch: 'main', commit: '1234abcd', upstream: 'origin/main', ahead: 0, behind: 0, defaultBranch: 'main' };
   const config = { repository, model: "test/model", maxParallel: 2, maxFeedback: 3, autoApprove: true };
   const repositoryInfo = { path: repository, name: "FixedFooter", branch: "main", head: "", clean: true };
   const assistant = text => `${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } })}\n`;
@@ -527,7 +528,7 @@ test("working indicator and footer controls follow the message stream bottom ins
         case "get_execution_output": result = fixtureExecutionPage(body, Object.values(snapshots)); break;
         case "load_run": case "history": case "snapshot": result = snapshots[body.runId] || empty; break;
         case "snapshot_if_changed": result = { version: "1", snapshot: null }; break;
-        case "repository_status": result = { repository, valid: true, error: null }; break;
+        case "repository_status": result = { repository, valid: true, error: null, ...(body.includeBranch && { branchStatus }) }; break;
         case "detect_repository": result = repositoryInfo; break;
         case "list_plannings": result = []; break;
         case "list_files": result = { files: [] }; break;
@@ -546,6 +547,17 @@ test("working indicator and footer controls follow the message stream bottom ins
     await page.locator(".workspace-details > .working-indicator").waitFor();
     await page.waitForFunction(() => document.querySelector('[data-testid="workspace-changes-trigger"]')?.textContent?.includes("3 个文件变更"));
     await page.waitForTimeout(80);
+    const branch = page.locator('.workspace-changes-trigger + .workspace-cards-toggle-trigger + .workspace-branch-trigger');
+    await branch.waitFor();
+    assert.match(await branch.textContent(), /main· 已同步/);
+    assert.match(await branch.getAttribute('title'), /1234abcd/);
+    branchStatus = { ...branchStatus, ahead: 1, behind: 2 };
+    await branch.click();
+    await page.locator('.workspace-branch-trigger[data-tone="warning"]').waitFor();
+    assert.match(await branch.textContent(), /↑1 ↓2/);
+    branchStatus = null;
+    await branch.click();
+    await branch.waitFor({ state: 'detached' });
     const shortLayout = await page.evaluate(() => {
       const scroll = document.querySelector(".initial-query-scroll");
       const stream = document.querySelector(".chat-messages-stream");

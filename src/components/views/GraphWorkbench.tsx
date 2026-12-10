@@ -2,7 +2,6 @@ import { planningErrorForDisplay } from "../../services/planningRecovery";
 import { t } from "../../i18n";
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { useGraphViewport } from "../../hooks/useGraphViewport";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   ChevronsDownUp, ChevronsUpDown, ChevronLeft, Plus,
@@ -29,7 +28,6 @@ import { ComposerDrafts, type RecalledMessage } from "../../services/composerDra
 import { projectLiveSteerWithdrawals, projectWithdrawnSteers, inlineSteerKey, isUncommittedSteer, liveSteerConsumed, nodeInstructionText, numberSteers, steerFallbackPosition, steerRollbackKey, type InlineUserTurnWindow, type LiveSteerMarker } from "../../lib/pendingSteers";
 import { useCollapseCards } from "../../services/displayPreferences";
 import { shouldDeferOlderExecutions } from "../../services/transcriptPaging";
-import { useAnimatedNodes } from "../../hooks/useAnimatedNodes";
 import {
   CHANGES_SPLIT_RATIO_STORAGE_KEY,
   DEFAULT_CHANGES_SPLIT_RATIO,
@@ -39,6 +37,7 @@ import {
 } from "../../hooks/useWorkbenchResizer";
 import { markUserTurnPresented } from "../../services/messageAnimations";
 import { useFileReviewPane } from "./workbench/useFileReviewPane";
+import { WorkspaceBranchStatus } from "../changes/WorkspaceBranchStatus";
 import { WorkspaceChangesTrigger } from "../changes/WorkspaceChangesPanel";
 import { useExecutionOverview } from "../../services/displayPreferences";
 import { useSerialConversation } from "./workbench/useSerialConversation";
@@ -783,13 +782,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     routeType, state.graph.nodes, state.executions, state.events, selectedNode?.id, selectedMerger, effectiveMessages, inlineUserTurns, liveSteers]);
 
   const graphCanvasRef = useRef<HTMLDivElement>(null);
-  const animatedNodes = useAnimatedNodes(nodes, state.runId);
   const graphViewportKey = `${currentRunKey}:${graphPane.generation}`;
-  const { ready: isGraphReadyForRun, initialize: centerGraph, synchronize: synchronizeGraph, manualFit: manualGraphFit } = useGraphViewport(
-    // Keep the exiting canvas painted. A completed exit gets a fresh viewport;
-    // an interrupted exit instead reverses smoothly on the existing canvas.
-    graphViewportKey, hasGraphPane, nodes, edges, isPlanning, graphCanvasRef,
-  );
 
   const isCurrentViewWorking =
     selectedNode && routeType === "graph"
@@ -909,7 +902,12 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
         : <ChevronsDownUp size={12} className="workspace-details-chevron" aria-hidden="true" />}
     </button>
   );
-  const footerSummaryActions = <>{changesTrigger}{collapseCardsTrigger}</>;
+  const repository = config.repository || repoInfo?.path;
+  const footerSummaryActions = <>
+    {changesTrigger}
+    {collapseCardsTrigger}
+    {repository && <WorkspaceBranchStatus key={repository} repository={repository} />}
+  </>;
 
   return (
     <WorkspaceImageProvider runId={state.runId}>
@@ -1228,9 +1226,9 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
           state, draftFeedbackEnabled: config.feedbackEnabled ?? false,
           paneRef: graphPaneRef, canvasRef: graphCanvasRef, onOpenEditor,
           canvas: {
-            ready: isGraphReadyForRun, nodes: animatedNodes, edges, nodeTypes, edgeTypes, tokens,
-            onInit: centerGraph, onSelect: selectGraphNode, onLayout: synchronizeGraph,
-            onFitStart: manualGraphFit, onPaneContextMenu: openGraphMenu,
+            nodes, edges, nodeTypes, edgeTypes, tokens, planning: isPlanning,
+            awaitingApproval: graphPhase === "awaiting_approval", canvasRef: graphCanvasRef,
+            onSelect: selectGraphNode, onPaneContextMenu: openGraphMenu,
           },
         }}
         changes={{ review: fileReview, onClose: closeChangesPane, onEntered: handleChangesOverlayEntered }}

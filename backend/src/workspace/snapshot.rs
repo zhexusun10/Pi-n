@@ -12,6 +12,21 @@ use std::path::Path;
 /// creates a commit in the user's repository.
 pub(crate) const SNAPSHOT_COMMIT_MESSAGE: &str = "snapshot";
 
+/// Capture the sealed commit's subject once, while the worker still owns its slot.
+/// Older executions can display their recorded SHA without reopening a worktree.
+pub(crate) fn commit_summary_record(path: &Path, before: &str, head: &str) -> Option<String> {
+    if head.is_empty() || head == before {
+        return None;
+    }
+    let subject = git(path, &["log", "-1", "--format=%s", head, "--"]).ok()?;
+    let record = serde_json::json!({
+        "type": "pi_n_git_commit",
+        "head": head,
+        "subject": subject.chars().take(160).collect::<String>(),
+    });
+    Some(format!("{record}\n"))
+}
+
 /// Recover only the gate of a verified, idle host snapshot. Keep the slot
 /// leased through inspection, evidence publication and the local gate update.
 pub(crate) fn recover_snapshot_readiness(

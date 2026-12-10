@@ -131,6 +131,10 @@ fn sidebar_order_stays_at_creation_order_when_appending_to_older_conversation() 
         .append(&mut first, EventKind::DraftEdited { graph, config, invalidated: None })
         .unwrap();
     let _second = fixture.create("second", "/repo", "Second");
+    let yesterday = crate::model::now() - 86_400_000;
+    Connection::open(&fixture.path).unwrap().execute(
+        "UPDATE events SET timestamp = ?1 WHERE run_id = 'first'", [yesterday],
+    ).unwrap();
     assert_eq!(
         fixture
             .summaries()
@@ -139,6 +143,7 @@ fn sidebar_order_stays_at_creation_order_when_appending_to_older_conversation() 
             .collect::<Vec<_>>(),
         ["second", "first"]
     );
+    assert_eq!(fixture.summaries()[1].updated_at, yesterday);
     fixture
         .store
         .append(
@@ -164,6 +169,11 @@ fn sidebar_order_stays_at_creation_order_when_appending_to_older_conversation() 
             .collect::<Vec<_>>(),
         ["second", "first"]
     );
+    let updated_at = first.events.last().unwrap().timestamp;
+    assert!(updated_at > yesterday);
+    assert_eq!(fixture.summaries()[1].updated_at, updated_at);
+    forget_catalog(&fixture.path);
+    assert_eq!(fixture.summaries()[1].updated_at, updated_at);
 }
 
 #[test]
@@ -412,6 +422,35 @@ fn sidebar_summary_reflects_conversation_rename_without_changing_original_goal()
     let loaded = fixture.store.load("renamed-run").unwrap();
     assert_eq!(loaded.graph.original_goal, "Original prompt");
     assert_eq!(loaded.title.as_deref(), Some("Sidebar Custom Title"));
+}
+
+#[test]
+fn sidebar_preview_uses_the_first_prompt_and_creation_time() {
+    let fixture = Fixture::new();
+    let mut state = fixture.create("preview", "/repo", "First prompt");
+    let created_at = state.events[0].timestamp;
+    let config = state.config.clone().unwrap();
+    fixture
+        .store
+        .append(
+            &mut state,
+            EventKind::DraftEdited {
+                graph: Graph {
+                    original_goal: "Edited prompt".into(),
+                    ..Default::default()
+                },
+                config,
+                invalidated: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(state.graph.original_goal, "Edited prompt");
+
+    let reader = Store::open_reader(&fixture.path).unwrap();
+    let preview = reader.conversation_preview("preview").unwrap().unwrap();
+    assert_eq!(preview.created_at, created_at);
+    assert_eq!(preview.first_prompt, "First prompt");
+    assert!(reader.conversation_preview("missing").unwrap().is_none());
 }
 
 #[test]

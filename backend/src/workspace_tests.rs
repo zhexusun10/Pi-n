@@ -687,6 +687,21 @@ fn node_snapshot_rejects_conflicts_without_waiting_for_host_refs() {
 }
 
 #[test]
+fn graph_commit_summary_records_the_sealed_subject() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    workspace::git(path, &["init", "-q"]).unwrap();
+    workspace::git(path, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "--allow-empty", "-m", "Fix pagination"]).unwrap();
+    let head = workspace::git(path, &["rev-parse", "HEAD"]).unwrap();
+    let record = workspace::commit_summary_record(path, "", &head).unwrap();
+    let summary = crate::model::parse_execution_metrics(&record, 0, 0).commit.unwrap();
+    assert_eq!(summary.head, head);
+    assert_eq!(summary.subject, "Fix pagination");
+    assert!(workspace::commit_summary_record(path, &head, &head).is_none());
+}
+
+#[test]
 fn snapshot_commits_use_neutral_subject() {
     let temp = tempfile::tempdir().unwrap();
     let repository = temp.path();

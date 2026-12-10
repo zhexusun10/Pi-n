@@ -87,6 +87,43 @@ async function deleteHistory(page, runId) {
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete conversation", exact: true }).click();
 }
 
+test("hovering a sidebar conversation shows its first prompt and local creation time", { timeout: 30_000 }, async () => {
+  const createdAt = Date.UTC(2025, 5, 2, 15, 45);
+  const firstPrompt = "Original prompt\nwith a second line";
+  const { context, page, calls, errors } = await openApp(async (route, command, body) => {
+    if (command !== "history" || body.view !== "sidebar") return false;
+    await route.fulfill({ json: { result: { firstPrompt, createdAt } } });
+    return true;
+  });
+  try {
+    const card = page.locator('.run-item[data-run-id="b"]');
+    const tooltip = page.getByRole("tooltip");
+    assert.equal(await card.textContent(), "Old summary b");
+    assert.equal(calls.some(call => call.body.view === "sidebar"), false);
+
+    await card.hover();
+    await tooltip.waitFor();
+    const previewStyle = await tooltip.evaluate(el => {
+      const style = getComputedStyle(el);
+      return { width: el.offsetWidth, boxShadow: style.boxShadow };
+    });
+    assert.ok(previewStyle.width < 280, `the short preview should fit its content (${previewStyle.width}px)`);
+    assert.equal(previewStyle.boxShadow, "none");
+    assert.equal(await tooltip.locator(".sidebar-run-preview-prompt").textContent(), firstPrompt);
+    assert.equal(await tooltip.locator("time").getAttribute("datetime"), new Date(createdAt).toISOString());
+    const localTime = await page.evaluate(value => new Intl.DateTimeFormat("en", {
+      dateStyle: "medium", timeStyle: "short",
+    }).format(value), createdAt);
+    assert.equal(await tooltip.locator("time").textContent(), localTime);
+    assert.equal(await tooltip.textContent(), `${firstPrompt}Created at${localTime}`);
+    assert.deepEqual(calls.filter(call => call.body.view === "sidebar").map(call => call.body.runId), ["b"]);
+
+    await page.mouse.move(650, 120);
+    await tooltip.waitFor({ state: "detached" });
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("the sidebar always opens expanded, even with a stale collapsed preference", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await openApp(async () => false);
   try {
@@ -1263,7 +1300,36 @@ for (const reducedMotion of ["no-preference"]) {
   });
 }
 
-test("continuing an older conversation keeps its sidebar position for both serial and graph runs", { timeout: 30_000 }, async () => {
+test("dragging yesterday's conversations stays inside Yesterday and persists within-group order", async () => {
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const conversations = ["a", "b", "c"].map(runId => ({
+    runId, repository, title: runId, phase: "completed", planType: "serial",
+    updatedAt: runId === "a" ? Date.now() : yesterday.getTime(),
+  }));
+  const { context, page } = await openApp(async (route, command) => {
+    if (command !== "bootstrap") return false;
+    await route.fulfill({ json: { result: { config, snapshot: empty, runs: ["a", "b", "c"], conversations, dataPath: "/mock" } } });
+    return true;
+  });
+  try {
+    const rows = () => page.locator(".runs-list-view > *").evaluateAll(items => items.map(el => el.dataset.runId ?? el.textContent));
+    assert.deepEqual(await rows(), ["Today", "a", "Yesterday", "b", "c"]);
+    const bounds = id => page.locator(`[data-run-id="${id}"]`).boundingBox();
+    const [a, b, c] = await Promise.all([bounds("a"), bounds("b"), bounds("c")]);
+    await page.mouse.move(c.x + 25, c.y + c.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(a.x + 25, a.y + a.height / 2, { steps: 8 });
+    assert.ok(Math.abs((await bounds("c")).y - b.y) < 1, "card stops at the first Yesterday slot");
+    await page.mouse.up();
+    assert.deepEqual(await rows(), ["Today", "a", "Yesterday", "c", "b"]);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator('[data-run-id="c"]').waitFor();
+    assert.deepEqual(await rows(), ["Today", "a", "Yesterday", "c", "b"]);
+  } finally { await context.close(); }
+});
+
+test("accepted serial and graph follow-ups move yesterday's conversations to Today", { timeout: 30_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, locale: "en-US", reducedMotion: "no-preference" });
   const errors = [];
   let releaseGraphFollowUp;
@@ -1301,10 +1367,12 @@ test("continuing an older conversation keeps its sidebar position for both seria
     "conv-2": graphSnap("conv-2", "Middle graph conversation"),
     "conv-1": serialSnap("conv-1", "Oldest serial conversation"),
   };
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
   const summaries = [
-    { runId: "conv-3", repository, title: "Newest conversation", phase: "completed", planType: "serial" },
-    { runId: "conv-2", repository, title: "Middle graph conversation", phase: "awaiting_approval", planType: "graph" },
-    { runId: "conv-1", repository, title: "Oldest serial conversation", phase: "completed", planType: "serial" },
+    { updatedAt: Date.now(), runId: "conv-3", repository, title: "Newest conversation", phase: "completed", planType: "serial" },
+    { updatedAt: yesterday.getTime(), runId: "conv-2", repository, title: "Middle graph conversation", phase: "awaiting_approval", planType: "graph" },
+    { updatedAt: yesterday.getTime(), runId: "conv-1", repository, title: "Oldest serial conversation", phase: "completed", planType: "serial" },
   ];
   let graphFollowUpRequested = false;
   try {
@@ -1371,33 +1439,30 @@ test("continuing an older conversation keeps its sidebar position for both seria
     await page.locator(".pane-bottom-chat textarea").waitFor();
     assert.deepEqual(await cardOrder(), ["conv-3", "conv-2", "conv-1"]);
 
-    // Sending a follow-up in conv-1 must keep its sidebar position.
-    const conv1BeforeTop = await page.locator('.run-item[data-run-id="conv-1"]').evaluate(el => el.getBoundingClientRect().top);
+    assert.deepEqual(await page.locator('.run-group-heading').allTextContents(), ['Today', 'Yesterday']);
     await page.locator(".pane-bottom-chat textarea").fill("Follow up in oldest serial conversation");
     await Promise.all([
       page.waitForResponse(res => res.url().endsWith("/api/control") && res.status() === 200),
       page.locator(".pane-bottom-chat textarea").press("Enter"),
     ]);
     await page.getByText("Follow up in oldest serial conversation").waitFor();
-    const conv1AfterTop = await page.locator('.run-item[data-run-id="conv-1"]').evaluate(el => el.getBoundingClientRect().top);
-    assert.ok(Math.abs(conv1AfterTop - conv1BeforeTop) < 1, `conv-1 must stay in place (${conv1BeforeTop} -> ${conv1AfterTop})`);
-    assert.deepEqual(await cardOrder(), ["conv-3", "conv-2", "conv-1"]);
+    await page.waitForFunction(() => document.querySelector('[data-run-id="conv-1"]')?.previousElementSibling?.dataset.runId === 'conv-3');
+    assert.deepEqual(await cardOrder(), ["conv-3", "conv-1", "conv-2"]);
     assert.deepEqual(
       await page.evaluate((repoKey) => JSON.parse(localStorage.getItem("pi-n-format-1:/mock:pi_n_workspace_runs"))[repoKey], repository),
       ["conv-3", "conv-2", "conv-1"],
     );
 
-    // Continuing an older Graph conversation must also keep its sidebar position while Planner streams and after it settles.
+    // Opening the Planner view leaves it in Yesterday until the turn starts.
     await page.locator('.run-item[data-run-id="conv-2"]').click();
     await page.locator('.run-item[data-run-id="conv-2"].chosen').waitFor();
-    assert.deepEqual(await cardOrder(), ["conv-3", "conv-2", "conv-1"]);
+    assert.deepEqual(await cardOrder(), ["conv-3", "conv-1", "conv-2"]);
     await page.locator(".pane-bottom-chat textarea").fill("Revise the graph plan");
     await page.locator(".pane-bottom-chat textarea").press("Enter");
     await page.getByText("Revise the graph plan").waitFor();
     assert.equal(graphFollowUpRequested, true);
-    assert.deepEqual(await cardOrder(), ["conv-3", "conv-2", "conv-1"]);
     releaseGraphFollowUp();
-    await page.waitForTimeout(100);
+    await page.getByRole('heading', { name: 'Yesterday' }).waitFor({ state: 'detached' });
     assert.deepEqual(await cardOrder(), ["conv-3", "conv-2", "conv-1"]);
     assert.deepEqual(errors, []);
   } finally {
@@ -1412,22 +1477,44 @@ test("pinning the top running conversation keeps its title steady and remembers 
     await route.fulfill({ json: { result: {
       config, snapshot: empty, runs: ["a", "b"], dataPath: "/mock", repositoryInfo: null,
       conversations: [
-        { runId: "a", repository, title: "Running conversation", phase: "running", planType: "serial", hasActiveExecutions: true },
-        { runId: "b", repository, title: "Another conversation", phase: "completed", planType: "serial" },
+        { runId: "a", repository, title: "Running conversation", updatedAt: Date.now(), phase: "running", planType: "serial", hasActiveExecutions: true },
+        { runId: "b", repository, title: "Another conversation", updatedAt: Date.now(), phase: "completed", planType: "serial" },
       ],
     } } });
     return true;
   }, "en", "no-preference");
   try {
     const first = page.locator('.run-item[data-run-id="a"]');
-    await first.locator(".running-pulse").waitFor();
+    const runningDot = first.locator(".running-pulse");
+    const pulseStyle = el => {
+      const style = getComputedStyle(el);
+      return {
+        color: style.backgroundColor,
+        size: [style.width, style.height],
+        glow: style.boxShadow,
+        animation: style.animation,
+      };
+    };
+    const regularPulse = await runningDot.evaluate(pulseStyle);
+    assert.match(regularPulse.animation, /\bpulse-glow\b/);
+    const alignment = await page.evaluate(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const center = selector => { const box = rect(selector); return box.left + box.width / 2; };
+      return {
+        titles: [...document.querySelectorAll('.run-title-slot')].map(el => el.getBoundingClientRect().left),
+        icons: ['.run-dot-slot', '.runs-label .sidebar-add-btn', '.sidebar-toggle-btn'].map(center),
+      };
+    });
+    assert.ok(Math.max(...alignment.titles) - Math.min(...alignment.titles) < 1, JSON.stringify(alignment));
+    assert.ok(Math.max(...alignment.icons) - Math.min(...alignment.icons) < 1, JSON.stringify(alignment));
     await first.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).hover();
-    const white = page.getByRole("menuitem", { name: "White", exact: true });
-    await white.hover();
-    const swatchShadow = await white.locator(".context-menu-pin-swatch").evaluate(el => getComputedStyle(el).boxShadow);
+    const royalBlue = page.getByRole("menuitem", { name: "Royal Blue", exact: true });
+    await royalBlue.hover();
+    const swatchColor = await royalBlue.locator(".context-menu-pin-swatch").evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.equal(swatchColor, "rgb(37, 99, 235)");
 
-    const titleDrift = await white.evaluate(async option => {
+    const titleDrift = await royalBlue.evaluate(async option => {
       const title = document.querySelector('.run-item[data-run-id="a"] .run-title-slot');
       const { x, y } = title.getBoundingClientRect();
       option.click();
@@ -1440,21 +1527,38 @@ test("pinning the top running conversation keeps its title steady and remembers 
       return maxDrift;
     });
     assert.ok(titleDrift < 0.5, `pinning in place shifted the running title by ${titleDrift}px`);
-    const whiteDot = first.locator('.run-pin-dot[data-pin-color="white"].is-working');
-    assert.equal(await whiteDot.count(), 1);
-    await page.waitForFunction(() => getComputedStyle(
-      document.querySelector('.run-pin-dot[data-pin-color="white"].is-working'),
-    ).boxShadow.startsWith("rgba(0, 0, 0,"));
-    assert.match(swatchShadow, /^rgba\(0, 0, 0,/);
+    const royalBlueDot = first.locator('.run-pin-dot[data-pin-color="royal-blue"].is-working');
+    assert.deepEqual(await royalBlueDot.evaluate(pulseStyle), regularPulse);
+    const headingGaps = await page.evaluate(() => {
+      const [pinned, today] = document.querySelectorAll('.run-group-heading');
+      const title = document.querySelector('.runs-label .sidebar-section-title');
+      const card = document.querySelector('.run-item[data-pinned="true"]');
+      return [
+        pinned.getBoundingClientRect().top - title.getBoundingClientRect().bottom,
+        today.getBoundingClientRect().top - card.getBoundingClientRect().bottom,
+      ];
+    });
+    assert.deepEqual(headingGaps, [10, 10]);
 
     await first.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).click();
+    await page.evaluate(() => localStorage.setItem("pi_n_accent_color_v1", "black"));
     await page.reload({ waitUntil: "domcontentloaded" });
     await first.locator(".running-pulse").waitFor();
+    assert.equal(await page.locator("html").getAttribute("data-accent-color"), "black");
     const second = page.locator('.run-item[data-run-id="b"]');
+    const titleWidth = () => second.locator('.run-title-slot').evaluate(el => el.getBoundingClientRect().width);
+    const idleWidth = await titleWidth();
     await second.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).click();
-    assert.equal(await second.getAttribute("data-pin-color"), "white");
+    const rememberedDot = second.locator('.run-pin-dot[data-pin-color="royal-blue"]');
+    await rememberedDot.waitFor();
+    assert.equal(await rememberedDot.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(37, 99, 235)");
+    assert.ok(await titleWidth() < idleWidth, "the visible dot takes space from the title");
+    await second.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).click();
+    await rememberedDot.waitFor({ state: "detached" });
+    assert.equal(await titleWidth(), idleWidth, "the title reclaims the dot's space");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1566,14 +1670,14 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     assert.equal(dotMotion.width, "8px");
     assert.equal(dotMotion.height, "8px");
 
-    // 2. Hovering "Pin conversation" reveals the 5-color submenu; selecting Coral pins c2 at index 0 with coral dot.
+    // 2. Hovering "Pin conversation" reveals the color submenu; selecting Coral pins c2 at index 0 with coral dot.
     await page.locator('.run-item[data-run-id="c2"]').click({ button: "right" });
     const pinTrigger = page.getByRole("menuitem", { name: "Pin conversation", exact: true });
     await pinTrigger.hover();
     const submenu = page.getByRole("menu", { name: "Pin color", exact: true });
     await submenu.waitFor();
     const colorLabels = await submenu.getByRole("menuitem").allTextContents();
-    assert.deepEqual(colorLabels, ["Black", "White", "Coral", "Blue", "Yellow"]);
+    assert.deepEqual(colorLabels, ["Black", "Royal Blue", "Coral", "Blue", "Yellow"]);
     await submenu.getByRole("menuitem", { name: "Coral", exact: true }).click();
     await page.waitForFunction(() => [...document.querySelectorAll(".runs-list .run-item")].map(el => el.dataset.runId).join(",") === "c2,c1,c3");
     assert.equal(await page.locator('.run-item[data-run-id="c2"] .run-pin-dot').getAttribute("data-pin-color"), "coral");
@@ -1590,20 +1694,12 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     assert.equal(await colorTrigger.evaluate(el => el === document.activeElement), true);
     await colorTrigger.hover();
     await colorMenu.waitFor();
-    await colorMenu.getByRole("menuitem", { name: "White", exact: true }).click();
-    assert.equal(await page.locator('.run-item[data-run-id="c1"] .run-pin-dot').getAttribute("data-pin-color"), "white");
+    await colorMenu.getByRole("menuitem", { name: "Royal Blue", exact: true }).click();
+    assert.equal(await c1Dot.getAttribute("data-pin-color"), "royal-blue");
     await page.waitForFunction(() => {
       const dot = document.querySelector('.run-item[data-run-id="c1"] .run-pin-dot');
-      return dot && getComputedStyle(dot).backgroundColor === "rgb(255, 255, 255)";
+      return dot && getComputedStyle(dot).backgroundColor === "rgb(37, 99, 235)";
     });
-    const whiteStyle = await page.locator('.run-item[data-run-id="c1"] .run-pin-dot').evaluate(el => ({
-      bg: getComputedStyle(el).backgroundColor,
-      boxShadow: getComputedStyle(el).boxShadow,
-      borderWidth: getComputedStyle(el).borderWidth,
-    }));
-    assert.equal(whiteStyle.bg, "rgb(255, 255, 255)");
-    assert.equal(whiteStyle.boxShadow, "none", "white pin dot must not have a stroke");
-    assert.equal(whiteStyle.borderWidth, "0px");
     assert.deepEqual(await cardOrder(), ["c2", "c1", "c3"], "changing color must not reorder pinned cards");
 
     // 3b. When a pinned conversation is actively running, the pin dot itself breathes and no extra blue dot is added.
@@ -1646,7 +1742,7 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     await page.locator('.run-item[data-run-id="c2"]').waitFor();
     assert.deepEqual(await cardOrder(), ["c2", "c1", "fresh-1", "c3"]);
     assert.equal(await page.locator('.run-item[data-run-id="c2"] .run-pin-dot').getAttribute("data-pin-color"), "coral");
-    assert.equal(await page.locator('.run-item[data-run-id="c1"] .run-pin-dot').getAttribute("data-pin-color"), "white");
+    assert.equal(await c1Dot.getAttribute("data-pin-color"), "royal-blue");
 
     // 7. Unpinning c2 animates its dot away and places it below remaining pinned card c1.
     await page.locator('.run-item[data-run-id="c2"]').click({ button: "right" });

@@ -52,6 +52,9 @@ export function registerFrontendAudit(file, { classicScrollbars = false } = {}) 
         const snapshots = await page.evaluate(() => window.audit?.fixtureSnapshots?.() ?? []);
         return route.fulfill({ json: { result: fixtureExecutionPage(body, snapshots) } });
       }
+      if (command === "repository_status" && body.includeBranch) {
+        return route.fulfill({ json: { result: { repository: body.repository, valid: true, error: null, branchStatus: null } } });
+      }
       const defaults = { provider_auth: catalog, get_file_changes: fixtureFileChanges(body),
         extension_command: { instance: "standalone", commands: [] }, pi_extensions: { globalDirectory: "mock", extensions: [] },
         environment_capabilities: { platform: "windows", arch: "x86_64", nativeWorkspace: true },

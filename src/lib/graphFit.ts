@@ -1,4 +1,4 @@
-import type { FitViewOptions, ReactFlowInstance, Rect, Viewport } from "@xyflow/react";
+import { getViewportForBounds, type FitViewOptions, type Node, type ReactFlowInstance, type Rect, type Viewport } from "@xyflow/react";
 
 export const graphFitOptions = { padding: 0.1, minZoom: 0.3, maxZoom: 1.6 } satisfies FitViewOptions;
 
@@ -15,6 +15,16 @@ export function taskNodeStrokeMetrics(zoom: number): { borderWidth: string; sele
     borderWidth: `${borderPx}px`,
     selectedRingWidth: `${ringPx}px`,
   };
+}
+
+/** Reserve the expanded cards' vertical space for zoom, while centering the
+ * actual rendered bounds. Otherwise fitting a capsule can immediately expand
+ * it, shrink the zoom again, and keep the measurement loop running. */
+export function overviewViewport(bounds: Rect, nodes: Node[], width: number, height: number): Viewport {
+  const centers = nodes.map(node => node.position.y);
+  const fitHeight = Math.max(bounds.height, Math.max(...centers) - Math.min(...centers) + 256);
+  return getViewportForBounds({ ...bounds, y: bounds.y - (fitHeight - bounds.height) / 2, height: fitHeight },
+    width, height, graphFitOptions.minZoom, graphFitOptions.maxZoom, graphFitOptions.padding);
 }
 
 /** Use current rendered geometry, excluding the hidden or unmeasured nodes that fitView ignores. */

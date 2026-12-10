@@ -48,8 +48,8 @@ interface WorkspaceDetailsPanelProps {
   open: boolean;
   onToggle: () => void;
   showWorking?: boolean;
-  /** Reserve the row with a new message so the fade cannot scroll it again. */
-  revealWorkingInPlace?: boolean;
+  /** Reserve the full row on follow-up send and release it when the turn ends. */
+  workingInPlace?: boolean;
   /** Keep an existing row until its replacement reply has been laid out. */
   holdWorkingForReply?: boolean;
   compacting?: boolean;
@@ -68,7 +68,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   open,
   onToggle,
   showWorking = false,
-  revealWorkingInPlace = false,
+  workingInPlace = false,
   holdWorkingForReply = false,
   compacting,
   workingLabel,
@@ -87,7 +87,6 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   const [renderedWorking, setRenderedWorking] = useState(showWorking);
   const holdingWorking = !showWorking && holdWorkingForReply && renderedWorking;
   const working = showWorking || holdingWorking;
-  const wasHoldingWorkingRef = useRef(holdingWorking);
   const prevWorkingRef = useRef(working);
   const workingProgressRef = useRef(working ? 1 : 0);
   const workingTotalRef = useRef(working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0);
@@ -102,7 +101,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       ? displayedWorkingText.slice(0, -3)
       : null;
 
-  const instantHideWorking = !working && Boolean(reduceMotion);
+  const instantHideWorking = !working && (Boolean(reduceMotion) || workingInPlace);
   if (working && !renderedWorking) {
     setRenderedWorking(true);
   } else if (instantHideWorking && renderedWorking) {
@@ -123,10 +122,9 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
         workingRafRef.current = null;
       }
     };
-    // Release the reserved row in the same paint as the reply that replaces it.
-    const replaceWithReply = wasHoldingWorkingRef.current && !working;
-    wasHoldingWorkingRef.current = holdingWorking;
-    if (reduceMotion || replaceWithReply) {
+    // The reply may reach the layout before or after the completion snapshot.
+    // In either order, release a follow-up row in one paint once it is done.
+    if (reduceMotion || instantHideWorking) {
       cancel();
       prevWorkingRef.current = working;
       workingProgressRef.current = working ? 1 : 0;
@@ -150,7 +148,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
     const startProgress = workingProgressRef.current;
     const targetProgress = working ? 1 : 0;
     const targetTotal = working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0;
-    const inPlaceReveal = working && revealWorkingInPlace;
+    const inPlaceReveal = working && workingInPlace;
     const startTotal = inPlaceReveal ? targetTotal : workingTotalRef.current;
     workingTotalRef.current = startTotal;
     const distance = inPlaceReveal ? 1 - startProgress : Math.abs(targetTotal - startTotal) / WORKING_INDICATOR_TOTAL_HEIGHT;
@@ -187,7 +185,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       }
     };
     workingRafRef.current = requestAnimationFrame(step);
-  }, [working, holdingWorking, reduceMotion, revealWorkingInPlace]);
+  }, [working, instantHideWorking, reduceMotion, workingInPlace]);
 
   return (
     <div ref={panelRef} className={`workspace-details ${open ? "open" : ""}`}>

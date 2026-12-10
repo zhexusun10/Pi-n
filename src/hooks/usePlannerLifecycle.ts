@@ -96,6 +96,7 @@ export interface PlannerLifecycleOptions {
   setRecentlyAddedEdgeIds: SetState<Set<string>>;
   beginLocalWork: (token: unknown, runId: string) => void;
   endLocalWork: (token: unknown) => void;
+  noteRunUpdate: (runId: string, timestamp: number) => void;
   recordRunToWorkspace: (runId: string, repository: string, replacedId?: string) => void;
   replaceProvisionalRunId: (oldId: string, newId: string, label: string, repository: string) => void;
   removeProvisionalRunId: (id: string, failureSummary?: PlanningSummary) => void;
@@ -114,7 +115,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
     setState, setPlannerStream, queuePlannerStream, setIsPlanning, setGoal, setLandingGoal,
     setRouteType, setSelected, setError, setModal, setSessionEntries, setEditingMessage,
     setEditPrefillText, setRunLabels, setRunModes, setRecentlyAddedNodeNames, setRecentlyAddedEdgeIds,
-    beginLocalWork, endLocalWork, recordRunToWorkspace, replaceProvisionalRunId,
+    beginLocalWork, endLocalWork, recordRunToWorkspace, replaceProvisionalRunId, noteRunUpdate,
     removeProvisionalRunId, applyForegroundSnapshot, requireRepository, run, cancelNavigation,
   } = options;
 
@@ -304,7 +305,10 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
         planningAbortControllerRef.current = abortController;
 
         const snapshot = await runtimeService.planGoalStream(targetGoal, config, event => {
-          if (event.type === "run_started" && event.runId) startedRunId = event.runId;
+          if (event.type === "run_started" && event.runId) {
+            startedRunId = event.runId;
+            noteRunUpdate(event.runId, Date.now());
+          }
           if (event.type === "complete" && event.snapshot?.runId) startedRunId = event.snapshot.runId;
           if (startedRunId && snapshots.isDeleted(startedRunId)) return;
           if (!planningRecovery.current(scope)) {

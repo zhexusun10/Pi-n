@@ -675,5 +675,8 @@ fn perform_with_merger_inner(
         }
         Ok(())
     })?;
+    if let Some(record) = workspace::commit_summary_record(path, &before, &head) {
+        on_output(record);
+    }
     Ok((head, output))
 }

@@ -118,6 +118,12 @@ pub struct PlanningRoleMetrics {
     pub context_usage: Option<SessionContext>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct CommitSummary {
+    pub head: String,
+    pub subject: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionMetrics {
@@ -129,6 +135,11 @@ pub struct ExecutionMetrics {
     pub tools: usize,
     #[serde(default)]
     pub tool_errors: usize,
+    /// In-flight calls keyed by Pi call ID, including overlapping tool runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub active_tools: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<CommitSummary>,
     #[serde(default)]
     pub usage: TokenUsage,
     /// Latest context estimate, not a sum of repeated model calls. Legacy
@@ -310,6 +321,7 @@ fn fold_execution_metric_event(
         .unwrap_or_default()
     {
         "pi_n_process_exited" => {
+            metrics.active_tools.clear();
             if let Some(elapsed) = value.get("elapsedMs").and_then(|v| v.as_f64()) {
                 metrics.duration_seconds += elapsed / 1000.0;
             }
@@ -396,19 +408,28 @@ fn fold_execution_metric_event(
                 metrics.thinking_level = Some(level.to_string());
             }
         }
-        "tool_execution_start" => metrics.tools += 1,
-        "tool_execution_end"
-            if (value
-                .get("isError")
-                .and_then(|flag| flag.as_bool())
-                .unwrap_or(false)
-                || value
-                    .get("result")
-                    .and_then(|result| result.get("isError"))
-                    .and_then(|flag| flag.as_bool())
-                    .unwrap_or(false)) =>
-        {
-            metrics.tool_errors += 1;
+        "pi_n_git_commit" => {
+            if let (Some(head), Some(subject)) = (value["head"].as_str(), value["subject"].as_str()) {
+                metrics.commit = Some(CommitSummary {
+                    head: head.to_owned(),
+                    subject: subject.chars().take(160).collect(),
+                });
+            }
+        }
+        "tool_execution_start" => {
+            metrics.tools += 1;
+            if let Some(name) = value["toolName"].as_str() {
+                let id = value["toolCallId"].as_str().unwrap_or(name);
+                metrics.active_tools.insert(id.to_owned(), name.to_owned());
+            }
+        }
+        "tool_execution_end" => {
+            if let Some(id) = value["toolCallId"].as_str().or_else(|| value["toolName"].as_str()) {
+                metrics.active_tools.remove(id);
+            }
+            if value["isError"].as_bool() == Some(true) || value["result"]["isError"].as_bool() == Some(true) {
+                metrics.tool_errors += 1;
+            }
         }
         _ => {}
     }
@@ -435,7 +456,7 @@ pub(crate) fn parse_execution_metric_lines<'a>(
     let mut observed_thinking = None;
 
     for line in lines {
-        if !line_advances_live_metrics(line) && !line.contains("\"pi_n_process_exited\"") {
+        if !line_advances_live_metrics(line) {
             continue;
         }
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) {
@@ -663,7 +684,9 @@ impl Snapshot {
 /// Record types the live metrics projection folds in. A line carrying none of
 /// them cannot move usage, model/thinking or tool counters, so it can skip JSON
 /// parsing even when it is a large tool payload.
-const LIVE_METRIC_MARKERS: [&str; 7] = [
+const LIVE_METRIC_MARKERS: [&str; 9] = [
+    "\"pi_n_process_exited\"",
+    "\"pi_n_git_commit\"",
     "\"pi_n_context_usage\"",
     "\"message_start\"",
     "\"message_end\"",

@@ -17,8 +17,8 @@ const verifyPi = ['scripts/pi-baseline.mjs', 'verify'];
 // A { suite } entry reuses another suite's steps without duplicating its list.
 export const suites = {
   scripts: {
-    description: 'Test inventory, setup/dev helpers, build isolation and release packaging (no backend build).',
-    steps: [nodeTests('test-runner.test.mjs', 'ensure-deps.test.mjs', 'dev.test.mjs'),
+    description: 'Test inventory, repo contracts, setup/dev helpers, build isolation and release packaging (no backend build).',
+    steps: [nodeTests('test-runner.test.mjs', 'repo-contracts.test.mjs', 'ensure-deps.test.mjs', 'dev.test.mjs'),
       { suite: 'build-cache' }, { suite: 'release' }],
   },
   frontend: {
@@ -196,7 +196,7 @@ export const suites = {
       ['scripts/concurrent-runs.test.mjs']],
   },
   'conversation-acceptance': {
-    description: 'Opt-in current-format log, restart and browser acceptance; see docs/development/conversation-logs.md.',
+    description: 'Opt-in current-format log, restart and browser acceptance.',
     steps: [['--expose-gc', 'scripts/conversation-acceptance.mjs']],
   },
   'build-cache': {

@@ -39,6 +39,7 @@ mod run_cleanup;
 mod file_changes;
 mod file_diff;
 mod open_file;
+mod branch_status;
 mod project_discovery;
 mod resident;
 mod run_services;
@@ -1129,7 +1130,13 @@ pub fn dispatch(
         return Ok(Arc::unwrap_or_clone(captured));
     }
     if command == "history" && metadata {
-        return snapshot_metadata(&history(argument(&body, "runId")?, service)?);
+        let run_id: String = argument(&body, "runId")?;
+        if body.get("view").and_then(serde_json::Value::as_str) == Some("sidebar") {
+            let root = service_data_root(service)?;
+            let store = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
+            return to_value(store.conversation_preview(&run_id)?).map_err(|error| error.to_string());
+        }
+        return snapshot_metadata(&history(run_id, service)?);
     }
     // Project strongly typed snapshots before converting them to JSON. These
     // commands return a Snapshot; other commands keep their usual response.
@@ -1435,7 +1442,17 @@ pub fn dispatch(
                 .transpose()?,
             service,
         )?),
-        "repository_status" => Ok(repository_status(argument(&body, "repository")?)?),
+        "repository_status" => {
+            let repository: String = argument(&body, "repository")?;
+            let mut status = repository_status(repository.clone())?;
+            if body.get("includeBranch").and_then(serde_json::Value::as_bool) == Some(true)
+                && status["valid"] == true
+            {
+                status["branchStatus"] = to_value(branch_status::read(std::path::Path::new(&repository)))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(status)
+        }
         "detect_repository" => to_value(detect_repository(argument(&body, "path")?)?),
         "pick_repository" => to_value(crate::workspace::pick_repository()?),
         "list_files" => to_value(list_files(service, argument(&body, "repository").ok())?),

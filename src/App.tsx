@@ -259,6 +259,17 @@ export default function App() {
   // Settings can be ready before compatibility indexing and foreground restore.
   // Directory discovery must not race either into choosing the startup view.
   const [isInitialViewReady, setIsInitialViewReady] = useState(false);
+  const [runUpdatedAt, setRunUpdatedAt] = useState<Record<string, number>>({});
+  const noteRunUpdate = useCallback((id: string, timestamp: number) => {
+    if (!id || !timestamp || snapshots.isDeleted(id)) return;
+    setRunUpdatedAt(previous => {
+      const last = previous[id];
+      // Only a calendar-day change can move a card. Streaming events on the
+      // same day should not rebuild the sidebar on every snapshot.
+      if (last && (last >= timestamp || new Date(last).toDateString() === new Date(timestamp).toDateString())) return previous;
+      return { ...previous, [id]: timestamp };
+    });
+  }, [snapshots]);
   // Session-only mapping from a durable Run ID to the provisional card key it
   // replaced. Persisting it is pointless: pending cards do not survive reload.
   const [runCardKeys, setRunCardKeys] = useState<Record<string, string>>({});
@@ -281,6 +292,8 @@ export default function App() {
   const { runIndicators, clearRunUnread, beginLocalWork, endLocalWork, transferLocalWork } = useRunIndicators(snapshots);
   const syncRunLabelFromSnapshot = useCallback((snapshot: Snapshot) => {
     if (!snapshot.runId || snapshot.runId.startsWith("pending-")) return;
+    const updatedAt = snapshot.events.at(-1)?.timestamp;
+    if (updatedAt) noteRunUpdate(snapshot.runId, updatedAt);
     const rawLabel = snapshot.title?.trim() || snapshot.graph.originalGoal || "";
     if (!rawLabel) return;
     const label = truncateRunLabel(rawLabel);
@@ -290,7 +303,7 @@ export default function App() {
       writeStorageJson(STORAGE_KEYS.runLabels, updated);
       return updated;
     });
-  }, [snapshots]);
+  }, [snapshots, noteRunUpdate]);
   useEffect(() => snapshots.onCommit(syncRunLabelFromSnapshot), [snapshots, syncRunLabelFromSnapshot]);
 
   const activeWorkingRunIds = useRunCompletionNotifications({
@@ -729,6 +742,7 @@ export default function App() {
           runId: state.runId, node: resolvedNode, executionId, instruction: text, images: options?.images,
           requestId: message.steerRequestId,
         });
+        noteRunUpdate(receipt.runId, receipt.events.at(-1)?.timestamp ?? message.timestamp ?? Date.now());
         if (!acceptConversationSnapshot(receipt, state.runId, generation)) {
           // The old composer may clear its accepted draft, but only the new
           // foreground owns view callbacks and automatic resume.
@@ -846,6 +860,7 @@ export default function App() {
               ? t("提交失败：{0}", localizeError(latest.error))
               : t("Planner 未接收这条消息，请检查后重试。"));
           }
+          noteRunUpdate(planningRunId, latest?.timestamp ?? message.timestamp ?? Date.now());
           setSessionEntries(prev => prev.map(entry => entry.id === message.id
             ? { ...entry, plannerSteerStatus: status, plannerSteerError: latest?.error } : entry));
           return true;
@@ -1041,12 +1056,15 @@ export default function App() {
       }
       // Only the summary that established the card's ownership may seed its
       // metadata. Cached hints never supply a phase or start the poller.
+      const updatedAt: Record<string, number> = {};
       for (const summary of acceptedSummaries.values()) {
+        if (summary.updatedAt) updatedAt[summary.runId] = summary.updatedAt;
         labels[summary.runId] = truncateRunLabel(summary.title);
         if (summary.planType === "serial" || summary.planType === "graph") modes[summary.runId] = summary.planType;
       }
       snapshots.seedSummaries(acceptedSummaries.values(), since);
       setWorkspaceRuns(indexedRuns);
+      setRunUpdatedAt(updatedAt);
       setRunLabels(labels);
       setRunModes(modes);
       writeStorageJson(STORAGE_KEYS.workspaceRuns, indexedRuns);
@@ -1700,7 +1718,7 @@ export default function App() {
     setState, setPlannerStream, queuePlannerStream, setIsPlanning, setGoal, setLandingGoal,
     setRouteType, setSelected, setError, setModal, setSessionEntries, setEditingMessage,
     setEditPrefillText, setRunLabels, setRunModes, setRecentlyAddedNodeNames,
-    setRecentlyAddedEdgeIds, beginLocalWork, endLocalWork, recordRunToWorkspace,
+    setRecentlyAddedEdgeIds, beginLocalWork, endLocalWork, recordRunToWorkspace, noteRunUpdate,
     replaceProvisionalRunId, removeProvisionalRunId, applyForegroundSnapshot,
     requireRepository, run, cancelNavigation: runNavigation.cancel,
   });
@@ -2080,6 +2098,7 @@ export default function App() {
             archivedRunIds={archivedRunIdSet}
             pinnedRuns={pinnedRuns}
             runLabels={runLabels}
+            runUpdatedAt={runUpdatedAt}
             runCardKeys={runCardKeys}
             initialRunIds={initialRunIds}
             isReady={isSidebarReady}

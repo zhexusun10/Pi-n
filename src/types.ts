@@ -24,6 +24,8 @@ export interface ExecutionMetrics {
   assistantMessages: number;
   tools: number;
   toolErrors: number;
+  activeTools?: Record<string, string>;
+  commit?: { head: string; subject: string };
   usage: TokenUsage;
   /** Last measured context and its high-water mark. */
   contextTokens?: number;
@@ -186,9 +188,9 @@ export interface WorkspaceDirectory {
   name: string;
 }
 
-export type PinDotColor = "black" | "white" | "coral" | "blue" | "yellow";
+export type PinDotColor = "black" | "royal-blue" | "coral" | "blue" | "yellow";
 
-export const PIN_DOT_COLORS: readonly PinDotColor[] = ["black", "white", "coral", "blue", "yellow"];
+export const PIN_DOT_COLORS: readonly PinDotColor[] = ["black", "royal-blue", "coral", "blue", "yellow"];
 export const DEFAULT_PIN_DOT_COLOR: PinDotColor = "black";
 
 const pinDotColorSet = new Set<string>(PIN_DOT_COLORS);
@@ -207,7 +209,17 @@ export interface ProjectItem {
   archived?: boolean;
 }
 
+export interface GitBranchStatus {
+  branch: string | null;
+  commit: string | null;
+  upstream: string | null;
+  ahead: number | null;
+  behind: number | null;
+  defaultBranch: string | null;
+}
+
 export interface ConversationSummary {
+  updatedAt?: number;
   runId: string;
   repository: string;
   title: string;

@@ -630,6 +630,64 @@ for (const collision of [
   });
 }
 
+test("graph inspection combines semantic zoom, dependency focus, status filters and active follow", { timeout: 30_000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+  await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
+  await context.route("**/api/*", route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    const result = command === "get_file_changes" ? fixtureFileChanges(route.request().postDataJSON())
+      : command === "repository_status" ? { valid: true } : command === "list_files" ? { files: [] } : { skills: [] };
+    return route.fulfill({ json: { result } });
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(4000);
+  const update = patch => page.evaluate(patch => window.graphFixture.update(patch, false), patch);
+  const graph = { originalGoal: "Inspect branches", nodes: Array.from({ length: 40 }, (_, i) => ({ id: `n${i}`, task: `Task ${i}` })),
+    edges: [{ from: "n0", to: "n1", feedback: false }, { from: "n1", to: "n2", feedback: false }, { from: "n2", to: "n0", feedback: true }] };
+  const node = id => page.locator(`.react-flow__node[data-id="${id}"]`);
+  const filter = page.getByRole("combobox", { name: "Filter by status" });
+  const follow = page.getByRole("button", { name: "Follow active node" });
+  const exec = { id: "exec", node: "n39", revision: 1, attempt: 1, status: "running", startedAt: Date.now() - 2000, completedAt: null,
+    metrics: { activeTools: { call: "bash" }, usage: { input: 1000, output: 1250 } } };
+  try {
+    await page.goto(`${origin}/__graph-planning`, { waitUntil: "networkidle" });
+    await update({ runId: "inspection", graph, phase: "running", approved: true, nodes: { n39: { status: "running" } }, executions: [exec] });
+    await waitForSettledGraph(page, 40);
+    assert.equal(await page.locator('[data-density="compact"]').count(), 40);
+    await follow.click();
+    await assertFocused(page, ["n39"]);
+    await update({ nodes: { n0: { status: "failed" }, n39: { status: "running" } } });
+    await assertFocused(page, ["n0"]);
+    await follow.click();
+    await filter.selectOption("running");
+    await waitForSettledGraph(page, 1);
+    assert.match(await node("n39").innerText(), /Current tool · bash/);
+    assert.match(await node("n39").innerText(), /Token · 2.25k/);
+    await filter.selectOption("completed");
+    await page.getByText("No nodes match this status").waitFor();
+    const head = "abcdef1234567890";
+    await update({ nodes: { n39: { status: "completed" } }, executions: [{ ...exec, status: "completed", after: head,
+      completedAt: exec.startedAt + 5000, metrics: { ...exec.metrics, commit: { head, subject: "Fix pagination" } } }] });
+    await waitForSettledGraph(page, 1);
+    assert.match(await node("n39").innerText(), /abcdef12 Fix pagination/);
+    assert.equal(await node("n39").locator(".node-duration").innerText(), "5s");
+    await filter.selectOption("awaiting_approval");
+    await page.getByText("No nodes match this status").waitFor();
+    await update({ graph: { ...graph, nodes: graph.nodes.slice(0, 4) }, phase: "awaiting_approval", approved: false, nodes: {}, executions: [] });
+    await waitForSettledGraph(page, 4);
+    await node("n1").click();
+    await filter.hover();
+    assert.equal(await page.locator(".react-flow__node.chain-node").count(), 3);
+    assert.equal(await page.locator(".feedback-edge.chain-edge").count(), 1);
+    await node("n3").hover();
+    assert.equal(await page.locator(".react-flow__node.chain-muted").count(), 3);
+    await filter.hover();
+    assert.equal(await page.locator(".react-flow__node.chain-muted").count(), 1);
+    await page.locator(".react-flow__pane").click({ position: { x: 5, y: 5 } });
+    assert.equal(await page.locator(".chain-muted").count(), 0);
+  } finally { await context.close(); }
+});
+
 test("Fit View prioritizes current running cards only when the graph cannot fit", { timeout: 35_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
   await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
@@ -637,7 +695,7 @@ test("Fit View prioritizes current running cards only when the graph cannot fit"
   await context.route("**/api/*", async route => {
     const command = new URL(route.request().url()).pathname.slice(5);
     if (command === "get_file_changes") return route.fulfill({ json: { result: fixtureFileChanges(route.request().postDataJSON()) } });
-    const result = command === "list_files" ? { files: [] } : command === "list_skills" ? { skills: [] } : null;
+    const result = command === "repository_status" ? { valid: true } : command === "list_files" ? { files: [] } : command === "list_skills" ? { skills: [] } : null;
     if (result === null) errors.push(`Unexpected API: ${command}`);
     await route.fulfill({ json: { result } });
   });

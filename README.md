@@ -68,7 +68,7 @@ Independent benchmarks confirm both the **Harness Tax** and the strength of Pi's
 We deeply respect Pi's discipline in keeping its core minimal—**and that is exactly why Pi<sup>n</sup> exists.** Pi<sup>n</sup> leaves Pi's pure, unbiased loop intact while turning it into a complete daily driver:
 
 - **Four surgical plugins, active from prompt one** — **`pi-trim`**, **`pi-continuity`**, **`pi-simple-timeout`**, and **`pi-better-web-search`** close every gap above out of the box, without injecting opinionated prompt bias.
-- **Zero-setup native workbench** — macOS &amp; Windows desktop installers (plus Linux browser bundle) ship with the Rust backend, pinned Pi `1.8.0`, private Node.js `22.19.0`, and on-demand portable Git—while staying 100% compatible with Pi's OAuth/API keys, `models.json`, MCP, Skills, and extensions.
+- **Zero-setup native workbench** — macOS &amp; Windows desktop installers (plus Linux browser bundle) ship with the Rust backend, pinned Pi `1.9.0`, private Node.js `22.19.0`, and on-demand portable Git—while staying 100% compatible with Pi's OAuth/API keys, `models.json`, MCP, Skills, and extensions.
 - **Calm when reading, surgical when inspecting** — Toggle between full tool/reasoning/diff inspection and a quiet one-line minimalist summary in one click, paired with a docked native terminal, swipeable chart decks, and mid-flight steering.
 - **Scale cleanly to `n` Pis (`Compile` mode)** — When work splits into independent tracks (schema, API, UI, workers, tests), compile your goal into a **deterministic** Rust execution graph—**no more lost in translation**, **no Supervisor in the execution loop**, just real Git workspace handoffs.
 
@@ -203,7 +203,7 @@ No separate Node.js, npm, Rust, or Git installation required—the bundle ships 
 
 - **Data storage:** Runtime state lives in your OS app-data directory (`~/Library/Application Support/io.github.zhexusun10.pi-n/data` on macOS; `%APPDATA%\io.github.zhexusun10.pi-n\data` on Windows); provider logins remain shared in `~/.pi-n/pi-agent`.
 - **Automatic migration:** On first launch, any existing `.pi-n` store (or `PI_N_LEGACY_DATA_DIR`) is copied atomically under an exclusive lock, leaving the original directory intact.
-- **In-app updates:** Signed releases update directly from **Settings → Software Update** (macOS swaps the app bundle in place and relaunches; Windows hands off to the signed NSIS installer). See the [updater capability matrix](docs/development/desktop-releases.md#updater--install-capability-matrix).
+- **In-app updates:** Signed releases update directly from **Settings → Software Update** (macOS swaps the app bundle in place and relaunches; Windows hands off to the signed NSIS installer).
 
 </details>
 
@@ -247,11 +247,8 @@ npm run dev
 | Guide | What it covers |
 | --- | --- |
 | **[User Guide](docs/user-guide.md)** | Everyday workflow, steering controls, slash commands, workspace isolation, and recovery |
-| **[Desktop Releases & Secrets](docs/development/desktop-releases.md)** | Tauri v2 builds, installers, updater signing keys, macOS notarization, and release CI |
-| **[Architecture Contracts](docs/architecture/overview.md)** | System boundaries, compiler rules, Rust runtime, and Git workspace handoffs |
-| **[Benchmarks](docs/benchmarks/harbor.md)** | Harbor evaluation harness and benchmark methodology |
-| **[Contributing](CONTRIBUTING.md)** & **[Testing](docs/development/testing.md)** | Development setup, ownership boundaries, and targeted test suites |
-| **[Docs Index](docs/index.md)** & **[Security](SECURITY.md)** | Full documentation map, agent rules ([AGENTS.md](AGENTS.md)), and vulnerability reporting |
+| **[Contributing](CONTRIBUTING.md)** | Development setup and targeted test suites |
+| **[Security](SECURITY.md)** | Security boundaries and vulnerability reporting |
 
 ## References
 

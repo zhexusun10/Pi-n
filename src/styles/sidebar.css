@@ -73,6 +73,18 @@
   box-sizing: border-box;
 }
 
+@media (hover: hover) {
+  /* Only change the thumb paint so hovering never shifts a card. */
+  .sidebar :is(.projects-list, .runs-list):not(:hover):not(:has(:focus-visible)) {
+    --scrollbar-thumb: transparent;
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    .sidebar :is(.projects-list, .runs-list) {
+      scrollbar-color: var(--scrollbar-thumb) transparent;
+    }
+  }
+}
+
 /* The workspace list may shrink before the pinned footer. Otherwise a short
    window with several workspaces pushes Settings past the clipped sidebar. */
 .sidebar .projects-list {
@@ -720,6 +732,43 @@
   color: var(--text-primary);
 }
 
+.sidebar-run-preview {
+  position: fixed;
+  z-index: 9400;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  box-sizing: border-box;
+  overflow: hidden;
+  pointer-events: none;
+  padding: 8px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.sidebar-run-preview-prompt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.sidebar-run-preview-time {
+  display: flex;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-default);
+}
+
 .context-menu-pin-swatch {
   display: inline-block;
   width: 8px;
@@ -735,11 +784,10 @@
   --pin-glow: rgba(24, 24, 27, 0.35);
 }
 
-.context-menu-pin-swatch.is-color-white,
-.run-pin-dot.is-color-white {
-  background: #FFFFFF;
-  --pin-glow: rgba(0, 0, 0, 0.45);
-  --pin-swatch-ring: var(--pin-glow);
+.context-menu-pin-swatch.is-color-royal-blue,
+.run-pin-dot.is-color-royal-blue {
+  background: var(--blue-accent-color);
+  --pin-glow: var(--blue-accent-pulse-glow);
 }
 
 .context-menu-pin-swatch.is-color-coral,
@@ -762,7 +810,7 @@
 
 .context-menu-item:hover:not(:disabled) .context-menu-pin-swatch,
 .keyboard-context-menu .context-menu-item:focus-visible:not(:disabled) .context-menu-pin-swatch {
-  box-shadow: 0 0 0 1.5px var(--pin-swatch-ring, rgba(255, 255, 255, 0.88));
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.88);
 }
 
 .context-menu-check {

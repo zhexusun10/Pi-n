@@ -6,7 +6,7 @@ import { ApiRequestError, jsonRequest, observeApiResponse, requestHeaders, respo
 import type { SnapshotPollRequest, SnapshotPollResponse, ExecutionOutputPage, PlanningOutputPage, OperationStatus, ConversationSearchResponse } from "./apiContract.generated";
 import { applySnapshotDelta, validateSnapshot } from "./snapshotDelta";
 import { RequestTimeoutError, withRequestTimeout } from "./requestTimeout";
-import type { Bootstrap, Config, FileChangeSummary, Graph, HostPreflight, ManualNodeRequest, OpenWorkspaceFileRequest, Plan, PlanningSummary, WorkspaceDirectory, SkillItem, Snapshot } from "../types";
+import type { Bootstrap, Config, GitBranchStatus, FileChangeSummary, Graph, HostPreflight, ManualNodeRequest, OpenWorkspaceFileRequest, Plan, PlanningSummary, WorkspaceDirectory, SkillItem, Snapshot } from "../types";
 
 const filesCache = new Map<string, string[]>();
 const skillsCache = new Map<string, SkillItem[]>();
@@ -130,8 +130,9 @@ export const runtimeService = {
     return request<Bootstrap>("bootstrap");
   },
   hostPreflight: (signal?: AbortSignal) => request<HostPreflight>("host_preflight", {}, signal),
-  repositoryStatus: (repository: string, signal?: AbortSignal) =>
-    request<{ repository: string; valid: boolean; error: string | null; missing?: boolean; sizeLimitExceeded?: boolean }>("repository_status", { repository }, signal),
+  repositoryStatus: (repository: string, signal?: AbortSignal, includeBranch = false) =>
+    request<{ repository: string; valid: boolean; error: string | null; missing?: boolean; sizeLimitExceeded?: boolean; branchStatus?: GitBranchStatus | null }>(
+      "repository_status", { repository, ...(includeBranch && { includeBranch }) }, signal),
   snapshot: (signal?: AbortSignal) => request<Snapshot>("snapshot", {}, signal),
   snapshotForRun: async (runId: string, signal?: AbortSignal) => {
     const snapshot = await request<Snapshot>("snapshot", { runId }, signal);
@@ -157,6 +158,8 @@ export const runtimeService = {
     return result;
   },
   operationStatus: (operationId: string, signal?: AbortSignal) => request<OperationStatus>("operation_status", { operationId }, signal),
+  conversationPreview: (runId: string, signal?: AbortSignal) =>
+    request<{ firstPrompt: string; createdAt: number } | null>("history", { runId, view: "sidebar" }, signal),
   history: (runId: string) => {
     const pending = historyRequests.get(runId);
     if (pending) return pending;

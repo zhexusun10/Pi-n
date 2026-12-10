@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -186,9 +186,14 @@ test('frontend UI suites share a single Playwright browser server and never laun
       assert.equal(step[0], 'scripts/run-ui-tests.mjs', `${name} must use scripts/run-ui-tests.mjs`);
     }
   }
-  const uiFiles = ['ui', 'ui:audit', 'ui-polish', 'bundle'].flatMap(name =>
-    suiteSteps(name).flatMap(step => step.filter(arg => arg.startsWith('scripts/') && arg.endsWith('.test.mjs'))),
-  );
+  const uiFiles = [...new Set([
+    ...['ui', 'ui:audit', 'ui-polish', 'bundle'].flatMap(name =>
+      suiteSteps(name).flatMap(step => step.filter(arg => arg.startsWith('scripts/') && arg.endsWith('.test.mjs'))),
+    ),
+    ...readdirSync(join(root, 'scripts'))
+      .filter(name => name.endsWith('-ui.test.mjs'))
+      .map(name => `scripts/${name}`),
+  ])];
   assert.ok(uiFiles.length > 0);
   for (const file of uiFiles) {
     const source = readFileSync(join(root, file), 'utf8');

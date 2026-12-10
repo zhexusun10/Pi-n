@@ -61,7 +61,7 @@ export interface NodeConversationViewProps {
   collapsedAttemptIds: ReadonlySet<string>;
   openedAttemptIds: ReadonlySet<string>;
   isAttemptExpanded: (exec: Execution, latestId?: string) => boolean;
-  handleToggleAttempt: (exec: Execution, attempts: Execution[], panel: HTMLElement | null) => void;
+  handleToggleAttempt: (exec: Execution, attempts: Execution[], latestId: string | undefined, panel: HTMLElement | null) => void;
   isSelectedNodeWorking: boolean;
   isSelectedNodeCompacting: boolean;
   activity: RuntimeActivity[];
@@ -227,8 +227,14 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
   withdrawMessages,
   continueSelectedAgent,
   nodeComposerDisabled,
-}) => (
-  <div className="initial-query-view" data-transcript-budget-key={conversationViewKey}>
+}) => {
+  const latestTurn = nodeTurns.at(-1);
+  const followUp = latestTurn?.userMessage && !latestTurn.isInitial && latestTurn.userMessage.delivery !== "steered";
+  // The placeholder already represents the newest attempt. Apply historical
+  // expansion defaults now so a previous failure cannot collapse under Working… on dispatch.
+  const latestId = waitingForNodeExecution ? undefined : attempts.at(-1)?.id;
+
+  return <div className="initial-query-view" data-transcript-budget-key={conversationViewKey}>
     <div className="conversation-heading">
       <div className="heading-title-col">
         <h2 title={selectedNodeLabel}>{selectedNodeLabel}</h2>
@@ -345,7 +351,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
                 </div>
               )}
               {turn.executions.map((exec) => {
-                const isExpanded = !showExecutionRecords || isAttemptExpanded(exec, attempts.at(-1)?.id);
+                const isExpanded = !showExecutionRecords || isAttemptExpanded(exec, latestId);
                 const ownedSteers = executionSteers(exec, turn.steerMessages ?? []);
                 const executionLiveSteers = liveSteers.filter(item => item.executionId === exec.id &&
                   ownedSteers.some(steer => inlineSteerKey(steer) === item.key));
@@ -374,7 +380,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
                       {showExecutionRecords && (
                         <ExecutionRecordHeader execution={exec} expanded={isExpanded} onToggle={(e) => {
                           const panel = e.currentTarget.closest<HTMLElement>(".serial-execution-panel");
-                          handleToggleAttempt(exec, attempts, panel);
+                          handleToggleAttempt(exec, attempts, latestId, panel);
                         }} />
                       )}
                       {/* A pending steer that predates the parsed transcript sits
@@ -432,6 +438,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
           open={detailsPanelOpen}
           onToggle={toggleDetailsPanel}
           showWorking={isSelectedNodeWorking}
+          workingInPlace={followUp}
           compacting={isSelectedNodeCompacting}
           workingLabel={nodeCompletionStatusText(activity, selectedNode.id) ?? publicationWorkingLabel}
           summaryAction={footerSummaryActions}
@@ -466,10 +473,11 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
       ref={scrollBottomBtnRef}
       type="button"
       className="scroll-to-bottom-btn"
+      aria-label={t("跳到最新消息")}
+      title={t("跳到最新消息")}
       onClick={scrollToBottom}
     >
-      <ArrowDown size={14} />
-      <span>{t("最新")}</span>
+      <ArrowDown size={16} aria-hidden="true" />
     </button>
     <motion.div
       className="pane-bottom-chat"
@@ -521,5 +529,5 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
         disabled={nodeComposerDisabled}
       />
     </motion.div>
-  </div>
-);
+  </div>;
+};
