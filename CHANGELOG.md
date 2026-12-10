@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refresh the English and Chinese README screenshots (`assets/readme-*.png`) with the latest UI, including the sidebar workspace card branch status.
+
 ## [2.2.0] - 2026-12-10
 
 ### Added
