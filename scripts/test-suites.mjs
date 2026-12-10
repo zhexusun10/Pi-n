@@ -40,7 +40,7 @@ export const suites = {
         'markdown-code-copy.test.ts', 'markdown-image-stack.test.ts', 'math-markdown.test.ts', 'markdown-safety.test.ts',
         'transcript-coalescing.test.ts', 'transcript-compaction.test.ts', 'transcript-settle.test.ts',
         'attachment-card.test.ts', 'frontend-performance.test.ts', 'execution-time-took.test.ts',
-        'session-token-usage.test.ts', 'updater.test.ts', 'autostart.test.ts', 'external-link.test.ts',
+        'session-token-usage.test.ts', 'updater.test.ts', 'autostart.test.ts', 'external-link.test.ts', 'context-menu-guard.test.ts',
         'file-drop.test.ts', 'completion-notifications.test.ts',
       ),
     ],

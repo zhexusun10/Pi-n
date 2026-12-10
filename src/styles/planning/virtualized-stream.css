@@ -282,7 +282,7 @@
   border: none;
   border-radius: 50%;
   cursor: pointer;
-  box-shadow: 0 0 10px rgba(0, 0, 0, 0.18);
+  box-shadow: none;
   transition: transform 0.15s ease, opacity 0.15s ease, visibility 0.15s ease, background-color 0.15s ease;
   z-index: 20;
   opacity: 0;

@@ -170,6 +170,13 @@
   overscroll-behavior: contain;
   border-radius: inherit;
   padding: 6px;
+  /* Scrolls by wheel/keyboard without drawing a scrollbar. */
+  scrollbar-width: none;
+}
+
+.composer-model-list::-webkit-scrollbar,
+.composer-thinking-list::-webkit-scrollbar {
+  display: none;
 }
 
 .composer-model-menu.is-compact .composer-model-list,

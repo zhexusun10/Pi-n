@@ -47,7 +47,7 @@ export function WorkspaceBranchStatus({ repository }: { repository: string }) {
   }, [repository]);
 
   if (!status) return null;
-  const { branch, upstream, ahead, behind, commit, defaultBranch } = status;
+  const { branch, upstream, ahead, behind, commit } = status;
   const canPull = Boolean(branch && upstream && behind);
   const sync = async (operation: Operation) => {
     if (action.current) return;
@@ -88,15 +88,9 @@ export function WorkspaceBranchStatus({ repository }: { repository: string }) {
     else if (!upstream) detail = t("无上游分支");
     else detail = ahead === 0 && behind === 0 ? t("已同步") : t("上游状态未知");
   }
-  const tooltip = [
-    [name, commit].filter(Boolean).join(" · "),
-    upstream ? t("上游 {0} · 领先 {1} · 落后 {2}", upstream, ahead ?? "—", behind ?? "—") : detail,
-    branch && defaultBranch && branch !== defaultBranch && t("默认分支 {0}", defaultBranch),
-    t("查看分支状态"),
-  ].filter(Boolean).join("\n");
   return <>
     <button type="button" className="workspace-details-trigger workspace-branch-trigger"
-      title={menu ? undefined : tooltip} aria-label={`${name} · ${detail}`} aria-haspopup="menu" aria-expanded={Boolean(menu)}
+      aria-label={`${name} · ${detail}`} aria-haspopup="menu" aria-expanded={Boolean(menu)}
       onClick={event => {
         if (menu) { setMenu(null); return; }
         const trigger = event.currentTarget;

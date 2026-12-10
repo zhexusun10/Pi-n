@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stop showing a native hover tooltip over the workbench Git branch status; its status card now appears only on click.
+- Hide the sidebar “Earlier” heading when there are no conversations from today or yesterday.
+- Hide the scrollbar in the composer model list (it still scrolls with the wheel and keyboard).
+- Remove the glow around the workbench jump-to-latest arrow button.
+- Suppress the WebView’s browser right-click menu (Reload, Back, …) in the macOS and Windows desktop clients; app menus and editable fields keep working.
+- Fix the macOS CI and release build linking a missing system `libgit2`: `git2` now always compiles libgit2 statically, keeping release archives relocatable.
 - Migrate legacy white sidebar pins to Royal Blue instead of unpinning those conversations during upgrade.
 - Restore `Option+S` interrupt-and-send on macOS when using the Pinyin input method, including after focus moves to the conversation transcript.
 - Keep graph cards steady while hovering to preview dependency paths. Remove the blue outline from the status filter and animate its arrow and dropdown as they open and close.

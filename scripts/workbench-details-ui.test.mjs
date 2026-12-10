@@ -565,7 +565,8 @@ test("working indicator and footer controls follow the message stream bottom ins
     const branch = page.locator('.workspace-changes-trigger + .workspace-cards-toggle-trigger + .workspace-branch-trigger');
     await branch.waitFor();
     assert.match(await branch.textContent(), /main· 已同步/);
-    assert.match(await branch.getAttribute('title'), /1234abcd/);
+    // Hovering must not raise a native tooltip card; the menu opens on click only.
+    assert.equal(await branch.getAttribute('title'), null);
     const menu = page.getByRole('menu', { name: '分支状态' });
     const pull = menu.getByRole('menuitem', { name: 'Pull', exact: true });
     const fetchItem = menu.getByRole('menuitem', { name: '刷新', exact: true });

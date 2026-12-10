@@ -1036,10 +1036,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </RunItem>
     );
   };
+  // "更早" only needs a heading to separate it from recent groups.
+  const hasRecentRuns = runGroups.some(({ label }) => label === "今天" || label === "昨天");
   const runCards = runGroups.flatMap(({ label, ids, start }) => {
     const bounds = { minIndex: start, maxIndex: start + ids.length - 1 };
     return [
-      <h3 key={`group:${label}`} className="run-group-heading">{t(label)}</h3>,
+      ...(label === "更早" && !hasRecentRuns ? [] : [<h3 key={`group:${label}`} className="run-group-heading">{t(label)}</h3>]),
       ...ids.map((id, i) => renderRun(id, start + i, bounds)),
     ];
   });
