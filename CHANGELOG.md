@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Stop showing a native hover tooltip over the workbench Git branch status; its status card now appears only on click.
+- Stop showing a native hover tooltip over the workbench Git branch status; its status card now appears only on click. Hovering darkens it to the primary text colour like the other footer controls, and the gap between the branch name and its status is 4px.
 - Hide the sidebar “Earlier” heading when there are no conversations from today or yesterday.
 - Hide the scrollbar in the composer model list (it still scrolls with the wheel and keyboard).
 - Remove the glow around the workbench jump-to-latest arrow button.

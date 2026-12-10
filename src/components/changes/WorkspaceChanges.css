@@ -7,6 +7,7 @@
 }
 
 .workspace-branch-trigger {
+  gap: 4px;
   min-width: 0;
   max-width: min(100%, 32ch);
 }
@@ -70,7 +71,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.workspace-details .workspace-branch-trigger:hover { color: var(--text-secondary); }
 .workspace-branch-trigger:focus-visible { outline: 2px solid var(--border-focus); }
 
 /* A pending summary keeps the same appearance as the ready trigger; only its

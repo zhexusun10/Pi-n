@@ -580,7 +580,12 @@ test("working indicator and footer controls follow the message stream bottom ins
     await pull.waitFor();
     assert.deepEqual(branchOperations, ['fetch']);
     assert.match(await branch.textContent(), /main· 1↓/);
+    // Pointer away: the colour is unchanged by status updates; hovering darkens it like the other footer controls.
+    await page.mouse.move(0, 0);
     assert.equal(await branch.evaluate(el => getComputedStyle(el).color), syncedColor);
+    await branch.hover();
+    assert.notEqual(await branch.evaluate(el => getComputedStyle(el).color), syncedColor);
+    assert.equal(await branch.evaluate(el => getComputedStyle(el).columnGap), '4px');
     await page.waitForFunction(() => {
       const trigger = document.querySelector('.workspace-branch-trigger[aria-expanded="true"]');
       const menu = document.querySelector('.workspace-branch-menu-summary')?.parentElement;
