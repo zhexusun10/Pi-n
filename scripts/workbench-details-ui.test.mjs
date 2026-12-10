@@ -568,10 +568,14 @@ test("working indicator and footer controls follow the message stream bottom ins
     assert.match(await branch.getAttribute('title'), /1234abcd/);
     const menu = page.getByRole('menu', { name: '分支状态' });
     const pull = menu.getByRole('menuitem', { name: 'Pull', exact: true });
+    const fetchItem = menu.getByRole('menuitem', { name: '刷新', exact: true });
     const syncedColor = await branch.evaluate(el => getComputedStyle(el).color);
     assert.equal(await pull.count(), 0);
     branchStatus = { ...branchStatus, behind: 1 };
     await branch.click();
+    // Opening the status menu must never touch the remote on its own.
+    assert.deepEqual(branchOperations, []);
+    await fetchItem.click();
     await pull.waitFor();
     assert.deepEqual(branchOperations, ['fetch']);
     assert.match(await branch.textContent(), /main· 1↓/);
@@ -594,7 +598,7 @@ test("working indicator and footer controls follow the message stream bottom ins
     assert.deepEqual(branchOperations, ['fetch', 'pull', 'pull']);
     assert.match(await branch.textContent(), /main· 已同步/);
     branchStatus = null;
-    await branch.click();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await branch.waitFor({ state: 'detached' });
     const shortLayout = await page.evaluate(() => {
       const scroll = document.querySelector(".initial-query-scroll");

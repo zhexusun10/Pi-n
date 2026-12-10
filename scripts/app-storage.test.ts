@@ -80,6 +80,15 @@ test("stored conversation indexes reject invalid shapes and retain only renderab
   assert.deepEqual(readStorageJson(STORAGE_KEYS.runLabels), { run: "New title" });
 }));
 
+test("legacy white pins migrate to Royal Blue without unpinning conversations", () => withStorage(values => {
+  values.set(storageJsonKey(STORAGE_KEYS.pinnedRuns), JSON.stringify({
+    black: "black", white: "white", blue: "blue", invalid: "unsupported", "pending-old": "white",
+  }));
+  assert.deepEqual(readStorageJson(STORAGE_KEYS.pinnedRuns), {
+    black: "black", white: "royal-blue", blue: "blue",
+  });
+}));
+
 test("browser hint and custom order keys canonicalize at the same storage boundary", () => withStorage(() => {
   for (const key of [STORAGE_KEYS.workspaceRuns, STORAGE_KEYS.workspaceRunOrder] as const) {
     writeStorageJson(key, {

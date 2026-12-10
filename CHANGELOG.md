@@ -7,11 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-10
+
 ### Added
 
 - Add a reproducible repository-instruction benchmark based on the conversation deletion and cleanup recovery regression.
 - Show the first prompt above an “Updated at” timestamp in a compact preview with a subtle, even shadow when hovering over a conversation in the sidebar.
-- Show the workspace branch and upstream sync status in gray beside the card toggle. Click a branch such as `main · 1↓` to open a 140px-wide status menu with a compact text-only heading, upstream, commit, refresh and Pull actions, and the same even shadow as the sidebar conversation preview.
+- Show the workspace branch and upstream sync status in gray beside the card toggle. Click a branch such as `main · 1↓` to open a 140px-wide status menu with a compact text-only heading, upstream, commit, refresh and Pull actions, and the same even shadow as the sidebar conversation preview. Opening the menu only shows the last polled status—clicking never runs Git automatically, so refreshing the remote takes an explicit 刷新 click.
 - Show full execution graph cards at every zoom level, with dependency-chain highlighting, animated feedback routes, and a borderless status filter.
 - Support pasting images with `Ctrl+V` and removing existing or pasted images while inline-editing user messages, including image-only edits without changing text.
 
@@ -26,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Migrate legacy white sidebar pins to Royal Blue instead of unpinning those conversations during upgrade.
 - Restore `Option+S` interrupt-and-send on macOS when using the Pinyin input method, including after focus moves to the conversation transcript.
 - Keep graph cards steady while hovering to preview dependency paths. Remove the blue outline from the status filter and animate its arrow and dropdown as they open and close.
 - Remove the task-prompt tooltip from graph cards and animate a feedback route only while its target is running the requested rework.
@@ -1758,7 +1761,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.1.9...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/zhexusun10/pi-n/compare/v2.1.9...v2.2.0
 [2.1.9]: https://github.com/zhexusun10/pi-n/compare/v2.1.8...v2.1.9
 [2.1.8]: https://github.com/zhexusun10/pi-n/compare/v2.1.7...v2.1.8
 [2.1.7]: https://github.com/zhexusun10/pi-n/compare/v2.1.6...v2.1.7

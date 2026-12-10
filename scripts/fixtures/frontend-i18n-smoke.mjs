@@ -158,13 +158,14 @@ try {
     }
     if (name === "TaskNode") {
       const titles = markup => Array.from(markup.matchAll(/\stitle="([^"]*)"/g), ([, title]) => title);
-      const expectedTitles = [props.data.task, t("耗时")];
+      // The task prompt is rendered as visible text; only the duration keeps a tooltip.
+      const expectedTitles = [t("耗时")];
       assert.deepEqual(titles(html), expectedTitles, "feedback warnings must not add native hover tooltips");
       assert.ok(html.includes(">Completed</span>"));
       assert.ok(html.includes(t("反馈预算耗尽 {0}/{1}", 3, 3)));
       assert.ok(html.includes(t("反馈次数耗尽，本次反馈未应用；未向 {0} 反馈，后续节点继续执行。", "owner")));
       const plain = renderToStaticMarkup(taskNodeCanvas(module[name], { ...props.data, feedbackExhaustion: undefined }));
-      assert.deepEqual(titles(plain), expectedTitles, "plain nodes show the task and localized duration tooltips");
+      assert.deepEqual(titles(plain), expectedTitles, "plain nodes show only the localized duration tooltip");
     }
     if (name === "ToolCallCard" || name === "ThinkingCard" || name === "NodeTaskCard") {
       assert.doesNotMatch(html, /\stitle=/, `${name} must not show native hover tooltips`);

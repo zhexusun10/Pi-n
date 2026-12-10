@@ -102,7 +102,8 @@ export function WorkspaceBranchStatus({ repository }: { repository: string }) {
         const trigger = event.currentTarget;
         const rect = trigger.getBoundingClientRect();
         setMenu({ trigger, x: rect.left, y: rect.top });
-        if (!canPull) void sync("fetch");
+        // Opening the menu only shows the last polled status; refreshing the
+        // remote is an explicit 刷新 action so a stray click never runs Git.
       }}>
       <span className="workspace-branch-name">{name}</span>
       <span className="workspace-branch-detail">· {detail}</span>

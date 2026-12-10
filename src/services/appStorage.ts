@@ -92,6 +92,7 @@ const decoders: { [K in keyof StoredJson]: (value: unknown) => StoredJson[K] | n
     ? [...new Set(value.filter((id): id is string => typeof id === "string" && id.length > 0 && !id.startsWith("pending-")))]
     : null,
   pi_n_pinned_runs: value => record(value) ? Object.fromEntries(Object.entries(value)
+    .map(([id, color]) => [id, color === "white" ? "royal-blue" : color] as const)
     .filter((entry): entry is [string, PinDotColor] => entry[0].length > 0 && !entry[0].startsWith("pending-") && isPinDotColor(entry[1]))) : null,
   pi_n_run_labels: value => record(value) ? Object.fromEntries(Object.entries(value)
     .filter((entry): entry is [string, string] => typeof entry[1] === "string")) : null,
