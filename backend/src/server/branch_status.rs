@@ -1,6 +1,6 @@
 use crate::workspace::project_git;
-use serde::Serialize;
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,10 +60,70 @@ pub(super) fn read(path: &Path) -> Option<BranchStatus> {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum BranchOperation {
+    Fetch,
+    Pull,
+}
+
+pub(super) fn sync(
+    repository: PathBuf,
+    branch: String,
+    upstream: String,
+    operation: BranchOperation,
+) -> Result<Option<BranchStatus>, String> {
+    crate::workspace::validate_binding(&repository)?;
+    let lock = super::source_lock(&repository)?;
+    let _guard = lock.lock().map_err(|e| e.to_string())?;
+    let status = read(&repository).ok_or("无法读取工作区分支状态。")?;
+    if status.branch.as_ref() != Some(&branch) || status.upstream.as_ref() != Some(&upstream) {
+        return Err("分支或上游已更改，请重新点击分支查看状态。".into());
+    }
+    match operation {
+        BranchOperation::Fetch => {
+            // Resolve the remote and source ref from Git's tracking configuration.
+            let remote = project_git(&repository, &["config", "--get", &format!("branch.{branch}.remote")])?;
+            let merge_ref = project_git(&repository, &["config", "--get", &format!("branch.{branch}.merge")])?;
+            if remote != "." {
+                project_git(&repository, &["fetch", "--no-tags", "--no-recurse-submodules", "--", &remote, &merge_ref])?;
+            }
+        }
+        BranchOperation::Pull => {
+            if status.behind.unwrap_or(0) == 0 {
+                return Ok(Some(status));
+            }
+            project_git(&repository, &["pull", "--no-edit"])?;
+        }
+    }
+    Ok(read(&repository))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::workspace::git;
+
+    #[test]
+    fn branch_footer_fetch_then_pull_updates_only_the_confirmed_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let remote = temp.path().join("remote");
+        let checkout = temp.path().join("checkout");
+        std::fs::create_dir(&remote).unwrap();
+        git(&remote, &["init", "-b", "topic"]).unwrap();
+        git(&remote, &["commit", "--allow-empty", "-m", "base"]).unwrap();
+        git(temp.path(), &["clone", remote.to_str().unwrap(), "checkout"]).unwrap();
+        let base = git(&checkout, &["rev-parse", "HEAD"]).unwrap();
+        git(&remote, &["commit", "--allow-empty", "-m", "upstream change"]).unwrap();
+
+        let run = |operation| sync(checkout.clone(), "topic".into(), "origin/topic".into(), operation);
+        assert_eq!(run(BranchOperation::Fetch).unwrap().unwrap().behind, Some(1));
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).unwrap(), base);
+        assert!(sync(checkout.clone(), "other".into(), "origin/topic".into(), BranchOperation::Pull).is_err());
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).unwrap(), base);
+        assert_eq!(run(BranchOperation::Pull).unwrap().unwrap().behind, Some(0));
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).unwrap(), git(&remote, &["rev-parse", "HEAD"]).unwrap());
+    }
 
     #[test]
     fn branch_footer_tracks_local_refs_without_fetching() {

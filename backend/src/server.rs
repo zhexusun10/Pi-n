@@ -1442,6 +1442,12 @@ pub fn dispatch(
                 .transpose()?,
             service,
         )?),
+        "sync_workspace_branch" => to_value(branch_status::sync(
+            argument(&body, "repository")?,
+            argument(&body, "branch")?,
+            argument(&body, "upstream")?,
+            argument(&body, "operation")?,
+        )?),
         "repository_status" => {
             let repository: String = argument(&body, "repository")?;
             let mut status = repository_status(repository.clone())?;

@@ -26,7 +26,7 @@ pub struct ConversationSummary {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConversationPreview {
-    created_at: u64,
+    updated_at: u64,
     first_prompt: String,
 }
 
@@ -48,12 +48,12 @@ impl super::Store {
                  )
                  FROM events
                  WHERE run_id = ?1 AND NOT EXISTS (SELECT 1 FROM deleted_runs WHERE run_id = ?1)
-                 ORDER BY sequence LIMIT 1",
+                 ORDER BY sequence DESC LIMIT 1",
                 [run_id],
                 |row| {
                     let prompt: Option<String> = row.get(1)?;
                     Ok(ConversationPreview {
-                        created_at: row.get(0)?,
+                        updated_at: row.get(0)?,
                         first_prompt: truncate_summary_title(prompt.as_deref().unwrap_or("").trim()),
                     })
                 },

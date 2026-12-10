@@ -6,9 +6,9 @@ import { formatManagedAttachmentDisplayLabel } from "../../utils/attachmentPath"
 
 const PREVIEW_DELAY_MS = 350;
 const VIEWPORT_GAP = 8;
-const creationTimeFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+const updateTimeFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
 
-type Preview = { firstPrompt: string; createdAt: number };
+type Preview = { firstPrompt: string; updatedAt: number };
 
 export function RunHoverPreview({ id, runId, anchor, provisionalPrompt, onDismiss }: {
   id: string;
@@ -25,10 +25,10 @@ export function RunHoverPreview({ id, runId, anchor, provisionalPrompt, onDismis
     const timer = window.setTimeout(async () => {
       try {
         const result = runId.startsWith("pending-")
-          ? { firstPrompt: provisionalPrompt ?? "", createdAt: Number(runId.slice(8)) }
+          ? { firstPrompt: provisionalPrompt ?? "", updatedAt: Number(runId.slice(8)) }
           : await runtimeService.conversationPreview(runId, controller.signal);
         if (!controller.signal.aborted && typeof result?.firstPrompt === "string"
-          && Number.isFinite(new Date(result.createdAt).getTime())) {
+          && Number.isFinite(new Date(result.updatedAt).getTime())) {
           setPreview(result);
         }
       } catch {
@@ -66,13 +66,13 @@ export function RunHoverPreview({ id, runId, anchor, provisionalPrompt, onDismis
 
   if (!preview) return null;
   const prompt = formatManagedAttachmentDisplayLabel(preview.firstPrompt.trim(), 512);
-  const createdAt = new Date(preview.createdAt);
+  const updatedAt = new Date(preview.updatedAt);
   return createPortal(
     <div ref={tooltipRef} id={id} role="tooltip" className="sidebar-run-preview">
       <div className="sidebar-run-preview-prompt">{prompt || t("暂无提示词")}</div>
       <div className="sidebar-run-preview-time">
-        <span>{t("创建于")}</span>
-        <time dateTime={createdAt.toISOString()}>{creationTimeFormat.format(createdAt)}</time>
+        <span>{t("更新于")}</span>
+        <time dateTime={updatedAt.toISOString()}>{updateTimeFormat.format(updatedAt)}</time>
       </div>
     </div>,
     document.body,

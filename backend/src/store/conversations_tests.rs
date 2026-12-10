@@ -425,7 +425,7 @@ fn sidebar_summary_reflects_conversation_rename_without_changing_original_goal()
 }
 
 #[test]
-fn sidebar_preview_uses_the_first_prompt_and_creation_time() {
+fn sidebar_preview_uses_the_first_prompt_and_latest_event_time() {
     let fixture = Fixture::new();
     let mut state = fixture.create("preview", "/repo", "First prompt");
     let created_at = state.events[0].timestamp;
@@ -445,10 +445,15 @@ fn sidebar_preview_uses_the_first_prompt_and_creation_time() {
         )
         .unwrap();
     assert_eq!(state.graph.original_goal, "Edited prompt");
+    let updated_at = created_at + 1_000;
+    fixture.store.connection.execute(
+        "UPDATE events SET timestamp = ?1 WHERE sequence = ?2",
+        params![updated_at, state.events.last().unwrap().sequence],
+    ).unwrap();
 
     let reader = Store::open_reader(&fixture.path).unwrap();
     let preview = reader.conversation_preview("preview").unwrap().unwrap();
-    assert_eq!(preview.created_at, created_at);
+    assert_eq!(preview.updated_at, updated_at);
     assert_eq!(preview.first_prompt, "First prompt");
     assert!(reader.conversation_preview("missing").unwrap().is_none());
 }

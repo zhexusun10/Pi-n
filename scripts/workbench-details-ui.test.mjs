@@ -459,6 +459,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
 test("working indicator and footer controls follow the message stream bottom instead of pinning to the viewport", { timeout: 60_000 }, async () => {
   const repository = "/mock/fixed-footer";
   let branchStatus = { branch: 'main', commit: '1234abcd', upstream: 'origin/main', ahead: 0, behind: 0, defaultBranch: 'main' };
+  const branchOperations = [];
   const config = { repository, model: "test/model", maxParallel: 2, maxFeedback: 3, autoApprove: true };
   const repositoryInfo = { path: repository, name: "FixedFooter", branch: "main", head: "", clean: true };
   const assistant = text => `${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } })}\n`;
@@ -528,6 +529,14 @@ test("working indicator and footer controls follow the message stream bottom ins
         case "get_execution_output": result = fixtureExecutionPage(body, Object.values(snapshots)); break;
         case "load_run": case "history": case "snapshot": result = snapshots[body.runId] || empty; break;
         case "snapshot_if_changed": result = { version: "1", snapshot: null }; break;
+        case "sync_workspace_branch":
+          branchOperations.push(body.operation);
+          assert.equal(body.repository, repository);
+          assert.equal(body.branch, 'main');
+          assert.equal(body.upstream, 'origin/main');
+          if (body.operation === 'pull') branchStatus = { ...branchStatus, behind: 0 };
+          result = branchStatus;
+          break;
         case "repository_status": result = { repository, valid: true, error: null, ...(body.includeBranch && { branchStatus }) }; break;
         case "detect_repository": result = repositoryInfo; break;
         case "list_plannings": result = []; break;
@@ -551,10 +560,19 @@ test("working indicator and footer controls follow the message stream bottom ins
     await branch.waitFor();
     assert.match(await branch.textContent(), /main· 已同步/);
     assert.match(await branch.getAttribute('title'), /1234abcd/);
-    branchStatus = { ...branchStatus, ahead: 1, behind: 2 };
+    const pull = page.getByRole('button', { name: 'Pull', exact: true });
+    const syncedColor = await branch.evaluate(el => getComputedStyle(el).color);
+    assert.equal(await pull.count(), 0);
+    branchStatus = { ...branchStatus, behind: 1 };
     await branch.click();
-    await page.locator('.workspace-branch-trigger[data-tone="warning"]').waitFor();
-    assert.match(await branch.textContent(), /↑1 ↓2/);
+    await pull.waitFor();
+    assert.deepEqual(branchOperations, ['fetch']);
+    assert.match(await branch.textContent(), /main· 1↓/);
+    assert.equal(await branch.evaluate(el => getComputedStyle(el).color), syncedColor);
+    await pull.click();
+    await pull.waitFor({ state: 'detached' });
+    assert.deepEqual(branchOperations, ['fetch', 'pull']);
+    assert.match(await branch.textContent(), /main· 已同步/);
     branchStatus = null;
     await branch.click();
     await branch.waitFor({ state: 'detached' });

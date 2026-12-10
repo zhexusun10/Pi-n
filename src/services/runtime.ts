@@ -133,6 +133,8 @@ export const runtimeService = {
   repositoryStatus: (repository: string, signal?: AbortSignal, includeBranch = false) =>
     request<{ repository: string; valid: boolean; error: string | null; missing?: boolean; sizeLimitExceeded?: boolean; branchStatus?: GitBranchStatus | null }>(
       "repository_status", { repository, ...(includeBranch && { includeBranch }) }, signal),
+  syncWorkspaceBranch: (repository: string, branch: string, upstream: string, operation: "fetch" | "pull", signal: AbortSignal) =>
+    request<GitBranchStatus | null>("sync_workspace_branch", { repository, branch, upstream, operation }, signal),
   snapshot: (signal?: AbortSignal) => request<Snapshot>("snapshot", {}, signal),
   snapshotForRun: async (runId: string, signal?: AbortSignal) => {
     const snapshot = await request<Snapshot>("snapshot", { runId }, signal);
@@ -159,7 +161,7 @@ export const runtimeService = {
   },
   operationStatus: (operationId: string, signal?: AbortSignal) => request<OperationStatus>("operation_status", { operationId }, signal),
   conversationPreview: (runId: string, signal?: AbortSignal) =>
-    request<{ firstPrompt: string; createdAt: number } | null>("history", { runId, view: "sidebar" }, signal),
+    request<{ firstPrompt: string; updatedAt: number } | null>("history", { runId, view: "sidebar" }, signal),
   history: (runId: string) => {
     const pending = historyRequests.get(runId);
     if (pending) return pending;

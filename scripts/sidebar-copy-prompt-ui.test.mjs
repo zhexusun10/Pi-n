@@ -87,12 +87,12 @@ async function deleteHistory(page, runId) {
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete conversation", exact: true }).click();
 }
 
-test("hovering a sidebar conversation shows its first prompt and local creation time", { timeout: 30_000 }, async () => {
-  const createdAt = Date.UTC(2025, 5, 2, 15, 45);
+test("hovering a sidebar conversation shows its first prompt and local update time", { timeout: 30_000 }, async () => {
+  const updatedAt = Date.UTC(2025, 5, 2, 15, 45);
   const firstPrompt = "Original prompt\nwith a second line";
   const { context, page, calls, errors } = await openApp(async (route, command, body) => {
     if (command !== "history" || body.view !== "sidebar") return false;
-    await route.fulfill({ json: { result: { firstPrompt, createdAt } } });
+    await route.fulfill({ json: { result: { firstPrompt, updatedAt } } });
     return true;
   });
   try {
@@ -108,14 +108,14 @@ test("hovering a sidebar conversation shows its first prompt and local creation 
       return { width: el.offsetWidth, boxShadow: style.boxShadow };
     });
     assert.ok(previewStyle.width < 280, `the short preview should fit its content (${previewStyle.width}px)`);
-    assert.equal(previewStyle.boxShadow, "none");
+    assert.equal(previewStyle.boxShadow, "rgba(15, 23, 42, 0.07) 0px 0px 12px 0px");
     assert.equal(await tooltip.locator(".sidebar-run-preview-prompt").textContent(), firstPrompt);
-    assert.equal(await tooltip.locator("time").getAttribute("datetime"), new Date(createdAt).toISOString());
+    assert.equal(await tooltip.locator("time").getAttribute("datetime"), new Date(updatedAt).toISOString());
     const localTime = await page.evaluate(value => new Intl.DateTimeFormat("en", {
       dateStyle: "medium", timeStyle: "short",
-    }).format(value), createdAt);
+    }).format(value), updatedAt);
     assert.equal(await tooltip.locator("time").textContent(), localTime);
-    assert.equal(await tooltip.textContent(), `${firstPrompt}Created at${localTime}`);
+    assert.equal(await tooltip.textContent(), `${firstPrompt}Updated at${localTime}`);
     assert.deepEqual(calls.filter(call => call.body.view === "sidebar").map(call => call.body.runId), ["b"]);
 
     await page.mouse.move(650, 120);
