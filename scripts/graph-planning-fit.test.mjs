@@ -171,6 +171,8 @@ test("actual App: node results render before Planner completion; edges rearrange
     assert.equal(await page.locator(".react-flow__edge-path").count(), 2, "Business output cannot change graph topology");
 
     // Result hooks may finish out of order even when graph writes are sequential.
+    // The title still exposes the task when semantic zoom hides the card body.
+    const taskTitle = '.react-flow__node[data-id="a"] .node-heading strong';
     const successesBeforeReordered = await page.locator(".tool-call-card.success").count();
     const errorsBeforeReordered = await page.locator(".tool-call-card.error").count();
     startTool("failed-before-updates", { nodes: [{ id: "rejected-in-batch" }] });
@@ -179,12 +181,12 @@ test("actual App: node results render before Planner completion; edges rearrange
     endTool("newer-task");
     endTool("older-task");
     endTool("failed-before-updates", true);
-    await page.waitForFunction(([successes, errors]) =>
+    await page.waitForFunction(([successes, errors, title]) =>
       document.querySelectorAll(".tool-call-card.success").length >= successes + 2
       && document.querySelectorAll(".tool-call-card.error").length >= errors + 1
-      && document.querySelector('.react-flow__node[data-id="a"] p')?.textContent === "ORDERED_NEW_TASK",
-    [successesBeforeReordered, errorsBeforeReordered]);
-    assert.equal(await page.locator('.react-flow__node[data-id="a"] p').textContent(), "ORDERED_NEW_TASK",
+      && document.querySelector(title)?.getAttribute("title") === "ORDERED_NEW_TASK",
+    [successesBeforeReordered, errorsBeforeReordered, taskTitle]);
+    assert.equal(await page.locator(taskTitle).getAttribute("title"), "ORDERED_NEW_TASK",
       "Late results (including a failed predecessor) must not hide or overwrite newer successful graph changes");
     assert.equal(await page.locator('.react-flow__node[data-id="rejected-in-batch"]').count(), 0);
     tool("restore-task", { nodes: [{ id: "a", task: "Task a" }] });
@@ -350,18 +352,31 @@ function assertSameViewport(actual, expected) {
     `expected the same viewport: ${JSON.stringify({ actual, expected })}`);
 }
 
+function mockGraphFixtureApi(context, errors, resolveExtra = () => null) {
+  return context.route("**/api/*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    const body = route.request().postDataJSON();
+    let result;
+    switch (command) {
+      case "get_file_changes": result = fixtureFileChanges(body); break;
+      case "list_files": result = { files: [] }; break;
+      case "list_skills": result = { skills: [] }; break;
+      case "repository_status":
+        result = { repository: body.repository, valid: true, error: null, ...(body.includeBranch && { branchStatus: null }) };
+        break;
+      default: result = await resolveExtra(command, body);
+    }
+    if (result === null) errors.push(`Unexpected API: ${command}`);
+    await route.fulfill({ json: { result } });
+  });
+}
+
 for (const language of ["en", "zh"]) {
   test(`Merger rows use task spacing and replace bypass connections (${language})`, { timeout: 30_000 }, async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce" });
     await context.addInitScript(language => localStorage.setItem("pi_n_language_v1", language), language);
     const errors = [];
-    await context.route("**/api/*", async route => {
-      const command = new URL(route.request().url()).pathname.slice(5);
-      const result = command === "get_file_changes" ? fixtureFileChanges(route.request().postDataJSON())
-        : command === "list_files" ? { files: [] } : command === "list_skills" ? { skills: [] } : null;
-      if (result === null) errors.push(`Unexpected API: ${command}`);
-      await route.fulfill({ json: { result } });
-    });
+    await mockGraphFixtureApi(context, errors);
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(String(error)));
     const graph = { originalGoal: "Merge completed branches", nodes: ["a", "b", "join", "tail"].map(id => ({ id, task: `Task ${id}` })),
@@ -410,22 +425,17 @@ test("publication Merger waits for its recorded objective instead of showing the
   const gate = new Promise(resolve => { releasePrompt = resolve; });
   const requested = new Promise(resolve => { markRequested = resolve; });
   const errors = [];
-  await context.route("**/api/*", async route => {
-    const command = new URL(route.request().url()).pathname.slice(5);
-    let result;
+  await mockGraphFixtureApi(context, errors, async (command, body) => {
     if (command === "get_merger_prompt") {
       markRequested();
       await gate;
-      result = { prompt: "DOWNSTREAM_QA_WORKSPACE_OBJECTIVE" };
-    } else if (command === "get_execution_output") {
-      const body = route.request().postDataJSON();
-      result = { runId: body.runId, executionId: body.executionId, content: "", startOffset: 0,
+      return { prompt: "DOWNSTREAM_QA_WORKSPACE_OBJECTIVE" };
+    }
+    if (command === "get_execution_output") {
+      return { runId: body.runId, executionId: body.executionId, content: "", startOffset: 0,
         nextOffset: 0, totalBytes: 0, complete: true, status: "completed" };
-    } else if (command === "get_file_changes") result = fixtureFileChanges(route.request().postDataJSON());
-    else if (command === "list_files") result = { files: [] };
-    else if (command === "list_skills") result = { skills: [] };
-    else { errors.push(`Unexpected API: ${command}`); result = null; }
-    await route.fulfill({ json: { result } });
+    }
+    return null;
   });
   const page = await context.newPage();
   page.on("pageerror", error => errors.push(String(error)));
@@ -460,18 +470,13 @@ test("literal task IDs and colliding Merger cards open separate conversations", 
   await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
   const errors = [];
   const output = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "MERGER_LOG" }] } }) + "\n";
-  await context.route("**/api/*", async route => {
-    const command = new URL(route.request().url()).pathname.slice(5);
-    if (command === "get_file_changes") return route.fulfill({ json: { result: fixtureFileChanges(route.request().postDataJSON()) } });
-    const body = route.request().postDataJSON();
-    let result;
-    if (command === "list_files") result = { files: [] };
-    else if (command === "list_skills") result = { skills: [] };
-    else if (command === "get_merger_prompt") result = { runId: body.runId, executionId: body.executionId, prompt: `PROMPT_${body.executionId}` };
-    else if (command === "get_execution_output") result = { runId: body.runId, executionId: body.executionId,
-      content: output, startOffset: 0, nextOffset: Buffer.byteLength(output), totalBytes: Buffer.byteLength(output), complete: true, status: "failed" };
-    else { errors.push(`Unexpected API: ${command}`); result = null; }
-    await route.fulfill({ json: { result } });
+  await mockGraphFixtureApi(context, errors, (command, body) => {
+    if (command === "get_merger_prompt") return { runId: body.runId, executionId: body.executionId, prompt: `PROMPT_${body.executionId}` };
+    if (command === "get_execution_output") {
+      return { runId: body.runId, executionId: body.executionId, content: output, startOffset: 0,
+        nextOffset: Buffer.byteLength(output), totalBytes: Buffer.byteLength(output), complete: true, status: "failed" };
+    }
+    return null;
   });
   const page = await context.newPage();
   page.on("pageerror", error => { errors.push(String(error)); console.error(error.stack); });
@@ -533,13 +538,7 @@ test("prototype-like and Unicode task IDs remain literal in the graph UI", { tim
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
   await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
   const errors = [];
-  await context.route("**/api/*", async route => {
-    const command = new URL(route.request().url()).pathname.slice(5);
-    if (command === "get_file_changes") return route.fulfill({ json: { result: fixtureFileChanges(route.request().postDataJSON()) } });
-    const result = command === "list_files" ? { files: [] } : command === "list_skills" ? { skills: [] } : null;
-    if (result === null) errors.push(`Unexpected API: ${command}`);
-    await route.fulfill({ json: { result } });
-  });
+  await mockGraphFixtureApi(context, errors);
   const page = await context.newPage();
   page.on("pageerror", error => errors.push(String(error)));
   const ids = ["__proto__", "constructor", "toString", "阶段"];
@@ -587,20 +586,14 @@ for (const collision of [
       { type: "steered", sequence: 3, timestamp: 4, node: collision.taskId, execution_id: taskExecution.id, instruction: "TASK_ONLY_STEER" },
       { type: "steered", sequence: 4, timestamp: 5, node: collision.mergerNode, execution_id: mergerExecution.id, instruction: "MERGER_ONLY_STEER" },
     ];
-    await context.route("**/api/*", async route => {
-      const command = new URL(route.request().url()).pathname.slice(5), body = route.request().postDataJSON();
-      if (command === "get_file_changes") return route.fulfill({ json: { result: fixtureFileChanges(body) } });
-      let result;
-      if (command === "list_files") result = { files: [] };
-      else if (command === "list_skills") result = { skills: [] };
-      else if (command === "get_merger_prompt") result = { runId: body.runId, executionId: body.executionId, prompt: "MERGER_PROMPT" };
-      else if (command === "get_execution_output") {
+    await mockGraphFixtureApi(context, errors, (command, body) => {
+      if (command === "get_merger_prompt") return { runId: body.runId, executionId: body.executionId, prompt: "MERGER_PROMPT" };
+      if (command === "get_execution_output") {
         const content = output(body.executionId === taskExecution.id ? "TASK_RESPONSE" : "MERGER_RESPONSE");
-        result = { runId: body.runId, executionId: body.executionId, content,
+        return { runId: body.runId, executionId: body.executionId, content,
           startOffset: 0, nextOffset: Buffer.byteLength(content), totalBytes: Buffer.byteLength(content), complete: true, status: "completed" };
       }
-      else { errors.push(`Unexpected API: ${command}`); result = null; }
-      await route.fulfill({ json: { result } });
+      return null;
     });
     const page = await context.newPage();
     page.setDefaultTimeout(5_000);
@@ -633,19 +626,23 @@ for (const collision of [
 test("graph inspection keeps full cards across zoom levels, dependency focus and status filters", { timeout: 30_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
   await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
-  await context.route("**/api/*", route => {
-    const command = new URL(route.request().url()).pathname.slice(5);
-    const result = command === "get_file_changes" ? fixtureFileChanges(route.request().postDataJSON())
-      : command === "repository_status" ? { valid: true } : command === "list_files" ? { files: [] } : { skills: [] };
-    return route.fulfill({ json: { result } });
-  });
+  const errors = [];
+  await mockGraphFixtureApi(context, errors);
   const page = await context.newPage();
+  page.on("pageerror", error => errors.push(String(error)));
   page.setDefaultTimeout(4000);
   const update = patch => page.evaluate(patch => window.graphFixture.update(patch, false), patch);
   const graph = { originalGoal: "Inspect branches", nodes: Array.from({ length: 40 }, (_, i) => ({ id: `n${i}`, task: `Task ${i}` })),
     edges: [{ from: "n0", to: "n1", feedback: false }, { from: "n1", to: "n2", feedback: false }, { from: "n2", to: "n0", feedback: true }] };
   const node = id => page.locator(`.react-flow__node[data-id="${id}"]`);
   const filter = page.getByRole("combobox", { name: "Filter by status" });
+  const options = page.getByRole("listbox", { name: "Filter by status" });
+  const chooseStatus = async name => {
+    await filter.click();
+    await options.getByRole("option", { name, exact: true }).click();
+    assert.equal(await filter.getAttribute("aria-expanded"), "false");
+    assert.equal(await filter.textContent(), name);
+  };
   const exec = { id: "exec", node: "n39", revision: 1, attempt: 1, status: "running", startedAt: Date.now() - 2000, completedAt: null,
     metrics: { activeTools: { call: "bash" }, usage: { input: 1000, output: 1250 } } };
   try {
@@ -672,16 +669,51 @@ test("graph inspection keeps full cards across zoom levels, dependency focus and
     await update({ nodes: { n0: { status: "completed" }, n2: reviewer, n39: { status: "running" } } });
     await page.locator(".feedback-edge:not(.animated)").waitFor();
     assert.equal(await animation(), "none", "the route stops as soon as its repair finishes");
+
+    const controls = page.locator(".graph-inspection-controls");
+    await controls.evaluate(panel => {
+      panel.addEventListener("transitionend", event => {
+        if (event.target.matches(".graph-status-chevron") && event.propertyName === "transform") {
+          panel.dataset.arrowTransform = getComputedStyle(event.target).transform;
+        }
+        if (event.target.matches(".graph-status-list") && event.propertyName === "opacity") {
+          panel.dataset.listOpacity = getComputedStyle(event.target).opacity;
+        }
+      });
+    });
+    await filter.click();
+    await options.getByRole("option", { name: "All statuses", selected: true }).waitFor();
+    await page.waitForFunction(() => {
+      const { arrowTransform, listOpacity } = document.querySelector(".graph-inspection-controls").dataset;
+      return arrowTransform === "matrix(-1, 0, 0, -1, 0, 0)" && listOpacity === "1";
+    });
+    await filter.press("Escape");
+    assert.equal(await filter.getAttribute("aria-expanded"), "false");
+    await page.waitForFunction(() => {
+      const { arrowTransform, listOpacity } = document.querySelector(".graph-inspection-controls").dataset;
+      return arrowTransform === "none" && listOpacity === "0";
+    });
+
     await page.emulateMedia({ reducedMotion: "reduce" });
-    assert.equal(await page.locator(".graph-inspection-controls button").count(), 0);
-    assert.deepEqual(await filter.evaluate(select => [select, select.parentElement].map(el => getComputedStyle(el).borderTopWidth)), ["0px", "0px"]);
-    await filter.selectOption("running");
+    await filter.press("ArrowDown");
+    assert.equal(await filter.locator(".graph-status-chevron").evaluate(el => getComputedStyle(el).transitionDuration), "0s");
+    await page.locator(".react-flow__pane").click({ position: { x: 5, y: 5 } });
+    assert.equal(await filter.getAttribute("aria-expanded"), "false");
+    await filter.press("ArrowDown");
+    await filter.press("ArrowDown");
+    assert.equal(await filter.getAttribute("aria-activedescendant"), await options.getByRole("option", { name: "Running" }).getAttribute("id"));
+    await filter.press("Enter");
+    assert.equal(await filter.textContent(), "Running");
+    assert.deepEqual(await filter.evaluate(button => {
+      const style = getComputedStyle(button);
+      return [document.activeElement === button, style.borderTopWidth, style.outlineStyle];
+    }), [true, "0px", "none"]);
     await waitForSettledGraph(page, 1);
     assert.ok((await viewport(page)).zoom > 0.75);
     assert.equal(await node("n39").locator(".task-node").evaluate(card => card.offsetHeight), cardHeight);
     assert.match(await node("n39").innerText(), /Current tool · bash/);
     assert.match(await node("n39").innerText(), /Token · 2.25k/);
-    await filter.selectOption("completed");
+    await chooseStatus("Completed");
     await waitForSettledGraph(page, 1);
     assert.equal(await node("n0").count(), 1);
     const head = "abcdef1234567890";
@@ -690,20 +722,29 @@ test("graph inspection keeps full cards across zoom levels, dependency focus and
     await waitForSettledGraph(page, 1);
     assert.match(await node("n39").innerText(), /abcdef12 Fix pagination/);
     assert.equal(await node("n39").locator(".node-duration").innerText(), "5s");
-    await filter.selectOption("awaiting_approval");
+    await chooseStatus("Awaiting approval");
     await page.getByText("No nodes match this status").waitFor();
     await update({ graph: { ...graph, nodes: graph.nodes.slice(0, 4) }, phase: "awaiting_approval", approved: false, nodes: {}, executions: [] });
     await waitForSettledGraph(page, 4);
+
+    const unrelatedOpacity = () => node("n3").evaluate(card => getComputedStyle(card).opacity);
+    await node("n1").hover();
+    assert.equal(await page.locator(".feedback-edge.chain-edge").count(), 1);
+    assert.equal(await unrelatedOpacity(), "1", "hovering shows the path without dimming other cards");
     await node("n1").click();
     await filter.hover();
     assert.equal(await page.locator(".react-flow__node.chain-node").count(), 3);
     assert.equal(await page.locator(".feedback-edge.chain-edge").count(), 1);
+    const selectedOpacity = await unrelatedOpacity();
     await node("n3").hover();
-    assert.equal(await page.locator(".react-flow__node.chain-muted").count(), 3);
+    assert.equal(await page.locator(".feedback-edge.chain-muted").count(), 1);
+    assert.equal(await page.locator(".react-flow__node.chain-node").count(), 3);
+    assert.equal(await unrelatedOpacity(), selectedOpacity, "previewing another path keeps the selected card styling steady");
     await filter.hover();
-    assert.equal(await page.locator(".react-flow__node.chain-muted").count(), 1);
+    assert.equal(await page.locator(".feedback-edge.chain-edge").count(), 1);
     await page.locator(".react-flow__pane").click({ position: { x: 5, y: 5 } });
     assert.equal(await page.locator(".chain-muted").count(), 0);
+    assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
 
@@ -711,13 +752,7 @@ test("Fit View prioritizes current running cards only when the graph cannot fit"
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
   await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
   const errors = [];
-  await context.route("**/api/*", async route => {
-    const command = new URL(route.request().url()).pathname.slice(5);
-    if (command === "get_file_changes") return route.fulfill({ json: { result: fixtureFileChanges(route.request().postDataJSON()) } });
-    const result = command === "repository_status" ? { valid: true } : command === "list_files" ? { files: [] } : command === "list_skills" ? { skills: [] } : null;
-    if (result === null) errors.push(`Unexpected API: ${command}`);
-    await route.fulfill({ json: { result } });
-  });
+  await mockGraphFixtureApi(context, errors);
   const page = await context.newPage();
   page.on("pageerror", error => errors.push(String(error)));
   const update = patch => page.evaluate(patch => window.graphFixture.update(patch, false), patch);
@@ -787,13 +822,7 @@ test("manual Fit View follows running cards through an ongoing layout animation"
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "no-preference" });
   await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
   const errors = [];
-  await context.route("**/api/*", async route => {
-    const command = new URL(route.request().url()).pathname.slice(5);
-    if (command === "get_file_changes") return route.fulfill({ json: { result: fixtureFileChanges(route.request().postDataJSON()) } });
-    const result = command === "list_files" ? { files: [] } : command === "list_skills" ? { skills: [] } : null;
-    if (result === null) errors.push(`Unexpected API: ${command}`);
-    await route.fulfill({ json: { result } });
-  });
+  await mockGraphFixtureApi(context, errors);
   const page = await context.newPage();
   page.on("pageerror", error => errors.push(String(error)));
   const nodes = Array.from({ length: 16 }, (_, i) => ({ id: `a${i}`, task: `Task ${i}` }));
@@ -825,13 +854,7 @@ test("graph splitter preserves ordinary resizing, cancellation, keyboard control
     localStorage.setItem("pi_n_workbench_split_ratio", "0.55");
   });
   const errors = [];
-  await context.route("**/api/*", async route => {
-    const command = new URL(route.request().url()).pathname.slice(5);
-    if (command === "get_file_changes") return route.fulfill({ json: { result: fixtureFileChanges(route.request().postDataJSON()) } });
-    const result = command === "list_files" ? { files: [] } : command === "list_skills" ? { skills: [] } : null;
-    if (result === null) errors.push(`Unexpected API: ${command}`);
-    await route.fulfill({ json: { result } });
-  });
+  await mockGraphFixtureApi(context, errors);
   const page = await context.newPage();
   page.on("pageerror", error => errors.push(String(error)));
   try {
@@ -892,13 +915,7 @@ for (const reducedMotion of ["no-preference"]) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion });
     await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
     const errors = [];
-    await context.route("**/api/*", async route => {
-      const command = new URL(route.request().url()).pathname.slice(5);
-      if (command === "get_file_changes") return route.fulfill({ json: { result: fixtureFileChanges(route.request().postDataJSON()) } });
-      const result = command === "list_files" ? { files: [] } : command === "list_skills" ? { skills: [] } : null;
-      if (result === null) errors.push(`Unexpected API: ${command}`);
-      await route.fulfill({ json: { result } });
-    });
+    await mockGraphFixtureApi(context, errors);
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(String(error)));
     const nodes = ["a", "b", "c", "d"].map((name, i) => ({ id: name, task: `Task ${name}. ` + "Unequal measured card content. ".repeat(i + 1) }));

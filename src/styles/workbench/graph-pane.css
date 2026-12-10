@@ -568,21 +568,98 @@
 .react-flow__node.chain-node .task-node:not(.selected):not(.failed):not(.running) { --task-node-border-color: var(--brand-border); }
 
 .graph-inspection-controls {
-  padding: 2px;
   max-width: calc(100% - 20px);
-  border-radius: 7px;
+}
+
+.graph-status-filter {
+  position: relative;
+  font-size: 12px;
+}
+
+.graph-status-trigger {
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-secondary);
   background: var(--bg-canvas);
 }
-.graph-inspection-controls select {
-  color: var(--text-secondary);
-  background: transparent;
-  border: 0;
+
+.graph-status-trigger:hover,
+.graph-status-trigger:focus-visible,
+.graph-status-trigger[aria-expanded="true"] {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.graph-status-trigger:focus-visible {
+  outline: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.graph-status-chevron {
+  transition: transform 180ms ease;
+}
+
+.graph-status-filter[data-open="true"] .graph-status-chevron {
+  transform: rotate(180deg);
+}
+
+.graph-status-list {
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto auto;
+  min-width: max(100%, 124px);
+  max-width: calc(100cqw - 20px);
+  max-height: max(32px, calc(100cqh - 54px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  box-shadow: 0 4px 14px rgb(15 23 42 / 10%);
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transform-origin: top right;
+  transform: translateY(-4px) scaleY(0.96);
+  transition: opacity 160ms ease, transform 160ms ease, visibility 0s 160ms;
+}
+
+.graph-status-filter[data-open="true"] .graph-status-list {
+  visibility: visible;
+  pointer-events: auto;
+  opacity: 1;
+  transform: none;
+  transition-delay: 0s;
+}
+
+.graph-status-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  padding: 4px 6px;
   border-radius: 4px;
   cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  height: 26px;
 }
+
+.graph-status-option:hover,
+.graph-status-list:not(:has(.graph-status-option:hover)) .graph-status-option[data-active="true"] {
+  background: var(--bg-surface-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graph-status-chevron,
+  .graph-status-list {
+    transition: none;
+  }
+}
+
 .graph-filter-empty {
   position: absolute;
   inset: 50% 0 auto;

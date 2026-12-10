@@ -54,7 +54,9 @@ function host(role, cwd, env) {
   return { child, events, request, wait, stop, get diagnostics() { return diagnostics; } };
 }
 
-test('runtime cache priming creates no session and a new private temp can consume read-only seeds', { timeout: 45000 }, async () => {
+// Cold verification and compile-cache seeding can take longer on hosted Windows.
+const cachePrimingTimeout = process.platform === 'win32' ? 90_000 : 30_000;
+test('runtime cache priming creates no session and a new private temp can consume read-only seeds', { timeout: cachePrimingTimeout + 45_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pi-n-cache-seed-'));
   const source = join(directory, 'source');
   const cache = join(directory, 'runtime-cache');
@@ -69,7 +71,7 @@ test('runtime cache priming creates no session and a new private temp can consum
   let value;
   try {
     execFileSync(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--pi-n-prepare-runtime-cache'], {
-      cwd: source, env, timeout: 30000, stdio: 'pipe',
+      cwd: source, env, timeout: cachePrimingTimeout, stdio: 'pipe',
     });
     assert.deepEqual(await readdir(source), [], 'priming must not write to the project');
     assert.ok((await readdir(join(cache, 'baseline'))).some(name => name.endsWith('.json')));

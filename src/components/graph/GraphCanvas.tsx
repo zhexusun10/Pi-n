@@ -5,6 +5,7 @@ import { t } from "../../i18n";
 import { useAnimatedNodes } from "../../hooks/useAnimatedNodes";
 import { useGraphViewport } from "../../hooks/useGraphViewport";
 import { dependencyChain, filterGraph, type GraphFilter } from "../../lib/graphInspection";
+import { GraphStatusFilter } from "./GraphStatusFilter";
 import type { WorkNode } from "./TaskNode";
 import { graphFitOptions, overviewViewport, runningViewportForGraph, taskNodeStrokeMetrics } from "../../lib/graphFit";
 
@@ -69,15 +70,17 @@ export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, awaitin
   const visible = useMemo(() => filterGraph(nodes, edges, filter, awaitingApproval), [nodes, edges, filter, awaitingApproval]);
   const animated = useAnimatedNodes(visible.nodes, runKey);
   const { ready, initialize, synchronize, manualFit } = useGraphViewport(runKey, true, visible.nodes, visible.edges, planning, canvasRef);
-  const focus = visible.nodes.some(node => node.id === hovered) ? hovered : visible.nodes.find(node => node.data.selected)?.id;
-  const chain = useMemo(() => focus ? dependencyChain(edges, focus) : null, [edges, focus]);
-  const displayedEdges = useMemo(() => !chain ? visible.edges : visible.edges.map(edge => {
-    const related = chain.links.has(edge.id);
+  const selected = visible.nodes.find(node => node.data.selected)?.id;
+  const hoveredFocus = hovered !== selected && visible.nodes.some(node => node.id === hovered) ? hovered : "";
+  const selectedChain = useMemo(() => selected ? dependencyChain(edges, selected) : null, [edges, selected]);
+  const edgeChain = useMemo(() => hoveredFocus ? dependencyChain(edges, hoveredFocus) : selectedChain, [edges, hoveredFocus, selectedChain]);
+  const displayedEdges = useMemo(() => !edgeChain ? visible.edges : visible.edges.map(edge => {
+    const related = edgeChain.links.has(edge.id);
     return { ...edge,
       className: `${edge.className ?? ""} ${related ? "chain-edge" : "chain-muted"}`,
       style: related ? { ...edge.style, strokeWidth: 2.75, stroke: edge.data?.isFeedback ? tokens.graphEdgeFeedback : "var(--brand-default)" } : edge.style,
     };
-  }), [visible.edges, chain, tokens.graphEdgeFeedback]);
+  }), [visible.edges, edgeChain, tokens.graphEdgeFeedback]);
   // These are controlled nodes. React Flow reports measured dimensions via
   // onNodesChange; retain them when streamed edits/animation replace a node.
   // Dropping `measured` makes React Flow hide and re-measure the card each frame.
@@ -107,11 +110,19 @@ export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, awaitin
       return changed ? { key: runKey, sizes } : previous;
     });
   }, [runKey]);
+  // Hover previews affect edges only. Keep node styles and geometry stable while
+  // the pointer crosses cards so unrelated cards do not flash between opacities.
   const measuredNodes = useMemo(() => animated.map(node => {
     const measured = measurements.key === runKey ? measurements.sizes.get(node.id) : undefined;
-    const className = chain ? `${node.className ?? ""} ${chain.nodes.has(node.id) ? "chain-node" : "chain-muted"}` : node.className;
-    return measured || chain ? { ...node, measured, className } : node;
-  }), [animated, measurements, runKey, chain]);
+    const className = selectedChain ? `${node.className ?? ""} ${selectedChain.nodes.has(node.id) ? "chain-node" : "chain-muted"}` : node.className;
+    return measured || selectedChain ? { ...node, measured, className } : node;
+  }), [animated, measurements, runKey, selectedChain]);
+  const enterNode = useCallback((_: React.MouseEvent, node: Node) => setHovered(node.id), []);
+  const leaveNode = useCallback(() => setHovered(""), []);
+  const changeFilter = useCallback((value: GraphFilter) => {
+    setHovered("");
+    setFilter(value);
+  }, []);
   const select = useCallback((_: React.MouseEvent, node: Node) => onSelect(node.id), [onSelect]);
   const clear = useCallback(() => onSelect(""), [onSelect]);
   return <>
@@ -128,18 +139,12 @@ export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, awaitin
     <ReactFlow<Node, Edge> key={runKey} fitView fitViewOptions={graphFitOptions} onInit={instance => initialize(instance, runKey)}
       style={{ opacity: ready ? 1 : 0, pointerEvents: ready ? "auto" : "none" }}
       nodes={measuredNodes} onNodesChange={onNodesChange} edges={displayedEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
-      onNodeMouseEnter={(_, node) => setHovered(node.id)} onNodeMouseLeave={() => setHovered("")}
+      onNodeMouseEnter={enterNode} onNodeMouseLeave={leaveNode}
       onNodeClick={select} onPaneClick={clear} onPaneContextMenu={onPaneContextMenu} minZoom={graphFitOptions.minZoom} maxZoom={graphFitOptions.maxZoom}
       nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} proOptions={{ hideAttribution: true }}>
       <RenderedLayout onLayout={synchronize} />
-      {nodes.length > 0 && <Panel position="top-right" className="graph-inspection-controls nodrag nopan">
-        <select aria-label={t("状态筛选")} value={filter} onChange={event => { setHovered(""); setFilter(event.target.value as GraphFilter); }}>
-          <option value="all">{t("全部状态")}</option>
-          <option value="running">{t("执行中")}</option>
-          <option value="awaiting_approval">{t("等待审批")}</option>
-          <option value="failed">{t("失败")}</option>
-          <option value="completed">{t("已完成")}</option>
-        </select>
+      {nodes.length > 0 && <Panel position="top-right" className="graph-inspection-controls nodrag nopan nowheel">
+        <GraphStatusFilter value={filter} onChange={changeFilter} />
       </Panel>}
       {filter !== "all" && !visible.nodes.length && <div className="graph-filter-empty" role="status">{t("没有匹配状态的节点")}</div>}
       <ViewportStrokeScale />

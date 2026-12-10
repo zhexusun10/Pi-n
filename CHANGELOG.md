@@ -16,16 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Shift the homepage slogan 18px to the left and increase its headline font size by 2px.
+- Shift the homepage slogan 18px to the left.
 - Upgrade bundled Pi and its extension peers to `1.9.0`, including the refreshed model catalog and updated Codemode discovery and MCP tool handling. If a saved model such as `opencode-go/hy4-preview` or `qwen-token-plan/kimi-k2.5` is missing from the catalog, pick a replacement in Model settings.
 - Group sidebar conversations by pin and last activity, align the group headings with the Conversation header and leave 10px above each heading, keep drag reordering within each group, align their status dots with the header controls and reserve title space only while a dot is displayed, reveal list scrollbars on hover, and separate Settings from the list. The jump-to-latest shortcut is now a circular arrow button.
 - Replace the white sidebar pin option with Royal Blue, using the blue theme’s accent color and running pulse.
+- Increase the sidebar divider above Settings from 1px to 2px.
 - Keep the Windows 11 titlebar bright while preserving wallpaper tinting by forcing light DWM mode (`theme: "Light"` / `DWMWA_USE_IMMERSIVE_DARK_MODE = 0`), switching the native backdrop to Mica Alt (`DWMSBT_TABBEDWINDOW`), and raising the titlebar canvas veil to `68%`.
 
 ### Fixed
 
+- Keep graph cards steady while hovering to preview dependency paths. Remove the blue outline from the status filter and animate its arrow and dropdown as they open and close.
 - Remove the task-prompt tooltip from graph cards and animate a feedback route only while its target is running the requested rework.
 - Keep `Working…` steady in a bottom-following conversation while incoming tool and reasoning cards grow into view.
+- Update the backend and desktop `serde_json` dependency to `1.0.157` to address RustSec advisories.
 
 ## [2.1.9] - 2026-12-07
 

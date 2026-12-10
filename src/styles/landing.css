@@ -268,7 +268,7 @@
 
 @container landing-title (max-height: 180px) {
   .landing-screen .landing-title {
-    font-size: 30px;
+    font-size: 28px;
   }
 
   .landing-screen .landing-subtitle {
@@ -279,7 +279,7 @@
 
 @container landing-title (max-width: 280px) {
   .landing-screen .landing-title {
-    font-size: clamp(26px, calc(10cqw + 2px), 30px);
+    font-size: clamp(24px, 10cqw, 28px);
   }
 
   .landing-screen .landing-subtitle {
@@ -299,7 +299,7 @@
 }
 
 .landing-title {
-  font-size: clamp(36px, calc(3.5vw + 2px), 52px);
+  font-size: clamp(34px, 3.5vw, 50px);
   line-height: 1.12;
   font-style: normal;
   font-weight: 600;
