@@ -59,7 +59,10 @@ import { PromptAttachmentsPreview } from "./prompt-input/PromptAttachmentsPrevie
 export { PROMPT_BOX_RESIZE_DURATION, type PromptBoxSubmitOptions };
 
 function composerShortcutKey(event: KeyboardEvent) {
-  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+  // macOS WebKit can dispatch the Option chord with keyCode 229 after the
+  // input method has committed its text. The physical key is still available.
+  if (event.keyCode === 229 && !isMacosPlatform()) return;
   if (event.code) return event.code;
   if (event.key === "œ" || event.key === "Œ") return "KeyQ";
   if (event.key === "ß") return "KeyS";
@@ -660,10 +663,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     useEffect(() => {
       if (!isPresent || (!onWithdraw && !canInterruptFromWindow)) return;
       const handleWindowKeyDown = (event: KeyboardEvent) => {
-        if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
+        if (event.defaultPrevented || event.repeat || composingRef.current) return;
         const key = composerShortcutKey(event);
         const withdraw = key === "KeyQ" && !!onWithdraw;
-        const interrupt = key === "KeyS" && canInterruptFromWindow && !composingRef.current;
+        const interrupt = key === "KeyS" && canInterruptFromWindow;
         if (!withdraw && !interrupt) return;
         if (event.target instanceof Element && event.target.closest(
           'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="menu"]',
@@ -686,11 +689,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         followInputEndRef.current = false;
       }
       restProps.onKeyDown?.(e);
-      if (e.defaultPrevented) return;
-      // Candidate navigation belongs to the IME, even while a completion menu
-      // is open. Its final Enter may arrive just after compositionend.
-      if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229 ||
-          (e.key === "Enter" && Date.now() - compositionEndedAtRef.current < 50)) return;
+      if (e.defaultPrevented || composingRef.current) return;
       const shortcut = composerShortcutKey(e.nativeEvent);
       if ((shortcut === "KeyQ" && onWithdraw) || shortcut === "KeyS") {
         e.preventDefault();
@@ -701,6 +700,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         }
         return;
       }
+      // Candidate navigation belongs to the IME, even while a completion menu
+      // is open. Its final Enter may arrive just after compositionend.
+      if (e.nativeEvent.isComposing || e.keyCode === 229 ||
+          (e.key === "Enter" && Date.now() - compositionEndedAtRef.current < 50)) return;
       if (showSuggestions) {
         if (e.key === "Escape") {
           e.preventDefault();

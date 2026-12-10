@@ -119,8 +119,11 @@ for (const mode of ["serial", "graph"]) {
       await input.evaluate(element => element.blur());
       await expect(input).not.toBeFocused();
       const body = page.locator("body");
-      // macOS Option+S can produce ß instead of s; the physical code stays KeyS.
-      const shortcut = { key: platform === "macOS" ? "ß" : "s", code: "KeyS", altKey: true };
+      // With macOS Pinyin, WebKit can report keyCode 229 even when an Option
+      // shortcut is no longer composing. The physical code still identifies it.
+      const shortcut = platform === "macOS"
+        ? { key: "ß", code: "KeyS", altKey: true, keyCode: 229 }
+        : { key: "s", code: "KeyS", altKey: true };
       const pressInterrupt = () => platform === "macOS"
         ? body.dispatchEvent("keydown", shortcut)
         : page.keyboard.press("Alt+s");
@@ -148,6 +151,9 @@ for (const mode of ["serial", "graph"]) {
 
   test(`${mode}: withdrawal preserves image inputs and ignores composing/repeated shortcuts`, { timeout: 30_000 }, async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+    await context.addInitScript(platform => {
+      Object.defineProperty(navigator, "userAgentData", { value: { platform } });
+    }, platform);
     const image = { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", name: "image.png" };
     let withdrawals = 0;
     await context.route("**/api/*", route => {
@@ -169,10 +175,20 @@ for (const mode of ["serial", "graph"]) {
       assert.equal(withdrawals, 0);
       assert.equal(await page.evaluate(() => window.steerAudit.submissions.length), 0);
       // macOS Option changes the printable key, but the physical chord remains Alt+Q.
-      await input.dispatchEvent("keydown", { key: "œ", code: "KeyQ", altKey: true });
+      const optionQ = { key: "œ", code: "KeyQ", altKey: true };
+      const optionS = { key: "ß", code: "KeyS", altKey: true };
+      await input.dispatchEvent("keydown", optionQ);
       await expect(input).toHaveValue("draft\n\ninspect queued image");
       await expect(page.locator(".prompt-box-preview-img")).toHaveCount(1);
-      await input.dispatchEvent("keydown", { key: "ß", code: "KeyS", altKey: true });
+      await input.dispatchEvent("compositionstart");
+      await input.dispatchEvent("keydown", { ...optionS, keyCode: 229 });
+      assert.equal(await page.evaluate(() => window.steerAudit.submissions.length), 0);
+      await input.dispatchEvent("compositionend");
+      if (platform === "Windows") {
+        await input.dispatchEvent("keydown", { ...optionS, keyCode: 229 });
+        assert.equal(await page.evaluate(() => window.steerAudit.submissions.length), 0);
+      }
+      await input.dispatchEvent("keydown", { ...optionS, keyCode: platform === "macOS" ? 229 : 83 });
       await expect(input).toHaveValue("");
       assert.deepEqual(await page.evaluate(() => window.steerAudit.submissions[0]), {
         text: "draft\n\ninspect queued image", interrupt: true, images: [image],

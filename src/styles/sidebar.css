@@ -746,7 +746,7 @@
   border: 1px solid var(--border-default);
   border-radius: 8px;
   background: var(--bg-surface);
-  box-shadow: 0 0 12px rgba(15, 23, 42, 0.07);
+  box-shadow: var(--floating-card-shadow);
   color: var(--text-primary);
   font-size: 12px;
   line-height: 1.45;

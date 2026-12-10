@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add a reproducible repository-instruction benchmark based on the conversation deletion and cleanup recovery regression.
 - Show the first prompt above an “Updated at” timestamp in a compact preview with a subtle, even shadow when hovering over a conversation in the sidebar.
-- Show the workspace branch and upstream sync status in gray beside the card toggle. Click the branch to check its upstream, then click Pull to update a branch marked as behind (`main · 1↓`).
+- Show the workspace branch and upstream sync status in gray beside the card toggle. Click a branch such as `main · 1↓` to open a 140px-wide status menu with a compact text-only heading, upstream, commit, refresh and Pull actions, and the same even shadow as the sidebar conversation preview.
 - Show full execution graph cards at every zoom level, with dependency-chain highlighting, animated feedback routes, and a borderless status filter.
 - Support pasting images with `Ctrl+V` and removing existing or pasted images while inline-editing user messages, including image-only edits without changing text.
 
@@ -25,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Restore `Option+S` interrupt-and-send on macOS when using the Pinyin input method, including after focus moves to the conversation transcript.
 - Keep graph cards steady while hovering to preview dependency paths. Remove the blue outline from the status filter and animate its arrow and dropdown as they open and close.
 - Remove the task-prompt tooltip from graph cards and animate a feedback route only while its target is running the requested rework.
 - Keep `Working…` steady in a bottom-following conversation while incoming tool and reasoning cards grow into view.

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { ArrowDownToLine, RefreshCw } from "lucide-react";
+import { ContextMenu, type ContextMenuAnchor } from "../ui/context-menu";
 import { localizeError, t } from "../../i18n";
 import { runtimeService } from "../../services/runtime";
 import { startVisibilityPolling } from "../../services/visibilityPolling";
@@ -8,7 +10,8 @@ type Operation = "fetch" | "pull";
 
 export function WorkspaceBranchStatus({ repository }: { repository: string }) {
   const [status, setStatus] = useState<GitBranchStatus | null>(null);
-  const [offer, setOffer] = useState<Pick<GitBranchStatus, "branch" | "upstream"> | null>(null);
+  const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
+  const pullButton = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState<Operation | null>(null);
   const [error, setError] = useState("");
   const refresh = useRef<() => void>(undefined);
@@ -24,10 +27,10 @@ export function WorkspaceBranchStatus({ repository }: { repository: string }) {
       try {
         const result = await runtimeService.repositoryStatus(repository, controller.signal, true);
         next = result.branchStatus ?? null;
-      } catch { /* The next local poll retries. */ }
+      } catch { return 60_000; }
       if (!controller.signal.aborted && since === revision.current) {
         setStatus(next);
-        setOffer(previous => next?.behind && previous?.branch === next.branch && previous?.upstream === next.upstream ? previous : null);
+        if (!next) setMenu(null);
       }
       return 60_000;
     });
@@ -45,7 +48,7 @@ export function WorkspaceBranchStatus({ repository }: { repository: string }) {
 
   if (!status) return null;
   const { branch, upstream, ahead, behind, commit, defaultBranch } = status;
-  const showPull = Boolean(branch && upstream && behind && offer?.branch === branch && offer.upstream === upstream);
+  const canPull = Boolean(branch && upstream && behind);
   const sync = async (operation: Operation) => {
     if (action.current) return;
     setError("");
@@ -61,11 +64,13 @@ export function WorkspaceBranchStatus({ repository }: { repository: string }) {
       const next = await runtimeService.syncWorkspaceBranch(repository, branch, upstream, operation, controller.signal);
       if (controller.signal.aborted) return;
       setStatus(next);
-      setOffer(operation === "fetch" && next?.behind && next.branch === branch && next.upstream === upstream ? { branch, upstream } : null);
+      if (!next || operation === "pull") {
+        if (pullButton.current && document.activeElement === pullButton.current) menu?.trigger.focus({ preventScroll: true });
+        setMenu(null);
+      }
     } catch (cause) {
       if (controller.signal.aborted) return;
       setError(localizeError(cause));
-      setOffer(null);
       refresh.current?.();
     } finally {
       if (!controller.signal.aborted) {
@@ -87,18 +92,48 @@ export function WorkspaceBranchStatus({ repository }: { repository: string }) {
     [name, commit].filter(Boolean).join(" · "),
     upstream ? t("上游 {0} · 领先 {1} · 落后 {2}", upstream, ahead ?? "—", behind ?? "—") : detail,
     branch && defaultBranch && branch !== defaultBranch && t("默认分支 {0}", defaultBranch),
-    upstream ? t("点击检查上游更新") : t("点击刷新分支状态"),
+    t("查看分支状态"),
   ].filter(Boolean).join("\n");
   return <>
     <button type="button" className="workspace-details-trigger workspace-branch-trigger"
-      title={tooltip} aria-label={tooltip} disabled={busy !== null} aria-busy={busy === "fetch"}
-      onClick={() => void sync("fetch")}>
+      title={menu ? undefined : tooltip} aria-label={`${name} · ${detail}`} aria-haspopup="menu" aria-expanded={Boolean(menu)}
+      onClick={event => {
+        if (menu) { setMenu(null); return; }
+        const trigger = event.currentTarget;
+        const rect = trigger.getBoundingClientRect();
+        setMenu({ trigger, x: rect.left, y: rect.top });
+        if (!canPull) void sync("fetch");
+      }}>
       <span className="workspace-branch-name">{name}</span>
-      <span className="workspace-branch-detail">· {busy === "fetch" ? t("检查中…") : detail}</span>
+      <span className="workspace-branch-detail">· {detail}</span>
     </button>
-    {showPull && <button type="button" className="workspace-details-trigger workspace-branch-pull"
-      title={t("从 {0} 拉取到 {1}", upstream, branch)} disabled={busy !== null} aria-busy={busy === "pull"}
-      onClick={() => void sync("pull")}>{busy === "pull" ? t("拉取中…") : "Pull"}</button>}
-    {error && <span role="alert" className="workspace-branch-error" title={error}>{error}</span>}
+    {menu && <ContextMenu anchor={menu} placement="above-trigger" label={t("分支状态")} onClose={() => setMenu(null)}>
+      <div className="workspace-branch-menu-summary">
+        <div className="workspace-branch-menu-title">
+          <strong title={name}>{name}</strong>
+          <code>{commit}</code>
+        </div>
+        <div role="status" className="workspace-branch-menu-status">
+          {upstream ? <>
+            <span className="workspace-branch-menu-upstream" title={upstream}>{upstream}</span>
+            <span title={t("上游 {0} · 领先 {1} · 落后 {2}", upstream, ahead ?? "—", behind ?? "—")}>
+              ↑{ahead ?? "—"} · {behind ?? "—"}↓
+            </span>
+          </> : detail}
+        </div>
+        {error && <div role="alert" className="workspace-branch-error">{error}</div>}
+      </div>
+      <div className="context-menu-divider" />
+      {canPull && <button ref={pullButton} type="button" role="menuitem" className="context-menu-item" data-keep-menu-open="true"
+        aria-disabled={busy !== null} onClick={() => void sync("pull")}>
+        <ArrowDownToLine size={14} aria-hidden="true" />
+        {busy === "pull" ? t("拉取中…") : "Pull"}
+      </button>}
+      <button type="button" role="menuitem" className="context-menu-item" data-keep-menu-open="true"
+        aria-disabled={busy !== null} onClick={() => void sync("fetch")}>
+        <RefreshCw size={14} aria-hidden="true" />
+        {busy === "fetch" ? t("检查中…") : t("刷新")}
+      </button>
+    </ContextMenu>}
   </>;
 }

@@ -36,12 +36,13 @@ const ContextMenuContext = createContext<ContextMenuContextValue | null>(null);
 
 interface ContextMenuProps {
   anchor: ContextMenuAnchor;
+  placement?: "at-point" | "above-trigger";
   label: string;
   onClose: () => void;
   children: React.ReactNode;
 }
 
-export function ContextMenu({ anchor, label, onClose, children }: ContextMenuProps) {
+export function ContextMenu({ anchor, placement = "at-point", label, onClose, children }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const submenusRef = useRef<Set<HTMLElement>>(new Set());
   const siblingHoverListenersRef = useRef<Set<(hoveredTrigger: Element | null) => void>>(new Set());
@@ -77,9 +78,16 @@ export function ContextMenu({ anchor, label, onClose, children }: ContextMenuPro
       // Measure the layout box, not the scaled entrance animation. Labels and
       // font sizes can make the menu wider than its minimum width.
       const minTop = getDesktopTitlebarInset() + 8;
+      let { x, y } = anchor;
+      if (placement === "above-trigger") {
+        const rect = anchor.trigger.getBoundingClientRect();
+        x = rect.left;
+        const above = rect.top - menu.offsetHeight - 6;
+        y = above >= minTop ? above : rect.bottom + 6;
+      }
       setPosition({
-        left: Math.max(8, Math.min(anchor.x, window.innerWidth - menu.offsetWidth - 8)),
-        top: Math.max(minTop, Math.min(anchor.y, window.innerHeight - menu.offsetHeight - 8)),
+        left: Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)),
+        top: Math.max(minTop, Math.min(y, window.innerHeight - menu.offsetHeight - 8)),
       });
     };
     place();
@@ -87,7 +95,7 @@ export function ContextMenu({ anchor, label, onClose, children }: ContextMenuPro
     const observer = new ResizeObserver(place);
     observer.observe(menu);
     return () => observer.disconnect();
-  }, [anchor]);
+  }, [anchor, placement]);
 
   useLayoutEffect(() => {
     const containsTarget = (target: EventTarget | null) => {
@@ -99,6 +107,7 @@ export function ContextMenu({ anchor, label, onClose, children }: ContextMenuPro
       return false;
     };
     const outside = (event: Event) => {
+      if (placement === "above-trigger" && event.target instanceof Node && anchor.trigger.contains(event.target)) return;
       if (!containsTarget(event.target)) close(true);
     };
     const scrolled = (event: Event) => {
@@ -123,7 +132,7 @@ export function ContextMenu({ anchor, label, onClose, children }: ContextMenuPro
       window.removeEventListener("contextmenu", replaced, true);
       window.removeEventListener("resize", resized);
     };
-  }, [anchor.trigger, close]);
+  }, [anchor.trigger, placement, close]);
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape" || event.key === "Tab") {

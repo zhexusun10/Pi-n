@@ -460,6 +460,7 @@ test("working indicator and footer controls follow the message stream bottom ins
   const repository = "/mock/fixed-footer";
   let branchStatus = { branch: 'main', commit: '1234abcd', upstream: 'origin/main', ahead: 0, behind: 0, defaultBranch: 'main' };
   const branchOperations = [];
+  let failPull = true;
   const config = { repository, model: "test/model", maxParallel: 2, maxFeedback: 3, autoApprove: true };
   const repositoryInfo = { path: repository, name: "FixedFooter", branch: "main", head: "", clean: true };
   const assistant = text => `${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } })}\n`;
@@ -534,6 +535,11 @@ test("working indicator and footer controls follow the message stream bottom ins
           assert.equal(body.repository, repository);
           assert.equal(body.branch, 'main');
           assert.equal(body.upstream, 'origin/main');
+          if (body.operation === 'pull' && failPull) {
+            failPull = false;
+            await route.fulfill({ status: 409, json: { error: 'Local changes would be overwritten by merge' } });
+            return;
+          }
           if (body.operation === 'pull') branchStatus = { ...branchStatus, behind: 0 };
           result = branchStatus;
           break;
@@ -560,7 +566,8 @@ test("working indicator and footer controls follow the message stream bottom ins
     await branch.waitFor();
     assert.match(await branch.textContent(), /main· 已同步/);
     assert.match(await branch.getAttribute('title'), /1234abcd/);
-    const pull = page.getByRole('button', { name: 'Pull', exact: true });
+    const menu = page.getByRole('menu', { name: '分支状态' });
+    const pull = menu.getByRole('menuitem', { name: 'Pull', exact: true });
     const syncedColor = await branch.evaluate(el => getComputedStyle(el).color);
     assert.equal(await pull.count(), 0);
     branchStatus = { ...branchStatus, behind: 1 };
@@ -569,9 +576,22 @@ test("working indicator and footer controls follow the message stream bottom ins
     assert.deepEqual(branchOperations, ['fetch']);
     assert.match(await branch.textContent(), /main· 1↓/);
     assert.equal(await branch.evaluate(el => getComputedStyle(el).color), syncedColor);
+    await page.waitForFunction(() => {
+      const trigger = document.querySelector('.workspace-branch-trigger[aria-expanded="true"]');
+      const menu = document.querySelector('.workspace-branch-menu-summary')?.parentElement;
+      return trigger && menu && menu.getBoundingClientRect().bottom <= trigger.getBoundingClientRect().top;
+    });
+    assert.equal((await menu.boundingBox()).width, 140);
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    assert.ok(await branch.evaluate(el => document.activeElement === el));
+    await branch.click();
     await pull.click();
-    await pull.waitFor({ state: 'detached' });
-    assert.deepEqual(branchOperations, ['fetch', 'pull']);
+    await menu.getByRole('alert').waitFor();
+    assert.match(await menu.getByRole('alert').textContent(), /Local changes/);
+    await pull.click();
+    await menu.waitFor({ state: 'detached' });
+    assert.deepEqual(branchOperations, ['fetch', 'pull', 'pull']);
     assert.match(await branch.textContent(), /main· 已同步/);
     branchStatus = null;
     await branch.click();

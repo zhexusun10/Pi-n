@@ -16,17 +16,62 @@
   text-overflow: ellipsis;
 }
 .workspace-branch-detail { white-space: nowrap; }
-.workspace-branch-error {
-  max-width: 100%;
+.context-menu:has(> .workspace-branch-menu-summary) {
+  min-width: 0;
+  width: min(140px, calc(100vw - 16px));
+  padding: 3px;
+  box-shadow: var(--floating-card-shadow);
+}
+.context-menu:has(> .workspace-branch-menu-summary) > .context-menu-item {
+  gap: 6px;
+  padding: 4px 7px;
+}
+.workspace-branch-menu-summary {
+  padding: 3px 7px 2px;
+  font-size: 12px;
+  line-height: 15px;
+  color: var(--text-secondary);
+}
+.workspace-branch-menu-status {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+.workspace-branch-menu-upstream {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workspace-branch-menu-summary + .context-menu-divider { margin: 1px 2px; }
+.workspace-branch-menu-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 1px;
+  color: var(--text-primary);
+}
+.workspace-branch-menu-title strong {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-secondary);
 }
-.workspace-details :is(.workspace-branch-trigger, .workspace-branch-pull):hover {
+.workspace-branch-menu-title code {
+  flex-shrink: 0;
+  margin-inline-start: auto;
   color: var(--text-secondary);
+  font-size: 11px;
 }
-:is(.workspace-branch-trigger, .workspace-branch-pull):focus-visible { outline: 2px solid var(--border-focus); }
+.workspace-branch-menu-summary ~ [aria-disabled="true"] { opacity: 0.6; cursor: wait; }
+.workspace-branch-error {
+  margin-top: 6px;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.workspace-details .workspace-branch-trigger:hover { color: var(--text-secondary); }
+.workspace-branch-trigger:focus-visible { outline: 2px solid var(--border-focus); }
 
 /* A pending summary keeps the same appearance as the ready trigger; only its
    interaction is disabled until the backend supplies an authoritative list. */
