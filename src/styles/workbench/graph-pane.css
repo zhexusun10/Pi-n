@@ -536,33 +536,6 @@
   white-space: nowrap;
 }
 
-.task-node[data-density="compact"] {
-  min-height: 48px;
-  padding: 10px 18px;
-  border-radius: 24px;
-  justify-content: center;
-}
-
-.task-node[data-density="compact"] strong {
-  display: block;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.task-node[data-density="compact"] .node-heading::before {
-  content: "";
-  flex: 0 0 5px;
-  height: 20px;
-  border-radius: 4px;
-  background: var(--node-status-color, var(--text-tertiary));
-}
-
-.task-node.running { --node-status-color: var(--graph-running-color); }
-.task-node.failed { --node-status-color: var(--status-danger); }
-.task-node.completed { --node-status-color: var(--status-success); }
-.task-node.blocked { --node-status-color: var(--status-blocked, #64748b); }
-.task-node.paused, .task-node.dirty { --node-status-color: var(--status-warning); }
-
 .node-duration, .node-metrics {
   font-size: 12px;
   line-height: 1.5;
@@ -593,22 +566,14 @@
 .react-flow__node.chain-muted { opacity: 0.28; }
 .react-flow__edge.chain-muted { opacity: 0.15; }
 .react-flow__node.chain-node .task-node:not(.selected):not(.failed):not(.running) { --task-node-border-color: var(--brand-border); }
-.react-flow__edge.feedback-edge .react-flow__edge-path { animation: feedback-flow 1.8s linear infinite; }
-@keyframes feedback-flow { to { stroke-dashoffset: -18; } }
-@media (prefers-reduced-motion: reduce) {
-  .react-flow__edge.feedback-edge .react-flow__edge-path { animation: none; }
-}
 
 .graph-inspection-controls {
-  display: flex;
-  gap: 2px;
   padding: 2px;
   max-width: calc(100% - 20px);
-  border: 1px solid var(--border-default);
   border-radius: 7px;
   background: var(--bg-canvas);
 }
-.graph-inspection-controls select, .graph-inspection-controls button {
+.graph-inspection-controls select {
   color: var(--text-secondary);
   background: transparent;
   border: 0;
@@ -617,15 +582,6 @@
   font: inherit;
   font-size: 12px;
   height: 26px;
-}
-.graph-inspection-controls button {
-  display: grid;
-  place-items: center;
-  width: 28px;
-}
-.graph-inspection-controls button[aria-pressed="true"] {
-  color: var(--brand-default);
-  background: var(--brand-subtle);
 }
 .graph-filter-empty {
   position: absolute;
@@ -719,6 +675,14 @@
 .react-flow__edge.animated .react-flow__edge-path {
   stroke-dasharray: 6 4;
   animation: dashdraw 0.6s linear infinite;
+}
+
+@keyframes feedback-flow { to { stroke-dashoffset: -18; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .react-flow__edge.feedback-edge.animated .react-flow__edge-path {
+    animation: feedback-flow 1.8s linear infinite;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

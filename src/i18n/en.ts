@@ -374,7 +374,6 @@ export const en: Record<string, string> = {
   "草稿": "Draft",
   "状态筛选": "Filter by status",
   "全部状态": "All statuses",
-  "跟随活跃节点": "Follow active node",
   "当前工具": "Current tool",
   "没有匹配状态的节点": "No nodes match this status",
   "等待审批": "Awaiting approval",

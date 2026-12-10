@@ -17,7 +17,9 @@ export type ModelRole = "planner" | "nodeAgent";
 export interface RoleModelConfig { model: string; thinkingLevel?: ThinkingLevel }
 export interface Config { repository: string; model: string; thinkingLevel: ThinkingLevel; roleModels?: Partial<Record<ModelRole, RoleModelConfig>>; maxParallel: number; isolateParallelNodes?: boolean; maxFeedback: number; feedbackEnabled?: boolean; autoApprove: boolean; postTaskReview?: boolean; plannerWriteTools?: boolean }
 export interface ConversationModelConfig { model: string; thinkingLevel: ThinkingLevel; roleModels?: Partial<Record<ModelRole, RoleModelConfig>> }
-export interface NodeState { status: Status; revision: number; head: string | null; instruction: string; error: string | null; canResume?: boolean; modelConfig?: RoleModelConfig; modelOverride?: boolean; modelRetry?: boolean; pendingMessages?: Array<{ sequence: number; instruction: string; images?: ImageAttachment[] | null }> }
+export interface NodeState { status: Status; revision: number; head: string | null; instruction: string; error: string | null;
+  feedbackContinuation?: { target: string; sender: boolean; dispatched: boolean };
+  canResume?: boolean; modelConfig?: RoleModelConfig; modelOverride?: boolean; modelRetry?: boolean; pendingMessages?: Array<{ sequence: number; instruction: string; images?: ImageAttachment[] | null }> }
 export interface FeedbackExhaustion { from: string; to: string; count: number; limit: number }
 export interface ExecutionMetrics {
   durationSeconds: number;

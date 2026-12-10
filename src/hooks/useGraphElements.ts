@@ -483,10 +483,15 @@ export function useGraphElements(
     const graphEdges = projectedDependencies.map(({ id, edge, source, target, throughPublication, originalIds }) => {
       const isFeedback = !!edge.feedback;
       const routing = edgeRouting.get(id);
-      const isNew = originalIds.some(edgeId => recentlyAddedEdgeIds.has(edgeId));
+      const isNew = !isFeedback && originalIds.some(edgeId => recentlyAddedEdgeIds.has(edgeId));
 
       let animated = false;
-      if (!isFeedback) {
+      if (isFeedback) {
+        // Applied senders wait for this target's repair before their recheck is dispatched.
+        const continuation = state.nodes[edge.from]?.feedbackContinuation;
+        animated = !!continuation?.sender && continuation.target === edge.to && !continuation.dispatched &&
+          state.nodes[edge.to]?.status === "running";
+      } else {
         const fromCompleted = throughPublication
           ? publicationMerger?.status === "completed"
           : state.nodes[edge.from]?.status === "completed";

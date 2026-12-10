@@ -43,21 +43,3 @@ export function dependencyChain(edges: Edge[], focus: string) {
   }
   return { nodes, links };
 }
-
-/** Prefer the most recent failure, then the most recently started active card. */
-export function followTarget(nodes: WorkNode[], awaitingApproval: boolean) {
-  let target: WorkNode | undefined;
-  let bestPriority = 0, bestTime = 0;
-  for (const node of nodes) {
-    const { status, execution } = node.data;
-    const priority = status === "failed" ? 3 : status === "running" ? 2 : awaitingApproval && status === "waiting" ? 1 : 0;
-    if (!priority) continue;
-    const time = execution?.completedAt ?? execution?.startedAt ?? 0;
-    if (priority > bestPriority || (priority === bestPriority && time > bestTime)) {
-      target = node;
-      bestPriority = priority;
-      bestTime = time;
-    }
-  }
-  return target?.id;
-}

@@ -11,18 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Show the first prompt above a “Created at” timestamp in a compact, shadow-free preview when hovering over a conversation in the sidebar.
 - Show the workspace branch and upstream sync status to the right of the card toggle, with a commit tooltip and click-to-refresh.
-- Add semantic zoom, dependency-chain highlighting, animated feedback routes, status filters, and optional active-node following to the execution graph.
+- Show full execution graph cards at every zoom level, with dependency-chain highlighting, animated feedback routes, and a borderless status filter.
 - Support pasting images with `Ctrl+V` and removing existing or pasted images while inline-editing user messages, including image-only edits without changing text.
 
 ### Changed
 
+- Shift the homepage slogan 18px to the left and increase its headline font size by 2px.
 - Upgrade bundled Pi and its extension peers to `1.9.0`, including the refreshed model catalog and updated Codemode discovery and MCP tool handling. If a saved model such as `opencode-go/hy4-preview` or `qwen-token-plan/kimi-k2.5` is missing from the catalog, pick a replacement in Model settings.
-- Group sidebar conversations by pin and last activity, use a consistent 10px gap above group headings, keep drag reordering within each group, align their status dots with the header controls and reserve title space only while a dot is displayed, reveal list scrollbars on hover, and separate Settings from the list. The jump-to-latest shortcut is now a circular arrow button.
+- Group sidebar conversations by pin and last activity, align the group headings with the Conversation header and leave 10px above each heading, keep drag reordering within each group, align their status dots with the header controls and reserve title space only while a dot is displayed, reveal list scrollbars on hover, and separate Settings from the list. The jump-to-latest shortcut is now a circular arrow button.
 - Replace the white sidebar pin option with Royal Blue, using the blue theme’s accent color and running pulse.
 - Keep the Windows 11 titlebar bright while preserving wallpaper tinting by forcing light DWM mode (`theme: "Light"` / `DWMWA_USE_IMMERSIVE_DARK_MODE = 0`), switching the native backdrop to Mica Alt (`DWMSBT_TABBEDWINDOW`), and raising the titlebar canvas veil to `68%`.
 
 ### Fixed
 
+- Remove the task-prompt tooltip from graph cards and animate a feedback route only while its target is running the requested rework.
 - Keep `Working…` steady in a bottom-following conversation while incoming tool and reasoning cards grow into view.
 
 ## [2.1.9] - 2026-12-07

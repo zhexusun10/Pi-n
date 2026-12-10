@@ -630,7 +630,7 @@ for (const collision of [
   });
 }
 
-test("graph inspection combines semantic zoom, dependency focus, status filters and active follow", { timeout: 30_000 }, async () => {
+test("graph inspection keeps full cards across zoom levels, dependency focus and status filters", { timeout: 30_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
   await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
   await context.route("**/api/*", route => {
@@ -646,25 +646,44 @@ test("graph inspection combines semantic zoom, dependency focus, status filters 
     edges: [{ from: "n0", to: "n1", feedback: false }, { from: "n1", to: "n2", feedback: false }, { from: "n2", to: "n0", feedback: true }] };
   const node = id => page.locator(`.react-flow__node[data-id="${id}"]`);
   const filter = page.getByRole("combobox", { name: "Filter by status" });
-  const follow = page.getByRole("button", { name: "Follow active node" });
   const exec = { id: "exec", node: "n39", revision: 1, attempt: 1, status: "running", startedAt: Date.now() - 2000, completedAt: null,
     metrics: { activeTools: { call: "bash" }, usage: { input: 1000, output: 1250 } } };
   try {
     await page.goto(`${origin}/__graph-planning`, { waitUntil: "networkidle" });
     await update({ runId: "inspection", graph, phase: "running", approved: true, nodes: { n39: { status: "running" } }, executions: [exec] });
     await waitForSettledGraph(page, 40);
-    assert.equal(await page.locator('[data-density="compact"]').count(), 40);
-    await follow.click();
-    await assertFocused(page, ["n39"]);
-    await update({ nodes: { n0: { status: "failed" }, n39: { status: "running" } } });
-    await assertFocused(page, ["n0"]);
-    await follow.click();
+    assert.ok((await viewport(page)).zoom < 0.75);
+    assert.equal(await page.locator(".task-node .node-footer").count(), 40);
+    assert.equal(await node("n39").locator("p").innerText(), "Task 39");
+    assert.match(await node("n39").innerText(), /Current tool · bash/);
+    const cardHeight = await node("n39").locator(".task-node").evaluate(card => card.offsetHeight);
+    assert.equal(await node("n2").locator('[title="Task 2"]').count(), 0);
+    const feedbackPath = page.locator(".feedback-edge .react-flow__edge-path");
+    const animation = () => feedbackPath.evaluate(path => getComputedStyle(path).animationName);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    assert.equal(await animation(), "none", "an unrelated running node leaves the feedback route idle");
+    const reviewer = { status: "dirty", feedbackContinuation: { sender: true, target: "n0", dispatched: false } };
+    await update({ nodes: { n0: { status: "running" }, n2: reviewer } });
+    await page.locator(".feedback-edge.animated").waitFor();
+    assert.equal(await animation(), "feedback-flow");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    assert.equal(await animation(), "none");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await update({ nodes: { n0: { status: "completed" }, n2: reviewer, n39: { status: "running" } } });
+    await page.locator(".feedback-edge:not(.animated)").waitFor();
+    assert.equal(await animation(), "none", "the route stops as soon as its repair finishes");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    assert.equal(await page.locator(".graph-inspection-controls button").count(), 0);
+    assert.deepEqual(await filter.evaluate(select => [select, select.parentElement].map(el => getComputedStyle(el).borderTopWidth)), ["0px", "0px"]);
     await filter.selectOption("running");
     await waitForSettledGraph(page, 1);
+    assert.ok((await viewport(page)).zoom > 0.75);
+    assert.equal(await node("n39").locator(".task-node").evaluate(card => card.offsetHeight), cardHeight);
     assert.match(await node("n39").innerText(), /Current tool · bash/);
     assert.match(await node("n39").innerText(), /Token · 2.25k/);
     await filter.selectOption("completed");
-    await page.getByText("No nodes match this status").waitFor();
+    await waitForSettledGraph(page, 1);
+    assert.equal(await node("n0").count(), 1);
     const head = "abcdef1234567890";
     await update({ nodes: { n39: { status: "completed" } }, executions: [{ ...exec, status: "completed", after: head,
       completedAt: exec.startedAt + 5000, metrics: { ...exec.metrics, commit: { head, subject: "Fix pagination" } } }] });

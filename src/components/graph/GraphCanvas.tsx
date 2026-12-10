@@ -1,10 +1,10 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Background, ControlButton, Controls, Panel, ReactFlow, useNodes, useReactFlow, useStore, useStoreApi, type Node, type Edge, type NodeChange, type NodeTypes, type EdgeTypes } from "@xyflow/react";
-import { LocateFixed, Maximize } from "lucide-react";
+import { Maximize } from "lucide-react";
 import { t } from "../../i18n";
 import { useAnimatedNodes } from "../../hooks/useAnimatedNodes";
 import { useGraphViewport } from "../../hooks/useGraphViewport";
-import { dependencyChain, filterGraph, followTarget, type GraphFilter } from "../../lib/graphInspection";
+import { dependencyChain, filterGraph, type GraphFilter } from "../../lib/graphInspection";
 import type { WorkNode } from "./TaskNode";
 import { graphFitOptions, overviewViewport, runningViewportForGraph, taskNodeStrokeMetrics } from "../../lib/graphFit";
 
@@ -49,7 +49,7 @@ function FitGraphButton({ onFitStart }: { onFitStart: () => void }) {
     const viewport = runningViewportForGraph(instance, width, height);
     const nodes = instance.getNodes();
     if (viewport) void instance.setViewport(viewport);
-    else if (nodes.length) void instance.setViewport(overviewViewport(instance.getNodesBounds(nodes), nodes, width, height));
+    else if (nodes.length) void instance.setViewport(overviewViewport(instance.getNodesBounds(nodes), width, height));
   };
   return <ControlButton className="react-flow__controls-fitview" title={label} aria-label={label} onClick={fit}>
     <Maximize style={{ fill: "none" }} />
@@ -65,12 +65,10 @@ export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, awaitin
   onPaneContextMenu: (event: React.MouseEvent | MouseEvent) => void;
 }) {
   const [filter, setFilter] = useState<GraphFilter>("all");
-  const [follow, setFollow] = useState(false);
   const [hovered, setHovered] = useState("");
   const visible = useMemo(() => filterGraph(nodes, edges, filter, awaitingApproval), [nodes, edges, filter, awaitingApproval]);
   const animated = useAnimatedNodes(visible.nodes, runKey);
-  const followed = follow ? followTarget(visible.nodes, awaitingApproval) : undefined;
-  const { ready, initialize, synchronize, manualFit } = useGraphViewport(runKey, true, visible.nodes, visible.edges, planning, canvasRef, followed);
+  const { ready, initialize, synchronize, manualFit } = useGraphViewport(runKey, true, visible.nodes, visible.edges, planning, canvasRef);
   const focus = visible.nodes.some(node => node.id === hovered) ? hovered : visible.nodes.find(node => node.data.selected)?.id;
   const chain = useMemo(() => focus ? dependencyChain(edges, focus) : null, [edges, focus]);
   const displayedEdges = useMemo(() => !chain ? visible.edges : visible.edges.map(edge => {
@@ -142,15 +140,12 @@ export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, awaitin
           <option value="failed">{t("失败")}</option>
           <option value="completed">{t("已完成")}</option>
         </select>
-        <button type="button" aria-pressed={follow} title={t("跟随活跃节点")} aria-label={t("跟随活跃节点")} onClick={() => setFollow(!follow)}>
-          <LocateFixed size={15} aria-hidden="true" />
-        </button>
       </Panel>}
       {filter !== "all" && !visible.nodes.length && <div className="graph-filter-empty" role="status">{t("没有匹配状态的节点")}</div>}
       <ViewportStrokeScale />
       <Background color={tokens.graphGridDot} gap={20} size={1} />
       <Controls showInteractive={false} showFitView={false}>
-        <FitGraphButton onFitStart={() => { setFollow(false); manualFit(); }} />
+        <FitGraphButton onFitStart={manualFit} />
       </Controls>
     </ReactFlow>
   </>;

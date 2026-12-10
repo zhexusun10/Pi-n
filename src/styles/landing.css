@@ -187,7 +187,7 @@
   top: 50%;
   /* Keep the wide-screen offset, but never spend more than the side gutter. */
   right: max(0px, calc((100% - 680px) / 2 - 120px));
-  translate: 0 -50%;
+  translate: -28px -50%;
   width: max-content;
   max-width: 100%;
   transition: transform 0.2s ease;
@@ -247,7 +247,7 @@
 
 /* Keep the full-bleed grid centered on the cards when the macOS overlay
    replaces their top gap and leaves the bottom gap in place. */
-.has-desktop-titlebar > .desktop-titlebar.is-macos ~ * .landing-page-grid {
+.has-desktop-titlebar>.desktop-titlebar.is-macos~* .landing-page-grid {
   --grid-offset-y: calc((var(--desktop-titlebar-inset, 32px) - var(--shell-gap)) / 2);
 }
 
@@ -268,7 +268,7 @@
 
 @container landing-title (max-height: 180px) {
   .landing-screen .landing-title {
-    font-size: 28px;
+    font-size: 30px;
   }
 
   .landing-screen .landing-subtitle {
@@ -279,7 +279,7 @@
 
 @container landing-title (max-width: 280px) {
   .landing-screen .landing-title {
-    font-size: clamp(24px, 10cqw, 28px);
+    font-size: clamp(26px, calc(10cqw + 2px), 30px);
   }
 
   .landing-screen .landing-subtitle {
@@ -299,7 +299,7 @@
 }
 
 .landing-title {
-  font-size: clamp(34px, 3.5vw, 50px);
+  font-size: clamp(36px, calc(3.5vw + 2px), 52px);
   line-height: 1.12;
   font-style: normal;
   font-weight: 600;
@@ -387,4 +387,3 @@
   bottom: 0;
   left: 0;
 }
-

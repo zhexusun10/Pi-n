@@ -410,7 +410,7 @@
 
 .run-group-heading {
   margin: 6px 0 2px;
-  padding-inline: 11px;
+  padding-inline: var(--sidebar-heading-inset);
   font-size: 11px;
   line-height: 16px;
   font-weight: 500;
@@ -423,7 +423,7 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 9px;
+  gap: 6px;
   width: min(var(--sidebar-content-width, 230px), 100%);
   min-width: 0;
   min-height: 40px;

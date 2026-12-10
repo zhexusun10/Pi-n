@@ -1,6 +1,6 @@
 import { t } from "../../i18n";
 import React from "react";
-import { Handle, Position, useStore, type NodeProps, type Node } from "@xyflow/react";
+import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
 import { ExecutionTimeTookText } from "../ExecutionTimeTook";
 import { formatTokenCount } from "../../utils/tokenUsage";
 import { type Execution, type FeedbackExhaustion, type Status } from "../../types";
@@ -45,11 +45,9 @@ export type WorkNode = Node<{
 }, "work">;
 
 export const TaskNode = React.memo(({ id, data }: NodeProps<WorkNode>) => {
-  const compact = useStore(state => state.transform[2] < 0.75);
   const execution = data.execution;
   return (
     <div
-      data-density={compact ? "compact" : "expanded"}
       data-node-id={data.kind === "merger" ? undefined : data.id}
       data-card-id={id}
       data-node-kind={data.kind === "merger" ? "merger" : "task"}
@@ -58,31 +56,29 @@ export const TaskNode = React.memo(({ id, data }: NodeProps<WorkNode>) => {
       <Handle id="top" type="target" position={Position.Top}
         className={`react-flow__handle ${data.hasTop ? "connected" : ""}`} />
       <div className="node-heading">
-        <strong title={data.task}>{data.id}</strong>
+        <strong>{data.id}</strong>
         <span className="node-duration" title={t("耗时")}><ExecutionTimeTookText execution={execution} /></span>
       </div>
-      {!compact && <>
-        <p>{data.task}</p>
-        {execution && <div className="node-metrics">
-          <span title={execution.tool}>{t("当前工具")} · {execution.tool || "—"}</span>
-          <span>Token · {formatTokenCount(execution.tokens)}</span>
-          <span className="node-commit" title={[execution.commit, execution.commitSubject].filter(Boolean).join(" ")}>
-            Git · {execution.commit?.slice(0, 8) || "—"} {execution.commitSubject}
-          </span>
-        </div>}
-        <div className="node-footer">
-          <span className={`status ${data.status}`}>{data.status.charAt(0).toUpperCase() + data.status.slice(1)}</span>
-          <span className="node-attempts-badge">
-            {data.attempts > 0 ? t("#{0} 尝试", data.attempts) : t("尚未执行")}
-          </span>
+      <p>{data.task}</p>
+      {execution && <div className="node-metrics">
+        <span title={execution.tool}>{t("当前工具")} · {execution.tool || "—"}</span>
+        <span>Token · {formatTokenCount(execution.tokens)}</span>
+        <span className="node-commit" title={[execution.commit, execution.commitSubject].filter(Boolean).join(" ")}>
+          Git · {execution.commit?.slice(0, 8) || "—"} {execution.commitSubject}
+        </span>
+      </div>}
+      <div className="node-footer">
+        <span className={`status ${data.status}`}>{data.status.charAt(0).toUpperCase() + data.status.slice(1)}</span>
+        <span className="node-attempts-badge">
+          {data.attempts > 0 ? t("#{0} 尝试", data.attempts) : t("尚未执行")}
+        </span>
+      </div>
+      {data.feedbackExhaustion && (
+        <div className="node-feedback-exhausted" role="note"
+          aria-label={t("反馈次数耗尽，本次反馈未应用；未向 {0} 反馈，后续节点继续执行。", data.feedbackExhaustion.to)}>
+          {t("反馈预算耗尽 {0}/{1}", data.feedbackExhaustion.count, data.feedbackExhaustion.limit)}
         </div>
-        {data.feedbackExhaustion && (
-          <div className="node-feedback-exhausted" role="note"
-            aria-label={t("反馈次数耗尽，本次反馈未应用；未向 {0} 反馈，后续节点继续执行。", data.feedbackExhaustion.to)}>
-            {t("反馈预算耗尽 {0}/{1}", data.feedbackExhaustion.count, data.feedbackExhaustion.limit)}
-          </div>
-        )}
-      </>}
+      )}
       <Handle id="bottom" type="source" position={Position.Bottom}
         className={`react-flow__handle ${data.hasBottom ? "connected" : ""}`} />
       <Handle id="left-target" type="target" position={Position.Left} style={{ top: "35%" }}

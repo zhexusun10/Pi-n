@@ -1503,9 +1503,18 @@ test("pinning the top running conversation keeps its title steady and remembers 
       return {
         titles: [...document.querySelectorAll('.run-title-slot')].map(el => el.getBoundingClientRect().left),
         icons: ['.run-dot-slot', '.runs-label .sidebar-add-btn', '.sidebar-toggle-btn'].map(center),
+        insets: [...document.querySelectorAll('.run-item')].map(card => {
+          const title = card.querySelector('.run-title-slot').getBoundingClientRect();
+          const end = card.querySelector('.run-dot-slot')?.getBoundingClientRect() ?? title;
+          const bounds = card.getBoundingClientRect();
+          return [title.left - bounds.left, bounds.right - end.right];
+        }),
       };
     });
     assert.ok(Math.max(...alignment.titles) - Math.min(...alignment.titles) < 1, JSON.stringify(alignment));
+    for (const [left, right] of alignment.insets) {
+      assert.ok(Math.abs(left - 11) < 0.01 && Math.abs(right - 11) < 0.01, JSON.stringify(alignment.insets));
+    }
     assert.ok(Math.max(...alignment.icons) - Math.min(...alignment.icons) < 1, JSON.stringify(alignment));
     await first.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).hover();
@@ -1529,16 +1538,20 @@ test("pinning the top running conversation keeps its title steady and remembers 
     assert.ok(titleDrift < 0.5, `pinning in place shifted the running title by ${titleDrift}px`);
     const royalBlueDot = first.locator('.run-pin-dot[data-pin-color="royal-blue"].is-working');
     assert.deepEqual(await royalBlueDot.evaluate(pulseStyle), regularPulse);
-    const headingGaps = await page.evaluate(() => {
+    const headingOffsets = await page.evaluate(() => {
       const [pinned, today] = document.querySelectorAll('.run-group-heading');
       const title = document.querySelector('.runs-label .sidebar-section-title');
       const card = document.querySelector('.run-item[data-pinned="true"]');
-      return [
-        pinned.getBoundingClientRect().top - title.getBoundingClientRect().bottom,
-        today.getBoundingClientRect().top - card.getBoundingClientRect().bottom,
-      ];
+      return [pinned, today].map((heading, index) => {
+        const text = document.createRange();
+        text.selectNodeContents(heading);
+        return {
+          left: text.getBoundingClientRect().left - title.getBoundingClientRect().left,
+          above: heading.getBoundingClientRect().top - (index === 0 ? title : card).getBoundingClientRect().bottom,
+        };
+      });
     });
-    assert.deepEqual(headingGaps, [10, 10]);
+    assert.deepEqual(headingOffsets, [{ left: 0, above: 10 }, { left: 0, above: 10 }]);
 
     await first.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).click();
