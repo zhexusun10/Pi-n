@@ -40,6 +40,15 @@ const empty = {
   base: '',
   feedbackCounts: {},
 };
+// Spread demo conversations across sidebar date groups (Pinned / Today / Yesterday).
+const startOfToday = new Date();
+startOfToday.setHours(0, 0, 0, 0);
+const updatedAtByRun = {
+  'demo-graph': Date.now() - 60_000,
+  'demo-minimal': Date.now() - 3_600_000,
+  'demo-direct': Date.now() - 120_000,
+  'demo-terminal': startOfToday.getTime() - 12 * 3_600_000,
+};
 const repoInfo = { path: repository, name: 'pulse-cloud', branch: 'main', head: '', clean: true };
 
 /** Render crisp, retina-ready PNG benchmark charts in headless Chromium for MarkdownImageStack. */
@@ -1339,6 +1348,7 @@ try {
               {
                 runId: 'demo-graph',
                 repository,
+                updatedAt: updatedAtByRun['demo-graph'],
                 title: graphTitle,
                 planType: 'graph',
                 phase: 'running',
@@ -1347,6 +1357,7 @@ try {
               {
                 runId: 'demo-minimal',
                 repository,
+                updatedAt: updatedAtByRun['demo-minimal'],
                 title: minimalTitle,
                 planType: 'serial',
                 phase: 'completed',
@@ -1355,6 +1366,7 @@ try {
               {
                 runId: 'demo-direct',
                 repository,
+                updatedAt: updatedAtByRun['demo-direct'],
                 title: directTitle,
                 planType: 'serial',
                 phase: 'completed',
@@ -1363,6 +1375,7 @@ try {
               {
                 runId: 'demo-terminal',
                 repository,
+                updatedAt: updatedAtByRun['demo-terminal'],
                 title: terminalTitle,
                 planType: 'serial',
                 phase: 'completed',

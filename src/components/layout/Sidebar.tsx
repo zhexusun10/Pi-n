@@ -1054,12 +1054,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </RunItem>
     );
   };
-  // "更早" only needs a heading to separate it from recent groups.
-  const hasRecentRuns = runGroups.some(({ label }) => label === "今天" || label === "昨天");
+  // "更早" alone needs no heading, but after any other group (including Pinned) it must be labelled.
+  const hasPrecedingGroup = runGroups.some(({ label }) => label !== "更早");
   const runCards = runGroups.flatMap(({ label, ids, start }) => {
     const bounds = { minIndex: start, maxIndex: start + ids.length - 1 };
     return [
-      ...(label === "更早" && !hasRecentRuns ? [] : [<h3 key={`group:${label}`} className="run-group-heading">{t(label)}</h3>]),
+      ...(label === "更早" && !hasPrecedingGroup ? [] : [<h3 key={`group:${label}`} className="run-group-heading">{t(label)}</h3>]),
       ...ids.map((id, i) => renderRun(id, start + i, bounds)),
     ];
   });
@@ -1123,7 +1123,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </div>
 
       <SidebarSectionHeader
-        title="Workspace"
+        title={t("工作区")}
         className="projects-label"
         railCollapsed={isCollapsed}
         folded={projectsCollapsed}
@@ -1183,7 +1183,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </div>
 
       <SidebarSectionHeader
-        title="Conversation"
+        title={t("对话")}
         className="runs-label"
         railCollapsed={isCollapsed}
         folded={runsCollapsed}
@@ -1281,10 +1281,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           type="button"
           className="sidebar-bottom-btn"
           onClick={onOpenSettings}
-          aria-label="Settings"
+          aria-label={t("设置")}
         >
           <Settings2 size={18} />
-          <span>Settings</span>
+          <span>{t("设置")}</span>
           {hasUpdateAvailable && (
             <i className="sidebar-update-dot" aria-hidden="true" title={t("发现新版本")} />
           )}

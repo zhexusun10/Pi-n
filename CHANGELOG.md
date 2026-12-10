@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Refresh the English and Chinese README screenshots (`assets/readme-*.png`) with the latest UI, including the sidebar workspace card branch status.
+- Localize the sidebar's Workspace, Conversation and Settings labels in Chinese, and always show the “Earlier” group heading when it follows Pinned (previously unpinned older conversations looked pinned).
+- Refresh the English and Chinese README screenshots (`assets/readme-*.png`) with the latest UI, including the sidebar workspace card branch status and the Pinned / Today / Yesterday conversation groups.
 
 ## [2.2.0] - 2026-12-10
 

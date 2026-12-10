@@ -491,6 +491,7 @@ export const en: Record<string, string> = {
   "复制路径": "Copy path",
   "无描述": "No description",
   "工作区": "Workspace",
+  "对话": "Conversation",
   "全局": "Global",
   "释放以添加图片或文件附件": "Drop to attach an image or file",
   "提及项目文件": "Mention project files",
