@@ -810,36 +810,39 @@ try {
     //    7-node, 4-batch Full-Stack Billing & Usage execution graph with
     //    Completed + Running + Waiting lanes and a bounded Feedback loop.
     // -------------------------------------------------------------------------
+    const graphCaptureTime = updatedAtByRun['demo-graph'];
+    const graphStart = graphCaptureTime - 160_000;
+    // Start and finish offsets (seconds from graphStart) follow the batch dependencies.
     const nodeSpecs = [
       [
         '01_schema_migration',
         'Define Postgres subscriptions & usage_events tables, migrations, and shared TypeScript types.',
         '定义 Postgres subscriptions 与 usage_events 表结构、迁移脚本与共享 TypeScript 类型。',
-        'completed',
+        'completed', 0, 79,
       ],
       [
         '02_stripe_client',
         'Build typed Stripe SDK wrapper, webhook signature verifier, and idempotent event store.',
         '封装类型安全的 Stripe 客户端、Webhook 签名校验与幂等事件存储。',
-        'completed',
+        'completed', 0, 66,
       ],
       [
         '03_billing_api',
         'Implement /api/billing/* endpoints for checkout sessions, plan upgrades, and invoice history.',
         '实现 /api/billing/* 接口，覆盖订阅结账、套餐升降级与账单历史查询。',
-        'completed',
+        'completed', 82, 135,
       ],
       [
         '04_billing_ui',
         'Build React pricing table, live usage meter charts, and self-serve billing portal views.',
         '开发 React 套餐定价表、实时用量仪表盘图表与自助账单管理页。',
-        'running',
+        'running', 82,
       ],
       [
         '05_usage_metering',
         'Build async usage ingestion worker, hourly rollups, and real-time quota guard middleware.',
         '构建异步用量采集 Worker、按小时聚合任务与实时配额守卫中间件。',
-        'running',
+        'running', 84,
       ],
       [
         '06_e2e_security_audit',
@@ -906,7 +909,7 @@ try {
 
     const graphExecutions = nodeSpecs
       .filter(([, , , status]) => status !== 'waiting')
-      .map(([id, en, cn, status], idx) => ({
+      .map(([id, en, cn, status, startSeconds, finishSeconds], idx) => ({
         id: `exec-graph-${idx + 1}`,
         node: id,
         revision: 1,
@@ -919,8 +922,8 @@ try {
         input: { instruction: zh ? cn : en },
         result: status === 'completed' ? { summary: 'Done' } : null,
         status,
-        startedAt: 1764000200000 + idx * 1000,
-        completedAt: status === 'completed' ? 1764000240000 + idx * 1000 : null,
+        startedAt: graphStart + startSeconds * 1000,
+        completedAt: status === 'completed' ? graphStart + finishSeconds * 1000 : null,
         output: '',
         outputBytes: 0,
         pid: null,
@@ -941,7 +944,7 @@ try {
           planner: {
             model: config.model,
             sessionId: 'demo-planner-session',
-            sessionStart: '2026-11-27T09:15:00Z',
+            sessionStart: new Date(graphStart - 12_600).toISOString(),
             durationSeconds: 12.6,
             assistantMessages: 2,
             tools: 3,
@@ -1686,6 +1689,7 @@ try {
     // -------------------------------------------------------------------------
     // Shot 6: Compile Mode (Active 7-Node, 4-Batch Parallel Execution Graph)
     // -------------------------------------------------------------------------
+    await page.clock.setFixedTime(new Date(graphCaptureTime));
     await page.locator('[data-run-id="demo-graph"]').click();
     await page.locator('.react-flow__node').first().waitFor();
     await page.locator('.tool-call-card').first().waitFor();
@@ -1699,6 +1703,7 @@ try {
     await page.waitForTimeout(200);
     assert.equal(await page.locator('.initial-query-scroll').evaluate(scroll => scroll.scrollTop), 0);
     assert.equal(await page.locator('.react-flow__node').count(), 7);
+    assert.deepEqual(await page.locator('.task-node.running .node-duration').allTextContents(), ['1m 18s', '1m 16s']);
     const centerOffsets = await page.evaluate(() => {
       const center = selector => {
         const rect = document.querySelector(selector).getBoundingClientRect();
