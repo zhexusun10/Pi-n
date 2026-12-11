@@ -81,13 +81,13 @@
 ### 详尽审查与简约阅读，一键共存
 
 <p align="center">
-  <img src="assets/readme-direct-zh.png" width="100%" alt="Pi^n Direct 详尽视图与内联 Diff：修复 OAuth 令牌刷新竞态，左侧展示 Chain of Thought、read、web_search、edit 与 vitest 退出码卡片，右侧展开文件变更语法高亮 TypeScript Diff">
-  <br><sub><strong>详尽视图 + 内联 Diff：</strong>随时查看 Chain of Thought、逐步工具卡片（<code>read</code>、<code>web_search</code>、<code>edit</code> 与带退出码的 <code>bash</code>），以及右侧 <strong>文件变更</strong> 面板的语法高亮 Diff。</sub>
+  <img src="assets/readme-direct-zh.png" width="100%" alt="Pi^n Direct 详尽视图：修复 OAuth 令牌刷新竞态，逐步展示思考、read、web_search、edit 与 vitest 退出码卡片">
+  <br><sub><strong>详尽视图：</strong>在对话中逐步查看思考、工具调用和命令退出码。</sub>
 </p>
 
 <p align="center">
-  <img src="assets/readme-minimal-zh.png" width="100%" alt="Pi^n Direct 简约视图：单行活动摘要展示 /v1/events 接口 p99 延迟由 412 ms 降至 38 ms 的优化结论，搭配可交互 3 张压测对比图堆叠（1 / 3）与展开卡片按钮">
-  <br><sub><strong>简约视图（点击 <code>收起卡片</code> 一键切换）：</strong>多步推理与工具调用折叠为一行安静摘要，生成的压测对比图自动聚合成可翻阅卡片堆叠（<code>1 / 3</code>）；点击任意摘要行可局部展开，点击 <code>展开卡片</code> 随时切回。</sub>
+  <img src="assets/readme-minimal-zh.png" width="100%" alt="Direct 对话中，两段文字进展与两行收起的活动摘要交替显示，最后给出查询修复与测试结果；右侧展示新增索引的 SQL 差异">
+  <br><sub><strong>收起卡片：</strong>顺着文字看排查思路、发现和最终结果；点开活动摘要可查看步骤，右侧的<strong>文件变更</strong>可直接对照新增索引的 SQL。</sub>
 </p>
 
 - **结构化过程卡片与实时内联 Diff** — 随时展开 Chain of Thought、带状态与退出码的工具卡片、展示 Token 节省与计费明细的 **Compacted** 卡片，以及非报错的缓存/推理诊断提示；在 Direct 与 Compile 模式下均可呼出 **文件变更** 面板查看 `+/-` 统计、语法高亮内联 Diff 或直达本机编辑器。
@@ -98,8 +98,8 @@
 ### 停靠式原生终端与 Pi 斜杠指令（`/`）
 
 <p align="center">
-  <img src="assets/readme-terminal-zh.png" width="100%" alt="Pi^n 停靠式 xterm.js 终端与斜杠指令面板：上方为简约折叠对话流与 /c 过滤后的 /copy、/compact、/mcp、/scoped-models 指令列表，下方终端运行 git status 与 vitest">
-  <br><sub>底部停靠的原生 PTY 终端（<code>xterm.js</code>）搭配交互式 <code>/</code> 指令面板（输入 <code>/c</code> 实时筛选），上方保持清爽的收起卡片视图。</sub>
+  <img src="assets/readme-terminal-zh.png" width="100%" alt="Pi^n 停靠式 xterm.js 终端与斜杠指令面板：上方为 /c 过滤后的 /copy、/compact、/mcp、/scoped-models 指令列表，下方终端运行 git status 与 vitest">
+  <br><sub>底部停靠的原生 PTY 终端（<code>xterm.js</code>）搭配交互式 <code>/</code> 指令面板（输入 <code>/c</code> 实时筛选）。</sub>
 </p>
 
 - **随时可用的停靠终端** — 从输入框一键打开当前项目目录（未绑定项目时默认主目录）的真实 Shell（`xterm.js` PTY），支持拖拽调高、最大化或最小化保活开发服务器与测试监听。

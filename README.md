@@ -81,13 +81,13 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 ### Inspect Every Step—or Read Just the Signal
 
 <p align="center">
-  <img src="assets/readme-direct.png" width="100%" alt="Pi^n Direct mode in detailed view solving an OAuth token refresh race: Chain of Thought, read on src/auth/session.ts, web_search for RFC 9700, edit on src/auth/session.ts, vitest exit-0 card, and the right-hand File changes inline TypeScript diff">
-  <br><sub><strong>Detailed view + inline diffs:</strong> Inspect Chain of Thought, step-by-step tool cards (<code>read</code>, <code>web_search</code>, <code>edit</code>, and <code>bash</code> with live exit codes), and syntax-highlighted diffs in the <strong>File changes</strong> drawer.</sub>
+  <img src="assets/readme-direct.png" width="100%" alt="Pi^n Direct mode in detailed view solving an OAuth token refresh race: Chain of Thought, read on src/auth/session.ts, web_search for RFC 9700, edit on src/auth/session.ts, and a passing vitest command">
+  <br><sub><strong>Detailed view:</strong> Inspect reasoning, individual tool calls, and command exit codes in the transcript.</sub>
 </p>
 
 <p align="center">
-  <img src="assets/readme-minimal.png" width="100%" alt="Pi^n Direct mode in minimalist view showing a single-line activity summary for an API p99 latency optimization (412 ms to 38 ms), an interactive 3-card benchmark chart deck (1 / 3), and the Expand cards toggle above the composer">
-  <br><sub><strong>Minimalist view (one click via <code>Collapse cards</code>):</strong> Multi-step reasoning and tool calls fold into one quiet summary line while generated benchmark plots stack into a swipeable card deck (<code>1 / 3</code>). Expand any line locally or click <code>Expand cards</code> anytime.</sub>
+  <img src="assets/readme-minimal.png" width="100%" alt="Direct conversation alternating progress updates with two collapsed activity summaries, followed by the query fix and test results, alongside the SQL migration diff">
+  <br><sub><strong>Collapsed cards:</strong> Follow the investigation, finding, and final result. Open either activity summary for the steps, or inspect the SQL migration alongside the reply in <strong>File changes</strong>.</sub>
 </p>
 
 - **Structured Transcripts & Inline Diffs** — Inspect collapsible Chain of Thought, tool cards with status badges and exit codes, **Compacted** context cards (token savings, billing, and retained files), and non-error cache/reasoning notices. Open **File changes** in Direct or Compile mode for per-file `+/-` stats, inline syntax-highlighted diffs, and one-click external-editor launch.
@@ -98,8 +98,8 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 ### Docked Native Terminal & Instant Slash Commands (`/`)
 
 <p align="center">
-  <img src="assets/readme-terminal.png" width="100%" alt="Pi^n Direct workbench with collapsed activity rows, the /c slash command palette showing /copy, /compact, /mcp, and /scoped-models, and the docked xterm.js workspace terminal running git status and vitest">
-  <br><sub>Docked native PTY terminal (<code>xterm.js</code>) paired with the interactive <code>/</code> command palette (filtered to <code>/c</code>) over a clean collapsed-card transcript.</sub>
+  <img src="assets/readme-terminal.png" width="100%" alt="Pi^n Direct workbench with the /c slash command palette showing /copy, /compact, /mcp, and /scoped-models, and the docked xterm.js workspace terminal running git status and vitest">
+  <br><sub>Docked native PTY terminal (<code>xterm.js</code>) paired with the interactive <code>/</code> command palette (filtered to <code>/c</code>).</sub>
 </p>
 
 - **Real Shell, Right Where You Code** — Pop open an `xterm.js` PTY terminal in your project directory (or home directory before binding a workspace) straight from the composer. Resize, maximize, or minimize while keeping dev servers and test watchers running.

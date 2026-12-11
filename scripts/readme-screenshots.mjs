@@ -214,7 +214,7 @@ try {
 
   for (const lang of ['en', 'zh-CN']) {
     const zh = lang === 'zh-CN';
-    const chartPngs = await renderChartPngs(browser, zh);
+    let chartPngs;
 
     const graphTitle = zh ? '交付全栈计费与用量系统' : 'Ship billing & usage system';
     const minimalTitle = zh ? '优化 /v1/events 接口 p99 延迟' : 'Cut /v1/events p99 latency';
@@ -226,8 +226,8 @@ try {
       : 'Fix the OAuth token refresh race in src/auth/session.ts, check RFC 9700 rotation guidance, add single-flight locking, and verify with vitest.';
 
     const minimalGoal = zh
-      ? '排查 /v1/events 瓶颈，补充联合索引与 LRU 缓存并绘制压测对比图。'
-      : 'Profile /v1/events, add a composite index + LRU cache, and plot benchmarks.';
+      ? '排查 /v1/events 查询慢的原因，修复后运行回归测试。'
+      : 'Find out why /v1/events is slow, fix the query, and run the regression tests.';
 
     const terminalGoal = zh
       ? '为 Webhook 派发增加幂等键去重与指数退避重试，并确认测试套件全部通过。'
@@ -238,15 +238,21 @@ try {
       : 'Ship a full-stack billing & usage system in pulse-cloud. Migrate the schema and build the Stripe client in parallel, fan out the billing API, usage metering worker, and React dashboard concurrently, gate with E2E + security tests (with bounded feedback to usage metering), then generate docs and release notes.';
 
     // -------------------------------------------------------------------------
-    // 1) Minimalist (collapsed-cards) fixture: 6 tool calls + thinking collapsed
-    //    into a single whisper-quiet ActivitySummaryRow, concise prose, and a
-    //    3-card MarkdownImageStack of latency/throughput benchmark plots.
+    // 1) Text-only transcript: progress, investigation, finding, changes, final reply.
     // -------------------------------------------------------------------------
+    const minimalIntro = zh
+      ? '我先看事件列表的查询和表上的索引，确认慢在哪里。'
+      : 'I’ll check the event query and its indexes to see where the extra work comes from.';
+    const minimalFinding = zh
+      ? '查到了：接口按组织筛选，再按时间倒序取最近 50 条，但没有索引能同时满足这两个条件。我会补上联合索引，再跑回归测试。'
+      : 'The endpoint filters by organization and sorts by date to get the latest 50 events. No index covers both. I’ll add one and run the regression tests.';
     const minimalSummary = zh
-      ? '已补充 `(org_id, created_at DESC)` 联合索引与有界 LRU 缓存：**p99 延迟由 412 ms → 38 ms（`-91%`）**，吞吐量提升 **3.6×**，`vitest` **24 / 24** 全部通过。\n\n![p99 响应延迟对比](benchmarks/p99_latency.png) ![吞吐量扩展曲线](benchmarks/throughput.png) ![缓存命中率与数据库 CPU](benchmarks/cache_cpu.png)'
-      : 'Added a composite `(org_id, created_at DESC)` index and bounded LRU cache: **p99 latency dropped 412 ms → 38 ms (`-91%`)**, throughput rose **3.6×**, and `vitest` passed **24 / 24**.\n\n![p99 Latency vs. Concurrency](benchmarks/p99_latency.png) ![Throughput Scaling](benchmarks/throughput.png) ![Cache Hit Rate & DB CPU](benchmarks/cache_cpu.png)';
+      ? '已添加 `(org_id, created_at DESC)` 索引，查询不再需要单独排序。重复请求会复用缓存。\n\n24 项回归测试全部通过。'
+      : 'Added the `(org_id, created_at DESC)` index so the query no longer needs a separate sort. Repeat requests now use the cache.\n\nAll 24 regression tests passed.';
+    const assistantText = text => ({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } });
 
     const minimalEvents = [
+      assistantText(minimalIntro),
       {
         type: 'message_end',
         message: { role: 'assistant', content: [{ type: 'thinking', thinking: zh ? '先检查 /v1/events 路由与 SQL 查询计划，定位全表排序瓶颈并补充索引与 LRU 缓存。' : 'Inspect the /v1/events route and Postgres EXPLAIN plan to remove the filesort bottleneck with a composite index and bounded LRU cache.' }] },
@@ -293,6 +299,7 @@ try {
         durationMs: 490,
         result: { content: [{ type: 'text', text: 'CREATE INDEX CONCURRENTLY idx_events_org_created ON events (org_id, created_at DESC) enables index-only backward scans.' }] },
       },
+      assistantText(minimalFinding),
       {
         type: 'tool_execution_start',
         toolCallId: 'min-edit-1',
@@ -325,7 +332,7 @@ try {
         type: 'tool_execution_start',
         toolCallId: 'min-bash',
         toolName: 'bash',
-        args: { command: 'npx vitest run tests/events.test.ts && npm run bench:plot' },
+        args: { command: 'npx vitest run tests/events.test.ts' },
       },
       {
         type: 'tool_execution_end',
@@ -334,21 +341,28 @@ try {
         isError: false,
         durationMs: 1620,
         result: {
-          content: [{ type: 'text', text: '24 passed (24)\nSaved benchmarks/p99_latency.png, benchmarks/throughput.png, benchmarks/cache_cpu.png' }],
+          content: [{ type: 'text', text: '24 passed (24)' }],
           details: { exitCode: 0 },
         },
       },
-      {
-        type: 'message_end',
-        message: { role: 'assistant', content: [{ type: 'text', text: minimalSummary }] },
-      },
+      assistantText(minimalSummary),
     ];
     const minimalOutput = minimalEvents.map(item => JSON.stringify(item)).join('\n') + '\n';
     const minimalOutputBytes = Buffer.byteLength(minimalOutput);
 
+    const migrationPath = 'db/migrations/009_events_idx.sql';
+    const migrationDiff = {
+      runId: 'demo-minimal', path: migrationPath, oldPath: null, binary: false, truncated: false, hiddenLines: 0,
+      lines: [
+        { kind: 'hunk', text: '@@ -0,0 +1,3 @@' },
+        { kind: 'added', text: '-- Serve the latest events for one organization without sorting.' },
+        { kind: 'added', text: 'CREATE INDEX CONCURRENTLY idx_events_org_created' },
+        { kind: 'added', text: '    ON events (org_id, created_at DESC);' },
+      ],
+    };
     const minimalFileChanges = {
       files: [
-        { path: 'db/migrations/009_events_idx.sql', status: 'added', additions: 12, deletions: 0, nodes: ['task'], executionIds: ['exec-min-1'], source: 'write' },
+        { path: migrationPath, status: 'added', additions: 3, deletions: 0, nodes: ['task'], executionIds: ['exec-min-1'], source: 'write' },
         { path: 'src/routes/events.ts', status: 'modified', additions: 28, deletions: 6, nodes: ['task'], executionIds: ['exec-min-1'], source: 'edit' },
       ],
       totalFiles: 2,
@@ -356,7 +370,7 @@ try {
       modifiedCount: 1,
       deletedCount: 0,
       renamedCount: 0,
-      totalAdditions: 40,
+      totalAdditions: 31,
       totalDeletions: 6,
     };
 
@@ -399,7 +413,7 @@ try {
           metrics: {
             model: config.model,
             durationSeconds: 36.2,
-            assistantMessages: 2,
+            assistantMessages: 4,
             tools: 6,
             toolErrors: 0,
             usage: { input: 22400, output: 2310, cacheRead: 16200, cacheWrite: 0, reasoning: 760, totalTokens: 41670 },
@@ -687,7 +701,7 @@ try {
     };
 
     // -------------------------------------------------------------------------
-    // 3) Clean short conversation for Shot 4 (Docked Terminal + Slash Commands)
+    // 3) Clean short conversation for Shot 3 (Docked Terminal + Slash Commands)
     //    so the `/c` command palette floats cleanly in open whitespace with
     //    zero awkward text collisions behind the popup!
     // -------------------------------------------------------------------------
@@ -1326,7 +1340,7 @@ try {
       const body = route.request().postDataJSON() || {};
 
       if (command === 'get_workspace_image') {
-        const png = chartPngs[body.path];
+        const png = (await (chartPngs ??= renderChartPngs(browser, zh)))[body.path];
         if (png) {
           await route.fulfill({
             status: 200,
@@ -1471,7 +1485,7 @@ try {
           };
           break;
         case 'get_file_diff':
-          result = directDiffs[body.path] || {
+          result = (body.runId === 'demo-minimal' && body.path === migrationPath ? migrationDiff : directDiffs[body.path]) || {
             runId: body.runId || 'demo-direct',
             path: body.path || '',
             oldPath: null,
@@ -1580,39 +1594,41 @@ try {
     await page.screenshot({ path: `assets/readme-home${zh ? '-zh' : ''}.png`, animations: 'disabled' });
 
     // -------------------------------------------------------------------------
-    // Shot 2: Minimalist Collapsed-Cards Mode (ActivitySummaryRow + Image Stack)
+    // Keep both activity rows and the text separating them visible in the capture.
     // -------------------------------------------------------------------------
     await page.locator('[data-run-id="demo-minimal"]').click();
-    await page.locator('[data-testid="collapse-cards-trigger"]').waitFor();
-    await page.locator('[data-testid="collapse-cards-trigger"]').click();
-    await page.locator('[data-testid="activity-summary-row"]').first().waitFor();
-    await page.locator('.markdown-image-stack').waitFor();
-    await page.waitForFunction(() => {
-      const imgs = [...document.querySelectorAll('.markdown-image-stack img')];
-      return imgs.length === 3 && imgs.every(img => img.complete && img.naturalWidth > 0);
-    });
+    const collapseCards = page.getByTestId('collapse-cards-trigger');
+    await collapseCards.click();
+    const rows = page.getByTestId('activity-summary-row');
+    const finalLine = page.getByText(zh ? '24 项回归测试全部通过。' : 'All 24 regression tests passed.', { exact: true });
+    await finalLine.waitFor();
+    assert.equal(await rows.count(), 2);
+    const changes = page.getByTestId('workspace-changes-trigger');
+    await changes.click();
+    const pane = page.getByTestId('workspace-changes-pane');
+    await pane.locator(`[data-file-path="${migrationPath}"] .changed-file-row`).click();
+    await pane.getByText('CREATE INDEX CONCURRENTLY idx_events_org_created', { exact: false }).first().waitFor();
+    await page.waitForTimeout(450);
+    const viewport = await page.locator('.initial-query-scroll').boundingBox();
+    let bottom = viewport.y;
+    for (const part of [page.getByText(minimalIntro, { exact: true }), rows.first(), page.getByText(minimalFinding, { exact: true }), rows.last(), finalLine]) {
+      const box = await part.boundingBox();
+      assert.ok(box && box.y >= bottom && box.y + box.height <= viewport.y + viewport.height, 'all five transcript parts must be visible in order');
+      bottom = box.y + box.height;
+    }
+    assert.equal(await collapseCards.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('.initial-query-scroll img').count(), 0);
     await page.mouse.move(10, 10);
-    await page.waitForTimeout(250);
-    await page.locator('.initial-query-scroll').evaluate(scroll => {
-      scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -1200, bubbles: true }));
-      scroll.scrollTop = 0;
-    });
-    await page.waitForTimeout(250);
-    const collapseBtnPressed = await page.locator('[data-testid="collapse-cards-trigger"]').getAttribute('aria-pressed');
-    assert.equal(collapseBtnPressed, 'true', 'Collapse cards minimalist mode must be active');
-    const footerOverlap = await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="collapse-cards-trigger"]')?.getBoundingClientRect();
-      const box = document.querySelector('.pane-bottom-chat .prompt-box-container')?.getBoundingClientRect();
-      return btn && box ? btn.bottom - box.top : 999;
-    });
-    assert.ok(footerOverlap <= 0, `Expand cards footer must sit cleanly above composer (overlap=${footerOverlap})`);
     await page.screenshot({ path: `assets/readme-minimal${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    await changes.click();
+    await pane.waitFor({ state: 'hidden' });
+    await collapseCards.click(); // Show the detailed transcript behind Settings.
 
     // -------------------------------------------------------------------------
-    // Shot 3: Settings -> 4 Bundled Plugins (over clean minimal workbench)
+    // Shot 2: Settings -> 4 Bundled Plugins
     // -------------------------------------------------------------------------
     await page.locator('[data-run-id="demo-terminal"]').click();
-    await page.locator('[data-testid="activity-summary-row"]').first().waitFor();
+    await page.locator('.tool-call-card').first().waitFor();
     await page.waitForTimeout(250);
     await page.locator('.sidebar-bottom-btn').click();
     await page.locator('.settings-modal').waitFor();
@@ -1642,9 +1658,10 @@ try {
     await page.waitForTimeout(250);
 
     // -------------------------------------------------------------------------
-    // Shot 4: Docked Workspace Terminal + Pi Slash Commands (clean spacious view)
+    // Shot 3: Docked Workspace Terminal + Pi Slash Commands (clean spacious view)
     // -------------------------------------------------------------------------
-    await page.waitForTimeout(150);
+    await collapseCards.click();
+    await page.getByTestId('activity-summary-row').waitFor();
     const terminalBtn = page.locator('.pane-bottom-chat button[aria-label*="终端"], .pane-bottom-chat button[aria-label*="terminal" i]').first();
     await terminalBtn.click();
     await page.locator('.workspace-terminal-dock').waitFor();
@@ -1657,6 +1674,7 @@ try {
     await page.waitForTimeout(350);
     await page.locator('.initial-query-scroll').evaluate(el => { el.scrollTop = 0; });
     await page.waitForTimeout(150);
+    assert.equal(await collapseCards.getAttribute('aria-pressed'), 'true');
     await page.screenshot({ path: `assets/readme-terminal${zh ? '-zh' : ''}.png`, animations: 'disabled' });
 
     await composerInput.fill('');
@@ -1668,16 +1686,12 @@ try {
     }
 
     // -------------------------------------------------------------------------
-    // Shot 5: Direct Detailed Card Mode + Inline Diff Inspector
+    // Shot 4: Direct detailed cards without the file changes pane
     // -------------------------------------------------------------------------
     await page.locator('[data-run-id="demo-direct"]').click();
-    await page.locator('[data-testid="collapse-cards-trigger"]').waitFor();
-    await page.locator('[data-testid="collapse-cards-trigger"]').click();
+    await collapseCards.click();
     await page.locator('.tool-call-card').first().waitFor();
-    await page.locator('[data-testid="workspace-changes-trigger"]').click();
-    await page.locator('[data-testid="workspace-changes-pane"]').waitFor();
-    await page.locator('.changed-file-row').first().click();
-    await page.locator('[data-testid="changed-file-diff"]').waitFor();
+    assert.equal(await pane.isVisible(), false);
     await page.waitForTimeout(450);
     await page.locator('.initial-query-scroll').evaluate(scroll => {
       scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -1200, bubbles: true }));
@@ -1687,7 +1701,7 @@ try {
     await page.screenshot({ path: `assets/readme-direct${zh ? '-zh' : ''}.png`, animations: 'disabled' });
 
     // -------------------------------------------------------------------------
-    // Shot 6: Compile Mode (Active 7-Node, 4-Batch Parallel Execution Graph)
+    // Shot 5: Compile Mode (Active 7-Node, 4-Batch Parallel Execution Graph)
     // -------------------------------------------------------------------------
     await page.clock.setFixedTime(new Date(graphCaptureTime));
     await page.locator('[data-run-id="demo-graph"]').click();
@@ -1719,7 +1733,7 @@ try {
     assert.equal(await page.getByText('Non-contiguous transcript append').count(), 0);
     assert.deepEqual(errors, []);
     await page.screenshot({ path: `assets/readme-graph${zh ? '-zh' : ''}.png`, animations: 'disabled' });
-    console.log(`Captured ${lang}: home, plugins, minimal, terminal, direct, graph`);
+    console.log(`Captured ${lang}: home, minimal, plugins, terminal, direct, graph`);
     await context.close();
   }
 } finally {

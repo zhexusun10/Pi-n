@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- Corrected node durations in both README execution graph screenshots. Running nodes now show elapsed time at the demo’s capture point instead of time since an old fixture date.
-
 ## [2.3.0] - 2026-12-11
 
 ### Added
