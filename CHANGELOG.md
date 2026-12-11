@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Create project-specific event hooks from an editable Chinese or English `/ambient hook` (or `/ambienthook`) template in a Direct conversation. The Hook belongs to the current project by default or to another project named in the request. Each Hook has a project-owned local data directory with a validated `hook.json` and optional scripts. Hooks support external event sources, pi-n-managed listeners, and scripts called by the awakened agent. Authenticated local events start or continue Direct and Compile conversations, grouped under **Hook** below pinned conversations.
+- Describe a project-specific event hook in Chinese or English with `/ambient hook` (or `/ambienthook`), including any optional scripts or automation in the request. The Hook belongs to the current project by default or to another project named in the request. Each Hook has a project-owned local data directory with a validated `hook.json` and optional scripts. Hooks support external event sources, pi-n-managed listeners, and scripts called by the awakened agent. Authenticated events start a Direct (single-agent) conversation by default, can start Compile (multi-agent) on request, or continue an existing conversation in its own mode. These conversations appear under **Hook** below pinned conversations.
 
 - Web Search settings now automatically enable a retrieval service when its API key is saved and use one preferred provider for search and fetch. The Keenable row includes its public endpoint opt-in, disabled on new installations.
 

@@ -348,8 +348,8 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
         (url, editor)
     };
     let (edit, editor) = prepare(json!({"contextId":ctx}));
-    let definition = json!({"name":"CI","mode":"direct","wakeEvent":"build","matchFields":{"status":"failed"},
-        "targetRunId":id,"dynamicPrompt":"Inspect {{payload.branch}}","actions":"Report failures"});
+    let definition = json!({"name":"CI","wakeEvent":"build","matchFields":{"status":"failed"},
+        "targetRunId":id,"dynamicPrompt":"Inspect {{payload.branch}}"});
     let (other_url, other_editor) = prepare(json!({"contextId":ctx,"project":"Billing"}));
     assert_eq!(post(&other_url, &other_editor, &definition).0, 400);
     let (status, saved) = post(&edit, &editor, &definition);
@@ -358,7 +358,7 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
         &other_url,
         &other_editor,
         &json!({
-            "name":"Billing CI", "wakeEvent":"build", "mode":"direct", "actions":"Report",
+            "name":"Billing CI", "wakeEvent":"build", "mode":"",
             "dynamicPrompt":"Inspect","matchFields":{},"targetRunId":null
         }),
     );
@@ -379,6 +379,8 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
         serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     assert_eq!(disk["wakeEvent"], "build");
     assert_eq!(disk["source"]["type"], "external");
+    assert!(disk.get("actions").is_none());
+    assert!(disk.get("mode").is_none());
     // Preserve the original project's Hook and event credential across the old SQLite-only format.
     let db = rusqlite::Connection::open(data.path().join("ambient-hooks.sqlite")).unwrap();
     let hook_id = edit.split('/').nth(2).unwrap();
@@ -413,6 +415,7 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
     assert!(dir.join("scripts/analyze.js").is_file());
 
     // The next delivery reads the edited file; a stale copy in SQLite would still match build.
+    disk["mode"] = json!("compile"); // Older files may specify a mode. This target is Direct.
     disk["wakeEvent"] = json!("build.finished");
     disk["actions"] = json!("Run node on {{hook.dir}}/scripts/analyze.js for {{payload.branch}}");
     fs::write(&manifest, serde_json::to_vec(&disk).unwrap()).unwrap();
@@ -491,6 +494,8 @@ fetch(env.PI_N_HOOK_URL,{method:'POST',headers:{'Content-Type':'application/json
     disk["source"] = json!({"type":"managed","program":"node","script":"scripts/watch.cjs"});
     let (status, response) = post(&edit, &editor, &disk);
     assert_eq!(status, 200, "{response}");
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert!(saved.get("mode").is_none());
     let wait_for = |path: PathBuf| {
         let deadline = Instant::now() + Duration::from_secs(12);
         while !path.is_file() {

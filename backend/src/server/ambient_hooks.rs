@@ -22,6 +22,16 @@ impl Mode {
     }
 }
 
+fn optional_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Mode>, D::Error> {
+    match Option::<String>::deserialize(input)?
+        .as_deref()
+        .map(str::trim)
+    {
+        None | Some("") => Ok(None),
+        Some(mode) => Mode::deserialize(serde::de::value::StrDeserializer::new(mode)).map(Some),
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Definition {
@@ -29,8 +39,14 @@ pub(super) struct Definition {
     wake_event: String,
     match_fields: Map<String, Value>,
     dynamic_prompt: String,
-    actions: String,
-    mode: Mode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actions: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    mode: Option<Mode>,
     /// None creates a fresh Run on each matching delivery.
     target_run_id: Option<String>,
     #[serde(default)]
@@ -61,22 +77,19 @@ struct HookEvent {
 
 impl Definition {
     fn validate(&self) -> Result<(), String> {
-        if [
-            &self.name,
-            &self.wake_event,
-            &self.dynamic_prompt,
-            &self.actions,
-        ]
-        .iter()
-        .any(|field| field.trim().is_empty())
+        if [&self.name, &self.wake_event, &self.dynamic_prompt]
+            .iter()
+            .any(|field| field.trim().is_empty())
         {
-            return Err("Name, wake event, dynamic prompt and actions are required".into());
+            return Err("Name, wake event and dynamic prompt are required".into());
         }
         if serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 32 * 1024 {
             return Err("Hook definition exceeds 32 KiB".into());
         }
         render(&self.dynamic_prompt, |_| Ok(String::new()))?;
-        render(&self.actions, |_| Ok(String::new()))?;
+        render(self.actions.as_deref().unwrap_or_default(), |_| {
+            Ok(String::new())
+        })?;
         Ok(())
     }
 
@@ -116,7 +129,7 @@ impl Definition {
             .ok_or_else(|| format!("Missing payload field: {path}"))
         };
         let task = render(&self.dynamic_prompt, lookup)?;
-        let actions = render(&self.actions, lookup)?;
+        let actions = render(self.actions.as_deref().unwrap_or_default(), lookup)?;
         Ok(Some(
             json!({
                 "schemaVersion": 1, "hook": {"id": hook_id, "name": self.name, "directory": crate::native::host_path(directory)},
@@ -225,7 +238,11 @@ fn script_destination(directory: &Path, script: &str) -> Result<PathBuf, String>
     Ok(directory.join(relative))
 }
 
-fn write_definition(root: &Path, dir: &Path, definition: &Definition) -> Result<(), String> {
+fn write_definition(root: &Path, dir: &Path, definition: &mut Definition) -> Result<(), String> {
+    // Older manifests stored mode even when the target already determined it.
+    if definition.target_run_id.is_some() {
+        definition.mode = None;
+    }
     prepare_directory(root, dir)?;
     let file = dir.join("hook.json");
     crate::path_safety::real_child_path(root, &file, true)?;
@@ -244,7 +261,7 @@ fn read_definition(root: &Path, directory: &Path) -> Result<Definition, String> 
     Ok(definition)
 }
 
-fn check_target(repository: &str, definition: &Definition, state: &Snapshot) -> Result<(), String> {
+fn target_mode(repository: &str, state: &Snapshot) -> Result<Mode, String> {
     if !state
         .config
         .as_ref()
@@ -252,10 +269,11 @@ fn check_target(repository: &str, definition: &Definition, state: &Snapshot) -> 
     {
         return Err("Target conversation belongs to a different project".into());
     }
-    if state.plan_type.as_deref() != Some(definition.mode.route()) {
-        return Err("Hook mode must match the target conversation".into());
+    match state.plan_type.as_deref() {
+        Some("serial") => Ok(Mode::Direct),
+        Some("graph") => Ok(Mode::Compile),
+        _ => Err("Target conversation has no execution mode".into()),
     }
-    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -388,13 +406,13 @@ fn save(
     db: &mut Connection,
     id: &str,
     repository: &str,
-    definition: &Definition,
+    definition: &mut Definition,
     directory: &Path,
     service: &Arc<Service>,
 ) -> Result<(), String> {
     definition.validate()?;
     if let Some(target) = &definition.target_run_id {
-        check_target(repository, &definition, &history(target.clone(), service)?)?;
+        target_mode(repository, &history(target.clone(), service)?)?;
     }
     let root = service_data_root(service)?;
     listeners::validate_source(&root, directory, &definition.source)?;
@@ -472,6 +490,36 @@ mod tests {
         assert_eq!(prompt["task"], "Analyze {{payload.secret}}");
         assert_eq!(prompt["event"]["id"], "delivery-1");
     }
+
+    #[test]
+    fn project_hook_accepts_blank_options_and_preserves_the_event_prompt_shape() {
+        let mut manifest = json!({
+            "name":"CI", "wakeEvent":"build", "matchFields":{}, "dynamicPrompt":"Explain the failure"
+        });
+        let event = HookEvent {
+            id: "one".into(),
+            kind: "build".into(),
+            payload: Map::new(),
+        };
+        for value in [None, Some(Value::Null), Some(json!("")), Some(json!("  "))] {
+            if let Some(value) = value {
+                manifest["mode"] = value.clone();
+                manifest["actions"] = value;
+            }
+            let definition: Definition = serde_json::from_value(manifest.clone()).unwrap();
+            definition.validate().unwrap();
+            assert!(definition.mode.is_none());
+            let prompt = definition
+                .prompt("ci", Path::new("ci"), &event)
+                .unwrap()
+                .unwrap();
+            let prompt: Value = serde_json::from_str(&prompt).unwrap();
+            assert_eq!(prompt["task"], "Explain the failure");
+            assert_eq!(prompt["actions"].as_str().unwrap().trim(), "");
+        }
+        manifest["mode"] = json!("unknown");
+        assert!(serde_json::from_value::<Definition>(manifest).is_err());
+    }
     #[cfg(all(unix, feature = "fixture"))]
     #[test]
     fn project_hook_launches_direct_and_revises_the_same_compile_run() {
@@ -502,12 +550,15 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
             planning: AtomicBool::new(false),
             extension: root.join("unused"),
         });
-        for mode in ["compile", "direct"] {
-            let mut definition: Definition = serde_json::from_value(json!({
-                "name":"Build","wakeEvent":"build","matchFields":{},"mode":mode,
-                "dynamicPrompt":"Inspect","actions":"Report"
-            }))
-            .unwrap();
+        for route in ["graph", "serial"] {
+            let mut manifest = json!({
+                "name":"Build","wakeEvent":"build","matchFields":{},
+                "dynamicPrompt":"Inspect","actions":"{{hook.dir}}/scripts/check.cjs"
+            });
+            if route == "graph" {
+                manifest["mode"] = json!("compile");
+            }
+            let mut definition: Definition = serde_json::from_value(manifest).unwrap();
             let id = Uuid::new_v4().to_string();
             let repo = repository.to_str().unwrap();
             let directory = hook_directory(&root, repo, &id).unwrap();
@@ -518,7 +569,6 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
                 "require('fs').writeFileSync(require('path').join(__dirname,'called'), 'ok')",
             )
             .unwrap();
-            definition.actions = "{{hook.dir}}/scripts/check.cjs".into();
             let event = HookEvent {
                 id: "delivery".into(),
                 kind: "build".into(),
@@ -527,11 +577,12 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
             let prompt = definition.prompt(&id, &directory, &event).unwrap().unwrap();
             deliver(&service, repo, &definition, &id, prompt).unwrap();
             let state = history(id.clone(), &service).unwrap();
-            assert_eq!(state.plan_type.as_deref(), Some(definition.mode.route()));
+            assert_eq!(state.plan_type.as_deref(), Some(route));
             assert_eq!(state.run_id, id);
-            if mode == "compile" {
+            if route == "graph" {
                 assert!(!state.approved);
                 definition.target_run_id = Some(id.clone());
+                definition.mode = None;
                 deliver(&service, repo, &definition, &id, "Revise".into()).unwrap();
                 let revision = history(id.clone(), &service).unwrap();
                 assert_ne!(state.planning_id, revision.planning_id);
@@ -578,14 +629,14 @@ fn deliver(
 ) -> Result<(), String> {
     let new_run = definition.target_run_id.is_none();
     let target = service_for_run(service, run, new_run)?;
-    let state = snapshot(&target)?;
-    let config = if new_run {
+    let (mode, config) = if new_run {
         let mut config = bootstrap_projection(&target, true, false, false)?.config;
         config.repository = repo.to_owned();
-        config
+        (definition.mode.unwrap_or(Mode::Direct), config)
     } else {
-        check_target(repo, definition, &state)?;
-        match definition.mode {
+        let state = snapshot(&target)?;
+        let mode = target_mode(repo, &state)?;
+        match mode {
             Mode::Direct => {
                 // The normal intervention endpoint resolves a live task to steer under the Run lock.
                 let receipt = control_with_request_id(
@@ -655,12 +706,12 @@ fn deliver(
             }
             Mode::Compile => {}
         }
-        state.config.ok_or("Target project unavailable")?
+        (mode, state.config.ok_or("Target project unavailable")?)
     };
     plan_goal_internal_with_started(
         prompt,
         config,
-        Some(definition.mode.route()),
+        Some(mode.route()),
         None,
         definition.target_run_id.clone(),
         &target,
@@ -870,8 +921,8 @@ pub(super) fn handle(
         }
         if op == "definition" {
             let _guard = listeners::edit_guard().map_err(internal)?;
-            let definition = serde_json::from_value(body).map_err(|e| (400, e.to_string()))?;
-            save(&mut db, id, &repo, &definition, &directory, service).map_err(|e| (400, e))?;
+            let mut definition = serde_json::from_value(body).map_err(|e| (400, e.to_string()))?;
+            save(&mut db, id, &repo, &mut definition, &directory, service).map_err(|e| (400, e))?;
             listeners::apply(
                 &root,
                 &directory,
@@ -938,10 +989,10 @@ pub(super) fn restore(root: &Path, port: u16) -> Result<(), String> {
                 crate::path_safety::real_child_path(root, &dir.join("hook.json"), true)?.is_some();
             if let Some(encoded) = legacy {
                 if !exists {
-                    let definition: Definition =
+                    let mut definition: Definition =
                         serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
                     definition.validate()?;
-                    write_definition(root, &dir, &definition)?;
+                    write_definition(root, &dir, &mut definition)?;
                 }
                 db.execute("UPDATE hooks SET definition=NULL WHERE id=?1", [&id])
                     .map_err(|e| e.to_string())?;

@@ -1159,7 +1159,7 @@ test("inline composer model selector uses white rounded cards with a thinking-le
 });
 
 test("ambienthook fills an editable localized template and starts Direct authoring", async () => {
-  for (const [locale, field] of [["en-US", "Wake event:"], ["zh-CN", "唤醒条件："]]) {
+  for (const [locale, field] of [["en-US", "My request:"], ["zh-CN", "我的需求："]]) {
     const page = await browser.newPage({ locale });
     try {
       const prepared = [];
@@ -1177,8 +1177,9 @@ test("ambienthook fills an editable localized template and starts Direct authori
       await input.press("Tab");
       await expect(input).toHaveValue(new RegExp(field));
       const template = await input.inputValue();
-      assert.match(template, /hook\.json/);
-      assert.match(template, /\{\{hook.dir\}\}\/scripts\//);
+      assert.match(template, /Direct/);
+      assert.match(template, /Compile/);
+      assert.doesNotMatch(template, /脚本需求|Scripts \(optional\)|Match fields:|匹配字段：/);
       const draft = template + "\nFor Billing. Include the failing test.";
       await input.fill(draft);
       await input.press("Enter");
@@ -1188,6 +1189,9 @@ test("ambienthook fills an editable localized template and starts Direct authori
       assert.match(calls[0].author, /run-a/);
       assert.match(calls[0].author, /api\/prepare_ambient_hook/);
       assert.match(calls[0].author, /fixture-context/);
+      assert.match(calls[0].author, /hook\.json/);
+      assert.match(calls[0].author, /Add actions only when the user requests automation/);
+      assert.doesNotMatch(calls[0].author, /这个 Direct 对话|this (?:new )?Direct (?:authoring )?conversation/i);
       assert.doesNotMatch(calls[0].author, /\/private\/Billing|\/project/);
       assert.match(calls[0].author, /PI_N_HOOK_URL/);
       assert.equal(prepared.length, 1);
