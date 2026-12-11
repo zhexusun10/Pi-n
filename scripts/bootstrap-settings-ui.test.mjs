@@ -121,7 +121,7 @@ function planningPage(body, planningId) {
 const recoveryBootstrap = snapshot => ({ ...bootstrap, snapshot: empty, runs: [snapshot.runId],
   conversations: [{ runId: snapshot.runId, repository, title: snapshot.graph.originalGoal, phase: snapshot.phase, hasActiveExecutions: false }] });
 
-test("Direct navigation opens the persisted MCP Code Mode switch", async () => {
+test("Harness navigation opens the persisted MCP Code Mode switch", async () => {
   let enabled = true;
   let compact = true;
   const { context, page } = await app(async (route, command, body) => {
@@ -143,8 +143,8 @@ test("Direct navigation opens the persisted MCP Code Mode switch", async () => {
   });
   try {
     await openSettings(page);
-    await page.getByRole("navigation").getByRole("button", { name: "Direct", exact: true }).click();
-    const toggle = page.getByRole("region", { name: "Direct mode settings" })
+    await page.getByRole("navigation").getByRole("button", { name: "Harness", exact: true }).click();
+    const toggle = page.getByRole("region", { name: "Harness settings" })
       .getByRole("checkbox", { name: /Automatically enable Code Mode for MCP/ });
     assert.ok(await toggle.isChecked());
     const row = page.locator(".project-mcp-servers li").filter({ hasText: "docs" });

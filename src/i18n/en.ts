@@ -139,7 +139,7 @@ export const en: Record<string, string> = {
   "精简冗余系统提示词，节省 Token 消耗，让模型更专注于你的任务。": "Trims redundant system prompt boilerplate to save tokens and keep the model focused on your task.",
   "自动从流式中断、网络波动或额度限制中无缝恢复，让长任务稳定跑完。": "Automatically recovers from stream interruptions, network drops, and rate limits so long runs finish reliably.",
   "为 MCP 自动启用 Code Mode": "Automatically enable Code Mode for MCP",
-  "Direct 模式设置": "Direct mode settings",
+  "Harness 设置": "Harness settings",
   "全局 Pi": "Global Pi",
   "Pi-n 专用": "Pi-n",
   "当前项目": "Project",

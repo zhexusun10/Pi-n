@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, useSyncExternalStore } from "react";
-import { MessageSquare, RefreshCw } from "lucide-react";
+import { SlidersHorizontal, RefreshCw } from "lucide-react";
 import { localizeError, t } from "../i18n";
 import { COMPACT_BASH_OUTPUT_ID, MCP_AUTO_CODEMODE_ID, piExtensions, type ProjectMcpCatalog } from "../services/piExtensions";
 
@@ -41,7 +41,7 @@ function ProjectMcpServers({ repository }: { repository: string }) {
   </div>;
 }
 
-export function DirectSettings({ disabled, repository }: { disabled: boolean; repository: string }) {
+export function HarnessSettings({ disabled, repository }: { disabled: boolean; repository: string }) {
   const { catalog, changes } = useSyncExternalStore(piExtensions.subscribeSettings, piExtensions.getSettingsSnapshot, piExtensions.getSettingsSnapshot);
   const [loadError, setLoadError] = useState("");
   useEffect(() => {
@@ -58,9 +58,9 @@ export function DirectSettings({ disabled, repository }: { disabled: boolean; re
   const update = (id: string, value: boolean) => {
     void piExtensions.setEnabled(id, value).catch(() => {});
   };
-  return <section className="settings-card" aria-labelledby="direct-settings-title">
+  return <section className="settings-card" aria-labelledby="harness-settings-title">
     <div className="settings-card-title">
-      <MessageSquare size={16} /><h4 id="direct-settings-title">{t("Direct 模式设置")}</h4>
+      <SlidersHorizontal size={16} /><h4 id="harness-settings-title">{t("Harness 设置")}</h4>
     </div>
     <p className="section-desc">{t("以下默认设置适用于 Direct 和 Compile 的新会话。")}</p>
     <div className="settings-group-surface">

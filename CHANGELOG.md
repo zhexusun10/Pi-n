@@ -9,14 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The new **Direct** section in Settings includes **Automatically enable Code Mode for MCP**, on by default for a single enabled MCP server. Turn it off to use tool search for servers with default exposure in new sessions. Explicit `mcp.json` settings take precedence.
+- The new **Harness** section in Settings includes **Automatically enable Code Mode for MCP**, on by default for a single enabled MCP server. Turn it off to use tool search for servers with default exposure in new sessions. Explicit `mcp.json` settings take precedence.
 
 ### Changed
 
 - Disabled the standalone `grep`, `find`, and `ls` tools across Pi^n sessions. Agents can still run shell commands via Bash.
 
-- Direct settings lists configured MCP servers for the selected project, including their sources, overrides and enabled state.
-- Direct settings now includes a default-on 20 KiB Bash output budget to keep long logs from filling model context. Turn it off to use Pi’s default. Bash saves the full output to a temporary file after truncation. The `read` tool follows Pi’s upstream default.
+- Harness settings list configured MCP servers for the selected project, including their sources, overrides and enabled state.
+- Harness settings now include a default-on 20 KiB Bash output budget to keep long logs from filling model context. Turn it off to use Pi’s default. Bash saves the full output to a temporary file after truncation. The `read` tool follows Pi’s upstream default.
 
 ## [2.3.0] - 2026-12-11
 
