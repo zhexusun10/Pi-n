@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import {
   buildBundledPiManifest,
+  installPiRuntimeResolver,
   BUNDLED_PI_MANIFEST_FILE,
   root as realRoot,
   verifyBaseline,
@@ -56,6 +57,75 @@ function fixture(t) {
   write('package-lock.json', JSON.stringify(npmLock));
   return { root, pi, git, write, baseline, npmLock, verify: () => verifyBaseline({ installationRoot: root, baseline }) };
 }
+
+test('Pi runtime uses the upstream read limit and caps Bash at 20 KiB', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-tool-output-'));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  });
+  installPiRuntimeResolver();
+  const { createReadTool, createBashTool } = await import('../pi/packages/coding-agent/src/core/tools/index.ts');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const read = createReadTool(dir);
+  const path = join(dir, 'sample.txt');
+  const { DEFAULT_MAX_BYTES } = await import('../pi/packages/coding-agent/src/core/tools/truncate.ts');
+  const line = 'a'.repeat(DEFAULT_MAX_BYTES - 1);
+  const exact = line + 'b';
+  writeFileSync(path, exact);
+  const boundary = await read.execute('boundary', { path });
+  assert.equal(boundary.content[0].text, exact);
+
+  const over = line + '\nZ';
+  writeFileSync(path, over);
+  const first = await read.execute('first', { path });
+  assert.equal(first.details.truncation.truncatedBy, 'bytes');
+  assert.match(first.content[0].text, /offset=2/);
+  assert.equal((await read.execute('next', { path, offset: 2 })).content[0].text, 'Z');
+
+  let bashOutput = 'é'.repeat(10 * 1024);
+  const bash = createBashTool(dir, { operations: {
+    async exec(_command, _cwd, { onData }) {
+      onData(Buffer.from(bashOutput));
+      return { exitCode: 0 };
+    },
+  } });
+  assert.equal((await bash.execute('boundary', { command: 'fixture' })).content[0].text, bashOutput);
+  bashOutput += 'Z';
+  const result = await bash.execute('bash', { command: 'fixture' });
+  const { fullOutputPath, truncation } = result.details;
+  t.after(() => rmSync(fullOutputPath, { force: true }));
+  assert.equal(truncation.maxBytes, 20 * 1024);
+  assert.equal(truncation.truncatedBy, 'bytes');
+  assert.equal(readFileSync(fullOutputPath, 'utf8'), bashOutput);
+});
+
+test('turning off the compact Bash budget restores the upstream limit in the next process', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-bash-preference-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env, PI_CODING_AGENT_DIR: dir, PI_N_GLOBAL_PI_AGENT_DIR: dir };
+  const reply = execFileSync(process.execPath, ['engine/extensions-host.ts'], {
+    cwd: realRoot, env, encoding: 'utf8', input: JSON.stringify({
+      version: 1, operation: 'set_enabled', id: 'pi-n:compact-bash-output', enabled: false,
+    }),
+  });
+  assert.equal(JSON.parse(reply).result.compactBashOutput, false);
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { installPiRuntimeResolver } from './scripts/pi-baseline.mjs';
+    installPiRuntimeResolver();
+    const { DEFAULT_MAX_BYTES } = await import('./pi/packages/coding-agent/src/core/tools/truncate.ts');
+    const { createBashTool } = await import('./pi/packages/coding-agent/src/core/tools/index.ts');
+    const text = 'a'.repeat(DEFAULT_MAX_BYTES);
+    const tool = createBashTool(process.cwd(), { operations: {
+      async exec(_cmd, _cwd, { onData }) { onData(Buffer.from(text)); return { exitCode: 0 }; }
+    } });
+    const result = await tool.execute('boundary', { command: 'fixture' });
+    assert.equal(result.content[0].text, text);
+  `], { cwd: realRoot, env });
+});
 
 test('Pi verification accepts the pinned clean checkout and ignored artifacts', t => {
   const f = fixture(t);

@@ -1,6 +1,6 @@
 // Install Pi^n's process-local policy before upstream constructs a session.
 import { configureExecutionRetries } from './retry-policy.ts';
-import { runPiCli, preparePiCli, exportPiSessionBranch } from './pi-compat.ts';
+import { parsePiArgs, runPiCli, preparePiCli, exportPiSessionBranch } from './pi-compat.ts';
 import { flushRuntimeCompileCache } from '../scripts/pi-baseline.mjs';
 import { executionResources } from './global-extensions.ts';
 import { applyLaunchBinding, managedLaunch, managedBashOptions } from './launch-binding.mjs';
@@ -50,7 +50,8 @@ if (args[0] === '--pi-n-run-result') {
   });
   process.exit(code);
 }
-const standalone = args.some(arg => ['--version', '-v', '--help', '-h'].includes(arg)) ||
+const parsed = parsePiArgs(args);
+const standalone = parsed.version || parsed.help ||
   ['install', 'remove', 'update', 'list', 'config', 'mcp', 'auth'].includes(args[0]);
 if (!standalone) applyLaunchBinding();
 const resources = standalone ? { args } : await executionResources(args, resolveAgentDir(), process.env.PI_N_MODE || 'node');

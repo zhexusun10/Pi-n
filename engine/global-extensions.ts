@@ -5,7 +5,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { isCaseInsensitive, pathKey, toHostInput } from './path-identity.mjs';
 import { fileURLToPath } from 'node:url';
-import { DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch, type InlineExtension } from './pi-compat.ts';
+import { parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch, type InlineExtension } from './pi-compat.ts';
+import { compactBashOutputEnabled, compactBashOutputId, readExtensionPreferences } from './extension-preferences.mjs';
 import { loadPiNMcpConfig } from './mcp-config.ts';
 import { hasConfiguredDedicatedSearchApiInDir, isKeenableDisabledInDir } from './search-credentials.mjs';
 import workspacePolicy, { createWorkspacePolicy } from './prompt-extension.ts';
@@ -117,9 +118,7 @@ interface ExtensionState {
   webSearch?: { keenablePublic?: boolean };
 }
 function readExtensionState(directory: string): ExtensionState {
-  const path = join(directory, 'extensions.json');
-  if (!existsSync(path)) return { overrides: {} };
-  const parsed = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+  const parsed = readExtensionPreferences(directory);
   const value = parsed?.overrides;
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.values(value).some(v => typeof v !== 'boolean')) {
     throw new Error('Invalid Pi^n extensions.json');
@@ -180,6 +179,7 @@ export async function extensionCatalog(directory: string) {
   const webSearchEnabled = getOverride(state, webSearchId) ?? bundledDefault(webSearchId);
   return {
     globalDirectory,
+    compactBashOutput: compactBashOutputEnabled(persisted),
     mcpAutoCodemode: getOverride(state, mcpAutoCodemodeId) ?? true,
     extensions,
     webSearch: {
@@ -196,7 +196,7 @@ export async function setExtensionEnabled(
 ) {
   if (id === trimId) throw new Error('Bundled pi-trim is required and cannot be changed');
   const catalog = await extensionCatalog(directory);
-  if (id !== mcpAutoCodemodeId && !catalog.extensions.some(extension => extension.id === id)) throw new Error('Unknown Pi extension');
+  if (id !== mcpAutoCodemodeId && id !== compactBashOutputId && !catalog.extensions.some(extension => extension.id === id)) throw new Error('Unknown Pi extension');
   const persisted = readExtensionState(directory);
   persisted.overrides[id] = enabled;
   if (id === webSearchId) {
@@ -356,9 +356,15 @@ export async function executionResources(args: string[], directory: string, role
     extensions.push(bundledContinuity);
   }
   extensions.push(bundledTrim);
+  // Pi applies the last --exclude-tools. Keep caller exclusions (including
+  // Planner write restrictions) and filter the registry used by nested calls.
+  const excluded = new Set([...(parsePiArgs(args).excludeTools ?? []), 'grep', 'find', 'ls']);
+  const separator = args.indexOf('--');
+  const optionsEnd = separator === -1 ? args.length : separator;
   return {
     // Only explicit, selected resources reach Pi; no automatic second loading.
-    args: [...args, '--no-extensions', '--no-skills', ...extensions.flatMap(path => ['--extension', path]), ...skills.flatMap(path => ['--skill', path])],
+    args: [...args.slice(0, optionsEnd), '--exclude-tools', [...excluded].join(','), '--no-extensions', '--no-skills',
+      ...extensions.flatMap(path => ['--extension', path]), ...skills.flatMap(path => ['--skill', path]), ...args.slice(optionsEnd)],
     extensionFactories,
   };
 }

@@ -5,6 +5,8 @@ import { enableCompileCache, flushCompileCache, registerHooks } from "node:modul
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { extname, join, resolve, sep } from "node:path";
+import { resolveAgentDir } from "../engine/agent-dir.mjs";
+import { compactBashOutputEnabled, readExtensionPreferences } from "../engine/extension-preferences.mjs";
 import { toolchainEnv } from "./cargo.mjs";
 import { BUNDLED_PI_MANIFEST_FILE, corePackages, installPiDependencies, verifyPiDependencies } from "./pi-dependencies.mjs";
 import { regenerateModelDataManifest } from "./model-data-manifest.mjs";
@@ -227,8 +229,13 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
   } catch {
     return;
   }
+  const toolsDir = join(piRoot, "packages/coding-agent/src/core/tools");
   const state = {
     key: installationRoot,
+    limitedTruncateUrl: pathToFileURL(join(toolsDir, "truncate.ts")).href + "?pi-n-20kib",
+    limitedImporters: new Set([
+      "bash", "renderers/bash", "output-accumulator",
+    ].map(name => pathToFileURL(join(toolsDir, name + ".ts")).href)),
     piRoot,
     aliases,
     aliasCache: new Map(),
@@ -237,9 +244,24 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
   activeResolverState = state;
   if (!shouldRegister) return;
   registerHooks({
+    load(url, context, nextLoad) {
+      const loaded = nextLoad(url, context);
+      if (url !== activeResolverState?.limitedTruncateUrl) return loaded;
+      if (!compactBashOutputEnabled(readExtensionPreferences(resolveAgentDir()))) return loaded;
+      // Only Bash uses this adapted module. Read follows the upstream default.
+      // On Pi upgrades, verify Bash truncates above 20 KiB and that its spill
+      // file contains the complete output (covered by pi-baseline.test.mjs).
+      const upstream = /^export const DEFAULT_MAX_BYTES = [0-9_]+(?: \* 1024)?;/m;
+      const source = Buffer.from(loaded.source).toString("utf8");
+      if (!upstream.test(source)) throw new Error("Review the tool output byte limit for this Pi version");
+      return { ...loaded, source: source.replace(upstream, "export const DEFAULT_MAX_BYTES = 20 * 1024;") };
+    },
     resolve(specifier, context, nextResolve) {
       const current = activeResolverState;
       if (!current) return nextResolve(specifier, context);
+      if ((specifier === "./truncate.ts" || specifier === "../truncate.ts") && current.limitedImporters.has(context.parentURL)) {
+        return { url: current.limitedTruncateUrl, shortCircuit: true };
+      }
       if (specifier.startsWith("@earendil-works/")) {
         const cached = current.aliasCache.get(specifier);
         if (cached !== undefined) return { url: cached, shortCircuit: true };

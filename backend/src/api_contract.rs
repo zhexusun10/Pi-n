@@ -214,7 +214,7 @@ impl PlannerOutputFrame {
 /// Unknown commands are conservative: they must never be transport-replayed.
 pub const READ_OPERATIONS: &[(&str, &[&str])] = &[
     ("provider_auth", &["catalog", "poll", "model_visibility"]),
-    ("pi_extensions", &["catalog"]),
+    ("pi_extensions", &["catalog", "mcp_catalog"]),
     ("extension_command", &["catalog"]),
     ("composer_command", &["catalog", "poll"]),
 ];
