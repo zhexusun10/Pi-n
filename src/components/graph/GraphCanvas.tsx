@@ -58,8 +58,8 @@ function FitGraphButton({ onFitStart }: { onFitStart: () => void }) {
 }
 
 /** Streaming conversation changes do not need to resubscribe/render the graph canvas. */
-export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, canvasRef, nodes, edges, nodeTypes, edgeTypes, tokens, onSelect, onPaneContextMenu }: {
-  runKey: string; planning: boolean; canvasRef: React.RefObject<HTMLDivElement | null>;
+export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, savingNodeId, canvasRef, nodes, edges, nodeTypes, edgeTypes, tokens, onSelect, onPaneContextMenu }: {
+  runKey: string; planning: boolean; savingNodeId?: string; canvasRef: React.RefObject<HTMLDivElement | null>;
   nodes: WorkNode[]; edges: Edge[]; nodeTypes: NodeTypes; edgeTypes: EdgeTypes;
   tokens: { graphEdgeDefault: string; graphEdgeFeedback: string; graphGridDot: string };
   onSelect: (id: string) => void;
@@ -143,6 +143,11 @@ export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, canvasR
       onNodeClick={select} onPaneClick={clear} onPaneContextMenu={onPaneContextMenu} minZoom={graphFitOptions.minZoom} maxZoom={graphFitOptions.maxZoom}
       nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} proOptions={{ hideAttribution: true }}>
       <RenderedLayout onLayout={synchronize} />
+      {savingNodeId && !nodes.some(node => node.id === savingNodeId) && (
+        <Panel position="top-left" className="pending-node-preview" role="status">
+          <strong>{savingNodeId}</strong>
+        </Panel>
+      )}
       {nodes.length > 0 && <Panel position="top-right" className="graph-inspection-controls nodrag nopan nowheel">
         <GraphStatusFilter value={filter} onChange={changeFilter} />
       </Panel>}

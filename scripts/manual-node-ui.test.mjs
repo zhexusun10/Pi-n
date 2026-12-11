@@ -201,6 +201,7 @@ test("graph background menu creates nodes with explicit completed-result confirm
   const repositoryInfo = { path: repository, name: "Project", branch: "main", head: "", clean: true };
   const requests = [];
   const taskEdits = [];
+  const createGate = Promise.withResolvers(), editGate = Promise.withResolvers();
   const errors = [];
   let reject = true;
   let context;
@@ -229,6 +230,10 @@ test("graph background menu creates nodes with explicit completed-result confirm
         case "update_unstarted_node_task": {
           taskEdits.push(body);
           if (taskEdits.length === 2) {
+            // A poll updates an unrelated node while this edit is unresolved.
+            snapshot = { ...snapshot, graph: { ...snapshot.graph, nodes: snapshot.graph.nodes.map(node =>
+              node.id === 'child' ? { ...node, task: 'Polled child directive' } : node) } };
+            await editGate.promise;
             await route.fulfill({ status: 409, json: { error: "Node has already started; reload before editing its task" } });
             return;
           }
@@ -240,6 +245,7 @@ test("graph background menu creates nodes with explicit completed-result confirm
         case "add_manual_node": {
           requests.push(body);
           if (reject) {
+            await createGate.promise;
             reject = false;
             await route.fulfill({ status: 409, json: { error: "Mock save failure" } });
             return;
@@ -285,7 +291,13 @@ test("graph background menu creates nodes with explicit completed-result confirm
     assert.deepEqual(await form.locator("input, textarea, select").evaluateAll(elements =>
       elements.map(element => getComputedStyle(element).backgroundColor)), Array(5).fill("rgb(255, 255, 255)"),
     "node inputs and selects use a white background");
-    await form.getByLabel("Identifier (id)").fill("inserted");
+    const idField = form.getByLabel("Identifier (id)");
+    await idField.fill("TARGET");
+    await idField.press("Tab");
+    assert.equal(await idField.getAttribute("aria-invalid"), "true");
+    assert.match(await form.getByRole("alert").innerText(), /already exists/);
+    await idField.fill("inserted");
+    assert.equal(await idField.getAttribute("aria-invalid"), null);
     await form.getByLabel("Task (task)").fill("Implement the new step");
     await form.getByLabel("Predecessor (from)").selectOption("up");
     await form.getByLabel("Target (to)").selectOption("target");
@@ -298,7 +310,13 @@ test("graph background menu creates nodes with explicit completed-result confirm
     assert.equal(requests.length, 0, "cancelling must not mutate the graph");
     await form.getByRole("button", { name: "Save" }).click();
     await dialog.getByRole("button", { name: "Confirm and save" }).click();
+    await page.locator(".pending-node-preview").getByText("inserted", { exact: true }).waitFor();
+    assert.equal(await page.locator(".pending-node-preview").innerText(), "inserted");
+    assert.ok(await form.getByRole("button", { name: "Save", exact: true }).isDisabled());
+    assert.equal(await page.locator('.react-flow__node[data-id="inserted"]').count(), 0);
+    createGate.resolve();
     await page.getByRole("alert").filter({ hasText: "Mock save failure" }).waitFor();
+    await page.locator(".pending-node-preview").waitFor({ state: "detached" });
     assert.equal(await form.getByLabel("Identifier (id)").inputValue(), "inserted", "failed saves retain the draft");
     await page.locator(".floating-error-close").click();
     await form.getByRole("button", { name: "Save" }).click();
@@ -347,6 +365,7 @@ test("graph background menu creates nodes with explicit completed-result confirm
     await page.locator(".node-task-card textarea").fill("Updated independent work");
     await page.getByRole("button", { name: "Save changes" }).click();
     await page.locator(".node-task-card").getByText("Updated independent work", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Edit task directive" }).waitFor();
     assert.deepEqual(taskEdits.map(({ runId, node, oldTask, task }) => ({ runId, node, oldTask, task })),
       [{ runId: "graph-a", node: "independent", oldTask: "Independent work", task: "Updated independent work" }]);
     assert.equal(await page.locator('[data-run-id="graph-a"]').count(), 1);
@@ -354,6 +373,12 @@ test("graph background menu creates nodes with explicit completed-result confirm
     await page.getByRole("button", { name: "Edit task directive" }).click();
     await page.locator(".node-task-card textarea").fill("Race draft");
     await page.getByRole("button", { name: "Save changes" }).click();
+    await page.locator(".node-task-content").getByText("Race draft", { exact: true }).waitFor();
+    assert.equal(await page.locator(".node-task-card").getByText("Saving…").count(), 0);
+    await page.locator('.react-flow__node[data-id="child"]').getByText('Polled child directive').waitFor();
+    assert.equal(await page.locator(".node-task-content").innerText(), "Race draft");
+    assert.equal(await page.locator(".node-task-card textarea").count(), 0);
+    editGate.resolve();
     await page.getByRole("alert").filter({ hasText: "Node has already started" }).waitFor();
     assert.equal(await page.locator(".node-task-card textarea").inputValue(), "Race draft", "rejected edits retain their draft");
     await page.getByRole("button", { name: "Cancel edit" }).click();

@@ -404,6 +404,18 @@
 
 .create-node-error { color: var(--status-danger); }
 
+.pending-node-preview {
+  color: var(--text-secondary);
+  font-size: 12px;
+  max-width: 55%;
+  overflow-wrap: anywhere;
+  background: var(--bg-surface);
+  border: 1px dashed var(--border-default);
+  border-radius: 8px;
+  padding: 8px 12px;
+  pointer-events: none;
+}
+
 .create-node-actions {
   display: flex;
   align-items: center;

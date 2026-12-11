@@ -121,6 +121,48 @@ function planningPage(body, planningId) {
 const recoveryBootstrap = snapshot => ({ ...bootstrap, snapshot: empty, runs: [snapshot.runId],
   conversations: [{ runId: snapshot.runId, repository, title: snapshot.graph.originalGoal, phase: snapshot.phase, hasActiveExecutions: false }] });
 
+test("extension toggles preview independently and retry only the failed selection", async () => {
+  const entries = ['A', 'B'].map(name => ({ id: name, name, source: 'fixture', path: name, enabled: false }));
+  const result = () => ({ globalDirectory: 'test', extensions: entries });
+  const writes = [];
+  const { context, page } = await app(async (route, command, body) => {
+    if (command !== 'pi_extensions') return false;
+    if (body.operation === 'catalog') await route.fulfill({ headers: { 'x-pi-n-instance': '11111111-1111-1111-1111-111111111111' }, json: { result: result() } });
+    else writes.push(route);
+    return true;
+  });
+  const button = name => page.getByRole('button', { name, exact: true });
+  try {
+    await openSettings(page);
+    await button('Add extension A').click();
+    assert.ok(await button('Remove extension A').isDisabled());
+    await button('Add extension B').click();
+    assert.ok(await button('Remove extension B').isDisabled());
+    await until(() => writes.length === 1);
+    await page.locator('.settings-modal').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.locator('.settings-modal').waitFor({ state: 'detached' });
+    await openSettings(page);
+    // The mount refresh still reports both disabled. Neither pending row may flash back.
+    assert.ok(await button('Remove extension A').isDisabled());
+    assert.ok(await button('Remove extension B').isDisabled());
+    entries[0].enabled = true;
+    await writes[0].fulfill({ json: { result: result() } });
+    await until(() => writes.length === 2);
+    await writes[1].fulfill({ status: 503, json: { errorInfo: { code: 'CAPACITY_EXCEEDED', message: 'busy', retryable: true } } });
+    const b = page.locator('.extension-settings-row').filter({ has: button('Add extension B') });
+    await b.getByRole('alert').waitFor();
+    assert.ok(await button('Remove extension A').isEnabled());
+    await b.getByRole('button', { name: 'Retry' }).click();
+    await until(() => writes.length === 3);
+    const op = route => route.request().headers()['x-pi-n-operation'];
+    assert.ok(op(writes[1]));
+    assert.equal(op(writes[2]), op(writes[1]));
+    await writes[2].fulfill({ status: 400, json: { error: 'Invalid setting' } });
+    await b.getByRole('alert').filter({ hasText: 'Invalid setting' }).waitFor();
+    assert.equal(await b.getByRole('button', { name: 'Retry' }).count(), 0);
+  } finally { await context.close(); }
+});
+
 test("workspace selection survives reload without repository detection", { timeout: 30_000 }, async () => {
   const second = "C:\\Projects\\Second";
   const projects = [

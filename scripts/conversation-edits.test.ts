@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { runtimeService } from "../src/services/runtime.ts";
 import { useConversationEdits } from "../src/hooks/useConversationEdits.ts";
 import { defaultConfig, emptySnapshot, type Execution, type ImageAttachment } from "../src/types.ts";
 
@@ -46,6 +47,27 @@ for (const reason of ["invalid repository", "running initial turn", "unavailable
     assert.deepEqual(effects, [], "a rejected edit does not close or mutate the conversation");
   });
 }
+
+test("a rejected fresh-Run preflight does not replace the initial turn or clear the editor", async () => {
+  const { actions, effects } = fixture({ state: { ...state, approved: false },
+    startPlanGoal: () => ({ accepted: false, completion: Promise.resolve(false) }) });
+  assert.equal(await actions.handleEditMessageSubmit(message, "Replacement"), false);
+  assert.deepEqual(effects, []);
+});
+
+test("an accepted branch updates its turn without waiting for a paused Run to resume", async t => {
+  const receipt = { ...state, paused: true, executions: [{ id: "first", node: "task", status: "completed" } as Execution] };
+  const resuming = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+  t.mock.method(runtimeService, 'editNode', async () => receipt);
+  const { actions, effects } = fixture({ state: receipt, resumeAcceptedConversation: async () => {
+    resuming.resolve(); await gate.promise; return receipt;
+  } });
+  const edit = actions.handleEditMessageSubmit(message, "Replacement");
+  await resuming.promise;
+  assert.deepEqual(effects, ["run", "repository", "snapshot", "goal", "messages", "cancel"]);
+  gate.resolve();
+  assert.equal(await edit, true);
+});
 
 for (const fails of [false, true]) {
   test(`leaving a conversation retires a delayed edit preflight ${fails ? "failure" : "success"}`, async () => {

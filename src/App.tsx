@@ -1714,14 +1714,11 @@ export default function App() {
     node: string,
     oldTask: string,
     task: string,
-    onAccepted?: () => void,
   ) => run(async () => {
     if (!runId || state.runId !== runId) return false;
     const generation = foregroundGeneration.current;
     const snapshot = await runtimeService.updateUnstartedNodeTask(runId, node, oldTask, task);
-    const accepted = applyForegroundSnapshot(snapshot, generation);
-    if (accepted) onAccepted?.();
-    return accepted;
+    return applyForegroundSnapshot(snapshot, generation);
   });
 
   const addManualNode = (runId: string, request: ManualNodeRequest) => run(async () => {

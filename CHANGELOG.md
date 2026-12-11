@@ -18,10 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Toggle multiple extensions without waiting for each save. Only the affected row rolls back on failure; retryable errors offer an inline retry.
+- Show submitted message and task edits immediately, without a saving label. Rejected edits reopen with the draft intact; editing a running task still requires confirmation.
+- Show field-level validation in the new-node form and a pending card on the graph after confirmation, without changing the execution graph until the save succeeds.
 - Update bundled Pi from 1.9.0 to 1.9.1 and pi-trim from 0.3.1 to 0.4.0. New sessions still default to aggressive trimming, which now also removes Pi’s generic helper sentence while preserving model identity, tool schemas, and saved mode preferences.
 - Replace the conversation loading banner with a spinner in the same position. Load errors still show a message.
 - Remove **Select conversations** from the sidebar conversation card context menu.
 - Remove the divider between the prompt and update time in sidebar conversation hover previews, and reduce the divider above Settings to 1px.
+- Soften the shadow on sidebar conversation hover previews and context menus (sidebar, graph, and image) to an 8px blur at 4% opacity.
 - Move conversations to the top of the unpinned sidebar list when a new message is accepted. Pinned order is unchanged, and opening a conversation or streaming a reply does not reorder the list or scroll it to the top.
 - Place the Git branch label next to the folder name on the same text baseline instead of at the far edge of the workspace card.
 - Shift the homepage slogan 4px further to the left.

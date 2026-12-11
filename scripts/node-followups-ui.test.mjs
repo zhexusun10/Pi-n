@@ -247,7 +247,7 @@ for (const planType of ["graph", "serial"]) {
         { type: "steered", sequence: 2, timestamp: 2, node: "task", execution_id: live.id, instruction: "Consumed steer" }],
       base: "", feedbackCounts: {} };
     const empty = { ...current, runId: "", config: null, approved: false, phase: "draft", graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {}, executions: [] };
-    const gate = deferred(), controls = [], edits = [], errors = [];
+    const gate = deferred(), editGate = deferred(), controls = [], edits = [], errors = [];
     const context = await ui.browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
     await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
     await context.route("**/api/*", async route => {
@@ -285,6 +285,7 @@ for (const planType of ["graph", "serial"]) {
         case "edit_node": {
           edits.push(body);
           if (edits.length === 1) {
+            await editGate.promise;
             await route.fulfill({ status: 400, json: { error: "Retry this edit" } }); return;
           }
           const sequence = current.events.length + 1;
@@ -333,6 +334,10 @@ for (const planType of ["graph", "serial"]) {
       await inline.locator(".chat-message-edit-btn").click();
       const editor = page.locator(".chat-bubble-edit-textarea");
       await editor.fill("Replacement steer"); await editor.press("Enter");
+      await waitFor(() => edits.length === 1);
+      await page.getByText("Replacement steer", { exact: true }).waitFor();
+      assert.equal(await editor.count(), 0, "show the submitted turn before its branch receipt");
+      editGate.resolve();
       await page.getByRole("alert").filter({ hasText: "Retry this edit" }).waitFor();
       await page.waitForFunction(() => !document.querySelector(".chat-bubble-edit-textarea")?.disabled);
       assert.equal(await editor.inputValue(), "Replacement steer", "a rejected edit retains its draft");

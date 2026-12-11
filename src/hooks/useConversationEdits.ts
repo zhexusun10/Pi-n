@@ -116,10 +116,16 @@ export function useConversationEdits({
       return isCurrent();
     };
     const acceptReceipt = (snapshot: Snapshot) => acceptConversationSnapshot(snapshot, state.runId, generation);
-    const acceptNodeEdit = async (snapshot: Snapshot) => {
-      if (!acceptReceipt(snapshot)) return false;
-      await resumeAcceptedConversation(snapshot, generation);
-      return isCurrent();
+    const finishAcceptedEdit = async (receipt: Snapshot, merger?: { id: string; node: string }) => {
+      // The accepted branch is durable even if resuming it later fails.
+      cancelEdit();
+      const snapshot = await resumeAcceptedConversation(receipt, generation);
+      if (!isCurrent()) return false;
+      if (merger) {
+        const next = snapshot.mergers?.filter(item => item.node === merger.node).at(-1);
+        if (next && next.id !== merger.id) setSelectedMergerId(next.id);
+      }
+      return true;
     };
     const replacePlannerTurn = (goal: string, options: PlannerInput, edited: ChatMessage, prepare: () => void) => {
       startReplacement({ runId: state.runId, generation, planningId: state.planningId, goal, options, edited, prepare });
@@ -223,16 +229,11 @@ export function useConversationEdits({
             requestId: selectedMessage.steerRequestId,
           });
           if (!acceptReceipt(receipt)) return false;
-          const snapshot = await resumeAcceptedConversation(receipt, generation);
-          if (!isCurrent()) return false;
           const base = sessionEntries.length > 0 ? sessionEntries : effectiveMessages;
           setSessionEntries(applySelectedVersionToEntries(
             base, targetMsg, cleanExisting, selectedMessage, selectedVersionData.subsequentEntries, true
           ));
-          const nextMerger = (snapshot.mergers ?? []).filter(item => item.node === targetMerger.node).at(-1);
-          if (nextMerger && nextMerger.id !== targetMerger.id) setSelectedMergerId(nextMerger.id);
-          cancelEdit();
-          return true;
+          return await finishAcceptedEdit(receipt, targetMerger);
         } catch (error) {
           return reportEditError(error);
         }
@@ -283,7 +284,7 @@ export function useConversationEdits({
           oldText: selectedText, instruction: selectedText, images: selectedVersionData.images,
           versionIndex: selectedVersion,
         });
-        if (!await acceptNodeEdit(snap)) return false;
+        if (!acceptReceipt(snap)) return false;
         if (isInitialGoal) setGoal(selectedText);
         setSessionEntries(prev => sessionEntriesAfterNodeEdit({
           entries: prev,
@@ -297,8 +298,7 @@ export function useConversationEdits({
           previousEventSequence,
           preEditIds,
         }));
-        cancelEdit();
-        return true;
+        return await finishAcceptedEdit(snap);
       } catch (error) {
         return reportEditError(error);
       }
@@ -377,19 +377,16 @@ export function useConversationEdits({
             runId: state.runId, node, executionId: first.id,
             oldText: state.graph.originalGoal, instruction: backendGoal, images: nextImages,
           });
-          if (!await acceptNodeEdit(snap)) return false;
+          if (!acceptReceipt(snap)) return false;
           setGoal(cleanText);
           setSessionEntries([{ ...targetMsg, id: "msg-initial-goal", node: undefined, text: backendGoal, files: parsedExisting.attachments, images: nextImages,
             versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, images: targetMsg.images, timestamp: Date.now() }]),
               { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: nextImages, timestamp: Date.now() }],
             currentVersionIndex: (targetMsg.versions?.length ?? 1),
           }]);
-          cancelEdit();
-          return true;
+          return finishAcceptedEdit(snap);
         });
       }
-      cancelEdit();
-
       if (state.runId && active) {
         try {
           await runtimeService.control("stop", { runId: state.runId });
@@ -428,17 +425,19 @@ export function useConversationEdits({
         currentVersionIndex: versions.length - 1,
       };
 
-      setSessionEntries([updatedInitialMsg]);
-      setGoal(cleanText);
-
-      await startPlanGoal(
+      // Let the fresh Run install the edited opening turn only after preflight.
+      // A rejected launch must leave the original row and its editor intact.
+      const launch = startPlanGoal(
         backendGoal,
         { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages },
         routeType === "graph" ? "graph" : "serial",
         undefined,
-        true
-      ).completion;
-      return;
+        true,
+        updatedInitialMsg,
+      );
+      if (!launch.accepted) return false;
+      cancelEdit();
+      return true; // Execution/recovery now belongs to the new Run.
     }
 
     if (isMergerMessage) {
@@ -456,7 +455,6 @@ export function useConversationEdits({
       const running = targetMerger.status === "running";
       if (!running && targetMerger.status !== "failed") {
         setError(t("merger 已结束，只能查看执行记录"));
-        cancelEdit();
         return false;
       }
 
@@ -482,13 +480,8 @@ export function useConversationEdits({
             requestId,
           });
           if (!acceptReceipt(receipt)) return false;
-          const snapshot = await resumeAcceptedConversation(receipt, generation);
-          if (!isCurrent()) return false;
           setSessionEntries(rolledBackEntries);
-          const nextMerger = (snapshot.mergers ?? []).filter(item => item.node === targetMerger.node).at(-1);
-          if (nextMerger && nextMerger.id !== targetMerger.id) setSelectedMergerId(nextMerger.id);
-          cancelEdit();
-          return true;
+          return await finishAcceptedEdit(receipt, targetMerger);
         } catch (error) {
           return reportEditError(error);
         }
@@ -564,7 +557,7 @@ export function useConversationEdits({
           oldText: oldBackendText, instruction: backendGoal, images: nextImages,
           userTurnOffset: targetMsg.userTurnOffset,
         });
-        if (!await acceptNodeEdit(snap)) return false;
+        if (!acceptReceipt(snap)) return false;
         // Cursor edits are projected from durable events and retained log
         // prefixes, never from a text-matched optimistic version of that row.
         setSessionEntries(prev => sessionEntriesAfterNodeEdit({
@@ -578,8 +571,7 @@ export function useConversationEdits({
           preEditIds,
           dropTargetNodeEntries,
         }));
-        cancelEdit();
-        return true;
+        return finishAcceptedEdit(snap);
       });
     }
   }, [

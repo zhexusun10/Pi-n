@@ -1,4 +1,5 @@
-import { jsonRequest } from './apiClient';
+import { ApiRequestError, jsonRequest, type ApiRequestOptions } from './apiClient';
+import { createUuid } from '../lib/uuid';
 
 export interface PiExtension {
   id: string;
@@ -18,8 +19,8 @@ export interface ExtensionCatalog {
   extensions: PiExtension[];
   webSearch?: WebSearchExtensionStatus;
 }
-async function call(operation: string, fields: Record<string, unknown> = {}): Promise<ExtensionCatalog> {
-  return jsonRequest<ExtensionCatalog>('pi_extensions', { version: 1, operation, ...fields }, { timeoutMs: 15_000 });
+function call(operation: string, fields: Record<string, unknown> = {}, options: ApiRequestOptions<ExtensionCatalog> = {}) {
+  return jsonRequest<ExtensionCatalog>('pi_extensions', { version: 1, operation, ...fields }, { timeoutMs: 15_000, ...options });
 }
 // Settings unmounts while it is closed, so every reopen started from a one-line
 // "reading extensions" placeholder and only then built the real rows. That late
@@ -35,8 +36,36 @@ let selectionRevision = 0;
 let selectionFingerprint = '';
 const selectionListeners = new Set<() => void>();
 
-const remember = (catalog: ExtensionCatalog) => {
+type SelectionChange = {
+  enabled: boolean;
+  keenablePublic?: boolean;
+  operationKey: string;
+  error?: string;
+  retryable?: boolean;
+  operationId?: string;
+};
+// Settings can close mid-write. Keep its pending rows separate from the durable
+// catalog consumed by the command palette, and publish both across remounts.
+const settingsListeners = new Set<() => void>();
+let settings: { catalog: ExtensionCatalog | null; changes: ReadonlyMap<string, SelectionChange> } = {
+  catalog: null, changes: new Map(),
+};
+let writeQueue = Promise.resolve();
+function publish(changes: ReadonlyMap<string, SelectionChange>) {
+  settings = { catalog: cachedCatalog, changes };
+  settingsListeners.forEach(listener => listener());
+}
+function changeRow(id: string, change: SelectionChange) {
+  publish(new Map(settings.changes).set(id, change));
+}
+
+const remember = (catalog: ExtensionCatalog, settled?: SelectionChange) => {
   cachedCatalog = catalog;
+  const changes = new Map(settings.changes);
+  for (const [id, change] of changes) {
+    if (change === settled || (change.error && !catalog.extensions.some(row => row.id === id && row.enabled !== change.enabled))) changes.delete(id);
+  }
+  publish(changes);
   const fingerprint = JSON.stringify(catalog.extensions.map(({ id, path, enabled }) => [id, path, enabled]));
   if (fingerprint !== selectionFingerprint) {
     selectionFingerprint = fingerprint;
@@ -48,6 +77,11 @@ const remember = (catalog: ExtensionCatalog) => {
 
 export const piExtensions = {
   getCachedCatalog: () => cachedCatalog,
+  getSettingsSnapshot: () => settings,
+  subscribeSettings: (listener: () => void) => {
+    settingsListeners.add(listener);
+    return () => { settingsListeners.delete(listener); };
+  },
   getSelectionRevision: () => selectionRevision,
   subscribeSelection: (listener: () => void) => {
     selectionListeners.add(listener);
@@ -69,16 +103,28 @@ export const piExtensions = {
     inFlightCatalog = task;
     return task;
   },
-  setEnabled: (id: string, enabled: boolean, options?: { keenablePublic?: boolean }) =>
-    call('set_enabled', {
-      id,
-      enabled,
-      ...(options?.keenablePublic !== undefined ? { keenablePublic: options.keenablePublic } : {}),
-    }).then(value => {
-      // Settings refreshes behind cached rows while those rows remain usable.
-      // Its earlier read must not undo a toggle that has since been committed.
+  setEnabled: (id: string, enabled: boolean, options?: { keenablePublic?: boolean }) => {
+    const previous = settings.changes.get(id);
+    const retry = previous?.retryable && previous.enabled === enabled && previous.keenablePublic === options?.keenablePublic ? previous : undefined;
+    const operationKey = retry?.operationKey ?? `extension:${createUuid()}`;
+    const change = { enabled, keenablePublic: options?.keenablePublic, operationKey };
+    changeRow(id, change);
+    // The backend serializes edits to one settings file and returns the *whole*
+    // catalog. Queue only the writes, not the user's clicks or their previews.
+    const task = writeQueue.then(async () => {
+      const value = await call('set_enabled', {
+        id, enabled, ...(change.keenablePublic !== undefined ? { keenablePublic: change.keenablePublic } : {}),
+      }, { operationKey, operationId: retry?.operationId, revalidateReplay: (_, signal) => call('catalog', {}, { signal }) });
       catalogGeneration++;
       inFlightCatalog = null;
-      return remember(value);
-    }),
+      return remember(value, change);
+    });
+    writeQueue = task.then(() => {}, error => {
+      if (settings.changes.get(id) === change) changeRow(id, {
+        ...change, error: String(error), retryable: error instanceof ApiRequestError && error.retryable,
+        operationId: error instanceof ApiRequestError ? error.operationId : undefined,
+      });
+    });
+    return task;
+  },
 };

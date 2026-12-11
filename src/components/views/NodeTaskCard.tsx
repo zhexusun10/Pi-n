@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { Check, Copy, Pencil, X } from "lucide-react";
-import { t } from "../../i18n";
+import { localizeError, t } from "../../i18n";
 import { MarkdownRenderer } from "../MarkdownRenderer";
 import { copyTextToClipboard } from "../../services/externalLink";
 
@@ -14,7 +14,8 @@ export interface NodeTaskCardProps {
   onDraftChange: (value: string) => void;
   onEdit?: () => void;
   onCancel: () => void;
-  onSave: (value: string) => void;
+  onSave: (value: string) => boolean | void | Promise<boolean | void>;
+  confirmSave?: (commit: () => void) => void;
   disabled?: boolean;
 }
 
@@ -28,9 +29,14 @@ export const NodeTaskCard: React.FC<NodeTaskCardProps> = React.memo(({
   onEdit,
   onCancel,
   onSave,
+  confirmSave,
   disabled = false,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [saving, setSaving] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const inFlight = useRef(false);
+  const showEditor = editing && !saving;
   const [revealed, setRevealed] = useState(historyReady);
   useLayoutEffect(() => {
     if (historyReady) setRevealed(true);
@@ -52,12 +58,12 @@ export const NodeTaskCard: React.FC<NodeTaskCardProps> = React.memo(({
   }, []);
 
   useLayoutEffect(() => {
-    if (editing && textareaRef.current) {
+    if (showEditor && textareaRef.current) {
       textareaRef.current.focus();
       const end = textareaRef.current.value.length;
       textareaRef.current.setSelectionRange(end, end);
     }
-  }, [editing]);
+  }, [showEditor]);
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -81,11 +87,27 @@ export const NodeTaskCard: React.FC<NodeTaskCardProps> = React.memo(({
   const handleSave = () => {
     const value = draft.trim();
     if (!value || !isChanged || disabled) return;
-    onSave(value);
+    const commit = async () => {
+      if (!mountedRef.current || inFlight.current) return;
+      inFlight.current = true;
+      setSaving(value);
+      setSaveError("");
+      try {
+        const accepted = await onSave(value);
+        if (accepted !== false && mountedRef.current) onCancel();
+      } catch (err) {
+        if (mountedRef.current) setSaveError(localizeError(err));
+      } finally {
+        inFlight.current = false;
+        if (mountedRef.current) setSaving("");
+      }
+    };
+    if (confirmSave) confirmSave(commit);
+    else void commit();
   };
 
   return (
-    <div className={`node-task-card${!badgeText ? " inline-tools" : ""}${editing ? " editing" : ""}`}
+    <div className={`node-task-card${!badgeText ? " inline-tools" : ""}${showEditor ? " editing" : ""}`}
       style={revealed ? undefined : { visibility: "hidden" }}
       aria-hidden={!revealed || undefined}
       inert={!revealed}
@@ -94,7 +116,7 @@ export const NodeTaskCard: React.FC<NodeTaskCardProps> = React.memo(({
         {badgeText && <strong className="node-task-title">{badgeText}</strong>}
 
         <div className="node-task-card-tools">
-          {editing ? (
+          {saving ? null : showEditor ? (
             <>
               <button
                 type="button"
@@ -142,10 +164,10 @@ export const NodeTaskCard: React.FC<NodeTaskCardProps> = React.memo(({
 
       <div className="node-task-card-body">
         {/* Keep the rendered objective as an inert size reference during editing. */}
-        <div className="node-task-content" aria-hidden={editing || undefined} inert={editing}>
-          <MarkdownRenderer content={taskText || t("（未指定节点任务）")} />
+        <div className="node-task-content" aria-hidden={showEditor || undefined} inert={showEditor}>
+          <MarkdownRenderer content={saving || taskText || t("（未指定节点任务）")} />
         </div>
-        {editing && (
+        {showEditor && (
           <textarea
             ref={textareaRef}
             className="node-task-edit-textarea"
@@ -181,6 +203,7 @@ export const NodeTaskCard: React.FC<NodeTaskCardProps> = React.memo(({
           />
         )}
       </div>
+      {showEditor && saveError && <p role="alert" className="create-node-error">{saveError}</p>}
     </div>
   );
 });

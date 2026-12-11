@@ -258,7 +258,7 @@ test("hovering a sidebar conversation shows its first prompt and local update ti
       return { width: el.offsetWidth, boxShadow: style.boxShadow };
     });
     assert.ok(previewStyle.width < 280, `the short preview should fit its content (${previewStyle.width}px)`);
-    assert.equal(previewStyle.boxShadow, "rgba(15, 23, 42, 0.07) 0px 0px 12px 0px");
+    assert.equal(previewStyle.boxShadow, "rgba(15, 23, 42, 0.04) 0px 0px 8px 0px");
     assert.equal(await tooltip.locator(".sidebar-run-preview-prompt").textContent(), firstPrompt);
     assert.equal(await tooltip.locator(".sidebar-run-preview-time").evaluate(el => getComputedStyle(el).borderTopWidth), "0px");
     assert.equal(await tooltip.locator("time").getAttribute("datetime"), new Date(updatedAt).toISOString());
@@ -271,6 +271,11 @@ test("hovering a sidebar conversation shows its first prompt and local update ti
 
     await page.mouse.move(650, 120);
     await tooltip.waitFor({ state: "detached" });
+
+    await card.click({ button: "right" });
+    const menu = page.getByRole("menu");
+    await menu.waitFor();
+    assert.equal(await menu.evaluate(el => getComputedStyle(el).boxShadow), previewStyle.boxShadow);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

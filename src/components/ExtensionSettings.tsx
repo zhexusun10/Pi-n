@@ -1,17 +1,18 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Puzzle, Plus, Trash2, RefreshCw, LockKeyhole, Globe, ExternalLink } from 'lucide-react';
 import { t, localizeError } from '../i18n';
-import { piExtensions, type ExtensionCatalog, type PiExtension } from '../services/piExtensions';
+import { piExtensions, type PiExtension } from '../services/piExtensions';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import './ExtensionSettings.css';
 
 const WEB_SEARCH_ID = 'npm:pi-better-web-search';
 const KEENABLE_API_KEYS_URL = 'https://docs.keenable.ai/api-keys';
 
-export function ExtensionItem({ extension, disabled, onToggle, statusNote }: {
+export function ExtensionItem({ extension, disabled, onToggle, statusNote, error, onRetry }: {
   extension: PiExtension; disabled: boolean; onToggle: (extension: PiExtension) => void; statusNote?: string;
+  error?: string; onRetry?: () => void;
 }) {
   const bundledDescriptions: Record<string, string> = {
     'npm:pi-trim': t('精简冗余系统提示词，节省 Token 消耗，让模型更专注于你的任务。'),
@@ -26,7 +27,10 @@ export function ExtensionItem({ extension, disabled, onToggle, statusNote }: {
     <div>
       <strong>{extension.name}</strong>
       <code>{description}</code>
-      {statusNote && <p className="extension-settings-status-note">{statusNote}</p>}
+      {statusNote && <p role="status" className="extension-settings-status-note">{statusNote}</p>}
+      {error && <p role="alert" className="settings-language-error">{localizeError(error)}{' '}
+        {onRetry && <button className="secondary" type="button" disabled={disabled} onClick={onRetry}>{t('重试')}</button>}
+      </p>}
     </div>
     {extension.required ? <span className="extension-settings-required" role="img" aria-label={t('始终启用，不可移除')}>
       <LockKeyhole size={14} aria-hidden="true" />
@@ -121,88 +125,79 @@ export function KeenablePublicDialog({ open, busy, onCancel, onEnableOnly, onUse
 }
 
 export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) {
-  const [catalog, setCatalog] = useState<ExtensionCatalog | undefined>(() => piExtensions.getCachedCatalog() ?? undefined);
-  // A cached catalog already painted the real rows, so the card must not switch
-  // back to a placeholder that is shorter than the content it replaces.
-  const [busy, setBusy] = useState(() => !piExtensions.getCachedCatalog());
+  const { catalog, changes } = useSyncExternalStore(piExtensions.subscribeSettings, piExtensions.getSettingsSnapshot, piExtensions.getSettingsSnapshot);
+  const [refreshing, setRefreshing] = useState(true);
   const [error, setError] = useState('');
   const [pendingWebSearch, setPendingWebSearch] = useState<PiExtension | null>(null);
-  const inFlight = useRef(false);
   const mounted = useRef(false);
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    setError('');
+    try { await piExtensions.catalog(true); }
+    catch (err) { if (mounted.current) setError(String(err)); }
+    finally { if (mounted.current) setRefreshing(false); }
+  }, []);
   useEffect(() => {
     mounted.current = true;
-    let cancelled = false;
-    // Refresh behind a cached catalog: an unchanged response re-renders the same
-    // rows, so the Settings pane keeps the height its reader already scrolled.
-    piExtensions.catalog(true).then(value => { if (!cancelled) setCatalog(value); })
-      .catch(error => { if (!cancelled) setError(String(error)); })
-      .finally(() => { if (!cancelled) setBusy(false); });
-    return () => { cancelled = true; mounted.current = false; };
-  }, []);
-  const update = async (extension?: PiExtension, options?: { keenablePublic?: boolean }) => {
-    if (inFlight.current || extension?.required) return;
-    inFlight.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      const value = extension
-        ? await piExtensions.setEnabled(extension.id, !extension.enabled, options)
-        : await piExtensions.catalog(true);
-      if (mounted.current) setCatalog(value);
-    } catch (error) {
-      if (mounted.current) setError(String(error));
-    } finally {
-      inFlight.current = false;
-      if (mounted.current) setBusy(false);
-    }
-  };
-  const handleToggle = (extension: PiExtension) => {
-    if (inFlight.current || extension.required) return;
-    if (extension.id === WEB_SEARCH_ID && !extension.enabled && !catalog?.webSearch?.hasDedicatedApi) {
-      setPendingWebSearch(extension);
+    void refresh();
+    return () => { mounted.current = false; };
+  }, [refresh]);
+  const update = (extension: PiExtension, options?: { keenablePublic?: boolean }) => {
+    const current = piExtensions.getSettingsSnapshot();
+    const row = current.catalog?.extensions.find(item => item.id === extension.id);
+    const change = current.changes.get(extension.id);
+    if (disabled || !row || row.required || row.enabled !== extension.enabled || (change && !change.error)) return;
+    if (row.id === WEB_SEARCH_ID && !row.enabled && options?.keenablePublic === undefined && !current.catalog?.webSearch?.hasDedicatedApi) {
+      setPendingWebSearch(row);
       return;
     }
-    void update(extension);
+    // The shared Settings snapshot publishes both the preview and any row error.
+    void piExtensions.setEnabled(row.id, !row.enabled, options).catch(() => {});
   };
   const confirmWebSearchEnable = (keenablePublic: boolean) => {
     const extension = pendingWebSearch;
     setPendingWebSearch(null);
-    if (extension) void update(extension, { keenablePublic });
+    if (extension) update(extension, { keenablePublic });
   };
   const webSearchPublicActive = Boolean(catalog?.webSearch?.keenablePublic && !catalog?.webSearch?.hasDedicatedApi);
-  const list = (enabled: boolean) => catalog?.extensions.filter(extension => extension.enabled === enabled).map(extension => (
-    <ExtensionItem
-      key={extension.id}
-      extension={extension}
-      disabled={busy || disabled}
-      onToggle={handleToggle}
-      statusNote={extension.id === WEB_SEARCH_ID && extension.enabled && webSearchPublicActive
+  const extensions = catalog?.extensions.map(extension => {
+    const change = changes.get(extension.id);
+    return change && !change.error ? { ...extension, enabled: change.enabled } : extension;
+  }) ?? [];
+  const list = (enabled: boolean) => extensions.filter(extension => extension.enabled === enabled).map(extension => {
+    const change = changes.get(extension.id);
+    const saving = !!change && !change.error;
+    return <ExtensionItem
+      key={extension.id} extension={extension} disabled={saving || disabled} onToggle={update}
+      error={change?.error}
+      onRetry={change?.retryable && change.enabled !== extension.enabled ? () => update(extension, change) : undefined}
+      statusNote={!saving && extension.id === WEB_SEARCH_ID && extension.enabled && webSearchPublicActive
         ? t('当前使用 Keenable 免费公共端点（配置 Parallel、Keenable、Exa 或 Perplexity API 后自动切换）')
         : undefined}
-    />
-  ));
+    />;
+  });
   return <section className="settings-card extension-settings" aria-labelledby="extension-settings-title">
     <div className="settings-card-title">
       <Puzzle size={16} /><h4 id="extension-settings-title">{t('Pi 全局扩展')}</h4>
-      <button type="button" className="icon-button" aria-label={t('刷新扩展')} disabled={busy || disabled} onClick={() => void update()}><RefreshCw size={14} /></button>
+      <button type="button" className="icon-button" aria-label={t('刷新扩展')} disabled={refreshing || disabled} onClick={() => void refresh()}><RefreshCw size={14} /></button>
     </div>
     <p className="section-desc">{t('按需启用内置与全局扩展，增强 Agent 能力；移除仅在 Pi^n 中停用，不会卸载原扩展。')}</p>
-    {busy && <p role="status" className="section-desc">{t('正在读取扩展…')}</p>}
+    {refreshing && !catalog && <p role="status" className="section-desc">{t('正在读取扩展…')}</p>}
     {error && <p role="alert" className="settings-language-error">{localizeError(error)}</p>}
     {catalog && <>
       <h5>{t('已启用')}</h5>
       <ul>{list(true)}</ul>
-      {!catalog.extensions.some(extension => extension.enabled) && <p className="section-desc">{t('暂无已启用的扩展')}</p>}
+      {!extensions.some(extension => extension.enabled) && <p className="section-desc">{t('暂无已启用的扩展')}</p>}
       <h5>{t('待选扩展')}</h5>
       <ul>{list(false)}</ul>
-      {!catalog.extensions.some(extension => !extension.enabled) && <p className="section-desc">{t('暂无待选扩展')}</p>}
+      {!extensions.some(extension => !extension.enabled) && <p className="section-desc">{t('暂无待选扩展')}</p>}
     </>}
     <AnimatePresence>
       {pendingWebSearch !== null && (
         <KeenablePublicDialog
           key="keenable-public-dialog"
           open={true}
-          busy={busy || disabled}
+          busy={disabled}
           onCancel={() => setPendingWebSearch(null)}
           onEnableOnly={() => confirmWebSearchEnable(false)}
           onUsePublic={() => confirmWebSearchEnable(true)}

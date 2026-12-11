@@ -1,14 +1,16 @@
-import React, { useState } from "react";
+import React, { useId, useMemo, useState } from "react";
 import { AlertTriangle, ArrowLeft, Check } from "lucide-react";
 import { t } from "../../i18n";
 import type { ManualNodeConfirmation, ManualNodeRequest, Snapshot } from "../../types";
 import type { ConfirmModalState } from "../modals/ConfirmModal";
 
-function dependencyDescendants(state: Snapshot, target: string): Set<string> {
+type Field = "id" | "task" | "from" | "to";
+
+function dependencyDescendants(edges: Snapshot["graph"]["edges"], target: string): Set<string> {
   const names = new Set([target]);
   const queue = [target];
   for (let i = 0; i < queue.length; i++) {
-    for (const edge of state.graph.edges) {
+    for (const edge of edges) {
       if (!edge.feedback && edge.from === queue[i] && !names.has(edge.to)) {
         names.add(edge.to);
         queue.push(edge.to);
@@ -21,16 +23,17 @@ function dependencyDescendants(state: Snapshot, target: string): Set<string> {
 /** Completed results a new outgoing edge can invalidate now or via feedback. */
 export function completedDownstream(state: Snapshot, target: string): ManualNodeConfirmation[] {
   if (!target) return [];
-  return [...dependencyDescendants(state, target)].flatMap(name => {
+  return [...dependencyDescendants(state.graph.edges, target)].flatMap(name => {
     const node = state.nodes[name];
     return node?.status === "completed" ? [{ id: name, revision: node.revision, head: node.head }] : [];
   });
 }
 
-export function CreateNodeForm({ state, feedbackEnabled = state.config?.feedbackEnabled ?? false, busy, onCancel, onSave, onRequestConfirmation }: {
+export function CreateNodeForm({ state, feedbackEnabled = state.config?.feedbackEnabled ?? false, busy, saving = false, onCancel, onSave, onRequestConfirmation }: {
   state: Snapshot;
   feedbackEnabled?: boolean;
   busy: boolean;
+  saving?: boolean;
   onCancel: () => void;
   onSave: (request: ManualNodeRequest) => Promise<boolean>;
   onRequestConfirmation: (config: ConfirmModalState) => void;
@@ -41,34 +44,42 @@ export function CreateNodeForm({ state, feedbackEnabled = state.config?.feedback
   const [to, setTo] = useState("");
   const [feedbackSelected, setFeedback] = useState(false);
   const feedback = feedbackEnabled && feedbackSelected;
-  const [error, setError] = useState("");
+  const feedbackDescendants = useMemo(() => feedback && to ? dependencyDescendants(state.graph.edges, to) : null,
+    [state.graph.edges, feedback, to]);
+  const prefix = useId();
+  const [touched, setTouched] = useState<Partial<Record<Field, boolean>>>({});
+  const cleanId = id.trim();
+  const errors: Partial<Record<Field, string>> = {};
+  if (!cleanId) errors.id = t("请填写节点 ID。");
+  else if (state.graph.nodes.some(node => node.id.toLowerCase() === cleanId.toLowerCase())) {
+    errors.id = t("节点 ID 已存在，请使用其他 ID。");
+  }
+  if (!task.trim()) errors.task = t("请填写节点任务。");
+  if (feedback && !to) errors.to = t("反馈边需要选择目标节点。");
+  else if (!feedback && from && from === to) errors.to = feedbackEnabled
+    ? t("前驱和目标不能是同一个节点；如需让新节点反馈给该节点，请将 feedback 设为 true。")
+    : t("前驱和目标不能是同一个节点。");
+  else if (feedbackDescendants && !feedbackDescendants.has(from)) {
+    errors[from ? 'to' : 'from'] = t("反馈目标必须是前驱节点或其依赖祖先。");
+  }
+  const invalid = (field: Field) => Boolean(touched[field] && errors[field] && !saving);
+  const fieldProps = (field: Field) => ({
+    name: field, onBlur: () => setTouched(prev => ({ ...prev, [field]: true })),
+    'aria-invalid': invalid(field) || undefined,
+    'aria-describedby': invalid(field) ? `${prefix}-${field}` : undefined,
+  });
+  const hint = (field: Field) => invalid(field) &&
+    <p id={`${prefix}-${field}`} className="create-node-error" role="alert">{errors[field]}</p>;
 
-  const submit = (event: React.FormEvent) => {
+  const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const cleanId = id.trim();
-    if (!cleanId || !task.trim()) {
-      setError(t("请填写节点 ID 和任务。"));
+    if (busy || saving) return;
+    const first = Object.keys(errors)[0];
+    if (first) {
+      setTouched({ id: true, task: true, from: true, to: true });
+      (event.currentTarget.elements.namedItem(first) as HTMLElement | null)?.focus();
       return;
     }
-    if (state.graph.nodes.some(node => node.id.toLowerCase() === cleanId.toLowerCase())) {
-      setError(t("节点 ID 已存在，请使用其他 ID。"));
-      return;
-    }
-    if (feedback && !to) {
-      setError(t("反馈边需要选择目标节点。"));
-      return;
-    }
-    if (!feedback && from && to && from === to) {
-      setError(feedbackEnabled
-        ? t("前驱和目标不能是同一个节点；如需让新节点反馈给该节点，请将 feedback 设为 true。")
-        : t("前驱和目标不能是同一个节点。"));
-      return;
-    }
-    if (feedback && (!from || !dependencyDescendants(state, to).has(from))) {
-      setError(t("反馈目标必须是前驱节点或其依赖祖先。"));
-      return;
-    }
-    setError("");
     const completed = completedDownstream(state, to);
     const request: ManualNodeRequest = {
       node: { id: cleanId, task: task.trim() }, from: from || null, to: to || null,
@@ -99,26 +110,30 @@ export function CreateNodeForm({ state, feedbackEnabled = state.config?.feedback
         <ArrowLeft size={16} />
       </button>
     </div>
-    <form className="create-node-form" onSubmit={submit}>
+    <form className="create-node-form" onSubmit={submit} noValidate>
       <p className="create-node-description">{t("添加节点并选择它的前驱和后继；留空表示不连接。")}</p>
       <label className="form-field"><span>{t("标识 (id)")}</span>
-        <input value={id} onChange={event => setId(event.target.value)} autoFocus required disabled={busy} />
+        <input {...fieldProps('id')} value={id} onChange={event => setId(event.target.value)} autoFocus required disabled={busy} />
       </label>
+      {hint('id')}
       <label className="form-field"><span>{t("任务 (task)")}</span>
-        <textarea value={task} onChange={event => setTask(event.target.value)} required disabled={busy} rows={6} />
+        <textarea {...fieldProps('task')} value={task} onChange={event => setTask(event.target.value)} required disabled={busy} rows={6} />
       </label>
+      {hint('task')}
       <label className="form-field"><span>{t("前驱 (from)")}</span>
-        <select value={from} onChange={event => setFrom(event.target.value)} disabled={busy}>
+        <select {...fieldProps('from')} value={from} onChange={event => setFrom(event.target.value)} disabled={busy}>
           <option value="">{t("无")}</option>
           {state.graph.nodes.map(node => <option key={node.id} value={node.id}>{node.id}</option>)}
         </select>
       </label>
+      {hint('from')}
       <label className="form-field"><span>{t("目标 (to)")}</span>
-        <select value={to} onChange={event => setTo(event.target.value)} disabled={busy}>
+        <select {...fieldProps('to')} value={to} onChange={event => setTo(event.target.value)} disabled={busy}>
           <option value="">{t("无")}</option>
           {state.graph.nodes.map(node => <option key={node.id} value={node.id}>{node.id}</option>)}
         </select>
       </label>
+      {hint('to')}
       {feedbackEnabled && <div className="form-field-group">
         <label className="form-field"><span>feedback</span>
           <select value={String(feedback)} onChange={event => setFeedback(event.target.value === "true")} disabled={busy}>
@@ -129,7 +144,6 @@ export function CreateNodeForm({ state, feedbackEnabled = state.config?.feedback
       </div>}
       {from && to && !feedback && state.graph.edges.some(edge => !edge.feedback && edge.from === from && edge.to === to) &&
         <p className="create-node-hint">{t("保存后，新节点将插入这两个节点之间，替换原有的直接依赖边。")}</p>}
-      {error && <p className="create-node-error" role="alert">{error}</p>}
       <div className="create-node-actions">
         <button type="button" className="create-node-cancel-btn" disabled={busy} onClick={onCancel}>{t("取消")}</button>
         <button type="submit" className="primary save-config-btn" disabled={busy}><Check size={14} />{t("保存")}</button>

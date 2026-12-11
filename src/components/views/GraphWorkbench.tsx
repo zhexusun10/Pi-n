@@ -91,7 +91,7 @@ interface GraphWorkbenchProps {
   onCancelFollowUp?: (id: string) => void;
   onControl: (action: string, extra?: Record<string, unknown>) => boolean | void | Promise<boolean | void>;
   onAddManualNode: (runId: string, request: ManualNodeRequest) => Promise<boolean>;
-  onUpdateUnstartedNodeTask: (runId: string, node: string, oldTask: string, task: string, onAccepted?: () => void) => Promise<boolean>;
+  onUpdateUnstartedNodeTask: (runId: string, node: string, oldTask: string, task: string) => Promise<boolean>;
   onOpenEditor: () => void;
   onOpenApproval: () => void;
   onOpenFile: (request: OpenWorkspaceFileRequest) => void;
@@ -175,6 +175,8 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
   const [taskDraft, setTaskDraft] = useState("");
   const [creatingNode, setCreatingNode] = useState(false);
   const creationRunRef = useRef("");
+  const [pendingNode, setPendingNode] = useState<{ runId: string; id: string } | null>(null);
+  const savingNodeId = pendingNode?.runId === state.runId ? pendingNode.id : undefined;
   const [graphMenu, setGraphMenu] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
     creationRunRef.current = "";
@@ -957,19 +959,25 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
         style={showRightPane ? undefined : { width: "100%", maxWidth: "100%" }}
       >
         {creatingNode && routeType === "graph" ? (
-          <CreateNodeForm key={state.runId} state={state} feedbackEnabled={state.config ? (state.config.feedbackEnabled ?? false) : (config.feedbackEnabled ?? false)} busy={locked || isPlanning || publishing || publicationFailed || state.phase === "launching_result"}
+          <CreateNodeForm key={state.runId} state={state} saving={Boolean(savingNodeId)} feedbackEnabled={state.config ? (state.config.feedbackEnabled ?? false) : (config.feedbackEnabled ?? false)} busy={locked || isPlanning || publishing || publicationFailed || state.phase === "launching_result"}
             onCancel={() => { creationRunRef.current = ""; setCreatingNode(false); }}
             onRequestConfirmation={onRequestConfirmation}
             onSave={async (request) => {
               const runId = state.runId;
-              const accepted = await onAddManualNode(runId, request);
-              if (accepted && creationRunRef.current === runId) {
-                creationRunRef.current = "";
-                setCreatingNode(false);
-                setSelectedMergerId("");
-                setSelected(request.node.id);
+              const preview = { runId, id: request.node.id };
+              setPendingNode(preview);
+              try {
+                const accepted = await onAddManualNode(runId, request);
+                if (accepted && creationRunRef.current === runId) {
+                  creationRunRef.current = "";
+                  setCreatingNode(false);
+                  setSelectedMergerId("");
+                  setSelected(request.node.id);
+                }
+                return accepted;
+              } finally {
+                setPendingNode(current => current === preview ? null : current);
               }
-              return accepted;
             }} />
         ) : selectedNode && routeType === "graph" ? (
           <NodeConversationView
@@ -1239,6 +1247,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
           paneRef: graphPaneRef, canvasRef: graphCanvasRef, onOpenEditor,
           canvas: {
             nodes, edges, nodeTypes, edgeTypes, tokens, planning: isPlanning, canvasRef: graphCanvasRef,
+            savingNodeId,
             onSelect: selectGraphNode, onPaneContextMenu: openGraphMenu,
           },
         }}

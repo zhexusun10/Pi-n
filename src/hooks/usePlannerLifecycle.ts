@@ -252,7 +252,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
         timestamp: Date.now(),
         runId: provisionalRunId,
       };
-      setSessionEntries(previous => previous.length > 0 && previous[0].versions
+      setSessionEntries(previous => !editedMessage && previous.length > 0 && previous[0].versions
         ? [{ ...previous[0], text: newMessage.text, images: newMessage.images, files: newMessage.files,
           timestamp: newMessage.timestamp, runId: newMessage.runId }]
         : [newMessage]);
@@ -311,7 +311,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
             startedRunId = event.runId;
             // A new card is already at the top. Reopening a failed turn or
             // replacing an existing message is not a new send.
-            if (!continuePlanningId && !editedMessage) noteRunMessage(event.runId, targetRepo, isContinuing);
+            if (!continuePlanningId && (!isContinuing || !editedMessage)) noteRunMessage(event.runId, targetRepo, isContinuing);
           }
           if (event.type === "complete" && event.snapshot?.runId) startedRunId = event.snapshot.runId;
           if (startedRunId && snapshots.isDeleted(startedRunId)) return;

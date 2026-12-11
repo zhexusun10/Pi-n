@@ -189,18 +189,23 @@ export function EditableUserBubble({
     return parseMessageAttachmentsAndText(text, files, images);
   }, [text, files, images]);
 
-  const previewEnd = useMemo(() => computeUserBubblePreviewEnd(cleanText), [cleanText]);
-  const isCollapsible = previewEnd < cleanText.length;
+  // A branch receipt can replace this row (and its execution). Preview only
+  // in its editor: a poll or a failed resume must never roll back durable turns.
+  const previewingEdit = editing && submitting;
+  const showEditor = editing && !submitting;
+  const readText = previewingEdit ? draft.trim() || t("请查看附图。") : cleanText;
+  const previewEnd = useMemo(() => computeUserBubblePreviewEnd(readText), [readText]);
+  const isCollapsible = previewEnd < readText.length;
 
   useEffect(() => {
     setVisibleChars(null);
   }, [cleanText]);
 
   const effectiveLimit = !isCollapsible
-    ? cleanText.length
+    ? readText.length
     : (visibleChars ?? previewEnd);
-  const isTruncated = effectiveLimit < cleanText.length;
-  const displayedText = isTruncated ? `${cleanText.slice(0, effectiveLimit)}…` : cleanText;
+  const isTruncated = effectiveLimit < readText.length;
+  const displayedText = isTruncated ? `${readText.slice(0, effectiveLimit)}…` : readText;
 
   const staticPreviewImages = useMemo<PreviewImageItem[]>(() =>
     allImages.map((img, idx) => ({
@@ -299,7 +304,7 @@ export function EditableUserBubble({
   const showCopied = copied || copyHold;
 
   useLayoutEffect(() => {
-    if (!editing) {
+    if (!showEditor) {
       editingRef.current = false;
       return;
     }
@@ -317,7 +322,7 @@ export function EditableUserBubble({
       }
     }
     editingRef.current = true;
-  }, [editing, draft]);
+  }, [showEditor, draft]);
 
   const imagesChanged = useMemo(() => {
     if (!editing) return false;
@@ -525,9 +530,9 @@ export function EditableUserBubble({
   };
 
   return (
-    <div className={`chat-user-message-card-wrapper${editing ? " inline-editing" : ""}`}>
+    <div className={`chat-user-message-card-wrapper${showEditor ? " inline-editing" : ""}`}>
       <div className="chat-bubble-body">
-        {editing ? (
+        {previewingEdit ? null : showEditor ? (
           <div className="chat-bubble-actions">
             <button
               type="button"
@@ -598,7 +603,7 @@ export function EditableUserBubble({
           {previewImages.length > 0 && (
             <div className="chat-user-images-preview">
               {previewImages.map((img, idx) => (
-                editing ? (
+                showEditor ? (
                   <div key={editImages[idx]?.id ?? idx} className="chat-user-image-item">
                     <button
                       type="button"
@@ -659,9 +664,9 @@ export function EditableUserBubble({
           {(cleanText || editing) ? (
             <div
               ref={bubbleRef}
-              className={`chat-bubble-user${editing ? " editing" : ""}`}
+              className={`chat-bubble-user${showEditor ? " editing" : ""}`}
             >
-              {editing ? (
+              {showEditor ? (
                 <div className="chat-bubble-edit-grid">
                   <span className="chat-bubble-edit-mirror" aria-hidden="true">
                     {draft ? (draft.endsWith("\n") ? `${draft} ` : draft) : " "}
@@ -716,7 +721,7 @@ export function EditableUserBubble({
               ) : (
                 <>
                   {displayedText}
-                  {isCollapsible ? (
+                  {isCollapsible && !previewingEdit ? (
                     <div className="chat-bubble-user-expand-bar">
                       {isTruncated ? (
                         <button

@@ -91,7 +91,7 @@ export interface NodeConversationViewProps {
   onEditMessageSubmit?: (msg: ChatMessage, newText: string, selectedVersion?: number, editedImages?: ImageAttachment[]) => boolean | void | Promise<boolean | void>;
   onSwitchMessageVersion?: (msg: ChatMessage, versionIndex: number) => void;
   onSendMessage: (val: string, options?: PromptBoxSubmitOptions) => boolean | void | Promise<boolean>;
-  onUpdateUnstartedNodeTask: (runId: string, node: string, oldTask: string, task: string, onAccepted?: () => void) => Promise<boolean>;
+  onUpdateUnstartedNodeTask: (runId: string, node: string, oldTask: string, task: string) => Promise<boolean>;
   onRequestConfirmation: (config: ConfirmModalState) => void;
   setSelected: (node: string) => void;
   setSelectedMergerId: (id: string) => void;
@@ -277,50 +277,21 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
           } : undefined}
           onCancel={() => setEditingTaskNode("")}
           disabled={locked}
-          onSave={(value) => {
+          confirmSave={state.approved && attempts.length > 0 && (selectedState?.status === "running" || attempts.some(a => a.status === "running"))
+            ? commit => onRequestConfirmation({
+              title: t("节点正在执行"),
+              message: t("保存会停止该节点正在执行的进程，并从会话开头以新的任务目标重新运行。"),
+              confirmText: t("停止并修改"), danger: true, onConfirm: commit,
+            }) : undefined}
+          onSave={value => {
             const first = attempts[0];
-            if (!first) {
-              void onUpdateUnstartedNodeTask(state.runId, selectedNode.id, selectedNode.task, value, () => {
-                setEditingTaskNode("");
-              });
-              return;
-            }
-            if (state.approved) {
-              if (first && onEditMessageSubmit) {
-                const submitEdit = () => {
-                  void Promise.resolve(onEditMessageSubmit({
-                    id: `task-${selectedNode.id}`,
-                    role: "user",
-                    text: selectedNode.task,
-                    node: selectedNode.id,
-                    executionId: first.id,
-                    runId: state.runId,
-                  }, value)).then((accepted) => {
-                    if (accepted !== false) setEditingTaskNode("");
-                  });
-                };
-                if (selectedState?.status === "running" || attempts.some((attempt) => attempt.status === "running")) {
-                  onRequestConfirmation({
-                    title: t("节点正在执行"),
-                    message: t("保存会停止该节点正在执行的进程，并从会话开头以新的任务目标重新运行。"),
-                    confirmText: t("停止并修改"),
-                    danger: true,
-                    onConfirm: submitEdit,
-                  });
-                  return;
-                }
-                submitEdit();
-                return;
-              }
-              return;
-            }
-            // An unapproved graph with prior executions must not reset their history.
-            if (onEditMessageSubmit) {
-              void Promise.resolve(onEditMessageSubmit({
-                id: `task-${selectedNode.id}`, role: "user", text: selectedNode.task,
-                node: selectedNode.id, executionId: first.id, runId: state.runId,
-              }, value)).then(accepted => { if (accepted !== false) setEditingTaskNode(""); });
-            }
+            if (!first) return onUpdateUnstartedNodeTask(state.runId, selectedNode.id, selectedNode.task, value);
+            // A node with prior executions must branch, never reset its history.
+            if (!onEditMessageSubmit) return false;
+            return onEditMessageSubmit({
+              id: `task-${selectedNode.id}`, role: "user", text: selectedNode.task,
+              node: selectedNode.id, executionId: first.id, runId: state.runId,
+            }, value);
           }}
         />
 
