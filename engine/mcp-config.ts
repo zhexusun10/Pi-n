@@ -8,7 +8,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export function loadPiNMcpConfig(options: {
-  globalDir: string; agentDir: string; cwd: string; projectTrusted: boolean;
+  globalDir: string; agentDir: string; cwd: string; projectTrusted: boolean; mcpAutoCodemode?: boolean;
 }): LoadedMcpConfig {
   const servers = new Map<string, McpServerEntry>();
   const errors: string[] = [];
@@ -59,6 +59,14 @@ export function loadPiNMcpConfig(options: {
           }
         }
       }
+    }
+  }
+  // Pi already activates Code Mode for one enabled server by default. An
+  // explicit mcp.json policy takes precedence over the Pi^n Settings default.
+  if (autoEnableCodemode === undefined && options.mcpAutoCodemode === false) {
+    autoEnableCodemode = false;
+    for (const entry of servers.values()) {
+      if (entry.config.exposure === undefined) entry.config = { ...entry.config, exposure: 'deferred' };
     }
   }
   return {

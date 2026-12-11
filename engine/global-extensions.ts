@@ -16,6 +16,7 @@ import workspacePolicy, { createWorkspacePolicy } from './prompt-extension.ts';
 export const workspacePolicyName = 'pi-n-workspace-policy';
 export const simpleTimeoutName = 'pi-simple-timeout';
 
+export const mcpAutoCodemodeId = 'pi-n:mcp-auto-codemode';
 const builtins = ['llama.cpp', 'codemode', 'tool-search', 'mcp'];
 export const trimId = 'npm:pi-trim';
 export const bundledTrim = fileURLToPath(new URL('../node_modules/pi-trim/extensions/index.ts', import.meta.url));
@@ -179,6 +180,7 @@ export async function extensionCatalog(directory: string) {
   const webSearchEnabled = getOverride(state, webSearchId) ?? bundledDefault(webSearchId);
   return {
     globalDirectory,
+    mcpAutoCodemode: getOverride(state, mcpAutoCodemodeId) ?? true,
     extensions,
     webSearch: {
       keenablePublic: webSearchEnabled && persisted.webSearch?.keenablePublic !== false && !isKeenableDisabledInDir(directory),
@@ -194,7 +196,7 @@ export async function setExtensionEnabled(
 ) {
   if (id === trimId) throw new Error('Bundled pi-trim is required and cannot be changed');
   const catalog = await extensionCatalog(directory);
-  if (!catalog.extensions.some(extension => extension.id === id)) throw new Error('Unknown Pi extension');
+  if (id !== mcpAutoCodemodeId && !catalog.extensions.some(extension => extension.id === id)) throw new Error('Unknown Pi extension');
   const persisted = readExtensionState(directory);
   persisted.overrides[id] = enabled;
   if (id === webSearchId) {
@@ -337,6 +339,7 @@ export async function executionResources(args: string[], directory: string, role
       extensions.splice(extensions.indexOf('builtin:mcp'), 1);
       extensionFactories.push({ name: 'pi-n-mcp', factory: createMcpExtension({
         loadConfig: ctx => loadPiNMcpConfig({
+          mcpAutoCodemode: getOverride(state, mcpAutoCodemodeId),
           globalDir: globalAgentDir(), agentDir: directory, cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted(),
         }),
       }) });

@@ -9,6 +9,7 @@ import {
   X,
   Copy,
   GitBranch,
+  MessageSquare,
   Languages,
   RefreshCw,
   Wallpaper,
@@ -25,6 +26,7 @@ import { normalizeModelThinkingLevels } from "../../modelConfig";
 import { providerAuth, type ProviderCatalog } from "../../services/providerAuth";
 import { ProviderSettings } from "../ProviderSettings";
 import { RoleModelSettings } from "../RoleModelSettings";
+import { DirectSettings } from "../DirectSettings";
 import { ExtensionSettings } from "../ExtensionSettings";
 import { AutostartSettings } from "../AutostartSettings";
 import { UpdateSettings } from "../UpdateSettings";
@@ -60,6 +62,7 @@ type SettingsSectionId =
   | "provider-settings-title"
   | "role-model-settings-title"
   | "extension-settings-title"
+  | "direct-settings-title"
   | "execution-planning-settings-title"
   | "ui-settings-title"
   | "language-settings-title"
@@ -399,6 +402,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     { id: "provider-settings-title", label: "Provider", icon: <KeyRound size={14} aria-hidden="true" />, group: "workspace" },
     { id: "role-model-settings-title", label: t("模型"), icon: <Terminal size={14} aria-hidden="true" />, group: "workspace" },
     { id: "extension-settings-title", label: t("扩展"), icon: <Puzzle size={14} aria-hidden="true" />, group: "workspace" },
+    { id: "direct-settings-title", label: "Direct", icon: <MessageSquare size={14} aria-hidden="true" />, group: "workspace" },
     { id: "execution-planning-settings-title", label: "Compile", icon: <GitBranch size={14} aria-hidden="true" />, group: "workspace" },
     { id: "ui-settings-title", label: t("外观"), icon: <Wallpaper size={14} aria-hidden="true" />, group: "system" },
     { id: "language-settings-title", label: t("语言"), icon: <Languages size={14} aria-hidden="true" />, group: "system" },
@@ -501,6 +505,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
             </section>
 
             <ExtensionSettings disabled={saving} />
+            <DirectSettings disabled={saving} />
 
             <section className="settings-card" aria-labelledby="execution-planning-settings-title">
               <div className="settings-card-title">
