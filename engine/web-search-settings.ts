@@ -29,31 +29,30 @@ export async function webSearchSettings(directory: string, change?: Record<strin
       ok = unchanged || raw.writeProviderPreferences({ ...base, apis });
     } else if (action === 'save_key' && known(provider) && typeof value === 'string' && local.isValidApiKey(value.trim())) {
       ok = await local.saveApiKey(provider, value);
+      if (ok && base.apis?.[provider] === false) {
+        // Return to upstream's key-driven default, even for a previously
+        // disabled service. Removing a private key must not grant public access.
+        const apis = { ...base.apis };
+        delete apis[provider];
+        if (provider === 'keenable') apis.keenableKeyRequired = true;
+        if (!raw.writeProviderPreferences({ ...base, apis })) {
+          throw new Error('Key saved, but the provider could not be enabled. Check settings permissions and retry.');
+        }
+      }
     } else if (action === 'remove_key' && known(provider)) {
       ok = await local.removeApiKey(provider);
-    } else {
-      const apis = { ...base.apis };
-      if (action === 'enabled' && known(provider) && typeof value === 'boolean') {
-        if (provider === 'keenable' && !config.dedicatedState(provider, apis).hasKey) {
-          throw new Error('Use the public endpoint setting for keyless Keenable');
-        }
-        if (provider === 'keenable' && value) {
-          // Re-enable keyed access without granting anonymous access.
-          delete apis.keenable;
-        } else apis[provider] = value;
-      } else if (action === 'preferred_provider') {
-        const available = config.configuredDedicatedProviders(preferences.readProviderPreferences().apis);
-        if (config.lockedDedicatedProvider(available)) throw new Error('Search routes are locked');
-        if (value !== null && (!known(value) || !available.includes(value))) {
-          throw new Error('Provider unavailable for this operation');
-        }
-        // Pi stores two preferences. Write them together so the single UI
-        // choice cannot leave a stale fetch override for a search-only API.
-        base.search = value ?? undefined;
-        base.fetch = value && config.DEDICATED_INFO[value].fetch ? value : undefined;
-      } else throw new Error('Invalid web search setting');
-      ok = raw.writeProviderPreferences({ ...base, apis });
-    }
+    } else if (action === 'preferred_provider') {
+      const available = config.configuredDedicatedProviders(preferences.readProviderPreferences().apis);
+      if (config.lockedDedicatedProvider(available)) throw new Error('Search routes are locked');
+      if (value !== null && (!known(value) || !available.includes(value))) {
+        throw new Error('Provider unavailable for this operation');
+      }
+      // Pi stores two preferences. Write them together so the single UI
+      // choice cannot leave a stale fetch override for a search-only API.
+      base.search = value ?? undefined;
+      base.fetch = value && config.DEDICATED_INFO[value].fetch ? value : undefined;
+      ok = raw.writeProviderPreferences(base);
+    } else throw new Error('Invalid web search setting');
     if (!ok) throw new Error('Could not save web search settings');
   }
 

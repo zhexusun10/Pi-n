@@ -278,6 +278,18 @@ const RUNTIME_SCRIPTS = [
   'prepare-native-runtime.mjs',
 ];
 
+export function stageDesktopEngine(sourceRoot, stagedRuntime) {
+  const excludedEngineDirs = new Set([
+    resolve(sourceRoot, 'engine', 'pi-dependencies', 'node_modules'),
+    resolve(sourceRoot, 'engine', 'model-data-local'),
+  ]);
+  cpSync(join(sourceRoot, 'engine'), join(stagedRuntime, 'engine'), {
+    recursive: true,
+    dereference: true,
+    filter: candidate => !excludedEngineDirs.has(resolve(candidate)),
+  });
+}
+
 /**
  * Stage a lean, production-only Pi runtime for desktop bundles:
  * - Omits `.git/`, `apps/`, non-core packages, `dist/`, `test/`, `docs/`, `examples/`
@@ -708,15 +720,7 @@ export async function stageDesktopResources({
       filter: () => true,
     };
 
-    const excludedEngineDirs = new Set([
-      resolve(root, 'engine', 'pi-dependencies', 'node_modules'),
-      resolve(root, 'engine', 'model-data-local'),
-    ]);
-    cpSync(join(root, 'engine'), join(stagedRuntime, 'engine'), {
-      recursive: true,
-      dereference: true,
-      filter: candidate => !excludedEngineDirs.has(resolve(candidate)),
-    });
+    stageDesktopEngine(root, stagedRuntime);
 
     for (const name of bundledExtensionNames) {
       const destExt = join(stagedRuntime, 'node_modules', name);

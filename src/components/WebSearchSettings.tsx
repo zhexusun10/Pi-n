@@ -91,12 +91,10 @@ export function SearchSettingsDialog({ onClose, extensionEnabled }: { onClose: (
               : selected === 'perplexity' ? t('Perplexity 仅支持搜索，网页抓取将自动选择可用服务。')
               : t('搜索和抓取共用此偏好。选择「自动」会按可用服务路由。')}</p>
           </section>
-          <section><h4>{t('独立搜索服务')}</h4><p>{t('Key 以受限文件权限保存在本机。Parallel 和 Octen 启用后独占两种操作，Parallel 优先。')}</p>
+          <section><h4>{t('独立搜索服务')}</h4><p>{t('保存 Key 即启用服务。Parallel 和 Octen 会独占搜索和抓取，Parallel 优先。')}</p>
             <ul className="web-search-providers">{settings.providers.map(p => <li key={p.id} data-provider={p.id}>
               <div className="web-search-provider"><div><strong>{p.name}</strong>
-                <small>{keySource(p.source)} · {p.fetch ? t('搜索与抓取') : t('仅搜索')}</small></div>
-                {p.source && <label className="web-search-enable"><input type="checkbox" aria-label={t('启用 {0}', p.name)} checked={pending?.action === 'enabled' && pending.provider === p.id ? pending.value === true : p.enabled}
-                  onChange={e => void save({ action: 'enabled', provider: p.id, value: e.target.checked })}/>{t('启用')}</label>}
+                <small>{keySource(p.source)} · {p.fetch ? t('搜索与抓取') : t('仅搜索')}{p.source && !p.enabled && ' · ' + t('已停用')}</small></div>
                 <button type="button" className="secondary" onClick={() => edit(p.id)}>{p.source === 'local' ? t('替换 Key') : t('填写 Key')}</button>
                 {p.source === 'local' && <button type="button" className="secondary" onClick={() => { edit(null); setRemoving(p.id); }}>{t('移除')}</button>}
               </div>

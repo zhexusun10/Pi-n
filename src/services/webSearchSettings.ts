@@ -19,7 +19,6 @@ export interface WebSearchSettings {
 }
 export type SearchChange =
   | { action: 'public'; value: boolean }
-  | { action: 'enabled'; provider: SearchProviderId; value: boolean }
   | { action: 'save_key'; provider: SearchProviderId; value: string }
   | { action: 'remove_key'; provider: SearchProviderId }
   | { action: 'preferred_provider'; value: SearchProviderId | null };

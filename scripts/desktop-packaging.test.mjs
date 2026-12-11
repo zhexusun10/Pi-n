@@ -39,6 +39,7 @@ import {
   pruneNodeModulesBloat,
   resolveDesktopTarget,
   sha256File,
+  stageDesktopEngine,
   stageLeanPiRuntime,
 } from './desktop-stage.mjs';
 import { BUNDLED_PI_MANIFEST_FILE, lock as piBaselineLock, verifyBaseline } from './pi-baseline.mjs';
@@ -631,21 +632,7 @@ test('stageLeanPiRuntime omits .git, devDependencies, dist/test/docs/apps, and w
   const target = resolveDesktopTarget(null);
   stageLeanPiRuntime({ sourceRoot: root, destinationPiDir: destPi, target, baseline: piBaselineLock });
 
-  // Copy engine/model-data and engine/pi-dependencies manifests into outRoot so verifyBaseline/verifyPiDependencies run against outRoot.
-  mkdirSync(join(outRoot, 'engine', 'model-data'), { recursive: true });
-  for (const name of Object.keys(piBaselineLock.modelData)) {
-    writeFileSync(
-      join(outRoot, 'engine', 'model-data', name),
-      readFileSync(join(root, 'engine', 'model-data', name)),
-    );
-  }
-  mkdirSync(join(outRoot, 'engine', 'pi-dependencies'), { recursive: true });
-  for (const name of ['package.json', 'package-lock.json']) {
-    writeFileSync(
-      join(outRoot, 'engine', 'pi-dependencies', name),
-      readFileSync(join(root, 'engine', 'pi-dependencies', name)),
-    );
-  }
+  stageDesktopEngine(root, outRoot);
 
   assert.throws(() => lstatSync(join(destPi, '.git')));
   assert.throws(() => lstatSync(join(destPi, 'apps')));
@@ -683,7 +670,6 @@ test('stageLeanPiRuntime omits .git, devDependencies, dist/test/docs/apps, and w
   ]) {
     cpSync(join(root, 'scripts', script), join(outRoot, 'scripts', script));
   }
-  cpSync(join(root, 'engine', 'pi-lock.json'), join(outRoot, 'engine', 'pi-lock.json'));
   for (const ext of ['pi-trim', 'pi-continuity', 'pi-simple-timeout', 'pi-better-web-search']) {
     cpSync(join(root, 'node_modules', ext), join(outRoot, 'node_modules', ext), { recursive: true });
   }

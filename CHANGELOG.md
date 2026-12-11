@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Web Search settings now manage retrieval API keys with one preferred provider for search and fetch. The Keenable row includes its public endpoint opt-in, disabled on new installations.
+- Web Search settings now automatically enable a retrieval service when its API key is saved and use one preferred provider for search and fetch. The Keenable row includes its public endpoint opt-in, disabled on new installations.
 
 - The new **Harness** section in Settings includes **Automatically enable Code Mode for MCP**, on by default for a single enabled MCP server. Turn it off to use tool search for servers with default exposure in new sessions. Explicit `mcp.json` settings take precedence.
 

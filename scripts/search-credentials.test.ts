@@ -87,23 +87,23 @@ test('Settings changes affect runtime routing, expose only key sources and prese
   settings = await configure({ action: 'public', value: true });
   assert.ok(settings.publicAllowed);
   assert.equal(row(settings, 'keenable').available, false);
-  settings = await configure({ action: 'enabled', provider: 'exa', value: false });
+  delete process.env.EXA_API_KEY;
+  settings = await configure();
   assert.ok(row(settings, 'keenable').public);
   settings = await configure({ action: 'preferred_provider', value: 'keenable' });
   assert.equal(settings.search, 'keenable');
   assert.equal(settings.fetch, 'keenable');
-  await configure({ action: 'save_key', provider: 'perplexity', value: 'fake-search-only' });
-  await configure({ action: 'enabled', provider: 'perplexity', value: true });
+  settings = await configure({ action: 'save_key', provider: 'perplexity', value: 'fake-search-only' });
+  assert.ok(row(settings, 'perplexity').available, 'saving a key re-enables a previously disabled API');
   await assert.rejects(configure({ action: 'preferred_provider', value: 'exa' }), /unavailable/);
   settings = await configure({ action: 'preferred_provider', value: 'perplexity' });
   assert.equal(settings.search, 'perplexity');
   assert.equal(settings.fetch, null, 'a search-only selection clears the previous fetch preference');
   await configure({ action: 'save_key', provider: 'octen', value: 'fake-octen' });
-  await configure({ action: 'save_key', provider: 'parallel', value: 'fake-parallel' });
-  settings = await configure({ action: 'enabled', provider: 'parallel', value: true });
+  settings = await configure({ action: 'save_key', provider: 'parallel', value: 'fake-parallel' });
   assert.equal(settings.locked, 'parallel');
   await assert.rejects(configure({ action: 'preferred_provider', value: null }), /locked/);
-  assert.equal((await configure({ action: 'enabled', provider: 'parallel', value: false })).locked, 'octen');
+  assert.equal((await configure({ action: 'remove_key', provider: 'parallel' })).locked, 'octen');
   settings = await configure({ action: 'remove_key', provider: 'octen' });
   assert.equal(settings.locked, null);
   assert.equal(settings.search, 'perplexity');
@@ -112,7 +112,11 @@ test('Settings changes affect runtime routing, expose only key sources and prese
   assert.equal(settings.search, null);
   assert.equal(settings.fetch, null);
 
-  await configure({ action: 'public', value: false });
+  // A CLI disable overrides the old public opt-in. Saving a private key
+  // re-enables keyed access without reviving anonymous access after removal.
+  const path = join(own, 'settings.json');
+  const previous = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...previous, apis: { ...previous.apis, keenable: false } }));
   await configure({ action: 'save_key', provider: 'keenable', value: 'fake-private-keenable' });
   assert.ok(row(await configure(), 'keenable').available);
   settings = await configure({ action: 'remove_key', provider: 'keenable' });
