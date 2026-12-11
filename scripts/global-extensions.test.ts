@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, continuityId, simpleTimeoutId, simpleTimeoutName, extensionCatalog, executionResources, setExtensionEnabled, trimId, webSearchId, webSearchExtension, workspacePolicyName } from '../engine/global-extensions.ts';
+import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, continuityId, simpleTimeoutId, simpleTimeoutName, extensionCatalog, executionResources, setExtensionEnabled, mcpAutoCodemodeId, trimId, webSearchId, webSearchExtension, workspacePolicyName } from '../engine/global-extensions.ts';
 import workspacePolicy from '../engine/prompt-extension.ts';
 import { loadPiNMcpConfig } from '../engine/mcp-config.ts';
 import { DefaultPackageManager, loadMcpConfig } from '../engine/pi-compat.ts';
@@ -692,6 +692,33 @@ test('Pi 1.0.1 project MCP overrides apply to external globals without moving cr
     assert.equal(readFileSync(globalFile, 'utf8'), JSON.stringify(globalConfig));
     assert.equal(readFileSync(projectFile, 'utf8'), JSON.stringify(projectConfig));
     assert.equal(existsSync(join(f.own, 'mcp.json')), false, 'global credentials must not be copied into Pi^n config');
+  } finally { f.close(); }
+});
+
+test('MCP Code Mode defaults on for one server and Settings can select tool search', async () => {
+  const f = fixture();
+  try {
+    const options = { globalDir: f.global, agentDir: f.own, cwd: f.workspace, projectTrusted: false };
+    const configFile = join(f.global, 'mcp.json');
+    const server = { command: 'docs', toolExposure: { secret: 'hidden' } };
+    const config = JSON.stringify({ mcpServers: { docs: server } });
+    writeFileSync(configFile, config);
+    const read = async () => loadPiNMcpConfig({ ...options, mcpAutoCodemode: (await extensionCatalog(f.own)).mcpAutoCodemode });
+    assert.equal((await extensionCatalog(f.own)).mcpAutoCodemode, true);
+    assert.deepEqual((await read()).servers[0].config, server, 'Pi activates codemode for default exposure');
+    await setExtensionEnabled(f.own, mcpAutoCodemodeId, false);
+    const off = await read();
+    assert.equal(off.autoEnableCodemode, false);
+    assert.deepEqual(off.servers[0].config, { ...server, exposure: 'deferred' });
+    assert.equal(readFileSync(configFile, 'utf8'), config);
+    writeFileSync(configFile, JSON.stringify({ mcpServers: { docs: { ...server, exposure: 'direct' } } }));
+    assert.equal((await read()).servers[0].config.exposure, 'direct');
+    writeFileSync(configFile, JSON.stringify({ autoEnableCodemode: true, mcpServers: { docs: server } }));
+    assert.equal((await read()).autoEnableCodemode, true);
+    assert.deepEqual((await read()).servers[0].config, server);
+    await setExtensionEnabled(f.own, mcpAutoCodemodeId, true);
+    writeFileSync(configFile, config);
+    assert.deepEqual((await read()).servers[0].config, server);
   } finally { f.close(); }
 });
 

@@ -1,6 +1,8 @@
 import { ApiRequestError, jsonRequest, type ApiRequestOptions } from './apiClient';
 import { createUuid } from '../lib/uuid';
 
+export const MCP_AUTO_CODEMODE_ID = 'pi-n:mcp-auto-codemode';
+
 export interface PiExtension {
   id: string;
   name: string;
@@ -17,6 +19,7 @@ export interface WebSearchExtensionStatus {
 export interface ExtensionCatalog {
   globalDirectory: string;
   extensions: PiExtension[];
+  mcpAutoCodemode?: boolean;
   webSearch?: WebSearchExtensionStatus;
 }
 function call(operation: string, fields: Record<string, unknown> = {}, options: ApiRequestOptions<ExtensionCatalog> = {}) {
@@ -63,7 +66,8 @@ const remember = (catalog: ExtensionCatalog, settled?: SelectionChange) => {
   cachedCatalog = catalog;
   const changes = new Map(settings.changes);
   for (const [id, change] of changes) {
-    if (change === settled || (change.error && !catalog.extensions.some(row => row.id === id && row.enabled !== change.enabled))) changes.delete(id);
+    const enabled = id === MCP_AUTO_CODEMODE_ID ? catalog.mcpAutoCodemode : catalog.extensions.find(row => row.id === id)?.enabled;
+    if (change === settled || (change.error && (enabled === undefined || enabled === change.enabled))) changes.delete(id);
   }
   publish(changes);
   const fingerprint = JSON.stringify(catalog.extensions.map(({ id, path, enabled }) => [id, path, enabled]));

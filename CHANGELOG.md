@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The new **Direct** section in Settings includes **Automatically enable Code Mode for MCP**, on by default for a single enabled MCP server. Turn it off to use tool search for servers with default exposure in new sessions. Explicit `mcp.json` settings take precedence.
+
 ### Changed
 
 - Disabled the standalone `grep`, `find`, and `ls` tools across Pi^n sessions. Agents can still run shell commands via Bash.
