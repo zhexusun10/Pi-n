@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Settings now includes **Automatically enable Code Mode for MCP**, on by default for a single enabled MCP server. Turn it off to use tool search for servers with default exposure in new sessions. Explicit `mcp.json` settings take precedence.
+
 ## [2.3.0] - 2026-12-11
 
 ### Added
