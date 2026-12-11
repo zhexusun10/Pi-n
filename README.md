@@ -4,7 +4,7 @@
 
 <p align="center">
   A local-first AI coding workbench powered by <a href="https://github.com/earendil-works/pi">Pi</a>.<br>
-  Cut 16X Harness Tax out of the box—code fast with one Pi, or compile into many running in parallel.
+  Start with a lean context. Code with one Pi, or compile a task into many running in parallel.
 </p>
 
 <p align="center">
@@ -36,19 +36,19 @@
 
 **We love [Pi](https://github.com/earendil-works/pi).** Compared to bloated coding harnesses, Pi is remarkably token-efficient—no hardcoded few-shots, no baked-in prior bias, giving frontier models maximum room to reason and the broadest generality across real engineering work. To us, Pi is the cleanest, most elegant agent harness runtime built so far.
 
-Just sending a single `"Hi"` on the same repo and the same model shows the difference immediately—**~16× less system-prompt overhead (`1.08k` vs. `18k` tokens)**, which translates into **2–4× lower end-to-end cost** across real multi-turn engineering sessions:
+We sent `Hi` in a fresh Direct session in the Pi<sup>n</sup> repo using GPT-6 Luna with reasoning set to `max`. After the reply, Pi<sup>n</sup> showed **1.17k tokens of context**, about one fifteenth of the **18k** shown in the earlier Codex capture for the same prompt, repo, and model. These are context readings after one turn, not a measure of multi-turn cost.
 
 <table>
   <thead>
     <tr>
       <th align="center">Codex — <code>18k tokens</code> (7% context used)</th>
-      <th align="center">Pi<sup>n</sup> — <code>1.08k tokens</code> (0% context used)</th>
+      <th align="center">Pi<sup>n</sup> — <code>1.17k tokens</code> (rounded to 0% of context)</th>
     </tr>
   </thead>
   <tbody>
     <tr>
-      <td width="50%"><img src="assets/token-usage-codex.png" width="100%" alt="Codex spending 18k tokens (7% of context window) just to reply to Hi"></td>
-      <td width="50%"><img src="assets/token-usage-pi-n.png" width="100%" alt="Pi^n spending only 1.08k tokens (0% of context window) to reply to Hi on the same repo and model"></td>
+      <td width="50%"><img src="assets/token-usage-codex.png" width="100%" alt="Codex showing 18k tokens of context (7%) after replying to Hi"></td>
+      <td width="50%"><img src="assets/token-usage-pi-n.png" width="100%" alt="Pi^n session details after replying to Hi: GPT-6 Luna, max reasoning, 1.17k of 272k context tokens (rounded to 0%)"></td>
     </tr>
   </tbody>
 </table>

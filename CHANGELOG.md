@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refreshed the English and Chinese README workbench screenshots. A fresh GPT-6 Luna (`max`) Direct session shows 1.17k of 272k context tokens after replying to `Hi`; the Codex screenshot remains the earlier baseline.
+
 ## [2.3.0] - 2026-12-11
 
 ### Added

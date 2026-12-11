@@ -4,7 +4,7 @@
 
 <p align="center">
   基于 <a href="https://github.com/earendil-works/pi">Pi</a> 打造的本地桌面端 AI 编程工作台。<br>
-  省下 16X Harness Tax，开箱即用；从单 Pi 轻快编码，无缝扩展到多 Pi 并行交付。
+  以精简的上下文起步：用一个 Pi 编码，也可把任务编译成多个 Pi 并行执行。
 </p>
 
 <p align="center">
@@ -36,19 +36,19 @@
 
 **我们非常喜欢 [Pi](https://github.com/earendil-works/pi)。** 相比市面上堆满系统提示词的编程 Harness，Pi 极度省 Token——不硬编码 few-shot，不引入先验偏置（prior bias），把最大的施展空间留给最强的模型，换来最好的通用性（generality）。在我们看来，Pi 是迄今为止最优雅、最出色的 Agent Harness Runtime。
 
-在同一仓库、同一模型下只发送一句 `"Hi"`，差距就一目了然——**系统提示词占用相差约 16×（`1.08k` vs. `18k` tokens）**，在真实多轮开发任务中可带来 **2–4× 的端到端成本优势**：
+在 Pi<sup>n</sup> 仓库新建 Direct 会话，选择 GPT-6 Luna、推理级别 `max`，只发送一句 `Hi`。回复后，Pi<sup>n</sup> 显示**上下文占用为 1.17k tokens**，约为此前 Codex 截图中 **18k** 的十五分之一。两次使用相同的提示、仓库和模型；这里比较的是单轮回复后的上下文占用，不是多轮任务的成本。
 
 <table>
   <thead>
     <tr>
       <th align="center">Codex — <code>18k tokens</code>（已占 7% 上下文）</th>
-      <th align="center">Pi<sup>n</sup> — <code>1.08k tokens</code>（占 0% 上下文）</th>
+      <th align="center">Pi<sup>n</sup> — <code>1.17k tokens</code>（上下文占比取整为 0%）</th>
     </tr>
   </thead>
   <tbody>
     <tr>
-      <td width="50%"><img src="assets/token-usage-codex.png" width="100%" alt="Codex 仅回复一句 Hi 即消耗 18k tokens（占用 7% 上下文窗口）"></td>
-      <td width="50%"><img src="assets/token-usage-pi-n.png" width="100%" alt="Pi^n 在同一仓库与同一模型下回复 Hi 仅消耗 1.08k tokens（0% 上下文占用）"></td>
+      <td width="50%"><img src="assets/token-usage-codex.png" width="100%" alt="Codex 回复 Hi 后显示上下文占用 18k tokens（7%）"></td>
+      <td width="50%"><img src="assets/token-usage-pi-n-zh.png" width="100%" alt="Pi^n 回复 Hi 后的会话信息：GPT-6 Luna，推理级别 max，上下文占用 1.17k / 272k tokens（取整为 0%）"></td>
     </tr>
   </tbody>
 </table>
