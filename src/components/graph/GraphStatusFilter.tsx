@@ -6,7 +6,7 @@ import type { GraphFilter } from "../../lib/graphInspection";
 const statuses: Array<{ value: GraphFilter; label: string }> = [
   { value: "all", label: t("全部状态") },
   { value: "running", label: t("执行中") },
-  { value: "awaiting_approval", label: t("等待审批") },
+  { value: "waiting", label: t("等待中") },
   { value: "failed", label: t("失败") },
   { value: "completed", label: t("已完成") },
 ];

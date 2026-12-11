@@ -402,3 +402,18 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --title "Pi^n $RELEASE_TAG" --notes-file release-notes.md "${prerelease[@]}" release-assets/*
           fi
+      - name: Publish if the stable tag explicitly opts in
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          # Checkout can peel the tag to the triggering commit; fetch the actual tag object.
+          tag_ref=refs/release-intent/current
+          git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG:$tag_ref"
+          [[ "$(git rev-parse "$tag_ref^{commit}")" == "$(git rev-parse HEAD)" ]] || { echo 'Release tag moved during the build'; exit 1; }
+          [[ "$(git cat-file -t "$tag_ref")" == tag ]] || exit 0
+          [[ "$(git for-each-ref --format='%(contents:subject)' "$tag_ref")" == 'Publish-Release: true' ]] || exit 0
+          test -s release-assets/latest.json || { echo 'Refusing to publish without a verified desktop updater manifest'; exit 1; }
+          gh release edit "$RELEASE_TAG" --draft=false --latest

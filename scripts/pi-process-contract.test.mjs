@@ -333,6 +333,8 @@ test('pi-trim transforms actual provider requests for every role without removin
       else {
         assert.ok(system.includes('You are a coding assistant.'), `${role}: trim Pi identity; provider roles=${body.messages.map(message => message.role)}\n${system}`);
         assert.ok(!system.includes(identity), `${role}: no Pi identity in provider system prompt`);
+        assert.ok(!system.includes('Help users inspect files, run commands, and modify code.'), `${role}: aggressive mode strips Pi helper sentence`);
+        assert.match(system, /<model>[^]*?pi-trim-audit[^]*?<\/model>/, `${role}: retain Pi model identity`);
         assert.ok(!system.includes('Pi documentation (read only'), `${role}: no Pi docs in provider system prompt`);
         assert.ok(!system.includes('<tools>') && !system.includes('Additional tools may be available.'), `${role}: default aggressive mode strips <tools> summary`);
         assert.ok(system.includes('<rules>'), `${role}: retain rule section`);
@@ -381,6 +383,7 @@ test('pi-trim transforms actual provider requests for every role without removin
     });
     const toggledBody = requests.at(-1);
     const toggledSystem = toggledBody.messages.filter(message => message.role === 'system').map(message => text(message.content)).join('\n');
+    assert.ok(toggledSystem.includes('Help users inspect files, run commands, and modify code.'), 'default mode restores Pi helper sentence');
     assert.ok(toggledSystem.includes('<tools>') && toggledSystem.includes('Additional tools may be available.'), 'default mode restores <tools> section');
 
     // Verify a brand-new Pi^n Pi session honors the persisted pi-trim.json choice instead of overriding it back to aggressive.
@@ -778,7 +781,17 @@ test('Provider/Auth IPC returns a catalog after input EOF without exposing crede
       PI_N_ISOLATED_PI_MODELS: '1',
       PI_OFFLINE: '1',
     };
-    const output = execFileSync(process.execPath, ['--import', resolverUrl, join(root, 'engine/provider-host.ts')], {
+    // Reject expensive session/UI imports at runtime, including transitive
+    // imports that a source-level assertion on provider-host.ts would miss.
+    const requireModelsOnly = `data:text/javascript,${encodeURIComponent(`
+      import { registerHooks } from 'node:module';
+      const forbidden = /\\/coding-agent\\/src\\/(?:index\\.ts|core\\/(?:agent-session|settings-manager)\\.ts|modes\\/)/;
+      registerHooks({ load(url, context, nextLoad) {
+        if (forbidden.test(url)) throw new Error('Unexpected Provider/Auth catalog dependency: ' + url);
+        return nextLoad(url, context);
+      }});
+    `)}`;
+    const output = execFileSync(process.execPath, ['--import', resolverUrl, '--import', requireModelsOnly, join(root, 'engine/provider-host.ts')], {
       cwd: root,
       encoding: 'utf8',
       timeout: 45000,

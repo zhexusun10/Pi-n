@@ -142,6 +142,7 @@ test('Tauri v2 capability grants least-privilege backend_url, autostart, updater
     'allow-open-external-url',
     'allow-desktop-folder-picker',
     'allow-desktop-image',
+    'allow-conversation-export',
     'allow-desktop-notification',
     'allow-desktop-terminal',
     'core:app:allow-version',

@@ -590,6 +590,7 @@ fn planner_conversation_stop_does_not_pause_running_nodes_and_restart_offers_con
         stopped.execution_stop_requests.is_empty(),
         "node agents keep running"
     );
+    assert_eq!(stopped.nodes.len(), 2);
     assert!(stopped.nodes.values().all(|node| node.status == "running"));
     assert!(
         service.planning.load(Ordering::SeqCst),
@@ -608,6 +609,7 @@ fn planner_conversation_stop_does_not_pause_running_nodes_and_restart_offers_con
         reopened.state.can_resume(),
         "restart keeps Continue available"
     );
+    assert_eq!(reopened.state.nodes.len(), 2);
     assert!(reopened
         .state
         .nodes

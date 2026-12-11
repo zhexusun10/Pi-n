@@ -158,7 +158,7 @@ async function resolveDesktopPayload(target: ImageActionTarget): Promise<{
   return { dataBase64, filename, blob };
 }
 
-function triggerBrowserDownload(blob: Blob, filename: string): void {
+export function triggerBrowserDownload(blob: Blob, filename: string): void {
   if (typeof document === "undefined" || typeof URL === "undefined") return;
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");

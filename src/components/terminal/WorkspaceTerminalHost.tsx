@@ -1,8 +1,9 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { RotateCw, TerminalSquare } from "lucide-react";
+import { Plus, RotateCw, TerminalSquare } from "lucide-react";
 import { Terminal } from "../ui/terminal";
+import { TerminalSessionSidebar } from "./TerminalSessionSidebar";
 import { t } from "../../i18n";
-import type { WorkspaceTerminalEntry } from "../../hooks/useWorkspaceTerminals";
+import { selectedTerminal, type WorkspaceTerminalDock, type WorkspaceTerminalEntry } from "../../hooks/useWorkspaceTerminals";
 import "./workspace-terminal.css";
 
 const LazyXtermSurface = lazy(() => import("./XtermSurface"));
@@ -14,32 +15,26 @@ const CLOSE_MAXIMIZED_DURATION_MS = 200;
 const RESIZE_MODE_DURATION_MS = 240;
 
 interface WorkspaceTerminalHostProps {
-  entries: WorkspaceTerminalEntry[];
+  docks: WorkspaceTerminalDock[];
+  onCreate: (splitFrom?: WorkspaceTerminalEntry) => void;
+  onSelect: (entry: WorkspaceTerminalEntry) => void;
   activeWorkspaceKey: string;
   onMinimize: (key: string) => void;
   onToggleMaximize: (key: string) => void;
-  onClose: (key: string) => void;
-  onFinishClose: (key: string, instanceId: number) => void;
-  onRestart: (key: string) => void;
+  onClose: (entry: WorkspaceTerminalEntry) => void;
+  onFinishClose: (entry: WorkspaceTerminalEntry) => void;
+  onRestart: (entry: WorkspaceTerminalEntry) => void;
   onSetHeight: (key: string, height: number) => void;
-  onWriteInput: (key: string, data: string) => void;
-  onResize: (key: string, cols: number, rows: number) => void;
+  onWriteInput: (entry: WorkspaceTerminalEntry, data: string) => void;
+  onResize: (entry: WorkspaceTerminalEntry, cols: number, rows: number) => void;
   attachOutputListener: (instanceId: number, listener: (chunk: Uint8Array) => void) => () => void;
 }
 
-interface WorkspaceTerminalItemProps {
-  entry: WorkspaceTerminalEntry;
+interface WorkspaceTerminalItemProps extends Omit<WorkspaceTerminalHostProps, "docks" | "activeWorkspaceKey" | "onSetHeight"> {
+  dock: WorkspaceTerminalDock;
   isActiveWorkspace: boolean;
   isResizing: boolean;
   onStartVerticalResize: (key: string, initialHeight: number, event: React.PointerEvent<HTMLDivElement>) => void;
-  onMinimize: (key: string) => void;
-  onToggleMaximize: (key: string) => void;
-  onClose: (key: string) => void;
-  onFinishClose: (key: string, instanceId: number) => void;
-  onRestart: (key: string) => void;
-  onWriteInput: (key: string, data: string) => void;
-  onResize: (key: string, cols: number, rows: number) => void;
-  attachOutputListener: (instanceId: number, listener: (chunk: Uint8Array) => void) => () => void;
 }
 
 function workspaceDisplayName(workspacePath: string): string {
@@ -56,7 +51,9 @@ function prefersReducedMotion(): boolean {
 
 const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
   ({
-    entry,
+    dock,
+    onSelect,
+    onCreate,
     isActiveWorkspace,
     isResizing,
     onStartVerticalResize,
@@ -69,21 +66,23 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
     onResize,
     attachOutputListener,
   }) => {
+    const entry = selectedTerminal(dock);
     const dockRef = useRef<HTMLElement | null>(null);
+    const selectedPanelRef = useRef<HTMLDivElement>(null);
     const cardRef = useRef<HTMLDivElement | null>(null);
     const fitHandleRef = useRef<(() => void) | null>(null);
     const dockAnimRef = useRef<Animation | null>(null);
     const cardAnimRef = useRef<Animation | null>(null);
     const lastCardHeightRef = useRef<number | null>(null);
-    const lastDockHeightRef = useRef<number>(entry.height);
+    const lastDockHeightRef = useRef<number>(dock.height);
     const prevStateRef = useRef<{
       isActiveWorkspace: boolean;
-      mode: WorkspaceTerminalEntry["mode"];
+      mode: WorkspaceTerminalDock["mode"];
       closing: boolean;
     } | null>(null);
 
     const lastVisibleModeRef = useRef<"open" | "maximized">("open");
-    const [minimizeComplete, setMinimizeComplete] = useState(entry.mode === "minimized");
+    const [minimizeComplete, setMinimizeComplete] = useState(dock.mode === "minimized");
     const [animating, setAnimating] = useState(false);
     const [focusNonce, setFocusNonce] = useState(0);
 
@@ -129,8 +128,8 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
 
     useLayoutEffect(() => {
       const prev = prevStateRef.current;
-      prevStateRef.current = { isActiveWorkspace, mode: entry.mode, closing: entry.closing };
-      if (entry.mode !== "minimized") lastVisibleModeRef.current = entry.mode;
+      prevStateRef.current = { isActiveWorkspace, mode: dock.mode, closing: entry.closing };
+      if (dock.mode !== "minimized") lastVisibleModeRef.current = dock.mode;
       const dockEl = dockRef.current;
       const cardEl = cardRef.current;
       // Read the in-flight presentation before cancelling it. Reversing a
@@ -151,21 +150,21 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
 
       if (!isActiveWorkspace || (prev && !prev.isActiveWorkspace) || prefersReducedMotion() ||
           !dockEl || !cardEl || typeof dockEl.animate !== "function") {
-        setMinimizeComplete(entry.mode === "minimized");
-        if (entry.closing) onFinishClose(entry.key, entry.instanceId);
-        else if (isActiveWorkspace && entry.mode !== "minimized") setFocusNonce(n => n + 1);
+        setMinimizeComplete(dock.mode === "minimized");
+        if (entry.closing) onFinishClose(entry);
+        else if (isActiveWorkspace && dock.mode !== "minimized") setFocusNonce(n => n + 1);
         return;
       }
 
-      if (entry.closing || entry.mode === "minimized") {
+      if (entry.closing || dock.mode === "minimized") {
         if (prev?.mode === "minimized" && !wasCollapsing) {
           setMinimizeComplete(true);
-          if (entry.closing) onFinishClose(entry.key, entry.instanceId);
+          if (entry.closing) onFinishClose(entry);
           return;
         }
         setAnimating(true);
-        const maximized = entry.mode === "maximized" ||
-          (entry.mode === "minimized" && lastVisibleModeRef.current === "maximized");
+        const maximized = dock.mode === "maximized" ||
+          (dock.mode === "minimized" && lastVisibleModeRef.current === "maximized");
         let animation: Animation;
         if (maximized) {
           cardEl.style.flex = "0 0 auto";
@@ -197,7 +196,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
         animation.onfinish = () => {
           // Retain the final (hidden) frame until React commits display:none or
           // unmounts the card. Cancelling first briefly restores its full size.
-          if (entry.closing) onFinishClose(entry.key, entry.instanceId);
+          if (entry.closing) onFinishClose(entry);
           else setMinimizeComplete(true);
         };
         return;
@@ -211,7 +210,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
         setFocusNonce(n => n + 1);
       };
 
-      if (entry.mode === "open" && (!prev || prev.mode === "minimized")) {
+      if (dock.mode === "open" && (!prev || prev.mode === "minimized")) {
         if (wasFadingCard) {
           const targetHeight = cardEl.getBoundingClientRect().height;
           dockEl.classList.add("is-restoring-from-max");
@@ -219,7 +218,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
           setAnimating(true);
           dockAnimRef.current = dockEl.animate(
             [{ height: `${wasCollapsing ? fromDockHeight : 0}px`, opacity: fromOpacity },
-             { height: `${entry.height}px`, opacity: 1 }],
+             { height: `${dock.height}px`, opacity: 1 }],
             { duration: OPEN_DURATION_MS, easing: TERMINAL_EASE, fill: "both" },
           );
           const animation = cardEl.animate(
@@ -237,7 +236,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
         setAnimating(true);
         const animation = dockEl.animate(
           [{ height: `${startHeight}px`, marginBottom: wasCollapsing ? (fromDockMargin ?? dockMargin) : "0px", opacity: wasCollapsing ? fromOpacity : 0 },
-           { height: `${entry.height}px`, marginBottom: dockMargin, opacity: 1 }],
+           { height: `${dock.height}px`, marginBottom: dockMargin, opacity: 1 }],
           { duration: OPEN_DURATION_MS, easing: TERMINAL_EASE, fill: "both" },
         );
         dockAnimRef.current = animation;
@@ -245,15 +244,15 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
         return;
       }
 
-      if (prev && entry.mode !== prev.mode) {
+      if (prev && dock.mode !== prev.mode) {
         const toHeight = cardEl.getBoundingClientRect().height;
         if (Math.abs(toHeight - fromCardHeight) > 1) {
-          if (entry.mode === "maximized") {
+          if (dock.mode === "maximized") {
             // Pre-fit once to the settled maximized grid before starting the
             // expand animation so the PTY/ConPTY repaints in parallel with the
             // card expanding instead of showing blank space then snapping after.
             fitHandleRef.current?.();
-          } else if (entry.mode === "open") {
+          } else if (dock.mode === "open") {
             dockEl.classList.add("is-restoring-from-max");
           }
           cardEl.style.flex = "0 0 auto";
@@ -270,37 +269,51 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
       setFocusNonce(n => n + 1);
       // These transitions are driven by mode changes, not output/status updates.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isActiveWorkspace, entry.mode, entry.closing, entry.instanceId]);
+    }, [isActiveWorkspace, dock.mode, entry.closing]);
 
     // Only release a collapse animation after the hidden presentation commits.
     useLayoutEffect(() => {
-      if (entry.mode === "minimized" && minimizeComplete) {
+      if (dock.mode === "minimized" && minimizeComplete) {
         cancelActiveAnimations();
         setAnimating(false);
       }
-    }, [entry.mode, minimizeComplete, cancelActiveAnimations]);
+    }, [dock.mode, minimizeComplete, cancelActiveAnimations]);
 
-    const isVisible = isActiveWorkspace && (entry.mode !== "minimized" || !minimizeComplete);
-    const isMaximized = isActiveWorkspace && (entry.mode === "maximized" ||
-      (entry.mode === "minimized" && lastVisibleModeRef.current === "maximized"));
+    const isVisible = isActiveWorkspace && (dock.mode !== "minimized" || !minimizeComplete);
+    const isMaximized = isActiveWorkspace && (dock.mode === "maximized" ||
+      (dock.mode === "minimized" && lastVisibleModeRef.current === "maximized"));
     const isDocked = isActiveWorkspace && !isMaximized;
-    const isInteractive = isActiveWorkspace && entry.mode !== "minimized" && !entry.closing;
+    const isInteractive = isActiveWorkspace && dock.mode !== "minimized" && !entry.closing;
+    const isSplit = dock.tabs.some(tab => tab !== entry && tab.group === entry.group);
+    useLayoutEffect(() => {
+      const pane = selectedPanelRef.current;
+      const viewport = pane?.parentElement;
+      if (isInteractive && viewport && viewport.scrollWidth > viewport.clientWidth) {
+        pane.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }, [isInteractive, entry.instanceId]);
+    useLayoutEffect(() => {
+      // Don't leave focus on + or Close while waiting for the next shell to mount.
+      if (isInteractive && (entry.status === "starting" || entry.status === "error")) {
+        selectedPanelRef.current?.focus({ preventScroll: true });
+      }
+    }, [isInteractive, entry.instanceId, entry.status]);
     const folderName = workspaceDisplayName(entry.workspacePath);
 
     const handleCloseClick = useCallback(() => {
       captureCurrentDimensions();
-      onClose(entry.key);
-    }, [captureCurrentDimensions, onClose, entry.key]);
+      onClose(entry);
+    }, [captureCurrentDimensions, onClose, entry]);
 
     const handleMinimizeClick = useCallback(() => {
       captureCurrentDimensions();
-      onMinimize(entry.key);
-    }, [captureCurrentDimensions, onMinimize, entry.key]);
+      onMinimize(dock.key);
+    }, [captureCurrentDimensions, onMinimize, dock.key]);
 
     const handleMaximizeClick = useCallback(() => {
       captureCurrentDimensions();
-      onToggleMaximize(entry.key);
-    }, [captureCurrentDimensions, onToggleMaximize, entry.key]);
+      onToggleMaximize(dock.key);
+    }, [captureCurrentDimensions, onToggleMaximize, dock.key]);
 
     return (
       <section
@@ -309,12 +322,12 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
         aria-hidden={!isInteractive || undefined}
         inert={!isInteractive ? true : undefined}
         data-testid={isActiveWorkspace ? "workspace-terminal-dock" : undefined}
-        data-workspace-key={entry.key}
-        data-terminal-mode={entry.mode}
+        data-workspace-key={dock.key}
+        data-terminal-mode={dock.mode}
         data-terminal-status={entry.status}
         data-terminal-closing={entry.closing ? "true" : undefined}
-        className={`workspace-terminal-dock${isMaximized ? " is-maximized" : ""}${isDocked ? " is-docked" : ""}${!isVisible ? " is-hidden" : ""}${isResizing ? " is-resizing" : ""}${entry.closing || entry.mode === "minimized" ? " is-exiting" : ""}`}
-        style={isDocked ? { height: `${entry.height}px` } : undefined}
+        className={`workspace-terminal-dock${isMaximized ? " is-maximized" : ""}${isDocked ? " is-docked" : ""}${!isVisible ? " is-hidden" : ""}${isResizing ? " is-resizing" : ""}${entry.closing || dock.mode === "minimized" ? " is-exiting" : ""}`}
+        style={isDocked ? { height: `${dock.height}px` } : undefined}
       >
         {isDocked && (
           <div
@@ -322,7 +335,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
             role="separator"
             aria-orientation="horizontal"
             aria-label={t("调整终端高度")}
-            onPointerDown={(event) => onStartVerticalResize(entry.key, entry.height, event)}
+            onPointerDown={(event) => onStartVerticalResize(dock.key, dock.height, event)}
           >
             <span className="workspace-terminal-resizer-pill" aria-hidden="true" />
           </div>
@@ -338,14 +351,14 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
           onClose={handleCloseClick}
           onMinimize={handleMinimizeClick}
           onMaximize={handleMaximizeClick}
-          isMaximized={entry.mode === "maximized"}
+          isMaximized={dock.mode === "maximized"}
           closeLabel={t("关闭终端")}
           minimizeLabel={t("最小化终端")}
-          maximizeLabel={entry.mode === "maximized" ? t("还原终端大小") : t("放大终端")}
+          maximizeLabel={dock.mode === "maximized" ? t("还原终端大小") : t("放大终端")}
           headerContent={
             <div
               className="workspace-terminal-header-meta"
-              onDoubleClick={handleMaximizeClick}
+              onDoubleClick={event => { if (!(event.target as HTMLElement).closest("button")) handleMaximizeClick(); }}
             >
               <div className="workspace-terminal-title-group" title={entry.workspacePath}>
                 <TerminalSquare size={13} className="workspace-terminal-title-icon" aria-hidden="true" />
@@ -371,7 +384,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
                     className="workspace-terminal-restart-btn"
                     onClick={(event) => {
                       event.stopPropagation();
-                      onRestart(entry.key);
+                      onRestart(entry);
                     }}
                     aria-label={t("重启终端")}
                   >
@@ -379,37 +392,50 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
                     <span>{t("重启")}</span>
                   </button>
                 )}
+                <button type="button" className="workspace-terminal-add" onClick={() => onCreate()}
+                  title={t("新建终端")} aria-label={t("新建终端")}><Plus size={16} /></button>
               </div>
             </div>
           }
         >
-          {entry.status !== "error" && entry.error && (
-            <div className="workspace-terminal-input-error" role="alert">{entry.error}</div>
-          )}
-          {entry.status === "error" ? (
-            <div className="workspace-terminal-error" role="alert">
-              <p className="workspace-terminal-error-title">{t("无法启动终端")}</p>
-            </div>
-          ) : (
-            <Suspense
-              fallback={
-                <div className="workspace-terminal-loading">{t("正在启动终端…")}</div>
-              }
-            >
-              <LazyXtermSurface
-                key={entry.instanceId}
-                instanceId={entry.instanceId}
-                ptyBackend={entry.ptyBackend}
-                visible={isInteractive}
-                animating={animating}
-                focusNonce={focusNonce}
-                fitHandleRef={fitHandleRef}
-                onData={(data) => onWriteInput(entry.key, data)}
-                onResize={(cols, rows) => onResize(entry.key, cols, rows)}
-                attachOutputListener={attachOutputListener}
-              />
-            </Suspense>
-          )}
+          <div className={`workspace-terminal-panes${isSplit ? " is-split" : ""}`}>
+            {dock.tabs.map(tab => (
+              <div key={tab.instanceId} className={`workspace-terminal-panel${entry === tab ? " is-selected" : ""}`} role="group"
+                tabIndex={-1} ref={tab === entry ? selectedPanelRef : undefined} id={`terminal-panel-${tab.instanceId}`}
+                aria-label={tab.shell || t("终端")} hidden={tab.group !== entry.group}
+                onPointerDownCapture={() => onSelect(tab)} onFocusCapture={() => onSelect(tab)}>
+                {tab.status !== "error" && tab.error && (
+                  <div className="workspace-terminal-input-error" role="alert">{tab.error}</div>
+                )}
+                {tab.status === "error" ? (
+                  <div className="workspace-terminal-error" role="alert">
+                    <p className="workspace-terminal-error-title">{t("无法启动终端")}</p>
+                    <p>{tab.error}</p>
+                  </div>
+                ) : tab.status === "starting" ? (
+                  <div className="workspace-terminal-loading" role="status">{t("正在启动终端…")}</div>
+                ) : (
+                  <Suspense fallback={<div className="workspace-terminal-loading">{t("正在启动终端…")}</div>}>
+                    <LazyXtermSurface
+                      instanceId={tab.instanceId}
+                      ptyBackend={tab.ptyBackend}
+                      visible={tab.group === entry.group && isInteractive}
+                      active={tab === entry}
+                      animating={animating}
+                      focusNonce={focusNonce}
+                      fitHandleRef={tab === entry ? fitHandleRef : undefined}
+                      onData={(data) => onWriteInput(tab, data)}
+                      onResize={(cols, rows) => onResize(tab, cols, rows)}
+                      attachOutputListener={attachOutputListener}
+                    />
+                  </Suspense>
+                )}
+              </div>
+            ))}
+          </div>
+          <TerminalSessionSidebar dock={dock} visible={isInteractive} onSplit={onCreate}
+            onSelect={tab => { onSelect(tab); setFocusNonce(n => n + 1); }}
+            onClose={tab => { onClose(tab); setFocusNonce(n => n + 1); }} />
         </Terminal>
       </section>
     );
@@ -420,8 +446,10 @@ WorkspaceTerminalItem.displayName = "WorkspaceTerminalItem";
 
 export const WorkspaceTerminalHost: React.FC<WorkspaceTerminalHostProps> = React.memo(
   ({
-    entries,
+    docks,
     activeWorkspaceKey,
+    onCreate,
+    onSelect,
     onMinimize,
     onToggleMaximize,
     onClose,
@@ -484,16 +512,18 @@ export const WorkspaceTerminalHost: React.FC<WorkspaceTerminalHostProps> = React
       [onSetHeight],
     );
 
-    if (entries.length === 0) return null;
+    if (docks.length === 0) return null;
 
     return (
       <>
-        {entries.map((entry) => (
+        {docks.map((dock) => (
           <WorkspaceTerminalItem
-            key={entry.key}
-            entry={entry}
-            isActiveWorkspace={entry.key === activeWorkspaceKey}
-            isResizing={resizingKey === entry.key}
+            key={dock.key}
+            dock={dock}
+            onCreate={onCreate}
+            onSelect={onSelect}
+            isActiveWorkspace={dock.key === activeWorkspaceKey}
+            isResizing={resizingKey === dock.key}
             onStartVerticalResize={startVerticalResize}
             onMinimize={onMinimize}
             onToggleMaximize={onToggleMaximize}

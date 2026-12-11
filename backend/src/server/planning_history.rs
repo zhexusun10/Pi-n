@@ -64,7 +64,9 @@ pub(super) fn recover_plannings(service: &Arc<Service>) -> Result<(), String> {
         else {
             continue;
         };
-        if !is_valid_planning_id(&summary.planning_id)
+        // Only interrupted turns and uncommitted failures need recovery. Settled
+        // successes need neither ownership lookups nor their original request.
+        if !matches!(summary.status.as_deref(), Some("running" | "failed"))
             || directory.file_name().and_then(|s| s.to_str()) != Some(&summary.planning_id)
         {
             continue;
@@ -92,10 +94,6 @@ pub(super) fn recover_plannings(service: &Arc<Service>) -> Result<(), String> {
         {
             continue;
         }
-        let request = Some(request);
-        let background_review = request
-            .as_ref()
-            .is_some_and(|request| request["backgroundReview"].as_bool() == Some(true));
         let interrupted = summary.status.as_deref() == Some("running");
         if interrupted {
             // The graph commit may have reached SQLite just before shutdown,
@@ -108,43 +106,29 @@ pub(super) fn recover_plannings(service: &Arc<Service>) -> Result<(), String> {
             }
             summary.status = Some("failed".into());
             summary.error = Some(
-                if background_review {
+                if request["backgroundReview"].as_bool() == Some(true) {
                     BACKEND_STOPPED_REVIEW_ERROR
                 } else {
                     BACKEND_STOPPED_PLANNING_ERROR
                 }
                 .into(),
             );
-        }
-        if summary.status.as_deref() != Some("failed") {
-            continue;
-        }
-        if let Some(request) = &request {
-            if let Ok(config) = argument::<Config>(request, "config") {
-                // Recover metrics only for a current attempt interrupted before its terminal summary.
-                if interrupted {
-                    summary.roles.clear();
-                    summary.model_duration = 0.0;
-                    for (role, pi_role) in [
-                        ("planner", PiRole::Planner),
-                        ("merger", PiRole::Merger),
-                    ] {
-                        if let Ok(log) = fs::read_to_string(directory.join(format!("{role}.jsonl")))
-                        {
-                            let model = PiModelConfig::resolve(pi_role, &config);
-                            let metrics = parse_planning_role_metrics(&model.model, &log);
-                            summary.model_duration += metrics.duration_seconds;
-                            summary.roles.insert(role.into(), metrics);
-                        }
+            // Recover metrics only for an attempt interrupted before its terminal summary.
+            if let Ok(config) = argument::<Config>(&request, "config") {
+                summary.roles.clear();
+                summary.model_duration = 0.0;
+                for (role, pi_role) in [("planner", PiRole::Planner), ("merger", PiRole::Merger)] {
+                    if let Ok(log) = fs::read_to_string(directory.join(format!("{role}.jsonl"))) {
+                        let model = PiModelConfig::resolve(pi_role, &config);
+                        let metrics = parse_planning_role_metrics(&model.model, &log);
+                        summary.model_duration += metrics.duration_seconds;
+                        summary.roles.insert(role.into(), metrics);
                     }
-                    summary.total_planning_duration = summary.model_duration;
                 }
+                summary.total_planning_duration = summary.model_duration;
             }
+            write_planning_summary(&directory, &summary)?;
         }
-        write_planning_summary(&directory, &summary)?;
-        let Some(request) = request else {
-            continue;
-        };
         let unrecorded = recorded.is_none();
         let run_id = summary
             .run_id

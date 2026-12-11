@@ -20,6 +20,59 @@ before(async () => {
 });
 after(async () => { await browser?.close(); server?.httpServer?.closeAllConnections?.(); await server?.close(); });
 
+function executionOutput(executionId) {
+  const content = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: executionId }] } }) + "\n";
+  return { result: { runId: "run", executionId, content, startOffset: 0,
+    nextOffset: content.length, totalBytes: content.length, complete: true, status: "completed" } };
+}
+
+test("focused desktop completion uses the workspace selected at delivery", { timeout: 15_000 }, async () => {
+  const context = await browser.newContext();
+  const requested = Promise.withResolvers(), release = Promise.withResolvers();
+  try {
+    await context.addInitScript(() => {
+      document.hasFocus = () => true;
+      window.sentNotifications = [];
+      window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+        if (command === "backend_url") return location.origin;
+        if (command === "send_desktop_notification") {
+          window.sentNotifications.push({ body: args.body, runId: args.runId, isOtherWorkspace: args.isOtherWorkspace });
+          return args.isOtherWorkspace;
+        }
+        throw new Error(`Unexpected command: ${command}`);
+      } };
+    });
+    await context.route("**/api/get_execution_output", async route => {
+      const { executionId } = route.request().postDataJSON();
+      if (executionId === "first") { requested.resolve(); await release.promise; }
+      await route.fulfill({ json: executionOutput(executionId) });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    await page.goto(`${origin}/__notifications`);
+    await page.waitForFunction(() => document.querySelector("[data-working]")?.textContent === "true");
+    const owner = "C:\\Work\\Pi-n\\";
+    await page.evaluate(owner => window.notificationsAudit.commit("first", false, owner), owner);
+    await requested.promise;
+    // Switch into the run's workspace before the final output is available.
+    await page.evaluate(() => window.notificationsAudit.setWorkspace("c:/work/pi-n"));
+    await page.locator('[data-workspace="c:/work/pi-n"]').waitFor({ state: "attached" });
+    release.resolve();
+    await page.waitForFunction(() => window.sentNotifications.length === 1);
+    await page.evaluate(() => window.notificationsAudit.setWorkspace("c:/work/other"));
+    await page.locator('[data-workspace="c:/work/other"]').waitFor({ state: "attached" });
+    await page.evaluate(owner => {
+      window.notificationsAudit.commit("second", true, owner);
+      window.notificationsAudit.commit("second", false, owner);
+    }, owner);
+    await page.waitForFunction(() => window.sentNotifications.length === 2);
+    assert.deepEqual(await page.evaluate(() => window.sentNotifications), [
+      { body: "first", runId: "run", isOtherWorkspace: false },
+      { body: "second", runId: "run", isOtherWorkspace: true },
+    ]);
+  } finally { release.resolve(); await context.close(); }
+});
+
 for (const interruption of ["restart", "batched restart", "local restart", "rejected local request", "disable", "delete", "unmount"]) {
   test(`a delayed completion notification is retired on ${interruption}`, { timeout: 15_000 }, async () => {
     const context = await browser.newContext();
@@ -35,9 +88,7 @@ for (const interruption of ["restart", "batched restart", "local restart", "reje
     await context.route("**/api/get_execution_output", async route => {
       const { executionId } = route.request().postDataJSON();
       if (executionId === "first") { requested.resolve(); await release.promise; }
-      const content = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: executionId }] } }) + "\n";
-      await route.fulfill({ json: { result: { runId: "run", executionId, content, startOffset: 0,
-        nextOffset: content.length, totalBytes: content.length, complete: true, status: "completed" } } }).catch(() => {});
+      await route.fulfill({ json: executionOutput(executionId) }).catch(() => {});
       if (executionId === "first") delivered.resolve();
     });
     const page = await context.newPage();

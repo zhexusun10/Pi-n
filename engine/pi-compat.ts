@@ -1,8 +1,6 @@
-// Pi^n's only source-level Pi binding. Keep upstream paths and API
-// assumptions here so a Pi upgrade can be reviewed and contract-tested in one place.
-// Use Pi's public SDK exports for the production tool/provider surface.
+// Pi^n's source-level CLI and session binding. Provider-only startup uses the
+// separate, narrow pi-provider-compat.ts binding instead of the SDK barrel.
 export {
-  ModelRuntime,
   SettingsManager,
   DefaultPackageManager,
   createMcpExtension,
@@ -14,18 +12,9 @@ export {
 export type { ExtensionAPI, BashOperations } from '../pi/packages/coding-agent/src/index.ts';
 
 export { obj, str } from '../pi/packages/schema/src/index.ts';
-import { contentText, clampThinkingLevel, getSupportedThinkingLevels, type Api, type Model, type ModelThinkingLevel } from '../pi/packages/ai/src/index.ts';
-
-// This is the protocol vocabulary, not a list of levels every model supports.
-const thinkingLevels: ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-export function getModelThinkingCapabilities(model: Model<Api>) {
-  const supported = getSupportedThinkingLevels(model);
-  const fallbacks: Partial<Record<ModelThinkingLevel, ModelThinkingLevel>> = {};
-  for (const level of thinkingLevels) {
-    if (!supported.includes(level)) fallbacks[level] = clampThinkingLevel(model, level);
-  }
-  return { thinkingLevels: supported, thinkingLevelFallbacks: fallbacks };
-}
+import { contentText } from '../pi/packages/ai/src/index.ts';
+import { ModelRuntime, modelRuntimeOptions } from './pi-provider-compat.ts';
+export { ModelRuntime, getModelThinkingCapabilities } from './pi-provider-compat.ts';
 
 // Private path, MCP-config and CLI-setup touchpoints remain centralized here.
 export { loadMcpConfig } from '../pi/packages/coding-agent/src/extensions/mcp/config.ts';
@@ -35,116 +24,20 @@ export { mcpNamespace } from '../pi/packages/mcp/src/index.ts';
 export { CONFIG_DIR_NAME } from '../pi/packages/coding-agent/src/config.ts';
 export { resolveToCwd } from '../pi/packages/coding-agent/src/core/tools/path-utils.ts';
 import type { MainOptions, InlineExtension } from '../pi/packages/coding-agent/src/index.ts';
-import { AgentSession, ExtensionRunner, ModelRuntime, SessionManager, SettingsManager, DefaultPackageManager,
+import { AgentSession, SessionManager, SettingsManager, DefaultPackageManager,
   createEditToolDefinition as piEditTool, getAgentDir } from '../pi/packages/coding-agent/src/index.ts';
 import { Agent } from '../pi/packages/agent/src/index.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { stripJsonComments } from '../pi/packages/coding-agent/src/utils/json.ts';
-import { ModelConfig } from '../pi/packages/coding-agent/src/core/model-config.ts';
-import { overlayRuntimeOptions } from './model-config-overlay.mjs';
 import { join } from 'node:path';
-import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, openSync, readSync, writeFileSync, closeSync } from 'node:fs';
+import { existsSync, fstatSync, readFileSync, readdirSync, mkdirSync, openSync, readSync, writeFileSync, closeSync } from 'node:fs';
+import { serializeSessionBranch } from '../pi/packages/coding-agent/src/core/session-export.ts';
 import { migrateKeybindingsConfig } from '../pi/packages/coding-agent/src/core/keybindings.ts';
 import { resolvePath as resolvePiPath } from '../pi/packages/coding-agent/src/utils/paths.ts';
 import { fileURLToPath } from 'node:url';
 
 import { withPiNSearchPreferences, withInheritedSearchCredentials } from './search-credentials.mjs';
-import { samePath } from './path-identity.mjs';
 import { resolveAgentDir } from './agent-dir.mjs';
 
-const bundledTrimPath = fileURLToPath(new URL('../node_modules/pi-trim/extensions/index.ts', import.meta.url));
-const PI_TRIM_MODE_ENTRY = 'pi-trim-mode';
-const DEFAULT_PI_N_TRIM_ENTRY = Object.freeze({
-  type: 'custom',
-  customType: PI_TRIM_MODE_ENTRY,
-  data: { mode: 'aggressive' },
-});
-
-function hasSavedTrimMode() {
-  const path = join(getAgentDir(), 'pi-trim.json');
-  try {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.isSymbolicLink()) return false;
-    const parsed = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) as { mode?: unknown };
-    return parsed?.mode === 'default' || parsed?.mode === 'aggressive';
-  } catch {
-    return false;
-  }
-}
-
-function withAggressiveTrimDefault(sessionManager: any) {
-  if (!sessionManager || typeof sessionManager.getBranch !== 'function') return sessionManager;
-  return new Proxy(sessionManager, {
-    get(target, prop) {
-      if (prop === 'getBranch') {
-        return (...branchArgs: unknown[]) => {
-          const branch = target.getBranch(...branchArgs);
-          if (branchArgs.length > 0 || !Array.isArray(branch)) return branch;
-          if (hasSavedTrimMode() || branch.some((entry: any) =>
-            entry?.type === 'custom' && entry?.customType === PI_TRIM_MODE_ENTRY &&
-            (entry?.data?.mode === 'default' || entry?.data?.mode === 'aggressive'))) {
-            return branch;
-          }
-          return [DEFAULT_PI_N_TRIM_ENTRY, ...branch];
-        };
-      }
-      const value = Reflect.get(target, prop, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
-}
-
-const wrappedTrimHandlers = new WeakSet<Function>();
-
-// Pi^n defaults bundled pi-trim to aggressive mode (<tools> summary stripped
-// while preserving tool schemas and <rules>) without mutating session files on
-// startup; explicit /pi-trim mode entries on the branch still take precedence.
-export function installDefaultAggressiveTrim() {
-  const runnerPrototype = ExtensionRunner.prototype as any;
-  const emit = runnerPrototype.emit;
-  const wrappedHandlers = new WeakMap<Function, Function>();
-  runnerPrototype.emit = function (this: any, event: { type?: string }, ...args: any[]) {
-    if (event?.type === 'session_start' || event?.type === 'session_tree') {
-      for (const ext of this.extensions ?? []) {
-        const extPath = ext?.resolvedPath ?? ext?.path;
-        if (typeof extPath !== 'string' || !samePath(extPath, bundledTrimPath)) continue;
-        const handlers = ext.handlers?.get?.(event.type);
-        if (!Array.isArray(handlers)) continue;
-        for (let i = 0; i < handlers.length; i++) {
-          const original = handlers[i];
-          if (wrappedTrimHandlers.has(original)) continue;
-          let wrapped = wrappedHandlers.get(original);
-          if (!wrapped) {
-            wrapped = (ev: unknown, ctx: any) => {
-              if (!ctx?.sessionManager) return original(ev, ctx);
-              const wrappedCtx = Object.defineProperties({}, {
-                ...Object.getOwnPropertyDescriptors(ctx),
-                sessionManager: {
-                  enumerable: true,
-                  configurable: true,
-                  get() { return withAggressiveTrimDefault(ctx.sessionManager); },
-                },
-              });
-              return original(ev, wrappedCtx);
-            };
-            wrappedHandlers.set(original, wrapped);
-            wrappedTrimHandlers.add(wrapped);
-          }
-          handlers[i] = wrapped;
-        }
-      }
-    }
-    return emit.call(this, event, ...args);
-  };
-  return () => {
-    runnerPrototype.emit = emit;
-  };
-}
-
-const parseModels = (content: string) => JSON.parse(stripJsonComments(content.replace(/^\uFEFF/, '')));
-export function modelRuntimeOptions(options: Parameters<typeof ModelRuntime.create>[0] = {}) {
-  return overlayRuntimeOptions(options, resolveAgentDir(), parseModels, async (path: string) => !(await ModelConfig.load(path)).getError());
-}
 export async function loadBundledWebSearch() {
   // Reuse Pi's loader and SDK modules for the one bundled compatibility shim.
   const [{ createJiti }, { VIRTUAL_MODULES }] = await Promise.all([
@@ -378,12 +271,38 @@ export function clearUnreadQueue(agent: AgentSession['agent'], clearDisplayQueue
   }
 }
 
+/** Select one actual unread object, never a matching display string. `peek`
+ * prefers steering, so temporarily lift that lane to inspect both queues. */
+export function takeUnreadQueueItem(agent: AgentSession['agent'], matches: (message: object) => boolean) {
+  const { steeringMode, followUpMode } = agent;
+  agent.steeringMode = 'all';
+  agent.followUpMode = 'all';
+  try {
+    const next = agent.peekQueuedMessages();
+    agent.clearSteeringQueue();
+    const followUps = agent.peekQueuedMessages();
+    const followUpSet = new Set(followUps);
+    const steering = next.filter(message => !followUpSet.has(message));
+    const userSteer = steering.find(message => message.role === 'user' && matches(message));
+    const message = userSteer ?? followUps.find(message => message.role === 'user' && matches(message));
+    for (const queued of steering) if (queued !== message) agent.steer(queued);
+    if (message && !userSteer) {
+      agent.clearFollowUpQueue();
+      for (const queued of followUps) if (queued !== message) agent.followUp(queued);
+    }
+    if (message?.role === 'user') return { message, steering: Boolean(userSteer) };
+  } finally {
+    agent.steeringMode = steeringMode;
+    agent.followUpMode = followUpMode;
+  }
+}
+
 // The private Node envelope is removed before slash parsing or extension input
 // hooks. Async-local scope follows only that submission through async rewriting;
 // nested, unmarked extension submissions explicitly start an unowned scope.
 export function installQueueIdentity() {
   type SessionAgent = AgentSession['agent'];
-  const context = new AsyncLocalStorage<{ agent: SessionAgent; requestId: string; claimed: boolean; active: boolean } | undefined>();
+  const context = new AsyncLocalStorage<{ agent: SessionAgent; requestId: string; claimed: boolean; active: boolean; priority?: boolean } | undefined>();
   const identities = new WeakMap<object, string>();
   const deferredInputs = new WeakMap<object, { agent: SessionAgent; requestId: string; text: string }>();
   const marker = /\n\n<pi-n-(node-|)steer-id>([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})<\/pi-n-\1steer-id>$/;
@@ -430,7 +349,59 @@ export function installQueueIdentity() {
       scope.claimed = true;
     }
   };
-  AgentSession.prototype.prompt = wrap(prompt, true);
+  const markedPrompt = wrap(prompt, true);
+  AgentSession.prototype.prompt = async function (text, options) {
+    // Only Pi^n's backend sends this private RPC option. Using the stock RPC
+    // prompt response keeps process handoff and reply ordering on the same pipe.
+    if (options?.source !== 'rpc' || String(options.streamingBehavior) !== 'pi-n-queue-action') {
+      return markedPrompt.call(this, text, options);
+    }
+    const command = /^(withdraw|send) ([\da-f-]{36})$/.exec(text);
+    if (!command) throw new Error('Invalid queued message action');
+    const [, action, requestId] = command;
+    const picked = takeUnreadQueueItem(this.agent, message => identities.get(message) === requestId);
+    if (!picked) throw new Error('This message is no longer queued');
+    const { message, steering } = picked;
+    const promptText = contentText(message.content, '');
+    // These Pi display lists aren't delivery receipts. The selection above is
+    // already exact, including when multiple unread messages have equal text.
+    const session = this as unknown as {
+      _steeringMessages: string[];
+      _followUpMessages: string[];
+      _emitQueueUpdate(): void;
+      _startRun(trigger: { messageType: 'user'; prompt: string; images?: unknown[] }, onStarted: () => void): Promise<void>;
+    };
+    const display = steering ? session._steeringMessages : session._followUpMessages;
+    const index = display.indexOf(promptText);
+    if (index !== -1) display.splice(index, 1);
+    session._emitQueueUpdate();
+    if (action === 'withdraw') {
+      options.preflightResult?.('handled');
+      return;
+    }
+    let started = false;
+    try {
+      await this.abort();
+      // The input has already passed hooks/templates. Start it as the opening
+      // turn after abort, retaining its original identity and the other queues.
+      const images = Array.isArray(message.content) ? message.content.filter(part => part.type === 'image') : undefined;
+      const scope = { agent: this.agent, requestId, claimed: false, active: true, priority: true };
+      try {
+        await context.run(scope, () => session._startRun({ messageType: 'user', prompt: promptText, images }, () => {
+          started = true;
+          options.preflightResult?.('started');
+        }));
+      } finally { scope.active = false; }
+    } catch (error) {
+      if (!started) {
+        if (steering) this.agent.steer(message);
+        else this.agent.followUp(message);
+        (steering ? session._steeringMessages : session._followUpMessages).push(promptText);
+        session._emitQueueUpdate();
+      }
+      throw error;
+    }
+  };
   AgentSession.prototype.steer = wrap(sessionSteer);
   AgentSession.prototype.followUp = wrap(sessionFollowUp);
   AgentSession.prototype.subscribe = function (listener) {
@@ -447,6 +418,14 @@ export function installQueueIdentity() {
       for (const message of input) if (message && typeof message === 'object') identify(this as unknown as SessionAgent, message);
     } else if (input && typeof input === 'object') {
       identify(this as unknown as SessionAgent, input);
+    }
+    const scope = context.getStore();
+    if (Array.isArray(input) && scope?.active && scope.priority && scope.agent === this) {
+      scope.priority = false;
+      // Pi would otherwise drain the next regular steer into the same opening
+      // request. Let the selected message run first; leave the rest in order.
+      return (this as unknown as { runPromptMessages(input: unknown[], options: { skipInitialSteeringPoll: boolean }): Promise<void> })
+        .runPromptMessages(input, { skipInitialSteeringPoll: true });
     }
     return agentPrompt.call(this, input, ...rest);
   };
@@ -611,6 +590,43 @@ function readPiHeader(path: string, limit = 1024 * 1024): { header: any; complet
   } finally { closeSync(fd); }
 }
 
+// Read a fixed prefix through one descriptor. SessionManager.open can migrate a
+// file; an export must never write to the live session or run workspace extensions.
+export function exportPiSessionBranch(path: string, sessionId: string, runId: string): string {
+  const fd = openSync(path, 'r');
+  let source: string;
+  try {
+    const size = fstatSync(fd).size;
+    if (size > 64 * 1024 * 1024) throw new Error('Pi session exceeds the 64 MiB export limit');
+    const bytes = Buffer.alloc(size);
+    for (let pos = 0; pos < size;) {
+      const n = readSync(fd, bytes, pos, size - pos, pos);
+      if (!n) throw new Error('Pi session changed during export; try again');
+      pos += n;
+    }
+    source = bytes.toString('utf8');
+  } finally { closeSync(fd); }
+  if (!source.endsWith('\n')) throw new Error('Incomplete Pi session; try again after the turn finishes');
+  const entries = source.trimEnd().split('\n').map(line => {
+    try { return JSON.parse(line); } catch { throw new Error('Invalid Pi session entry'); }
+  });
+  const header = entries[0];
+  assertCurrentSessionHeader(header);
+  if (header.id !== sessionId || header.piNRunId !== runId || typeof header.cwd !== 'string' || !header.cwd) {
+    throw new Error('Pi session belongs to another conversation');
+  }
+  // getBranch expects a well-formed append-only tree. Reject orphaned, duplicate
+  // and cyclic entries rather than publishing a partial or non-resumable export.
+  const seen = new Set<string>();
+  for (const e of entries.slice(1)) {
+    if (!e || e.type === 'session' || typeof e.id !== 'string' || !e.id || seen.has(e.id) ||
+      (e.parentId !== null && !seen.has(e.parentId))) throw new Error('Invalid Pi session tree');
+    seen.add(e.id);
+  }
+  if (!seen.size) throw new Error('Pi session has no entries yet');
+  return serializeSessionBranch(SessionManager.inMemory(header.cwd, undefined, entries));
+}
+
 export function assertCurrentSessionFile(path: string) {
   const { header, complete } = readPiHeader(path);
   if (!complete) throw new Error('Unsupported Pi^n Pi session header');
@@ -719,12 +735,10 @@ export async function runPiCli(args: string[], options: MainOptions = {}) {
   // retaining the original auth and models-store locations.
   const create = ModelRuntime.create;
   const restoreQueueIdentity = installQueueIdentity();
-  const restoreDefaultAggressiveTrim = installDefaultAggressiveTrim();
   ModelRuntime.create = async (runtimeOptions = {}) => create.call(ModelRuntime, await modelRuntimeOptions(runtimeOptions));
   try { await main(args, options); }
   finally {
     ModelRuntime.create = create;
-    restoreDefaultAggressiveTrim();
     restoreQueueIdentity();
   }
 }

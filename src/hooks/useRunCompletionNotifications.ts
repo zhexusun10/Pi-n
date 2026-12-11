@@ -4,6 +4,7 @@ import { runtimeService } from "../services/runtime";
 import type { RunSnapshotStore } from "../services/runSnapshotStore";
 import { isTauriDesktop } from "../services/apiBase";
 import { runCompletionEvidence } from "../services/runCompletion";
+import { workspaceKey } from "../services/workspaceConversations";
 import { useCompletionNotificationSound } from "../services/displayPreferences";
 import {
   formatNotificationBody, isWindowUnfocused, resolveFinalAgentOutput,
@@ -15,16 +16,17 @@ interface NotificationOptions {
   store: RunSnapshotStore;
   runLabels: Record<string, string>;
   runIndicators: Record<string, RunIndicator>;
+  activeWorkspaceKey: string;
   completionNotifications: boolean;
   openNotificationRunRef: RefObject<(runId: string) => void>;
 }
 
 export function useRunCompletionNotifications({
-  store, runLabels, runIndicators, completionNotifications, openNotificationRunRef,
+  store, runLabels, runIndicators, activeWorkspaceKey, completionNotifications, openNotificationRunRef,
 }: NotificationOptions) {
   const sound = useCompletionNotificationSound();
-  const preferences = useRef({ sound, runLabels, completionNotifications });
-  preferences.current = { sound, runLabels, completionNotifications };
+  const preferences = useRef({ sound, runLabels, activeWorkspaceKey, completionNotifications });
+  preferences.current = { sound, runLabels, activeWorkspaceKey, completionNotifications };
   const pending = useRef(new Map<string, { completion: string; controller: AbortController }>());
   useEffect(() => {
     let previous = store.indicators.get();
@@ -56,11 +58,15 @@ export function useRunCompletionNotifications({
             const snapshot = store.latest(runId) ?? fetched;
             if (!snapshot || !current() || runCompletionEvidence(snapshot)?.key !== completion) return;
             const finalOutput = await resolveFinalAgentOutput(runId, snapshot, undefined, controller.signal);
-            if (!current() || runCompletionEvidence(store.latest(runId) ?? snapshot)?.key !== completion) return;
-            const fallback = snapshot.phase === "awaiting_approval" ? t("方案已生成，等待确认。") : t("对话已完成");
-            const title = preferences.current.runLabels[runId] || snapshot.title || snapshot.graph.originalGoal || "Pi^n";
+            const latest = store.latest(runId) ?? snapshot;
+            if (!current() || runCompletionEvidence(latest)?.key !== completion) return;
+            const { activeWorkspaceKey, runLabels, sound } = preferences.current;
+            const owner = workspaceKey(latest.config?.repository ?? "");
+            const isOtherWorkspace = !!owner && owner !== activeWorkspaceKey;
+            const fallback = latest.phase === "awaiting_approval" ? t("方案已生成，等待确认。") : t("对话已完成");
+            const title = runLabels[runId] || latest.title || latest.graph.originalGoal || "Pi^n";
             await sendCompletionNotification({ title: formatNotificationBody(title, 80) || "Pi^n", body: finalOutput || fallback,
-              runId, sound: preferences.current.sound, onClick: id => { if (id) openNotificationRunRef.current(id); } });
+              runId, sound, isOtherWorkspace, onClick: id => { if (id) openNotificationRunRef.current(id); } });
           } catch (error) {
             if (current()) console.warn("Failed to deliver completion notification:", runId, error);
           } finally {

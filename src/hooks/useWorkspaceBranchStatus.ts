@@ -4,12 +4,14 @@ import { runtimeService } from "../services/runtime";
 import { startVisibilityPolling } from "../services/visibilityPolling";
 import type { GitBranchStatus } from "../types";
 
-export type BranchSyncOperation = "fetch" | "pull";
+export type BranchSyncOperation = "refresh" | "pull";
 
 export interface WorkspaceBranchState {
   status: GitBranchStatus | null;
   busy: BranchSyncOperation | null;
   error: string;
+  /** Refreshes local refs without fetching from a remote. */
+  refreshLocal: () => void;
   /** Resolves with the new status, or null when the operation failed or was superseded. */
   sync: (operation: BranchSyncOperation) => Promise<{ status: GitBranchStatus | null } | null>;
 }
@@ -17,6 +19,17 @@ export interface WorkspaceBranchState {
 // Last known status per workspace, so switching back shows the chip immediately
 // instead of unmounting it until the next poll answers.
 const lastStatus = new Map<string, GitBranchStatus>();
+const POLL_INTERVAL_MS = 2_000;
+
+function sameStatus(a: GitBranchStatus | null, b: GitBranchStatus | null): boolean {
+  return a === b || (!!a && !!b && a.branch === b.branch && a.commit === b.commit &&
+    a.upstream === b.upstream && a.ahead === b.ahead && a.behind === b.behind && a.defaultBranch === b.defaultBranch);
+}
+
+async function readLocalStatus(repository: string, signal: AbortSignal): Promise<GitBranchStatus | null> {
+  const result = await runtimeService.repositoryStatus(repository, signal, true);
+  return result.branchStatus ?? null;
+}
 
 /** Polls the branch status of one workspace; pass null to stay idle. */
 export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBranchState {
@@ -28,11 +41,16 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
     if (!repository) return;
     if (next) lastStatus.set(repository, next);
     else lastStatus.delete(repository);
-    setEntry({ repository, status: next });
+    setEntry(previous => previous.repository === repository && sameStatus(previous.status, next)
+      ? previous : { repository, status: next });
   }, [repository]);
   const [busy, setBusy] = useState<BranchSyncOperation | null>(null);
   const [error, setError] = useState("");
-  const refresh = useRef<() => void>(undefined);
+  const wake = useRef<() => void>(undefined);
+  const refreshLocal = useCallback(() => {
+    setError("");
+    wake.current?.();
+  }, []);
   const action = useRef<AbortController | null>(null);
   const revision = useRef(0);
 
@@ -43,16 +61,14 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
     const controller = new AbortController();
     const polling = startVisibilityPolling(async () => {
       const since = revision.current;
-      if (action.current) return 60_000;
-      let next: GitBranchStatus | null = null;
+      if (action.current) return POLL_INTERVAL_MS;
       try {
-        const result = await runtimeService.repositoryStatus(repository, controller.signal, true);
-        next = result.branchStatus ?? null;
-      } catch { return 60_000; }
-      if (!controller.signal.aborted && since === revision.current) setStatus(next);
-      return 60_000;
+        const next = await readLocalStatus(repository, controller.signal);
+        if (!controller.signal.aborted && since === revision.current) setStatus(next);
+      } catch { /* Keep the last status and retry on the next visible poll. */ }
+      return POLL_INTERVAL_MS;
     });
-    refresh.current = polling.wake;
+    wake.current = polling.wake;
     window.addEventListener("focus", polling.wake);
     return () => {
       window.removeEventListener("focus", polling.wake);
@@ -60,32 +76,37 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
       action.current?.abort();
       action.current = null;
       polling();
-      refresh.current = undefined;
+      wake.current = undefined;
     };
   }, [repository, setStatus]);
 
   const sync = useCallback(async (operation: BranchSyncOperation) => {
     if (!repository || action.current) return null;
     setError("");
-    const branch = status?.branch;
-    const upstream = status?.upstream;
-    if (!branch || !upstream) {
-      refresh.current?.();
-      return null;
-    }
     const controller = new AbortController();
     action.current = controller;
     revision.current++;
     setBusy(operation);
     try {
-      const next = await runtimeService.syncWorkspaceBranch(repository, branch, upstream, operation, controller.signal);
+      let target = status;
+      if (operation === "refresh") {
+        // Publish the local state before waiting on the remote. Fetch only the
+        // upstream of the branch that is currently checked out.
+        target = await readLocalStatus(repository, controller.signal);
+        if (controller.signal.aborted) return null;
+        setStatus(target);
+      }
+      if (!target?.branch || !target.upstream) return operation === "refresh" ? { status: target } : null;
+      const next = await runtimeService.syncWorkspaceBranch(
+        repository, target.branch, target.upstream, operation === "refresh" ? "fetch" : "pull", controller.signal,
+      );
       if (controller.signal.aborted) return null;
       setStatus(next);
       return { status: next };
     } catch (cause) {
       if (controller.signal.aborted) return null;
       setError(localizeError(cause));
-      refresh.current?.();
+      wake.current?.();
       return null;
     } finally {
       if (!controller.signal.aborted) {
@@ -95,7 +116,7 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
     }
   }, [repository, status, setStatus]);
 
-  return { status, busy, error, sync };
+  return { status, busy, error, refreshLocal, sync };
 }
 
 /** Compact "↑1 2↓" ahead/behind summary; empty when in sync or unknown. */

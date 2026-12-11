@@ -1,4 +1,5 @@
 use crate::workspace::project_git;
+use git2::{ErrorCode, Repository, RepositoryOpenFlags};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -31,13 +32,115 @@ fn default_branch(path: &Path, branch: &str) -> Option<String> {
 }
 
 pub(super) fn read(path: &Path) -> Option<BranchStatus> {
-    // Only the selected checkout qualifies. Plain folders may have an internal
-    // shadow repository or be nested inside an unrelated checkout.
+    // Plain folders may have an internal shadow repo or be nested inside an
+    // unrelated checkout. Only read Git metadata for the selected root.
     if !path.join(".git").exists() {
         return None;
     }
-    // Porcelain v2 returns the branch, commit and tracking counts together.
-    // Exclude all paths: this footer only needs refs, even in a dirty worktree.
+    read_refs(path).or_else(|| read_porcelain(path))
+}
+
+fn read_refs(path: &Path) -> Option<BranchStatus> {
+    // Read refs directly: no index scan, index lock, or Git process on the
+    // common paths (no upstream, matching upstream, or detached HEAD).
+    let repo = Repository::open_ext(path, RepositoryOpenFlags::NO_SEARCH, &[] as &[&Path]).ok()?;
+    if !repo
+        .workdir()
+        .is_some_and(|dir| crate::path_identity::same_path(dir, path))
+    {
+        return None;
+    }
+    let head = repo.find_reference("HEAD").ok()?;
+    let branch = match head.symbolic_target_bytes() {
+        Some(target) => Some(
+            std::str::from_utf8(target)
+                .ok()?
+                .strip_prefix("refs/heads/")?
+                .to_owned(),
+        ),
+        None => None,
+    };
+    let oid = match repo.head() {
+        Ok(head) => Some(head.target()?),
+        Err(error) if error.code() == ErrorCode::UnbornBranch => None,
+        Err(_) => return None,
+    };
+    let mut status = BranchStatus {
+        branch,
+        commit: oid.map(|oid| oid.to_string()[..8].to_owned()),
+        upstream: None,
+        ahead: None,
+        behind: None,
+        default_branch: None,
+    };
+    let Some(branch) = status.branch.as_deref() else {
+        return Some(status);
+    };
+    let config = repo.config().ok()?;
+    let remote = match config.get_string(&format!("branch.{branch}.remote")) {
+        Ok(remote) => remote,
+        Err(error) if error.code() == ErrorCode::NotFound => "origin".into(),
+        Err(_) => return None,
+    };
+    let prefix = format!("refs/remotes/{remote}/");
+    status.default_branch = repo
+        .find_reference(&format!("{prefix}HEAD"))
+        .ok()
+        .and_then(|head| {
+            head.symbolic_target().ok()??.strip_prefix(&prefix).map(str::to_owned)
+        })
+        .or_else(|| {
+            ["main", "master"]
+                .into_iter()
+                .find(|name| repo.find_reference(&format!("refs/heads/{name}")).is_ok())
+                .map(str::to_owned)
+        });
+
+    let tracking = match repo.branch_upstream_name(&format!("refs/heads/{branch}")) {
+        Ok(name) => name,
+        Err(error) if error.code() == ErrorCode::NotFound => return Some(status),
+        Err(_) => return None,
+    };
+    let tracking = tracking.as_str().ok()?;
+    // Prefer the short name unless it collides with another branch or tag.
+    let short = tracking
+        .strip_prefix("refs/heads/")
+        .or_else(|| tracking.strip_prefix("refs/remotes/"))?;
+    if ["refs/heads/", "refs/tags/", "refs/remotes/", "refs/", ""]
+        .into_iter()
+        .any(|prefix| {
+            let other = format!("{prefix}{short}");
+            other != tracking && repo.find_reference(&other).is_ok()
+        })
+    {
+        return None; // let Git apply its own abbreviation rules
+    }
+    status.upstream = Some(short.to_owned());
+    let upstream = match repo.find_reference(tracking) {
+        Ok(reference) => reference.resolve().ok()?.target()?,
+        Err(error) if error.code() == ErrorCode::NotFound => return Some(status),
+        Err(_) => return None,
+    };
+    if let Some(oid) = oid {
+        let (ahead, behind) = if oid == upstream {
+            (0, 0)
+        } else {
+            // Preserve Git's shallow/replacement/graft semantics and use its
+            // commit graph. rev-list never touches the worktree or index.
+            let range = format!("{oid}...{upstream}");
+            let counts = project_git(path, &["rev-list", "--left-right", "--count", &range]).ok()?;
+            let (ahead, behind) = counts.split_once('\t')?;
+            (ahead.parse().ok()?, behind.parse().ok()?)
+        };
+        status.ahead = Some(ahead);
+        status.behind = Some(behind);
+    }
+    Some(status)
+}
+
+fn read_porcelain(path: &Path) -> Option<BranchStatus> {
+    // Compatibility for repository formats or tracking setups libgit2 cannot
+    // read. Exclude all paths; project_git disables optional index writes.
     let status = project_git(path, &[
         "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch", "--ahead-behind",
         "--untracked-files=no", "--ignore-submodules=all", "--", ":(top,exclude)**",
@@ -126,6 +229,39 @@ mod tests {
     }
 
     #[test]
+    fn branch_footer_reads_linked_worktree_refs_without_a_readable_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let linked = dir.path().join("linked");
+        std::fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-b", "main"]).unwrap();
+        assert_eq!(read(&source).unwrap().branch.as_deref(), Some("main"));
+        git(&source, &["commit", "--allow-empty", "-m", "base"]).unwrap();
+        let head = git(&source, &["rev-parse", "HEAD"]).unwrap();
+        project_git(
+            &source,
+            &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+        )
+        .unwrap();
+        let repo = Repository::open(&linked).unwrap();
+        std::fs::write(repo.path().join("index"), "unreadable index contents").unwrap();
+        assert!(repo.index().is_err(), "fixture must have a corrupt index");
+        let (status, processes) = crate::workspace::GIT_PROCESSES.with(|count| {
+            count.set(Some(0));
+            let status = read(&linked);
+            (status, count.replace(None))
+        });
+        assert_eq!(processes, Some(0), "the production reader must not fall back to Git");
+        let status = status.expect("read linked worktree refs despite the corrupt index");
+        assert_eq!(status.branch.as_deref(), Some("linked"));
+        assert_eq!(status.default_branch.as_deref(), Some("main"));
+        assert_eq!(status.commit.as_deref(), Some(&head[..8]));
+        let nested = linked.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        assert!(read(&nested).is_none());
+    }
+
+    #[test]
     fn branch_footer_tracks_local_refs_without_fetching() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
@@ -139,7 +275,12 @@ mod tests {
         git(path, &["update-ref", "refs/remotes/upstream/trunk", "HEAD"]).unwrap();
         git(path, &["symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/trunk"]).unwrap();
         git(path, &["checkout", "-b", "topic", "--track", "upstream/trunk"]).unwrap();
-        let synced = read(path).unwrap();
+        let (synced, processes) = crate::workspace::GIT_PROCESSES.with(|count| {
+            count.set(Some(0));
+            let status = read(path);
+            (status.unwrap(), count.replace(None))
+        });
+        assert_eq!(processes, Some(0));
         assert_eq!((synced.ahead, synced.behind), (Some(0), Some(0)));
         assert_eq!(synced.default_branch.as_deref(), Some("trunk"));
         assert_eq!(synced.upstream.as_deref(), Some("upstream/trunk"));
@@ -149,6 +290,10 @@ mod tests {
         git(path, &["update-ref", "refs/remotes/upstream/trunk", "HEAD"]).unwrap();
         git(path, &["reset", "--soft", "HEAD~1"]).unwrap();
         assert_eq!(read(path).unwrap().behind, Some(1));
+        git(path, &["update-ref", "-d", "refs/remotes/upstream/trunk"]).unwrap();
+        let gone = read(path).unwrap();
+        assert_eq!(gone.upstream.as_deref(), Some("upstream/trunk"));
+        assert_eq!((gone.ahead, gone.behind), (None, None));
         git(path, &["checkout", "--detach"]).unwrap();
         assert!(read(path).unwrap().branch.is_none());
     }

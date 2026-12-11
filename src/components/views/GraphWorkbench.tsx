@@ -24,8 +24,8 @@ import { getDesktopTitlebarInset } from "../../services/apiBase";
 import type { ConversationExecution } from "../../services/conversationBranch";
 import { isNodeWorking, nodeDependenciesCompleted } from "../../lib/nodeWorking";
 import { resolveGraphPhase } from "../../lib/graphPhase";
-import { ComposerDrafts, type RecalledMessage } from "../../services/composerDrafts";
-import { projectLiveSteerWithdrawals, projectWithdrawnSteers, inlineSteerKey, isUncommittedSteer, liveSteerConsumed, nodeInstructionText, numberSteers, steerFallbackPosition, steerRollbackKey, type InlineUserTurnWindow, type LiveSteerMarker } from "../../lib/pendingSteers";
+import { ComposerDrafts, type QueuedMessageAction, type QueuedMessageSelection, type RecalledMessage } from "../../services/composerDrafts";
+import { projectLiveSteerWithdrawals, projectWithdrawnSteers, inlineSteerKey, isPendingSteer, isUncommittedSteer, liveSteerConsumed, nodeInstructionText, numberSteers, steerFallbackPosition, steerRollbackKey, type InlineUserTurnWindow, type LiveSteerMarker } from "../../lib/pendingSteers";
 import { useCollapseCards } from "../../services/displayPreferences";
 import { shouldDeferOlderExecutions } from "../../services/transcriptPaging";
 import {
@@ -72,7 +72,7 @@ interface GraphWorkbenchProps {
   onEditPrefillTextChange?: (text: string) => void;
   onCancelEditMessage?: () => void;
   onInterrupt?: (targetNode?: string, executionId?: string, kind?: "node" | "merger") => void;
-  onWithdrawMessages?: (node: string | undefined, requestId: string) => Promise<RecalledMessage[]>;
+  onWithdrawMessages?: (node: string | undefined, requestId: string, queued?: QueuedMessageSelection) => Promise<RecalledMessage[]>;
   isPlanning: boolean;
   plannerStream: any;
   recoveredPlanningId?: string;
@@ -379,7 +379,14 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     }));
   };
   const renderSteerBubble = (steer: ChatMessage) => {
-    if (steer.steerRequestId) markUserTurnPresented(`msg-${steer.steerRequestId}`);
+    const id = steer.steerRequestId;
+    if (id) markUserTurnPresented(`msg-${id}`);
+    const execution = [...state.executions, ...(state.mergers ?? [])].find(exec => exec.id === steer.executionId);
+    const window = execution && inlineUserTurns[execution.id];
+    const live = id && liveSteers.find(item => item.requestId === id);
+    const queued = !!id && execution?.status === "running" &&
+      !window?.turns?.some(turn => turn.requestId === id) && !Object.hasOwn(window?.steerOffsets ?? {}, id) &&
+      (window?.steerOffsetsAuthoritative || (live ? !liveSteerConsumed(live, window) : isPendingSteer(steer, inlineUserTurns)));
     return (
     <div key={steer.id} className="chat-message-row user planner-follow-up queued-steer-message">
       <EditableUserBubble
@@ -396,6 +403,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
             exec.id === steer.executionId && exec.status === "running") && isUncommittedSteer(steer, inlineUserTurns))
           ? () => { setEditingTaskNode(""); onEditMessage(steer) }
           : undefined}
+        onQueueAction={queued && onWithdrawMessages ? action => actOnQueuedMessage(execution.node, id, action) : undefined}
         onCancel={() => onCancelEditMessage?.()}
         onSend={(value, nextImages) => onEditMessageSubmit ? onEditMessageSubmit(steer, value, undefined, nextImages) : onSendMessage(value)}
         disabled={locked}
@@ -403,7 +411,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
         currentVersionIndex={steer.currentVersionIndex}
         onSwitchVersion={(idx) => onSwitchMessageVersion?.(steer, idx)}
       />
-      {isUncommittedSteer(steer, inlineUserTurns) && <div className="planner-steer-state">
+      {(queued || isUncommittedSteer(steer, inlineUserTurns)) && <div className="planner-steer-state">
         {t("已排队，等待当前步骤结束")} · {steerShortcutHint()}
       </div>}
     </div>
@@ -622,6 +630,12 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
   const mainComposerDisabled = !!editingMessage || (locked && !isPlanning);
   const withdrawMessages = onWithdrawMessages ? (requestId: string) =>
     onWithdrawMessages(selectedNode ? conversationNode : serialNode?.id, requestId) : undefined;
+  async function actOnQueuedMessage(node: string | undefined, id: string, action: QueuedMessageAction) {
+    if (!onWithdrawMessages) return;
+    const selection = { id, action };
+    await composerDrafts.queueAction(composerDraftKey,
+      requestId => onWithdrawMessages(node, requestId, selection), selection);
+  }
   // Live SSE and the durable-JSONL poller can both observe the Planner's
   // compaction; either source is enough to relabel the working indicator.
   const isMainViewCompacting = isMainViewWorking &&
@@ -1145,6 +1159,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
             livePlannerItems={livePlannerItems}
             displayedLivePlannerItems={displayedLivePlannerItems}
             pendingPlannerSteers={pendingPlannerSteers}
+            onPlannerQueueAction={onWithdrawMessages ? (id, action) => actOnQueuedMessage(undefined, id, action) : undefined}
             showPlannerDetails={showPlannerDetails}
             plannerTurnHistory={plannerTurnHistory}
             planningFailure={planningFailure}
@@ -1223,8 +1238,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
           state, draftFeedbackEnabled: config.feedbackEnabled ?? false,
           paneRef: graphPaneRef, canvasRef: graphCanvasRef, onOpenEditor,
           canvas: {
-            nodes, edges, nodeTypes, edgeTypes, tokens, planning: isPlanning,
-            awaitingApproval: graphPhase === "awaiting_approval", canvasRef: graphCanvasRef,
+            nodes, edges, nodeTypes, edgeTypes, tokens, planning: isPlanning, canvasRef: graphCanvasRef,
             onSelect: selectGraphNode, onPaneContextMenu: openGraphMenu,
           },
         }}

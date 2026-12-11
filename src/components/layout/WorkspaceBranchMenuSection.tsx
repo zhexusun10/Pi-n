@@ -3,7 +3,7 @@ import { ArrowDownToLine, RefreshCw } from "lucide-react";
 import { t } from "../../i18n";
 import { branchAheadBehind, type BranchSyncOperation, type WorkspaceBranchState } from "../../hooks/useWorkspaceBranchStatus";
 
-/** Branch summary plus Pull/Refresh items, rendered at the top of a workspace card's menu. */
+/** Local branch status and explicit remote actions for the active workspace. */
 export function WorkspaceBranchMenuSection({ branch, onSynced }: {
   branch: WorkspaceBranchState;
   /** Called after a successful pull (or when the branch disappeared) so the menu can close. */
@@ -11,6 +11,7 @@ export function WorkspaceBranchMenuSection({ branch, onSynced }: {
 }) {
   const { status, busy, error } = branch;
   const pullButton = useRef<HTMLButtonElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
   if (!status) return null;
   const { branch: name, upstream, ahead, behind, commit } = status;
   const canPull = Boolean(name && upstream && behind);
@@ -23,7 +24,7 @@ export function WorkspaceBranchMenuSection({ branch, onSynced }: {
     else detail = ahead === 0 && behind === 0 ? t("已同步") : t("上游状态未知");
   }
   const run = async (operation: BranchSyncOperation) => {
-    const focused = document.activeElement === pullButton.current;
+    const focused = document.activeElement === (operation === "pull" ? pullButton.current : refreshButton.current);
     const result = await branch.sync(operation);
     if (result && (!result.status || operation === "pull")) onSynced(focused);
   };
@@ -49,10 +50,10 @@ export function WorkspaceBranchMenuSection({ branch, onSynced }: {
       <ArrowDownToLine size={14} aria-hidden="true" />
       {busy === "pull" ? t("拉取中…") : "Pull"}
     </button>}
-    <button type="button" role="menuitem" tabIndex={-1} className="context-menu-item" data-keep-menu-open="true"
-      aria-disabled={busy !== null} onClick={() => void run("fetch")}>
+    <button ref={refreshButton} type="button" role="menuitem" tabIndex={-1} className="context-menu-item" data-keep-menu-open="true"
+      aria-disabled={busy !== null} onClick={() => void run("refresh")}>
       <RefreshCw size={14} aria-hidden="true" />
-      {busy === "fetch" ? t("检查中…") : t("检查远程更新")}
+      {busy === "refresh" ? t("刷新中…") : t("刷新Git状态")}
     </button>
     <div className="context-menu-divider workspace-branch-menu-divider" />
   </>;

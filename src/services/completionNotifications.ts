@@ -339,6 +339,7 @@ export interface CompletionNotificationPayload {
   body: string;
   runId?: string;
   sound?: boolean;
+  isOtherWorkspace?: boolean;
   onClick?: (runId?: string) => void;
 }
 
@@ -416,10 +417,10 @@ export function subscribeDesktopNotificationClicks(
 }
 
 /**
- * Dispatches a completion notification when the app does not hold OS focus.
+ * Dispatches a completion notification when the app is not in the foreground,
+ * or on macOS/Windows when the run belongs to another workspace.
  *
- * - Tauri desktop (macOS/Windows/Linux): delegates to `send_desktop_notification`,
- *   which checks native window focus/visibility in Rust and posts a native OS
+ * - Tauri desktop: Rust checks native window focus/visibility and posts the
  *   notification (carrying `runId` for click navigation and honoring `sound`).
  * - Browser mode: checks `document.hidden` / `document.hasFocus()` and uses
  *   the Web Notifications API when permission is granted.
@@ -437,7 +438,7 @@ export async function sendCompletionNotification(
     const invoke = getTauriInvoke();
     if (!invoke) return false;
     try {
-      const args: Record<string, unknown> = { title, body, sound };
+      const args: Record<string, unknown> = { title, body, sound, isOtherWorkspace: payload.isOtherWorkspace === true };
       if (runId) args.runId = runId;
       const sent = await invoke<boolean>(SEND_DESKTOP_NOTIFICATION_COMMAND, args);
       return Boolean(sent);

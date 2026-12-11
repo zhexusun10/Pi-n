@@ -56,7 +56,7 @@ async function call<T>(operation: string, fields: Record<string, unknown> = {}):
 async function callBody<T>(operation: string, fields: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   return jsonRequest<T>("provider_auth", { version: 1, operation, ...fields }, { signal, timeoutMs: null });
 }
-const CATALOG_STORAGE_KEY = "pi_n_provider_catalog_cache";
+const CATALOG_STORAGE_KEY = "pi_n_composer_model_hint_v1";
 
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
@@ -87,7 +87,7 @@ function validCachedCatalog(value: unknown): value is ProviderCatalog {
 
 export function loadStorageCatalog(storage?: Pick<Storage, "getItem">): ProviderCatalog | null {
   try {
-    const store = storage ?? (typeof sessionStorage !== "undefined" ? sessionStorage : undefined);
+    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : undefined);
     if (store) {
       const saved = store.getItem(CATALOG_STORAGE_KEY);
       if (saved) {
@@ -99,24 +99,28 @@ export function loadStorageCatalog(storage?: Pick<Storage, "getItem">): Provider
   return null;
 }
 
-function saveStorageCatalog(catalog: ProviderCatalog | null) {
+function saveComposerHint(catalog: ProviderCatalog | null) {
+  // Persist only model picker metadata, not Provider/Auth status or warnings.
+  const models = catalog?.models.filter(model => model.available).map(model => {
+    const { provider, id, name, api, contextWindow, available, hidden, thinkingLevels, thinkingLevelFallbacks } = model;
+    return { provider, id, name, api, contextWindow, available, hidden, thinkingLevels, thinkingLevelFallbacks };
+  });
+  composerHint = models?.length
+    ? { providers: [], models, hiddenModels: catalog?.hiddenModels, warning: null }
+    : null;
   try {
-    if (typeof sessionStorage !== "undefined") {
-      if (catalog) {
-        sessionStorage.setItem(CATALOG_STORAGE_KEY, JSON.stringify(catalog));
-      } else {
-        sessionStorage.removeItem(CATALOG_STORAGE_KEY);
-      }
-    }
+    if (composerHint) localStorage.setItem(CATALOG_STORAGE_KEY, JSON.stringify(composerHint));
+    else localStorage.removeItem(CATALOG_STORAGE_KEY);
   } catch {}
 }
 
-let cachedCatalog: ProviderCatalog | null = loadStorageCatalog();
+let composerHint = loadStorageCatalog();
+let cachedCatalog: ProviderCatalog | null = null;
 let inFlightCatalog: Promise<ProviderCatalog> | null = null;
 let catalogGeneration = 0;
 const catalogListeners = new Set<() => void>();
 let visibilityRevision = 0;
-let knownHiddenModels = cachedCatalog?.hiddenModels;
+let knownHiddenModels: string[] | undefined;
 let visibilityRead: Promise<ModelVisibility> | null = null;
 const VISIBILITY_KEY = "pi_n_model_visibility_changed";
 
@@ -132,6 +136,10 @@ function acceptVisibility(value: ModelVisibility) {
   visibilityRevision++;
   knownHiddenModels = value.hiddenModels;
   if (cachedCatalog) publishCatalog(withVisibility(cachedCatalog, value.hiddenModels));
+  else if (composerHint) {
+    saveComposerHint(withVisibility(composerHint, value.hiddenModels));
+    for (const listener of catalogListeners) listener();
+  }
   return value;
 }
 
@@ -159,14 +167,15 @@ function setCachedCatalog(catalog: ProviderCatalog | null) {
 }
 
 function publishCatalog(catalog: ProviderCatalog | null) {
-  if (catalog === cachedCatalog) return;
+  if (catalog === cachedCatalog && (catalog || !composerHint)) return;
   cachedCatalog = catalog;
-  saveStorageCatalog(catalog);
+  saveComposerHint(catalog);
   for (const listener of catalogListeners) listener();
 }
 
 export const providerAuth = {
   getCachedCatalog: () => cachedCatalog,
+  getComposerCatalog: () => cachedCatalog ?? composerHint,
   subscribeCatalog: (listener: () => void) => {
     catalogListeners.add(listener);
     return () => { catalogListeners.delete(listener); };

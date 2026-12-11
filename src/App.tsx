@@ -1,6 +1,6 @@
 import { t, localizeError } from "./i18n";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle, LoaderCircle, X } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   defaultConfig, emptyGraph, emptySnapshot, normalizeMaxFeedback, normalizeMaxParallel, type Config,
@@ -260,24 +260,24 @@ export default function App() {
   // Directory discovery must not race either into choosing the startup view.
   const [isInitialViewReady, setIsInitialViewReady] = useState(false);
   const [runUpdatedAt, setRunUpdatedAt] = useState<Record<string, number>>({});
-  const noteRunUpdate = useCallback((id: string, timestamp: number) => {
-    if (!id || !timestamp || snapshots.isDeleted(id)) return;
-    setRunUpdatedAt(previous => {
-      const last = previous[id];
-      // Only a calendar-day change can move a card. Streaming events on the
-      // same day should not rebuild the sidebar on every snapshot.
-      if (last && (last >= timestamp || new Date(last).toDateString() === new Date(timestamp).toDateString())) return previous;
-      return { ...previous, [id]: timestamp };
-    });
-  }, [snapshots]);
+  const runLastSentAtRef = useRef<Record<string, number>>({});
   // Session-only mapping from a durable Run ID to the provisional card key it
   // replaced. Persisting it is pointless: pending cards do not survive reload.
   const [runCardKeys, setRunCardKeys] = useState<Record<string, string>>({});
   const acceptedSettingsRef = useRef<Config | null>(null);
   const [runLabels, setRunLabels] = useState<Record<string, string>>({});
   const [runModes, setRunModes] = useState<Record<string, PlanMode>>({});
-  const { workspaceRuns, setWorkspaceRuns, workspaceRunOrderRef, syncWorkspaceRunOrder, recordRunToWorkspace } =
+  const { workspaceRuns, setWorkspaceRuns, workspaceRunOrderRef, syncWorkspaceRunOrder, recordRunToWorkspace, promoteRun } =
     useWorkspaceRunIndex(pinnedRunsRef, snapshots.isDeleted);
+  const noteRunMessage = useCallback((id: string, repository: string, promote = true) => {
+    if (!id || id.startsWith("pending-") || snapshots.isDeleted(id)) return;
+    const timestamp = Date.now();
+    runLastSentAtRef.current = { ...runLastSentAtRef.current, [id]: timestamp };
+    writeStorageJson(STORAGE_KEYS.runLastSentAt, runLastSentAtRef.current);
+    setRunUpdatedAt(previous => new Date(previous[id]).toDateString() === new Date(timestamp).toDateString()
+      ? previous : { ...previous, [id]: timestamp });
+    if (promote) promoteRun(id, repository);
+  }, [snapshots, promoteRun]);
 
   const [recentlyAddedEdgeIds, setRecentlyAddedEdgeIds] = useState<Set<string>>(new Set());
   // Newly created topology nodes keep a short-lived entrance class, mirroring
@@ -292,8 +292,6 @@ export default function App() {
   const { runIndicators, clearRunUnread, beginLocalWork, endLocalWork, transferLocalWork } = useRunIndicators(snapshots);
   const syncRunLabelFromSnapshot = useCallback((snapshot: Snapshot) => {
     if (!snapshot.runId || snapshot.runId.startsWith("pending-")) return;
-    const updatedAt = snapshot.events.at(-1)?.timestamp;
-    if (updatedAt) noteRunUpdate(snapshot.runId, updatedAt);
     const rawLabel = snapshot.title?.trim() || snapshot.graph.originalGoal || "";
     if (!rawLabel) return;
     const label = truncateRunLabel(rawLabel);
@@ -303,11 +301,12 @@ export default function App() {
       writeStorageJson(STORAGE_KEYS.runLabels, updated);
       return updated;
     });
-  }, [snapshots, noteRunUpdate]);
+  }, [snapshots]);
   useEffect(() => snapshots.onCommit(syncRunLabelFromSnapshot), [snapshots, syncRunLabelFromSnapshot]);
 
   const activeWorkingRunIds = useRunCompletionNotifications({
-    store: snapshots, runLabels, runIndicators, completionNotifications, openNotificationRunRef,
+    store: snapshots, runLabels, runIndicators, activeWorkspaceKey: currentRepoPath,
+    completionNotifications, openNotificationRunRef,
   });
   const allRunIdsKey = useMemo(
     () => [...new Set(Object.values(workspaceRuns).flat().filter(id => !!id && !id.startsWith("pending-")))].sort().join("\u0000"),
@@ -742,7 +741,7 @@ export default function App() {
           runId: state.runId, node: resolvedNode, executionId, instruction: text, images: options?.images,
           requestId: message.steerRequestId,
         });
-        noteRunUpdate(receipt.runId, receipt.events.at(-1)?.timestamp ?? message.timestamp ?? Date.now());
+        noteRunMessage(receipt.runId, receipt.config?.repository || state.config?.repository || config.repository);
         if (!acceptConversationSnapshot(receipt, state.runId, generation)) {
           // The old composer may clear its accepted draft, but only the new
           // foreground owns view callbacks and automatic resume.
@@ -850,17 +849,20 @@ export default function App() {
           const status: ChatMessage["plannerSteerStatus"] | undefined = !submitted ? "unknown"
             : latest?.status === "queued" || latest?.status === "accepted" || latest?.status === "consumed" || latest?.status === "handled" || latest?.status === "failed" || latest?.status === "unknown"
               ? latest.status : "submitted";
+          const owner = plannerSteerOwner({ recorded: submitted, status });
+          if (submitted && owner !== "composer") {
+            noteRunMessage(planningRunId, snapshot.config?.repository || state.config?.repository || config.repository);
+          }
           // A send the reader left behind is owned by the durable record: the
           // card must not linger as "submitting" in the conversation it left.
           if (!isCurrent()) { removeMessage(message); return false; }
           // A rejected or unrecorded submission never became a Planner turn, so
           // it is still the user's draft rather than a delivered message.
-          if (plannerSteerOwner({ recorded: submitted, status }) === "composer") {
+          if (owner === "composer") {
             return revertToComposer(latest?.error
               ? t("提交失败：{0}", localizeError(latest.error))
               : t("Planner 未接收这条消息，请检查后重试。"));
           }
-          noteRunUpdate(planningRunId, latest?.timestamp ?? message.timestamp ?? Date.now());
           setSessionEntries(prev => prev.map(entry => entry.id === message.id
             ? { ...entry, plannerSteerStatus: status, plannerSteerError: latest?.error } : entry));
           return true;
@@ -1032,13 +1034,20 @@ export default function App() {
       const notDeleted = (id: string) => !snapshots.isDeleted(id);
       const unavailable = new Set(data.unavailableConversationIds?.filter(notDeleted));
       const storedOrder = readStorageJson(STORAGE_KEYS.workspaceRunOrder) ?? {};
+      const sentAt = readStorageJson(STORAGE_KEYS.runLastSentAt) ?? {};
       const { runs, runOrder, acceptedSummaries, retainedUnavailable } = reconcileWorkspaceConversations(
         data.conversations.filter(item => notDeleted(item.runId)),
         unavailable.size ? readStorageJson(STORAGE_KEYS.workspaceRuns) ?? {} : {},
         unavailable,
         new Set(Object.keys(storedPinnedRuns).filter(id => !storedArchivedRunSet.has(id))),
         storedOrder,
+        sentAt,
       );
+      runLastSentAtRef.current = Object.fromEntries(Object.entries(sentAt)
+        .filter(([id]) => acceptedSummaries.has(id) || unavailable.has(id)));
+      if (Object.keys(runLastSentAtRef.current).length !== Object.keys(sentAt).length) {
+        writeStorageJson(STORAGE_KEYS.runLastSentAt, runLastSentAtRef.current);
+      }
       indexedRuns = runs;
       workspaceRunOrderRef.current = runOrder;
       if (runOrder !== storedOrder) writeStorageJson(STORAGE_KEYS.workspaceRunOrder, runOrder);
@@ -1056,9 +1065,9 @@ export default function App() {
       }
       // Only the summary that established the card's ownership may seed its
       // metadata. Cached hints never supply a phase or start the poller.
-      const updatedAt: Record<string, number> = {};
+      const updatedAt = { ...runLastSentAtRef.current };
       for (const summary of acceptedSummaries.values()) {
-        if (summary.updatedAt) updatedAt[summary.runId] = summary.updatedAt;
+        if (!updatedAt[summary.runId] && summary.updatedAt) updatedAt[summary.runId] = summary.updatedAt;
         labels[summary.runId] = truncateRunLabel(summary.title);
         if (summary.planType === "serial" || summary.planType === "graph") modes[summary.runId] = summary.planType;
       }
@@ -1269,10 +1278,10 @@ export default function App() {
 
   const handleRemoveWorkspaceConfirm = (project: ProjectItem) => {
     setConfirmModal({
-      title: t("移除工作区"),
-      message: t("确定从工作区列表中移除「{0}」吗？", project.name),
-      detail: t("路径: {0}\n将删除此工作区的所有会话日志及缓存，不会删除源项目文件。", project.path),
-      confirmText: t("移除工作区"),
+      title: t("移除项目"),
+      message: t("确定从项目列表中移除「{0}」吗？", project.name),
+      detail: t("路径: {0}\n将删除此项目的所有会话日志及缓存，不会删除源项目文件。", project.path),
+      confirmText: t("移除项目"),
       danger: true,
       onConfirm: () => run(async () => {
         const pathToRemove = project.path;
@@ -1280,7 +1289,7 @@ export default function App() {
         const generation = foregroundGeneration.current;
         const indexedIds = workspaceRuns[key] || [];
         if (indexedIds.some(id => id.startsWith("pending-"))) {
-          throw new Error(t("工作区仍有正在进行的任务，请先停止并等待结束。"));
+          throw new Error(t("项目仍有正在进行的任务，请先停止并等待结束。"));
         }
         // Do not remove browser indexes until the backend commits the entire
         // workspace deletion. Local hints may be stale; only the returned IDs
@@ -1576,21 +1585,24 @@ export default function App() {
     setError("");
   };
 
-  const handleDeleteRun = (runIdToDelete: string) => run(async () => {
+  const handleDeleteRuns = (ids: string[]) => run(async () => {
     const generation = foregroundGeneration.current;
-    if (!runIdToDelete.startsWith("pending-")) {
+    const selected = new Set(ids);
+    // Delete the viewed run last so a failure on an earlier card leaves the reader in place.
+    const current = snapshots.getView().runId;
+    const ordered = [...selected].sort((a, b) => Number(a === current) - Number(b === current));
+    for (const runIdToDelete of ordered) {
       await runtimeService.deleteRun(runIdToDelete);
-    }
-    const viewed = snapshots.getView().runId === runIdToDelete;
-    forgetDeletedRun(runIdToDelete);
-    if (viewed && generation === foregroundGeneration.current) {
+      const viewed = snapshots.getView().runId === runIdToDelete;
+      forgetDeletedRun(runIdToDelete);
+      if (!viewed || generation !== foregroundGeneration.current) continue;
       showHome(config.repository);
       setConfig(prev => applyModelConfig(prev, defaultSettings));
       // Removing the retained view must not replace a reader's outstanding
       // explicit selection with an automatic post-delete selection.
-      if (runNavigation.pendingId !== null) return;
+      if (runNavigation.pendingId !== null) continue;
       const scope = detachForeground(config.repository);
-      const nextId = !archivedRunIdSet.has(runIdToDelete) && runs.find(id => id !== runIdToDelete && !archivedRunIdSet.has(id));
+      const nextId = !archivedRunIdSet.has(runIdToDelete) && runs.find(id => !selected.has(id) && !archivedRunIdSet.has(id));
       if (nextId) await runNavigation.open(nextId, {
         repository: config.repository,
         stillRelevant: () => planningRecovery.current(scope),
@@ -1610,12 +1622,22 @@ export default function App() {
     }
     const shortId = runId.slice(0, 8);
     setConfirmModal({
-      title: t("删除 Conversation"),
+      title: t("删除对话"),
       message: t("确定删除对话「{0}」吗？", shortId),
       detail: t("对话 ID: {0}\n删除后该对话的记录与本地事件日志将被彻底清除", runId),
       confirmText: t("删除对话"),
       danger: true,
-      onConfirm: () => handleDeleteRun(runId),
+      onConfirm: () => handleDeleteRuns([runId]),
+    });
+  };
+
+  const handleBatchDeleteConfirm = (ids: string[], confirmed: () => void) => {
+    if (!ids.length || ids.some(id => id.startsWith("pending-") || !runs.includes(id))) return;
+    setConfirmModal({
+      title: t("确定删除选中的 {0} 个对话？", ids.length),
+      message: t("对话记录和本地事件日志将被永久删除，无法撤销。"),
+      confirmText: t("删除对话"), danger: true,
+      onConfirm: () => { confirmed(); void handleDeleteRuns(ids); },
     });
   };
 
@@ -1718,7 +1740,7 @@ export default function App() {
     setState, setPlannerStream, queuePlannerStream, setIsPlanning, setGoal, setLandingGoal,
     setRouteType, setSelected, setError, setModal, setSessionEntries, setEditingMessage,
     setEditPrefillText, setRunLabels, setRunModes, setRecentlyAddedNodeNames,
-    setRecentlyAddedEdgeIds, beginLocalWork, endLocalWork, recordRunToWorkspace, noteRunUpdate,
+    setRecentlyAddedEdgeIds, beginLocalWork, endLocalWork, recordRunToWorkspace, noteRunMessage,
     replaceProvisionalRunId, removeProvisionalRunId, applyForegroundSnapshot,
     requireRepository, run, cancelNavigation: runNavigation.cancel,
   });
@@ -1973,6 +1995,7 @@ export default function App() {
     cancelPromptCopy: useStableCallback(() => { copyPromptRequestRef.current += 1; }),
     removeProject: useStableCallback(handleRemoveWorkspaceConfirm), deleteRun: useStableCallback(handleDeleteRunConfirm),
     archiveProject: useStableCallback(handleArchiveProject), unarchiveProject: useStableCallback(handleUnarchiveProject),
+    deleteRuns: useStableCallback(handleBatchDeleteConfirm),
     reorderProjects: useStableCallback(handleReorderProjects),
     pinRun: useStableCallback(handlePinRun), unpinRun: useStableCallback(handleUnpinRun),
     reorderRuns: useStableCallback(handleReorderRuns),
@@ -2064,7 +2087,7 @@ export default function App() {
   const isWindowsDesktop = desktopTitlebar.platform === "windows";
 
   return (
-    <ComposerModels.Provider value={{ config, snapshot: state, envOverrides, save: saveComposerModels, rename: renameComposerConversation }}>
+    <ComposerModels.Provider value={{ config, snapshot: state, envOverrides, ready: isBootstrapReady, save: saveComposerModels, rename: renameComposerConversation }}>
     <WorkspaceTerminalContext.Provider value={workspaceTerminals.control}>
     <div className={`app-background-root ${showLandingView ? "landing-active" : ""}${desktopTitlebar.visible ? " has-desktop-titlebar" : ""}`}>
       {desktopTitlebar.visible && desktopTitlebar.platform && (
@@ -2114,6 +2137,7 @@ export default function App() {
             onArchiveRun={actions.archiveRun}
             onUnarchiveRun={actions.unarchiveRun}
             onDeleteRun={actions.deleteRun}
+            onDeleteRuns={actions.deleteRuns}
             onNewConversation={actions.newConversation}
             onOpenSearch={handleOpenSearch}
             onOpenSettings={actions.openSettings}
@@ -2184,12 +2208,15 @@ export default function App() {
                 </div>
               )}
               {waitingForConversation && showWorkbenchLoadStatus && modal !== "settings" && (
-                <div className={`workbench-module-status${workbenchLoadFailed ? " is-error" : ""}`}
-                  role={workbenchLoadFailed ? "alert" : "status"}>
-                  <span>{workbenchLoadFailed
-                    ? t("无法加载对话界面。刷新页面可重试，但未发送的附件可能丢失；后台任务不受影响。")
-                    : t("正在加载对话界面…")}</span>
-                </div>
+                workbenchLoadFailed ? (
+                  <div className="workbench-module-status is-error" role="alert">
+                    <span>{t("无法加载对话界面。刷新页面可重试，但未发送的附件可能丢失；后台任务不受影响。")}</span>
+                  </div>
+                ) : (
+                  <div className="workbench-module-loading" role="status" aria-label={t("正在加载对话界面…")}>
+                    <LoaderCircle size={18} className="spin" aria-hidden="true" />
+                  </div>
+                )
               )}
               <UpdateBanner
                 snapshot={updater.snapshot}
@@ -2301,9 +2328,9 @@ export default function App() {
                     rolledBackSteerKeys={rolledBackSteerKeys}
                     revertedPlannerSteerIds={revertedPlannerSteers}
                     onRollbackSteers={handleRollbackSteers}
-                    onWithdrawMessages={async (node, requestId) => {
+                    onWithdrawMessages={async (node, requestId, queued) => {
                       const generation = foregroundGeneration.current;
-                      const result = await runtimeService.withdrawMessages(state.runId, node, requestId);
+                      const result = await runtimeService.withdrawMessages(state.runId, node, requestId, queued);
                       applyForegroundSnapshot(result.snapshot, generation, true);
                       return result.messages;
                     }}
@@ -2336,7 +2363,9 @@ export default function App() {
             </div>
             {workspaceTerminals.supported && (
               <WorkspaceTerminalHost
-                entries={workspaceTerminals.entries}
+                docks={workspaceTerminals.docks}
+                onCreate={workspaceTerminals.createTerminal}
+                onSelect={workspaceTerminals.selectTerminal}
                 activeWorkspaceKey={workspaceTerminals.activeWorkspaceKey}
                 onMinimize={workspaceTerminals.minimizeTerminal}
                 onToggleMaximize={workspaceTerminals.toggleMaximizeTerminal}

@@ -2,7 +2,6 @@ import { t } from "../../i18n";
 import React from "react";
 import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
 import { ExecutionTimeTookText } from "../ExecutionTimeTook";
-import { formatTokenCount } from "../../utils/tokenUsage";
 import { type Execution, type FeedbackExhaustion, type Status } from "../../types";
 
 export const phaseText: Record<string, string> = {
@@ -30,9 +29,7 @@ export type WorkNode = Node<{
   attempts: number;
   hint: string;
   reviewer: boolean;
-  execution?: Pick<Execution, "id" | "startedAt" | "completedAt" | "status"> & {
-    tool: string; tokens?: number; commit?: string; commitSubject?: string;
-  };
+  execution?: Pick<Execution, "id" | "startedAt" | "completedAt" | "status">;
   feedbackExhaustion?: FeedbackExhaustion;
   selected: boolean;
   worktree: string;
@@ -60,13 +57,6 @@ export const TaskNode = React.memo(({ id, data }: NodeProps<WorkNode>) => {
         <span className="node-duration" title={t("耗时")}><ExecutionTimeTookText execution={execution} /></span>
       </div>
       <p>{data.task}</p>
-      {execution && <div className="node-metrics">
-        <span title={execution.tool}>{t("当前工具")} · {execution.tool || "—"}</span>
-        <span>Token · {formatTokenCount(execution.tokens)}</span>
-        <span className="node-commit" title={[execution.commit, execution.commitSubject].filter(Boolean).join(" ")}>
-          Git · {execution.commit?.slice(0, 8) || "—"} {execution.commitSubject}
-        </span>
-      </div>}
       <div className="node-footer">
         <span className={`status ${data.status}`}>{data.status.charAt(0).toUpperCase() + data.status.slice(1)}</span>
         <span className="node-attempts-badge">

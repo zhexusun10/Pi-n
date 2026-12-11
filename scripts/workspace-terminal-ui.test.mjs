@@ -117,6 +117,8 @@ async function setupDesktopPage({ platform = "macos", tauriMode = true, reducedM
 
     window.__terminalTest = {
       calls: terminalCalls,
+      pendingStarts: new Map(),
+      holdStarts: false,
       listenerCount: eventName => eventListeners.get(eventName)?.length ?? 0,
       emit(eventName, payload) {
         const ids = eventListeners.get(eventName) || [];
@@ -190,6 +192,9 @@ async function setupDesktopPage({ platform = "macos", tauriMode = true, reducedM
               data: btoa(`welcome:${args.workspacePath}\r\n$ `),
             });
           }, 15);
+          if (window.__terminalTest.holdStarts) {
+            await new Promise((resolve, reject) => window.__terminalTest.pendingStarts.set(sessionId, { resolve, reject }));
+          }
           if (createDelay) await new Promise(resolve => setTimeout(resolve, createDelay));
           return {
             sessionId,
@@ -483,6 +488,190 @@ test("closing a terminal while create is pending kills the late session", async 
     await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
     await page.waitForFunction(() => window.__terminalTest.calls.some(c => c.cmd === "terminal_kill" && c.args.sessionId === "pty-1"));
     await page.locator('[data-testid="workspace-terminal-card"]').waitFor({ state: "hidden" });
+  } finally { await context.close(); }
+});
+
+const sessionSidebar = page => page.getByRole("complementary", { name: "Terminal sessions" });
+const visiblePanes = page => page.getByTestId("workspace-terminal-dock").locator(".workspace-terminal-panel:visible");
+
+test("terminal sidebar opens optimistically and isolates cancelled, failed and retried starts", async () => {
+  const { context, page, pageErrors } = await setupDesktopPage();
+  try {
+    await page.getByTestId("composer-terminal-toggle").click();
+    await waitForTerminalText(page, "welcome:");
+    await page.getByRole("button", { name: "Maximize terminal" }).click();
+    await page.evaluate(() => { window.__terminalTest.holdStarts = true; });
+    const add = page.getByRole("button", { name: "New terminal", exact: true });
+    const sidebar = sessionSidebar(page);
+    const sessions = sidebar.locator(".workspace-terminal-session");
+    assert.equal(await sidebar.count(), 0);
+    await add.click();
+    await add.click();
+    await page.waitForFunction(() => window.__terminalTest.pendingStarts.size === 2);
+    assert.equal(await sessions.nth(2).getAttribute("aria-pressed"), "true");
+    assert.equal(await visiblePanes(page).innerText(), "Starting terminal…");
+    assert.equal(await page.getByTestId("workspace-terminal-dock").getAttribute("data-terminal-mode"), "maximized");
+    const thirdRow = sidebar.locator(".workspace-terminal-row").nth(2);
+    await thirdRow.hover();
+    await thirdRow.getByRole("button", { name: "Delete terminal" }).click();
+    assert.equal(await sessions.nth(1).getAttribute("aria-pressed"), "true");
+    await sessions.nth(1).focus();
+    await sessions.nth(1).press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => {
+      const host = window.__terminalTest;
+      host.pendingStarts.get("pty-3").resolve();
+      host.pendingStarts.get("pty-2").reject(new Error("No shell available"));
+      host.holdStarts = false;
+    });
+    await page.waitForFunction(() => window.__terminalTest.calls.some(c => c.cmd === "terminal_kill" && c.args.sessionId === "pty-3"));
+    assert.equal(await sessions.first().getAttribute("aria-pressed"), "true", "late replies must not steal selection");
+    await sessions.nth(1).click();
+    await page.getByRole("alert").filter({ hasText: "No shell available" }).waitFor();
+    await page.getByRole("button", { name: "Restart terminal" }).click();
+    await visiblePanes(page).getByText(/welcome:/).first().waitFor();
+    await page.keyboard.type("x");
+    await page.waitForFunction(() => window.__terminalTest.calls.some(c => c.cmd === "terminal_write" && c.args.sessionId === "pty-4" && c.args.data === "x"));
+    assert.deepEqual(await sessions.allInnerTexts(), ["zsh", "zsh"]);
+    assert.equal(await sessions.nth(1).getAttribute("aria-pressed"), "true");
+    const survivor = await sessions.nth(1).getAttribute("aria-controls");
+    await sessions.first().click({ button: "middle" });
+    assert.equal(await sidebar.count(), 0);
+    assert.equal(await visiblePanes(page).getAttribute("id"), survivor);
+    assert.deepEqual(await page.evaluate(() => window.__terminalTest.calls.filter(c => c.cmd === "terminal_kill").map(c => c.args.sessionId)), ["pty-3", "pty-1"]);
+    assert.deepEqual(pageErrors, []);
+  } finally { await context.close(); }
+});
+
+test("browser terminal sidebar retains separate output and selection across minimize and workspace switches", async () => {
+  const { context, page, webSessions, webCalls, pageErrors } = await setupDesktopPage({ tauriMode: false });
+  try {
+    const toggle = page.getByTestId("composer-terminal-toggle");
+    await toggle.click();
+    await waitForTerminalText(page, "welcome:");
+    await page.getByRole("button", { name: "New terminal" }).click();
+    const panel = visiblePanes(page);
+    await panel.locator(".xterm").waitFor();
+    webSessions.get("web-pty-1").chunks.push(Buffer.from("FIRST_ONLY\r\n").toString("base64"));
+    webSessions.get("web-pty-2").chunks.push(Buffer.from("SECOND_ONLY\r\n").toString("base64"));
+    await panel.getByText("SECOND_ONLY", { exact: false }).first().waitFor();
+    assert.doesNotMatch(await panel.innerText(), /FIRST_ONLY/);
+    await page.getByTestId("workspace-terminal-card").getByRole("button", { name: "Minimize terminal" }).click();
+    await toggle.click();
+    assert.equal(await sessionSidebar(page).getByRole("button", { name: "bash", exact: true }).nth(1).getAttribute("aria-pressed"), "true");
+    await page.locator("button.project-workspace-item", { hasText: "workspace-beta" }).click();
+    await sessionSidebar(page).waitFor({ state: "hidden" });
+    await toggle.click();
+    await panel.getByText(/welcome:/).first().waitFor();
+    assert.equal(await sessionSidebar(page).count(), 0);
+    await page.locator("button.project-workspace-item", { hasText: "workspace-alpha" }).click();
+    await panel.getByText(/SECOND_ONLY/).first().waitFor();
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/api/terminal_kill")),
+      page.getByRole("button", { name: "Close terminal", exact: true }).click(),
+    ]);
+    await panel.getByText(/FIRST_ONLY/).first().waitFor();
+    assert.doesNotMatch(await panel.innerText(), /SECOND_ONLY/);
+    assert.deepEqual(webCalls.filter(c => c.command === "terminal_kill").map(c => c.body.sessionId), ["web-pty-2"]);
+    assert.deepEqual(webCalls.filter(c => c.command === "terminal_create").map(c => c.body.workspacePath), [repoA, repoA, repoB]);
+    assert.deepEqual(pageErrors, []);
+  } finally { await context.close(); }
+});
+
+test("terminal sidebar divider resizes live down to selectable session icons", async () => {
+  const { context, page, pageErrors } = await setupDesktopPage();
+  try {
+    await page.getByTestId("composer-terminal-toggle").click();
+    await waitForTerminalText(page, "welcome:");
+    const divider = page.getByRole("separator", { name: "Resize terminal sidebar" });
+    assert.equal(await divider.count(), 0);
+    await page.getByRole("button", { name: "New terminal" }).click();
+    const sidebar = sessionSidebar(page);
+    const sessions = sidebar.getByRole("button", { name: "zsh", exact: true });
+    await sessions.nth(1).waitFor();
+    const centerX = async locator => {
+      const box = await locator.boundingBox();
+      return box.x + box.width / 2;
+    };
+    const addIcon = page.getByRole("button", { name: "New terminal", exact: true }).locator("svg");
+    const addX = await centerX(addIcon);
+    const start = await sidebar.boundingBox();
+    const pane = visiblePanes(page);
+    const paneWidth = (await pane.boundingBox()).width;
+    const handle = await divider.boundingBox();
+    const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 36, y, { steps: 4 });
+    assert.ok(Math.abs((await sidebar.boundingBox()).width - (start.width - 36)) <= 1);
+    assert.ok(Math.abs((await pane.boundingBox()).width - (paneWidth + 36)) <= 1);
+    await page.mouse.move(start.x + start.width - 2, y, { steps: 5 });
+    await page.mouse.up();
+    const min = Number(await divider.getAttribute("aria-valuemin"));
+    assert.equal((await sidebar.boundingBox()).width, min);
+    await sessions.first().hover();
+    assert.deepEqual(await sessions.allInnerTexts(), ["", ""]);
+    assert.equal(await sidebar.locator("svg:visible").count(), 2, "one icon per session, even on hover");
+    assert.equal(await centerX(addIcon), addX, "resizing must not move the add button");
+    for (const icon of await sessions.locator("svg").all()) {
+      assert.ok(Math.abs(await centerX(icon) - addX) <= 0.5, "minimum-width session icons align with the add button");
+    }
+    await sessions.first().click();
+    assert.equal(await sessions.first().getAttribute("aria-pressed"), "true");
+    await page.keyboard.type("x");
+    await page.waitForFunction(() => window.__terminalTest.calls.some(c => c.cmd === "terminal_write" && c.args.sessionId === "pty-1" && c.args.data === "x"));
+    await divider.press("End");
+    assert.equal((await sidebar.boundingBox()).width, Number(await divider.getAttribute("aria-valuemax")));
+    assert.ok((await pane.boundingBox()).width >= 160, "a wide sidebar must leave space for the shell");
+    await divider.dblclick();
+    assert.equal((await sidebar.boundingBox()).width, start.width);
+    assert.deepEqual(await sessions.allInnerTexts(), ["zsh", "zsh"]);
+    await sessions.first().focus();
+    await sidebar.getByRole("button", { name: "Split terminal" }).waitFor();
+    assert.deepEqual(pageErrors, []);
+  } finally { await context.close(); }
+});
+
+test("terminal sidebar splits the targeted shell side by side and deletes only the targeted pane", async () => {
+  const { context, page, pageErrors } = await setupDesktopPage();
+  try {
+    await page.getByTestId("composer-terminal-toggle").click();
+    await waitForTerminalText(page, "welcome:");
+    const add = page.getByRole("button", { name: "New terminal" });
+    const title = await page.locator(".workspace-terminal-title-group").boundingBox();
+    assert.ok((await add.boundingBox()).x > title.x + title.width);
+    await add.click();
+    const sidebar = sessionSidebar(page);
+    const rows = sidebar.locator(".workspace-terminal-row");
+    const panes = visiblePanes(page);
+    await rows.nth(1).getByRole("button", { name: "zsh", exact: true }).waitFor();
+    assert.equal(await rows.first().getByRole("button", { name: "Split terminal" }).isVisible(), false);
+    await page.evaluate(() => { window.__terminalTest.holdStarts = true; });
+    await rows.first().hover(); // Split the background shell, not the current one.
+    await rows.first().getByRole("button", { name: "Split terminal" }).click();
+    await page.waitForFunction(() => window.__terminalTest.pendingStarts.has("pty-3"));
+    assert.equal(await panes.count(), 2);
+    assert.match(await panes.nth(1).innerText(), /Starting terminal/);
+    const left = await panes.first().boundingBox(), right = await panes.nth(1).boundingBox();
+    assert.ok(left.x + left.width <= right.x + 1 && right.x + right.width <= (await sidebar.boundingBox()).x + 1);
+    await panes.first().locator(".xterm").click();
+    await page.evaluate(() => window.__terminalTest.pendingStarts.get("pty-3").resolve());
+    await panes.nth(1).locator(".xterm").waitFor();
+    await page.keyboard.type("a");
+    await page.waitForFunction(() => window.__terminalTest.calls.some(c => c.cmd === "terminal_write" && c.args.sessionId === "pty-1" && c.args.data === "a"));
+    await panes.nth(1).locator(".xterm").click();
+    await page.keyboard.type("b");
+    await page.waitForFunction(() => window.__terminalTest.calls.some(c => c.cmd === "terminal_write" && c.args.sessionId === "pty-3" && c.args.data === "b"));
+    await rows.nth(2).getByRole("button", { name: "zsh" }).click();
+    assert.equal(await panes.count(), 1);
+    await rows.nth(1).getByRole("button", { name: "zsh" }).click();
+    assert.equal(await panes.count(), 2);
+    await rows.nth(1).getByRole("button", { name: "zsh" }).focus(); // Keyboard access reveals actions too.
+    await rows.nth(1).getByRole("button", { name: "Delete terminal" }).click();
+    assert.equal(await panes.count(), 1);
+    assert.equal(await rows.first().getByRole("button", { name: "zsh" }).getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await page.evaluate(() => window.__terminalTest.calls.filter(c => c.cmd === "terminal_kill").map(c => c.args.sessionId)), ["pty-3"]);
+    assert.deepEqual(pageErrors, []);
   } finally { await context.close(); }
 });
 

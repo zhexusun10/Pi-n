@@ -246,7 +246,13 @@ test("a slow workbench keeps the landing composer and hands off only after loadi
     assert.ok(!seen.some(url => /\/assets\/(?:xyflow|katex|marked)-.*\.js$/.test(url)),
       "the graph and Markdown engines are not requested on the landing page");
     await page.locator('[data-run-id="lazy-run"]').click();
-    await page.locator(".workbench-module-status[role=status]").waitFor();
+    const loading = page.locator(".floating-error-banner-container")
+      .getByRole("status", { name: "Loading conversation…", exact: true });
+    const spinner = loading.locator("svg");
+    await spinner.waitFor();
+    assert.equal(await loading.innerText(), "");
+    assert.equal(await page.locator(".workbench-module-status[role=status]").count(), 0);
+    assert.equal(await spinner.evaluate(icon => getComputedStyle(icon).animationName), "spin");
     await requestStarted;
     assert.equal(requested, true);
     assert.equal(await composer.isVisible(), true, "the existing composer remains painted while the module loads");
@@ -275,6 +281,7 @@ test("a slow workbench keeps the landing composer and hands off only after loadi
     release();
     await page.locator('.graph-canvas .react-flow__node[data-id="task"]').waitFor();
     await page.locator(".pane-bottom-chat textarea").waitFor();
+    await loading.waitFor({ state: "detached" });
     await page.waitForTimeout(400);
     const frames = await page.evaluate(() => { window.sampleBundleComposer = false; return window.bundleComposerFrames; });
     assert.ok(frames.length > 1 && frames.every(frame => frame.opacity > 0.99 && frame.visible === 1),
@@ -307,7 +314,7 @@ test("opening a running conversation keeps the loading composer disabled without
       const composer = page.locator(".landing-screen textarea");
       await composer.fill(draft);
       await page.locator('[data-run-id="lazy-run"]').click();
-      await page.locator(".workbench-module-status[role=status]").waitFor();
+      await page.getByRole("status", { name: "Loading conversation…", exact: true }).waitFor();
       assert.equal(await composer.inputValue(), draft);
       assert.equal(await composer.isDisabled(), true);
       const send = page.locator(".landing-screen .prompt-box-send-btn");
@@ -413,7 +420,7 @@ test("a late module cannot reopen a conversation after returning home", { timeou
   try {
     await page.goto(origin, { waitUntil: "networkidle" });
     await page.locator('[data-run-id="lazy-run"]').click();
-    await page.locator(".workbench-module-status[role=status]").waitFor();
+    await page.getByRole("status", { name: "Loading conversation…", exact: true }).waitFor();
     await page.getByRole("button", { name: "New conversation", exact: true }).click();
     release();
     await page.waitForTimeout(500);

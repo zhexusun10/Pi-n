@@ -219,11 +219,12 @@ test('execution path guidance directly follows existing prompts without a blank 
   }
 });
 
-test('graph node replaces the default path rule only with workspace isolation enabled', async () => {
+test('graph node projects the handoff rule and replaces the path rule only with workspace isolation enabled', async () => {
   const keys = ['PI_N_MODE', 'PI_N_EXECUTION_KIND', 'PI_N_AGENT_KIND', 'PI_N_ISOLATE_PARALLEL_NODES', 'PI_N_ORIGINAL_ROOT', 'PI_N_SOURCE_ALIAS', 'PI_N_PREVIOUS_AGENT_ENVIRONMENT_HINTS'];
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   const oldRule = '- Show file paths clearly when working with files';
   const conciseRule = '- Be concise in your responses';
+  const handoffRule = `${conciseRule}. Whoever picks up the work can see the project files but not this conversation. If they need to know about a decision, constraint, or known issue, record it in the relevant project file.`;
   const newRule = '- Use project-root-relative paths when working with files';
   try {
     delete process.env.PI_N_PREVIOUS_AGENT_ENVIRONMENT_HINTS;
@@ -242,29 +243,34 @@ test('graph node replaces the default path rule only with workspace isolation en
         continue;
       }
       const replacesPath = isolate === 'true';
+      assert.equal(typeof hook, 'function');
       const options = { appendSystemPrompt: '', forceSystemPrompt: undefined };
       await hooks.get('before_agent_start')({ systemPromptOptions: options });
       assert.equal(options.appendSystemPrompt, '', 'default graph node does not create an addendum');
       const state = buildSystemPromptState({ cwd: process.cwd(), appendSystemPrompt: options.appendSystemPrompt,
-        contextFiles: [{ path: 'AGENTS.md', content: oldRule }] });
+        contextFiles: [{ path: 'AGENTS.md', content: `${oldRule}\n${conciseRule}` }] });
       assert.equal(state.sections?.addendum, undefined);
+      const projectContext = state.sections?.project_context;
+      assert.ok(projectContext?.includes(oldRule), 'fixture embeds the original rule in project context');
       const messages = [
         { role: 'system', ...state, timestamp: 1 },
-        { role: 'user', content: oldRule, timestamp: 2 },
-        { role: 'system', content: '', sections: { rules: `<rules>\n${oldRule}\n${conciseRule}\n</rules>`, obsolete: null }, timestamp: 3 },
-        { role: 'system', content: `Custom prompt: ${oldRule}`, timestamp: 4 },
+        { role: 'user', content: conciseRule, timestamp: 2 },
+        { role: 'system', content: '', sections: { rules: `<rules>\n${oldRule}\n${conciseRule}\r\n</rules>`, obsolete: null }, timestamp: 3 },
+        { role: 'system', content: `Custom prompt:\n${conciseRule}\n${oldRule}`, timestamp: 4 },
       ];
       const snapshot = structuredClone(messages);
       const result = await hook({ messages });
       assert.deepEqual(messages, snapshot, 'request projection must not mutate stored messages');
-      assert.equal(result.messages[0].sections.rules.includes(newRule), replacesPath);
-      assert.equal(result.messages[0].sections.rules.includes(oldRule), !replacesPath);
-      assert.ok(!result.messages[0].sections.rules.includes(conciseRule));
-      assert.ok(result.messages[0].sections.project_context.includes(oldRule));
+      for (const index of [0, 2]) {
+        const lines = result.messages[index].sections.rules.split(/\r?\n/);
+        assert.ok(lines.includes(handoffRule));
+        assert.ok(!lines.includes(conciseRule));
+        assert.equal(lines.includes(newRule), replacesPath);
+        assert.equal(lines.includes(oldRule), !replacesPath);
+      }
+      assert.ok(result.messages[2].sections.rules.includes(`${handoffRule}\r\n`));
+      assert.equal(result.messages[0].sections.project_context, projectContext);
       assert.strictEqual(result.messages[1], messages[1]);
-      assert.equal(result.messages[2].sections.rules.includes(newRule), replacesPath);
-      assert.equal(result.messages[2].sections.rules.includes(oldRule), !replacesPath);
-      assert.ok(!result.messages[2].sections.rules.includes(conciseRule));
       assert.equal(result.messages[2].sections.obsolete, null);
       assert.strictEqual(result.messages[3], messages[3]);
       assert.equal(await hook({ messages: result.messages }), undefined, 'projection is idempotent');

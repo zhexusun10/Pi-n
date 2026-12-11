@@ -8,6 +8,7 @@ import { runningGraphFitViewport, runningViewportForGraph, taskNodeStrokeMetrics
 import { defaultConfig, emptySnapshot, type Execution, type Graph, type Plan, type RuntimeActivity, type Snapshot } from "../src/types.ts";
 import { t } from "../src/i18n/index.ts";
 import { graphCardIds, selectedMergerNode } from "../src/lib/graphNodeIdentity.ts";
+import { filterGraph } from "../src/lib/graphInspection.ts";
 
 const graph: Graph = {
   originalGoal: "Test graph projection",
@@ -232,6 +233,21 @@ function projectGraph(state: Snapshot, selected: string, selectedMergerId = "", 
   return elements!;
 }
 
+test("Waiting graph filter keeps only edges between waiting nodes", () => {
+  const node = (status: "waiting" | "completed") => ({ status, revision: 1, head: null, instruction: "", error: null });
+  const state: Snapshot = {
+    ...emptySnapshot, phase: "running", approved: true,
+    graph: { ...graph, edges: [...graph.edges, { from: "c", to: "a", feedback: true }] },
+    nodes: { a: node("waiting"), b: node("waiting"), c: node("completed") },
+  };
+  const { nodes, edges } = projectGraph(state, "");
+  const endpoints = (links: typeof edges) => links.map(({ source, target }) => [source, target]);
+  assert.deepEqual(endpoints(edges).sort(), [["a", "b"], ["b", "c"], ["c", "a"]], "fixture includes both directions to the hidden card");
+  const waiting = filterGraph(nodes, edges, "waiting");
+  assert.deepEqual(waiting.nodes.map(({ id }) => id).sort(), ["a", "b"]);
+  assert.deepEqual(endpoints(waiting.edges), [["a", "b"]]);
+});
+
 function publicationMergerState(): Snapshot {
   return {
     ...emptySnapshot,
@@ -449,11 +465,14 @@ test("literal graph ids cannot collide with node or publication Merger cards", (
   const cards = graphCardIds(state.graph);
   assert.equal(projected.edges.find(edge => edge.id === graphEdgeId({ from: "a", to: "join", feedback: false }))!.target, cards.mergers.get("join"));
   assert.equal(projected.edges.find(edge => edge.id === "merger:join->join")!.source, cards.mergers.get("join"));
-  assert.ok(projected.edges.filter(edge => edge.id.startsWith("publication:")).every(edge => edge.target === cards.publication));
+  const publicationEdges = projected.edges.filter(edge => edge.id.startsWith("publication:"));
+  assert.deepEqual(publicationEdges.map(({ source, target }) => [source, target]), [["b", cards.publication]],
+      "the terminal must link to the synthetic publication card, not the literal task");
   for (const id of ["merger:join", "merger:publication"]) {
     const selected = projectGraph(state, id);
-    assert.equal(selected.nodes.find(node => node.id === id)!.data.selected, true);
-    assert.ok(selected.nodes.filter(node => node.data.kind === "merger").every(node => !node.data.selected));
+    assert.deepEqual(selected.nodes.map(node => node.id).sort(), [...ids].sort(), "selection must not remove any cards");
+    assert.deepEqual(selected.nodes.filter(node => node.data.selected).map(node => node.id), [id],
+      "select only the literal task, not a synthetic Merger card");
   }
   for (const edge of projected.edges) {
     assert.ok(ids.includes(edge.source) && ids.includes(edge.target), "every edge references a unique rendered card");
@@ -694,7 +713,8 @@ test("downstream edge is dashed only during workspace transfer and immediately t
     },
   };
   const projAllCompleted = projectGraph(stateAllCompleted, "");
-  assert.ok(projAllCompleted.edges.every(e => !e.animated), "all edges must be solid once all nodes are completed");
+  assert.deepEqual(projAllCompleted.edges.map(({ source, target, animated }) => [source, target, animated]).sort(),
+    [["a", "b", false], ["b", "c", false]], "both edges must remain visible and solid once all nodes are completed");
 });
 
 test("fan-in dependency edges only turn dashed once all upstream parents are completed and turn solid once prepared", () => {

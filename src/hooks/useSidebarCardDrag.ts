@@ -110,6 +110,7 @@ export function useSidebarCardDrag({
     event: React.PointerEvent<HTMLButtonElement>,
     originIndex: number,
     bounds: SidebarCardDragBounds,
+    fromGrip = false,
   ) => {
     if (event.button !== 0 || !event.isPrimary) return;
     if (bounds.minIndex >= bounds.maxIndex) return;
@@ -120,7 +121,7 @@ export function useSidebarCardDrag({
     cleanupRef.current = null;
 
     const pointerId = event.pointerId;
-    const isTouch = event.pointerType === "touch";
+    const waitForTouchHold = event.pointerType === "touch" && !fromGrip;
     const originCard = event.currentTarget;
     const pressClientX = event.clientX;
     const pressClientY = event.clientY;
@@ -322,7 +323,7 @@ export function useSidebarCardDrag({
       if (!active) {
         const dx = Math.abs(moveEvent.clientX - pressClientX);
         const dy = Math.abs(lastClientY - pressClientY);
-        if (isTouch) {
+        if (waitForTouchHold) {
           if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) finish(false);
           return;
         }
@@ -369,7 +370,7 @@ export function useSidebarCardDrag({
     window.addEventListener("blur", cancelCleanup);
     window.addEventListener("contextmenu", cancelCleanup, true);
     window.addEventListener("keydown", onKeyDown, true);
-    if (isTouch) {
+    if (waitForTouchHold) {
       holdTimer = window.setTimeout(() => {
         startClientY = lastClientY;
         if (!activate()) finish(false);
@@ -379,6 +380,7 @@ export function useSidebarCardDrag({
 
   return {
     startDrag,
+    cancelDrag: () => cleanupRef.current?.(),
     onListClickCapture,
     flushDropSettle,
   };

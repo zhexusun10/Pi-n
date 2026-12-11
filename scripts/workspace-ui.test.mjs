@@ -66,6 +66,88 @@ async function sampleHomeComposerToggle(page, expanded, collapsedHeight) {
   }), { expanded, collapsedHeight });
 }
 
+test("new workspace refreshes Git locally on add, re-open, and manual refresh", { timeout: 30_000 }, async () => {
+  const alpha = { path: "/mock/alpha", name: "Alpha" };
+  const beta = { path: "/mock/beta", name: "Beta" };
+  const config = { repository: alpha.path, model: "test/model" };
+  const snapshot = { runId: "", phase: "draft", graph: { nodes: [], edges: [] }, nodes: {}, executions: [], events: [] };
+  const context = await browser.newContext({ viewport: { width: 1280, height: 768 }, locale: "en-US", reducedMotion: "reduce" });
+  let betaBranch = null;
+  const remoteOps = [];
+  const status = branch => branch === null ? null : { branch, commit: "1234abcd", upstream: null, ahead: null, behind: null };
+  try {
+    await context.addInitScript(({ alpha, config }) => {
+      localStorage.setItem("pi_n_language_v1", "en");
+      localStorage.setItem("pi_n_config", JSON.stringify(config));
+      localStorage.setItem("pi_n_projects", JSON.stringify([{ ...alpha, id: alpha.path, lastOpened: 1 }]));
+    }, { alpha, config });
+    await context.route("**/api/*", async route => {
+      const command = new URL(route.request().url()).pathname.slice(5);
+      const body = route.request().postDataJSON();
+      let result = null;
+      switch (command) {
+        case "bootstrap": result = { config, snapshot, runs: [], conversations: [], repositoryInfo: alpha, dataPath: "/mock/.pi-n" }; break;
+        case "pick_repository": result = { supported: true, repository: beta }; break;
+        case "repository_status": result = { repository: body.repository, valid: true,
+          ...(body.includeBranch && { branchStatus: status(body.repository === beta.path ? betaBranch : "main") }),
+        }; break;
+        case "list_plannings": result = []; break;
+        case "list_files": result = { files: [] }; break;
+        case "list_skills": result = { skills: [] }; break;
+        case "provider_auth": result = { providers: [], models: [] }; break;
+        case "sync_workspace_branch": remoteOps.push(body.operation); break;
+      }
+      await route.fulfill({ json: { result } });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    await page.clock.install();
+    await page.goto(origin);
+    const card = page.locator(".project-workspace-item.active");
+    const add = page.getByRole("button", { name: "Add or open a local Git repository" });
+    const branchChip = name => card.locator(".proj-branch-name").getByText(name, { exact: true });
+    const nextBetaStatus = () => page.waitForResponse(response => response.url().endsWith("/api/repository_status") &&
+      response.request().postDataJSON().repository === beta.path && response.request().postDataJSON().includeBranch, { timeout: 5_000 });
+    await branchChip("main").waitFor();
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
+    // Give user-triggered zero-delay timers a tick without reaching the two-second poll.
+    const readAfter = async action => {
+      await Promise.all([nextBetaStatus(), (async () => {
+        await action();
+        await page.clock.runFor(20);
+      })()]);
+    };
+    const openBeta = async () => {
+      await Promise.all([page.waitForResponse(response => response.url().endsWith("/api/pick_repository")), add.click()]);
+      await add.and(page.locator('[aria-busy="false"]')).waitFor();
+    };
+    await readAfter(openBeta);
+    await card.getByText("Beta", { exact: true }).waitFor();
+    assert.equal(await card.locator(".proj-branch").count(), 0, "plain folders do not inherit another workspace’s branch");
+
+    betaBranch = "initialized";
+    await Promise.all([nextBetaStatus(), page.clock.runFor(2_000)]);
+    await branchChip("initialized").waitFor({ timeout: 5_000 });
+    betaBranch = "reopened";
+    await readAfter(openBeta);
+    await branchChip("reopened").waitFor({ timeout: 5_000 });
+
+    const menu = page.getByRole("menu", { name: "Beta" });
+    betaBranch = "opened-menu";
+    await readAfter(async () => {
+      await card.click({ button: "right" });
+      await menu.waitFor();
+    });
+    await branchChip("opened-menu").waitFor({ timeout: 5_000 });
+    betaBranch = "refreshed";
+    await readAfter(() => menu.getByRole("menuitem", { name: "Refresh Git status" }).click());
+    await branchChip("refreshed").waitFor({ timeout: 5_000 });
+    assert.deepEqual(remoteOps, [], "local reads never fetch or pull");
+  } finally {
+    await context.close();
+  }
+});
+
 // Mocked API only: no backend, credentials, or real workspace files are touched.
 test("workspace isolation, accessible home and delayed planning ownership", { timeout: 120_000 }, async () => {
   const repositoryA = "C:\\Projects\\Alpha";

@@ -10,6 +10,8 @@ import { useSidebarCardDrag } from "../../hooks/useSidebarCardDrag";
 import { normalizeWorkspacePath, workspaceKey } from "../../services/workspaceConversations";
 import { copyTextToClipboard } from "../../services/externalLink";
 import { workspacePathDisplay } from "./workspacePathDisplay";
+import { RunSelectionBar } from "./RunSelectionBar";
+import { GripVertical, ListChecks } from "lucide-react";
 import { RunHoverPreview } from "./RunHoverPreview";
 import { ContextMenu, ContextMenuSubmenu, contextMenuAnchor, type ContextMenuAnchor } from "../ui/context-menu";
 import { PiBrandMark } from "../ui/PiBrandMark";
@@ -371,13 +373,23 @@ const RunItem: React.FC<{
   onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => void;
   onContextMenu: (event: React.MouseEvent<HTMLButtonElement> | React.KeyboardEvent<HTMLButtonElement>) => void;
   selected: boolean;
+  checked?: boolean;
+  disabled: boolean;
+  onHold?: () => void;
   busy: boolean;
   menuOpen: boolean;
   previewEnabled: boolean;
   provisionalPrompt?: string;
   children: React.ReactNode;
-}> = ({ runId, index, reduceMotion, entranceMode, pinColor, className = "", onClick, onPointerDown, onContextMenu, selected, busy, menuOpen, previewEnabled, provisionalPrompt, children }) => {
+}> = ({ runId, index, reduceMotion, entranceMode, pinColor, className = "", onClick, onPointerDown, onContextMenu, selected, checked, disabled, onHold, busy, menuOpen, previewEnabled, provisionalPrompt, children }) => {
   const ref = React.useRef<HTMLButtonElement | null>(null);
+  const hold = React.useRef<{ x: number; y: number; timer: number } | null>(null);
+  const held = React.useRef(false);
+  const cancelHold = React.useCallback(() => {
+    if (hold.current) window.clearTimeout(hold.current.timer);
+    hold.current = null;
+  }, []);
+  React.useEffect(() => cancelHold, [cancelHold, runId]);
   const previewId = React.useId();
   const [previewAnchor, setPreviewAnchor] = useState<HTMLButtonElement | null>(null);
   const closePreview = React.useCallback(() => setPreviewAnchor(null), []);
@@ -390,28 +402,51 @@ const RunItem: React.FC<{
         ref={ref}
         type="button"
         aria-current={selected ? "true" : undefined}
+        disabled={disabled}
+        aria-pressed={checked}
         aria-busy={busy}
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
+        aria-haspopup={checked === undefined ? "menu" : undefined}
+        aria-expanded={checked === undefined ? menuOpen : undefined}
         aria-describedby={showPreview ? previewId : undefined}
         data-run-id={runId}
         data-pinned={pinColor ? "true" : undefined}
         data-pin-color={pinColor}
         className={`run-item ${className}`.trim()}
-        onClick={onClick}
+        onClick={e => {
+          if (held.current && e.detail !== 0) { held.current = false; return; }
+          onClick();
+        }}
         onPointerEnter={event => {
           if (previewEnabled && event.pointerType !== "touch" && event.buttons === 0) setPreviewAnchor(event.currentTarget);
         }}
-        onPointerLeave={closePreview}
+        onPointerLeave={() => { cancelHold(); closePreview(); }}
+        onPointerUp={cancelHold}
+        onPointerCancel={cancelHold}
+        onPointerMove={e => {
+          if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) >= 5) cancelHold();
+        }}
         onFocus={event => {
           if (previewEnabled && event.currentTarget.matches(":focus-visible")) setPreviewAnchor(event.currentTarget);
         }}
-        onBlur={closePreview}
+        onBlur={() => { cancelHold(); closePreview(); }}
         onPointerDown={event => {
           closePreview();
+          cancelHold();
+          held.current = false;
+          if (onHold && event.isPrimary && event.button === 0) {
+            const button = event.currentTarget;
+            hold.current = { x: event.clientX, y: event.clientY, timer: window.setTimeout(() => {
+              if (!button.isConnected || button.closest('[inert]')) return;
+              held.current = true;
+              onHold();
+            }, 500) };
+          }
           onPointerDown(event);
         }}
-        onContextMenu={onContextMenu}
+        onContextMenu={event => {
+          if (hold.current || held.current || checked !== undefined) { event.preventDefault(); return; }
+          onContextMenu(event);
+        }}
         onKeyDown={onContextMenu}
         {...cardMotion(reduceMotion)}
       >
@@ -449,6 +484,7 @@ interface SidebarProps {
   onArchiveRun: (runId: string) => void;
   onUnarchiveRun: (runId: string) => void;
   onDeleteRun: (runId: string) => void;
+  onDeleteRuns: (ids: string[], confirmed: () => void) => void;
   onNewConversation: () => void;
   onOpenSearch?: () => void;
   onOpenSettings: () => void;
@@ -524,6 +560,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onArchiveRun,
   onUnarchiveRun,
   onDeleteRun,
+  onDeleteRuns,
   onNewConversation,
   onOpenSearch,
   onOpenSettings,
@@ -574,9 +611,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       .map(project => ({ project, key: workspaceKey(project.path) })),
     [projects, showArchivedProjects],
   );
-  // Only the active workspace is polled and shows a branch chip.
-  const branchRepository = visibleProjects.find(({ key }) => key === activeRepoKey)?.project.path ?? null;
-  const activeBranch = useWorkspaceBranchStatus(branchRepository);
+  // Follow the active binding, independent of which workspace cards are visible.
+  const activeBranch = useWorkspaceBranchStatus(activeRepo || null);
+  const refreshBranch = activeBranch.refreshLocal;
   const visibleProjectKeys = React.useMemo(() => new Set(visibleProjects.map(({ key }) => key)), [visibleProjects]);
   const today = useTodayStart();
   const runGroups = React.useMemo(() => {
@@ -599,6 +636,31 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     });
   }, [runs, archivedRunIds, showArchivedRuns, pinnedRuns, runCardKeys, runUpdatedAt, today]);
   const visibleRuns = React.useMemo(() => runGroups.flatMap(group => group.ids), [runGroups]);
+
+  const [selection, setSelection] = useState<Set<string> | null>(null);
+  React.useLayoutEffect(() => { setSelection(null); }, [activeRepoKey, showArchivedRuns, isCollapsed, runsCollapsed]);
+  const selecting = selection !== null;
+  React.useLayoutEffect(() => {
+    // Entering from the section action removes the focused button. Keep keyboard
+    // navigation inside the list without moving focus away from a pressed card.
+    if (selecting && document.activeElement === document.body) {
+      runsListRef.current?.querySelector<HTMLButtonElement>('.run-item:not(:disabled)')?.focus({ preventScroll: true });
+    }
+  }, [selecting]);
+  const selectableIds = React.useMemo(() => visibleRuns.filter(id => !id.startsWith("pending-")), [visibleRuns]);
+  const selectedIds = selection ? selectableIds.filter(id => selection.has(id)) : [];
+  const beginSelection = (id?: string) => {
+    runDrag.cancelDrag();
+    setProjectContextMenu(null);
+    setRunContextMenu(null);
+    setSelection(new Set(id ? [id] : []));
+  };
+  const toggleSelection = (id: string) => setSelection(prev => {
+    if (!prev || id.startsWith("pending-")) return prev;
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
 
   const skipNextRunReorderAnimRef = React.useRef(false);
 
@@ -674,7 +736,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     setProjectsCollapsed(false);
     setShowArchivedProjects(false);
     setProjectContextMenu(null);
-  }, [openedProjectSeq]);
+    // Reopening the same path doesn't restart the branch-status effect.
+    refreshBranch();
+  }, [openedProjectSeq, refreshBranch]);
 
   const lastActiveRepoRef = React.useRef(activeRepoKey);
   React.useEffect(() => {
@@ -694,7 +758,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       setRunsCollapsed(false);
       setArchivedRunsWorkspace(null);
       setRunContextMenu(null);
-      if (runsListRef.current) runsListRef.current.scrollTop = 0;
     }
   }, [runs]);
 
@@ -727,6 +790,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const handleNewConversationClick = () => {
     setRunContextMenu(null);
     setArchivedRunsWorkspace(null);
+    setSelection(null);
     onNewConversation();
   };
 
@@ -803,12 +867,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       for (const anim of runReorderAnimationsRef.current) anim.cancel();
       runReorderAnimationsRef.current = [];
       const list = runsListRef.current;
-      const prevScrollTop = list ? list.scrollTop : 0;
+      const scrollTop = list?.scrollTop ?? 0;
       const firstChanged = nextOrder[0] !== prev.order[0];
-      if (firstChanged && list && list.scrollTop !== 0) {
-        list.scrollTop = 0;
-      }
-      const nextScrollTop = list ? list.scrollTop : 0;
       const nextTops = measureCardTops();
 
       if (!reduceMotion && list) {
@@ -831,7 +891,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             }
           }
         }
-        const scrolledToTopForInsert = isPureInsertion && prevScrollTop !== nextScrollTop;
         const animations: Animation[] = [];
         for (const card of view.querySelectorAll<HTMLButtonElement>(".run-item[data-run-id]")) {
           const id = card.dataset.runId;
@@ -840,17 +899,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           const oldTop = previousRunTopsRef.current.get(cardKey);
           const newTop = nextTops.get(cardKey);
           if (oldTop === undefined || newTop === undefined) continue;
-          const oldVisualY = oldTop - prevScrollTop;
-          const newVisualY = newTop - nextScrollTop;
+          const oldVisualY = oldTop - scrollTop;
+          const newVisualY = newTop - scrollTop;
           const cardHeight = card.offsetHeight || 40;
-          if (listHeight > 0 &&
-            (scrolledToTopForInsert
-              ? (newVisualY + cardHeight < 0 || newVisualY > listHeight)
-              : ((oldVisualY + cardHeight < 0 || oldVisualY > listHeight) &&
-                (newVisualY + cardHeight < 0 || newVisualY > listHeight)))) {
+          if (listHeight > 0 && (oldVisualY + cardHeight < 0 || oldVisualY > listHeight) &&
+            (newVisualY + cardHeight < 0 || newVisualY > listHeight)) {
             continue;
           }
-          let deltaY = scrolledToTopForInsert ? oldTop - newTop : oldVisualY - newVisualY;
+          let deltaY = oldTop - newTop;
           if (Math.abs(deltaY) < 0.5) continue;
           if (listHeight > 0) deltaY = Math.max(-listHeight, Math.min(listHeight, deltaY));
           const isPromoted = cardKey === promotedKey;
@@ -922,6 +978,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       if (!anchor) return;
       setRunContextMenu(null);
       setProjectContextMenu({ ...anchor, project: proj });
+      if (isActive) refreshBranch();
     };
     return (
       <WorkspaceItem
@@ -1000,20 +1057,25 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         reduceMotion={reduceMotion}
         entranceMode={entranceMode}
         pinColor={pinColor}
-        className={`${isChosen ? "chosen" : ""} ${isLoadingThisRun ? "is-loading" : ""}`}
-        onClick={() => onLoadRun(id)}
+        className={`${!selection && isChosen ? "chosen" : ""} ${isLoadingThisRun ? "is-loading" : ""}`}
+        checked={selection?.has(id)}
+        disabled={!!selection && id.startsWith("pending-")}
+        onHold={!selection && !id.startsWith("pending-") ? () => beginSelection(id) : undefined}
+        onClick={() => selection ? toggleSelection(id) : onLoadRun(id)}
         onPointerDown={(event) => {
-          if (!onReorderRuns) return;
-          runDrag.startDrag(event, index, dragBounds);
+          if (selection || !onReorderRuns) return;
+          const fromGrip = !!(event.target as Element).closest(".run-drag-grip");
+          // Touch swipes on the title scroll the list; only the grip reserves vertical movement.
+          if (event.pointerType !== "touch" || fromGrip) runDrag.startDrag(event, index, dragBounds, fromGrip);
         }}
         selected={isChosen}
         busy={isLoadingThisRun}
         menuOpen={runContextMenu?.runId === id}
-        previewEnabled={!isCollapsed && !runsCollapsed && !runContextMenu && !projectContextMenu}
+        previewEnabled={!selection && !isCollapsed && !runsCollapsed && !runContextMenu && !projectContextMenu}
         provisionalPrompt={id.startsWith("pending-") ? labelText : undefined}
         onContextMenu={(e) => {
           const anchor = contextMenuAnchor(e);
-          if (!anchor) return;
+          if (!anchor || selection) return;
           setProjectContextMenu(null);
           setRunContextMenu({
             ...anchor, runId: id,
@@ -1051,6 +1113,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             {renderRunTitle(displayLabel)}
           </span>
         </span>
+        <span className="run-action-slot" aria-hidden="true">
+          {selection ? <span className="run-selection-mark">{selection.has(id) && <Check size={11} strokeWidth={3} />}</span>
+            : onReorderRuns && dragBounds.minIndex < dragBounds.maxIndex && <span className="run-drag-grip"><GripVertical size={14} /></span>}
+        </span>
       </RunItem>
     );
   };
@@ -1074,7 +1140,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       {reduceMotion ? projectCards : <AnimatePresence onExitComplete={() => setProjectExitActive(false)}>{projectCards}</AnimatePresence>}
       {visibleProjects.length === 0 && (
         <div ref={projectsPlaceholderRef} className="projects-placeholder">
-          <span>{showArchivedProjects ? t("暂无已归档工作区") : t("暂无工作区")}</span>
+          <span>{showArchivedProjects ? t("暂无已归档项目") : t("暂无项目")}</span>
         </div>
       )}
     </>
@@ -1106,7 +1172,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   };
 
   return (
-    <aside className={`sidebar${isCollapsed ? " is-collapsed" : ""}`} aria-label={t("侧边栏")}>
+    <aside className={`sidebar${isCollapsed ? " is-collapsed" : ""}`} aria-label={t("侧边栏")}
+      onKeyDown={e => {
+        if (selection && e.key === "Escape" && e.currentTarget.contains(e.target as Node)) {
+          e.preventDefault(); setSelection(null);
+        }
+      }}>
       <div className="sidebar-brand-row">
         <div className="brand" aria-label="Pi^n">
           <PiBrandMark width={22} height={18} />
@@ -1123,12 +1194,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </div>
 
       <SidebarSectionHeader
-        title={t("工作区")}
+        title={t("项目")}
         className="projects-label"
         railCollapsed={isCollapsed}
         folded={projectsCollapsed}
         listId={projectsListId}
-        toggleLabel={projectsCollapsed ? t("展开工作区列表") : t("收起工作区列表")}
+        toggleLabel={projectsCollapsed ? t("展开项目列表") : t("收起项目列表")}
         onToggle={toggleProjectsCollapsed}
         addAction={(
           <button
@@ -1146,7 +1217,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         <button
           type="button"
           className={`sidebar-archive-btn${showArchivedProjects ? " is-active" : ""}`}
-          aria-label={showArchivedProjects ? t("返回工作区列表") : t("查看已归档工作区")}
+          aria-label={showArchivedProjects ? t("返回项目列表") : t("查看已归档项目")}
           aria-pressed={showArchivedProjects}
           onClick={toggleArchivedProjects}
         >
@@ -1182,7 +1253,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         </div>
       </div>
 
-      <SidebarSectionHeader
+      {selection && !isCollapsed && !runsCollapsed ? <RunSelectionBar ids={selectedIds} total={selectableIds.length}
+        onToggleAll={() => setSelection(new Set(selectedIds.length === selectableIds.length ? [] : selectableIds))}
+        onDelete={onDeleteRuns} onCancel={() => setSelection(null)} /> : <SidebarSectionHeader
         title={t("对话")}
         className="runs-label"
         railCollapsed={isCollapsed}
@@ -1210,18 +1283,21 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         >
           <ArchiveDrawer size={16} />
         </button>
+        <button type="button" className="icon-tiny-btn" aria-label={t("选择对话")} title={isCollapsed ? undefined : t("选择对话")}
+          disabled={!selectableIds.length} onClick={() => beginSelection()}>
+          <ListChecks size={16} />
+        </button>
         {onOpenSearch && (
           <button
             type="button"
             className="icon-tiny-btn"
-            aria-label={t("搜索当前工作区对话 (⌘G / Ctrl+G)")}
+            aria-label={t("搜索当前项目对话 (⌘G / Ctrl+G)")}
             onClick={onOpenSearch}
           >
             <Search size={15} />
           </button>
         )}
-      </SidebarSectionHeader>
-
+      </SidebarSectionHeader>}
       <div className="runs-list-slot">
         <div className={`sidebar-list-disclosure runs-list-disclosure${runsCollapsed ? " is-folded" : ""}`}>
           <div
@@ -1336,7 +1412,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             }}
           >
             {isMenuProjectArchived ? <RotateCcw size={14} /> : <ArchiveDrawer size={14} />}
-            <span>{isMenuProjectArchived ? t("取消归档工作区") : t("归档工作区")}</span>
+            <span>{isMenuProjectArchived ? t("取消归档项目") : t("归档项目")}</span>
           </button>
           <div className="context-menu-divider" />
           <button
@@ -1351,7 +1427,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             }}
           >
             <Trash2 size={14} />
-            <span>{t("从工作区移除")}</span>
+            <span>{t("从项目列表移除")}</span>
           </button>
         </ContextMenu>
       )}

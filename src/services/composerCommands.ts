@@ -6,6 +6,7 @@ export const ComposerModels = createContext<{
   config: Config;
   snapshot: Snapshot;
   envOverrides: Record<string, string>;
+  ready?: boolean;
   save: (scope: ComposerScope, settings: RoleModelConfig) => Promise<void>;
   rename?: (runId: string, title: string) => Promise<void>;
 } | null>(null);

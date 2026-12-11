@@ -410,14 +410,17 @@ export function branchEditedMessageEntries(
 
 /** Only the chosen branch contributes turns to the active conversation. The
  * original durable events and executions remain available for history. */
-export function activeNodeConversationEvents(state: Snapshot, node: string): GraphEvent[] {
+export function activeNodeEventFilter(state: Snapshot, node: string): (event: GraphEvent) => boolean {
   const edits = state.events
     .filter(event => event.type === "conversation_edited" && event.nodes?.includes(node))
     .map(edit => ({ from: editBoundary(edit, node, state.events), to: edit.sequence }));
   const { freshBoundary, retainedMessages } = nodeFreshRestartBoundary(state, node);
-  return state.events.filter(event =>
-    !edits.some(({ from, to }) => isEventAbandonedByEdit(event, from, to, node)) &&
-    !isEventDroppedByFreshRestart(event, node, freshBoundary, retainedMessages));
+  return event => !edits.some(({ from, to }) => isEventAbandonedByEdit(event, from, to, node)) &&
+    !isEventDroppedByFreshRestart(event, node, freshBoundary, retainedMessages);
+}
+
+export function activeNodeConversationEvents(state: Snapshot, node: string): GraphEvent[] {
+  return state.events.filter(activeNodeEventFilter(state, node));
 }
 
 export function executionIdForMessage(state: Snapshot, event: GraphEvent): string | undefined {

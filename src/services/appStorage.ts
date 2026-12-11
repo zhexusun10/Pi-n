@@ -7,6 +7,7 @@ export const STORAGE_KEYS = {
   lastWorkspace: "pi_n_last_workspace",
   workspaceRuns: "pi_n_workspace_runs",
   workspaceRunOrder: "pi_n_workspace_run_order",
+  runLastSentAt: "pi_n_run_last_sent_at",
   archivedRuns: "pi_n_archived_runs",
   pinnedRuns: "pi_n_pinned_runs",
   lastPinColor: "pi_n_last_pin_color_v1",
@@ -24,6 +25,7 @@ type StoredJson = {
   pi_n_project_order: string[];
   pi_n_workspace_runs: Record<string, string[]>;
   pi_n_workspace_run_order: Record<string, string[]>;
+  pi_n_run_last_sent_at: Record<string, number>;
   pi_n_archived_runs: string[];
   pi_n_pinned_runs: Record<string, PinDotColor>;
   pi_n_run_labels: Record<string, string>;
@@ -88,6 +90,8 @@ const decoders: { [K in keyof StoredJson]: (value: unknown) => StoredJson[K] | n
   pi_n_config: config,
   pi_n_workspace_runs: value => record(value) ? normalizeWorkspaceRuns(value) : null,
   pi_n_workspace_run_order: value => record(value) ? normalizeWorkspaceRuns(value) : null,
+  pi_n_run_last_sent_at: value => record(value) ? Object.fromEntries(Object.entries(value)
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1]) && entry[1] > 0)) : null,
   pi_n_archived_runs: value => Array.isArray(value)
     ? [...new Set(value.filter((id): id is string => typeof id === "string" && id.length > 0 && !id.startsWith("pending-")))]
     : null,
@@ -105,7 +109,7 @@ export function readStorageString(key: string): string | null {
 }
 
 export function storageJsonKey(key: string): string {
-  if ([STORAGE_KEYS.workspaceRuns, STORAGE_KEYS.workspaceRunOrder, STORAGE_KEYS.archivedRuns, STORAGE_KEYS.pinnedRuns, STORAGE_KEYS.runLabels, STORAGE_KEYS.runModes, STORAGE_KEYS.config].includes(key as any)) {
+  if ([STORAGE_KEYS.workspaceRuns, STORAGE_KEYS.workspaceRunOrder, STORAGE_KEYS.runLastSentAt, STORAGE_KEYS.archivedRuns, STORAGE_KEYS.pinnedRuns, STORAGE_KEYS.runLabels, STORAGE_KEYS.runModes, STORAGE_KEYS.config].includes(key as any)) {
     return `pi-n-format-1:${readStorageString(STORAGE_KEYS.dataPath) ?? ""}:${key}`;
   }
   return key;

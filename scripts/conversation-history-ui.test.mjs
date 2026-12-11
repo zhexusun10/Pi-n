@@ -465,14 +465,29 @@ test("history status bridges page gaps without flashing for fast reads or moving
     // Once loading is visible, short per-page idle gaps must not hide it.
     await loading(true); await page.clock.runFor(1000);
     assert.match(await status.innerText(), /Loading earlier records/);
-    await page.evaluate(() => { window.historyStatusTexts = []; });
+    await page.evaluate(() => {
+      window.historyStatusFrames = [];
+      const sample = () => {
+        const label = document.querySelector(".transcript-history-status");
+        window.historyStatusFrames.push(label?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ? label.textContent : null);
+        window.historyStatusFrame = requestAnimationFrame(sample);
+      };
+      window.historyStatusFrame = requestAnimationFrame(sample);
+    });
     for (let i = 0; i < 5; i++) {
+      const first = await page.evaluate(() => window.historyStatusFrames.length);
       await loading(false); await page.clock.runFor(60);
+      const last = await page.evaluate(() => window.historyStatusFrames.length);
+      assert.ok(last - first > 1, `sample the idle frames for gap ${i + 1}`);
       assert.match(await status.innerText(), /Loading earlier records/);
       await loading(true); await page.clock.runFor(120);
     }
-    assert.ok((await page.evaluate(() => window.historyStatusTexts)).every(text => text?.includes("Loading earlier records")),
-      "the label cannot disappear in intermediate painted frames");
+    const frames = await page.evaluate(() => {
+      cancelAnimationFrame(window.historyStatusFrame);
+      return window.historyStatusFrames;
+    });
+    assert.ok(frames.every(text => text?.includes("Loading earlier records")),
+      `the label cannot disappear in intermediate painted frames: ${JSON.stringify(frames)}`);
     assert.equal(await page.locator("[data-history-anchor]").evaluate(element => element.getBoundingClientRect().top), anchorTop);
     await loading(false); await page.clock.runFor(1000);
     assert.equal(await status.innerText(), "", "the label clears after the final page, not forever");

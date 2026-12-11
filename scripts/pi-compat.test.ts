@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { accessSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, existsSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
-import { SessionManager } from '../pi/packages/coding-agent/src/core/session-manager.ts';
+import { buildSessionContext, loadEntriesFromFile, SessionManager } from '../pi/packages/coding-agent/src/core/session-manager.ts';
 import { AgentSession } from '../pi/packages/coding-agent/src/core/agent-session.ts';
-import { ExtensionRunner } from '../pi/packages/coding-agent/src/core/extensions/runner.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, relative, isAbsolute } from 'node:path';
 import { Agent } from '../pi/packages/agent/src/index.ts';
@@ -18,9 +18,35 @@ import {
   ModelRuntime, SettingsManager, resolveToCwd, getModelThinkingCapabilities, composerCommandsExtension, clearUnreadQueue,
   createBashTimeoutBridge, createBashToolDefinition, createLocalBashOperations, loadBundledSimpleTimeout,
   createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
-  assertCurrentPiDirectories, assertCurrentPiSettings, DefaultPackageManager, installDefaultAggressiveTrim, installQueueIdentity,
+  assertCurrentPiDirectories, assertCurrentPiSettings, DefaultPackageManager, installQueueIdentity,
   runPiCli,
 } from '../engine/pi-compat.ts';
+
+test('Pi session export CLI writes only the resumable active branch without changing its source', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-n-export-'));
+  try {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const filename = join(root, `source_${id}.jsonl`);
+    const source = [
+      { type: 'session', id, version: 3, cwd: root, piNFormat: 1, piNRunId: id },
+      ...[['first', null], ['abandoned', 'first'], ['active', 'first']].map(([entry, parentId]) => ({
+        type: 'message', id: entry, parentId, timestamp: new Date(0).toISOString(), message: { role: 'user', content: entry, timestamp: 1 },
+      })),
+    ].map(entry => JSON.stringify(entry)).join('\n') + '\n';
+    writeFileSync(filename, source);
+    const exported = execFileSync(process.execPath, [fileURLToPath(new URL('../engine/entrypoint.mjs', import.meta.url)),
+      '--pi-n-export-session', filename, id, id], { encoding: 'utf8', env: { ...process.env, PI_CODING_AGENT_DIR: root, PI_N_ACTIVE_RUN_ID: id } });
+    const [header, ...branch] = exported.trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.equal(header.type, 'session'); assert.equal(header.id, id); assert.equal(header.version, 3);
+    assert.equal(header.piNFormat, undefined, 'portable Pi header, not a Pi-n ownership claim');
+    assert.deepEqual(branch.map(entry => [entry.id, entry.parentId]), [['first', null], ['active', 'first']]);
+    const portable = join(root, 'export.jsonl');
+    writeFileSync(portable, exported);
+    const entries = loadEntriesFromFile(portable).filter(e => e.type !== 'session');
+    assert.deepEqual(buildSessionContext(entries).messages.map(message => message.content), ['first', 'active']);
+    assert.equal(readFileSync(filename, 'utf8'), source);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('retired Pi sessions are rejected before migration and current sessions retain Run identity', () => {
   const root = mkdtempSync(join(tmpdir(), 'pi-n-session-format-'));
@@ -498,13 +524,14 @@ test('bundled pi-trim replaces Pi^n prompt trimming', async () => {
   }
 });
 
-test('pi-trim handles Pi 1.5 prompt sections and mid-turn updates without altering tools, project context or stored messages', async () => {
+test('pi-trim preserves Pi model identity, tool schemas, project context and stored messages across modes', async () => {
   const identity = 'You are a coding assistant running inside pi, a coding agent harness.';
   const environmentRule = '- You can inspect PI_* environment variables for current model and session details.';
   const projectText = `${identity}\n<docs>\nPi documentation (read only for this project)\n</docs>\n${environmentRule}`;
   const state = buildSystemPromptState({
     cwd: '/workspace', selectedTools: ['read', 'bash'], toolSnippets: { read: 'Read files', bash: 'Run commands' },
     promptGuidelines: [environmentRule.slice(2)], appendSystemPrompt: 'Preserve valid changes. Do not modify unrelated files.',
+    model: { id: 'test-model', name: 'Test Model', provider: 'local' },
     contextFiles: [{ path: 'AGENTS.md', content: projectText }],
     sections: { skills: projectText, mcp_servers: 'Keep MCP guidance intact' },
   });
@@ -520,6 +547,7 @@ test('pi-trim handles Pi 1.5 prompt sections and mid-turn updates without alteri
   ];
   const snapshot = structuredClone(messages);
   const trimAgentDir = mkdtempSync(join(tmpdir(), 'pi-n-pi-trim-agent-'));
+  writeFileSync(join(trimAgentDir, 'pi-trim.json'), JSON.stringify({ mode: 'default' }));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = trimAgentDir;
   try {
@@ -531,7 +559,8 @@ test('pi-trim handles Pi 1.5 prompt sections and mid-turn updates without alteri
     assert.equal(result.messages[0].sections.docs, null);
     assert.match(result.messages[0].sections.preamble, /^You are a coding assistant\./);
     assert.ok(!result.messages[0].sections.rules.includes(environmentRule));
-    for (const name of ['tools', 'project_context', 'skills', 'mcp_servers', 'cwd', 'addendum']) {
+    assert.match(state.sections!.model, /Test Model.*test-model.*local/);
+    for (const name of ['model', 'tools', 'project_context', 'skills', 'mcp_servers', 'cwd', 'addendum']) {
       assert.equal(result.messages[0].sections[name], state.sections![name], `preserve ${name}`);
     }
     const delta = result.messages[3];
@@ -557,6 +586,7 @@ test('pi-trim handles Pi 1.5 prompt sections and mid-turn updates without alteri
     assert.match(notices.at(-1) ?? '', /mode set to aggressive/);
     assert.deepEqual(persisted, [{ type: 'custom', customType: 'pi-trim-mode', data: { mode: 'aggressive' } }]);
     const aggressiveResult = await hook({ type: 'context_with_system', messages } as any, {} as any) as any;
+    assert.equal(aggressiveResult.messages[0].sections.model, state.sections!.model);
     assert.equal(aggressiveResult.messages[0].sections.tools, null);
     assert.equal(aggressiveResult.messages[0].sections.docs, null);
     assert.equal(aggressiveResult.messages[0].sections.rules, result.messages[0].sections.rules);
@@ -568,45 +598,17 @@ test('pi-trim handles Pi 1.5 prompt sections and mid-turn updates without alteri
   }
 });
 
-test('installDefaultAggressiveTrim defaults bundled pi-trim without double-wrapping or masking saved settings', async () => {
+test('bundled pi-trim defaults to aggressive and honors branch modes on tree changes', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-n-trim-default-'));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
-  const restore = installDefaultAggressiveTrim();
   try {
     const loaded = await loadExtensions([bundledTrim], process.cwd());
     assert.deepEqual(loaded.errors, []);
     const ext = loaded.extensions[0];
-    const startHandlers = ext.handlers.get('session_start')!;
-    const treeHandlers = ext.handlers.get('session_tree')!;
-    let lazyReads = 0;
-    const baseSessionManager = {
-      branch: [] as unknown[],
-      getBranch(...args: unknown[]) { return args.length ? [] : this.branch; },
-    };
-    const errors: unknown[] = [];
-    const fakeRunner = Object.assign(Object.create(ExtensionRunner.prototype), {
-      extensions: [ext],
-      emitError(err: unknown) { errors.push(err); },
-      createContext() {
-        return {
-          get ui() { lazyReads += 1; return undefined; },
-          get sessionManager() { return baseSessionManager; },
-        };
-      },
-    });
-
-    // Calling emit multiple times must not double-wrap handlers or eagerly read lazy getters.
-    await ExtensionRunner.prototype.emit.call(fakeRunner, { type: 'session_start', reason: 'startup' } as any);
-    const wrappedStart = startHandlers[0];
-    await ExtensionRunner.prototype.emit.call(fakeRunner, { type: 'session_start', reason: 'reload' } as any);
-    assert.strictEqual(startHandlers[0], wrappedStart);
-    await ExtensionRunner.prototype.emit.call(fakeRunner, { type: 'session_tree', previousSessionFile: undefined } as any);
-    const wrappedTree = treeHandlers[0];
-    await ExtensionRunner.prototype.emit.call(fakeRunner, { type: 'session_tree', previousSessionFile: undefined } as any);
-    assert.strictEqual(treeHandlers[0], wrappedTree);
-    assert.equal(lazyReads, 0, 'wrapping context must preserve lazy ExtensionContext getters');
-    assert.deepEqual(errors, []);
+    const setBranch = (branch: unknown[]) => ext.handlers.get('session_tree')![0](
+      { type: 'session_tree' } as any, { sessionManager: { getBranch: () => branch } } as any,
+    );
 
     const state = buildSystemPromptState({
       cwd: '/workspace', selectedTools: ['read'], toolSnippets: { read: 'Read files' },
@@ -616,26 +618,22 @@ test('installDefaultAggressiveTrim defaults bundled pi-trim without double-wrapp
     assert.equal(aggressive.messages[0].sections.tools, null, 'default aggressive strips <tools>');
 
     // Malformed branch entry does not suppress aggressive default; valid branch entry wins.
-    baseSessionManager.branch = [{ type: 'custom', customType: 'pi-trim-mode', data: { mode: 'invalid' } }];
-    await ExtensionRunner.prototype.emit.call(fakeRunner, { type: 'session_tree', previousSessionFile: undefined } as any);
+    await setBranch([{ type: 'custom', customType: 'pi-trim-mode', data: { mode: 'invalid' } }]);
     const stillAggressive = await hook({ type: 'context_with_system', messages: [{ role: 'system', ...state, timestamp: 1 }] } as any, {} as any) as any;
     assert.equal(stillAggressive.messages[0].sections.tools, null);
 
-    baseSessionManager.branch = [{ type: 'custom', customType: 'pi-trim-mode', data: { mode: 'default' } }];
-    await ExtensionRunner.prototype.emit.call(fakeRunner, { type: 'session_tree', previousSessionFile: undefined } as any);
+    await setBranch([{ type: 'custom', customType: 'pi-trim-mode', data: { mode: 'default' } }]);
     const branchDefault = await hook({ type: 'context_with_system', messages: [{ role: 'system', ...state, timestamp: 1 }] } as any, {} as any) as any;
     assert.equal(branchDefault.messages[0].sections.tools, state.sections!.tools);
 
     // Symlinked pi-trim.json is ignored by pi-trim and must not suppress the aggressive default.
-    baseSessionManager.branch = [];
     const targetFile = join(dir, 'target.json');
     writeFileSync(targetFile, JSON.stringify({ mode: 'default' }));
     try { symlinkSync(targetFile, join(dir, 'pi-trim.json')); } catch { /* ignore on restricted Windows */ }
-    await ExtensionRunner.prototype.emit.call(fakeRunner, { type: 'session_tree', previousSessionFile: undefined } as any);
+    await setBranch([]);
     const symlinkIgnored = await hook({ type: 'context_with_system', messages: [{ role: 'system', ...state, timestamp: 1 }] } as any, {} as any) as any;
     assert.equal(symlinkIgnored.messages[0].sections.tools, null);
   } finally {
-    restore();
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
     rmSync(dir, { recursive: true, force: true });
@@ -850,6 +848,58 @@ test('refreshed catalog exposes reviewed API changes and does not resurrect reti
   assert.ok(openrouterApis.has('openrouter-images'), 'openrouter exposes openrouter-images');
   assert.ok(runtime.getAllModels('baseten').some(model => model.type === 'classifier' && model.id === 'decision-models/baseten-bison-latest'),
     'baseten exposes decision models in Pi 1.8.0');
+});
+
+test('queued message actions select by identity and interrupt before starting the selected turn', async () => {
+  const original = AgentSession.prototype.prompt;
+  const agent = new Agent({ streamFn: () => { throw new Error('no model calls'); } });
+  const session = Object.create(AgentSession.prototype);
+  const events: unknown[] = [];
+  const image = { type: 'image', data: 'data', mimeType: 'image/png' };
+  const display: string[] = [];
+  Object.assign(session, {
+    agent, _steeringMessages: display, _followUpMessages: ['same'], _emitQueueUpdate() {},
+    async abort() { events.push('abort'); },
+    async _startRun(trigger: unknown, started: () => void) {
+      events.push(trigger);
+      started();
+      await agent.prompt([{ role: 'user', content: 'same', timestamp: 0 }]);
+    },
+  });
+  (agent as any).runPromptMessages = async (_: unknown, options: unknown) => events.push(options);
+  AgentSession.prototype.prompt = async function (text, options) {
+    const message = { role: 'user' as const, content: [{ type: 'text', text: 'same' }, image] as any, timestamp: 0 };
+    assert.match(text, /^original/);
+    if (options?.streamingBehavior === 'followUp') agent.followUp(message);
+    else { display.push('same'); agent.steer(message); }
+  };
+  const restore = installQueueIdentity();
+  const ids = [1, 2, 3].map(n => `12345678-1234-4123-8123-123456789ab${n}`);
+  const action = (verb: string, id: string) => session.prompt(`${verb} ${id}`, {
+    source: 'rpc', streamingBehavior: 'pi-n-queue-action', preflightResult: (status: string) => events.push(status),
+  });
+  try {
+    for (const [i, id] of ids.entries()) {
+      await session.prompt(`original ${i}\n\n<pi-n-node-steer-id>${id}</pi-n-node-steer-id>`, {
+        source: 'rpc', streamingBehavior: i === 2 ? 'followUp' : 'steer',
+      });
+    }
+    const first = agent.peekQueuedMessages()[0];
+    // Take the second same-text message, not the first one that was enqueued.
+    await action('send', ids[1]);
+    assert.deepEqual(events, ['abort', { messageType: 'user', prompt: 'same', images: [image] },
+      'started', { skipInitialSteeringPoll: true }]);
+    await assert.rejects(action('send', ids[1]), /no longer queued/);
+    await action('withdraw', ids[2]);
+    assert.deepEqual(agent.peekQueuedMessages(), [first]);
+    assert.equal(agent.steeringMode, 'one-at-a-time');
+    agent.clearSteeringQueue();
+    assert.equal(agent.hasQueuedMessages(), false);
+    assert.equal(events.at(-1), 'handled');
+  } finally {
+    restore();
+    AgentSession.prototype.prompt = original;
+  }
 });
 
 test('installQueueIdentity tags emitted message_start/message_end with piNRequestId even when text is rewritten', async () => {

@@ -221,7 +221,7 @@ export function SearchModal({
         {...dialogMotion}
       >
         <h2 id={titleId} className="sr-only">
-          {t("搜索当前工作区对话")}
+          {t("搜索当前项目对话")}
         </h2>
 
         <div className="workspace-search-header">
@@ -239,11 +239,11 @@ export function SearchModal({
             onChange={(event) => setQuery(event.target.value)}
             placeholder={
               hasRepository
-                ? t("搜索当前工作区对话…")
-                : t("请先选择或打开一个工作区")
+                ? t("搜索当前项目对话…")
+                : t("请先选择或打开一个项目")
             }
             disabled={!hasRepository}
-            aria-label={t("搜索当前工作区对话")}
+            aria-label={t("搜索当前项目对话")}
             aria-controls={showPanel ? listboxId : undefined}
             aria-activedescendant={
               showPanel && matches[activeIndex] ? `${listboxId}-opt-${activeIndex}` : undefined
@@ -281,7 +281,7 @@ export function SearchModal({
           >
             {!hasRepository ? (
               <div className="workspace-search-empty">
-                {t("尚未选择工作区")}
+                {t("尚未选择项目")}
               </div>
             ) : error ? (
               <div className="workspace-search-empty is-error" role="alert">

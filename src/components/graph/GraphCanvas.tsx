@@ -58,8 +58,8 @@ function FitGraphButton({ onFitStart }: { onFitStart: () => void }) {
 }
 
 /** Streaming conversation changes do not need to resubscribe/render the graph canvas. */
-export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, awaitingApproval, canvasRef, nodes, edges, nodeTypes, edgeTypes, tokens, onSelect, onPaneContextMenu }: {
-  runKey: string; planning: boolean; awaitingApproval: boolean; canvasRef: React.RefObject<HTMLDivElement | null>;
+export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, canvasRef, nodes, edges, nodeTypes, edgeTypes, tokens, onSelect, onPaneContextMenu }: {
+  runKey: string; planning: boolean; canvasRef: React.RefObject<HTMLDivElement | null>;
   nodes: WorkNode[]; edges: Edge[]; nodeTypes: NodeTypes; edgeTypes: EdgeTypes;
   tokens: { graphEdgeDefault: string; graphEdgeFeedback: string; graphGridDot: string };
   onSelect: (id: string) => void;
@@ -67,7 +67,7 @@ export const GraphCanvas = memo(function GraphCanvas({ runKey, planning, awaitin
 }) {
   const [filter, setFilter] = useState<GraphFilter>("all");
   const [hovered, setHovered] = useState("");
-  const visible = useMemo(() => filterGraph(nodes, edges, filter, awaitingApproval), [nodes, edges, filter, awaitingApproval]);
+  const visible = useMemo(() => filterGraph(nodes, edges, filter), [nodes, edges, filter]);
   const animated = useAnimatedNodes(visible.nodes, runKey);
   const { ready, initialize, synchronize, manualFit } = useGraphViewport(runKey, true, visible.nodes, visible.edges, planning, canvasRef);
   const selected = visible.nodes.find(node => node.data.selected)?.id;

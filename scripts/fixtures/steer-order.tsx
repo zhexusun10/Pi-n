@@ -49,7 +49,7 @@ function Fixture() {
   const submissions = useRef<unknown[]>([]);
   const drafts = useRef(new ComposerDrafts());
   const audit = ((window as any).steerAudit = { submissions: submissions.current, events });
-  audit.consume = (text: string) => setOutput(previous => previous + line({ type: "message_start", message: { role: "user", content: [{ type: "text", text }] } }) + assistant("OUTPUT AFTER STEER"));
+  audit.consume = (text: string, requestId?: string) => setOutput(previous => previous + user(text, requestId) + assistant("OUTPUT AFTER STEER"));
   audit.settle = () => setRunning(false);
   const state = { ...emptySnapshot, runId: "steer-run", config, phase: running ? "running" : "completed", approved: true,
     planType: graph ? "graph" : "serial", events, graph: { originalGoal: "Original task", nodes: [{ id: "task", task: "Original task" }], edges: [] },
@@ -72,8 +72,8 @@ function Fixture() {
     <div style={{ height: 800, display: "flex" }}>{visible && <GraphWorkbench state={state} routeType={graph ? "graph" : "serial"}
     selected={graph ? "task" : ""} setSelected={noop} selectedMergerId="" setSelectedMergerId={noop}
     effectiveMessages={messages} isPlanning={false} plannerStream={{ items: [] }} composerDrafts={drafts.current}
-    onWithdrawMessages={async (node, requestId) => {
-      const result = await runtimeService.withdrawMessages(state.runId, node, requestId);
+    onWithdrawMessages={async (node, requestId, queued) => {
+      const result = await runtimeService.withdrawMessages(state.runId, node, requestId, queued);
       setEvents(result.snapshot.events);
       return result.messages;
     }}

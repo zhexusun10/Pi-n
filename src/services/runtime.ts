@@ -82,7 +82,8 @@ async function refreshReplayedResult<T>(result: T, signal?: AbortSignal): Promis
 }
 
 async function requestBody<T>(command: string, body: Record<string, unknown>, signal?: AbortSignal, timeoutMs: number | null = null): Promise<T> {
-  const mutatesSnapshot = snapshotMutations.has(command) || (command === "composer_command" && body.operation === "withdraw");
+  const mutatesSnapshot = snapshotMutations.has(command) || (command === "composer_command" &&
+    (body.operation === "withdraw" || body.operation === "send_queued"));
   if (mutatesSnapshot) historyRequests.clear();
   try {
     return await jsonRequest<T>(command, { ...body, compact: true, detail: "metadata" }, {
@@ -162,6 +163,9 @@ export const runtimeService = {
   operationStatus: (operationId: string, signal?: AbortSignal) => request<OperationStatus>("operation_status", { operationId }, signal),
   conversationPreview: (runId: string, signal?: AbortSignal) =>
     request<{ firstPrompt: string; updatedAt: number } | null>("history", { runId, view: "sidebar" }, signal),
+  // Exports need durable event payloads, not the lightweight polling projection.
+  exportHistory: (runId: string) => jsonRequest<Snapshot>("history", { runId }, { validate: validateSnapshot }),
+  exportPiSession: (runId: string) => jsonRequest<{ runId: string; content: string } | null>("history", { runId, view: "pi-session" }, { timeoutMs: 60_000 }),
   history: (runId: string) => {
     const pending = historyRequests.get(runId);
     if (pending) return pending;
@@ -180,10 +184,15 @@ export const runtimeService = {
   updateUnstartedNodeTask: (runId: string, node: string, oldTask: string, task: string) =>
     request<Snapshot>("update_unstarted_node_task", { runId, node, oldTask, task }),
   addManualNode: (runId: string, node: ManualNodeRequest) => request<Snapshot>("add_manual_node", { runId, request: node }),
-  withdrawMessages: (runId: string, node: string | undefined, requestId: string) => withRequestTimeout(
-    signal => request<{ snapshot: Snapshot; messages: import("./composerDrafts").RecalledMessage[] }>(
-      "composer_command", { runId, node, requestId, operation: "withdraw" }, signal), metadataTimeoutMs,
-    t("撤回请求超时，请重试以恢复已撤回的消息。")),
+  withdrawMessages: (runId: string, node: string | undefined, requestId: string,
+    queued?: import("./composerDrafts").QueuedMessageSelection) => {
+    const send = queued?.action === "send";
+    return withRequestTimeout(
+      signal => request<{ snapshot: Snapshot; messages: import("./composerDrafts").RecalledMessage[] }>(
+        "composer_command", { runId, node, requestId, operation: send ? "send_queued" : "withdraw",
+          queuedMessageId: queued?.id }, signal), send ? 310_000 : metadataTimeoutMs,
+      send ? t("Pi 指令请求超时，请确认执行结果后再重试。") : t("撤回请求超时，请重试以恢复已撤回的消息。"));
+  },
   composerModels: (fields: Record<string, unknown>) => request<Snapshot>("composer_models", fields),
   composerRename: (fields: { runId: string; title: string }) => request<Snapshot>("composer_rename", fields),
   extensionCommand: <T = unknown>(fields: Record<string, unknown>) => withRequestTimeout(

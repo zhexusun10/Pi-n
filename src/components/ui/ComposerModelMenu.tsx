@@ -41,7 +41,8 @@ export interface ComposerModelMenuProps {
   settingsIdentityRef: React.RefObject<string>;
   selectorMountedRef: React.RefObject<boolean>;
   saveGenerationRef: React.MutableRefObject<number>;
-  onOptimisticChange: (next: Required<RoleModelConfig> | null) => void;
+  pendingVerification: boolean;
+  onOptimisticChange: (next: Required<RoleModelConfig> | null, pendingVerification?: boolean) => void;
   onError?: (message: string) => void;
   onNoticeClear?: () => void;
   onClose: (restoreFocus?: boolean) => void;
@@ -94,6 +95,7 @@ export default function ComposerModelMenu({
   settingsIdentityRef,
   selectorMountedRef,
   saveGenerationRef,
+  pendingVerification,
   onOptimisticChange,
   onError,
   onNoticeClear,
@@ -101,6 +103,7 @@ export default function ComposerModelMenu({
   onOpenScopedModels,
 }: ComposerModelMenuProps) {
   const context = useContext(ComposerModels);
+  const settingsReady = context?.ready !== false;
   const envOverrides = context?.envOverrides ?? {};
   const modelEnvOverride = isMerger
     ? Boolean(envOverrides.merger?.trim() || envOverrides.nodeAgent?.trim())
@@ -110,7 +113,7 @@ export default function ComposerModelMenu({
     : Boolean(envOverrides[`${role}Thinking`]?.trim());
   const availableModels = useMemo(() => availableCatalogModels(catalog), [catalog]);
   const submenuId = useId();
-  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogLoading, setCatalogLoading] = useState(() => !providerAuth.getCachedCatalog());
   const [catalogError, setCatalogError] = useState("");
   const [submenuKey, setSubmenuKey] = useState<string | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number; maxHeight: number; placement: "above" | "below" }>({
@@ -275,7 +278,7 @@ export default function ComposerModelMenu({
       ?? menuRef.current?.querySelector<HTMLButtonElement>(".composer-model-item:not(:disabled)");
     target?.scrollIntoView({ block: "nearest" });
     target?.focus({ preventScroll: true });
-  }, [entries.length, currentModel]);
+  }, [entries.length, currentModel, settingsReady]);
 
   const placeSubmenu = useCallback(() => {
     if (!submenuKey) return;
@@ -406,7 +409,7 @@ export default function ComposerModelMenu({
   };
 
   const handleSelect = useCallback(async (modelKey: string, explicitThinkingLevel?: ThinkingLevel, fromKeyboard = false) => {
-    if (!context) return;
+    if (!context || !settingsReady) return;
     onClose(fromKeyboard);
     onNoticeClear?.();
 
@@ -435,7 +438,9 @@ export default function ComposerModelMenu({
     const saveGen = ++saveGenerationRef.current;
     const startedScope = scopeKey;
     const startedSettings = settingsKey;
-    onOptimisticChange({ model: modelKey, thinkingLevel: optimisticThinking });
+    // Disk hints can be stale. Preview now, but don't persist or send a turn
+    // using this selection until current availability has been confirmed.
+    onOptimisticChange({ model: modelKey, thinkingLevel: optimisticThinking }, pendingVerification || !providerAuth.getCachedCatalog());
     try {
       const fresh = await providerAuth.catalog();
       if (!selectorMountedRef.current || saveGen !== saveGenerationRef.current ||
@@ -444,7 +449,8 @@ export default function ComposerModelMenu({
       }
 
       let patch: RoleModelConfig;
-      if (!switchingModel) {
+      const savedModel = roleModelConfig(baseConfig ?? context.config, role, context.envOverrides).model;
+      if (!switchingModel && modelKey === savedModel) {
         const current = fresh.models.find(item => `${item.provider}/${item.id}` === modelKey);
         const supported = current?.thinkingLevels;
         if (!supported?.length) {
@@ -457,7 +463,7 @@ export default function ComposerModelMenu({
       } else {
         const selected = availableCatalogModels(fresh).find(item => `${item.provider}/${item.id}` === modelKey);
         if (!selected) {
-          throw new Error(t("请选择唯一且可用的 provider/model。"));
+          throw new Error(t("所选模型已不可用，请选择其他模型。"));
         }
         if (explicitThinkingLevel !== undefined) {
           if (!selected.thinkingLevels.includes(explicitThinkingLevel)) {
@@ -496,6 +502,7 @@ export default function ComposerModelMenu({
     }
   }, [
     context,
+    settingsReady,
     catalog,
     onClose,
     onNoticeClear,
@@ -507,6 +514,7 @@ export default function ComposerModelMenu({
     saveGenerationRef,
     scopeKey,
     settingsKey,
+    pendingVerification,
     onOptimisticChange,
     selectorMountedRef,
     scopeIdentityRef,
@@ -657,6 +665,16 @@ export default function ComposerModelMenu({
           }}
           onKeyDown={handleMenuKeyDown}
         >
+          {!settingsReady ? (
+            <div className="composer-model-status" role="status">{t("正在加载后端设置…")}</div>
+          ) : entries.length > 0 && catalogLoading ? (
+            <div className="composer-model-status" role="status">{t("正在更新上次的模型列表…")}</div>
+          ) : entries.length > 0 && catalogError ? (
+            <div className="composer-model-status" role="status">
+              {catalogError}{" "}
+              <button type="button" className="composer-model-empty-action" onClick={() => loadCatalog(true)}>{t("重试")}</button>
+            </div>
+          ) : null}
           <div
             ref={listRef}
             className="composer-model-list"
@@ -702,9 +720,9 @@ export default function ComposerModelMenu({
                 const isSelected = entry.key === currentModel;
                 const hasSubmenu = entry.thinkingLevels.length > 1;
                 const isSubmenuOpen = submenuKey === entry.key && hasSubmenu;
-                const itemDisabled = entry.hiddenCurrent
+                const itemDisabled = !settingsReady || (entry.hiddenCurrent
                   ? (!hasSubmenu || thinkingEnvOverride)
-                  : (!isSelected && modelEnvOverride);
+                  : (!isSelected && modelEnvOverride));
 
                 return (
                   <React.Fragment key={entry.hiddenCurrent ? `__hidden__:${entry.key}` : entry.key}>
@@ -779,7 +797,7 @@ export default function ComposerModelMenu({
             {submenuEntry.thinkingLevels.map(level => {
               const isSelectedLevel = checkedThinkingLevel === level;
               const levelDisabled =
-                thinkingEnvOverride ||
+                !settingsReady || thinkingEnvOverride ||
                 (submenuEntry.key !== currentModel && modelEnvOverride);
               return (
                 <button

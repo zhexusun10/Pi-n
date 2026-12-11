@@ -17,6 +17,7 @@ import {
 } from './pi-compat.ts';
 
 const INTERRUPTED_CONTINUATION = '__pi_n_continue_interrupted__';
+const NODE_HANDOFF_RULE = 'Be concise in your responses. Whoever picks up the work can see the project files but not this conversation. If they need to know about a decision, constraint, or known issue, record it in the relevant project file.';
 const FEEDBACK_RULE = 'End your response with exactly one standalone final line:\n<ACCEPT>\nor\n<FEEDBACK>\nIf sending <FEEDBACK>, clearly describe the additional instruction for the target before the marker.';
 
 function findLastIndex<T>(items: readonly T[], predicate: (item: T) => boolean): number {
@@ -110,13 +111,13 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
   const nodePathGuidance = graphNode && process.env.PI_N_ISOLATE_PARALLEL_NODES !== 'false';
   const merger = process.env.PI_N_MODE === 'merger';
   if (graphNode) {
-    // Project the Node rules into model requests, including mid-session
-    // updates. Pi owns the stored rules, including its default path rule.
+    // Project Node rules into model requests, including mid-session updates,
+    // without rewriting Pi's stored rules or project context.
     pi.on('context_with_system', event => {
       let changed = false;
       const messages = event.messages.map(message => {
         if (message.role !== 'system' || typeof message.sections?.rules !== 'string') return message;
-        let rules = message.sections.rules.replace(/^- Be concise in your responses(?:\r?\n|$)/gm, '');
+        let rules = message.sections.rules.replace(/^- Be concise in your responses(?=\r?$)/gm, `- ${NODE_HANDOFF_RULE}`);
         if (nodePathGuidance) {
           rules = rules.replace(/^- Show file paths clearly when working with files\r?$/gm, `- ${pathGuideline}`);
         }

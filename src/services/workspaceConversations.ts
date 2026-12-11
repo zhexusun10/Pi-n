@@ -189,6 +189,21 @@ function indexedRunOwner(index: WorkspaceRuns, runId: string, repository: string
   return index[preferred]?.includes(runId) ? preferred : Object.keys(index).find(key => index[key].includes(runId));
 }
 
+/** Move an active conversation ahead of the other unpinned conversations. */
+export function promoteRunInWorkspace(
+  index: WorkspaceRuns,
+  runId: string,
+  repository: string,
+  pinnedRunIds: ReadonlySet<string>,
+): WorkspaceRuns {
+  if (pinnedRunIds.has(runId)) return index;
+  const owner = indexedRunOwner(index, runId, repository);
+  if (!owner) return index;
+  const existing = index[owner];
+  if (existing.find(id => !pinnedRunIds.has(id)) === runId) return index;
+  return { ...index, [owner]: insertAfterPinned(existing.filter(id => id !== runId), runId, pinnedRunIds) };
+}
+
 /** Pin a conversation to the very top of its workspace list. */
 export function pinRunInWorkspace(
   index: WorkspaceRuns,
@@ -256,6 +271,7 @@ export function reconcileWorkspaceConversations(
   unavailable: ReadonlySet<string> = new Set(),
   pinnedRunIds?: ReadonlySet<string>,
   customOrder: WorkspaceRuns = {},
+  lastSentAt: Readonly<Record<string, number>> = {},
 ) {
   const lists = new Map<string, string[]>();
   const owners = new Map<string, string>();
@@ -272,6 +288,10 @@ export function reconcileWorkspaceConversations(
     if (list) list.push(runId);
     else lists.set(owner, [runId]);
   }
+  // Untouched conversations retain backend order. Only successful local sends
+  // supply recency here; background activity must not reorder cards on reload.
+  const sentAt = (id: string) => pinnedRunIds?.has(id) ? 0 : (lastSentAt[id] ?? 0);
+  for (const ids of lists.values()) ids.sort((a, b) => sentAt(b) - sentAt(a));
   // Insert explicitly unavailable hints before their next readable cached
   // neighbor, leaving the relative order and ownership of readable Runs alone.
   if (unavailable.size) {

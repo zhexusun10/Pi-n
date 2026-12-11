@@ -652,7 +652,7 @@ test("graph inspection keeps full cards across zoom levels, dependency focus and
     assert.ok((await viewport(page)).zoom < 0.75);
     assert.equal(await page.locator(".task-node .node-footer").count(), 40);
     assert.equal(await node("n39").locator("p").innerText(), "Task 39");
-    assert.match(await node("n39").innerText(), /Current tool · bash/);
+    assert.doesNotMatch(await node("n39").innerText(), /Current tool|bash|Git ·|Token|2\.25k/);
     const cardHeight = await node("n39").locator(".task-node").evaluate(card => card.offsetHeight);
     assert.equal(await node("n2").locator('[title="Task 2"]').count(), 0);
     const feedbackPath = page.locator(".feedback-edge .react-flow__edge-path");
@@ -711,8 +711,7 @@ test("graph inspection keeps full cards across zoom levels, dependency focus and
     await waitForSettledGraph(page, 1);
     assert.ok((await viewport(page)).zoom > 0.75);
     assert.equal(await node("n39").locator(".task-node").evaluate(card => card.offsetHeight), cardHeight);
-    assert.match(await node("n39").innerText(), /Current tool · bash/);
-    assert.match(await node("n39").innerText(), /Token · 2.25k/);
+    assert.doesNotMatch(await node("n39").innerText(), /Current tool|bash|Git ·|Token|2\.25k/);
     await chooseStatus("Completed");
     await waitForSettledGraph(page, 1);
     assert.equal(await node("n0").count(), 1);
@@ -720,11 +719,26 @@ test("graph inspection keeps full cards across zoom levels, dependency focus and
     await update({ nodes: { n39: { status: "completed" } }, executions: [{ ...exec, status: "completed", after: head,
       completedAt: exec.startedAt + 5000, metrics: { ...exec.metrics, commit: { head, subject: "Fix pagination" } } }] });
     await waitForSettledGraph(page, 1);
-    assert.match(await node("n39").innerText(), /abcdef12 Fix pagination/);
+    assert.doesNotMatch(await node("n39").innerText(), /Git ·|abcdef12|Fix pagination|Token|2\.25k/);
     assert.equal(await node("n39").locator(".node-duration").innerText(), "5s");
-    await chooseStatus("Awaiting approval");
+    const smallGraph = { ...graph, nodes: graph.nodes.slice(0, 4) };
+    await update({ graph: smallGraph, nodes: { n0: { status: "completed" }, n1: { status: "waiting" },
+      n2: { status: "waiting" }, n3: { status: "blocked" } }, executions: [] });
+    await chooseStatus("Waiting");
+    await waitForSettledGraph(page, 2);
+    assert.equal(await node("n1").locator(".task-node.waiting").count(), 1);
+    assert.equal(await node("n2").locator(".task-node.waiting").count(), 1);
+    assert.deepEqual(await page.locator(".react-flow__edge").evaluateAll(edges => edges.map(edge => edge.dataset.id)),
+      [JSON.stringify(["n1", "dep", "n2"])]);
+    await update({ nodes: { n0: { status: "completed" }, n1: { status: "running" },
+      n2: { status: "completed" }, n3: { status: "blocked" } } });
     await page.getByText("No nodes match this status").waitFor();
-    await update({ graph: { ...graph, nodes: graph.nodes.slice(0, 4) }, phase: "awaiting_approval", approved: false, nodes: {}, executions: [] });
+    await update({ phase: "awaiting_approval", approved: false, nodes: { n0: { status: "completed" },
+      n1: { status: "waiting" }, n2: { status: "waiting" }, n3: { status: "blocked" } } });
+    await waitForSettledGraph(page, 2);
+    assert.equal(await node("n1").locator(".task-node.waiting").count(), 1);
+    assert.equal(await node("n2").locator(".task-node.waiting").count(), 1);
+    await chooseStatus("All statuses");
     await waitForSettledGraph(page, 4);
 
     const unrelatedOpacity = () => node("n3").evaluate(card => getComputedStyle(card).opacity);

@@ -757,7 +757,8 @@ test("collapsing an expanded CoT card and standalone notice keeps rich text free
     assert.ok(Math.abs(settledTop - frames[lastTransIdx].replyTop) <= 0.5,
       `bottom reply jumped at handoff after notice+CoT collapse: ${frames[lastTransIdx].replyTop} -> ${settledTop}`);
     const slitFrames = frames.filter(f => f.slitH !== null && f.slitH > 0 && f.slitH < 16);
-    assert.ok(slitFrames.every(f => f.clipOpacity < 1),
+    assert.ok(slitFrames.length > 0, `sample the narrowing collapse slit before handoff: ${JSON.stringify(frames)}`);
+    assert.ok(slitFrames.every(f => f.clipOpacity !== null && f.clipOpacity < 1),
       `disappearing collapse slit should fade instead of snapping: ${JSON.stringify(slitFrames)}`);
   } finally { await context.close(); }
 });

@@ -134,7 +134,7 @@ export class ProviderAuthAdapter {
         const runtime = await this.createRuntime({ refreshOnCreate: false, signal: job.controller.signal });
         const selected = runtime.getProviders().find(p => p.id === provider);
         if (!selected || !(method === "oauth" ? selected.auth.oauth?.login : selected.auth.apiKey?.login)) throw new Error("unsupported");
-        const deviceId = typeof this.getDeviceId === "function" ? this.getDeviceId() : randomUUID();
+        const deviceId = typeof this.getDeviceId === "function" ? await this.getDeviceId() : randomUUID();
         await runtime.login(provider, method, {
           signal: job.controller.signal,
           prompt: prompt => this.prompt(job, prompt),

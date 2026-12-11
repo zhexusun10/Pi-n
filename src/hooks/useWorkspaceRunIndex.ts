@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type RefObject } from "react";
 import { STORAGE_KEYS, writeStorageJson } from "../services/appStorage";
-import { bindRunToWorkspace, workspaceKey, type WorkspaceRuns } from "../services/workspaceConversations";
+import { bindRunToWorkspace, promoteRunInWorkspace, workspaceKey, type WorkspaceRuns } from "../services/workspaceConversations";
 
 export function useWorkspaceRunIndex(
   pinnedRunsRef: RefObject<Readonly<Record<string, unknown>>>,
@@ -34,5 +34,18 @@ export function useWorkspaceRunIndex(
     });
   }, [isDeleted, pinnedRunsRef, syncWorkspaceRunOrder]);
 
-  return { workspaceRuns, setWorkspaceRuns, workspaceRunOrderRef, syncWorkspaceRunOrder, recordRunToWorkspace };
+  const promoteRun = useCallback((runId: string, repository: string) => {
+    setWorkspaceRuns(previous => {
+      if (isDeleted(runId)) return previous;
+      const pinned = new Set(Object.keys(pinnedRunsRef.current));
+      const updated = promoteRunInWorkspace(previous, runId, repository, pinned);
+      if (updated === previous) return previous;
+      const owner = Object.keys(updated).find(key => updated[key] !== previous[key]);
+      if (owner) syncWorkspaceRunOrder(owner, updated[owner]);
+      writeStorageJson(STORAGE_KEYS.workspaceRuns, updated);
+      return updated;
+    });
+  }, [isDeleted, pinnedRunsRef, syncWorkspaceRunOrder]);
+
+  return { workspaceRuns, setWorkspaceRuns, workspaceRunOrderRef, syncWorkspaceRunOrder, recordRunToWorkspace, promoteRun };
 }

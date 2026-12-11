@@ -1,4 +1,4 @@
-// The only production Provider/Auth binding to Pi: its public SDK export.
+// Provider/Auth host: load the pinned Pi model runtime without the general SDK.
 import { createInterface } from "node:readline";
 import { ProviderAuthAdapter } from "./provider-auth-adapter.mjs";
 import { root, verifyRuntimeBaseline, flushRuntimeCompileCache } from "../scripts/pi-baseline.mjs";
@@ -7,7 +7,7 @@ import type { ExtensionCommands } from "./extension-commands.ts";
 
 configureAgentDir();
 verifyRuntimeBaseline({ installationRoot: root });
-const { ModelRuntime, SettingsManager, getModelThinkingCapabilities, modelRuntimeOptions } = await import("./pi-compat.ts");
+const { ModelRuntime, getProviderDeviceId, getModelThinkingCapabilities, modelRuntimeOptions } = await import("./pi-provider-compat.ts");
 flushRuntimeCompileCache();
 
 let commandHost: ExtensionCommands | undefined;
@@ -30,10 +30,7 @@ const adapter = new ProviderAuthAdapter(
   async (options: Parameters<typeof ModelRuntime.create>[0]) => ModelRuntime.create(await modelRuntimeOptions(options)),
   {
     getThinkingCapabilities: getModelThinkingCapabilities,
-    getDeviceId: () => {
-      const settingsManager = SettingsManager.create(process.cwd());
-      return settingsManager.getOrCreateDeviceId();
-    },
+    getDeviceId: getProviderDeviceId,
   }
 );
 const input = createInterface({ input: process.stdin, terminal: false });

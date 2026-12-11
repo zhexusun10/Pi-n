@@ -722,6 +722,28 @@ async fn pick_desktop_folder(
     }
 }
 
+// Only Downloads and these fixed extensions are exposed to the webview.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ConversationExportFormat { Markdown, Trace, PiSession }
+
+#[tauri::command]
+async fn save_conversation_export(app: tauri::AppHandle, content: String, format: ConversationExportFormat) -> Result<String, String> {
+    let dir = app.path().download_dir().map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let ext = match format {
+            ConversationExportFormat::Markdown => "md",
+            ConversationExportFormat::Trace => "json",
+            ConversationExportFormat::PiSession => "jsonl",
+        };
+        let path = dir.join(format!("pi-n-conversations-{}.{ext}", uuid::Uuid::new_v4()));
+        write_bytes_atomically(&path, content.as_bytes())?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn save_desktop_image(
     app: tauri::AppHandle,
@@ -868,10 +890,19 @@ fn fallback_macos_osascript_notification(
     Ok(())
 }
 
-/// Sends a native OS notification only when the main desktop window is NOT
-/// currently visible and focused in the foreground. Returns `Ok(true)` if a
-/// notification was dispatched and `Ok(false)` when suppressed (focused,
-/// permission denied, or empty).
+fn suppress_desktop_notification(
+    platform: &str,
+    is_other_workspace: Option<bool>,
+    is_foreground: impl FnOnce() -> bool,
+) -> bool {
+    let allow_in_foreground =
+        matches!(platform, "macos" | "windows") && is_other_workspace == Some(true);
+    !allow_in_foreground && is_foreground()
+}
+
+/// Sends a native OS notification when the window is not in the foreground,
+/// or when a run in another workspace completes on macOS or Windows.
+/// Returns `Ok(true)` if dispatched and `Ok(false)` if suppressed.
 #[tauri::command]
 async fn send_desktop_notification(
     app: tauri::AppHandle,
@@ -880,11 +911,13 @@ async fn send_desktop_notification(
     body: String,
     run_id: Option<String>,
     sound: Option<bool>,
+    is_other_workspace: Option<bool>,
 ) -> Result<bool, String> {
-    let is_foreground_focused = window.is_focused().unwrap_or(false)
-        && window.is_visible().unwrap_or(false)
-        && !window.is_minimized().unwrap_or(false);
-    if is_foreground_focused {
+    if suppress_desktop_notification(std::env::consts::OS, is_other_workspace, || {
+        window.is_focused().unwrap_or(false)
+            && window.is_visible().unwrap_or(false)
+            && !window.is_minimized().unwrap_or(false)
+    }) {
         return Ok(false);
     }
 
@@ -1432,6 +1465,71 @@ fn disable_windows_browser_accelerators(window: &tauri::WebviewWindow) {
 }
 
 #[cfg(target_os = "windows")]
+fn install_windows_composer_accelerator(window: &tauri::WebviewWindow) {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+            COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        },
+        AcceleratorKeyPressedEventHandler,
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RWIN, VK_SHIFT,
+    };
+
+    let view = window.clone();
+    let setup = window.with_webview(move |webview| unsafe {
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+            let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+            let mut key = 0;
+            args.KeyEventKind(&mut kind)?;
+            args.VirtualKey(&mut key)?;
+            args.PhysicalKeyStatus(&mut status)?;
+            // An input method can report VK_PROCESSKEY instead of the virtual
+            // letter; WebView2 still reports the underlying S scan code.
+            let is_s = key == u32::from(b'S')
+                || (key == u32::from(VK_PROCESSKEY) && status.ScanCode == 0x1f);
+            if !is_s
+                || !matches!(
+                    kind,
+                    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN | COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                )
+                || !(status.IsMenuKeyDown.as_bool() || GetKeyState(i32::from(VK_MENU)) < 0)
+                || [VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN]
+                    .into_iter()
+                    .any(|key| GetKeyState(i32::from(key)) < 0)
+            {
+                return Ok(());
+            }
+            // Consume the native accelerator before forwarding to the DOM. This
+            // works even when WebView2 doesn't emit a keydown, without double-sending
+            // on installations that do. The composer still owns focus/IME guards.
+            args.SetHandled(true)?;
+            if !status.WasKeyDown.as_bool() {
+                let _ = view.eval(
+                    r#"if (document.hasFocus()) {
+                        (document.activeElement || document.body)?.dispatchEvent(new KeyboardEvent('keydown', {
+                            key: 's', code: 'KeyS', altKey: true, bubbles: true, cancelable: true
+                        }));
+                    }"#,
+                );
+            }
+            Ok(())
+        }));
+        if let Err(error) = webview.controller().add_AcceleratorKeyPressed(&handler, &mut 0) {
+            eprintln!("[Pi^n-desktop] Warning: failed to install Alt+S accelerator: {error}");
+        }
+    });
+    if let Err(error) = setup {
+        eprintln!("[Pi^n-desktop] Warning: failed to access WebView2 for Alt+S: {error}");
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn set_windows_webview_hidden_state(window: &tauri::WebviewWindow, hidden: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
@@ -1938,6 +2036,7 @@ pub fn run() {
             {
                 if let Some(window) = app.get_webview_window("main") {
                     disable_windows_browser_accelerators(&window);
+                    install_windows_composer_accelerator(&window);
                     set_windows_corner_preference(&window);
                     windows_backdrop::configure_mica(&window);
                     windows_dialog::install_webview_dialog_centering(&window);
@@ -2077,6 +2176,7 @@ pub fn run() {
             retry_git_bootstrap,
             open_external_url,
             pick_desktop_folder,
+            save_conversation_export,
             save_desktop_image,
             open_desktop_image,
             send_desktop_notification,
@@ -2326,6 +2426,25 @@ mod tests {
         );
         assert_eq!(state.take(), Some(second));
         assert_eq!(state.take(), None);
+    }
+
+    #[test]
+    fn desktop_notification_policy_allows_foreground_only_for_other_workspaces_on_supported_platforms() {
+        for (platform, suppress_other_in_foreground) in
+            [("macos", false), ("windows", false), ("linux", true)]
+        {
+            assert_eq!(
+                suppress_desktop_notification(platform, Some(true), || true),
+                suppress_other_in_foreground,
+                "other workspace in foreground on {platform}",
+            );
+            for workspace in [None, Some(false)] {
+                assert!(suppress_desktop_notification(platform, workspace, || true));
+            }
+            for workspace in [None, Some(false), Some(true)] {
+                assert!(!suppress_desktop_notification(platform, workspace, || false));
+            }
+        }
     }
 
     #[test]

@@ -472,13 +472,21 @@ impl Store {
     }
 
     pub fn completed_workspace_runs(&self) -> Result<Vec<String>, String> {
-        let mut statement = self.connection.prepare("SELECT e.run_id FROM events e
+        Ok(self
+            .completed_workspace_publications()?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    pub(crate) fn completed_workspace_publications(&self) -> Result<Vec<(String, i64)>, String> {
+        let mut statement = self.connection.prepare("SELECT e.run_id, e.sequence FROM events e
             WHERE e.sequence IN (SELECT MAX(sequence) FROM events GROUP BY run_id)
               AND e.kind='publication_completed'
               AND NOT EXISTS(SELECT 1 FROM workspace_cleanup_done d WHERE d.run_id=e.run_id AND d.sequence=e.sequence)")
             .map_err(|error| error.to_string())?;
         let rows = statement
-            .query_map([], |row| row.get(0))
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(|error| error.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())

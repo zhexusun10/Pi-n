@@ -130,7 +130,8 @@ export interface MainConversationViewProps {
   renderLivePlanner: boolean;
   livePlannerItems: TranscriptItem[];
   displayedLivePlannerItems: TranscriptItem[];
-  pendingPlannerSteers: any[];
+  pendingPlannerSteers: import("../../../services/plannerSteers").PlannerSteerRow[];
+  onPlannerQueueAction?: (id: string, action: import("../../../services/composerDrafts").QueuedMessageAction) => Promise<void>;
   showPlannerDetails: boolean;
   plannerTurnHistory: PlanningSummary[];
   planningFailure: string;
@@ -255,6 +256,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   livePlannerItems,
   displayedLivePlannerItems,
   pendingPlannerSteers,
+  onPlannerQueueAction,
   showPlannerDetails,
   plannerTurnHistory,
   planningFailure,
@@ -607,6 +609,8 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                     <div className={`planner-steer-entry ${row.status}`} key={row.id}>
                       <div className="chat-message-row user planner-steer-message">
                         <EditableUserBubble text={row.message.text.trim()} images={row.message.images} files={row.message.files}
+                          onQueueAction={row.status === "queued" && onPlannerQueueAction
+                            ? action => onPlannerQueueAction(row.id, action) : undefined}
                           editing={false} draft="" onDraftChange={() => {}} onCancel={() => {}} onSend={() => false} />
                       </div>
                       <div className="planner-steer-state">

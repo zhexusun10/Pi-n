@@ -134,6 +134,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 
 .chat-message-copy-btn,
 .chat-message-edit-btn,
+.chat-message-queue-btn,
 .chat-bubble-action-btn {
   opacity: 0;
   pointer-events: none;
@@ -156,6 +157,8 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 .chat-user-message-card-wrapper:focus-within .chat-message-copy-btn:not(:disabled),
 .chat-user-message-card-wrapper:hover .chat-message-edit-btn:not(:disabled),
 .chat-user-message-card-wrapper:focus-within .chat-message-edit-btn:not(:disabled),
+.chat-user-message-card-wrapper:hover .chat-message-queue-btn,
+.chat-user-message-card-wrapper:focus-within .chat-message-queue-btn,
 .chat-message-copy-btn.copied {
   opacity: 1;
   pointer-events: auto;
@@ -179,13 +182,16 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   color: white;
 }
 
-.chat-bubble-action-btn:disabled {
+.chat-bubble-action-btn:disabled,
+.chat-user-message-card-wrapper:hover .chat-message-queue-btn:disabled,
+.chat-user-message-card-wrapper:focus-within .chat-message-queue-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
 .chat-message-copy-btn:hover:not(:disabled),
 .chat-message-edit-btn:hover:not(:disabled),
+.chat-message-queue-btn:hover:not(:disabled),
 .chat-bubble-action-btn:hover:not(:disabled) {
   background: var(--composer-accent-subtle);
   border-color: var(--composer-accent-border);
@@ -208,6 +214,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 
 .chat-message-copy-btn:active,
 .chat-message-edit-btn:active,
+.chat-message-queue-btn:active:not(:disabled),
 .chat-bubble-action-btn:active:not(:disabled) {
   transform: scale(0.95);
 }

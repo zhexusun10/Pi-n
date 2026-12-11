@@ -131,7 +131,9 @@ for (const kind of ["editor", "approval"]) {
     await page.evaluate(() => window.dialogs.setBusy(true));
     const dialog = page.getByRole("dialog");
     await expect(dialog).toHaveAttribute("aria-busy", "true");
-    for (const button of await dialog.getByRole("button").all()) await expect(button).toBeDisabled();
+    const buttons = dialog.getByRole("button");
+    await expect(buttons).toHaveCount(3);
+    for (const button of await buttons.all()) await expect(button).toBeDisabled();
     if (kind === "editor") await expect(page.getByRole("textbox", { name: "Graph JSON" })).toHaveAttribute("readonly", "");
     await page.keyboard.press("Escape");
     await page.mouse.click(4, 4);

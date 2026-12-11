@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-conversation-export"
+description = "Save selected conversations as a Markdown, JSON, or Pi session JSONL download with an application-generated filename."
+commands.allow = ["save_conversation_export"]

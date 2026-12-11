@@ -307,14 +307,15 @@ pub(super) fn enqueue_recovered_cleanup_tasks(service: &Arc<Service>) -> Result<
             .delete_run_with_cleanup(&id, Some(&manifest))?;
     }
     // Catch successful publications interrupted before cleanup was queued.
-    for id in runtime.store.completed_workspace_runs()? {
+    // Queue the exact publication generation we found. The worker replays and
+    // revalidates the Run before deletion; startup doesn't need its history.
+    for (id, sequence) in runtime.store.completed_workspace_publications()? {
         if runtime.store.cleanup_task(&id)?.is_none() {
-            let state = runtime.store.load(&id)?;
             runtime.store.enqueue_cleanup(
                 &id,
                 &crate::cleanup::Manifest {
                     targets: runtime.store.owned_cleanup_targets(&id)?,
-                    sequence: Some(state.events.last().map_or(0, |event| event.sequence)),
+                    sequence: Some(sequence),
                     ..Default::default()
                 },
             )?;

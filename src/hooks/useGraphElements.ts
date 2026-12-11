@@ -5,7 +5,6 @@ import type { Edge } from "@xyflow/react";
 import { type FeedbackExhaustion, type Graph, type Plan, type RuntimeActivity, type Snapshot } from "../types";
 import { graphCardIds } from "../lib/graphNodeIdentity";
 import { tokens } from "../tokens";
-import { consumedTokenCount } from "../utils/tokenUsage";
 import type { WorkNode } from "../components/graph/TaskNode";
 
 // Topology geometry. Column pitch leaves a full card of horizontal room for the
@@ -177,14 +176,8 @@ export function graphFeedbackEnabled(state: Pick<Snapshot, "graph" | "config">, 
 
 function executionDetails(execution?: Snapshot["executions"][number]) {
   if (!execution) return undefined;
-  const { id, startedAt, completedAt, status, metrics, after, before } = execution;
-  return {
-    id, startedAt, completedAt, status,
-    tool: status === "running" ? Object.values(metrics?.activeTools ?? {}).join(", ") : "",
-    tokens: consumedTokenCount(metrics?.usage),
-    commit: after && after !== before ? after : undefined,
-    commitSubject: after && metrics?.commit?.head === after ? metrics.commit.subject : undefined,
-  };
+  const { id, startedAt, completedAt, status } = execution;
+  return { id, startedAt, completedAt, status };
 }
 
 /** Derive topology from the snapshot only when its graph/execution inputs change. */

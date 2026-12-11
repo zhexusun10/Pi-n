@@ -14,18 +14,27 @@ export type WorkspaceTerminalMode = "open" | "minimized" | "maximized";
 export type WorkspaceTerminalStatus = "starting" | "running" | "exited" | "error";
 
 export interface WorkspaceTerminalEntry {
-  key: string;
+  workspaceKey: string;
+  number: number; // Stable session identity within its dock, including across restarts.
+  group: number; // Panes in the same group are visible side by side.
   workspacePath: string;
-  instanceId: number;
+  instanceId: number; // Unique PTY generation; late async replies must match this ID.
   sessionId: string | null;
   shell: string;
   ptyBackend?: "conpty" | "unix";
-  mode: WorkspaceTerminalMode;
   closing: boolean;
   status: WorkspaceTerminalStatus;
   exitCode: number | null;
   error: string | null;
+}
+
+export interface WorkspaceTerminalDock {
+  key: string;
+  mode: WorkspaceTerminalMode;
   height: number;
+  tabs: WorkspaceTerminalEntry[];
+  selected: number;
+  nextNumber: number;
 }
 
 export interface WorkspaceTerminalControl {
@@ -44,8 +53,6 @@ export function useWorkspaceTerminalControl(): WorkspaceTerminalControl | null {
 
 const DEFAULT_HOME_TERMINAL_KEY = "__pi_n_default_home__";
 const DEFAULT_TERMINAL_HEIGHT = 240;
-const MIN_TERMINAL_HEIGHT = 160;
-const MAX_TERMINAL_HEIGHT = 600;
 const MAX_BUFFERED_CHUNKS_BYTES = 256 * 1024;
 
 type OutputListener = (chunk: Uint8Array) => void;
@@ -53,68 +60,64 @@ type OutputListener = (chunk: Uint8Array) => void;
 interface PendingBuffer {
   chunks: Uint8Array[];
   bytes: number;
+  exit?: number | null;
 }
 
-export interface WorkspaceTerminalsHandle {
-  supported: boolean;
-  activeWorkspaceKey: string;
-  entries: WorkspaceTerminalEntry[];
-  activeEntry: WorkspaceTerminalEntry | null;
-  hasDockedTerminal: boolean;
-  hasMaximizedTerminal: boolean;
-  control: WorkspaceTerminalControl | null;
-  toggleActiveTerminal: () => void;
-  minimizeTerminal: (key: string) => void;
-  toggleMaximizeTerminal: (key: string) => void;
-  closeTerminal: (key: string, options?: { immediate?: boolean }) => void;
-  finishCloseTerminal: (key: string, instanceId: number) => void;
-  closeTerminalForPath: (workspacePath: string) => void;
-  restartTerminal: (key: string) => void;
-  setTerminalHeight: (key: string, height: number) => void;
-  writeTerminalInput: (key: string, data: string) => void;
-  resizeTerminal: (key: string, cols: number, rows: number) => void;
-  attachOutputListener: (instanceId: number, listener: OutputListener) => () => void;
+function bufferChunk(buffer: PendingBuffer, bytes: Uint8Array) {
+  buffer.chunks.push(bytes);
+  buffer.bytes += bytes.length;
+  while (buffer.bytes > MAX_BUFFERED_CHUNKS_BYTES && buffer.chunks.length > 1) {
+    buffer.bytes -= buffer.chunks.shift()!.length;
+  }
 }
 
-function clampHeight(height: number): number {
-  if (!Number.isFinite(height)) return DEFAULT_TERMINAL_HEIGHT;
-  return Math.round(Math.max(MIN_TERMINAL_HEIGHT, Math.min(MAX_TERMINAL_HEIGHT, height)));
+export function selectedTerminal(dock: WorkspaceTerminalDock) {
+  return dock.tabs.find(tab => tab.number === dock.selected)!;
 }
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-export function useWorkspaceTerminals(activeWorkspacePath: string): WorkspaceTerminalsHandle {
+export function useWorkspaceTerminals(activeWorkspacePath: string) {
   const supported = isWorkspaceTerminalSupported();
   const trimmedWorkspacePath = activeWorkspacePath.trim();
   const activeKey = trimmedWorkspacePath ? workspaceKey(trimmedWorkspacePath) : DEFAULT_HOME_TERMINAL_KEY;
 
-  const [entriesByKey, setEntriesByKey] = useState<Record<string, WorkspaceTerminalEntry>>({});
-  const entriesRef = useRef(entriesByKey);
-  entriesRef.current = entriesByKey;
+  const [byWorkspace, setByWorkspace] = useState(() => new Map<string, WorkspaceTerminalDock>());
+  // PTY replies, startup output and rapid UI actions can arrive before React commits.
+  // Publish each immutable update to both readers; never reset the ref during render.
+  const docksRef = useRef(byWorkspace);
+  const putDock = useCallback((key: string, dock: WorkspaceTerminalDock | null) => {
+    const next = new Map(docksRef.current);
+    if (dock) next.set(key, dock);
+    else next.delete(key);
+    docksRef.current = next;
+    setByWorkspace(next);
+  }, []);
+  const latestEntry = useCallback((entry: WorkspaceTerminalEntry) =>
+    docksRef.current.get(entry.workspaceKey)?.tabs.find(tab => tab.instanceId === entry.instanceId), []);
+  const patchEntry = useCallback((entry: WorkspaceTerminalEntry, patch: Partial<WorkspaceTerminalEntry>) => {
+    const dock = docksRef.current.get(entry.workspaceKey);
+    if (!dock) return;
+    putDock(dock.key, { ...dock, tabs: dock.tabs.map(tab => tab.instanceId === entry.instanceId ? { ...tab, ...patch } : tab) });
+  }, [putDock]);
 
   const nextInstanceIdRef = useRef(1);
-  const sessionToInstanceRef = useRef<Map<string, number>>(new Map());
-  const sessionToKeyRef = useRef<Map<string, string>>(new Map());
-  const listenersByInstanceRef = useRef<Map<number, OutputListener>>(new Map());
-  const pendingBuffersRef = useRef<Map<number, PendingBuffer>>(new Map());
-  const latestSizeByKeyRef = useRef<Map<string, { cols: number; rows: number }>>(new Map());
+  const sessionsRef = useRef(new Map<string, WorkspaceTerminalEntry>());
+  const listenersByInstanceRef = useRef(new Map<number, OutputListener>());
+  const pendingBuffersRef = useRef(new Map<number, PendingBuffer>());
+  const sizesRef = useRef(new Map<number, { cols: number; rows: number }>());
   const eventUnsubscribeRef = useRef<(() => void) | null>(null);
   const eventSubscribePromiseRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
   const pendingCreatesRef = useRef(0);
   const closedSessionIdsRef = useRef(new Set<string>());
-  const earlyEventsRef = useRef(new Map<string, { chunks: Uint8Array[]; bytes: number; exit?: number | null }>());
+  const earlyEventsRef = useRef(new Map<string, PendingBuffer>());
 
-  const markSessionClosed = useCallback((sessionId: string) => {
+  const killSession = useCallback((sessionId: string) => {
+    sessionsRef.current.delete(sessionId);
     earlyEventsRef.current.delete(sessionId);
     const closed = closedSessionIdsRef.current;
-    if (closed.size >= 128) {
-      closed.delete(closed.values().next().value!);
-    }
+    if (closed.size >= 128) closed.delete(closed.values().next().value!);
     closed.add(sessionId);
+    void killDesktopTerminal(sessionId).catch(() => {});
   }, []);
 
   const pushOutputForInstance = useCallback((instanceId: number, bytes: Uint8Array) => {
@@ -129,12 +132,7 @@ export function useWorkspaceTerminals(activeWorkspacePath: string): WorkspaceTer
       buffer = { chunks: [], bytes: 0 };
       pendingBuffersRef.current.set(instanceId, buffer);
     }
-    buffer.chunks.push(bytes);
-    buffer.bytes += bytes.length;
-    while (buffer.bytes > MAX_BUFFERED_CHUNKS_BYTES && buffer.chunks.length > 1) {
-      const dropped = buffer.chunks.shift();
-      if (dropped) buffer.bytes -= dropped.length;
-    }
+    bufferChunk(buffer, bytes);
   }, []);
 
   const attachOutputListener = useCallback((instanceId: number, listener: OutputListener) => {
@@ -142,35 +140,24 @@ export function useWorkspaceTerminals(activeWorkspacePath: string): WorkspaceTer
     const pending = pendingBuffersRef.current.get(instanceId);
     if (pending) {
       pendingBuffersRef.current.delete(instanceId);
-      for (const chunk of pending.chunks) {
-        listener(chunk);
-      }
+      for (const chunk of pending.chunks) listener(chunk);
     }
     return () => {
-      if (listenersByInstanceRef.current.get(instanceId) === listener) {
-        listenersByInstanceRef.current.delete(instanceId);
-      }
+      if (listenersByInstanceRef.current.get(instanceId) === listener) listenersByInstanceRef.current.delete(instanceId);
     };
   }, []);
 
   const handleExit = useCallback((sessionId: string, exitCode: number | null) => {
-    const key = sessionToKeyRef.current.get(sessionId);
-    sessionToInstanceRef.current.delete(sessionId);
-    sessionToKeyRef.current.delete(sessionId);
-    if (!key) return;
-    setEntriesByKey(prev => {
-      const current = prev[key];
-      if (!current || current.sessionId !== sessionId) return prev;
-      return { ...prev, [key]: { ...current, status: "exited", exitCode } };
-    });
-  }, []);
+    const entry = sessionsRef.current.get(sessionId);
+    sessionsRef.current.delete(sessionId);
+    if (entry) patchEntry(entry, { status: "exited", sessionId: null, exitCode });
+  }, [patchEntry]);
 
   const earlyEvents = useCallback((sessionId: string) => {
+    if (pendingCreatesRef.current <= 0 || closedSessionIdsRef.current.has(sessionId)) return;
     let pending = earlyEventsRef.current.get(sessionId);
     if (!pending) {
-      if (earlyEventsRef.current.size >= 32) {
-        earlyEventsRef.current.delete(earlyEventsRef.current.keys().next().value!);
-      }
+      if (earlyEventsRef.current.size >= 32) earlyEventsRef.current.delete(earlyEventsRef.current.keys().next().value!);
       pending = { chunks: [], bytes: 0 };
       earlyEventsRef.current.set(sessionId, pending);
     }
@@ -178,388 +165,229 @@ export function useWorkspaceTerminals(activeWorkspacePath: string): WorkspaceTer
   }, []);
 
   const ensureEventSubscription = useCallback((): Promise<void> => {
-    if (!supported) return Promise.resolve();
     if (eventUnsubscribeRef.current) return Promise.resolve();
     if (eventSubscribePromiseRef.current) return eventSubscribePromiseRef.current;
-
     const task = subscribeDesktopTerminalEvents({
       onOutput: (event) => {
-        const instanceId = sessionToInstanceRef.current.get(event.sessionId);
+        const entry = sessionsRef.current.get(event.sessionId);
         try {
-          if (instanceId === undefined) {
-            if (pendingCreatesRef.current <= 0 || closedSessionIdsRef.current.has(event.sessionId)) {
-              return;
-            }
-            const bytes = decodeBase64ToBytes(event.data);
+          if (entry) pushOutputForInstance(entry.instanceId, decodeBase64ToBytes(event.data));
+          else {
             const pending = earlyEvents(event.sessionId);
-            pending.chunks.push(bytes);
-            pending.bytes += bytes.length;
-            while (pending.bytes > MAX_BUFFERED_CHUNKS_BYTES && pending.chunks.length > 1) {
-              pending.bytes -= pending.chunks.shift()!.length;
-            }
-            return;
+            if (pending) bufferChunk(pending, decodeBase64ToBytes(event.data));
           }
-          const bytes = decodeBase64ToBytes(event.data);
-          pushOutputForInstance(instanceId, bytes);
         } catch {
           // Ignore malformed output frame.
         }
       },
       onExit: (event) => {
-        if (!sessionToKeyRef.current.has(event.sessionId)) {
-          if (pendingCreatesRef.current > 0 && !closedSessionIdsRef.current.has(event.sessionId)) {
-            earlyEvents(event.sessionId).exit = event.exitCode;
-          }
-          return;
+        if (sessionsRef.current.has(event.sessionId)) handleExit(event.sessionId, event.exitCode);
+        else {
+          const pending = earlyEvents(event.sessionId);
+          if (pending) pending.exit = event.exitCode;
         }
-        handleExit(event.sessionId, event.exitCode);
       },
     }).then((unlisten) => {
-      if (!mountedRef.current) {
-        unlisten();
-        return;
-      }
-      eventUnsubscribeRef.current = unlisten;
-    }).finally(() => {
-      if (eventSubscribePromiseRef.current === task) {
-        eventSubscribePromiseRef.current = null;
-      }
-    });
+      if (!mountedRef.current) unlisten();
+      else eventUnsubscribeRef.current = unlisten;
+    }).finally(() => { eventSubscribePromiseRef.current = null; });
     eventSubscribePromiseRef.current = task;
     return task;
-  }, [supported, pushOutputForInstance, earlyEvents, handleExit]);
+  }, [pushOutputForInstance, earlyEvents, handleExit]);
 
-  // Ensure all live PTYs and event listeners are cleaned up on unmount or page reload.
   useEffect(() => {
     mountedRef.current = true;
-    const handlePageHide = () => {
-      for (const sessionId of sessionToKeyRef.current.keys()) {
-        markSessionClosed(sessionId);
-        void killDesktopTerminal(sessionId).catch(() => {});
-      }
-      sessionToKeyRef.current.clear();
-      sessionToInstanceRef.current.clear();
+    const releaseSessions = () => {
+      for (const sessionId of sessionsRef.current.keys()) killSession(sessionId);
       earlyEventsRef.current.clear();
+      pendingBuffersRef.current.clear();
+      sizesRef.current.clear();
     };
-    if (typeof window !== "undefined") {
-      window.addEventListener("pagehide", handlePageHide);
-    }
+    const handlePageHide = () => {
+      // Invalidate pending creates too (including navigation into the back-forward cache).
+      docksRef.current = new Map();
+      setByWorkspace(docksRef.current);
+      releaseSessions();
+    };
+    window.addEventListener("pagehide", handlePageHide);
     return () => {
       mountedRef.current = false;
-      if (typeof window !== "undefined") {
-        window.removeEventListener("pagehide", handlePageHide);
-      }
+      window.removeEventListener("pagehide", handlePageHide);
       eventUnsubscribeRef.current?.();
       eventUnsubscribeRef.current = null;
-      for (const sessionId of sessionToKeyRef.current.keys()) {
-        markSessionClosed(sessionId);
-        void killDesktopTerminal(sessionId).catch(() => {});
-      }
-      sessionToKeyRef.current.clear();
-      sessionToInstanceRef.current.clear();
+      releaseSessions();
       listenersByInstanceRef.current.clear();
-      pendingBuffersRef.current.clear();
-      earlyEventsRef.current.clear();
     };
-  }, [markSessionClosed]);
+  }, [killSession]);
 
-  const spawnForWorkspace = useCallback(
-    (key: string, workspacePath: string, targetMode: WorkspaceTerminalMode, preservedHeight?: number) => {
-      if (!supported || !key) return;
-      const instanceId = nextInstanceIdRef.current++;
-      const existing = entriesRef.current[key];
-      if (existing?.sessionId) {
-        const oldSessionId = existing.sessionId;
-        sessionToInstanceRef.current.delete(oldSessionId);
-        sessionToKeyRef.current.delete(oldSessionId);
-        markSessionClosed(oldSessionId);
-        void killDesktopTerminal(oldSessionId).catch(() => {});
-      }
-      if (existing) {
-        pendingBuffersRef.current.delete(existing.instanceId);
-        listenersByInstanceRef.current.delete(existing.instanceId);
-      }
+  const releaseEntry = useCallback((entry: WorkspaceTerminalEntry) => {
+    if (entry.sessionId) killSession(entry.sessionId);
+    pendingBuffersRef.current.delete(entry.instanceId);
+    listenersByInstanceRef.current.delete(entry.instanceId);
+    sizesRef.current.delete(entry.instanceId);
+  }, [killSession]);
 
-      const height = clampHeight(preservedHeight ?? existing?.height ?? DEFAULT_TERMINAL_HEIGHT);
-      const nextEntry: WorkspaceTerminalEntry = {
-        key,
-        workspacePath,
-        instanceId,
-        sessionId: null,
-        shell: "",
-        mode: targetMode,
-        closing: false,
-        status: "starting",
-        exitCode: null,
-        error: null,
-        height,
-      };
-      setEntriesByKey((prev) => ({ ...prev, [key]: nextEntry }));
-
-      const size = latestSizeByKeyRef.current.get(key);
-      pendingCreatesRef.current += 1;
-      void ensureEventSubscription()
-        .then(() => createDesktopTerminal(workspacePath, size?.cols, size?.rows))
-        .then(
-        (info) => {
-          pendingCreatesRef.current = Math.max(0, pendingCreatesRef.current - 1);
-          const current = entriesRef.current[key];
-          if (!mountedRef.current || !current || current.closing || current.instanceId !== instanceId) {
-            markSessionClosed(info.sessionId);
-            if (pendingCreatesRef.current === 0) earlyEventsRef.current.clear();
-            void killDesktopTerminal(info.sessionId).catch(() => {});
-            return;
-          }
-          sessionToInstanceRef.current.set(info.sessionId, instanceId);
-          sessionToKeyRef.current.set(info.sessionId, key);
-          // Parsing buffered startup output may synchronously generate terminal
-          // input (ConPTY's cursor-position handshake). Make the session
-          // writable before handing those bytes to xterm, even before commit.
-          entriesRef.current = {
-            ...entriesRef.current,
-            [key]: { ...current, workspacePath: info.cwd || current.workspacePath, sessionId: info.sessionId, shell: info.shell, ptyBackend: info.ptyBackend, status: "running", error: null },
-          };
-          setEntriesByKey((prev) => {
-            const latest = prev[key];
-            if (!latest || latest.instanceId !== instanceId) return prev;
-            return {
-              ...prev,
-              [key]: {
-                ...latest,
-                workspacePath: info.cwd || latest.workspacePath,
-                sessionId: info.sessionId,
-                shell: info.shell,
-                ptyBackend: info.ptyBackend,
-                status: "running",
-                error: null,
-              },
-            };
-          });
-          const early = earlyEventsRef.current.get(info.sessionId);
-          earlyEventsRef.current.delete(info.sessionId);
-          if (pendingCreatesRef.current === 0) earlyEventsRef.current.clear();
-          if (early) {
-            for (const chunk of early.chunks) pushOutputForInstance(instanceId, chunk);
-            if ("exit" in early) handleExit(info.sessionId, early.exit ?? null);
-          }
-          const latestSize = latestSizeByKeyRef.current.get(key);
-          if (latestSize) {
-            void resizeDesktopTerminal(info.sessionId, latestSize.cols, latestSize.rows).catch(() => {});
-          }
-        },
-        (error) => {
-          pendingCreatesRef.current = Math.max(0, pendingCreatesRef.current - 1);
-          if (pendingCreatesRef.current === 0) earlyEventsRef.current.clear();
-          if (!mountedRef.current) return;
-          const current = entriesRef.current[key];
-          if (!current || current.instanceId !== instanceId) return;
-          const message = error instanceof Error ? error.message : String(error ?? "Failed to start terminal");
-          setEntriesByKey((prev) => {
-            const latest = prev[key];
-            if (!latest || latest.instanceId !== instanceId) return prev;
-            return {
-              ...prev,
-              [key]: {
-                ...latest,
-                status: "error",
-                error: message,
-              },
-            };
-          });
-        },
-      );
-    },
-    [supported, ensureEventSubscription, pushOutputForInstance, handleExit, markSessionClosed],
-  );
-
-  const toggleActiveTerminal = useCallback(() => {
-    if (!supported || !activeKey) return;
-    const current = entriesRef.current[activeKey];
-    if (!current || current.closing) {
-      spawnForWorkspace(activeKey, trimmedWorkspacePath, "open");
-      return;
-    }
-    setEntriesByKey((prev) => {
-      const latest = prev[activeKey];
-      if (!latest || latest.closing) return prev;
-      const nextMode: WorkspaceTerminalMode = latest.mode === "minimized" ? "open" : "minimized";
-      return {
-        ...prev,
-        [activeKey]: {
-          ...latest,
-          mode: nextMode,
-        },
-      };
-    });
-  }, [supported, activeKey, trimmedWorkspacePath, spawnForWorkspace]);
-
-  const minimizeTerminal = useCallback((key: string) => {
-    setEntriesByKey((prev) => {
-      const current = prev[key];
-      if (!current || current.closing || current.mode === "minimized") return prev;
-      return {
-        ...prev,
-        [key]: { ...current, mode: "minimized" },
-      };
-    });
-  }, []);
-
-  const toggleMaximizeTerminal = useCallback((key: string) => {
-    setEntriesByKey((prev) => {
-      const current = prev[key];
-      if (!current || current.closing) return prev;
-      const nextMode: WorkspaceTerminalMode = current.mode === "maximized" ? "open" : "maximized";
-      return {
-        ...prev,
-        [key]: { ...current, mode: nextMode },
-      };
-    });
-  }, []);
-
-  const finishCloseTerminal = useCallback((key: string, instanceId: number) => {
-    setEntriesByKey((prev) => {
-      const current = prev[key];
-      if (!current || !current.closing || current.instanceId !== instanceId) return prev;
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-  }, []);
-
-  const closeTerminal = useCallback(
-    (key: string, options?: { immediate?: boolean }) => {
-      const current = entriesRef.current[key];
-      if (current) {
-        if (current.sessionId) {
-          sessionToInstanceRef.current.delete(current.sessionId);
-          sessionToKeyRef.current.delete(current.sessionId);
-          markSessionClosed(current.sessionId);
-          void killDesktopTerminal(current.sessionId).catch(() => {});
-        }
-        pendingBuffersRef.current.delete(current.instanceId);
-        listenersByInstanceRef.current.delete(current.instanceId);
-      }
-      latestSizeByKeyRef.current.delete(key);
-
-      const shouldAnimateOut =
-        !options?.immediate &&
-        !prefersReducedMotion() &&
-        Boolean(current && !current.closing && current.mode !== "minimized" && key === activeKey);
-
-      if (shouldAnimateOut) {
-        setEntriesByKey((prev) => {
-          const latest = prev[key];
-          if (!latest) return prev;
-          return {
-            ...prev,
-            [key]: {
-              ...latest,
-              sessionId: null,
-              closing: true,
-            },
-          };
-        });
+  const spawn = useCallback(async (entry: WorkspaceTerminalEntry, size?: { cols: number; rows: number }) => {
+    pendingCreatesRef.current++;
+    try {
+      await ensureEventSubscription();
+      if (!mountedRef.current || latestEntry(entry)?.closing !== false) return;
+      const info = await createDesktopTerminal(entry.workspacePath, size?.cols, size?.rows);
+      const current = latestEntry(entry);
+      if (!mountedRef.current || !current || current.closing) {
+        killSession(info.sessionId);
         return;
       }
-
-      setEntriesByKey((prev) => {
-        if (!(key in prev)) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
+      sessionsRef.current.set(info.sessionId, entry);
+      // Make this instance writable before xterm can respond to ConPTY startup output.
+      patchEntry(entry, {
+        workspacePath: info.cwd || entry.workspacePath,
+        sessionId: info.sessionId,
+        shell: info.shell,
+        ptyBackend: info.ptyBackend,
+        status: "running",
       });
-    },
-    [activeKey, markSessionClosed],
-  );
+      const early = earlyEventsRef.current.get(info.sessionId);
+      earlyEventsRef.current.delete(info.sessionId);
+      if (early) {
+        for (const chunk of early.chunks) pushOutputForInstance(entry.instanceId, chunk);
+        if ("exit" in early) handleExit(info.sessionId, early.exit ?? null);
+      }
+    } catch (error) {
+      const current = latestEntry(entry);
+      if (mountedRef.current && current && !current.closing) {
+        patchEntry(entry, { status: "error", error: error instanceof Error ? error.message : String(error) });
+      }
+    } finally {
+      if (--pendingCreatesRef.current === 0) earlyEventsRef.current.clear();
+    }
+  }, [ensureEventSubscription, latestEntry, killSession, patchEntry, pushOutputForInstance, handleExit]);
 
-  const closeTerminalForPath = useCallback(
-    (workspacePath: string) => {
-      const key = workspaceKey(workspacePath);
-      if (key) closeTerminal(key, { immediate: true });
-    },
-    [closeTerminal],
-  );
+  const createTerminal = useCallback((splitFrom?: WorkspaceTerminalEntry) => {
+    if (!supported) return;
+    const previous = docksRef.current.get(activeKey);
+    const dock = previous && !selectedTerminal(previous).closing ? previous : null;
+    const source = splitFrom && dock?.tabs.find(tab => tab.instanceId === splitFrom.instanceId);
+    if (splitFrom && !source) return;
+    const number = dock?.nextNumber ?? 1;
+    const entry: WorkspaceTerminalEntry = {
+      workspaceKey: activeKey, number, group: source?.group ?? number, instanceId: nextInstanceIdRef.current++,
+      workspacePath: source?.workspacePath ?? trimmedWorkspacePath,
+      status: "starting", closing: false, shell: "", sessionId: null, error: null, exitCode: null,
+    };
+    const tabs = [...(dock?.tabs ?? [])];
+    tabs.splice(source ? tabs.indexOf(source) + 1 : tabs.length, 0, entry);
+    putDock(activeKey, {
+      key: activeKey,
+      mode: dock?.mode === "maximized" ? "maximized" : "open",
+      height: previous?.height ?? DEFAULT_TERMINAL_HEIGHT,
+      tabs,
+      selected: number,
+      nextNumber: number + 1,
+    });
+    void spawn(entry, dock ? sizesRef.current.get((source ?? selectedTerminal(dock)).instanceId) : undefined);
+  }, [supported, activeKey, trimmedWorkspacePath, putDock, spawn]);
 
-  const restartTerminal = useCallback(
-    (key: string) => {
-      const current = entriesRef.current[key];
-      if (!current) return;
-      const targetMode: WorkspaceTerminalMode = current.mode === "maximized" ? "maximized" : "open";
-      spawnForWorkspace(key, current.workspacePath, targetMode, current.height);
-    },
-    [spawnForWorkspace],
-  );
+  const toggleActiveTerminal = useCallback(() => {
+    const dock = docksRef.current.get(activeKey);
+    if (!dock || selectedTerminal(dock).closing) createTerminal();
+    else putDock(activeKey, { ...dock, mode: dock.mode === "minimized" ? "open" : "minimized" });
+  }, [activeKey, createTerminal, putDock]);
+
+  const selectTerminal = useCallback((entry: WorkspaceTerminalEntry) => {
+    const dock = docksRef.current.get(entry.workspaceKey);
+    if (dock && dock.selected !== entry.number && latestEntry(entry)) putDock(dock.key, { ...dock, selected: entry.number });
+  }, [latestEntry, putDock]);
+
+  const minimizeTerminal = useCallback((key: string) => {
+    const dock = docksRef.current.get(key);
+    if (dock) putDock(key, { ...dock, mode: "minimized" });
+  }, [putDock]);
+
+  const toggleMaximizeTerminal = useCallback((key: string) => {
+    const dock = docksRef.current.get(key);
+    if (dock) putDock(key, { ...dock, mode: dock.mode === "maximized" ? "open" : "maximized" });
+  }, [putDock]);
+
+  const finishCloseTerminal = useCallback((entry: WorkspaceTerminalEntry) => {
+    if (latestEntry(entry)?.closing) putDock(entry.workspaceKey, null);
+  }, [latestEntry, putDock]);
+
+  const closeTerminal = useCallback((entry: WorkspaceTerminalEntry) => {
+    const current = latestEntry(entry);
+    if (!current || current.closing) return;
+    const dock = docksRef.current.get(entry.workspaceKey)!;
+    releaseEntry(current);
+    if (dock.tabs.length === 1) {
+      if (dock.mode === "minimized" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) putDock(dock.key, null);
+      else patchEntry(entry, { closing: true, sessionId: null }); // Last tab animates the entire dock out.
+      return;
+    }
+    const index = dock.tabs.indexOf(current);
+    const tabs = dock.tabs.filter(tab => tab !== current);
+    // Prefer a surviving pane of this split over jumping to the next unrelated shell.
+    const neighbor = tabs[index]?.group === current.group ? tabs[index]
+      : tabs[index - 1]?.group === current.group ? tabs[index - 1] : tabs[index] ?? tabs[index - 1];
+    const selected = current.number === dock.selected ? neighbor.number : dock.selected;
+    putDock(dock.key, { ...dock, selected, tabs });
+  }, [latestEntry, releaseEntry, patchEntry, putDock]);
+
+  const closeTerminalForPath = useCallback((workspacePath: string) => {
+    const dock = docksRef.current.get(workspaceKey(workspacePath));
+    if (!dock) return;
+    for (const tab of dock.tabs) releaseEntry(tab);
+    putDock(dock.key, null);
+  }, [releaseEntry, putDock]);
+
+  const restartTerminal = useCallback((entry: WorkspaceTerminalEntry) => {
+    const current = latestEntry(entry);
+    if (!current || current.closing || (current.status !== "error" && current.status !== "exited")) return;
+    const size = sizesRef.current.get(current.instanceId);
+    releaseEntry(current);
+    const next: WorkspaceTerminalEntry = {
+      ...current, instanceId: nextInstanceIdRef.current++, status: "starting",
+      sessionId: null, ptyBackend: undefined, error: null, exitCode: null,
+    };
+    patchEntry(current, next);
+    void spawn(next, size);
+  }, [latestEntry, releaseEntry, patchEntry, spawn]);
 
   const setTerminalHeight = useCallback((key: string, height: number) => {
-    const clamped = clampHeight(height);
-    setEntriesByKey((prev) => {
-      const current = prev[key];
-      if (!current || current.height === clamped) return prev;
-      return {
-        ...prev,
-        [key]: { ...current, height: clamped },
-      };
-    });
-  }, []);
+    const dock = docksRef.current.get(key);
+    const clamped = Math.round(Math.max(160, Math.min(600, height)));
+    if (dock && Number.isFinite(clamped) && dock.height !== clamped) putDock(key, { ...dock, height: clamped });
+  }, [putDock]);
 
-  const writeTerminalInput = useCallback((key: string, data: string) => {
-    const current = entriesRef.current[key];
+  const writeTerminalInput = useCallback((entry: WorkspaceTerminalEntry, data: string) => {
+    const current = latestEntry(entry);
     if (!current?.sessionId || current.status !== "running") return;
-    const sessionId = current.sessionId;
-    const showError = (error: string | null) => setEntriesByKey(prev => {
-      const latest = prev[key];
-      if (latest?.sessionId !== sessionId || latest.status !== "running" || latest.error === error) return prev;
-      return { ...prev, [key]: { ...latest, error } };
-    });
-    void writeDesktopTerminal(sessionId, data).then(
-      () => showError(null),
-      error => showError(error instanceof Error ? error.message : String(error)),
-    );
-  }, []);
-
-  const resizeTerminal = useCallback((key: string, cols: number, rows: number) => {
-    if (cols <= 0 || rows <= 0) return;
-    latestSizeByKeyRef.current.set(key, { cols, rows });
-    const current = entriesRef.current[key];
-    if (!current?.sessionId || current.status !== "running") return;
-    void resizeDesktopTerminal(current.sessionId, cols, rows).catch(() => {});
-  }, []);
-
-  const entries = useMemo(() => Object.values(entriesByKey), [entriesByKey]);
-  const activeEntry = activeKey ? entriesByKey[activeKey] ?? null : null;
-  const liveActiveEntry = activeEntry && !activeEntry.closing ? activeEntry : null;
-  const hasDockedTerminal = Boolean(liveActiveEntry && liveActiveEntry.mode === "open");
-  const hasMaximizedTerminal = Boolean(liveActiveEntry && liveActiveEntry.mode === "maximized");
-
-  const control = useMemo<WorkspaceTerminalControl | null>(() => {
-    if (!supported) return null;
-    return {
-      supported: true,
-      active: Boolean(liveActiveEntry && liveActiveEntry.mode !== "minimized"),
-      running: Boolean(liveActiveEntry),
-      disabled: false,
-      onToggle: toggleActiveTerminal,
+    const showError = (error: string | null) => {
+      const latest = latestEntry(entry);
+      if (latest?.sessionId === current.sessionId && latest?.status === "running" && latest.error !== error) patchEntry(entry, { error });
     };
-  }, [supported, liveActiveEntry, toggleActiveTerminal]);
+    void writeDesktopTerminal(current.sessionId, data).then(
+      () => showError(null), error => showError(error instanceof Error ? error.message : String(error)),
+    );
+  }, [latestEntry, patchEntry]);
+
+  const resizeTerminal = useCallback((entry: WorkspaceTerminalEntry, cols: number, rows: number) => {
+    const current = latestEntry(entry);
+    if (!current || current.closing || cols <= 0 || rows <= 0) return;
+    sizesRef.current.set(entry.instanceId, { cols, rows });
+    if (current.sessionId) void resizeDesktopTerminal(current.sessionId, cols, rows).catch(() => {});
+  }, [latestEntry]);
+
+  const docks = useMemo(() => Array.from(byWorkspace.values()), [byWorkspace]);
+  const activeDock = byWorkspace.get(activeKey);
+  const running = Boolean(activeDock && !selectedTerminal(activeDock).closing);
+  const active = running && activeDock?.mode !== "minimized";
+  const control = useMemo<WorkspaceTerminalControl | null>(() => supported
+    ? { supported, active, running, disabled: false, onToggle: toggleActiveTerminal } : null,
+  [supported, active, running, toggleActiveTerminal]);
 
   return {
-    supported,
-    activeWorkspaceKey: activeKey,
-    entries,
-    activeEntry,
-    hasDockedTerminal,
-    hasMaximizedTerminal,
-    control,
-    toggleActiveTerminal,
-    minimizeTerminal,
-    toggleMaximizeTerminal,
-    closeTerminal,
-    finishCloseTerminal,
-    closeTerminalForPath,
-    restartTerminal,
-    setTerminalHeight,
-    writeTerminalInput,
-    resizeTerminal,
-    attachOutputListener,
+    supported, activeWorkspaceKey: activeKey, docks, hasDockedTerminal: running && activeDock?.mode === "open", control,
+    createTerminal, selectTerminal, minimizeTerminal, toggleMaximizeTerminal, closeTerminal, finishCloseTerminal,
+    closeTerminalForPath, restartTerminal, setTerminalHeight, writeTerminalInput, resizeTerminal, attachOutputListener,
   };
 }

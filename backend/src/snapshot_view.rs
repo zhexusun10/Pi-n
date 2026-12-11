@@ -1038,11 +1038,9 @@ mod tests {
         state.paused = true;
         let paused = snapshot_metadata(&state).unwrap();
         assert_eq!(paused["canResume"], true);
-        assert!(paused["nodes"]
-            .as_object()
-            .unwrap()
-            .values()
-            .all(|node| node["canResume"] == false));
+        let paused_nodes = paused["nodes"].as_object().unwrap();
+        assert_eq!(paused_nodes.len(), count);
+        assert!(paused_nodes.values().all(|node| node["canResume"] == false));
     }
 
     #[test]

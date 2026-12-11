@@ -133,8 +133,8 @@ fn target(body: &Value, service: &Arc<Service>) -> Result<String, String> {
 
 pub(super) fn command(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
     let operation: String = argument(body, "operation")?;
-    if operation == "withdraw" {
-        return withdraw(body, service);
+    if matches!(operation.as_str(), "withdraw" | "send_queued") {
+        return queue_action(body, service, operation == "send_queued");
     }
     let target = target(body, service)?;
     if operation == "catalog" {
@@ -180,20 +180,24 @@ fn withdrawal_reply(
     Ok(json!({"messages":messages, "snapshot":snapshot}))
 }
 
-fn withdraw(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
+fn queue_action(body: &Value, service: &Arc<Service>, send_now: bool) -> Result<Value, String> {
     let run: String = argument(body, "runId")?;
     let node: Option<String> = argument(body, "node")?;
+    let selected: Option<String> = argument(body, "queuedMessageId")?;
+    if send_now && selected.is_none() {
+        return Err("Missing queued message ID".into());
+    }
+    if selected.as_deref().is_some_and(|id| !canonical_queue_id(id)) {
+        return Err("Invalid queued message ID".into());
+    }
     let request_id: String = argument::<Option<String>>(body, "requestId")?
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    if Uuid::parse_str(&request_id)
-        .map(|id| id.to_string() != request_id)
-        .unwrap_or(true)
-    {
-        return Err("Invalid withdrawal request ID".into());
+    if !canonical_queue_id(&request_id) {
+        return Err("Invalid queue action request ID".into());
     }
-    // A lost HTTP response must not make a retry clear newly queued messages.
-    // Serialize only recalls, never hold the Run mutex while awaiting Pi. Weak
-    // entries keep completed/deleted conversations out of a permanent registry.
+    // Serialize queue actions, but never hold the Run mutex while awaiting Pi.
+    // A lost recall response must not make a retry clear newly queued messages.
+    // Weak entries keep completed/deleted conversations out of the registry.
     static LOCKS: std::sync::OnceLock<Mutex<BTreeMap<String, std::sync::Weak<Mutex<()>>>>> =
         std::sync::OnceLock::new();
     let lock = {
@@ -223,7 +227,7 @@ fn withdraw(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
             } = &event.kind
             {
                 if id == &request_id {
-                    if owner != &node {
+                    if send_now || owner != &node {
                         return Err("Withdrawal request ID belongs to another conversation".into());
                     }
                     return withdrawal_reply(body, &runtime.state, messages);
@@ -240,14 +244,52 @@ fn withdraw(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
         if runtime.state.run_id != run {
             return Err("Run changed while withdrawing messages".into());
         }
-        let pending = rpc::start_request(&target, &instance, json!({"type":"clear_queue"}))?;
+        let command = if let Some(id) = selected.as_deref() {
+            if !runtime.state.events.iter().any(|event| match &event.kind {
+                EventKind::Steered {
+                    request_id: Some(request_id),
+                    execution_id,
+                    ..
+                } => request_id == id && execution_id == &target,
+                EventKind::PlannerSteerSubmitted { request_id, planning_id, .. } => {
+                    node.is_none()
+                        && request_id == id
+                        && runtime.state.planning.as_ref()
+                            .is_some_and(|planning| &planning.planning_id == planning_id)
+                }
+                _ => false,
+            }) {
+                return Err("This message is no longer queued".into());
+            }
+            let action = if send_now { "send" } else { "withdraw" };
+            json!({"type":"prompt", "streamingBehavior":"pi-n-queue-action", "message":format!("{action} {id}")})
+        } else {
+            json!({"type":"clear_queue"})
+        };
+        let pending = rpc::start_request(&target, &instance, command)?;
         (runtime.state.events.clone(), pending)
     };
-    let cleared = pending.wait()?;
+    let result = pending.wait()?;
     let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
     if runtime.state.run_id != run {
-        return Err("Run changed while withdrawing messages".into());
+        return Err("Run changed while handling a queued message".into());
     }
+    if send_now {
+        if result["disposition"] != "started" {
+            return Err("Pi did not start the queued message".into());
+        }
+        return withdrawal_reply(body, &runtime.state, &[]);
+    }
+    let cleared = if let Some(id) = selected {
+        if result["disposition"] != "handled" {
+            return Err("Pi did not withdraw the queued message".into());
+        }
+        // The exact unread object was removed. Restore its original durable
+        // input (not text or images rewritten by Pi input hooks).
+        json!({"messages":[{"requestId":id,"text":""}]})
+    } else {
+        result
+    };
     let messages = record_withdrawal(
         &mut runtime,
         &target,
@@ -256,6 +298,10 @@ fn withdraw(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
         Some((request_id, node)),
     )?;
     withdrawal_reply(body, &runtime.state, &messages)
+}
+
+fn canonical_queue_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id)
 }
 
 #[derive(serde::Deserialize)]

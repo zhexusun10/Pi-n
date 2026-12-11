@@ -6,6 +6,7 @@ import {
   normalizeWorkspaceRuns,
   orderProjects,
   pinRunInWorkspace,
+  promoteRunInWorkspace,
   reconcileWorkspaceConversations,
   removeWorkspaceRuns,
   reorderRunsInWorkspace,
@@ -138,6 +139,21 @@ test("pinned conversations stay at the top and are never pushed down by new conv
   const remainingPinned = new Set(["c1"]);
   const afterUnpin = unpinRunInWorkspace(withDurable, "c2", "/a", remainingPinned);
   assert.deepEqual(afterUnpin, { "/a": ["c1", "c2", "c4", "c3"] });
+});
+
+test("accepted sends promote across their own workspace without changing pinned order", () => {
+  const index = { "/a": ["p2", "p1", "newer", "older"], "/b": ["other"] };
+  const pins = new Set(["p1", "p2"]);
+  const promoted = promoteRunInWorkspace(index, "older", "/b", pins);
+  assert.deepEqual(promoted, { "/a": ["p2", "p1", "older", "newer"], "/b": ["other"] });
+  assert.equal(promoted["/b"], index["/b"]);
+  assert.equal(promoteRunInWorkspace(promoted, "older", "/a", pins), promoted);
+  assert.equal(promoteRunInWorkspace(promoted, "p1", "/a", pins), promoted);
+  assert.equal(promoteRunInWorkspace(promoted, "removed", "/a", pins), promoted);
+
+  const summaries = index["/a"].map(runId => ({ runId, repository: "/a", title: runId }));
+  const lastSentAt = { older: 10, p1: 20 };
+  assert.deepEqual(reconcileWorkspaceConversations(summaries, {}, new Set(), pins, {}, lastSentAt).runs["/a"], promoted["/a"]);
 });
 
 test("reordering and reload reconciliation preserve custom order and pinned conversations", () => {

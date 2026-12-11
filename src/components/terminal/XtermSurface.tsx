@@ -10,6 +10,7 @@ interface XtermSurfaceProps {
   instanceId: number;
   ptyBackend?: "conpty" | "unix";
   visible: boolean;
+  active: boolean;
   animating: boolean;
   focusNonce: number;
   fitHandleRef?: React.MutableRefObject<(() => void) | null>;
@@ -54,6 +55,7 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
   instanceId,
   ptyBackend,
   visible,
+  active,
   animating,
   focusNonce,
   fitHandleRef,
@@ -233,8 +235,11 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
   useEffect(() => {
     if (!visible || animating) return;
     fitAndNotify.current();
-    terminalRef.current?.focus();
-  }, [visible, animating, focusNonce]);
+  }, [visible, animating]);
+
+  useEffect(() => {
+    if (visible && active && !animating) terminalRef.current?.focus();
+  }, [visible, active, animating, focusNonce]);
 
   return (
     <div

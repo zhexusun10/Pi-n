@@ -7,10 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-11
+
+### Added
+
+- Long-press a sidebar conversation or use **Select conversations** in the sidebar's conversation header to bulk delete or export selected conversations. Use **Select all** to select the current conversation list. Each conversation exports to its own Markdown (`.md`) file, or its own JSON file if execution traces are included. Markdown skips node messages discarded by an edit or restart; the JSON trace retains the recorded history. Choose **Pi session** for a resumable `.jsonl` of the main session's current branch (Planner for graphs). Switching export formats no longer resizes the option cards.
+
+- Open independent shells with **+** at the top right of the workspace terminal. The right sidebar lists sessions by shell name as they start; hover or focus a row to split it side by side or close it. Drag the divider to resize the sidebar down to a rail of clickable session icons centered under **+**. Switching or minimizing keeps the other shells running.
+- Hover over an unread queued chat message to interrupt and send that message (↑), or recall just that message to the draft (↓).
+
 ### Changed
 
-- Localize the sidebar's Workspace, Conversation and Settings labels in Chinese, and always show the “Earlier” group heading when it follows Pinned (previously unpinned older conversations looked pinned).
+- Update bundled Pi from 1.9.0 to 1.9.1 and pi-trim from 0.3.1 to 0.4.0. New sessions still default to aggressive trimming, which now also removes Pi’s generic helper sentence while preserving model identity, tool schemas, and saved mode preferences.
+- Replace the conversation loading banner with a spinner in the same position. Load errors still show a message.
+- Remove **Select conversations** from the sidebar conversation card context menu.
+- Remove the divider between the prompt and update time in sidebar conversation hover previews, and reduce the divider above Settings to 1px.
+- Move conversations to the top of the unpinned sidebar list when a new message is accepted. Pinned order is unchanged, and opening a conversation or streaming a reply does not reorder the list or scroll it to the top.
+- Place the Git branch label next to the folder name on the same text baseline instead of at the far edge of the workspace card.
+- Shift the homepage slogan 4px further to the left.
+
+- Show sent messages in place in the workbench instead of animating them from the input box, both for new conversations and follow-ups.
+- Speed up desktop backend restarts with long histories: skip saved requests for successful Planner turns, avoid rewriting unchanged failures, and queue interrupted publication cleanup without replaying the conversation before startup.
+- Load the Pi model catalog through a smaller Provider/Auth runtime without loading session, CLI, or terminal UI code. Load device settings only when signing in.
+- On restart, show the last available models in the composer and preview selections immediately while the backend refreshes the list. Confirm cached choices before saving or sending with them.
+- In Graph Node Agent prompts, keep the instruction to respond concisely and ask agents to record decisions, constraints, and known issues needed for handoff in the relevant project file.
+- Replace the execution graph's “Awaiting approval” filter with “Waiting”, which shows nodes in the waiting state regardless of the run phase.
+- Remove the current tool, Git commit, and token usage from execution graph cards while keeping duration.
+- Localize the sidebar's Workspace, Conversation and Settings labels in Chinese, using “项目” for Workspace and its related sidebar actions. Always show the “Earlier” group heading when it follows Pinned (previously unpinned older conversations looked pinned).
 - Refresh the English and Chinese README screenshots (`assets/readme-*.png`) with the latest UI, including the sidebar workspace card branch status and the Pinned / Today / Yesterday conversation groups.
+
+### Fixed
+
+- Exclude recalled queued messages from Markdown conversation exports while keeping their events in JSON traces.
+- Restore touch and pen conversation reordering with a drag grip. Swiping the title still scrolls the list, and holding it selects the conversation.
+- Show “删除对话” instead of “删除 Conversation” in the Chinese conversation deletion dialog.
+- Handle `Alt+S` in the Windows desktop client even when WebView2 consumes the shortcut before it reaches the page.
+- On macOS and Windows, show task completion notifications from other workspaces even while the Pi^n window is focused.
+- Refresh the active workspace’s Git branch immediately when it is added or reopened, and detect local Git changes sooner. The workspace menu has one Refresh Git status action: it shows local changes first, then checks for remote updates if an upstream is configured.
+- Keep sidebar header actions visible while viewing archived workspaces or conversations, so returning to the active list does not require hovering.
 
 ## [2.2.0] - 2026-12-10
 
@@ -1771,7 +1805,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/zhexusun10/pi-n/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/zhexusun10/pi-n/compare/v2.1.9...v2.2.0
 [2.1.9]: https://github.com/zhexusun10/pi-n/compare/v2.1.8...v2.1.9
 [2.1.8]: https://github.com/zhexusun10/pi-n/compare/v2.1.7...v2.1.8

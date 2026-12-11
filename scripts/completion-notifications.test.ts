@@ -255,6 +255,7 @@ test('sendCompletionNotification delegates to send_desktop_notification IPC in T
       body: '**Done** — do you want me to rebuild the bundle?',
       runId: 'run-42',
       sound: false,
+      isOtherWorkspace: true,
     });
     assert.equal(sent, true);
     assert.deepEqual(calls, [{
@@ -264,6 +265,7 @@ test('sendCompletionNotification delegates to send_desktop_notification IPC in T
         body: 'Done — do you want me to rebuild the bundle?',
         runId: 'run-42',
         sound: false,
+        isOtherWorkspace: true,
       },
     }]);
   });
@@ -358,9 +360,9 @@ test('sendCompletionNotification uses Web Notification API in browser mode only 
   try {
     host.Notification = FakeNotification;
     await withDesktopGlobal(null, async () => {
-      // Focused tab: suppressed.
+      // A focused browser tab is suppressed even for other workspaces.
       host.document = { hidden: false, visibilityState: 'visible', hasFocus: () => true };
-      assert.equal(await sendCompletionNotification({ title: 'Chat', body: 'Ready?' }), false);
+      assert.equal(await sendCompletionNotification({ title: 'Chat', body: 'Ready?', isOtherWorkspace: true }), false);
       assert.equal(created.length, 0);
 
       // Unfocused tab + granted permission: sent with sound option and click callback.

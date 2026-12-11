@@ -460,6 +460,7 @@ test("working indicator and footer controls follow the message stream bottom ins
   const repository = "/mock/fixed-footer";
   let branchStatus = { branch: 'main', commit: '1234abcd', upstream: 'origin/main', ahead: 0, behind: 0, defaultBranch: 'main' };
   const branchOperations = [];
+  const fetchReply = Promise.withResolvers();
   let failPull = true;
   const config = { repository, model: "test/model", maxParallel: 2, maxFeedback: 3, autoApprove: true };
   const repositoryInfo = { path: repository, name: "FixedFooter", branch: "main", head: "", clean: true };
@@ -540,7 +541,8 @@ test("working indicator and footer controls follow the message stream bottom ins
             await route.fulfill({ status: 409, json: { error: 'Local changes would be overwritten by merge' } });
             return;
           }
-          if (body.operation === 'pull') branchStatus = { ...branchStatus, behind: 0 };
+          if (body.operation === 'fetch') await fetchReply.promise;
+          branchStatus = { ...branchStatus, behind: body.operation === 'fetch' ? 1 : 0 };
           result = branchStatus;
           break;
         case "repository_status": result = { repository, valid: true, error: null, ...(body.includeBranch && { branchStatus }) }; break;
@@ -571,15 +573,21 @@ test("working indicator and footer controls follow the message stream bottom ins
     assert.equal(await chip.getAttribute('title'), null);
     const menu = page.getByRole('menu', { name: 'FixedFooter' });
     const pull = menu.getByRole('menuitem', { name: 'Pull', exact: true });
-    const fetchItem = menu.getByRole('menuitem', { name: '检查远程更新', exact: true });
+    const refresh = menu.getByRole('menuitem', { name: '刷新Git状态', exact: true });
     assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 54);
-    branchStatus = { ...branchStatus, behind: 1 };
     await card.click({ button: 'right' });
     await menu.getByRole('status').waitFor();
     assert.equal(await pull.count(), 0);
     // Opening the menu must never touch the remote on its own.
     assert.deepEqual(branchOperations, []);
-    await fetchItem.click();
+    assert.equal(await menu.getByRole('menuitem', { name: '检查远程更新', exact: true }).count(), 0);
+    branchStatus = { ...branchStatus, commit: '5678abcd' };
+    await refresh.click();
+    await menu.getByText('5678abcd', { exact: true }).waitFor();
+    const refreshing = menu.getByRole('menuitem', { name: '刷新中…', exact: true });
+    assert.equal(await refreshing.getAttribute('aria-disabled'), 'true');
+    assert.equal(await pull.count(), 0, 'local status is visible while the remote fetch is still pending');
+    fetchReply.resolve();
     await pull.waitFor();
     assert.deepEqual(branchOperations, ['fetch']);
     assert.match(await chip.textContent(), /main\s*1↓/);
@@ -704,6 +712,7 @@ test("working indicator and footer controls follow the message stream bottom ins
     assert.ok(Math.abs(summaryRhythm.summaryToWorking - summaryRhythm.summaryToRichText) <= 0.5,
       `trailing summary-to-working gap must match summary-to-rich-text gap: ${JSON.stringify(summaryRhythm)}`);
   } finally {
+    fetchReply.resolve();
     await context?.close();
   }
 });

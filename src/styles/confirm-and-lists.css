@@ -134,6 +134,27 @@
   border: 1px solid transparent;
 }
 
+.export-dialog { width: 408px; }
+.export-options { display: grid; grid-auto-rows: 1fr; gap: 8px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.export-option {
+  position: relative; display: flex; align-items: center; gap: 12px; cursor: pointer;
+  padding: 13px 14px; border: 1px solid var(--border-default); border-radius: 10px; color: var(--text-secondary);
+}
+.export-option:hover { background: var(--bg-surface-hover); }
+.export-option:has(input:checked) { border-color: var(--brand-border); background: var(--brand-subtle); color: var(--brand-default); }
+.export-option:has(input:focus-visible) { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.export-option input { position: absolute; opacity: 0; }
+.export-option svg { flex: none; }
+/* Reserve the check column even when unchecked, so selecting a format never rewraps the copy. */
+.export-option-check { visibility: hidden; }
+.export-option:has(input:checked) .export-option-check { visibility: visible; }
+.export-option span { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.export-option strong { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.export-option small { font-size: 12px; line-height: 1.45; color: var(--text-secondary); }
+.export-option code { font: 11px var(--font-mono); }
+.export-error { color: var(--status-danger-strong); overflow-wrap: anywhere; }
+.export-dialog .primary-btn { display: inline-flex; align-items: center; gap: 6px; }
+
 .confirm-actions .danger-btn:hover {
   background: #dc2626;
   color: #FFFFFF;
@@ -675,7 +696,7 @@
 }
 
 .sidebar-bottom {
-  border-top: 2px solid var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
   margin-top: auto;
   padding-top: 10px;
   flex-shrink: 0;

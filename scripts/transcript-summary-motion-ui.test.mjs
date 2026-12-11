@@ -626,36 +626,34 @@ test("clicking a collapsed card summary strip always expands downward without sh
 
     const clickAndSampleDownward = async (rowId) => {
       const trigger = page.locator(`[data-transcript-id="${rowId}"] [data-testid="activity-summary-trigger"]`);
-      const before = await trigger.evaluate(el => {
-        const row = el.closest('[data-testid="activity-summary-row"]');
-        const trigRect = el.getBoundingClientRect();
-        const rowRect = row.getBoundingClientRect();
-        return { top: trigRect.top, width: trigRect.width, rowBottom: rowRect.bottom, rowHeight: rowRect.height };
-      });
-      await page.evaluate((id) => {
-        window.__expandSamples = [];
-        const start = performance.now();
-        function tick() {
-          const el = document.querySelector(`[data-transcript-id="${id}"] [data-testid="activity-summary-trigger"]`);
-          const row = el?.closest('[data-testid="activity-summary-row"]');
-          if (el && row) {
-            const tr = el.getBoundingClientRect();
-            const rr = row.getBoundingClientRect();
-            window.__expandSamples.push({ top: +tr.top.toFixed(1), width: +tr.width.toFixed(1), bottom: +rr.bottom.toFixed(1), height: +rr.height.toFixed(1) });
+      await trigger.evaluate((button, id) => {
+        window.__summaryToggle = new Promise(resolve => button.addEventListener("click", () => {
+          const rowRect = button.closest('[data-testid="activity-summary-row"]').getBoundingClientRect();
+          const before = { top: button.getBoundingClientRect().top, rowBottom: rowRect.bottom, rowHeight: rowRect.height };
+          const samples = [];
+          const start = performance.now();
+          function tick(now) {
+            const el = document.querySelector(`[data-transcript-id="${id}"] [data-testid="activity-summary-trigger"]`);
+            const row = el?.closest('[data-testid="activity-summary-row"]');
+            samples.push(el && row ? { top: el.getBoundingClientRect().top, height: row.getBoundingClientRect().height } : null);
+            if (now - start < 450) requestAnimationFrame(tick);
+            else resolve({ before, samples });
           }
-          if (performance.now() - start < 420) requestAnimationFrame(tick);
-        }
-        requestAnimationFrame(tick);
+          requestAnimationFrame(tick);
+        }, { once: true, capture: true }));
       }, rowId);
       await trigger.click();
-      await page.waitForTimeout(450);
-      const samples = await page.evaluate(() => window.__expandSamples);
+      const { before, samples } = await page.evaluate(() => window.__summaryToggle);
       const after = await trigger.evaluate(el => {
         const row = el.closest('[data-testid="activity-summary-row"]');
         const trigRect = el.getBoundingClientRect();
         const rowRect = row.getBoundingClientRect();
         return { top: trigRect.top, width: trigRect.width, rowBottom: rowRect.bottom, rowHeight: rowRect.height };
       });
+      assert.ok(samples.every(sample => sample !== null), `summary strip disappeared during the toggle: ${JSON.stringify(samples)}`);
+      const [minHeight, maxHeight] = [before.rowHeight, after.rowHeight].sort((a, b) => a - b);
+      assert.ok(samples.some(({ height }) => height > minHeight + 2 && height < maxHeight - 2),
+        `sample the summary strip at an intermediate height: ${JSON.stringify(samples)}`);
       return { before, after, samples };
     };
 
@@ -1255,36 +1253,36 @@ test("planner global collapse and expand keep expanded thinking cards matched wi
     await page.goto(`${ui.origin}/__changes?mode=planner&cards=1&settled=1`, { waitUntil: "networkidle" });
     await page.locator(".initial-query-scroll.conversation-ready").waitFor();
 
-    const sampleTriggerTops = async () => {
-      await page.evaluate(() => {
-        window.__plannerTops = [];
-        const start = performance.now();
-        function tick(now) {
-          const trig = document.querySelector('[data-testid="collapse-cards-trigger"]');
-          const tc = document.querySelector(".thinking-card");
-          window.__plannerTops.push({
-            top: trig ? Math.round(trig.getBoundingClientRect().top) : null,
-            tcExpanded: tc ? tc.classList.contains("expanded") : null,
-          });
-          if (now - start < 450) requestAnimationFrame(tick);
-        }
-        requestAnimationFrame(tick);
-      });
-      await page.getByTestId("collapse-cards-trigger").click();
-      await page.waitForTimeout(480);
-      return page.evaluate(() => window.__plannerTops);
+    const sampleTriggerTops = () => page.getByTestId("collapse-cards-trigger").evaluate(button => new Promise(resolve => {
+      const samples = [];
+      const start = performance.now();
+      function tick(now) {
+        const trigger = document.querySelector('[data-testid="collapse-cards-trigger"]');
+        const thinking = document.querySelector(".activity-summary-body-track .thinking-card");
+        samples.push({
+          top: trigger ? Math.round(trigger.getBoundingClientRect().top) : null,
+          thinkingExpanded: thinking ? thinking.classList.contains("expanded") : null,
+        });
+        if (now - start < 450) requestAnimationFrame(tick);
+        else resolve(samples);
+      }
+      // Start sampling and toggle in the same task, so the first moving frame cannot be missed between browser calls.
+      requestAnimationFrame(tick);
+      button.click();
+    }));
+
+    const assertThinkingStaysExpanded = (samples, action) => {
+      const duringTransition = samples.filter(sample => sample.thinkingExpanded !== null);
+      assert.ok(duringTransition.length > 0, `sample the planner thinking card inside the ${action} transition`);
+      assert.ok(duringTransition.every(sample => sample.thinkingExpanded),
+        `planner thinking card must stay expanded during ${action}: ${JSON.stringify(duringTransition)}`);
     };
-
-    const collapseSamples = await sampleTriggerTops();
-    // During collapse, the thinking card inside the transition track stays expanded so there is no frame-0 height snap.
-    assert.ok(collapseSamples.filter(s => s.tcExpanded !== null).every(s => s.tcExpanded === true),
-      `planner thinking card collapsed early during global collapse: ${JSON.stringify(collapseSamples)}`);
-
+    assertThinkingStaysExpanded(await sampleTriggerTops(), "collapse");
     const expandSamples = await sampleTriggerTops();
-    assert.ok(expandSamples.filter(s => s.tcExpanded !== null).every(s => s.tcExpanded === true),
-      `planner thinking card stayed closed during global expand: ${JSON.stringify(expandSamples)}`);
+    assertThinkingStaysExpanded(expandSamples, "expand");
     const expandTops = expandSamples.map(s => s.top).filter(v => v !== null);
     // Final handoff from animating summary row to individual planner cards must not snap the footer downward.
+    assert.ok(expandTops.length >= 4, "sample enough visible footer frames to compare the end of the transition");
     const tailDelta = Math.abs(expandTops.at(-1) - expandTops.at(-4));
     assert.ok(tailDelta <= 3, `planner expand snapped at handoff: ${JSON.stringify(expandTops)}`);
     assert.deepEqual(errors, []);

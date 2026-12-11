@@ -138,7 +138,8 @@ for (const mode of ["serial", "graph"]) {
       await pressInterrupt();
       await page.getByRole("dialog").evaluate(element => element.remove());
       await expect(input).toHaveValue("SAME");
-      await pressInterrupt();
+      // WebView2 forwards the native accelerator as a synthetic DOM event.
+      await body.dispatchEvent("keydown", shortcut);
       await expect(input).toHaveValue("");
       assert.deepEqual(await page.evaluate(() => window.steerAudit.submissions.map(item => item.interrupt)), [false, false, true]);
       await expect(bubbles).toHaveCount(2);
@@ -146,6 +147,53 @@ for (const mode of ["serial", "graph"]) {
       await expect(page.getByText("OUTPUT AFTER STEER", { exact: true })).toHaveCount(2);
       await expect(bubbles).toHaveCount(2, { timeout: 3000 });
       assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
+  test(`${mode}: hover actions target one queued message without replacing the draft`, { timeout: 30_000 }, async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+    await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
+    const page = await fixturePage(context);
+    const requests = [];
+    let events = [];
+    await context.route("**/api/composer_command", async route => {
+      const body = route.request().postDataJSON();
+      requests.push([body.operation, body.queuedMessageId, body.node]);
+      const match = events.find(event => event.request_id === body.queuedMessageId);
+      assert.ok(match, "actions must include the selected steer identity");
+      if (body.operation === "send_queued") {
+        await page.evaluate(id => window.steerAudit.consume("SAME", id), body.queuedMessageId);
+      } else {
+        events = [...events, { type: "steers_withdrawn", sequence: 4, timestamp: 4, execution_id: "exec", message_sequences: [match.sequence] }];
+      }
+      return route.fulfill({ json: { result: { snapshot: withdrawSnapshot(events),
+        messages: body.operation === "withdraw" ? [{ text: "SAME" }] : [] } } });
+    });
+    try {
+      await page.goto(`${origin}/__steer?mode=${mode}`);
+      const input = page.locator(".pane-bottom-chat textarea").first();
+      const bubbles = page.locator(".queued-steer-message", { hasText: "SAME" });
+      for (let i = 0; i < 3; i++) {
+        await input.fill("SAME"); await input.press("Enter");
+        await expect(input).toHaveValue("");
+      }
+      await expect(bubbles).toHaveCount(3);
+      events = await page.evaluate(() => window.steerAudit.events);
+      await input.fill("KEEP MY DRAFT");
+      const target = bubbles.nth(1);
+      const send = target.getByRole("button", { name: "Interrupt and send this message" });
+      await expect(send).toHaveCSS("opacity", "0");
+      await target.locator(".chat-bubble-user").hover();
+      await expect(send).toHaveCSS("opacity", "1");
+      await send.click();
+      await expect(bubbles).toHaveCount(2);
+      await expect(input).toHaveValue("KEEP MY DRAFT");
+      await bubbles.first().locator(".chat-bubble-user").hover();
+      await bubbles.first().getByRole("button", { name: "Recall this message to the composer" }).click();
+      await expect(input).toHaveValue("KEEP MY DRAFT\n\nSAME");
+      await expect(bubbles).toHaveCount(1);
+      assert.deepEqual(requests, [["send_queued", events[1].request_id, "task"], ["withdraw", events[0].request_id, "task"]]);
+      assert.equal(await page.evaluate(() => window.steerAudit.submissions.length), 3, "queue actions don't submit the composer draft");
     } finally { await context.close(); }
   });
 

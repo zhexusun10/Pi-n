@@ -1,12 +1,11 @@
 import type { Edge } from "@xyflow/react";
 import type { WorkNode } from "../components/graph/TaskNode";
 
-export type GraphFilter = "all" | "running" | "awaiting_approval" | "failed" | "completed";
+export type GraphFilter = "all" | "running" | "waiting" | "failed" | "completed";
 
-export function filterGraph(nodes: WorkNode[], edges: Edge[], filter: GraphFilter, awaitingApproval: boolean) {
+export function filterGraph(nodes: WorkNode[], edges: Edge[], filter: GraphFilter) {
   if (filter === "all") return { nodes, edges };
-  const visible = nodes.filter(({ data }) => filter === "awaiting_approval"
-    ? awaitingApproval && data.status === "waiting" : data.status === filter);
+  const visible = nodes.filter(({ data }) => data.status === filter);
   const ids = new Set(visible.map(node => node.id));
   return { nodes: visible, edges: edges.filter(edge => ids.has(edge.source) && ids.has(edge.target)) };
 }

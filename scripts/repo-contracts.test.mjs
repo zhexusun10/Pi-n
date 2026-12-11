@@ -28,7 +28,7 @@ function rel(filePath) {
   return relative(root, filePath).replaceAll('\\', '/');
 }
 
-test('upstream Pi SDK/CLI imports stay isolated inside engine/pi-compat.ts (never elsewhere in engine/ or src/)', () => {
+test('upstream Pi SDK/CLI imports stay isolated inside the engine Pi compatibility bindings', () => {
   const piImportPattern = /(?:from\s+['"]|import\s*\(\s*['"]|require\s*\(\s*['"])([^'"]*(?:\/pi\/|@earendil-works\/)[^'"]*)['"]/g;
   const violations = [];
 
@@ -38,10 +38,10 @@ test('upstream Pi SDK/CLI imports stay isolated inside engine/pi-compat.ts (neve
   });
   for (const file of engineFiles) {
     const r = rel(file);
-    if (r === 'engine/pi-compat.ts') continue;
+    if (r === 'engine/pi-compat.ts' || r === 'engine/pi-provider-compat.ts') continue;
     const text = readFileSync(file, 'utf8');
     for (const match of text.matchAll(piImportPattern)) {
-      violations.push(`${r}: forbidden Pi import "${match[1]}" (route through engine/pi-compat.ts)`);
+      violations.push(`${r}: forbidden Pi import "${match[1]}" (route through the appropriate engine Pi compatibility binding)`);
     }
   }
 

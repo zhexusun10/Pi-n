@@ -169,6 +169,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const attachmentGenerationRef = useRef(0);
     const [isPreparing, setIsPreparing] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [isVerifyingModel, setIsVerifyingModel] = useState(false);
     const [isContinuing, setIsContinuing] = useState(false);
     const [isAwaitingAcceptance, setIsAwaitingAcceptance] = useState(false);
     const [sendGrace, setSendGrace] = useState(false);
@@ -381,7 +382,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
 
     const handleSubmitAction = async (fromPointer = false, interrupt = false) => {
       const trimmed = currentText.trim();
-      if (disabled || isBusy || isPreparing || submittingRef.current) return;
+      if (disabled || isBusy || isPreparing || isVerifyingModel || submittingRef.current) return;
       if (!trimmed && !hasAttachment) {
         if (interrupt) return;
         if (isWorking || !onContinue) return;
@@ -565,9 +566,11 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       try {
         if (!isCurrent()) return;
         if (onSubmit) {
+          const requestId = createUuid();
           setIsAwaitingAcceptance(true);
           if (wasExpandedBeforeSubmit) changeExpanded(false);
           const accepted = await onSubmit(combinedPrompt, {
+            requestId,
             files: externalFiles,
             images: combinedImages,
             interrupt: interrupt && (isExecuting || isWorking),
@@ -749,7 +752,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     };
 
     const showContinue = !hasText && !hasAttachment && !isWorking && !!onContinue;
-    const canSubmit = (hasText || hasAttachment || showContinue) && !disabled && !isBusy && !isPreparing && !isSubmitting;
+    const canSubmit = (hasText || hasAttachment || showContinue) && !disabled && !isBusy && !isPreparing && !isSubmitting && !isVerifyingModel;
     const showWorkingStop = isWorking && !hasText && !hasAttachment && !sendGrace && !isSubmitting && !isPreparing && !recall.pending;
     const sendButtonVisualKey = `${showWorkingStop ? "working" : canSubmit ? "active" : "idle"}:${isSubmitting}`;
     const prevSendButtonVisualKeyRef = useRef(sendButtonVisualKey);
@@ -995,6 +998,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
               compact={compact}
               disabled={disabled || isBusy || isPreparing || isSubmitting}
               onOpenScopedModels={commands.openScopedModels}
+              onPendingVerificationChange={setIsVerifyingModel}
               onError={setCommandError}
               onNoticeClear={() => {
                 setCommandError("");
@@ -1063,27 +1067,29 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
                   ? "active"
                   : ""
               }`}
-              aria-busy={isSubmitting || isPreparing || recall.pending || undefined}
-              title={showContinue ? t("继续当前 Agent（不会追加消息）") : undefined}
+              aria-busy={isSubmitting || isPreparing || isVerifyingModel || recall.pending || undefined}
+              title={isVerifyingModel ? t("正在确认模型选择…") : showContinue ? t("继续当前 Agent（不会追加消息）") : undefined}
               aria-label={
-                isWithdrawing || recall.pending
+                isWithdrawing || recall.pendingAction === "withdraw"
                   ? t("正在撤回…")
                   : isContinuing
                   ? t("正在继续")
-                  : isSubmitting || isPreparing
+                  : isSubmitting || isPreparing || recall.pendingAction === "send"
                     ? t("正在发送…")
                   : showWorkingStop
                     ? t("点击打断执行")
-                    : showContinue
-                      ? t("继续当前 Agent（不会追加消息）")
-                      : isWorking && (hasText || hasAttachment)
-                        ? t("发送以实时调整方向 (Steer)")
-                        : t("发送消息")
+                    : isVerifyingModel
+                      ? t("正在确认模型选择…")
+                      : showContinue
+                        ? t("继续当前 Agent（不会追加消息）")
+                        : isWorking && (hasText || hasAttachment)
+                          ? t("发送以实时调整方向 (Steer)")
+                          : t("发送消息")
               }
             >
               {showWorkingStop ? (
                 <Square size={compact ? 8 : 10} className="prompt-box-stop-icon" />
-              ) : isPreparing || isSubmitting || recall.pending ? (
+              ) : isPreparing || isSubmitting || isVerifyingModel || recall.pending ? (
                 <LoaderCircle size={compact ? 14 : 16} className="prompt-box-spin" />
               ) : showContinue ? (
                 <Play size={compact ? 14 : 16} fill="currentColor" />

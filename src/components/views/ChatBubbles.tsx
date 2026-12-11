@@ -1,6 +1,7 @@
-import { t } from "../../i18n";
+import { localizeError, t } from "../../i18n";
 import React, { useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
-import { ArrowUp, Check, ChevronDown, ChevronUp, Copy, Pencil, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Copy, Pencil, X } from "lucide-react";
+import type { QueuedMessageAction } from "../../services/composerDrafts";
 import type { ChatMessageVersion, ImageAttachment, FileAttachment } from "../../types";
 import { MarkdownRenderer } from "../MarkdownRenderer";
 import { useSmoothStreamText } from "../../hooks/useSmoothStreamText";
@@ -135,6 +136,7 @@ export function EditableUserBubble({
   draft,
   onDraftChange,
   onEdit,
+  onQueueAction,
   onCancel,
   onSend,
   disabled,
@@ -149,6 +151,7 @@ export function EditableUserBubble({
   draft: string;
   onDraftChange: (value: string) => void;
   onEdit?: () => void;
+  onQueueAction?: (action: QueuedMessageAction) => Promise<void>;
   onCancel: () => void;
   onSend: (value: string, images?: ImageAttachment[]) => boolean | void | Promise<boolean | void>;
   disabled?: boolean;
@@ -171,6 +174,7 @@ export function EditableUserBubble({
   // checkmark until the button has really faded out (`onCopyFadeEnd`).
   const [copyHold, setCopyHold] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [queueError, setQueueError] = useState("");
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [imageMenu, setImageMenu] = useState<{ anchor: ContextMenuAnchor; index: number } | null>(null);
   const [visibleChars, setVisibleChars] = useState<number | null>(null);
@@ -505,6 +509,20 @@ export function EditableUserBubble({
     onDraftChange(cleanText);
     onEdit?.();
   };
+  const actOnQueue = async (action: QueuedMessageAction) => {
+    if (!onQueueAction || disabled || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setQueueError("");
+    try {
+      await onQueueAction(action);
+    } catch (error) {
+      if (mountedRef.current) setQueueError(localizeError(error));
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) setSubmitting(false);
+    }
+  };
 
   return (
     <div className={`chat-user-message-card-wrapper${editing ? " inline-editing" : ""}`}>
@@ -555,6 +573,15 @@ export function EditableUserBubble({
                 <Pencil size={14} />
               </button>
             ) : null}
+            {onQueueAction && (["send", "withdraw"] as const).map(action => {
+              const label = action === "send" ? t("打断并发送此消息") : t("撤回此消息到输入框");
+              const Icon = action === "send" ? ArrowUp : ArrowDown;
+              return <button key={action} type="button" className="chat-message-queue-btn"
+                aria-label={label} title={label} disabled={disabled || submitting}
+                onClick={event => { event.stopPropagation(); void actOnQueue(action); }}>
+                <Icon size={14} />
+              </button>;
+            })}
           </div>
         )}
         <div className="chat-user-bubble-stack">
@@ -727,11 +754,9 @@ export function EditableUserBubble({
           ) : null}
         </div>
       </div>
-      {editing && pasteError ? (
-        <div className="chat-bubble-edit-error" role="alert">
-          {pasteError}
-        </div>
-      ) : null}
+      {(editing ? pasteError : onQueueAction && queueError) && (
+        <div className="chat-bubble-edit-error" role="alert">{editing ? pasteError : queueError}</div>
+      )}
       {imageMenu && previewImages[imageMenu.index] && (
         <ImageContextMenu
           anchor={imageMenu.anchor}

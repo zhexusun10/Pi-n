@@ -44,6 +44,7 @@ mod project_discovery;
 mod resident;
 mod run_services;
 mod search;
+mod session_export;
 mod snapshot_delta;
 mod sse;
 mod terminal;
@@ -1128,6 +1129,9 @@ pub fn dispatch(
             Err(error) => return Err(error.to_string()),
         };
         return Ok(Arc::unwrap_or_clone(captured));
+    }
+    if command == "history" && body.get("view").and_then(serde_json::Value::as_str) == Some("pi-session") {
+        return session_export::export_main_session(argument(&body, "runId")?, service);
     }
     if command == "history" && metadata {
         let run_id: String = argument(&body, "runId")?;

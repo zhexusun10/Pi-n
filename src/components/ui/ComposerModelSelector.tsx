@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import {
   normalizeModelThinkingLevels,
@@ -25,6 +25,7 @@ interface ComposerModelSelectorProps {
   onOpenScopedModels?: () => void;
   onError?: (message: string) => void;
   onNoticeClear?: () => void;
+  onPendingVerificationChange?: (pending: boolean) => void;
 }
 
 export function ComposerModelSelector({
@@ -38,11 +39,12 @@ export function ComposerModelSelector({
   onOpenScopedModels,
   onError,
   onNoticeClear,
+  onPendingVerificationChange,
 }: ComposerModelSelectorProps) {
   const context = useContext(ComposerModels);
   const catalog = useSyncExternalStore(
     providerAuth.subscribeCatalog,
-    providerAuth.getCachedCatalog,
+    providerAuth.getComposerCatalog,
     () => null,
   );
   const menuId = useId();
@@ -81,9 +83,12 @@ export function ComposerModelSelector({
   const scopeKey = JSON.stringify([runId, modelNode, role, isMerger]);
   const scopeIdentityRef = useRef(scopeKey);
   scopeIdentityRef.current = scopeKey;
+  // A background catalog can change capability normalization without changing
+  // the user's saved settings. Don't cancel a pending pick on that update.
+  const savedSettings = baseConfig && roleModelConfig(baseConfig, role, envOverrides);
   const settingsKey = JSON.stringify([
-    authoritativeSettings.model,
-    authoritativeSettings.thinkingLevel,
+    savedSettings?.model,
+    savedSettings?.thinkingLevel,
     envOverrides[role],
     envOverrides[`${role}Thinking`],
   ]);
@@ -91,14 +96,22 @@ export function ComposerModelSelector({
   settingsIdentityRef.current = settingsKey;
 
   const [open, setOpen] = useState(false);
-  const [optimistic, setOptimistic] = useState<{ scope: string; settings: Required<RoleModelConfig> } | null>(null);
+  const [optimistic, setOptimistic] = useState<{
+    scope: string; settings: Required<RoleModelConfig>; pendingVerification: boolean;
+  } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
   const saveGenerationRef = useRef(0);
 
-  const settings = optimistic && optimistic.scope === scopeKey
-    ? optimistic.settings
-    : authoritativeSettings;
+  const preview = optimistic?.scope === scopeKey ? optimistic : null;
+  const settings = preview?.settings ?? authoritativeSettings;
+  const pendingVerification = preview?.pendingVerification ?? false;
+
+  useLayoutEffect(() => {
+    if (!pendingVerification) return;
+    onPendingVerificationChange?.(true);
+    return () => onPendingVerificationChange?.(false);
+  }, [pendingVerification, onPendingVerificationChange]);
 
   const currentCatalogModel = useMemo(
     () => catalog?.models.find(item => `${item.provider}/${item.id}` === settings.model),
@@ -175,6 +188,8 @@ export function ComposerModelSelector({
         data-model-node={modelNode || undefined}
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-busy={pendingVerification || undefined}
+        title={pendingVerification ? t("正在确认模型选择…") : undefined}
         aria-controls={open ? menuId : undefined}
         aria-label={triggerAriaLabel}
         disabled={effectiveDisabled}
@@ -232,7 +247,9 @@ export function ComposerModelSelector({
             settingsIdentityRef={settingsIdentityRef}
             selectorMountedRef={mountedRef}
             saveGenerationRef={saveGenerationRef}
-            onOptimisticChange={next => setOptimistic(next ? { scope: scopeKey, settings: next } : null)}
+            pendingVerification={pendingVerification}
+            onOptimisticChange={(next, pending = false) => setOptimistic(next
+              ? { scope: scopeKey, settings: next, pendingVerification: pending } : null)}
             onError={onError}
             onNoticeClear={onNoticeClear}
             onClose={closeMenu}

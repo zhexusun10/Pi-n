@@ -544,7 +544,7 @@ test("ProviderAuthAdapter passes device ID to runtime login options", async () =
   };
   const adapter = new ProviderAuthAdapter(
     () => Promise.resolve(mockRuntime as never),
-    { getDeviceId: () => "mock-device-id-1234" }
+    { getDeviceId: async () => "mock-device-id-1234" }
   );
 
   const job = await adapter.start("openai", "oauth");

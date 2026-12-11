@@ -46,6 +46,7 @@ import { createPlanningRecovery } from "../services/planningRecovery";
 type PlanningRecovery = ReturnType<typeof createPlanningRecovery>;
 type SetState<T> = Dispatch<SetStateAction<T>>;
 type PlannerStartOptions = {
+  requestId?: string;
   displayText?: string;
   rawText?: string;
   files?: Array<File | FileAttachment>;
@@ -96,7 +97,7 @@ export interface PlannerLifecycleOptions {
   setRecentlyAddedEdgeIds: SetState<Set<string>>;
   beginLocalWork: (token: unknown, runId: string) => void;
   endLocalWork: (token: unknown) => void;
-  noteRunUpdate: (runId: string, timestamp: number) => void;
+  noteRunMessage: (runId: string, repository: string, promote?: boolean) => void;
   recordRunToWorkspace: (runId: string, repository: string, replacedId?: string) => void;
   replaceProvisionalRunId: (oldId: string, newId: string, label: string, repository: string) => void;
   removeProvisionalRunId: (id: string, failureSummary?: PlanningSummary) => void;
@@ -115,7 +116,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
     setState, setPlannerStream, queuePlannerStream, setIsPlanning, setGoal, setLandingGoal,
     setRouteType, setSelected, setError, setModal, setSessionEntries, setEditingMessage,
     setEditPrefillText, setRunLabels, setRunModes, setRecentlyAddedNodeNames, setRecentlyAddedEdgeIds,
-    beginLocalWork, endLocalWork, recordRunToWorkspace, replaceProvisionalRunId, noteRunUpdate,
+    beginLocalWork, endLocalWork, recordRunToWorkspace, replaceProvisionalRunId, noteRunMessage,
     removeProvisionalRunId, applyForegroundSnapshot, requireRepository, run, cancelNavigation,
   } = options;
 
@@ -215,6 +216,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
       : stripManagedAttachmentMentions(targetGoal);
     let clearedLandingAttachments: ComposerDraftAttachment[] = [];
     let restoredLandingAttachments = false;
+    const messageId = editedMessage?.id || `msg-${plannerOptions?.requestId ?? Date.now()}`;
 
     if (!isContinuing) {
       provisionalRunId = `pending-${Date.now()}`;
@@ -241,7 +243,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
         : undefined;
       const newMessage: ChatMessage = {
         ...editedMessage,
-        id: editedMessage?.id || `msg-${Date.now()}`,
+        id: messageId,
         parentId: null,
         role: "user",
         text: plannerOptions?.displayText !== undefined ? plannerOptions.displayText : targetGoal,
@@ -271,7 +273,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
       const parentId = sessionEntries.length > 0 ? sessionEntries[sessionEntries.length - 1].id : null;
       const newMessage: ChatMessage = {
         ...editedMessage,
-        id: editedMessage?.id || `msg-${Date.now()}`,
+        id: messageId,
         parentId,
         role: "user",
         text: plannerOptions?.displayText !== undefined ? plannerOptions.displayText : targetGoal,
@@ -305,9 +307,11 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
         planningAbortControllerRef.current = abortController;
 
         const snapshot = await runtimeService.planGoalStream(targetGoal, config, event => {
-          if (event.type === "run_started" && event.runId) {
+          if (event.type === "run_started" && event.runId && !startedRunId) {
             startedRunId = event.runId;
-            noteRunUpdate(event.runId, Date.now());
+            // A new card is already at the top. Reopening a failed turn or
+            // replacing an existing message is not a new send.
+            if (!continuePlanningId && !editedMessage) noteRunMessage(event.runId, targetRepo, isContinuing);
           }
           if (event.type === "complete" && event.snapshot?.runId) startedRunId = event.snapshot.runId;
           if (startedRunId && snapshots.isDeleted(startedRunId)) return;

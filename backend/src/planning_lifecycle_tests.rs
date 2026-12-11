@@ -132,7 +132,17 @@ fn startup_cleanup_recovers_unqueued_completed_workspaces_and_provisional_attemp
         .unwrap();
     fs::create_dir_all(&provisional).unwrap();
     fs::write(provisional.join("partial-output"), "incomplete request").unwrap();
-    recover_cleanup_tasks(&primary).unwrap();
+    enqueue_recovered_cleanup_tasks(&primary).unwrap();
+    {
+        let runtime = primary.runtime.lock().unwrap();
+        let queued = runtime.store.cleanup_task(&id).unwrap().unwrap();
+        assert_eq!(
+            queued.manifest.sequence,
+            Some(runtime.state.events.last().unwrap().sequence)
+        );
+        assert!(workspace.exists()); // No deletion before the worker validates the generation.
+    }
+    retry_cleanup_tasks_with_gc(&primary, true).unwrap();
     assert!(!workspace.exists());
     assert!(!provisional.exists());
     let runtime = primary.runtime.lock().unwrap();
@@ -270,6 +280,9 @@ fn restart_recovers_current_planning_and_leaves_legacy_files_untouched() {
         .unwrap();
         assert_eq!(json["runId"], id);
         let events = state.events.len();
+        // A second restart still reconciles the failure with the store, but
+        // must not need to publish another summary.pending -> summary.json.
+        fs::create_dir(directory.join("summary.pending")).unwrap();
         recover_plannings(&primary).unwrap();
         assert_eq!(history(id.clone(), &primary).unwrap().events.len(), events);
         assert!(service_for_run(&primary, &Uuid::new_v4().to_string(), false).is_err());

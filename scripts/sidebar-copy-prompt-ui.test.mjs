@@ -76,10 +76,160 @@ async function openApp(handler, language = "en", reducedMotion = "reduce") {
   return { context, page, calls, errors };
 }
 
+test("conversation grips reorder by touch and pen while a stationary touch selects", async () => {
+  const { context, page, calls } = await openApp(async () => false);
+  try {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    const touch = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+    const cards = page.locator(".runs-list .run-item");
+    const center = async locator => {
+      const { x, y, width, height } = await locator.boundingBox();
+      return { x: x + width / 2, y: y + height / 2 };
+    };
+    for (const pointer of ["touch", "pen"]) {
+      const id = await cards.first().getAttribute("data-run-id");
+      const from = await center(cards.first().locator(".run-drag-grip"));
+      const to = await center(cards.nth(1).locator(".run-drag-grip"));
+      if (pointer === "touch") {
+        await touch("touchStart", [from]);
+        await touch("touchMove", [to]);
+        await touch("touchEnd", []);
+      } else {
+        const pen = (type, point, buttons) => cdp.send("Input.dispatchMouseEvent", {
+          type, ...point, pointerType: "pen", button: "left", buttons, clickCount: 1,
+        });
+        await pen("mousePressed", from, 1); await pen("mouseMoved", to, 1); await pen("mouseReleased", to, 0);
+      }
+      await page.waitForFunction(id => document.querySelectorAll(".runs-list .run-item")[1]?.dataset.runId === id, id);
+    }
+    await touch("touchStart", [await center(cards.first())]);
+    await page.getByText("Selected: 1", { exact: true }).waitFor();
+    await touch("touchEnd", []);
+    assert.equal(await cards.first().getAttribute("aria-pressed"), "true");
+    assert.equal(calls.some(call => call.command === "load_run"), false);
+  } finally { await context.close(); }
+});
+
+test("conversation multi-select exports Markdown or traces and confirms a batch deletion", { timeout: 30_000 }, async () => {
+  const events = [
+    { sequence: 1, timestamp: 2, type: "steered", execution_id: "exec", instruction: "Same text" },
+    { sequence: 2, timestamp: 3, type: "steers_withdrawn", execution_id: "exec", message_sequences: [1] },
+    { sequence: 3, timestamp: 4, type: "steered", execution_id: "exec", instruction: "Same text" },
+    { sequence: 4, timestamp: 5, type: "planner_steer_submitted", request_id: "p", instruction: "Recalled planner input" },
+    { sequence: 5, timestamp: 6, type: "planner_steer_status", request_id: "p", status: "withdrawn" },
+    { sequence: 6, timestamp: 7, type: "node_messaged", node: "task", instruction: "Discarded draft" },
+    { sequence: 7, timestamp: 7, type: "node_messaged", node: "sibling", instruction: "Keep sibling" },
+    { sequence: 8, timestamp: 7, type: "conversation_edited", target: "task", nodes: ["task"], from_event_sequence: 6, instruction: "Replacement" },
+  ];
+  const log = [
+    { type: "tool_execution_start", toolCallId: "secret", toolName: "read", args: { path: "sensitive-path" } },
+    { type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: "sensitive-reasoning" }, { type: "text", text: "Visible reply\n\n```js\nconst example = 1;\n```" }] } },
+  ].map(JSON.stringify).join("\n");
+  const { context, page, calls } = await openApp(async (route, command, body) => {
+    let result;
+    if (command === "history" && body.view === "pi-session") result = { runId: body.runId,
+      content: JSON.stringify({ type: "session", version: 3, id: body.runId }) + "\n" };
+    else if (command === "history" && !body.view) result = { ...snapshot(body.runId, `Prompt ${body.runId}`), events,
+      executions: [{ id: "exec", node: "task", startedAt: 1, status: "completed", outputBytes: log.length }] };
+    else if (command === "get_execution_output") {
+      const nextOffset = body.offset === 0 ? 35 : log.length;
+      result = { runId: body.runId, executionId: "exec", startOffset: body.offset, nextOffset,
+        totalBytes: log.length, content: log.slice(body.offset, nextOffset), complete: nextOffset === log.length };
+    } else if (command === "delete_run") result = null;
+    else return false;
+    await route.fulfill({ json: { result } }); return true;
+  });
+  try {
+    const card = id => page.locator(`.run-item[data-run-id="${id}"]`);
+    const listTop = await page.locator(".runs-list").evaluate(el => el.getBoundingClientRect().top);
+    await card("a").hover(); await page.mouse.down();
+    await page.getByText("Selected: 1", { exact: true }).waitFor(); await page.mouse.up();
+    assert.equal(await card("a").getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator(".runs-list").evaluate(el => el.getBoundingClientRect().top), listTop);
+    const button = name => page.getByRole("button", { name, exact: true });
+    await button("Select all").click();
+    assert.equal(await card("b").getAttribute("aria-pressed"), "true");
+    await button("Deselect all").click();
+    await page.getByText("Selected: 0", { exact: true }).waitFor();
+    assert.equal(await button("Export").isDisabled(), true);
+    await button("Select all").click();
+    assert.equal(calls.some(call => call.command === "load_run"), false);
+    await button("Export").click();
+    await page.getByRole("dialog", { name: "Export conversations" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    await page.getByText("Selected: 2", { exact: true }).waitFor();
+    assert.equal(await button("Export").evaluate(el => el === document.activeElement), true);
+    for (const [ext, label] of [["md", "Conversation text"], ["json", "Include execution traces"], ["jsonl", "Pi session"]]) {
+      await button("Export").click();
+      const dialog = page.getByRole("dialog", { name: "Export conversations" });
+      const geometry = () => dialog.locator(".export-option").evaluateAll(rows => rows.map(row => [row.offsetWidth, row.offsetHeight, row.offsetTop]));
+      const before = await geometry();
+      assert.equal(await dialog.getByRole("radio", { name: "Conversation text" }).isChecked(), true);
+      await dialog.getByRole("radio", { name: label, exact: true }).check();
+      assert.deepEqual(await geometry(), before, 'changing format must not resize or shift a card');
+      const downloads = ["a", "b"].map(id => page.waitForEvent("download", download =>
+        download.suggestedFilename() === `pi-n-conversation-${id}.${ext}`));
+      await button("Confirm export").click();
+      for (const [index, download] of (await Promise.all(downloads)).entries()) {
+        const id = ["a", "b"][index];
+        const chunks = []; for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+        const content = Buffer.concat(chunks).toString();
+        if (ext === "jsonl") {
+          assert.deepEqual(JSON.parse(content), { type: "session", version: 3, id });
+        } else if (ext === "json") {
+          const runs = JSON.parse(content).conversations;
+          assert.deepEqual(runs.map(run => run.snapshot.runId), [id]);
+          assert.equal(runs[0].logs[0].content, log);
+          assert.deepEqual(runs[0].snapshot.events, events);
+        } else {
+          assert.equal(content, `# ${id}\n\n## User\n\nPrompt ${id}\n\n## Assistant\n\nVisible reply\n\n\`\`\`js\nconst example = 1;\n\`\`\`\n\n## User\n\nSame text\n\n## User\n\nKeep sibling\n\n## User\n\nReplacement\n`);
+        }
+      }
+    }
+    await button("Delete conversation").click();
+    const dialog = page.getByRole("alertdialog", { name: "Delete selected conversations (2)?" });
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    assert.equal(calls.some(call => call.command === "delete_run"), false);
+    await button("Delete conversation").click();
+    await dialog.getByRole("button", { name: "Delete conversation" }).click();
+    await card("a").waitFor({ state: "detached" }); await card("b").waitFor({ state: "detached" });
+    assert.deepEqual(calls.filter(c => c.command === "delete_run").map(c => c.body.runId).sort(), ["a", "b"]);
+  } finally { await context.close(); }
+});
+
+test("the conversation card context menu omits Select conversations", async () => {
+  const { context, page } = await openApp(async () => false);
+  try {
+    await page.locator('.run-item[data-run-id="a"]').click({ button: "right" });
+    const menu = page.getByRole("menu");
+    await menu.getByRole("menuitem", { name: "Copy prompt", exact: true }).waitFor();
+    assert.equal(await menu.getByRole("menuitem", { name: "Select conversations", exact: true }).count(), 0);
+    await page.keyboard.press("Escape");
+    const header = page.locator(".runs-label");
+    await header.locator(".sidebar-section-main").hover();
+    await header.getByRole("button", { name: "Select conversations", exact: true }).click();
+    await page.getByText("Selected: 0", { exact: true }).waitFor();
+  } finally { await context.close(); }
+});
+
 async function copyPrompt(page, runId, label = "Copy prompt") {
   await page.locator(`.run-item[data-run-id="${runId}"]`).click({ button: "right" });
   await page.getByRole("menuitem", { name: label, exact: true }).click();
 }
+
+test("the single conversation deletion dialog uses a fully Chinese title", { timeout: 30_000 }, async () => {
+  const { context, page, calls } = await openApp(async () => false, "zh-CN");
+  try {
+    await page.locator('.run-item[data-run-id="a"]').click({ button: "right" });
+    await page.getByRole("menuitem", { name: "删除此条历史", exact: true }).click();
+    const dialog = page.getByRole("alertdialog", { name: "删除对话", exact: true });
+    await dialog.getByRole("button", { name: "删除对话", exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    assert.equal(calls.some(call => call.command === "delete_run"), false);
+  } finally { await context.close(); }
+});
 
 async function deleteHistory(page, runId) {
   await page.locator(`.run-item[data-run-id="${runId}"]`).click({ button: "right" });
@@ -110,6 +260,7 @@ test("hovering a sidebar conversation shows its first prompt and local update ti
     assert.ok(previewStyle.width < 280, `the short preview should fit its content (${previewStyle.width}px)`);
     assert.equal(previewStyle.boxShadow, "rgba(15, 23, 42, 0.07) 0px 0px 12px 0px");
     assert.equal(await tooltip.locator(".sidebar-run-preview-prompt").textContent(), firstPrompt);
+    assert.equal(await tooltip.locator(".sidebar-run-preview-time").evaluate(el => getComputedStyle(el).borderTopWidth), "0px");
     assert.equal(await tooltip.locator("time").getAttribute("datetime"), new Date(updatedAt).toISOString());
     const localTime = await page.evaluate(value => new Intl.DateTimeFormat("en", {
       dateStyle: "medium", timeStyle: "short",
@@ -427,6 +578,24 @@ test("collapsed sidebar lists immediately leave the keyboard tab order", { timeo
   } finally { await context.close(); }
 });
 
+test("the Chinese sidebar labels workspaces as projects", { timeout: 30_000 }, async () => {
+  const { context, page } = await openApp(async () => false, "zh-CN");
+  try {
+    const header = page.locator(".projects-label");
+    await header.getByText("项目", { exact: true }).waitFor();
+    await header.getByRole("button", { name: "收起项目列表", exact: true }).press("Enter");
+    await header.getByRole("button", { name: "展开项目列表", exact: true }).press("Enter");
+    await header.locator(".sidebar-section-main").hover();
+    await header.getByRole("button", { name: "查看已归档项目", exact: true }).click();
+    await page.getByText("暂无已归档项目", { exact: true }).waitFor();
+    await header.getByRole("button", { name: "返回项目列表", exact: true }).click();
+    await page.locator(".project-workspace-item").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "归档项目", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "从项目列表移除", exact: true }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "移除项目", exact: true }).waitFor();
+  } finally { await context.close(); }
+});
+
 test("the Workspace chevron animates only the workspace list", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await openApp(async () => false, "en", "no-preference");
   try {
@@ -509,6 +678,30 @@ test("Conversation actions exclude Add from hover and hide Archive and Search wh
     assert.equal(await archive.getAttribute("aria-pressed"), "false");
     await add.hover();
     assert.equal(await opacity(archive), "0", "click focus does not keep the hover actions open");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("archived sidebar lists keep their own header actions visible without hover", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await openApp(async () => false);
+  try {
+    const workspace = page.locator(".projects-label");
+    const conversation = page.locator(".runs-label");
+    const opacity = header => header.locator(".section-actions").evaluate(el => getComputedStyle(el).opacity);
+    for (const [header, other, archiveLabel, backLabel] of [
+      [workspace, conversation, "View archived workspaces", "Back to workspaces"],
+      [conversation, workspace, "View archived conversations", "Back to conversations"],
+    ]) {
+      await header.locator(".sidebar-section-main").hover();
+      await header.getByRole("button", { name: archiveLabel }).click();
+      await page.mouse.move(650, 120);
+      assert.equal(await opacity(header), "1", `${backLabel} and its neighboring actions stay visible`);
+      assert.equal(await opacity(other), "0", "the other section remains hover-only");
+
+      await header.getByRole("button", { name: backLabel }).click();
+      await page.mouse.move(650, 120);
+      assert.equal(await opacity(header), "0", "returning to the active list restores hover-only actions");
+    }
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1066,6 +1259,8 @@ test("adding workspace and conversation cards opens space smoothly without opaci
     await page.locator(".project-workspace-item", { hasText: "Workspace 1" }).waitFor();
     await page.waitForTimeout(320);
     const firstWsSamples = await stopSampling();
+    assert.ok(firstWsSamples.some(frame => frame.cards.some(card => card.id === "Workspace 1")),
+      "sample the workspace list after the first card mounts");
     assert.ok(firstWsSamples.every(frame => !frame.scrollable), `0->1 workspace flashed overflow: ${JSON.stringify(firstWsSamples)}`);
     const wsTransition = await page.locator(".project-workspace-item").first().evaluate(el => getComputedStyle(el).transitionProperty);
     assert.equal(wsTransition.split(",").map(s => s.trim()).includes("opacity"), false,
@@ -1329,7 +1524,7 @@ test("dragging yesterday's conversations stays inside Yesterday and persists wit
   } finally { await context.close(); }
 });
 
-test("accepted serial and graph follow-ups move yesterday's conversations to Today", { timeout: 30_000 }, async () => {
+test("accepted serial and graph follow-ups move conversations to the top without resetting scroll", { timeout: 30_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, locale: "en-US", reducedMotion: "no-preference" });
   const errors = [];
   let releaseGraphFollowUp;
@@ -1365,7 +1560,9 @@ test("accepted serial and graph follow-ups move yesterday's conversations to Tod
   const snapshots = {
     "conv-3": serialSnap("conv-3", "Newest conversation"),
     "conv-2": graphSnap("conv-2", "Middle graph conversation"),
-    "conv-1": serialSnap("conv-1", "Oldest serial conversation"),
+    "conv-1": serialSnap("conv-1", "Oldest serial conversation", [
+      { sequence: 1, type: "finished", timestamp: Date.now(), execution_id: "exec-conv-1" },
+    ]),
   };
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
@@ -1374,7 +1571,6 @@ test("accepted serial and graph follow-ups move yesterday's conversations to Tod
     { updatedAt: yesterday.getTime(), runId: "conv-2", repository, title: "Middle graph conversation", phase: "awaiting_approval", planType: "graph" },
     { updatedAt: yesterday.getTime(), runId: "conv-1", repository, title: "Oldest serial conversation", phase: "completed", planType: "serial" },
   ];
-  let graphFollowUpRequested = false;
   try {
     await context.addInitScript(({ repository, config }) => {
       localStorage.setItem("pi_n_language_v1", "en");
@@ -1386,7 +1582,6 @@ test("accepted serial and graph follow-ups move yesterday's conversations to Tod
       const body = route.request().postDataJSON();
       if (command === "plan_goal_stream") {
         const targetId = body.revisionRunId || "conv-2";
-        graphFollowUpRequested = true;
         await graphFollowUpGate;
         await route.fulfill({
           contentType: "text/event-stream",
@@ -1440,30 +1635,36 @@ test("accepted serial and graph follow-ups move yesterday's conversations to Tod
     assert.deepEqual(await cardOrder(), ["conv-3", "conv-2", "conv-1"]);
 
     assert.deepEqual(await page.locator('.run-group-heading').allTextContents(), ['Today', 'Yesterday']);
+    await page.addStyleTag({ content: '.sidebar .runs-list { max-height: 65px; }' });
+    const runsList = page.locator('.runs-list');
+    await runsList.evaluate(el => { el.scrollTop = 40; });
+    assert.ok(await runsList.evaluate(el => el.scrollTop > 0));
     await page.locator(".pane-bottom-chat textarea").fill("Follow up in oldest serial conversation");
     await Promise.all([
       page.waitForResponse(res => res.url().endsWith("/api/control") && res.status() === 200),
       page.locator(".pane-bottom-chat textarea").press("Enter"),
     ]);
-    await page.getByText("Follow up in oldest serial conversation").waitFor();
-    await page.waitForFunction(() => document.querySelector('[data-run-id="conv-1"]')?.previousElementSibling?.dataset.runId === 'conv-3');
-    assert.deepEqual(await cardOrder(), ["conv-3", "conv-1", "conv-2"]);
-    assert.deepEqual(
-      await page.evaluate((repoKey) => JSON.parse(localStorage.getItem("pi-n-format-1:/mock:pi_n_workspace_runs"))[repoKey], repository),
-      ["conv-3", "conv-2", "conv-1"],
-    );
+    await page.waitForFunction(() => document.querySelector('.runs-list .run-item')?.dataset.runId === 'conv-1');
+    assert.deepEqual(await cardOrder(), ["conv-1", "conv-3", "conv-2"]);
+    assert.ok(await runsList.evaluate(el => el.scrollTop > 0), "promotion must not scroll to the top");
 
     // Opening the Planner view leaves it in Yesterday until the turn starts.
     await page.locator('.run-item[data-run-id="conv-2"]').click();
     await page.locator('.run-item[data-run-id="conv-2"].chosen').waitFor();
-    assert.deepEqual(await cardOrder(), ["conv-3", "conv-1", "conv-2"]);
+    assert.deepEqual(await cardOrder(), ["conv-1", "conv-3", "conv-2"]);
     await page.locator(".pane-bottom-chat textarea").fill("Revise the graph plan");
-    await page.locator(".pane-bottom-chat textarea").press("Enter");
-    await page.getByText("Revise the graph plan").waitFor();
-    assert.equal(graphFollowUpRequested, true);
+    await Promise.all([
+      page.waitForRequest(req => req.url().endsWith("/api/plan_goal_stream")),
+      page.locator(".pane-bottom-chat textarea").press("Enter"),
+    ]);
+    assert.deepEqual(await cardOrder(), ["conv-1", "conv-3", "conv-2"], "wait for server acceptance");
     releaseGraphFollowUp();
     await page.getByRole('heading', { name: 'Yesterday' }).waitFor({ state: 'detached' });
-    assert.deepEqual(await cardOrder(), ["conv-3", "conv-2", "conv-1"]);
+    assert.deepEqual(await cardOrder(), ["conv-2", "conv-1", "conv-3"]);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator('.run-item[data-run-id="conv-2"]').waitFor();
+    assert.deepEqual(await cardOrder(), ["conv-2", "conv-1", "conv-3"]);
+    assert.deepEqual(await page.locator('.run-group-heading').allTextContents(), ["Today"]);
     assert.deepEqual(errors, []);
   } finally {
     releaseGraphFollowUp();
@@ -1585,7 +1786,7 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     { runId: "c3", repository: ws, title: "Newest conversation", phase: "completed", planType: "serial" },
     { runId: "c2", repository: ws, title: "Middle conversation", phase: "completed", planType: "serial" },
     { runId: "c1", repository: ws, title: "Oldest conversation", phase: "completed", planType: "serial" },
-  ];
+  ].map(summary => ({ ...summary, updatedAt: Date.now() }));
   const snapshots = Object.fromEntries(summaries.map(s => [s.runId, {
     ...empty,
     runId: s.runId,
@@ -1739,7 +1940,7 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     await page.locator('.run-item[data-run-id="fresh-1"]').waitFor();
     assert.deepEqual(await cardOrder(), ["c2", "c1", "fresh-1", "c3"]);
 
-    // 5. Sending a follow-up in an existing conversation keeps its sidebar position instead of promoting it.
+    // 5. A follow-up promotes an unpinned conversation, without disturbing the pins.
     await page.locator('.run-item[data-run-id="c3"]').click();
     await page.locator('.run-item[data-run-id="c3"].chosen').waitFor();
     await page.locator(".pane-bottom-chat textarea").fill("Follow up in c3");
@@ -1747,20 +1948,28 @@ test("conversations can be pinned with customizable dot colors, stay above new c
       page.waitForResponse(res => res.url().endsWith("/api/control") && res.status() === 200),
       page.locator(".pane-bottom-chat textarea").press("Enter"),
     ]);
-    await page.getByText("Follow up in c3").waitFor();
-    assert.deepEqual(await cardOrder(), ["c2", "c1", "fresh-1", "c3"]);
+    await page.waitForFunction(() => [...document.querySelectorAll('.runs-list .run-item')].map(el => el.dataset.runId).join(',') === 'c2,c1,c3,fresh-1');
+    await page.locator('.run-item[data-run-id="c1"]').click();
+    await page.locator('.run-item[data-run-id="c1"].chosen').waitFor();
+    await page.locator(".pane-bottom-chat textarea").fill("Follow up in pinned c1");
+    await Promise.all([
+      page.waitForResponse(res => res.url().endsWith("/api/control") && res.status() === 200),
+      page.locator(".pane-bottom-chat textarea").press("Enter"),
+    ]);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('pi-n-format-1:/mock:pi_n_run_last_sent_at'))?.c1 > 0);
+    assert.deepEqual(await cardOrder(), ["c2", "c1", "c3", "fresh-1"]);
 
-    // 6. Reload preserves pinned cards, dot colors, and pinned ordering.
+    // 6. Reload preserves pinned cards, dot colors, and the promoted order.
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator('.run-item[data-run-id="c2"]').waitFor();
-    assert.deepEqual(await cardOrder(), ["c2", "c1", "fresh-1", "c3"]);
+    assert.deepEqual(await cardOrder(), ["c2", "c1", "c3", "fresh-1"]);
     assert.equal(await page.locator('.run-item[data-run-id="c2"] .run-pin-dot').getAttribute("data-pin-color"), "coral");
     assert.equal(await c1Dot.getAttribute("data-pin-color"), "royal-blue");
 
     // 7. Unpinning c2 animates its dot away and places it below remaining pinned card c1.
     await page.locator('.run-item[data-run-id="c2"]').click({ button: "right" });
     await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).click();
-    await page.waitForFunction(() => [...document.querySelectorAll(".runs-list .run-item")].map(el => el.dataset.runId).join(",") === "c1,c2,fresh-1,c3");
+    await page.waitForFunction(() => [...document.querySelectorAll(".runs-list .run-item")].map(el => el.dataset.runId).join(",") === "c1,c2,c3,fresh-1");
     await page.locator('.run-item[data-run-id="c2"] .run-pin-dot').waitFor({ state: "detached" });
     assert.deepEqual(errors, []);
   } finally {

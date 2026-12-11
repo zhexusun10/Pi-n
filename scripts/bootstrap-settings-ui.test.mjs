@@ -31,9 +31,9 @@ after(async () => { await browser?.close(); server?.httpServer?.closeAllConnecti
 
 describe("bootstrap settings", { concurrency: 2 }, () => {
 
-async function app(handler, projects = [{ id: repository, path: repository, name: "Responsiveness", lastOpened: 1 }], cachedRuns, connectedEvents = false, reducedMotion = "reduce", storageHints = {}, sessionHints = {}) {
+async function app(handler, projects = [{ id: repository, path: repository, name: "Responsiveness", lastOpened: 1 }], cachedRuns, connectedEvents = false, reducedMotion = "reduce", storageHints = {}) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: "en-US", reducedMotion });
-  await context.addInitScript(({ projects, config, cachedRuns, connectedEvents, storageHints, sessionHints }) => {
+  await context.addInitScript(({ projects, config, cachedRuns, connectedEvents, storageHints }) => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_data_path", "/mock");
     const scoped = key => ["pi_n_workspace_runs", "pi_n_run_labels", "pi_n_run_modes", "pi_n_config"].includes(key)
@@ -42,7 +42,6 @@ async function app(handler, projects = [{ id: repository, path: repository, name
     if (cachedRuns) localStorage.setItem(scoped("pi_n_workspace_runs"), JSON.stringify(cachedRuns));
     localStorage.setItem(scoped("pi_n_config"), JSON.stringify({ ...config, model: "stale/browser-model" }));
     for (const [key, value] of Object.entries(storageHints)) localStorage.setItem(scoped(key), JSON.stringify(value));
-    for (const [key, value] of Object.entries(sessionHints)) sessionStorage.setItem(key, JSON.stringify(value));
     if (connectedEvents) {
       // Connected but silent: only watchdog reads can discover durable changes.
       window.EventSource = class {
@@ -55,7 +54,7 @@ async function app(handler, projects = [{ id: repository, path: repository, name
         close() { this.readyState = 2; }
       };
     }
-  }, { projects, config, cachedRuns, connectedEvents, storageHints, sessionHints });
+  }, { projects, config, cachedRuns, connectedEvents, storageHints });
   const errors = [], calls = [];
   await context.route("**/api/*", async route => {
     const command = new URL(route.request().url()).pathname.slice(5), body = route.request().postDataJSON();
@@ -373,17 +372,104 @@ test("corrupt browser hints cannot crash startup or prevent authoritative settin
 });
 
 test("a corrupt Provider cache cannot crash the landing composer or prevent a fresh catalog", { timeout: 30_000 }, async () => {
-  const { context, page, errors } = await app(async () => false, undefined, undefined, false, "reduce", {}, {
-    pi_n_provider_catalog_cache: { ...catalog, models: [null] },
+  let pendingCatalog;
+  const { context, page, errors } = await app(async (route, command, body) => {
+    if (command !== "provider_auth" || body.operation !== "catalog") return false;
+    pendingCatalog = route;
+    return true;
+  }, undefined, undefined, false, "reduce", {
+    pi_n_composer_model_hint_v1: { ...catalog, models: [{ ...catalog.models[0], id: "cached-only" }, null] },
   });
   try {
     await page.locator('[data-run-id="fast"]').waitFor();
-    await page.locator(".landing-screen textarea").fill("Preserved draft");
-    await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/old");
+    await until(() => !!pendingCatalog);
+    const draft = page.locator(".landing-screen textarea");
+    await draft.fill("Preserved draft");
+    await page.getByTestId("composer-model-selector").click();
+    const menu = page.getByTestId("composer-model-menu");
+    await menu.getByText("Loading available models…", { exact: true }).waitFor();
+    assert.equal(await menu.locator('[data-model-key]').count(), 0, "discard the whole corrupt hint before its refresh completes");
+    await pendingCatalog.fulfill({ json: { result: catalog } });
+    await menu.locator('[data-model-key="test/new"]').waitFor();
+    assert.equal(await draft.inputValue(), "Preserved draft");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+for (const withdrawn of [false, true]) test(
+  `composer startup model hint ${withdrawn ? "rolls back a removed model" : "previews a switch and saves it after confirmation"}`,
+  { timeout: 30_000 }, async () => {
+    let hold = false, pendingBootstrap, pendingCatalog, pendingSave;
+    const { context, page, errors, calls } = await app(async (route, command, body) => {
+      if (hold && command === "bootstrap") {
+        pendingBootstrap = route;
+        return true;
+      }
+      if (hold && command === "provider_auth" && body.operation === "catalog") {
+        pendingCatalog = route;
+        return true;
+      }
+      if (command === "save_config") {
+        pendingSave = { route, config: body.config };
+        return true;
+      }
+      return false;
+    });
+    try {
+      await page.waitForFunction(() => localStorage.getItem("pi_n_composer_model_hint_v1"));
+      const hint = await page.evaluate(() => JSON.parse(localStorage.getItem("pi_n_composer_model_hint_v1")));
+      assert.deepEqual(hint.providers, [], "the durable hint doesn't include provider auth metadata");
+      await page.close();
+      hold = true;
+      // A new window starts with local storage but without the previous JS or session storage.
+      const reopened = await context.newPage();
+      reopened.on("pageerror", error => errors.push(String(error)));
+      await reopened.goto(origin, { waitUntil: "domcontentloaded" });
+      await until(() => !!pendingBootstrap && !!pendingCatalog);
+      const selector = reopened.getByTestId("composer-model-selector");
+      await selector.click();
+      const menu = reopened.getByTestId("composer-model-menu");
+      const savedChoice = menu.locator('[data-model-key="test/new"]');
+      await menu.getByText("Loading backend settings…").waitFor();
+      assert.equal(await savedChoice.isDisabled(), true, "the hint cannot override unloaded settings");
+      await pendingBootstrap.fulfill({ json: { result: bootstrap } });
+      await menu.getByText("Refreshing last used model list…").waitFor();
+      await savedChoice.click();
+      await selector.getByText("new", { exact: true }).waitFor();
+      assert.equal(await selector.getAttribute("aria-busy"), "true");
+      const draft = reopened.locator(".landing-screen textarea");
+      await draft.fill("Keep my draft for the selected model");
+      await draft.press("Enter");
+      const confirming = reopened.getByRole("button", { name: "Confirming model selection…", exact: true });
+      assert.equal(await confirming.isDisabled(), true);
+      assert.equal(calls.some(call => ["save_config", "plan_goal", "plan_goal_stream"].includes(call.command)), false);
+
+      const fresh = { ...catalog, models: catalog.models.map(model => model.id === "old"
+        ? { ...model, thinkingLevels: ["high"], thinkingLevelFallbacks: { off: "high" } }
+        : { ...model, available: model.id !== "new" || !withdrawn }) };
+      await pendingCatalog.fulfill({ json: { result: fresh } });
+      if (withdrawn) {
+        await reopened.getByText("That model is no longer available. Choose another model.").waitFor();
+        await selector.getByText("old", { exact: true }).waitFor();
+        assert.equal(pendingSave, undefined);
+        await selector.click();
+        assert.equal(await menu.locator('[data-model-key="test/new"]').count(), 0);
+      } else {
+        await until(() => !!pendingSave);
+        assert.equal(pendingSave.config.model, "test/new");
+        assert.equal(await confirming.isDisabled(), true, "don't send before the chosen model is persisted");
+        await pendingSave.route.fulfill({ json: { result: { ...bootstrap, config: pendingSave.config } } });
+        await reopened.waitForFunction(() => !document.querySelector('[data-testid="composer-model-selector"]').hasAttribute("aria-busy"));
+        await selector.getByText("new", { exact: true }).waitFor();
+        assert.equal(await reopened.getByRole("button", { name: "Send message", exact: true }).isEnabled(), true);
+      }
+      assert.equal(await draft.inputValue(), "Keep my draft for the selected model");
+      assert.equal(calls.filter(call => call.command === "provider_auth" && call.body.operation === "catalog").length, 2,
+        "one catalog read per launch; picker and validation join the startup read");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  },
+);
 
 test("Feedback defaults off and is staged until saved, then survives reopening and reload", { timeout: 30_000 }, async () => {
   let saved = { ...config };
@@ -2150,6 +2236,48 @@ test("new conversation entrances do not translate inside the scroll viewport", {
   } finally { await context.close(); }
 });
 
+test("home and workbench sends show the bubble without a flight overlay", { timeout: 30_000 }, async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const first = Array.from({ length: 14 }, (_, i) => `First turn, line ${i + 1}`).join("\n");
+  const done = { ...fast, runId: "fresh", planType: "serial", approved: true,
+    graph: { originalGoal: first, nodes: [{ id: "task", task: first }], edges: [] },
+    nodes: { task: { status: "completed", revision: 1 } } };
+  const { context, page } = await app(async (route, command) => {
+    if (command === "plan_goal_stream") {
+      await gate;
+      await route.fulfill({ contentType: "text/event-stream", body: `event: run_started\ndata: {"runId":"fresh"}\n\nevent: complete\ndata: ${JSON.stringify({ snapshot: done })}\n\n` });
+    } else if (command === "control" || command === "history") await route.fulfill({ json: { result: done } });
+    else return false;
+    return true;
+  }, undefined, undefined, false, "no-preference");
+  try {
+    await page.locator(".prompt-box-mode-btn").filter({ hasText: "Direct" }).click();
+    await page.evaluate(() => {
+      window.sawFlight = false;
+      new MutationObserver(records => {
+        if (records.some(record => [...record.addedNodes].some(node => node instanceof Element && node.matches(".user-turn-flight")))) {
+          window.sawFlight = true;
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    const send = async (selector, text) => {
+      const input = page.locator(selector);
+      await input.fill(text);
+      await input.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await input.press("Enter");
+      await page.locator(".conversation-ready .chat-bubble-user").filter({ hasText: text }).waitFor();
+    };
+    await send(".landing-screen textarea", first);
+    const workbench = await page.locator(".workbench").elementHandle();
+    release();
+    await page.locator('[data-run-id="fresh"]').waitFor();
+    await send(".pane-bottom-chat textarea", "Next turn");
+    assert.ok(await workbench.evaluate(el => el.isConnected), "a follow-up must not remount the workbench");
+    assert.equal(await page.evaluate(() => window.sawFlight), false);
+  } finally { release(); await context.close(); }
+});
+
 test("synchronous preflight rejection on landing keeps the composer draft and avoids workbench flash", { timeout: 30_000 }, async () => {
   const { context, page, errors, calls } = await app(async (route, command) => {
     if (command === "bootstrap") {
@@ -2157,7 +2285,7 @@ test("synchronous preflight rejection on landing keeps the composer draft and av
       return true;
     }
     return false;
-  });
+  }, undefined, undefined, false, "no-preference");
   try {
     await page.locator('[data-run-id="fast"]').waitFor();
     const composer = page.locator(".landing-screen textarea");

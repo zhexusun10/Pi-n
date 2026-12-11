@@ -12,7 +12,19 @@
   z-index: 99999;
 }
 
-/* Loading the on-demand workbench must not move or hide the home composer. */
+/* Keep the loading indicator centered in the former banner's position. */
+.workbench-module-loading {
+  display: flex;
+  padding-block: 11px;
+  color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench-module-loading .spin {
+    animation: none;
+  }
+}
+
 .workbench-module-status {
   display: flex;
   align-items: center;

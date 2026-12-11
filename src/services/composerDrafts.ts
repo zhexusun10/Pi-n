@@ -3,6 +3,8 @@ import { createUuid } from "../lib/uuid";
 import { unregisterImageBlobUrl } from "./originalImagePreview";
 
 export interface RecalledMessage { text: string; images?: ImageAttachment[] }
+export type QueuedMessageAction = "send" | "withdraw";
+export interface QueuedMessageSelection { id: string; action: QueuedMessageAction }
 export interface ComposerDraftAttachment {
   file: File;
   imagePreview: string | null;
@@ -12,7 +14,7 @@ export interface ComposerDraftAttachment {
   uploadedPath?: string;
   uploadedContext?: { repository?: string; runId?: string; node?: string };
 }
-interface RecallState { revision: number; images: ImageAttachment[]; pending: boolean }
+interface RecallState { revision: number; images: ImageAttachment[]; pending: boolean; pendingAction?: QueuedMessageAction }
 const EMPTY: RecallState = { revision: 0, images: [], pending: false };
 const EMPTY_ATTACHMENTS: readonly ComposerDraftAttachment[] = [];
 
@@ -133,23 +135,31 @@ export class ComposerDrafts extends Map<string, string> {
     this.notify();
   }
   withdraw(key: string, work: (requestId: string) => Promise<RecalledMessage[]>): Promise<void> {
-    const request = this.requests.get(key) ?? { id: createUuid() };
+    return this.queueAction(key, work);
+  }
+  queueAction(key: string, work: (requestId: string) => Promise<RecalledMessage[]>, selected?: QueuedMessageSelection): Promise<void> {
+    const action = selected?.action ?? "withdraw";
+    const scope = JSON.stringify([key, action, selected?.id]);
+    const request = this.requests.get(scope) ?? { id: createUuid() };
     if (request.promise) return request.promise;
-    this.requests.set(key, request);
+    if (this.recall(key).pending) return Promise.resolve();
+    this.requests.set(scope, request);
+    const done = { pending: false, pendingAction: undefined };
     request.promise = Promise.resolve().then(() => work(request.id)).then(messages => {
-      this.requests.delete(key);
+      this.requests.delete(scope);
       const current = this.recall(key);
-      if (!messages.length) { this.update(key, { pending: false }); return; }
+      if (action === "send" || !messages.length) { this.update(key, done); return; }
       const text = messages.map(message => message.text).filter(Boolean).join("\n\n");
       this.set(key, [this.get(key) ?? "", text].filter(Boolean).join("\n\n"));
-      this.update(key, { revision: current.revision + 1, pending: false,
+      this.update(key, { ...done, revision: current.revision + 1,
         images: [...current.images, ...messages.flatMap(message => message.images ?? [])] });
     }, error => {
-      request.promise = undefined;
-      this.update(key, { pending: false });
+      if (action === "send") this.requests.delete(scope);
+      else request.promise = undefined;
+      this.update(key, done);
       throw error;
     });
-    this.update(key, { pending: true });
+    this.update(key, { pending: true, pendingAction: action });
     return request.promise;
   }
 }

@@ -67,10 +67,9 @@ static int32_t map_authorization_status(UNAuthorizationStatus status) {
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
     (void)center;
-    // The Rust command already suppresses notifications when the main window is
-    // visible and focused. Allow banners even while Pi^n remains the active
-    // app (for example after hiding the main window on close), and respect the
-    // per-notification sound preference.
+    // Rust decides which completions can notify. Present the ones it sends
+    // even while Pi^n is active (e.g. a task finished in another workspace),
+    // and respect the per-notification sound preference.
     UNNotificationPresentationOptions options =
         UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList;
     if (notification.request.content.sound != nil) {
