@@ -1463,3 +1463,20 @@
   }
 }
 
+
+.project-mcp-settings { margin-top: 18px; }
+.project-mcp-settings .settings-card-title { justify-content: space-between; }
+.project-mcp-settings h5 { margin: 0; }
+.project-mcp-servers { list-style: none; padding: 0; margin: 0; }
+.project-mcp-servers li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 14px;
+  font-size: 12px;
+}
+.project-mcp-servers li + li { border-top: 1px solid var(--border-subtle); }
+.project-mcp-servers strong, .project-mcp-servers small { display: block; overflow-wrap: anywhere; }
+.project-mcp-servers small { color: var(--text-secondary); margin-top: 3px; }
+.project-mcp-servers li > span:last-child { flex-shrink: 0; }

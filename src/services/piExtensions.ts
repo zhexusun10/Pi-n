@@ -3,6 +3,13 @@ import { createUuid } from '../lib/uuid';
 
 export const MCP_AUTO_CODEMODE_ID = 'pi-n:mcp-auto-codemode';
 
+export const COMPACT_BASH_OUTPUT_ID = 'pi-n:compact-bash-output';
+
+export interface ProjectMcpCatalog {
+  servers: Array<{ name: string; enabled: boolean; sources: Array<'global' | 'dedicated' | 'project'> }>;
+  errorCount: number;
+}
+
 export interface PiExtension {
   id: string;
   name: string;
@@ -20,6 +27,7 @@ export interface ExtensionCatalog {
   globalDirectory: string;
   extensions: PiExtension[];
   mcpAutoCodemode?: boolean;
+  compactBashOutput?: boolean;
   webSearch?: WebSearchExtensionStatus;
 }
 function call(operation: string, fields: Record<string, unknown> = {}, options: ApiRequestOptions<ExtensionCatalog> = {}) {
@@ -66,7 +74,9 @@ const remember = (catalog: ExtensionCatalog, settled?: SelectionChange) => {
   cachedCatalog = catalog;
   const changes = new Map(settings.changes);
   for (const [id, change] of changes) {
-    const enabled = id === MCP_AUTO_CODEMODE_ID ? catalog.mcpAutoCodemode : catalog.extensions.find(row => row.id === id)?.enabled;
+    const enabled = id === MCP_AUTO_CODEMODE_ID ? catalog.mcpAutoCodemode
+      : id === COMPACT_BASH_OUTPUT_ID ? catalog.compactBashOutput
+      : catalog.extensions.find(row => row.id === id)?.enabled;
     if (change === settled || (change.error && (enabled === undefined || enabled === change.enabled))) changes.delete(id);
   }
   publish(changes);
@@ -80,6 +90,9 @@ const remember = (catalog: ExtensionCatalog, settled?: SelectionChange) => {
 };
 
 export const piExtensions = {
+  projectMcpCatalog: (repository: string, signal: AbortSignal) => jsonRequest<ProjectMcpCatalog>('pi_extensions', {
+    version: 1, operation: 'mcp_catalog', repository,
+  }, { signal, timeoutMs: 15_000 }),
   getCachedCatalog: () => cachedCatalog,
   getSettingsSnapshot: () => settings,
   subscribeSettings: (listener: () => void) => {

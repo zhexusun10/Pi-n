@@ -505,7 +505,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
             </section>
 
             <ExtensionSettings disabled={saving} />
-            <DirectSettings disabled={saving} />
+            <DirectSettings disabled={saving} repository={config.repository} />
 
             <section className="settings-card" aria-labelledby="execution-planning-settings-title">
               <div className="settings-card-title">

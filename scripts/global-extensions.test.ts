@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, continuityId, simpleTimeoutId, simpleTimeoutName, extensionCatalog, executionResources, setExtensionEnabled, mcpAutoCodemodeId, trimId, webSearchId, webSearchExtension, workspacePolicyName } from '../engine/global-extensions.ts';
 import workspacePolicy from '../engine/prompt-extension.ts';
-import { loadPiNMcpConfig } from '../engine/mcp-config.ts';
+import { loadPiNMcpConfig, projectMcpCatalog } from '../engine/mcp-config.ts';
 import { DefaultPackageManager, loadMcpConfig } from '../engine/pi-compat.ts';
 import { buildSystemPromptState, normalizeBuildSystemPromptOptions, diffSystemPromptSections } from '../pi/packages/coding-agent/src/core/system-prompt.ts';
 
@@ -692,6 +692,27 @@ test('Pi 1.0.1 project MCP overrides apply to external globals without moving cr
     assert.equal(readFileSync(globalFile, 'utf8'), JSON.stringify(globalConfig));
     assert.equal(readFileSync(projectFile, 'utf8'), JSON.stringify(projectConfig));
     assert.equal(existsSync(join(f.own, 'mcp.json')), false, 'global credentials must not be copied into Pi^n config');
+  } finally { f.close(); }
+});
+
+test('project MCP catalog reports effective scopes and enabled state without connection settings', () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.workspace, '.pi'));
+    writeFileSync(join(f.global, 'mcp.json'), JSON.stringify({ mcpServers: {
+      docs: { command: 'never-launch' }, private: { url: 'https://example.com', headers: { Authorization: 'private' } },
+    } }));
+    writeFileSync(join(f.own, 'mcp.json'), JSON.stringify({ mcpServers: { docs: { command: 'local' } } }));
+    writeFileSync(join(f.workspace, '.pi/mcp.json'), JSON.stringify({ mcpServers: {
+      docs: { enabled: false }, local: { command: 'project' }, invalid: { enabled: false },
+    } }));
+    assert.deepEqual(projectMcpCatalog(f.global, f.own, f.workspace), { errorCount: 1, servers: [
+      { name: 'docs', enabled: false, sources: ['global', 'dedicated', 'project'] },
+      { name: 'local', enabled: true, sources: ['project'] },
+      { name: 'private', enabled: true, sources: ['global'] },
+    ] });
+    assert.deepEqual(projectMcpCatalog(f.global, f.own, f.base).servers[0],
+      { name: 'docs', enabled: true, sources: ['global', 'dedicated'] });
   } finally { f.close(); }
 });
 

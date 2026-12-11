@@ -5,6 +5,8 @@ import { enableCompileCache, flushCompileCache, registerHooks } from "node:modul
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { extname, join, resolve, sep } from "node:path";
+import { resolveAgentDir } from "../engine/agent-dir.mjs";
+import { compactBashOutputEnabled, readExtensionPreferences } from "../engine/extension-preferences.mjs";
 import { toolchainEnv } from "./cargo.mjs";
 import { BUNDLED_PI_MANIFEST_FILE, corePackages, installPiDependencies, verifyPiDependencies } from "./pi-dependencies.mjs";
 import { regenerateModelDataManifest } from "./model-data-manifest.mjs";
@@ -245,6 +247,7 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
       if (url !== activeResolverState?.limitedTruncateUrl) return loaded;
+      if (!compactBashOutputEnabled(readExtensionPreferences(resolveAgentDir()))) return loaded;
       // Only Bash uses this adapted module. Read follows the upstream default.
       // On Pi upgrades, verify Bash truncates above 20 KiB and that its spill
       // file contains the complete output (covered by pi-baseline.test.mjs).

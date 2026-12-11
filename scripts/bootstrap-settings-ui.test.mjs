@@ -123,13 +123,22 @@ const recoveryBootstrap = snapshot => ({ ...bootstrap, snapshot: empty, runs: [s
 
 test("Direct navigation opens the persisted MCP Code Mode switch", async () => {
   let enabled = true;
+  let compact = true;
   const { context, page } = await app(async (route, command, body) => {
     if (command !== "pi_extensions") return false;
-    if (body.operation === "set_enabled") {
+    if (body.operation === "mcp_catalog") {
+      assert.equal(body.repository, repository);
+      await route.fulfill({ json: { result: { errorCount: 0, servers: [
+        { name: "docs", enabled: false, sources: ["global", "project"] },
+      ] } } });
+      return true;
+    }
+    if (body.operation === "set_enabled" && body.id === "pi-n:compact-bash-output") compact = body.enabled;
+    else if (body.operation === "set_enabled") {
       assert.equal(body.id, "pi-n:mcp-auto-codemode");
       enabled = body.enabled;
     }
-    await route.fulfill({ json: { result: { extensions: [], mcpAutoCodemode: enabled } } });
+    await route.fulfill({ json: { result: { extensions: [], mcpAutoCodemode: enabled, compactBashOutput: compact } } });
     return true;
   });
   try {
@@ -138,12 +147,21 @@ test("Direct navigation opens the persisted MCP Code Mode switch", async () => {
     const toggle = page.getByRole("region", { name: "Direct mode settings" })
       .getByRole("checkbox", { name: /Automatically enable Code Mode for MCP/ });
     assert.ok(await toggle.isChecked());
+    const row = page.locator(".project-mcp-servers li").filter({ hasText: "docs" });
+    await row.waitFor();
+    assert.match(await row.innerText(), /Global Pi → Project/);
+    assert.match(await row.innerText(), /Disabled/);
+    const bash = page.getByRole("checkbox", { name: /Limit Bash output to 20 KiB/ });
+    assert.ok(await bash.isChecked());
+    await bash.uncheck();
+    await until(() => !compact && bash.isEnabled());
     await toggle.uncheck();
     await until(() => !enabled && toggle.isEnabled());
     await page.locator(".settings-modal").getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await openSettings(page);
     assert.equal(await toggle.isChecked(), false);
+    assert.equal(await bash.isChecked(), false);
   } finally { await context.close(); }
 });
 

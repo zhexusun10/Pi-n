@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Disabled the standalone `grep`, `find`, and `ls` tools across Pi^n sessions. Agents can still run shell commands via Bash.
 
-- Reduced the default text output limit for `bash` from 50 KiB to 20 KiB. Bash saves the full output to a temporary file after truncation. The `read` tool follows Pi’s upstream default.
+- Direct settings lists configured MCP servers for the selected project, including their sources, overrides and enabled state.
+- Direct settings now includes a default-on 20 KiB Bash output budget to keep long logs from filling model context. Turn it off to use Pi’s default. Bash saves the full output to a temporary file after truncation. The `read` tool follows Pi’s upstream default.
 
 ## [2.3.0] - 2026-12-11
 

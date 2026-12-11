@@ -59,9 +59,15 @@ function fixture(t) {
 }
 
 test('Pi runtime uses the upstream read limit and caps Bash at 20 KiB', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-tool-output-'));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  });
   installPiRuntimeResolver();
   const { createReadTool, createBashTool } = await import('../pi/packages/coding-agent/src/core/tools/index.ts');
-  const dir = mkdtempSync(join(tmpdir(), 'pi-n-tool-output-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const read = createReadTool(dir);
   const path = join(dir, 'sample.txt');
@@ -94,6 +100,31 @@ test('Pi runtime uses the upstream read limit and caps Bash at 20 KiB', async t 
   assert.equal(truncation.maxBytes, 20 * 1024);
   assert.equal(truncation.truncatedBy, 'bytes');
   assert.equal(readFileSync(fullOutputPath, 'utf8'), bashOutput);
+});
+
+test('turning off the compact Bash budget restores the upstream limit in the next process', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-n-bash-preference-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env, PI_CODING_AGENT_DIR: dir, PI_N_GLOBAL_PI_AGENT_DIR: dir };
+  const reply = execFileSync(process.execPath, ['engine/extensions-host.ts'], {
+    cwd: realRoot, env, encoding: 'utf8', input: JSON.stringify({
+      version: 1, operation: 'set_enabled', id: 'pi-n:compact-bash-output', enabled: false,
+    }),
+  });
+  assert.equal(JSON.parse(reply).result.compactBashOutput, false);
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { installPiRuntimeResolver } from './scripts/pi-baseline.mjs';
+    installPiRuntimeResolver();
+    const { DEFAULT_MAX_BYTES } = await import('./pi/packages/coding-agent/src/core/tools/truncate.ts');
+    const { createBashTool } = await import('./pi/packages/coding-agent/src/core/tools/index.ts');
+    const text = 'a'.repeat(DEFAULT_MAX_BYTES);
+    const tool = createBashTool(process.cwd(), { operations: {
+      async exec(_cmd, _cwd, { onData }) { onData(Buffer.from(text)); return { exitCode: 0 }; }
+    } });
+    const result = await tool.execute('boundary', { command: 'fixture' });
+    assert.equal(result.content[0].text, text);
+  `], { cwd: realRoot, env });
 });
 
 test('Pi verification accepts the pinned clean checkout and ignored artifacts', t => {

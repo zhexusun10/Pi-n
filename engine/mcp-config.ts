@@ -9,14 +9,17 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 export function loadPiNMcpConfig(options: {
   globalDir: string; agentDir: string; cwd: string; projectTrusted: boolean; mcpAutoCodemode?: boolean;
-}): LoadedMcpConfig {
+}, onAccepted?: (entry: McpServerEntry) => void): LoadedMcpConfig {
   const servers = new Map<string, McpServerEntry>();
   const errors: string[] = [];
   let autoEnableCodemode: boolean | undefined;
   const add = (entry: McpServerEntry) => {
     const clash = [...servers.keys()].find(name => name !== entry.name && mcpNamespace(name) === mcpNamespace(entry.name));
     if (clash) errors.push(`${entry.source}: server "${entry.name}" conflicts with "${clash}"`);
-    else servers.set(entry.name, entry);
+    else {
+      servers.set(entry.name, entry);
+      onAccepted?.(entry);
+    }
   };
   const directories = samePath(options.globalDir, options.agentDir)
     ? [resolve(options.agentDir)]
@@ -73,5 +76,25 @@ export function loadPiNMcpConfig(options: {
     servers: [...servers.values()], errors,
     ...(autoEnableCodemode === undefined ? {} : { autoEnableCodemode }),
     ...(projectConfig ? { projectConfig } : {}),
+  };
+}
+
+// Preview the Direct session's configured servers without connecting to them.
+// Only names, contributing scopes, enablement and an error count cross the UI boundary.
+export function projectMcpCatalog(globalDir: string, agentDir: string, repository: string) {
+  type Scope = 'global' | 'dedicated' | 'project';
+  const sources = new Map<string, Scope[]>();
+  const config = loadPiNMcpConfig({ globalDir, agentDir, cwd: repository, projectTrusted: true }, entry => {
+    const scope = entry.override || entry.scope === 'project' ? 'project'
+      : samePath(entry.source, join(globalDir, 'mcp.json')) ? 'global' : 'dedicated';
+    const prior = sources.get(entry.name) ?? [];
+    if (!prior.includes(scope)) prior.push(scope);
+    sources.set(entry.name, prior);
+  });
+  return {
+    servers: config.servers.map(entry => ({
+      name: entry.name, enabled: entry.config.enabled !== false, sources: sources.get(entry.name)!,
+    })).sort((a, b) => a.name.localeCompare(b.name)),
+    errorCount: config.errors.length,
   };
 }

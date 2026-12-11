@@ -80,11 +80,19 @@ fn discovery_command(root: &Path, agent_dir: &Path) -> Result<Command, String> {
 
 pub fn request(body: Value) -> Result<Value, String> {
     if body["version"] != 1
-        || !matches!(body["operation"].as_str(), Some("catalog" | "set_enabled"))
+        || !matches!(
+            body["operation"].as_str(),
+            Some("catalog" | "mcp_catalog" | "set_enabled")
+        )
     {
         return Err("Invalid Pi extension operation".into());
     }
-    let is_catalog = body["operation"].as_str() == Some("catalog");
+    let operation = body["operation"].as_str();
+    if operation == Some("mcp_catalog") {
+        let repository = body["repository"].as_str().ok_or("Missing project path")?;
+        crate::workspace::validate_binding(Path::new(repository))?;
+    }
+    let is_catalog = operation == Some("catalog");
     let encoded = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
     if encoded.len() > 128 * 1024 {
         return Err("Pi extension request too large".into());
@@ -103,8 +111,10 @@ pub fn request(body: Value) -> Result<Value, String> {
                 }
             }
         }
-    } else if let Ok(mut cache) = CATALOG_CACHE.get_or_init(|| Mutex::new(None)).lock() {
-        *cache = None;
+    } else if operation == Some("set_enabled") {
+        if let Ok(mut cache) = CATALOG_CACHE.get_or_init(|| Mutex::new(None)).lock() {
+            *cache = None;
+        }
     }
     let root = crate::native::installation_root();
     let mut command = discovery_command(&root, &agent_dir)?;
@@ -116,10 +126,7 @@ pub fn request(body: Value) -> Result<Value, String> {
         let _ = child.kill();
         let _ = child.wait();
     })?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or("Pi extension input unavailable")?;
+    let mut stdin = child.stdin.take().ok_or("Pi extension input unavailable")?;
     // Write stdin on a helper thread concurrently with `wait_with_output()` so
     // a 128 KiB request cannot deadlock if the child fills stdout/stderr first.
     let (write_tx, write_rx) = mpsc::sync_channel(1);
