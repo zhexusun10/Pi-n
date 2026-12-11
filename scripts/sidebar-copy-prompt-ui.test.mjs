@@ -2166,3 +2166,59 @@ test("workspace and conversation cards can be reordered by dragging without acci
     await context.close();
   }
 });
+
+test("ambienthook runs appear below pinned conversations exactly once", async () => {
+  const { page, context } = await openApp(async (route, command) => {
+    if (command === "bootstrap") {
+      const conversations = ["a", "b"].map(runId => ({ runId, repository, title: runId, phase: "completed", planType: "serial" }));
+      await route.fulfill({ json: { result: { config, snapshot: empty, runs: ["a", "b"], conversations,
+        dataPath: "/mock", repositoryInfo: null, supportsAmbientHooks: true } } });
+      return true;
+    }
+    if (command === "ambient_hook_runs") {
+      await route.fulfill({ json: { result: [{ runId: "a", name: "Build" }, { runId: "new-hook", name: "Review" }] } });
+      return true;
+    }
+    return false;
+  });
+  try {
+    await page.getByRole("heading", { name: "Hook", exact: true }).waitFor();
+    await page.locator('.run-item[data-run-id="a"]').click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).click();
+    await page.getByRole("heading", { name: "Pinned", exact: true }).waitFor();
+    assert.deepEqual((await page.locator(".run-group-heading").allTextContents()).slice(0, 2), ["Pinned", "Hook"]);
+    assert.deepEqual(await page.locator(".runs-list .run-item").evaluateAll(items => items.map(item => item.dataset.runId)), ["a", "new-hook", "b"]);
+  } finally { await context.close(); }
+});
+
+test("ambienthook authored in an existing Direct conversation stays in that conversation", async () => {
+  const existing = { ...snapshot("b", "Existing Direct conversation"), approved: true,
+    graph: { originalGoal: "Existing Direct conversation", nodes: [{ id: "task", task: "Existing task" }], edges: [] },
+    nodes: { task: { status: "completed", revision: 1, head: "h1", instruction: "", error: null } } };
+  const { context, page, calls } = await openApp(async (route, command, body) => {
+    let result;
+    if (["history", "load_run", "snapshot", "control"].includes(command) && body.runId === "b") result = existing;
+    else if (command === "ambient_hook_context") result = {
+      prepareUrl: "http://127.0.0.1:1421/api/prepare_ambient_hook", contextId: "context",
+      portFile: "/data/port", projects: ["Other"],
+    };
+    else return false;
+    await route.fulfill({ json: { result } });
+    return true;
+  });
+  try {
+    await page.locator('.run-item[data-run-id="b"]').click();
+    const input = page.locator(".conversation-pane textarea").first();
+    await input.fill("/ambient hook For project Other. Use a managed listener and call scripts/process.py.");
+    await input.press("Escape");
+    const request = page.waitForRequest(req => req.url().endsWith("/api/control") && req.postDataJSON().action === "intervene");
+    await input.press("Enter");
+    const body = (await request).postDataJSON();
+    assert.equal(body.runId, "b");
+    assert.equal(body.node, "task");
+    assert.match(body.instruction, /Use a managed listener and call scripts\/process.py/);
+    assert.match(body.instruction, /For project Other/);
+    assert.ok(!body.instruction.includes(repository));
+    assert.equal(calls.some(call => call.command === "plan_goal_stream"), false);
+  } finally { await context.close(); }
+});

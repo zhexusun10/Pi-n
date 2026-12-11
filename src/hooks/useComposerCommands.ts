@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ambientHookTemplate, hookAuthoringPrompt } from "../services/ambientHook";
 import { t } from "../i18n";
 import { availableCatalogModels, roleModelConfig, normalizeModelThinkingLevels, updateRoleModelConfig } from "../modelConfig";
 import type { ThinkingLevel } from "../types";
@@ -87,6 +88,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   const argument = text.match(/^\/(model|thinking)\s+([^\n]*)$/);
   const loginQuery = text.match(/^\/pi-better-web-search[^\S\n]+([^\n]*)$/)?.[1].trim();
   const hasWebSearch = commands?.commands.some(command => command.name === WEB_SEARCH_COMMAND && command.source === "extension");
+  const completeAmbientHook = /^\/ambient[ \t]+(?:h|ho|hoo|hook)?$/.test(text);
   const completeWebSearchLogin = Boolean(hasWebSearch && loginQuery !== undefined
     && loginQuery !== "login" && "login".startsWith(loginQuery.toLowerCase()));
   const model = catalog?.models.find(item => `${item.provider}/${item.id}` === settings.model);
@@ -181,6 +183,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       title: `/${loginName}`, subtitle: t("配置网页搜索 API 密钥"), value: `/${loginName}`, score,
     });
     if (completeWebSearchLogin) return [loginSuggestion(1)];
+    if (completeAmbientHook) return [{ title: "/ambient hook", subtitle: t("编写项目事件 Hook"), value: ambientHookTemplate(), score: 1 }];
 
     const query = text.match(/^\/([^\s/]*)$/)?.[1].toLowerCase();
     if (query === undefined) return [];
@@ -188,12 +191,12 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       .filter(command => !modelNode || command.name !== "name")
       .map(command => ({
         title: `/${command.name}`, subtitle: t(command.description ?? "Pi command"),
-        value: `/${command.name} `, score: scoreMatch(command.name, query),
+        value: command.name === "ambienthook" ? ambientHookTemplate() : `/${command.name} `, score: scoreMatch(command.name, query),
       }));
     if (hasWebSearch) matched.push(loginSuggestion(scoreMatch(loginName, query)));
     if (query) matched.sort((a, b) => b.score - a.score || a.title.length - b.title.length);
     return matched.filter(item => item.score > 0);
-  }, [text, catalog, commands, settings.model, settings.thinkingLevel, modelNode, hasWebSearch, completeWebSearchLogin]);
+  }, [text, catalog, commands, settings.model, settings.thinkingLevel, modelNode, hasWebSearch, completeWebSearchLogin, completeAmbientHook]);
 
   const respond = async (id: string, response: Record<string, unknown>) => {
     const session = active.current;
@@ -219,6 +222,19 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     if (blockedCommands.has(command.name.toLowerCase())) {
       if (command.args) return "prompt";
       throw new Error(t("此指令由 Pi^n 管理，不支持在输入框中执行。"));
+    }
+    if (command.name === "ambienthook") {
+      ensureNoAttachment();
+      if (!command.args) {
+        setText(ambientHookTemplate());
+        return "menu";
+      }
+      if (!commandRepository || !context?.authorHook) throw new Error(t("请先在左侧工作区选择工作文件夹"));
+      const authoring = await runtimeService.ambientHookContext(commandRepository, context.projects ?? []);
+      if (!isCurrent()) return "menu";
+      const prompt = hookAuthoringPrompt(command.args, authoring, runId?.startsWith("pending-") ? undefined : runId);
+      const accepted = await context.authorHook(prompt, text, runId);
+      return accepted && isCurrent() ? "handled" : "menu";
     }
     if (command.name === "scoped-models") {
       ensureNoAttachment();
@@ -392,7 +408,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       if (active.current === session) { active.current = null; setUI([]); }
     }
   };
-  return { suggestions, argumentMode: !!argument || completeWebSearchLogin, execute, ui: ui[0], respond, notice,
+  return { suggestions, argumentMode: !!argument || completeWebSearchLogin || completeAmbientHook, execute, ui: ui[0], respond, notice,
     commandsLoading: commandCatalog.key === catalogKey && commandCatalog.loading,
     commandsError: commandCatalog.key === catalogKey ? commandCatalog.error : '',
     refreshCommands: () => setRefreshRevision(value => value + 1),

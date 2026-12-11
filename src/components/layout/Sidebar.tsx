@@ -472,6 +472,7 @@ interface SidebarProps {
   openedProjectSeq?: number;
   runs: string[];
   archivedRunIds?: ReadonlySet<string>;
+  hookRuns?: ReadonlySet<string>;
   pinnedRuns?: Readonly<Record<string, PinDotColor>>;
   currentRunId: string;
   runIndicators: Record<string, RunIndicator>;
@@ -548,6 +549,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   openedProjectSeq = 0,
   runs,
   archivedRunIds,
+  hookRuns,
   pinnedRuns = {},
   currentRunId,
   runIndicators,
@@ -619,12 +621,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const runGroups = React.useMemo(() => {
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
-    const buckets: Record<string, string[]> = { "置顶": [], "今天": [], "昨天": [], "更早": [] };
+    const buckets: Record<string, string[]> = { "置顶": [], Hook: [], "今天": [], "昨天": [], "更早": [] };
     for (const id of runs) {
       if (Boolean(archivedRunIds?.has(id)) !== showArchivedRuns) continue;
       const key = runCardKeys[id] ?? id;
       const updated = runUpdatedAt[id] ?? (key.startsWith("pending-") ? Number(key.slice(8)) : 0);
       const label = !showArchivedRuns && pinnedRuns[id] ? "置顶"
+        : !showArchivedRuns && hookRuns?.has(id) ? "Hook"
         : updated >= today ? "今天" : updated >= yesterday.getTime() ? "昨天" : "更早";
       buckets[label].push(id);
     }
@@ -634,7 +637,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       start += ids.length;
       return group;
     });
-  }, [runs, archivedRunIds, showArchivedRuns, pinnedRuns, runCardKeys, runUpdatedAt, today]);
+  }, [runs, archivedRunIds, showArchivedRuns, hookRuns, pinnedRuns, runCardKeys, runUpdatedAt, today]);
   const visibleRuns = React.useMemo(() => runGroups.flatMap(group => group.ids), [runGroups]);
 
   const [selection, setSelection] = useState<Set<string> | null>(null);

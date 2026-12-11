@@ -145,6 +145,10 @@ pub(super) fn notify_planning_output(run_id: &str, planning_id: &str) {
     });
 }
 
+pub(super) fn notify_hook_runs_changed() {
+    broadcast_sse_bytes(b"event: hook_runs_changed\ndata: {}\n\n");
+}
+
 fn broadcast_sse_bytes(bytes: &[u8]) {
     let Ok(mut subscribers) = sse_subscribers().lock() else {
         return;

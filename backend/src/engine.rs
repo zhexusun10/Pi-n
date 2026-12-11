@@ -1086,11 +1086,15 @@ fn run_pi_with_timeout(
             let store = needs_store
                 .then(|| crate::store::Store::open_reader(&db))
                 .transpose()?;
-            crate::attachment_inputs::read_only_directories_for_run(
+            let mut dirs = crate::attachment_inputs::read_only_directories_for_run(
                 &data_root,
                 run_id,
                 store.as_ref(),
-            )?
+            )?;
+            dirs.extend(crate::server::ambient_hooks::run_script_directories(
+                &data_root, run_id, &config.repository,
+            )?);
+            dirs
         } else {
             Vec::new()
         }

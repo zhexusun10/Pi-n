@@ -1,5 +1,7 @@
 // Keys retain the existing Chinese UI copy so the Chinese version stays unchanged.
 export const en: Record<string, string> = {
+  "Direct 会话正在启动，请稍后再提交 Hook。": "The Direct conversation is starting. Submit the hook when it is ready.",
+  "编写项目事件 Hook": "Author a project event hook",
   "选择对话": "Select conversations",
   "已选 {0} 项": "Selected: {0}",
   "确定删除选中的 {0} 个对话？": "Delete selected conversations ({0})?",

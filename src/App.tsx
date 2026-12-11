@@ -24,7 +24,7 @@ import {
   subscribeDesktopBackendState,
 } from "./services/apiBase";
 import { DesktopTitlebar, useDesktopTitlebar } from "./components/layout/DesktopTitlebar";
-import { enableRuntimeEvents } from "./services/runtimeEvents";
+import { enableRuntimeEvents, subscribeHookRunChanges, subscribeRuntimeEventsStatus } from "./services/runtimeEvents";
 import { invalidateTranscriptCaches } from "./services/transcriptCache";
 import { prefetchFileChangeSummary } from "./services/fileChanges";
 import { unregisterImageBlobUrl } from "./services/originalImagePreview";
@@ -269,6 +269,32 @@ export default function App() {
   const [runModes, setRunModes] = useState<Record<string, PlanMode>>({});
   const { workspaceRuns, setWorkspaceRuns, workspaceRunOrderRef, syncWorkspaceRunOrder, recordRunToWorkspace, promoteRun } =
     useWorkspaceRunIndex(pinnedRunsRef, snapshots.isDeleted);
+  const [supportsAmbientHooks, setSupportsAmbientHooks] = useState(false);
+  const [hookRuns, setHookRuns] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const repository = config.repository;
+    setHookRuns(new Set());
+    if (!repository || !isInitialViewReady || !supportsAmbientHooks) return;
+    let generation = 0;
+    const refresh = async () => {
+      const ticket = ++generation;
+      try {
+        const entries = await runtimeService.ambientHookRuns(repository);
+        if (ticket !== generation) return;
+        setHookRuns(new Set(entries.map(entry => entry.runId)));
+        for (const { runId } of entries) recordRunToWorkspace(runId, repository);
+        setRunLabels(previous => {
+          const missing = entries.filter(entry => !previous[entry.runId]);
+          return missing.length ? { ...previous, ...Object.fromEntries(missing.map(entry => [entry.runId, entry.name])) } : previous;
+        });
+      } catch { /* Reconcile on reconnect or when the workspace regains focus. */ }
+    };
+    void refresh();
+    const unsubscribe = subscribeHookRunChanges(refresh);
+    const stopStatus = subscribeRuntimeEventsStatus(status => { if (status.connected) void refresh(); });
+    window.addEventListener("focus", refresh);
+    return () => { generation++; unsubscribe(); stopStatus(); window.removeEventListener("focus", refresh); };
+  }, [config.repository, isInitialViewReady, recordRunToWorkspace, supportsAmbientHooks]);
   const noteRunMessage = useCallback((id: string, repository: string, promote = true) => {
     if (!id || id.startsWith("pending-") || snapshots.isDeleted(id)) return;
     const timestamp = Date.now();
@@ -911,6 +937,7 @@ export default function App() {
       writeStorageString(STORAGE_KEYS.dataPath, cleanDataPath);
     }
     if (!planningRecovery.current(scope)) return;
+    setSupportsAmbientHooks(data.supportsAmbientHooks === true);
     if (data.envOverrides) setEnvOverrides(data.envOverrides);
     if (data.hostPreflight !== undefined) setHostPreflight(data.hostPreflight ?? null);
 
@@ -2077,7 +2104,19 @@ export default function App() {
   const isWindowsDesktop = desktopTitlebar.platform === "windows";
 
   return (
-    <ComposerModels.Provider value={{ config, snapshot: state, envOverrides, ready: isBootstrapReady, save: saveComposerModels, rename: renameComposerConversation }}>
+    <ComposerModels.Provider value={{ config, projects, snapshot: state, envOverrides, ready: isBootstrapReady, save: saveComposerModels, rename: renameComposerConversation,
+      authorHook: (prompt, draft, sourceRunId) => {
+        const options = { rawText: draft, displayText: draft };
+        if (sourceRunId && sourceRunId !== state.runId) return false;
+        if (sourceRunId && (state.planType ?? routeType) === "serial") {
+          if (!state.graph.nodes.length || sourceRunId.startsWith("pending-")) {
+            setError(t("Direct 会话正在启动，请稍后再提交 Hook。"));
+            return false;
+          }
+          return handleSendMessage(prompt, options);
+        }
+        return startPlanGoal(prompt, options, "serial", undefined, true).accepted;
+      } }}>
     <WorkspaceTerminalContext.Provider value={workspaceTerminals.control}>
     <div className={`app-background-root ${showLandingView ? "landing-active" : ""}${desktopTitlebar.visible ? " has-desktop-titlebar" : ""}`}>
       {desktopTitlebar.visible && desktopTitlebar.platform && (
@@ -2109,6 +2148,7 @@ export default function App() {
             openedProjectSeq={openedProjectSeq}
             runs={runs}
             archivedRunIds={archivedRunIdSet}
+            hookRuns={hookRuns}
             pinnedRuns={pinnedRuns}
             runLabels={runLabels}
             runUpdatedAt={runUpdatedAt}

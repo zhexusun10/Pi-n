@@ -8,6 +8,8 @@ export const ComposerModels = createContext<{
   envOverrides: Record<string, string>;
   ready?: boolean;
   save: (scope: ComposerScope, settings: RoleModelConfig) => Promise<void>;
+  projects?: readonly { name: string; path: string }[];
+  authorHook?: (prompt: string, draft: string, sourceRunId?: string) => boolean | Promise<boolean>;
   rename?: (runId: string, title: string) => Promise<void>;
 } | null>(null);
 
@@ -19,10 +21,14 @@ export function parseSlashCommand(text: string): { name: string; args: string } 
   const match = text.trim().match(/^\/([^\s/]+)(?:\s+([\s\S]*))?$/);
   if (!match) return null;
   const args = (match[2] ?? "").trim();
+  if (match[1] === "ambient" && /^hook(?:\s|$)/.test(args)) {
+    return { name: "ambienthook", args: args.slice(4).trim() };
+  }
   if (match[1] === "scoped" && /^(model|models)$/.test(args)) return { name: "scoped-models", args: "" };
   return { name: match[1], args };
 }
 export const builtinCommands = [
+  { name: "ambienthook", description: "编写项目事件 Hook" },
   { name: "model", description: "选择当前会话 / 节点的模型" },
   { name: "thinking", description: "选择思考等级" },
   { name: "scoped-models", description: "全局管理可见模型" },

@@ -80,6 +80,7 @@ pub(super) fn static_asset_path(web_root: &std::path::Path, url: &str) -> Option
 fn status_reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        202 => "Accepted",
         204 => "No Content",
         400 => "Bad Request",
         403 => "Forbidden",
@@ -273,6 +274,10 @@ pub(super) fn handle_http_request_with_options(
         return;
     }
     let url = request.url().split('?').next().unwrap_or("/").to_string();
+    if let Some(path) = url.strip_prefix("/ambient/") {
+        ambient_hooks::handle(request, path, service, port);
+        return;
+    }
     if let Some(endpoint) = url.strip_prefix("/internal/planner/") {
         handle_planner_rpc_request(request, endpoint, req_origin.is_some());
         return;

@@ -1157,3 +1157,42 @@ test("inline composer model selector uses white rounded cards with a thinking-le
     await page.close();
   }
 });
+
+test("ambienthook fills an editable localized template and starts Direct authoring", async () => {
+  for (const [locale, field] of [["en-US", "Wake event:"], ["zh-CN", "唤醒条件："]]) {
+    const page = await browser.newPage({ locale });
+    try {
+      const prepared = [];
+      await page.route("**/api/*", async route => {
+        let result = [];
+        if (route.request().url().endsWith("/ambient_hook_context")) {
+          prepared.push(route.request().postDataJSON());
+          result = { prepareUrl: "http://127.0.0.1:1421/api/prepare_ambient_hook", contextId: "fixture-context", projects: ["Billing"], portFile: "/data/ambient-hook-port" };
+        }
+        await route.fulfill({ json: { result } });
+      });
+      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1`);
+      const input = page.locator("textarea").first();
+      await input.fill(locale === "zh-CN" ? "/ambient hook" : "/ambienthook");
+      await input.press("Tab");
+      await expect(input).toHaveValue(new RegExp(field));
+      const template = await input.inputValue();
+      assert.match(template, /hook\.json/);
+      assert.match(template, /\{\{hook.dir\}\}\/scripts\//);
+      const draft = template + "\nFor Billing. Include the failing test.";
+      await input.fill(draft);
+      await input.press("Enter");
+      await expect(page.locator("output")).toContainText("Include the failing test.");
+      const { calls } = JSON.parse(await page.locator("output").textContent());
+      assert.equal(calls[0].draft, draft);
+      assert.match(calls[0].author, /run-a/);
+      assert.match(calls[0].author, /api\/prepare_ambient_hook/);
+      assert.match(calls[0].author, /fixture-context/);
+      assert.doesNotMatch(calls[0].author, /\/private\/Billing|\/project/);
+      assert.match(calls[0].author, /PI_N_HOOK_URL/);
+      assert.equal(prepared.length, 1);
+      assert.equal(prepared[0].repository, "/project");
+      assert.deepEqual(prepared[0].projects, [{ name: "Billing", path: "/private/Billing" }]);
+    } finally { await page.close(); }
+  }
+});

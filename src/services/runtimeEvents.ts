@@ -36,6 +36,7 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let boundDocument: Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> | null = null;
 
 const planningListeners = new Set<(event: { runId: string; planningId: string }) => void>();
+const hookRunListeners = new Set<() => void>();
 const snapshotListeners = new Set<(event: SnapshotChangedEvent) => void>();
 const outputListeners = new Map<string, Set<(event: OutputAvailableEvent) => void>>();
 const settledOutputListeners = new Set<(event: OutputAvailableEvent) => void>();
@@ -77,7 +78,7 @@ function detachVisibilityListener(): void {
 }
 
 function hasSubscribers(): boolean {
-  return snapshotListeners.size > 0 || outputListeners.size > 0 || planningListeners.size > 0 || settledOutputListeners.size > 0;
+  return hookRunListeners.size > 0 || snapshotListeners.size > 0 || outputListeners.size > 0 || planningListeners.size > 0 || settledOutputListeners.size > 0;
 }
 
 function notifyStatus(status: RuntimeEventsStatus): void {
@@ -152,6 +153,7 @@ function openEventSource(url: string): void {
         scheduleRetry();
       }
     };
+    es.addEventListener("hook_runs_changed", () => dispatch(() => { for (const listener of hookRunListeners) listener(); }));
     es.addEventListener("snapshot_changed", (event: MessageEvent) => {
       try {
         const data = JSON.parse(String(event.data)) as SnapshotChangedEvent;
@@ -267,6 +269,15 @@ export function subscribeRuntimeEventsStatus(listener: (status: RuntimeEventsSta
   statusListeners.add(listener);
   return () => {
     statusListeners.delete(listener);
+  };
+}
+
+export function subscribeHookRunChanges(listener: () => void): () => void {
+  hookRunListeners.add(listener);
+  ensureConnection();
+  return () => {
+    hookRunListeners.delete(listener);
+    if (!hasSubscribers()) closeConnection();
   };
 }
 

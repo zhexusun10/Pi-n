@@ -105,6 +105,12 @@ async function requestBody<T>(command: string, body: Record<string, unknown>, si
 }
 
 export const runtimeService = {
+  ambientHookContext: (repository: string, projects: readonly { name: string; path: string }[]) =>
+    request<import("./ambientHook").HookAuthoringContext>("ambient_hook_context", {
+      repository, projects: projects.map(({ name, path }) => ({ name, path })),
+    }),
+  ambientHookRuns: (repository: string) =>
+    request<{ runId: string; name: string }[]>("ambient_hook_runs", { repository }),
   bootstrap: async () => {
     let retries = 3;
     while (retries > 0) {

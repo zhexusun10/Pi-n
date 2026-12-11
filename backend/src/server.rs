@@ -21,6 +21,7 @@ use std::{
 use uuid::Uuid;
 
 mod activity;
+pub(crate) mod ambient_hooks;
 #[cfg(test)]
 mod api_protocol_tests;
 mod api_transport;
@@ -453,6 +454,7 @@ fn materialize_job_source_in_batch(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
+    supports_ambient_hooks: bool,
     snapshot: serde_json::Value,
     config: Config,
     runs: Vec<String>,
@@ -714,6 +716,7 @@ fn bootstrap_projection(
     };
     let host_preflight = include_conversations.then(crate::native::host_preflight);
     Ok(Bootstrap {
+        supports_ambient_hooks: true,
         snapshot,
         config,
         runs,
@@ -1341,6 +1344,9 @@ pub fn dispatch(
             service,
         )?),
         "composer_models" => to_value(composer::models(&body, service)?),
+        "ambient_hook_context" => Ok(ambient_hooks::authoring_context(&body, service)?),
+        "prepare_ambient_hook" => Ok(ambient_hooks::prepare(&body, service)?),
+        "ambient_hook_runs" => Ok(ambient_hooks::runs(&body, service)?),
         "composer_rename" => to_value(composer::rename(&body, service)?),
         "composer_command" => to_value(composer::command(&body, service)?),
         "save_config" => to_value(save_config_projection(
@@ -1870,6 +1876,11 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
         Arc::new(Server::http(("127.0.0.1", requested_port)).map_err(|error| error.to_string())?);
     let bound_port = bound_server_port(&server)?;
     let _bound_port_guard = BoundPortGuard::set(bound_port);
+    if root.join("ambient-hooks.sqlite").is_file() {
+        if let Err(error) = ambient_hooks::restore(&root, bound_port) {
+            eprintln!("Cannot restore project Hooks: {error}");
+        }
+    }
     // Hold macOS sleep/screen-saver assertions only after this backend owns its
     // port, so a failed second launch cannot keep the host awake.
     crate::keep_awake::install();
@@ -1967,6 +1978,7 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
     drop(shutdown_tx);
     let shutdown_service = service.clone();
     let shutdown_server = server.clone();
+    let shutdown_root = root.clone();
     #[cfg(not(feature = "fixture"))]
     let warm_stop = cleanup_stopped.clone();
     let shutdown_handle = thread::Builder::new()
@@ -1982,6 +1994,7 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
                 // Terminate child processes FIRST so any thread holding a
                 // runtime lock while waiting on a subprocess unblocks promptly,
                 // and never block shutdown indefinitely on a wedged mutex.
+                ambient_hooks::shutdown(&shutdown_root);
                 crate::engine::terminate_all();
                 close_all_sse_subscribers();
                 terminal::shutdown();

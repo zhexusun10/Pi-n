@@ -1190,8 +1190,7 @@ pub fn execution_command(
 
 pub(crate) const PLANNER_WORKSPACE_TARGETS_DIR: &str = "workspace-targets";
 
-/// Only backend-owned attachment directories and the current Planner target
-/// directory can be read through the data-root mask.
+/// Validate the shape of scoped attachment, Hook script and Planner grants.
 pub(crate) fn validate_read_only_data_directory(root: &Path, path: &Path) -> Result<PathBuf, String> {
     let directory = crate::path_safety::real_child_path(root, path, false)?
         .ok_or("Read-only runtime directory is missing")?;
@@ -1209,9 +1208,12 @@ pub(crate) fn validate_read_only_data_directory(root: &Path, path: &Path) -> Res
                     .and_then(|name| name.to_str())
                     .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
         });
-    if !(is_attachment || is_planner_targets) {
+    let parts: Vec<_> = relative.iter().map(|part| part.to_str()).collect();
+    let is_hook_scripts = matches!(parts.as_slice(), [Some("ambient-hooks"), Some(project), Some(id), Some("scripts")]
+        if project.len() == 40 && project.bytes().all(|c| c.is_ascii_hexdigit()) && uuid::Uuid::parse_str(id).is_ok());
+    if !(is_attachment || is_planner_targets || is_hook_scripts) {
         return Err(
-            "Read-only runtime directory must contain Run attachments or Planner workspace targets".into(),
+            "Read-only runtime directory must contain Run attachments, Hook scripts or Planner workspace targets".into(),
         );
     }
     Ok(directory)
