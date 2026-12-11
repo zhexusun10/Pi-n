@@ -1213,7 +1213,10 @@ pub fn dispatch(
     }
     let result = match command {
         "pi_extensions" => {
-            let changed = body["operation"] == "set_enabled";
+            let changed = matches!(
+                body["operation"].as_str(),
+                Some("set_enabled" | "configure_web_search")
+            );
             let result = crate::pi_extensions::request(body)?;
             if changed {
                 crate::engine::invalidate_runtime_resources();

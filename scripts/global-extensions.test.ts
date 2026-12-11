@@ -472,14 +472,14 @@ test('bundled web search defaults on for Planner/Node only, persists disable/ena
   } finally { f.close(); }
 });
 
-test('web search Keenable public defaults on, persists opt-out, clears on disable, and reports dedicated API presence', async () => {
+test('web search preserves explicit public opt-in and reports dedicated API presence', async () => {
   const f = fixture();
   const envKeys = ['KEENABLE_API_KEY', 'EXA_API_KEY', 'PARALLEL_API_KEY', 'PERPLEXITY_API_KEY', 'PI_BETTER_WEB_SEARCH_AUTH', 'PI_BETTER_WEB_SEARCH_SETTINGS', 'PI_N_ISOLATED_PI_SEARCH'];
   const before = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
   for (const key of envKeys) delete process.env[key];
   try {
     const initial = await extensionCatalog(f.own);
-    assert.deepEqual(initial.webSearch, { keenablePublic: true, hasDedicatedApi: false });
+    assert.deepEqual(initial.webSearch, { keenablePublic: false, hasDedicatedApi: false });
 
     const withPublic = await setExtensionEnabled(f.own, webSearchId, true, { keenablePublic: true });
     assert.deepEqual(withPublic.webSearch, { keenablePublic: true, hasDedicatedApi: false });
@@ -516,10 +516,10 @@ test('web search Keenable public defaults on, persists opt-out, clears on disabl
     rmSync(join(f.own, 'better-web-search-settings.json'));
     writeFileSync(join(f.global, 'better-web-search-auth.json'), JSON.stringify({ version: 1, keys: { exa: 'fake-exa-key' } }));
 
-    // Removing web search clears keenablePublic so re-enabling prompts fresh.
+    // Disabling the extension preserves the explicit public choice for re-enabling.
     const disabled = await setExtensionEnabled(f.own, webSearchId, false);
     assert.deepEqual(disabled.webSearch, { keenablePublic: false, hasDedicatedApi: true });
-    assert.equal(JSON.parse(readFileSync(join(f.own, 'extensions.json'), 'utf8')).webSearch, undefined);
+    assert.deepEqual(JSON.parse(readFileSync(join(f.own, 'extensions.json'), 'utf8')).webSearch, { keenablePublic: true });
 
     // Enabling with keenablePublic: false keeps it disabled.
     const enableOnly = await setExtensionEnabled(f.own, webSearchId, true, { keenablePublic: false });

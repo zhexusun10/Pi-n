@@ -82,11 +82,75 @@
   color: var(--text-tertiary);
 }
 .extension-settings-status-note { margin: 5px 0 0; font-size: 11.5px; line-height: 1.45; color: var(--text-secondary); }
-.modal-backdrop.extension-websearch-backdrop { z-index: 1500; }
-.confirm-dialog.extension-websearch-dialog { width: 520px; }
-.extension-websearch-notes { margin: 8px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
-.extension-websearch-link { display: inline-flex; align-items: center; gap: 3px; color: var(--brand-default); text-decoration: none; font-weight: 500; }
-.extension-websearch-link:hover { text-decoration: underline; }
-.confirm-actions.extension-websearch-actions .secondary-action-btn { background: var(--bg-surface); border: 1px solid var(--border-default); color: var(--text-primary); }
-.confirm-actions.extension-websearch-actions .secondary-action-btn:hover { background: var(--bg-surface-hover); border-color: var(--border-hover); }
-.confirm-actions.extension-websearch-actions .secondary-action-btn:active { transform: scale(0.98); }
+.modal-backdrop.web-search-backdrop { z-index: 1500; }
+.web-search-dialog {
+  width: min(570px, calc(100vw - 28px));
+  max-height: min(86dvh, 820px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: 16px;
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+.web-search-dialog header {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--border-default);
+}
+.web-search-dialog h3 { font-size: 16px; margin: 0; }
+.web-search-close { margin-left: auto; }
+.web-search-body { padding: 18px 20px; overflow-y: auto; }
+.web-search-body fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.web-search-body section + section { margin-top: 19px; }
+.web-search-body h4 { font-size: 14px; margin: 0; }
+.web-search-body p, .web-search-provider small {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+  margin: 4px 0;
+}
+.web-search-public {
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  padding: 10px 13px;
+  background: var(--bg-canvas);
+}
+.web-search-public label { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+.web-search-dialog input[type=checkbox] { accent-color: var(--brand-default); width: 15px; height: 15px; }
+.web-search-routes { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; margin-top: 9px; }
+.web-search-routes label, .web-search-provider small { display: block; }
+.web-search-routes label, .web-search-enable { font-size: 12px; color: var(--text-secondary); }
+.web-search-routes select, .web-search-editor input {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  margin-top: 3px;
+  border: 1px solid var(--border-default);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+}
+.web-search-providers { list-style: none; padding: 0; margin: 9px 0 0; border: 1px solid var(--border-default); border-radius: 10px; }
+.web-search-providers li { padding: 8px 12px; }
+.web-search-providers li + li { border-top: 1px solid var(--border-subtle); }
+.web-search-provider, .web-search-editor, .web-search-enable { display: flex; align-items: center; gap: 7px; }
+.web-search-provider > div:first-child, .web-search-editor span { margin-right: auto; }
+.web-search-provider strong { font-size: 13px; }
+.web-search-provider small { margin: 2px 0 0; }
+.web-search-dialog button.secondary, .web-search-editor button.primary-btn { padding: 5px 9px; font-size: 12px; white-space: nowrap; }
+.web-search-editor { margin-top: 8px; flex-wrap: wrap; font-size: 12px; }
+.web-search-editor input { flex: 1; min-width: 100px; margin: 0; }
+@media (max-width: 480px) {
+  .web-search-provider { flex-wrap: wrap; }
+  .web-search-body { padding: 12px; }
+  .web-search-provider > div:first-child { min-width: 40%; }
+}
+
+.web-search-saving { margin-left: auto; font-size: 12px; color: var(--text-secondary); }
+.web-search-saving + .web-search-close { margin-left: 0; }

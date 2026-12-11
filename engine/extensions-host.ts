@@ -9,9 +9,13 @@ try {
   const { extensionCatalog, globalAgentDir, setExtensionEnabled } = await import('./global-extensions.ts');
   const request = JSON.parse(readFileSync(0, 'utf8'));
   if (!request || typeof request !== 'object' || request.version !== 1) throw new Error('Invalid extension request');
+  const { webSearchSettings } = await import('./web-search-settings.ts');
   let result;
   if (request.operation === 'catalog') result = await extensionCatalog(directory);
-  else if (request.operation === 'mcp_catalog' && typeof request.repository === 'string') {
+  else if (request.operation === 'web_search_settings') result = await webSearchSettings(directory);
+  else if (request.operation === 'configure_web_search' && request.change && typeof request.change === 'object') {
+    result = await webSearchSettings(directory, request.change);
+  } else if (request.operation === 'mcp_catalog' && typeof request.repository === 'string') {
     const { projectMcpCatalog } = await import('./mcp-config.ts');
     result = projectMcpCatalog(globalAgentDir(), directory, request.repository);
   } else if (request.operation === 'set_enabled' && typeof request.id === 'string' && typeof request.enabled === 'boolean') {
@@ -22,6 +26,9 @@ try {
       keenablePublic: request.keenablePublic,
     });
   } else throw new Error('Invalid extension operation');
+  if (request.operation === 'catalog' || request.operation === 'set_enabled') {
+    result = { ...result, searchSettings: await webSearchSettings(directory) };
+  }
   process.stdout.write(JSON.stringify({ result }));
 } catch (error) {
   process.stdout.write(JSON.stringify({ error: error instanceof Error ? error.message : 'Pi extension operation failed' }));

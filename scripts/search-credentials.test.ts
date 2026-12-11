@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadBundledWebSearch } from '../engine/pi-compat.ts';
+import { webSearchSettings } from '../engine/web-search-settings.ts';
 import { withPiNSearchPreferences } from '../engine/search-credentials.mjs';
 
 async function fixture(run: (paths: { own: string; global: string; key: (directory: string, value: string) => void; execute: () => Promise<any>; sent: string[] }) => Promise<void>) {
@@ -16,6 +17,7 @@ async function fixture(run: (paths: { own: string; global: string; key: (directo
     PI_BETTER_WEB_SEARCH_AUTH: undefined, PI_N_ISOLATED_PI_SEARCH: undefined,
     PI_BETTER_WEB_SEARCH_SETTINGS: join(own, 'settings.json'), PI_BETTER_WEB_SEARCH_CACHE: join(own, 'cache.json'),
     EXA_API_KEY: 'fake-environment-key', PARALLEL_API_KEY: undefined, OCTEN_API_KEY: undefined,
+    DEEPSEEK_API_KEY: undefined, PERPLEXITY_API_KEY: undefined, KEENABLE_API_KEY: undefined,
   };
   const before = Object.fromEntries(Object.keys(changes).map(key => [key, process.env[key]]));
   for (const [key, value] of Object.entries(changes)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
@@ -66,6 +68,47 @@ test('bundled search inherits global Pi API keys, observes rotation and leaves s
   assert.equal(sent.at(-1), 'fake-pi-n-key', 'Pi^n-saved keys override inherited keys');
   assert.equal(JSON.parse(readFileSync(source, 'utf8')).keys.exa, 'fake-rotated-key');
   assert.equal(process.env.EXA_API_KEY, 'fake-environment-key', 'inherited keys never enter process environment values');
+}));
+
+test('Settings changes affect runtime routing, expose only key sources and preserve unlocked preferences', () => fixture(async ({ own, global, execute, sent }) => {
+  const configure = (change?: Record<string, unknown>) => webSearchSettings(own, change);
+  const row = (settings: Awaited<ReturnType<typeof configure>>, id: string) => settings.providers.find(p => p.id === id)!;
+  assert.equal(row(await configure(), 'exa').source, 'global');
+  let settings = await configure({ action: 'save_key', provider: 'exa', value: 'fake-ui-key' });
+  assert.equal(row(settings, 'exa').source, 'local');
+  assert.doesNotMatch(JSON.stringify(settings), /fake-/);
+  await execute();
+  assert.equal(sent.at(-1), 'fake-ui-key');
+  settings = await configure({ action: 'remove_key', provider: 'exa' });
+  assert.equal(row(settings, 'exa').source, 'global');
+  rmSync(join(global, 'better-web-search-auth.json'));
+  assert.equal(row(await configure(), 'exa').source, 'environment');
+
+  settings = await configure({ action: 'public', value: true });
+  assert.ok(settings.publicAllowed);
+  assert.equal(row(settings, 'keenable').available, false);
+  settings = await configure({ action: 'enabled', provider: 'exa', value: false });
+  assert.ok(row(settings, 'keenable').public);
+  await configure({ action: 'route', phase: 'search', value: 'keenable' });
+  await configure({ action: 'save_key', provider: 'perplexity', value: 'fake-search-only' });
+  await configure({ action: 'enabled', provider: 'perplexity', value: true });
+  await assert.rejects(configure({ action: 'route', phase: 'fetch', value: 'perplexity' }), /unavailable/);
+  await configure({ action: 'save_key', provider: 'octen', value: 'fake-octen' });
+  await configure({ action: 'save_key', provider: 'parallel', value: 'fake-parallel' });
+  settings = await configure({ action: 'enabled', provider: 'parallel', value: true });
+  assert.equal(settings.locked, 'parallel');
+  await assert.rejects(configure({ action: 'route', phase: 'search', value: null }), /locked/);
+  assert.equal((await configure({ action: 'enabled', provider: 'parallel', value: false })).locked, 'octen');
+  settings = await configure({ action: 'remove_key', provider: 'octen' });
+  assert.equal(settings.locked, null);
+  assert.equal(settings.search, 'keenable');
+
+  await configure({ action: 'public', value: false });
+  await configure({ action: 'save_key', provider: 'keenable', value: 'fake-private-keenable' });
+  assert.ok(row(await configure(), 'keenable').available);
+  settings = await configure({ action: 'remove_key', provider: 'keenable' });
+  assert.equal(settings.publicAllowed, false);
+  assert.equal(row(settings, 'keenable').available, false);
 }));
 
 test('explicit search credential paths and isolation opt out of inheritance; corrupt upstream data falls back safely', () => fixture(async ({ own, global, key, execute, sent }) => {
@@ -166,7 +209,7 @@ test('bundled Parallel inherits keys, switches schema, locks routing and restore
   }
 });
 
-test('Pi^n Keenable public default activates public endpoint until opted out or a dedicated search provider has an API key', async () => {
+test('Pi^n requires public opt-in and prefers configured dedicated search keys', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pi-n-keenable-public-'));
   const own = join(directory, 'own');
   const global = join(directory, 'global');
@@ -212,7 +255,12 @@ test('Pi^n Keenable public default activates public endpoint until opted out or 
       return tools.get('web_search').execute('search-call', { query: 'pi-n test' }, undefined, undefined, ctx);
     };
 
-    // 1. No dedicated key -> uses Keenable public endpoint.
+    await hooks.get('session_start')({}, ctx);
+    assert.ok(!active.includes('web_search'));
+    assert.equal(requests.length, 0);
+    writeFileSync(join(own, 'extensions.json'), JSON.stringify({ overrides: {}, webSearch: { keenablePublic: true } }));
+
+    // With consent and no dedicated key, use the public endpoint.
     assert.notEqual((await run()).isError, true);
     assert.equal(requests.at(-1)?.url, 'https://api.keenable.ai/v1/search/public');
     assert.equal(requests.at(-1)?.apiKey, null);

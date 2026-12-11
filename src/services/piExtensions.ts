@@ -1,3 +1,4 @@
+import type { WebSearchSettings } from './webSearchSettings';
 import { ApiRequestError, jsonRequest, type ApiRequestOptions } from './apiClient';
 import { createUuid } from '../lib/uuid';
 
@@ -29,6 +30,7 @@ export interface ExtensionCatalog {
   mcpAutoCodemode?: boolean;
   compactBashOutput?: boolean;
   webSearch?: WebSearchExtensionStatus;
+  searchSettings?: WebSearchSettings;
 }
 function call(operation: string, fields: Record<string, unknown> = {}, options: ApiRequestOptions<ExtensionCatalog> = {}) {
   return jsonRequest<ExtensionCatalog>('pi_extensions', { version: 1, operation, ...fields }, { timeoutMs: 15_000, ...options });
@@ -93,6 +95,13 @@ export const piExtensions = {
   projectMcpCatalog: (repository: string, signal: AbortSignal) => jsonRequest<ProjectMcpCatalog>('pi_extensions', {
     version: 1, operation: 'mcp_catalog', repository,
   }, { signal, timeoutMs: 15_000 }),
+  rememberSearchSettings: (searchSettings: WebSearchSettings) => {
+    if (cachedCatalog) {
+      catalogGeneration++;
+      inFlightCatalog = null;
+      remember({ ...cachedCatalog, searchSettings });
+    }
+  },
   getCachedCatalog: () => cachedCatalog,
   getSettingsSnapshot: () => settings,
   subscribeSettings: (listener: () => void) => {

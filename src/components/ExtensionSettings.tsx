@@ -1,24 +1,21 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { createPortal } from 'react-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { Puzzle, Plus, Trash2, RefreshCw, LockKeyhole, Globe, ExternalLink } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Puzzle, Plus, Trash2, RefreshCw, LockKeyhole } from 'lucide-react';
 import { t, localizeError } from '../i18n';
 import { piExtensions, type PiExtension } from '../services/piExtensions';
-import { useDialogFocus } from '../hooks/useDialogFocus';
+import { SearchSettingsDialog, searchRouteLabel } from './WebSearchSettings';
 import './ExtensionSettings.css';
 
 const WEB_SEARCH_ID = 'npm:pi-better-web-search';
-const KEENABLE_API_KEYS_URL = 'https://docs.keenable.ai/api-keys';
 
-export function ExtensionItem({ extension, disabled, onToggle, statusNote, error, onRetry }: {
+export function ExtensionItem({ extension, disabled, onToggle, statusNote, error, onRetry, onConfigure }: {
   extension: PiExtension; disabled: boolean; onToggle: (extension: PiExtension) => void; statusNote?: string;
-  error?: string; onRetry?: () => void;
+  error?: string; onRetry?: () => void; onConfigure?: () => void;
 }) {
   const bundledDescriptions: Record<string, string> = {
     'npm:pi-trim': t('精简冗余系统提示词，节省 Token 消耗，让模型更专注于你的任务。'),
     'npm:pi-continuity': t('自动从流式中断、网络波动或额度限制中无缝恢复，让长任务稳定跑完。'),
     'npm:pi-simple-timeout': t('为 Bash 命令设置默认超时（180 秒），避免任务卡死。'),
-    'npm:pi-better-web-search': t('提供网页搜索与内容抓取能力，默认启用 Keenable 公共端点。'),
+    'npm:pi-better-web-search': t('搜索网页并抓取链接内容。'),
   };
   const description = extension.bundled
     ? `${extension.source}${bundledDescriptions[extension.id] ? ` · ${bundledDescriptions[extension.id]}` : ''}`
@@ -32,6 +29,8 @@ export function ExtensionItem({ extension, disabled, onToggle, statusNote, error
         {onRetry && <button className="secondary" type="button" disabled={disabled} onClick={onRetry}>{t('重试')}</button>}
       </p>}
     </div>
+    {onConfigure && <button type="button" className="secondary" disabled={disabled} onClick={onConfigure}
+      aria-label={t('配置 Web Search')}>{t('配置')}</button>}
     {extension.required ? <span className="extension-settings-required" role="img" aria-label={t('始终启用，不可移除')}>
       <LockKeyhole size={14} aria-hidden="true" />
     </span> : <button type="button" className="secondary" disabled={disabled} onClick={() => onToggle(extension)}
@@ -41,94 +40,11 @@ export function ExtensionItem({ extension, disabled, onToggle, statusNote, error
   </li>;
 }
 
-export function KeenablePublicDialog({ open, busy, onCancel, onEnableOnly, onUsePublic }: {
-  open: boolean;
-  busy: boolean;
-  onCancel: () => void;
-  onEnableOnly: () => void;
-  onUsePublic: () => void;
-}) {
-  const reduceMotion = useReducedMotion();
-  const titleId = useId();
-  const messageId = useId();
-  const detailId = useId();
-  const dialogRef = useDialogFocus<HTMLDivElement>({
-    open,
-    onClose: () => { if (!busy) onCancel(); },
-    initialFocus: '.primary-btn',
-  });
-
-  if (!open) return null;
-
-  const content = (
-    <motion.div
-      className="modal-backdrop confirm-backdrop extension-websearch-backdrop"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: reduceMotion ? 0 : 0.16, ease: 'easeOut' }}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel();
-      }}
-    >
-      <motion.div
-        className="confirm-dialog extension-websearch-dialog"
-        ref={dialogRef}
-        tabIndex={-1}
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={`${messageId} ${detailId}`}
-        initial={{ opacity: 0, scale: reduceMotion ? 1 : 0.96, y: reduceMotion ? 0 : 8 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: reduceMotion ? 1 : 0.97, y: reduceMotion ? 0 : 6 }}
-        transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.16, 1, 0.3, 1] }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="confirm-header">
-          <div className="confirm-icon-wrap">
-            <Globe size={18} aria-hidden="true" />
-          </div>
-          <div className="confirm-texts">
-            <h4 id={titleId}>{t('是否使用 Keenable 免费公共端点？')}</h4>
-            <p id={messageId}>{t('启用 pi-better-web-search 后，可以直接使用 Keenable 的免费公共端点，无需配置 API Key 即可搜索和抓取网页。')}</p>
-            <ul id={detailId} className="extension-websearch-notes">
-              <li>{t('免费即用，且 Keenable 目前仍是综合效果最好的搜索 Provider。')}</li>
-              <li>{t('公共端点的搜索信息公开，稳定性也不如私有 API Key，请勿发送敏感或隐私内容。')}</li>
-              <li>
-                {t('你也可以前往 Keenable 官网免费申请私有 API Key 进行替换：')}
-                <a href={KEENABLE_API_KEYS_URL} target="_blank" rel="noopener noreferrer" className="extension-websearch-link">
-                  docs.keenable.ai/api-keys
-                  <ExternalLink size={12} aria-hidden="true" />
-                </a>
-              </li>
-              <li>{t('选择使用公共端点后，一旦你配置了 Parallel、Keenable、Exa 或 Perplexity 任一专用搜索 API，系统会自动停止使用公共端点并切换到你的私有 API。')}</li>
-            </ul>
-          </div>
-        </div>
-        <div className="confirm-actions extension-websearch-actions">
-          <button type="button" className="cancel-btn" disabled={busy} onClick={onCancel}>
-            {t('取消')}
-          </button>
-          <button type="button" className="secondary-action-btn" disabled={busy} onClick={onEnableOnly}>
-            {t('暂不使用，仅启用')}
-          </button>
-          <button type="button" className="primary-btn" disabled={busy} onClick={onUsePublic}>
-            {t('使用免费公共端点')}
-          </button>
-        </div>
-      </motion.div>
-    </motion.div>
-  );
-
-  return typeof document === 'undefined' ? content : createPortal(content, document.body);
-}
-
 export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) {
   const { catalog, changes } = useSyncExternalStore(piExtensions.subscribeSettings, piExtensions.getSettingsSnapshot, piExtensions.getSettingsSnapshot);
   const [refreshing, setRefreshing] = useState(true);
   const [error, setError] = useState('');
-  const [pendingWebSearch, setPendingWebSearch] = useState<PiExtension | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const mounted = useRef(false);
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -147,19 +63,9 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
     const row = current.catalog?.extensions.find(item => item.id === extension.id);
     const change = current.changes.get(extension.id);
     if (disabled || !row || row.required || row.enabled !== extension.enabled || (change && !change.error)) return;
-    if (row.id === WEB_SEARCH_ID && !row.enabled && options?.keenablePublic === undefined && !current.catalog?.webSearch?.hasDedicatedApi) {
-      setPendingWebSearch(row);
-      return;
-    }
     // The shared Settings snapshot publishes both the preview and any row error.
     void piExtensions.setEnabled(row.id, !row.enabled, options).catch(() => {});
   };
-  const confirmWebSearchEnable = (keenablePublic: boolean) => {
-    const extension = pendingWebSearch;
-    setPendingWebSearch(null);
-    if (extension) update(extension, { keenablePublic });
-  };
-  const webSearchPublicActive = Boolean(catalog?.webSearch?.keenablePublic && !catalog?.webSearch?.hasDedicatedApi);
   const extensions = catalog?.extensions.map(extension => {
     const change = changes.get(extension.id);
     return change && !change.error ? { ...extension, enabled: change.enabled } : extension;
@@ -171,8 +77,9 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
       key={extension.id} extension={extension} disabled={saving || disabled} onToggle={update}
       error={change?.error}
       onRetry={change?.retryable && change.enabled !== extension.enabled ? () => update(extension, change) : undefined}
-      statusNote={!saving && extension.id === WEB_SEARCH_ID && extension.enabled && webSearchPublicActive
-        ? t('当前使用 Keenable 免费公共端点（配置 Parallel、Keenable、Exa 或 Perplexity API 后自动切换）')
+      onConfigure={extension.id === WEB_SEARCH_ID ? () => setSearchOpen(true) : undefined}
+      statusNote={!saving && extension.id === WEB_SEARCH_ID && extension.enabled && catalog?.searchSettings
+        ? t('搜索首选 {0} · 抓取首选 {1}', searchRouteLabel(catalog.searchSettings, 'search'), searchRouteLabel(catalog.searchSettings, 'fetch'))
         : undefined}
     />;
   });
@@ -192,17 +99,7 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
       <ul>{list(false)}</ul>
       {!extensions.some(extension => !extension.enabled) && <p className="section-desc">{t('暂无待选扩展')}</p>}
     </>}
-    <AnimatePresence>
-      {pendingWebSearch !== null && (
-        <KeenablePublicDialog
-          key="keenable-public-dialog"
-          open={true}
-          busy={disabled}
-          onCancel={() => setPendingWebSearch(null)}
-          onEnableOnly={() => confirmWebSearchEnable(false)}
-          onUsePublic={() => confirmWebSearchEnable(true)}
-        />
-      )}
-    </AnimatePresence>
+    {searchOpen && <SearchSettingsDialog onClose={() => setSearchOpen(false)}
+      extensionEnabled={extensions.some(e => e.id === WEB_SEARCH_ID && e.enabled)}/>}
   </section>;
 }

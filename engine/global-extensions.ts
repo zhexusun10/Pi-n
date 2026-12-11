@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch, type InlineExtension } from './pi-compat.ts';
 import { compactBashOutputEnabled, compactBashOutputId, readExtensionPreferences } from './extension-preferences.mjs';
 import { loadPiNMcpConfig } from './mcp-config.ts';
-import { hasConfiguredDedicatedSearchApiInDir, isKeenableDisabledInDir } from './search-credentials.mjs';
+import { hasConfiguredDedicatedSearchApiInDir, publicConsentInDir } from './search-credentials.mjs';
 import workspacePolicy, { createWorkspacePolicy } from './prompt-extension.ts';
 
 // Native ESM reuses the already loaded Pi SDK. Passing this mandatory adapter
@@ -136,6 +136,22 @@ function readExtensionState(directory: string): ExtensionState {
   }
   return webSearch ? { overrides: value, webSearch } : { overrides: value };
 }
+function writeExtensionState(directory: string, persisted: ExtensionState) {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const target = join(directory, 'extensions.json');
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(persisted, null, 2), { mode: 0o600 });
+    renameSync(temporary, target);
+  } finally {
+    try { rmSync(temporary, { force: true }); } catch {}
+  }
+}
+
+export function setPublicSearchConsent(directory: string, keenablePublic: boolean) {
+  writeExtensionState(directory, { ...readExtensionState(directory), webSearch: { keenablePublic } });
+}
+
 function overrides(directory: string): Record<string, boolean> {
   return readExtensionState(directory).overrides;
 }
@@ -183,7 +199,7 @@ export async function extensionCatalog(directory: string) {
     mcpAutoCodemode: getOverride(state, mcpAutoCodemodeId) ?? true,
     extensions,
     webSearch: {
-      keenablePublic: webSearchEnabled && persisted.webSearch?.keenablePublic !== false && !isKeenableDisabledInDir(directory),
+      keenablePublic: webSearchEnabled && publicConsentInDir(directory, persisted.webSearch?.keenablePublic),
       hasDedicatedApi: hasConfiguredDedicatedSearchApiInDir(directory, globalDirectory),
     },
   };
@@ -199,23 +215,10 @@ export async function setExtensionEnabled(
   if (id !== mcpAutoCodemodeId && id !== compactBashOutputId && !catalog.extensions.some(extension => extension.id === id)) throw new Error('Unknown Pi extension');
   const persisted = readExtensionState(directory);
   persisted.overrides[id] = enabled;
-  if (id === webSearchId) {
-    if (!enabled) {
-      delete persisted.webSearch;
-    } else if (options?.keenablePublic !== undefined) {
-      persisted.webSearch = { keenablePublic: options.keenablePublic };
-    }
+  if (id === webSearchId && options?.keenablePublic !== undefined) {
+    persisted.webSearch = { keenablePublic: options.keenablePublic };
   }
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const target = join(directory, 'extensions.json');
-  const temporary = `${target}.${randomUUID()}.tmp`;
-  const payload = persisted.webSearch ? { overrides: persisted.overrides, webSearch: persisted.webSearch } : { overrides: persisted.overrides };
-  try {
-    writeFileSync(temporary, JSON.stringify(payload, null, 2), { mode: 0o600 });
-    renameSync(temporary, target);
-  } finally {
-    try { rmSync(temporary, { force: true }); } catch {}
-  }
+  writeExtensionState(directory, persisted);
   return extensionCatalog(directory);
 }
 

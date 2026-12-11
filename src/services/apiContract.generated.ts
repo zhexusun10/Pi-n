@@ -20,4 +20,4 @@ export type OperationStatus = { operationId: string, state: OperationState, resp
 export type PlannerOutputFrame = { raw?: string, event?: JsonValue, };
 
 export const READ_COMMANDS = ["terminal_read","bootstrap","host_preflight","history","snapshot","snapshot_if_changed","detect_repository","repository_status","get_planning","list_plannings","get_planning_snapshot","get_execution_output","get_planning_output","search_conversations","get_file_changes","get_file_diff","get_workspace_image","get_attachment_image","get_merger_prompt","list_skills","list_files","compile_graph","environment_capabilities","get_cleanup_status","get_resident_processes","result_descriptor","operation_status"] as const;
-export const READ_OPERATIONS = {"composer_command":["catalog","poll"],"extension_command":["catalog"],"pi_extensions":["catalog","mcp_catalog"],"provider_auth":["catalog","poll","model_visibility"]} as const;
+export const READ_OPERATIONS = {"composer_command":["catalog","poll"],"extension_command":["catalog"],"pi_extensions":["catalog","mcp_catalog","web_search_settings"],"provider_auth":["catalog","poll","model_visibility"]} as const;
