@@ -245,11 +245,12 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
       if (url !== activeResolverState?.limitedTruncateUrl) return loaded;
-      // Pi has no setting for this shared limit. Adapt the pinned declaration
-      // in memory so paging, spill files and tool descriptions use the same cap.
-      const upstream = "export const DEFAULT_MAX_BYTES = 50 * 1024;";
+      // Only Bash uses this adapted module. Read follows the upstream default.
+      // On Pi upgrades, verify Bash truncates above 20 KiB and that its spill
+      // file contains the complete output (covered by pi-baseline.test.mjs).
+      const upstream = /^export const DEFAULT_MAX_BYTES = [0-9_]+(?: \* 1024)?;/m;
       const source = Buffer.from(loaded.source).toString("utf8");
-      if (!source.includes(upstream)) throw new Error("Review the tool output byte limit for this Pi version");
+      if (!upstream.test(source)) throw new Error("Review the tool output byte limit for this Pi version");
       return { ...loaded, source: source.replace(upstream, "export const DEFAULT_MAX_BYTES = 20 * 1024;") };
     },
     resolve(specifier, context, nextResolve) {

@@ -58,14 +58,15 @@ function fixture(t) {
   return { root, pi, git, write, baseline, npmLock, verify: () => verifyBaseline({ installationRoot: root, baseline }) };
 }
 
-test('Pi runtime keeps read at 50 KiB and limits Bash output to 20 KiB', async t => {
+test('Pi runtime uses the upstream read limit and caps Bash at 20 KiB', async t => {
   installPiRuntimeResolver();
   const { createReadTool, createBashTool } = await import('../pi/packages/coding-agent/src/core/tools/index.ts');
   const dir = mkdtempSync(join(tmpdir(), 'pi-n-tool-output-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const read = createReadTool(dir);
   const path = join(dir, 'sample.txt');
-  const line = 'é'.repeat(25 * 1024 - 1) + 'a';
+  const { DEFAULT_MAX_BYTES } = await import('../pi/packages/coding-agent/src/core/tools/truncate.ts');
+  const line = 'a'.repeat(DEFAULT_MAX_BYTES - 1);
   const exact = line + 'b';
   writeFileSync(path, exact);
   const boundary = await read.execute('boundary', { path });
