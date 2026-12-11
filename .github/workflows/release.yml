@@ -307,6 +307,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v5
@@ -416,4 +417,18 @@ jobs:
           [[ "$(git cat-file -t "$tag_ref")" == tag ]] || exit 0
           [[ "$(git for-each-ref --format='%(contents:subject)' "$tag_ref")" == 'Publish-Release: true' ]] || exit 0
           test -s release-assets/latest.json || { echo 'Refusing to publish without a verified desktop updater manifest'; exit 1; }
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+
+          # Packaging success is not a substitute for the main-branch test matrix.
+          planner_run=$(gh run list --workflow planner-source.yml --branch main --event push \
+            --commit "$(git rev-parse HEAD)" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          test -n "$planner_run" || { echo 'No Planner Source Contract run found for this commit on main'; exit 1; }
+          for attempt in {1..30}; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$planner_run" --jq '.conclusion // empty')
+            case "$result" in
+              success) gh release edit "$RELEASE_TAG" --draft=false --latest; exit 0 ;;
+              '') sleep 10 ;;
+              *) echo "Planner Source Contract run $planner_run concluded $result; keeping the release as a draft"; exit 1 ;;
+            esac
+          done
+          echo "Planner Source Contract run $planner_run did not finish; keeping the release as a draft"
+          exit 1

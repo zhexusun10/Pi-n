@@ -20,4 +20,4 @@ Never commit credentials, `.env`, auth files, or local `engine/model-data-local/
 
 ## Releases
 
-A `v*` tag builds and verifies the release assets, then uploads them to a GitHub release draft. To also publish a stable release automatically after those checks and updater signature verification, create the tag with `git tag -a vX.Y.Z -m 'Publish-Release: true'` before pushing it. Other tags still leave a draft for manual review.
+A `v*` tag builds and verifies the release assets, then uploads them to a GitHub release draft. To publish a stable release automatically, push the release commit to `main` first, then create and push a tag with `git tag -a vX.Y.Z -m 'Publish-Release: true'`. The draft is published only after asset and updater signature verification and a successful Planner Source Contract run for the same commit on `main`. Other tags still leave a draft for manual review.

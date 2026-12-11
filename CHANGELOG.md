@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Remove the native hover tooltip from the sidebar’s **Select conversations** button while keeping its accessible label.
 - Exclude recalled queued messages from Markdown conversation exports while keeping their events in JSON traces.
 - Restore touch and pen conversation reordering with a drag grip. Swiping the title still scrolls the list, and holding it selects the conversation.
 - Show “删除对话” instead of “删除 Conversation” in the Chinese conversation deletion dialog.

@@ -1283,7 +1283,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         >
           <ArchiveDrawer size={16} />
         </button>
-        <button type="button" className="icon-tiny-btn" aria-label={t("选择对话")} title={isCollapsed ? undefined : t("选择对话")}
+        <button type="button" className="icon-tiny-btn" aria-label={t("选择对话")}
           disabled={!selectableIds.length} onClick={() => beginSelection()}>
           <ListChecks size={16} />
         </button>
