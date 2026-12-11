@@ -227,9 +227,14 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
   } catch {
     return;
   }
+  const toolsDir = join(piRoot, "packages/coding-agent/src/core/tools");
+  const limitedTools = ["bash", "grep", "find", "ls"];
   const state = {
     key: installationRoot,
-    truncateUrl: pathToFileURL(join(piRoot, "packages/coding-agent/src/core/tools/truncate.ts")).href,
+    limitedTruncateUrl: pathToFileURL(join(toolsDir, "truncate.ts")).href + "?pi-n-20kib",
+    limitedImporters: new Set([
+      ...limitedTools, ...limitedTools.map(tool => "renderers/" + tool), "output-accumulator",
+    ].map(name => pathToFileURL(join(toolsDir, name + ".ts")).href)),
     piRoot,
     aliases,
     aliasCache: new Map(),
@@ -240,7 +245,7 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
   registerHooks({
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
-      if (url !== activeResolverState?.truncateUrl) return loaded;
+      if (url !== activeResolverState?.limitedTruncateUrl) return loaded;
       // Pi has no setting for this shared limit. Adapt the pinned declaration
       // in memory so paging, spill files and tool descriptions use the same cap.
       const upstream = "export const DEFAULT_MAX_BYTES = 50 * 1024;";
@@ -251,6 +256,9 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
     resolve(specifier, context, nextResolve) {
       const current = activeResolverState;
       if (!current) return nextResolve(specifier, context);
+      if ((specifier === "./truncate.ts" || specifier === "../truncate.ts") && current.limitedImporters.has(context.parentURL)) {
+        return { url: current.limitedTruncateUrl, shortCircuit: true };
+      }
       if (specifier.startsWith("@earendil-works/")) {
         const cached = current.aliasCache.get(specifier);
         if (cached !== undefined) return { url: cached, shortCircuit: true };

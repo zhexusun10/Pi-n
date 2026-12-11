@@ -58,14 +58,14 @@ function fixture(t) {
   return { root, pi, git, write, baseline, npmLock, verify: () => verifyBaseline({ installationRoot: root, baseline }) };
 }
 
-test('Pi runtime tools truncate above 20 KiB and retain read offsets and Bash spill files', async t => {
+test('Pi runtime keeps read at 50 KiB and limits Bash output to 20 KiB', async t => {
   installPiRuntimeResolver();
   const { createReadTool, createBashTool } = await import('../pi/packages/coding-agent/src/core/tools/index.ts');
   const dir = mkdtempSync(join(tmpdir(), 'pi-n-tool-output-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const read = createReadTool(dir);
   const path = join(dir, 'sample.txt');
-  const line = 'é'.repeat(10 * 1024 - 1) + 'a';
+  const line = 'é'.repeat(25 * 1024 - 1) + 'a';
   const exact = line + 'b';
   writeFileSync(path, exact);
   const boundary = await read.execute('boundary', { path });
@@ -78,18 +78,21 @@ test('Pi runtime tools truncate above 20 KiB and retain read offsets and Bash sp
   assert.match(first.content[0].text, /offset=2/);
   assert.equal((await read.execute('next', { path, offset: 2 })).content[0].text, 'Z');
 
+  let bashOutput = 'é'.repeat(10 * 1024);
   const bash = createBashTool(dir, { operations: {
     async exec(_command, _cwd, { onData }) {
-      onData(Buffer.from(over));
+      onData(Buffer.from(bashOutput));
       return { exitCode: 0 };
     },
   } });
+  assert.equal((await bash.execute('boundary', { command: 'fixture' })).content[0].text, bashOutput);
+  bashOutput += 'Z';
   const result = await bash.execute('bash', { command: 'fixture' });
   const { fullOutputPath, truncation } = result.details;
   t.after(() => rmSync(fullOutputPath, { force: true }));
   assert.equal(truncation.maxBytes, 20 * 1024);
   assert.equal(truncation.truncatedBy, 'bytes');
-  assert.equal(readFileSync(fullOutputPath, 'utf8'), over);
+  assert.equal(readFileSync(fullOutputPath, 'utf8'), bashOutput);
 });
 
 test('Pi verification accepts the pinned clean checkout and ignored artifacts', t => {
