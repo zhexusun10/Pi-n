@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Reduced the default text output limit for `bash`, `grep`, `find`, and `ls` from 50 KiB to 20 KiB. The `read` limit stays at 50 KiB and Bash saves full truncated output to a temporary file.
+- Disabled the standalone `grep`, `find`, and `ls` tools across Pi^n sessions. Agents can still run shell commands via Bash.
+
+- Reduced the default text output limit for `bash` from 50 KiB to 20 KiB. The `read` limit stays at 50 KiB and Bash saves full truncated output to a temporary file.
 
 ## [2.3.0] - 2026-12-11
 

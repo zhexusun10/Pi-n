@@ -228,12 +228,11 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
     return;
   }
   const toolsDir = join(piRoot, "packages/coding-agent/src/core/tools");
-  const limitedTools = ["bash", "grep", "find", "ls"];
   const state = {
     key: installationRoot,
     limitedTruncateUrl: pathToFileURL(join(toolsDir, "truncate.ts")).href + "?pi-n-20kib",
     limitedImporters: new Set([
-      ...limitedTools, ...limitedTools.map(tool => "renderers/" + tool), "output-accumulator",
+      "bash", "renderers/bash", "output-accumulator",
     ].map(name => pathToFileURL(join(toolsDir, name + ".ts")).href)),
     piRoot,
     aliases,

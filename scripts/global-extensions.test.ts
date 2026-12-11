@@ -942,14 +942,14 @@ test('production launcher loads selected extensions/tools/skills for Planner and
     writeFileSync(f.extension, `import { writeFileSync } from 'node:fs';
 export default function (pi) {
   pi.registerTool({ name: 'global_probe', label: 'Probe', description: 'Global extension tool', parameters: {type:'object',properties:{}}, async execute() {return {content:[{type:'text',text:'ok'}],details:{}}} });
-  pi.on('session_start', (_event, ctx) => writeFileSync(process.env.PI_N_TEST_RESULT, JSON.stringify({ tools: pi.getActiveTools(), commands: pi.getCommands().map(c => c.name), prompt: ctx.getSystemPrompt() })));
+  pi.on('session_start', (_event, ctx) => writeFileSync(process.env.PI_N_TEST_RESULT, JSON.stringify({ registered: pi.getAllTools().map(t => t.name), tools: pi.getActiveTools(), commands: pi.getCommands().map(c => c.name), prompt: ctx.getSystemPrompt() })));
 }`);
     const probe = (await extensionCatalog(f.own)).extensions.find(extension => !extension.bundled)!;
     await setExtensionEnabled(f.own, probe.id, true);
     for (const role of ['planner', 'node', 'merger']) {
       const result = join(f.base, `${role}.json`);
       const args = ['--mode', 'rpc', '--no-session', '--no-context-files'];
-      if (role === 'node') args.push('--approve');
+      if (role === 'node') args.push('--approve', '--tools', '+grep,+find,+ls', '-xt', 'edit');
       if (role === 'planner') args.push('--exclude-tools', 'ls,find,grep');
       if (role === 'merger') args.push('--no-skills');
       const output = execFileSync(process.execPath, [join(root, 'engine/entrypoint.mjs'), ...args], {
@@ -965,6 +965,9 @@ export default function (pi) {
       assert.equal(existsSync(result), allowed, `${role}: global extension execution`);
       if (allowed) {
         const state = JSON.parse(readFileSync(result, 'utf8'));
+        for (const name of ['grep', 'find', 'ls', ...(role === 'node' ? ['edit'] : [])]) {
+          assert.ok(!state.registered.includes(name), `${role}: ${name} excluded from tool registry`);
+        }
         assert.ok(state.tools.includes('global_probe'), `${role}: extension tools remain usable`);
         assert.ok(state.commands.includes('pi-trim'), `${role}: bundled trim loaded`);
         assert.ok(state.commands.includes('pi-continuity'), `${role}: removable bundled continuity loaded`);

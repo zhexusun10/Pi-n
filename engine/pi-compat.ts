@@ -16,6 +16,8 @@ import { contentText } from '../pi/packages/ai/src/index.ts';
 import { ModelRuntime, modelRuntimeOptions } from './pi-provider-compat.ts';
 export { ModelRuntime, getModelThinkingCapabilities } from './pi-provider-compat.ts';
 
+export { parseArgs as parsePiArgs } from '../pi/packages/coding-agent/src/cli/args.ts';
+
 // Private path, MCP-config and CLI-setup touchpoints remain centralized here.
 export { loadMcpConfig } from '../pi/packages/coding-agent/src/extensions/mcp/config.ts';
 export type { LoadedMcpConfig, McpServerEntry } from '../pi/packages/coding-agent/src/index.ts';

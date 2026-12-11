@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { isCaseInsensitive, pathKey, toHostInput } from './path-identity.mjs';
 import { fileURLToPath } from 'node:url';
-import { DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch, type InlineExtension } from './pi-compat.ts';
+import { parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch, type InlineExtension } from './pi-compat.ts';
 import { loadPiNMcpConfig } from './mcp-config.ts';
 import { hasConfiguredDedicatedSearchApiInDir, isKeenableDisabledInDir } from './search-credentials.mjs';
 import workspacePolicy, { createWorkspacePolicy } from './prompt-extension.ts';
@@ -353,9 +353,15 @@ export async function executionResources(args: string[], directory: string, role
     extensions.push(bundledContinuity);
   }
   extensions.push(bundledTrim);
+  // Pi applies the last --exclude-tools. Keep caller exclusions (including
+  // Planner write restrictions) and filter the registry used by nested calls.
+  const excluded = new Set([...(parsePiArgs(args).excludeTools ?? []), 'grep', 'find', 'ls']);
+  const separator = args.indexOf('--');
+  const optionsEnd = separator === -1 ? args.length : separator;
   return {
     // Only explicit, selected resources reach Pi; no automatic second loading.
-    args: [...args, '--no-extensions', '--no-skills', ...extensions.flatMap(path => ['--extension', path]), ...skills.flatMap(path => ['--skill', path])],
+    args: [...args.slice(0, optionsEnd), '--exclude-tools', [...excluded].join(','), '--no-extensions', '--no-skills',
+      ...extensions.flatMap(path => ['--extension', path]), ...skills.flatMap(path => ['--skill', path]), ...args.slice(optionsEnd)],
     extensionFactories,
   };
 }
