@@ -2,7 +2,7 @@
   margin: 8px 12px;
   padding: 10px;
   border: 1px solid var(--border-subtle, #e2e8f0);
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   background: var(--bg-canvas);
   color: var(--text-primary);
   max-height: 280px;

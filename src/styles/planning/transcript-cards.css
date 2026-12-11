@@ -181,7 +181,7 @@
   width: calc(100% - 4px);
   max-width: calc(100% - 4px);
   box-sizing: border-box;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   border: 1px solid var(--border-default);
   background: var(--bg-canvas);
   box-shadow: var(--card-shadow);
@@ -269,7 +269,7 @@
 .thinking-status {
   font-size: 12px;
   padding: 2px 7px;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -363,7 +363,7 @@
 .thinking-card-body .thinking-markdown pre {
   margin: 8px 0;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   background: #f8fafc;
   border: 1px solid var(--border-default);
   overflow-x: auto;
@@ -464,7 +464,7 @@
   width: calc(100% - 4px);
   max-width: calc(100% - 4px);
   box-sizing: border-box;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   border: 1px solid var(--border-default);
   background: var(--bg-canvas);
   box-shadow: var(--card-shadow);
@@ -698,7 +698,7 @@
   width: calc(100% - 4px);
   max-width: calc(100% - 4px);
   box-sizing: border-box;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   box-shadow: var(--card-shadow);
   margin: 0 2px;
   overflow: hidden;
@@ -744,7 +744,7 @@
 .transcript-notice-header:focus-visible {
   outline: 2px solid var(--brand-default);
   outline-offset: -2px;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
 }
 
 .transcript-notice-left {

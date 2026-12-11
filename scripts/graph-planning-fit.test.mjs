@@ -371,6 +371,38 @@ function mockGraphFixtureApi(context, errors, resolveExtra = () => null) {
   });
 }
 
+test("long graph node summaries fill the card without moving the footer", { timeout: 25_000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+  const errors = [];
+  await mockGraphFixtureApi(context, errors);
+  const page = await context.newPage();
+  page.on("pageerror", error => errors.push(String(error)));
+  try {
+    await page.goto(`${origin}/__graph-planning`, { waitUntil: "networkidle" });
+    await page.waitForFunction(() => !!window.graphFixture);
+    await page.evaluate(() => window.graphFixture.update({
+      runId: "node-summaries", phase: "awaiting_approval",
+      graph: { originalGoal: "Preview tasks", edges: [], nodes: [
+        { id: "short", task: "Update the docs." },
+        { id: "long", task: "Document the new behavior with examples and explain the defaults. ".repeat(8) },
+      ] },
+    }, false));
+    await waitForSettledGraph(page, 2);
+    const geometry = id => page.locator(`.task-node[data-node-id="${id}"]`).evaluate(card => {
+      const summary = card.querySelector("p"), footer = card.querySelector(".node-footer");
+      const lineHeight = parseFloat(getComputedStyle(summary).lineHeight);
+      return { height: card.offsetHeight, lines: Math.round(summary.clientHeight / lineHeight),
+        gap: footer.offsetTop - summary.offsetTop - summary.offsetHeight, lineHeight, footerTop: footer.offsetTop };
+    });
+    const short = await geometry("short"), long = await geometry("long");
+    assert.equal(long.lines, 4, "long summaries use a fourth line before truncating");
+    assert.ok(long.gap > 0 && long.gap < long.lineHeight, "the summary ends just above the status divider");
+    assert.equal(long.height, short.height, "a longer summary does not resize a single-line-title card");
+    assert.equal(long.footerTop, short.footerTop, "the footer stays aligned across cards");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 for (const language of ["en", "zh"]) {
   test(`Merger rows use task spacing and replace bypass connections (${language})`, { timeout: 30_000 }, async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce" });

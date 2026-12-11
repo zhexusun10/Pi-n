@@ -81,14 +81,14 @@
   white-space: nowrap;
 }
 
-/* White card matching the input box corner radius (26px default, 16px compact) and resting shadow */
+/* Match the input box corner radius and resting shadow. */
 .composer-model-menu,
 .composer-thinking-submenu {
   position: fixed;
   box-sizing: border-box;
   background: var(--bg-canvas, #ffffff);
   border: 1px solid var(--border-default, #e2e8f0);
-  border-radius: 26px;
+  border-radius: var(--radius-composer);
   box-shadow: var(--shell-card-shadow, 0 0 16px rgba(15, 23, 42, 0.04));
   overflow: hidden;
   user-select: none;

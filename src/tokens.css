@@ -15,7 +15,9 @@
   --inline-code-bg: #F0F0F0;
 
   /* 边框、分割线与容器圆角 */
+  --radius-compact: 11px;
   --radius-surface: 16px;
+  --radius-composer: 26px;
   --border-default: #E2E8F0;
   --border-hover: #CBD5E1;
   --border-subtle: #F1F5F9;

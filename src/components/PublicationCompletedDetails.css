@@ -19,7 +19,7 @@
   gap: 8px;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   padding: 10px 12px;
 }
 
@@ -97,7 +97,7 @@
 /* Merger 现场记录折叠面板 */
 .pub-card-mergers {
   border: 1px solid var(--border-default);
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   background: var(--bg-surface);
   padding: 8px 12px;
   font-size: 12px;
@@ -165,6 +165,6 @@
   max-height: 200px;
   overflow: auto;
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   background: var(--bg-canvas);
 }

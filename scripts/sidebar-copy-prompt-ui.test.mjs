@@ -404,6 +404,21 @@ test("dragging across the sidebar does not select its text", { timeout: 30_000 }
   } finally { await context.close(); }
 });
 
+test("sidebar cards have rounder corners and sent bubbles match the conversation input", { timeout: 30_000 }, async () => {
+  const { context, page } = await openApp(async () => false);
+  try {
+    const conversation = page.locator('.run-item[data-run-id="a"]');
+    await conversation.click();
+    const radius = locator => locator.evaluate(element => getComputedStyle(element).borderRadius);
+    const composer = page.locator(".pane-bottom-chat .prompt-box-container");
+    const bubble = page.locator(".chat-bubble-user").filter({ hasText: "Prompt a" });
+    assert.equal(await radius(bubble), await radius(composer), "sent message bubble matches the input");
+    assert.equal(await radius(page.locator(".sidebar")), "16px", "sidebar outer frame keeps its original radius");
+    assert.equal(await radius(page.locator(".sidebar .project-workspace-item")), "11px");
+    assert.equal(await radius(conversation), "11px");
+  } finally { await context.close(); }
+});
+
 test("slight movement during a sidebar click still opens the card", { timeout: 30_000 }, async () => {
   const { context, page, calls } = await openApp(async () => false);
   try {

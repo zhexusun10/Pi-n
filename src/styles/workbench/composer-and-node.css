@@ -256,7 +256,7 @@
   background: #ffffff;
   border: 1px solid var(--composer-banner-border);
   box-shadow: var(--composer-banner-shadow);
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   font-size: 12px;
   color: var(--composer-accent);
 }
@@ -432,7 +432,7 @@
 /* Matches the Settings footer cancel button. */
 .create-node-actions .create-node-cancel-btn {
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   padding: 9px 16px;
   background: transparent;
   color: var(--text-secondary);
@@ -531,7 +531,7 @@
 
 .node-task-content .markdown-content pre {
   margin: 8px 0;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
 }
 
 .node-task-card.editing .node-task-content {

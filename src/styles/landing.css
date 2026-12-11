@@ -62,7 +62,7 @@
   display: grid;
   place-items: center;
   color: var(--text-secondary);
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   transition: background 0.15s, color 0.15s;
 }
 
@@ -75,7 +75,7 @@
 .secondary {
   min-height: 34px;
   border: 1px solid var(--border-default);
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   padding: 7px 14px;
   background: var(--bg-canvas);
   font-size: 12.5px;
@@ -95,7 +95,7 @@
   background: var(--brand-default);
   color: var(--text-inverse);
   border: 1px solid var(--brand-default);
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   padding: 7px 14px;
   font-size: 12.5px;
   font-weight: 600;

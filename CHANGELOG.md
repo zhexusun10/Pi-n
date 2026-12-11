@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Use an 11px corner radius for compact interface elements, including sidebar workspace and conversation cards, tool calls, thinking, and error cards. Match sent message bubbles to the conversation input’s corner radius.
+- Show up to four lines of the task summary on execution graph cards, using the space above the status footer.
+- Refresh the English and Chinese README screenshots to show the updated card corners, message bubbles, and execution graph. The token comparison uses the same recorded GPT-6 Luna session.
 - Toggle multiple extensions without waiting for each save. Only the affected row rolls back on failure; retryable errors offer an inline retry.
 - Show submitted message and task edits immediately, without a saving label. Rejected edits reopen with the draft intact; editing a running task still requires confirmation.
 - Show field-level validation in the new-node form and a pending card on the graph after confirmation, without changing the execution graph until the save succeeds.

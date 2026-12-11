@@ -3,6 +3,7 @@
   /* Keep the base sizing curve with a 280px floor and add up to 20px on wider windows. */
   --sidebar-width: calc(clamp(280px, 310px + (100vw - 1440px) * 41 / 240, 310px) + clamp(0px, 8vw - 84px, 20px));
   --sidebar-heading-inset: 4px;
+  --sidebar-card-radius: var(--radius-compact);
   --sidebar-content-width: calc(var(--sidebar-width) - 30px);
   --sidebar-scrollbar-offset: var(--scrollbar-size, 10px);
   --sidebar-anim-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -556,7 +557,7 @@
   align-items: center;
   gap: 9px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--sidebar-card-radius);
   border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
@@ -693,7 +694,7 @@
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   border: 1px solid var(--border-default, rgba(0, 0, 0, 0.12));
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   box-shadow: var(--floating-card-shadow);
   padding: 4px;
   display: flex;

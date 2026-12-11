@@ -453,7 +453,7 @@
   margin: 10px 0;
   padding: 10px 12px;
   background: #0b0f17;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   border: 1px solid var(--border-default);
   overflow-x: auto;
   overflow-y: hidden;
@@ -482,7 +482,7 @@
   padding-right: 36px;
   background: #0b0f17;
   border: 1px solid var(--border-default);
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   overflow: hidden;
 }
 
@@ -506,7 +506,7 @@
 
 .thinking-markdown .code-block-wrapper {
   background: #f8fafc;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
 }
 
 .markdown-content .code-copy-btn {

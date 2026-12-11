@@ -127,7 +127,7 @@
   gap: 3px;
   padding: 9px 11px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   background: transparent;
   color: var(--text-primary);
   text-align: left;

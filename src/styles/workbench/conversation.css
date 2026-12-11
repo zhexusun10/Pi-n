@@ -140,7 +140,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   pointer-events: none;
   width: 26px;
   height: 26px;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   border: 1px solid var(--border-default, #E2E8F0);
   background: var(--bg-surface);
   color: var(--text-secondary, #64748B);
@@ -228,7 +228,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   padding: 10px 14px;
   background: var(--user-bubble-bg);
   border: 1px solid var(--user-bubble-border);
-  border-radius: 12px;
+  border-radius: var(--radius-composer);
   color: var(--text-primary);
   font-size: 15px;
   line-height: 24px;
@@ -327,7 +327,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   display: grid;
   place-items: center;
   appearance: none;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   overflow: hidden;
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.15));
   background: var(--bg-surface);
@@ -586,7 +586,7 @@ button.session-label-toggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   box-sizing: border-box;
   transition: background-color 0.15s ease, opacity 0.15s ease;
 }
@@ -739,7 +739,7 @@ button.session-label-toggle:focus-visible {
   padding: 4px 9px;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   font-size: 12px;
   color: var(--text-primary);
   cursor: pointer;
@@ -873,7 +873,7 @@ button.session-label-toggle:focus-visible {
   justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: 10px;
+  border-radius: var(--radius-compact);
   background: transparent;
   border: none;
   color: var(--text-secondary);
