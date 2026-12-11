@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { Puzzle, Plus, Trash2, RefreshCw, LockKeyhole } from 'lucide-react';
 import { t, localizeError } from '../i18n';
 import { piExtensions, type PiExtension } from '../services/piExtensions';
-import { SearchSettingsDialog, searchRouteLabel } from './WebSearchSettings';
+import { SearchSettingsDialog, preferredProviderLabel } from './WebSearchSettings';
 import './ExtensionSettings.css';
 
 const WEB_SEARCH_ID = 'npm:pi-better-web-search';
@@ -79,7 +79,7 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
       onRetry={change?.retryable && change.enabled !== extension.enabled ? () => update(extension, change) : undefined}
       onConfigure={extension.id === WEB_SEARCH_ID ? () => setSearchOpen(true) : undefined}
       statusNote={!saving && extension.id === WEB_SEARCH_ID && extension.enabled && catalog?.searchSettings
-        ? t('搜索首选 {0} · 抓取首选 {1}', searchRouteLabel(catalog.searchSettings, 'search'), searchRouteLabel(catalog.searchSettings, 'fetch'))
+        ? t('首选服务商 · {0}', preferredProviderLabel(catalog.searchSettings))
         : undefined}
     />;
   });

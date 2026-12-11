@@ -16,7 +16,7 @@ export async function webSearchSettings(directory: string, change?: Record<strin
     config.DEDICATED_PROVIDERS.includes(value as Dedicated.DedicatedProvider);
 
   if (change !== undefined) {
-    const { action, provider, value, phase } = change;
+    const { action, provider, value } = change;
     let ok: boolean;
     if (action === 'public' && typeof value === 'boolean') {
       // Write consent before releasing an existing CLI override. If the second
@@ -41,14 +41,16 @@ export async function webSearchSettings(directory: string, change?: Record<strin
           // Re-enable keyed access without granting anonymous access.
           delete apis.keenable;
         } else apis[provider] = value;
-      } else if (action === 'route' && (phase === 'search' || phase === 'fetch')) {
+      } else if (action === 'preferred_provider') {
         const available = config.configuredDedicatedProviders(preferences.readProviderPreferences().apis);
         if (config.lockedDedicatedProvider(available)) throw new Error('Search routes are locked');
-        if (value !== null && (!known(value) || !available.includes(value) || (phase === 'fetch' && !config.DEDICATED_INFO[value].fetch))) {
+        if (value !== null && (!known(value) || !available.includes(value))) {
           throw new Error('Provider unavailable for this operation');
         }
-        if (value === null) delete base[phase];
-        else base[phase] = value;
+        // Pi stores two preferences. Write them together so the single UI
+        // choice cannot leave a stale fetch override for a search-only API.
+        base.search = value ?? undefined;
+        base.fetch = value && config.DEDICATED_INFO[value].fetch ? value : undefined;
       } else throw new Error('Invalid web search setting');
       ok = raw.writeProviderPreferences({ ...base, apis });
     }

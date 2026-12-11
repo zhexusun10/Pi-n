@@ -4,19 +4,25 @@ import { Globe, X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { t, localizeError } from '../i18n';
 import { piExtensions } from '../services/piExtensions';
-import { configureSearch, readSearchSettings, type Phase, type SearchChange, type SearchProvider,
+import { configureSearch, readSearchSettings, type SearchChange, type SearchProvider,
   type SearchProviderId, type WebSearchSettings } from '../services/webSearchSettings';
 
-export function searchRouteLabel(settings: WebSearchSettings, phase: Phase) {
-  const eligible = settings.providers.filter(p => p.available && (phase === 'search' || p.fetch));
-  const preferred = settings.locked || settings[phase];
-  const provider = preferred ? eligible.find(p => p.id === preferred) : eligible[0];
-  if (provider) return provider.public ? t('Keenable 公共端点') : provider.name;
-  if (preferred) {
-    const saved = settings.providers.find(p => p.id === preferred);
-    return saved ? t('{0}（按可用性回退）', saved.name) : preferred;
-  }
-  return t('随会话自动选择');
+// Pi's CLI can still supply distinct preferences. Preserve those until the
+// user makes a selection, including when they only edit a key or consent.
+const existingRoutes = '__existing_routes__';
+
+function selectedProvider(settings: WebSearchSettings) {
+  if (settings.locked) return settings.locked;
+  const { search, fetch } = settings;
+  if (search === fetch) return search || '';
+  if (search && !fetch && settings.providers.some(p => p.id === search && !p.fetch)) return search;
+  return existingRoutes;
+}
+
+export function preferredProviderLabel(settings: WebSearchSettings) {
+  const selected = selectedProvider(settings);
+  if (selected === existingRoutes) return t('沿用已有的搜索与抓取设置');
+  return settings.providers.find(p => p.id === selected)?.name || selected || t('自动');
 }
 
 const keySource = (source: SearchProvider['source']) => {
@@ -58,6 +64,8 @@ export function SearchSettingsDialog({ onClose, extensionEnabled }: { onClose: (
     } catch (err) { setError(String(err)); }
     finally { setPending(null); }
   };
+  const selected = pending?.action === 'preferred_provider' ? pending.value || '' : settings && selectedProvider(settings);
+  const options = settings?.providers.filter(p => p.available) ?? [];
   return createPortal(<div className="modal-backdrop confirm-backdrop web-search-backdrop"
     onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
     <div className="web-search-dialog" role="dialog" aria-modal="true" aria-labelledby="web-search-heading" ref={ref} tabIndex={-1}>
@@ -70,38 +78,35 @@ export function SearchSettingsDialog({ onClose, extensionEnabled }: { onClose: (
           <button type="button" className="secondary" onClick={() => { setError(''); setSettings(null); setAttempt(n => n + 1); }}>{t('重新读取')}</button></p>}
         {!settings && !error && <p role="status">{t('正在读取搜索配置…')}</p>}
         {settings && <fieldset disabled={busy}>
-          <section aria-label={t('公共端点')} className="web-search-public">
-            <label><strong>{t('允许使用 Keenable 公共端点')}</strong>
-              <input type="checkbox" checked={pending?.action === 'public' ? pending.value === true : settings.publicAllowed} onChange={e => void save({ action: 'public', value: e.target.checked })}/></label>
-            <p>{t('免 Key 搜索和抓取。搜索词和网址可能公开，请勿提交敏感内容。')}</p>
-            {settings.publicAllowed && !settings.providers.some(p => p.public) &&
-              <p>{t('已授权公共端点。当前配置优先使用带 Key 的 API。')}</p>}
-          </section>
-          <section><h4>{t('首选服务商')}</h4>
-            <p>{settings.locked ? t('{0} 独占搜索和抓取，失败时不会切换服务商。停用所有独占服务后会恢复原有偏好。', searchRouteLabel(settings, 'search'))
-              : t('自动模式优先使用可用的独立 API，再按会话选择。手动首选不可用时可回退。')}</p>
-            <div className="web-search-routes">{(['search', 'fetch'] as const).map(phase => {
-              const options = settings.providers.filter(p => p.available && (phase === 'search' || p.fetch));
-              const value = settings.locked || (pending?.action === 'route' && pending.phase === phase ? pending.value : settings[phase]) || '';
-              const first = options[0];
-              const autoLabel = first ? t('自动（{0}）', first.public ? t('Keenable 公共端点') : first.name) : t('自动');
-              return <label key={phase}>{phase === 'search' ? t('网页搜索') : t('网页抓取')}
-                <select value={value} disabled={!!settings.locked} onChange={e => void save({ action: 'route', phase, value: e.target.value as SearchProviderId || null })}>
-                  <option value="">{autoLabel}</option>
-                  {value && !options.some(p => p.id === value) && <option value={value}>{value} · {t('已存偏好')}</option>}
-                  {options.map(p => <option key={p.id} value={p.id}>{p.public ? t('Keenable 公共端点') : p.name}</option>)}
-                </select></label>;
-            })}</div>
+          <section className="web-search-preference">
+            <label htmlFor="web-search-provider">{t('首选服务商')}</label>
+            <select id="web-search-provider" value={selected ?? ''} disabled={!!settings.locked} onChange={e =>
+              void save({ action: 'preferred_provider', value: e.target.value as SearchProviderId || null })}>
+              <option value="">{t('自动')}</option>
+              {selected && !options.some(p => p.id === selected) &&
+                <option value={selected} disabled>{preferredProviderLabel(settings)}</option>}
+              {options.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <p>{settings.locked ? t('{0} 独占搜索和抓取，失败时不会切换服务商。停用所有独占服务后会恢复原有偏好。', preferredProviderLabel(settings))
+              : selected === 'perplexity' ? t('Perplexity 仅支持搜索，网页抓取将自动选择可用服务。')
+              : t('搜索和抓取共用此偏好。选择「自动」会按可用服务路由。')}</p>
           </section>
           <section><h4>{t('独立搜索服务')}</h4><p>{t('Key 以受限文件权限保存在本机。Parallel 和 Octen 启用后独占两种操作，Parallel 优先。')}</p>
             <ul className="web-search-providers">{settings.providers.map(p => <li key={p.id} data-provider={p.id}>
               <div className="web-search-provider"><div><strong>{p.name}</strong>
-                <small>{keySource(p.source)} · {p.fetch ? t('搜索与抓取') : t('仅搜索')}{p.public && ' · ' + t('公共端点')}</small></div>
+                <small>{keySource(p.source)} · {p.fetch ? t('搜索与抓取') : t('仅搜索')}</small></div>
                 {p.source && <label className="web-search-enable"><input type="checkbox" aria-label={t('启用 {0}', p.name)} checked={pending?.action === 'enabled' && pending.provider === p.id ? pending.value === true : p.enabled}
                   onChange={e => void save({ action: 'enabled', provider: p.id, value: e.target.checked })}/>{t('启用')}</label>}
                 <button type="button" className="secondary" onClick={() => edit(p.id)}>{p.source === 'local' ? t('替换 Key') : t('填写 Key')}</button>
                 {p.source === 'local' && <button type="button" className="secondary" onClick={() => { edit(null); setRemoving(p.id); }}>{t('移除')}</button>}
               </div>
+              {p.id === 'keenable' && <div className="web-search-public">
+                <label><input type="checkbox" checked={pending?.action === 'public' ? pending.value : settings.publicAllowed}
+                  onChange={e => void save({ action: 'public', value: e.target.checked })} aria-describedby="keenable-public-note"/>
+                  {t('允许使用公共端点')}</label>
+                <p id="keenable-public-note">{t('免 Key 搜索和抓取。搜索词和网址可能公开，请勿提交敏感内容。')}</p>
+                {settings.publicAllowed && !p.public && <p>{t('已授权公共端点。当前配置优先使用带 Key 的 API。')}</p>}
+              </div>}
               {editing === p.id && <form className="web-search-editor" onSubmit={e => { e.preventDefault(); if (key.trim()) void save({ action: 'save_key', provider: p.id, value: key }); }}>
                 <input type="password" aria-label={p.name + ' API Key'} placeholder={p.name + ' API Key'} value={key} onChange={e => setKey(e.target.value)}
                   maxLength={8192} autoComplete="new-password" autoFocus spellCheck={false}/>

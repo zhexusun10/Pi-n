@@ -1,6 +1,5 @@
 import { jsonRequest } from './apiClient';
 
-export type Phase = 'search' | 'fetch';
 export type SearchProviderId = 'parallel' | 'octen' | 'keenable' | 'exa' | 'perplexity' | 'deepseek';
 export interface SearchProvider {
   id: SearchProviderId;
@@ -23,7 +22,7 @@ export type SearchChange =
   | { action: 'enabled'; provider: SearchProviderId; value: boolean }
   | { action: 'save_key'; provider: SearchProviderId; value: string }
   | { action: 'remove_key'; provider: SearchProviderId }
-  | { action: 'route'; phase: Phase; value: SearchProviderId | null };
+  | { action: 'preferred_provider'; value: SearchProviderId | null };
 
 export const readSearchSettings = (signal?: AbortSignal) => jsonRequest<WebSearchSettings>('pi_extensions',
   { version: 1, operation: 'web_search_settings' }, { signal });
