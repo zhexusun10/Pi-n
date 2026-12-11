@@ -1009,6 +1009,28 @@ fn current_model_selection_keeps_continue_recovery_after_restart() {
 }
 
 #[test]
+fn ambient_hook_planner_selection_persists_without_a_saved_execution_model() {
+    let (_temp, _source, mut runtime) = setup(true, single());
+    let mut config = runtime.state.config.clone().unwrap();
+    config.model.clear();
+    config.role_models.clear();
+    runtime.create(single(), config.clone()).unwrap();
+    runtime.set_route("graph").unwrap();
+    config.role_models.insert(
+        "planner".into(),
+        crate::model::RoleModelConfig {
+            model: "custom/planner".into(),
+            thinking_level: Some("medium".into()),
+        },
+    );
+    runtime.update_node_models(&config).unwrap();
+    let updated = runtime.state.effective_config().unwrap();
+    assert_eq!(updated.role_models["planner"], config.role_models["planner"]);
+    assert!(updated.node_agent_settings().model.is_empty());
+    assert!(runtime.state.nodes["task"].model_config.is_none());
+}
+
+#[test]
 fn unrelated_settings_do_not_retarget_failed_node_retries() {
     let (_temp, _source, mut runtime) = setup(true, single());
     runtime.approve().unwrap();

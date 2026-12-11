@@ -287,7 +287,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       activeItemRef,
       suggestionsListRef,
       keyboardNavRef,
-      applySuggestion,
+      applySuggestion: insertSuggestion,
     } = usePromptSuggestions({
       repository,
       draftText,
@@ -305,6 +305,17 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       internalTextareaRef,
       animateSendArrowRef,
     });
+
+    const applySuggestion: typeof insertSuggestion = (item) => {
+      if (item.type !== "command" || item.value !== "/ambient hook") return insertSuggestion(item);
+      const generation = attachmentGenerationRef.current;
+      setCommandError("");
+      void commands.execute(item.value, { hasAttachment }).catch(error => {
+        if (mountedRef.current && generation === attachmentGenerationRef.current) {
+          setCommandError(error instanceof Error ? error.message : String(error));
+        }
+      });
+    };
 
     usePromptLayoutMotion({
       compact,

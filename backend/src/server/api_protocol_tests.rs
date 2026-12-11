@@ -304,215 +304,222 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
         )
     };
     let other = tempfile::tempdir().unwrap();
-    let (status, catalog) = post(
-        "/api/ambient_hook_context",
-        "",
-        &json!({
-            "repository":repo, "projects":[
-                {"name":"Author","path":repo}, {"name":"Billing","path":other.path()},
-                {"name":"Duplicate","path":repo}, {"name":"Duplicate","path":other.path()}
-            ]
-        }),
-    );
-    assert_eq!(status, 200, "{catalog}");
-    let ctx = &catalog["result"]["contextId"];
-    assert!(ctx.is_string());
-    assert_eq!(
-        catalog["result"]["projects"],
-        json!(["Author", "Billing", "Duplicate", "Duplicate"])
-    );
-    assert!(!catalog.to_string().contains(repo.to_str().unwrap()));
-    assert!(!catalog.to_string().contains(other.path().to_str().unwrap()));
-    for name in ["Duplicate", "Unknown"] {
-        assert_eq!(
-            post(
-                "/api/prepare_ambient_hook",
-                "",
-                &json!({"contextId":ctx,"project":name})
-            )
-            .0,
-            400
-        );
-    }
-    assert!(!data.path().join("ambient-hooks").exists());
-    let prepare = |selection: serde_json::Value| {
-        let (status, body) = post("/api/prepare_ambient_hook", "", &selection);
+    let stop = Arc::new(AtomicBool::new(false));
+    ambient_hooks::watch(&service, data.path(), addr.port(), stop.clone()).unwrap();
+    let destination = |path: &std::path::Path| {
+        let (status, body) = post("/api/ambient_hook_draft", "", &json!({"repository":path}));
         assert_eq!(status, 200, "{body}");
-        let editor = body["result"]["editor"].as_str().unwrap().to_string();
-        let url = body["result"]["url"]
-            .as_str()
-            .unwrap()
-            .strip_prefix(&format!("http://{addr}"))
-            .unwrap()
-            .to_owned();
-        (url, editor)
+        let result = body["result"].as_object().unwrap();
+        assert_eq!(result.len(), 3);
+        assert_eq!(
+            result["dataRoot"],
+            json!(crate::native::host_path(data.path()))
+        );
+        let manifest = PathBuf::from(result["definitionPath"].as_str().unwrap());
+        let scripts = PathBuf::from(result["scriptsDirectory"].as_str().unwrap());
+        assert_eq!(scripts, manifest.with_file_name("scripts"));
+        assert!(scripts.is_dir());
+        manifest
     };
-    let (edit, editor) = prepare(json!({"contextId":ctx}));
+    fn wait_for(mut check: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !check() {
+            assert!(
+                Instant::now() < deadline,
+                "Timed out waiting for a Hook file update"
+            );
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+    let connection = |file: &std::path::Path| -> serde_json::Value {
+        fs::read(file.with_file_name("connection.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    };
     let definition = json!({"name":"CI","wakeEvent":"build","matchFields":{"status":"failed"},
-        "targetRunId":id,"dynamicPrompt":"Inspect {{payload.branch}}"});
-    let (other_url, other_editor) = prepare(json!({"contextId":ctx,"project":"Billing"}));
-    assert_eq!(post(&other_url, &other_editor, &definition).0, 400);
-    let (status, saved) = post(&edit, &editor, &definition);
-    assert_eq!(status, 200, "{saved}");
-    let (status, other_saved) = post(
-        &other_url,
-        &other_editor,
-        &json!({
-            "name":"Billing CI", "wakeEvent":"build", "mode":"",
-            "dynamicPrompt":"Inspect","matchFields":{},"targetRunId":null
-        }),
-    );
-    assert_eq!(status, 200, "{other_saved}");
-    let other_manifest = PathBuf::from(other_saved["definitionPath"].as_str().unwrap());
-    let project_key = crate::path_identity::path_key(other.path());
-    let key = git2::Oid::hash_object(git2::ObjectType::Blob, project_key.as_bytes())
-        .unwrap()
-        .to_string();
-    assert!(other_manifest.starts_with(data.path().join("ambient-hooks").join(key)));
-    assert!(other_manifest.is_file());
-    let token = saved["token"].as_str().unwrap();
-    let manifest = PathBuf::from(saved["definitionPath"].as_str().unwrap());
+        "targetRunId":id, "triggerScript":"scripts/check build.cjs",
+        "dynamicPrompt":"Inspect {{payload.branch}}. If needed, use {{hook.dir}}/scripts/analyze.js."});
+    // Write in the author's Hook directory and route to a run in a different project.
+    let manifest = destination(other.path());
+    assert!(manifest.is_absolute() && manifest.starts_with(data.path().join("ambient-hooks")));
+    assert!(!manifest.exists());
+    assert_ne!(destination(other.path()), manifest);
     let dir = manifest.parent().unwrap();
-    assert!(manifest.starts_with(data.path().join("ambient-hooks")));
-    assert_eq!(manifest.file_name().unwrap(), "hook.json");
-    let mut disk: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    assert_eq!(disk["wakeEvent"], "build");
-    assert_eq!(disk["source"]["type"], "external");
-    assert!(disk.get("actions").is_none());
-    assert!(disk.get("mode").is_none());
-    // Preserve the original project's Hook and event credential across the old SQLite-only format.
-    let db = rusqlite::Connection::open(data.path().join("ambient-hooks.sqlite")).unwrap();
-    let hook_id = edit.split('/').nth(2).unwrap();
-    db.execute(
-        "UPDATE hooks SET definition=?1 WHERE id=?2",
-        rusqlite::params![definition.to_string(), hook_id],
+    let project_key = crate::path_identity::path_key(other.path());
+    let key = git2::Oid::hash_object(git2::ObjectType::Blob, project_key.as_bytes()).unwrap();
+    assert!(dir.starts_with(data.path().join("ambient-hooks").join(key.to_string())));
+    let write_manifest = |body: &serde_json::Value| {
+        crate::path_safety::write_file_no_follow(&manifest, &serde_json::to_vec(body).unwrap())
+            .unwrap();
+    };
+    let script = dir.join("scripts").join("check build.cjs");
+    fs::write(
+        &script,
+        r#"const fs = require('node:fs');
+const event = JSON.parse(fs.readFileSync(0, 'utf8'));
+fs.appendFileSync('calls', event.id + '\n');
+process.stdout.write(event.payload.branch + ' {{payload.untouched}}');
+process.stderr.write('diagnostic');
+process.exitCode = event.payload.exitCode || 0;"#,
     )
     .unwrap();
-    fs::remove_file(&manifest).unwrap();
-    ambient_hooks::restore(data.path(), addr.port()).unwrap();
-    assert!(manifest.is_file());
-    assert!(db
-        .query_row(
-            "SELECT definition IS NULL FROM hooks WHERE id=?1",
-            [hook_id],
-            |row| row.get::<_, bool>(0)
-        )
-        .unwrap());
-    let file_endpoint = edit.replace("/definition", "/file");
-    let helper = json!({"path":"scripts/analyze.js","content":"console.log('analysis complete');"});
-    assert_eq!(post(&file_endpoint, token, &helper).0, 403);
+    write_manifest(&definition);
+    wait_for(|| connection(&manifest)["status"] == "invalid");
+    let mut disk = definition.clone();
+    disk["projectPath"] = json!(repo);
+    write_manifest(&disk);
+    wait_for(|| connection(&manifest)["status"] == "active");
+    let saved = connection(&manifest);
+    assert_eq!(saved["definitionPath"], json!(manifest));
     assert_eq!(
-        post(
-            &file_endpoint,
-            &editor,
-            &json!({"path":"scripts/../../outside","content":"bad"})
-        )
-        .0,
-        400
+        saved["projectPath"],
+        json!(crate::native::host_path(
+            &crate::path_identity::actual_path(repo).unwrap()
+        ))
     );
-    assert_eq!(post(&file_endpoint, &editor, &helper).0, 200);
-    assert!(dir.join("scripts/analyze.js").is_file());
-
-    // The next delivery reads the edited file; a stale copy in SQLite would still match build.
-    disk["mode"] = json!("compile"); // Older files may specify a mode. This target is Direct.
-    disk["wakeEvent"] = json!("build.finished");
-    disk["actions"] = json!("Run node on {{hook.dir}}/scripts/analyze.js for {{payload.branch}}");
-    fs::write(&manifest, serde_json::to_vec(&disk).unwrap()).unwrap();
-    let events = edit.replace("/definition", "/events");
-    let event =
-        json!({"id":"one","type":"build.finished","payload":{"status":"failed","branch":"main"}});
-    assert_eq!(post(&events, &editor, &event).0, 403);
-    assert_eq!(post(&edit, token, &definition).0, 403);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&manifest).unwrap()).unwrap(),
+        disk
+    );
+    let token = saved["token"].as_str().unwrap();
+    let events = saved["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix(&format!("http://{addr}"))
+        .unwrap();
+    let event = json!({"id":"one","type":"build","payload":{"status":"failed","branch":"main"}});
+    assert_eq!(post(events, "wrong", &event).0, 403);
     let mut skipped = event.clone();
     skipped["type"] = json!("other");
-    assert_eq!(post(&events, token, &skipped).1["status"], "ignored");
-    let (status, receipt) = post(&events, token, &event);
+    assert_eq!(post(events, token, &skipped).1["status"], "ignored");
+    let mut mismatch = event.clone();
+    mismatch["payload"]["status"] = json!("ok");
+    assert_eq!(post(events, token, &mismatch).1["status"], "ignored");
+    assert!(!repo.join("calls").exists());
+    let (status, receipt) = post(events, token, &event);
     assert_eq!(status, 202, "{receipt}");
     assert_eq!(receipt["runId"], id);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let (status, replay) = post(&events, token, &event);
-        assert_eq!(status, 200);
-        if replay["status"] == "submitted" {
-            break;
-        }
-        assert_eq!(replay["status"], "accepted", "{replay}");
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(post(&events, token, &skipped).0, 409);
-    let messages = service
-        .runtime
-        .lock()
-        .unwrap()
-        .state
-        .events
-        .iter()
-        .filter(|e| {
-            matches!(&e.kind,
-        EventKind::NodeMessaged {instruction,..} if instruction.contains("Inspect main") && instruction.contains("analyze.js for main") && !instruction.contains("{{hook.dir}}"))
-        })
-        .count();
-    assert_eq!(messages, 1);
+    wait_for(|| post(events, token, &event).1["status"] == "submitted");
+    assert_eq!(post(events, token, &skipped).0, 409);
+    let script_result = |event_id: &str| {
+        let rt = service.runtime.lock().unwrap();
+        let mut prompts = rt.state.events.iter().filter_map(|e| {
+            let EventKind::NodeMessaged { instruction, .. } = &e.kind else {
+                return None;
+            };
+            let prompt: serde_json::Value = serde_json::from_str(instruction).ok()?;
+            (prompt["event"]["id"] == event_id).then_some(prompt)
+        });
+        let prompt = prompts
+            .next()
+            .expect("delivered a task to the coding agent");
+        assert!(prompts.next().is_none());
+        let (task, report) = prompt["task"]
+            .as_str()
+            .unwrap()
+            .split_once("\n\nTrigger script result:\n")
+            .unwrap();
+        assert!(
+            task.contains("Inspect main")
+                && task.contains("analyze.js")
+                && !task.contains("{{hook.dir}}")
+        );
+        serde_json::from_str::<serde_json::Value>(report).unwrap()
+    };
+    let report = script_result("one");
+    assert_eq!(report["exitCode"], 0);
+    assert!(report["error"].is_null());
+    assert_eq!(report["stdout"], "main {{payload.untouched}}");
+    assert_eq!(report["stderr"], "diagnostic");
+    assert_eq!(report["cwd"], saved["projectPath"]);
+    assert_eq!(report["path"], json!(crate::native::host_path(&script)));
+    assert_eq!(report["args"], json!([report["path"]]));
+    assert_eq!(report["program"], "node");
+    let mut failing = event.clone();
+    failing["id"] = json!("two");
+    failing["payload"]["exitCode"] = json!(7);
+    assert_eq!(post(events, token, &failing).0, 202);
+    wait_for(|| post(events, token, &failing).1["status"] == "submitted");
+    let failure = script_result("two");
+    assert_eq!(failure["exitCode"], 7);
+    assert_eq!(failure["stderr"], "diagnostic");
+    assert!(failure["error"].is_string());
+    fs::remove_file(&script).unwrap();
+    let mut missing = event.clone();
+    missing["id"] = json!("three");
+    assert_eq!(post(events, token, &missing).0, 202);
+    wait_for(|| post(events, token, &missing).1["status"] == "submitted");
+    let failure = script_result("three");
+    assert!(failure["exitCode"].is_null());
+    assert!(failure["error"].as_str().unwrap().contains("missing"));
+    assert_eq!(
+        fs::read_to_string(repo.join("calls")).unwrap(),
+        "one\ntwo\n"
+    );
+    let runs =
+        |repo| post("/api/ambient_hook_runs", "", &json!({"repository":repo})).1["result"].clone();
+    assert_eq!(runs(repo), json!([{"runId":id,"name":"CI"}]));
+    assert_eq!(runs(other.path()), json!([]));
     #[cfg(all(
         not(feature = "fixture"),
         any(target_os = "linux", target_os = "macos")
     ))]
     {
-        let script_dirs = |repo: &std::path::Path| {
-            ambient_hooks::run_script_directories(data.path(), &id, repo.to_str().unwrap()).unwrap()
-        };
-        let granted = script_dirs(repo);
+        let granted =
+            ambient_hooks::run_script_directories(data.path(), &id, repo.to_str().unwrap())
+                .unwrap();
         assert_eq!(granted, vec![dir.join("scripts").canonicalize().unwrap()]);
         assert!(crate::native::validate_read_only_data_directory(data.path(), &granted[0]).is_ok());
-        assert!(crate::native::validate_read_only_data_directory(data.path(), dir).is_err());
-        assert!(script_dirs(other.path()).is_empty());
-    }
-    let runs =
-        |repo| post("/api/ambient_hook_runs", "", &json!({"repository":repo})).1["result"].clone();
-    assert_eq!(runs(repo), json!([{"runId":id,"name":"CI"}]));
-    assert_eq!(runs(other.path()), json!([]));
-    assert_eq!(fs::read_dir(repo).unwrap().count(), 0);
-    let watch = r#"const fs = require('node:fs');
-const env = process.env;
-const start = fs.existsSync('starts.log') ? Number(fs.readFileSync('starts.log','utf8')) + 1 : 1;
-fs.writeFileSync('starts.log',String(start));
-fetch(env.PI_N_HOOK_URL,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+env.PI_N_HOOK_TOKEN},
-  body:JSON.stringify({id:'watch-'+start,type:'build.finished',payload:{status:'failed',branch:'watched'}})})
-  .then(async r => {if (!r.ok) throw Error(await r.text()); fs.writeFileSync('seen-'+start,env.PI_N_PROJECT);
-    if(start!==1) setInterval(()=>{},1000);}).catch(e => {console.error(e); process.exit(1);});"#;
-    assert_eq!(
-        post(
-            &file_endpoint,
-            &editor,
-            &json!({"path":"scripts/watch.cjs","content":watch})
+        assert!(ambient_hooks::run_script_directories(
+            data.path(),
+            &id,
+            other.path().to_str().unwrap()
         )
-        .0,
-        200
-    );
-    disk["source"] = json!({"type":"managed","program":"node","script":"scripts/watch.cjs"});
-    let (status, response) = post(&edit, &editor, &disk);
-    assert_eq!(status, 200, "{response}");
-    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    assert!(saved.get("mode").is_none());
-    let wait_for = |path: PathBuf| {
-        let deadline = Instant::now() + Duration::from_secs(12);
-        while !path.is_file() {
-            assert!(Instant::now() < deadline, "missing {}", path.display());
-            thread::sleep(Duration::from_millis(50));
-        }
-    };
-    wait_for(dir.join("seen-2"));
+        .unwrap()
+        .is_empty());
+    }
+    // The managed script stays in the user's project, outside local data.
+    let listener = repo.join("watch.cjs");
+    fs::write(
+        &listener,
+        r#"const fs = require('node:fs');
+const n = fs.existsSync('starts') ? Number(fs.readFileSync('starts','utf8'))+1 : 1;
+fs.writeFileSync('starts', String(n)); fs.writeFileSync('seen-'+n,process.env.PI_N_PROJECT);
+if (n > 1) setInterval(()=>{},1000);"#,
+    )
+    .unwrap();
+    disk["source"] = json!({"type":"managed","program":"node","script":listener});
+    write_manifest(&disk);
+    wait_for(|| dir.join("seen-2").is_file());
     assert_eq!(
         fs::read_to_string(dir.join("seen-2")).unwrap(),
-        repo.to_string_lossy()
+        saved["projectPath"]
     );
-    // Saving external mode stops the process; startup restores a managed manifest from disk.
-    assert_eq!(post(&edit, &editor, &definition).0, 200);
-    fs::write(&manifest, serde_json::to_vec(&disk).unwrap()).unwrap();
+    assert_eq!(connection(&manifest)["token"], token);
+    // Deleting just the manifest stops the listener and disables event admission.
+    fs::remove_file(&manifest).unwrap();
+    wait_for(|| !dir.join("connection.json").exists());
+    assert_eq!(post(events, token, &event).0, 409);
+    // Old SQLite-only definitions retain the hook ID, credentials and original project.
+    let legacy = json!({"name":"Legacy", "wakeEvent":"ready", "dynamicPrompt":"Review", "matchFields":{}, "projectPath":"   "});
+    let db = rusqlite::Connection::open(data.path().join("ambient-hooks.sqlite")).unwrap();
+    db.execute(
+        "UPDATE hooks SET definition=?1 WHERE id=?2",
+        rusqlite::params![legacy.to_string(), events.split('/').nth(2).unwrap()],
+    )
+    .unwrap();
     ambient_hooks::restore(data.path(), addr.port()).unwrap();
-    wait_for(dir.join("seen-3"));
+    wait_for(|| connection(&manifest)["status"] == "active");
+    assert_eq!(connection(&manifest)["token"], token);
+    assert_eq!(
+        connection(&manifest)["projectPath"],
+        json!(crate::native::host_path(
+            &crate::path_identity::actual_path(other.path()).unwrap()
+        ))
+    );
+    assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
+    stop.store(true, Ordering::SeqCst);
     ambient_hooks::shutdown(data.path());
     server.unblock();
     worker.join().unwrap();

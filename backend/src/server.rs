@@ -1344,8 +1344,7 @@ pub fn dispatch(
             service,
         )?),
         "composer_models" => to_value(composer::models(&body, service)?),
-        "ambient_hook_context" => Ok(ambient_hooks::authoring_context(&body, service)?),
-        "prepare_ambient_hook" => Ok(ambient_hooks::prepare(&body, service)?),
+        "ambient_hook_draft" => Ok(ambient_hooks::draft(&body, service)?),
         "ambient_hook_runs" => Ok(ambient_hooks::runs(&body, service)?),
         "composer_rename" => to_value(composer::rename(&body, service)?),
         "composer_command" => to_value(composer::command(&body, service)?),
@@ -1910,6 +1909,7 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
         requested
     };
     let cleanup_stopped = Arc::new(AtomicBool::new(false));
+    ambient_hooks::watch(&service, &root, bound_port, cleanup_stopped.clone())?;
     let cleanup_stop = cleanup_stopped.clone();
     let cleanup_service = Arc::downgrade(&service);
     thread::spawn(move || {

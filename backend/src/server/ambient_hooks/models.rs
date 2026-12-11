@@ -1,0 +1,138 @@
+use super::*;
+
+impl Definition {
+    fn model_changes(&self) -> impl Iterator<Item = (PiRole, Option<&str>, Option<&str>)> {
+        [
+            (PiRole::NodeAgent, &self.model, &self.thinking_level),
+            (
+                PiRole::Planner,
+                &self.planner_model,
+                &self.planner_thinking_level,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(role, model, level)| {
+            let model = model.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let level = level.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            (model.is_some() || level.is_some()).then_some((role, model, level))
+        })
+    }
+
+    pub(super) fn model_catalog(&self) -> Result<Option<Value>, String> {
+        if self.model_changes().next().is_none() {
+            return Ok(None);
+        }
+        crate::provider_auth::request(json!({"version": 1, "operation": "catalog"})).map(Some)
+    }
+
+    pub(super) fn apply_models(
+        &self,
+        config: &mut Config,
+        mode: Mode,
+        catalog: &Value,
+    ) -> Result<(), String> {
+        let models = catalog["models"]
+            .as_array()
+            .ok_or("Model catalog is unavailable")?;
+        for (role, model, level) in self.model_changes() {
+            let key = match role {
+                PiRole::Planner if matches!(mode, Mode::Direct) => {
+                    return Err("Planner model settings require a Compile conversation".into());
+                }
+                PiRole::Planner => "planner",
+                _ => "nodeAgent",
+            };
+            // Keep the shared fallback intact so changing one role cannot change the other.
+            let settings = config.role_models.entry(key.into()).or_default();
+            if let Some(model) = model {
+                settings.model = model.into();
+            }
+            if let Some(level) = level {
+                settings.thinking_level = Some(level.into());
+            }
+            let effective = PiModelConfig::resolve(role, config);
+            if model.is_some_and(|m| m != effective.model)
+                || level.is_some_and(|l| Some(l) != effective.thinking.as_deref())
+            {
+                return Err(format!(
+                    "The requested {key} setting is overridden by the environment"
+                ));
+            }
+            let entry = models
+                .iter()
+                .find(|entry| {
+                    let (Some(provider), Some(id)) =
+                        (entry["provider"].as_str(), entry["id"].as_str())
+                    else {
+                        return false;
+                    };
+                    entry["available"] == true && effective.model == format!("{provider}/{id}")
+                })
+                .ok_or_else(|| format!("Model unavailable for {key}: {}", effective.model))?;
+            if let Some(level) = level {
+                if !entry["thinkingLevels"]
+                    .as_array()
+                    .is_some_and(|levels| levels.iter().any(|v| v == level))
+                {
+                    return Err(format!(
+                        "Thinking level {level} is unavailable for {}",
+                        effective.model
+                    ));
+                }
+            }
+        }
+        config.validate_model_settings()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_partial_selections_against_each_roles_model() {
+        let config: Config = serde_json::from_value(json!({
+            "repository":"/project", "model":"vendor/default",
+            "roleModels":{"planner":{"model":"custom/vendor/plan","thinkingLevel":"high"}}
+        }))
+        .unwrap();
+        let catalog = json!({"models":[
+            {"provider":"vendor","id":"default","available":true,"thinkingLevels":["off","low"]},
+            {"provider":"custom/vendor","id":"plan","available":true,"thinkingLevels":["medium","high"]},
+            {"provider":"vendor","id":"offline","available":false,"thinkingLevels":["high"]}
+        ]});
+        let mut hook: Definition = serde_json::from_value(json!({
+            "name":"Watch", "wakeEvent":"update", "matchFields":{}, "dynamicPrompt":"Review",
+            "model":" ", "plannerModel":null
+        }))
+        .unwrap();
+        assert!(hook.model_catalog().unwrap().is_none());
+        hook.thinking_level = Some("off".into());
+        hook.planner_thinking_level = Some("medium".into());
+        let mut changed = config.clone();
+        hook.apply_models(&mut changed, Mode::Compile, &catalog)
+            .unwrap();
+        assert_eq!(changed.node_agent_settings().model, "vendor/default");
+        assert_eq!(changed.role_models["planner"].model, "custom/vendor/plan");
+        assert_eq!(
+            changed.role_models["planner"].thinking_level.as_deref(),
+            Some("medium")
+        );
+        assert!(hook
+            .apply_models(&mut config.clone(), Mode::Direct, &catalog)
+            .unwrap_err()
+            .contains("Planner"));
+        hook.planner_thinking_level = None;
+        hook.thinking_level = Some("high".into());
+        assert!(hook
+            .apply_models(&mut config.clone(), Mode::Direct, &catalog)
+            .unwrap_err()
+            .contains("Thinking level high"));
+        hook.thinking_level = None;
+        hook.model = Some("vendor/offline".into());
+        assert!(hook
+            .apply_models(&mut config.clone(), Mode::Direct, &catalog)
+            .unwrap_err()
+            .contains("Model unavailable"));
+    }
+}

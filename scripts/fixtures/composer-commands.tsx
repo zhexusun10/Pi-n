@@ -32,8 +32,8 @@ function Fixture() {
     setCalls(calls => [...calls, { rename: { runId, title } }]);
     setSnapshot(next);
   };
-  return <ComposerModels.Provider value={{ config, snapshot, envOverrides: {}, save, rename, projects: [{name:"Billing",path:"/private/Billing"}],
-    authorHook: (author, draft) => { setCalls(previous => [...previous, { author, draft }]); return true; } }}>
+  return <ComposerModels.Provider value={{ config, snapshot, envOverrides: {}, save, rename,
+    authorHook: (author, sourceRunId) => { setCalls(previous => [...previous, { author, sourceRunId }]); return true; } }}>
     <div style={{ margin: "16px auto 0", maxWidth: 700 }}>
       <button onClick={() => setMode(mode === "graph" ? "serial" : "graph")}>Switch mode</button>
       <button onClick={() => setNode(node === "a" ? "b" : "a")}>Switch node</button>

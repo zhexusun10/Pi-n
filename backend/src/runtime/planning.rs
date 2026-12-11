@@ -645,11 +645,13 @@ impl Runtime {
             return self.sync_failed_node_models(None);
         }
         let node_settings = settings.node_agent_settings();
-        if node_settings.model.is_empty() {
+        let previous_node = previous.node_agent_settings();
+        if node_settings.model.is_empty() && !previous_node.model.is_empty() {
             return Ok(());
         }
-        let previous_node = previous.node_agent_settings();
-        let nodes = if node_settings == previous_node {
+        // A Compile conversation can have a Planner before it has a saved
+        // execution model. Persist the role selection without retargeting nodes.
+        let nodes = if node_settings.model.is_empty() || node_settings == previous_node {
             // Planner changes are conversation settings only; they
             // must never opt a failed Node Agent attempt into Continue.
             Vec::new()

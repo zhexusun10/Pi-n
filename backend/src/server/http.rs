@@ -275,7 +275,7 @@ pub(super) fn handle_http_request_with_options(
     }
     let url = request.url().split('?').next().unwrap_or("/").to_string();
     if let Some(path) = url.strip_prefix("/ambient/") {
-        ambient_hooks::handle(request, path, service, port);
+        ambient_hooks::handle(request, path, service);
         return;
     }
     if let Some(endpoint) = url.strip_prefix("/internal/planner/") {

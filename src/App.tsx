@@ -2104,18 +2104,17 @@ export default function App() {
   const isWindowsDesktop = desktopTitlebar.platform === "windows";
 
   return (
-    <ComposerModels.Provider value={{ config, projects, snapshot: state, envOverrides, ready: isBootstrapReady, save: saveComposerModels, rename: renameComposerConversation,
-      authorHook: (prompt, draft, sourceRunId) => {
-        const options = { rawText: draft, displayText: draft };
+    <ComposerModels.Provider value={{ config, snapshot: state, envOverrides, ready: isBootstrapReady, save: saveComposerModels, rename: renameComposerConversation,
+      authorHook: (prompt, sourceRunId) => {
         if (sourceRunId && sourceRunId !== state.runId) return false;
         if (sourceRunId && (state.planType ?? routeType) === "serial") {
           if (!state.graph.nodes.length || sourceRunId.startsWith("pending-")) {
             setError(t("Direct 会话正在启动，请稍后再提交 Hook。"));
             return false;
           }
-          return handleSendMessage(prompt, options);
+          return handleSendMessage(prompt);
         }
-        return startPlanGoal(prompt, options, "serial", undefined, true).accepted;
+        return startPlanGoal(prompt, undefined, "serial", undefined, true).accepted;
       } }}>
     <WorkspaceTerminalContext.Provider value={workspaceTerminals.control}>
     <div className={`app-background-root ${showLandingView ? "landing-active" : ""}${desktopTitlebar.visible ? " has-desktop-titlebar" : ""}`}>

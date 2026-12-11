@@ -1,6 +1,9 @@
 //! Project-owned event definitions. Only the receiver turns event data into Pi input.
 use super::*;
+mod files;
 mod listeners;
+mod models;
+mod trigger_script;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -36,17 +39,27 @@ fn optional_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Mo
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Definition {
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_path: Option<String>,
     wake_event: String,
     match_fields: Map<String, Value>,
     dynamic_prompt: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    actions: Option<String>,
+    trigger_script: Option<String>,
     #[serde(
         default,
         deserialize_with = "optional_mode",
         skip_serializing_if = "Option::is_none"
     )]
     mode: Option<Mode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planner_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planner_thinking_level: Option<String>,
     /// None creates a fresh Run on each matching delivery.
     target_run_id: Option<String>,
     #[serde(default)]
@@ -83,22 +96,22 @@ impl Definition {
         {
             return Err("Name, wake event and dynamic prompt are required".into());
         }
+        if let Source::Managed {
+            program, script, ..
+        } = &self.source
+        {
+            if program.trim().is_empty() || script.trim().is_empty() {
+                return Err("A managed listener needs an interpreter and a script path".into());
+            }
+        }
         if serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 32 * 1024 {
             return Err("Hook definition exceeds 32 KiB".into());
         }
         render(&self.dynamic_prompt, |_| Ok(String::new()))?;
-        render(self.actions.as_deref().unwrap_or_default(), |_| {
-            Ok(String::new())
-        })?;
         Ok(())
     }
 
-    fn prompt(
-        &self,
-        hook_id: &str,
-        directory: &Path,
-        event: &HookEvent,
-    ) -> Result<Option<String>, String> {
+    fn matched_task(&self, directory: &Path, event: &HookEvent) -> Result<Option<String>, String> {
         if event.kind != self.wake_event
             || !self
                 .match_fields
@@ -128,16 +141,16 @@ impl Definition {
             })
             .ok_or_else(|| format!("Missing payload field: {path}"))
         };
-        let task = render(&self.dynamic_prompt, lookup)?;
-        let actions = render(self.actions.as_deref().unwrap_or_default(), lookup)?;
-        Ok(Some(
-            json!({
-                "schemaVersion": 1, "hook": {"id": hook_id, "name": self.name, "directory": crate::native::host_path(directory)},
-                "event": {"id": event.id, "type": event.kind, "payload": event.payload},
-                "task": task, "actions": actions
-            })
-            .to_string(),
-        ))
+        render(&self.dynamic_prompt, lookup).map(Some)
+    }
+
+    fn prompt(&self, hook_id: &str, directory: &Path, event: &HookEvent, task: String) -> String {
+        json!({
+            "schemaVersion": 2, "hook": {"id": hook_id, "name": self.name, "directory": crate::native::host_path(directory)},
+            "event": {"id": event.id, "type": event.kind, "payload": event.payload},
+            "task": task
+        })
+        .to_string()
     }
 }
 
@@ -202,7 +215,7 @@ fn database(root: &Path) -> Result<Connection, String> {
       id TEXT PRIMARY KEY, project TEXT NOT NULL, repository TEXT NOT NULL,
       token TEXT NOT NULL, editor TEXT NOT NULL, definition TEXT
     );
-    CREATE TABLE IF NOT EXISTS authoring_contexts (id TEXT PRIMARY KEY, catalog TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS file_hooks (id TEXT PRIMARY KEY, active_definition TEXT);
     CREATE TABLE IF NOT EXISTS deliveries (hook TEXT NOT NULL, event TEXT NOT NULL, body TEXT NOT NULL, run_id TEXT NOT NULL, status TEXT NOT NULL, error TEXT, PRIMARY KEY(hook,event));
     CREATE INDEX IF NOT EXISTS deliveries_by_run ON deliveries(run_id);
     CREATE TABLE IF NOT EXISTS hook_runs (
@@ -229,15 +242,6 @@ fn prepare_directory(root: &Path, directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn script_destination(directory: &Path, script: &str) -> Result<PathBuf, String> {
-    crate::environment::safe_relative(script)?;
-    let relative = Path::new(script);
-    if !relative.starts_with("scripts") || relative == Path::new("scripts") {
-        return Err("Expected a file under scripts/".into());
-    }
-    Ok(directory.join(relative))
-}
-
 fn write_definition(root: &Path, dir: &Path, definition: &mut Definition) -> Result<(), String> {
     // Older manifests stored mode even when the target already determined it.
     if definition.target_run_id.is_some() {
@@ -254,6 +258,10 @@ fn write_definition(root: &Path, dir: &Path, definition: &mut Definition) -> Res
 fn read_definition(root: &Path, directory: &Path) -> Result<Definition, String> {
     let file = crate::path_safety::real_child_path(root, &directory.join("hook.json"), true)?
         .ok_or("Hook definition has not been saved")?;
+    let metadata = fs::metadata(&file).map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > 64 * 1024 {
+        return Err("Expected a regular hook.json file of at most 64 KiB".into());
+    }
     let bytes = fs::read(file).map_err(|e| e.to_string())?;
     let definition: Definition =
         serde_json::from_slice(&bytes).map_err(|e| format!("Invalid hook.json: {e}"))?;
@@ -276,16 +284,27 @@ fn target_mode(repository: &str, state: &Snapshot) -> Result<Mode, String> {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-struct NamedProject {
-    name: String,
-    path: String,
+#[derive(Serialize, Deserialize)]
+struct ActiveHook {
+    repository: String,
+    definition: Definition,
 }
 
-#[derive(Deserialize, Serialize)]
-struct AuthoringCatalog {
-    repository: String,
-    projects: Vec<NamedProject>,
+impl Definition {
+    fn repository(&self, origin: &str, root: &Path) -> Result<String, String> {
+        let directory = self
+            .project_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|path| Path::new(origin).join(path))
+            .unwrap_or_else(|| PathBuf::from(origin));
+        check_data_location(root, &directory)?;
+        let actual = crate::path_identity::actual_path(&directory)?;
+        Ok(crate::native::host_path(&actual)
+            .to_string_lossy()
+            .into_owned())
+    }
 }
 
 fn check_data_location(root: &Path, repo: &Path) -> Result<(), String> {
@@ -302,136 +321,55 @@ fn check_data_location(root: &Path, repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// The frontend owns the sidebar's project names. Retain the binding on the
-// sidecar so a Direct conversation can select an owner without receiving paths.
-pub(super) fn authoring_context(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
-    let mut catalog: AuthoringCatalog =
-        serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
+pub(super) fn draft(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
+    let repository: String = argument(body, "repository")?;
     let root = service_data_root(service)?;
-    check_data_location(&root, Path::new(&catalog.repository))?;
-    for project in &mut catalog.projects {
-        if Path::new(&project.name).is_absolute() || project.name.trim().is_empty() {
-            project.name = Path::new(&project.path)
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-        }
-    }
-    let data = serde_json::to_string(&catalog).map_err(|e| e.to_string())?;
-    let context_id = git2::Oid::hash_object(git2::ObjectType::Blob, data.as_bytes())
-        .map_err(|e| e.to_string())?
-        .to_string();
-    let port = bound_server_port_value().ok_or("Receiver is not running")?;
-    publish_port(&root, port)?;
-    database(&root)?
-        .execute(
-            "INSERT OR IGNORE INTO authoring_contexts VALUES (?1,?2)",
-            params![context_id, data],
-        )
-        .map_err(|e| e.to_string())?;
-    let names: Vec<_> = catalog.projects.iter().map(|p| &p.name).collect();
-    Ok(
-        json!({"contextId":context_id, "projects":names, "portFile":crate::native::host_path(&root.join(PORT_FILE)), "prepareUrl":format!("http://127.0.0.1:{port}/api/prepare_ambient_hook")}),
-    )
-}
-
-fn resolve_repository(body: &Value, root: &Path) -> Result<String, String> {
-    if body.get("contextId").is_none() {
-        return argument(body, "repository");
-    }
-    if body.get("repository").is_some() {
-        return Err("Specify a project name or an explicit directory".into());
-    }
-    let context: String = argument(body, "contextId")?;
-    let catalog: String = database(root)?
-        .query_row(
-            "SELECT catalog FROM authoring_contexts WHERE id=?1",
-            [context],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?
-        .ok_or("Unknown Hook authoring context")?;
-    let catalog: AuthoringCatalog = serde_json::from_str(&catalog).map_err(|e| e.to_string())?;
-    if body.get("project").is_none() {
-        return Ok(catalog.repository);
-    }
-    let name: String = argument(body, "project")?;
-    let mut matches = catalog
-        .projects
-        .iter()
-        .filter(|project| project.name.trim().eq_ignore_ascii_case(name.trim()));
-    let project = matches
-        .next()
-        .ok_or("Unknown target project; specify an existing project name or its directory")?;
-    if matches.any(|other| !same_repository_binding(&other.path, &project.path)) {
-        return Err(
-            "Multiple projects have that name; specify which directory the user intends".into(),
-        );
-    }
-    Ok(project.path.clone())
-}
-
-pub(super) fn prepare(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
-    let root = service_data_root(service)?;
-    let repository = resolve_repository(body, &root)?;
     let repo = Path::new(&repository);
     check_data_location(&root, repo)?;
     let project = crate::path_identity::path_key(repo);
     let id = Uuid::new_v4().to_string();
-    let editor = Uuid::new_v4().simple().to_string();
-    let port = bound_server_port_value().ok_or("Receiver is not running")?;
     let directory = hook_directory(&root, &project, &id)?;
-    prepare_directory(&root, &directory)?;
-    let db = database(&root)?;
-    publish_port(&root, port)?;
-    db.execute(
-        "INSERT INTO hooks(id,project,repository,token,editor) VALUES (?1,?2,?3,?4,?5)",
-        params![
-            id,
-            project,
-            repository,
-            Uuid::new_v4().simple().to_string(),
-            editor
-        ],
+    let mut db = database(&root)?;
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO hooks(id,project,repository,token,editor) VALUES (?1,?2,?3,?4,'')",
+        params![id, project, repository, Uuid::new_v4().simple().to_string()],
     )
     .map_err(|e| e.to_string())?;
-    Ok(
-        json!({"url":format!("http://127.0.0.1:{port}/ambient/{id}/definition"), "editor":editor,"definitionPath":crate::native::host_path(&directory.join("hook.json")), "directory":crate::native::host_path(&directory), "portFile":crate::native::host_path(&root.join(PORT_FILE))}),
-    )
+    tx.execute("INSERT INTO file_hooks(id) VALUES (?1)", [&id])
+        .map_err(|e| e.to_string())?;
+    prepare_directory(&root, &directory)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(json!({
+        "definitionPath": crate::native::host_path(&directory.join("hook.json")),
+        "scriptsDirectory": crate::native::host_path(&directory.join("scripts")),
+        "dataRoot": crate::native::host_path(&root),
+    }))
 }
 
-fn save(
-    db: &mut Connection,
-    id: &str,
+fn validate_binding(
+    definition: &Definition,
     repository: &str,
-    definition: &mut Definition,
-    directory: &Path,
     service: &Arc<Service>,
+    catalog: Option<&Value>,
 ) -> Result<(), String> {
-    definition.validate()?;
     if let Some(target) = &definition.target_run_id {
-        target_mode(repository, &history(target.clone(), service)?)?;
+        let state = history(target.clone(), service)?;
+        let mode = target_mode(repository, &state)?;
+        if let Some(catalog) = catalog {
+            let mut config = state
+                .effective_config()
+                .ok_or("Target project unavailable")?;
+            definition.apply_models(&mut config, mode, catalog)?;
+        }
+    } else if let Some(catalog) = catalog {
+        let mut config = bootstrap_projection(service, true, false, false)?.config;
+        definition.apply_models(
+            &mut config,
+            definition.mode.unwrap_or(Mode::Direct),
+            catalog,
+        )?;
     }
-    let root = service_data_root(service)?;
-    listeners::validate_source(&root, directory, &definition.source)?;
-    let project = crate::path_identity::path_key(Path::new(repository));
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    tx.execute("UPDATE hooks SET definition=NULL WHERE id=?1", [id])
-        .map_err(|e| e.to_string())?;
-    if let Some(target) = &definition.target_run_id {
-        tx.execute(
-            "INSERT OR IGNORE INTO hook_runs VALUES (?1,?2,?3)",
-            params![project, target, definition.name],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    write_definition(&root, directory, definition)?;
-    tx.commit().map_err(|e| e.to_string())?;
-    sse::notify_hook_runs_changed();
     Ok(())
 }
 
@@ -469,24 +407,21 @@ mod tests {
     fn project_hook_matches_and_renders_once() {
         let definition: Definition = serde_json::from_value(json!({
             "name":"CI", "wakeEvent":"build", "matchFields":{"success":false}, "mode":"direct",
-            "dynamicPrompt":"Analyze {{payload.build.branch}}", "actions":"Summarize"
+            "dynamicPrompt":"Analyze {{payload.build.branch}}"
         }))
         .unwrap();
         let mut event: HookEvent = serde_json::from_value(json!({
             "id":"delivery-1", "type":"build", "payload":{"success":true, "build":{"branch":"{{payload.secret}}"}}
         })).unwrap();
+        let directory = Path::new("/data/hook");
         assert!(definition
-            .prompt("hook", Path::new("/data/hook"), &event)
+            .matched_task(directory, &event)
             .unwrap()
             .is_none());
         event.payload.insert("success".into(), json!(false));
-        let prompt: Value = serde_json::from_str(
-            &definition
-                .prompt("hook", Path::new("/data/hook"), &event)
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
+        let task = definition.matched_task(directory, &event).unwrap().unwrap();
+        let prompt: Value =
+            serde_json::from_str(&definition.prompt("hook", directory, &event, task)).unwrap();
         assert_eq!(prompt["task"], "Analyze {{payload.secret}}");
         assert_eq!(prompt["event"]["id"], "delivery-1");
     }
@@ -504,19 +439,21 @@ mod tests {
         for value in [None, Some(Value::Null), Some(json!("")), Some(json!("  "))] {
             if let Some(value) = value {
                 manifest["mode"] = value.clone();
-                manifest["actions"] = value;
+                manifest["triggerScript"] = value;
             }
             let definition: Definition = serde_json::from_value(manifest.clone()).unwrap();
             definition.validate().unwrap();
             assert!(definition.mode.is_none());
-            let prompt = definition
-                .prompt("ci", Path::new("ci"), &event)
-                .unwrap()
-                .unwrap();
-            let prompt: Value = serde_json::from_str(&prompt).unwrap();
+            let dir = Path::new("ci");
+            let task = definition.matched_task(dir, &event).unwrap().unwrap();
+            let prompt: Value =
+                serde_json::from_str(&definition.prompt("ci", dir, &event, task)).unwrap();
             assert_eq!(prompt["task"], "Explain the failure");
-            assert_eq!(prompt["actions"].as_str().unwrap().trim(), "");
+            assert_eq!(prompt["schemaVersion"], 2);
         }
+        let mut obsolete = manifest.clone();
+        obsolete["actions"] = json!("unused");
+        assert!(serde_json::from_value::<Definition>(obsolete).is_err());
         manifest["mode"] = json!("unknown");
         assert!(serde_json::from_value::<Definition>(manifest).is_err());
     }
@@ -532,7 +469,7 @@ if test -n "$PI_N_GRAPH_PATH"; then
   cat >/dev/null
   printf '%s' '{"originalGoal":"Build","nodes":[{"id":"work","task":"Report"}],"edges":[]}' > "$PI_N_GRAPH_PATH"
 else
-  node -e 'const task = JSON.parse(require("fs").readFileSync(0, "utf8")); require("child_process").execFileSync(process.execPath, [task.actions]);'
+  node -e 'const prompt = JSON.parse(require("fs").readFileSync(0, "utf8")); require("child_process").execFileSync(process.execPath, [prompt.task]);'
 fi
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done"}]}}'
 "#).unwrap();
@@ -550,14 +487,22 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
             planning: AtomicBool::new(false),
             extension: root.join("unused"),
         });
+        let catalog = json!({"models":[
+            {"provider":"mock","id":"worker","available":true,"thinkingLevels":["low"]},
+            {"provider":"mock","id":"planner","available":true,"thinkingLevels":["medium","high"]}
+        ]});
         for route in ["graph", "serial"] {
             let mut manifest = json!({
                 "name":"Build","wakeEvent":"build","matchFields":{},
-                "dynamicPrompt":"Inspect","actions":"{{hook.dir}}/scripts/check.cjs"
+                "dynamicPrompt":"{{hook.dir}}/scripts/check.cjs"
             });
             if route == "graph" {
                 manifest["mode"] = json!("compile");
+                manifest["plannerModel"] = json!("mock/planner");
+                manifest["plannerThinkingLevel"] = json!("high");
             }
+            manifest["model"] = json!("mock/worker");
+            manifest["thinkingLevel"] = json!("low");
             let mut definition: Definition = serde_json::from_value(manifest).unwrap();
             let id = Uuid::new_v4().to_string();
             let repo = repository.to_str().unwrap();
@@ -574,19 +519,54 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
                 kind: "build".into(),
                 payload: Map::new(),
             };
-            let prompt = definition.prompt(&id, &directory, &event).unwrap().unwrap();
-            deliver(&service, repo, &definition, &id, prompt).unwrap();
+            let task = definition
+                .matched_task(&directory, &event)
+                .unwrap()
+                .unwrap();
+            let prompt = definition.prompt(&id, &directory, &event, task);
+            deliver(&service, repo, &definition, &id, prompt, Some(&catalog)).unwrap();
             let state = history(id.clone(), &service).unwrap();
             assert_eq!(state.plan_type.as_deref(), Some(route));
             assert_eq!(state.run_id, id);
+            let initial = state.effective_config().unwrap();
+            assert_eq!(initial.model, "mock/model");
+            assert_eq!(initial.node_agent_settings().model, "mock/worker");
+            assert_eq!(
+                initial.node_agent_settings().thinking_level.as_deref(),
+                Some("low")
+            );
             if route == "graph" {
+                assert_eq!(initial.role_models["planner"].model, "mock/planner");
+                assert_eq!(
+                    initial.role_models["planner"].thinking_level.as_deref(),
+                    Some("high")
+                );
                 assert!(!state.approved);
                 definition.target_run_id = Some(id.clone());
                 definition.mode = None;
-                deliver(&service, repo, &definition, &id, "Revise".into()).unwrap();
+                definition.model = None;
+                definition.thinking_level = Some(" ".into());
+                definition.planner_model = None;
+                definition.planner_thinking_level = Some("medium".into());
+                deliver(
+                    &service,
+                    repo,
+                    &definition,
+                    &id,
+                    "Revise".into(),
+                    Some(&catalog),
+                )
+                .unwrap();
                 let revision = history(id.clone(), &service).unwrap();
                 assert_ne!(state.planning_id, revision.planning_id);
                 assert_eq!(revision.run_id, id);
+                let updated = revision.effective_config().unwrap();
+                assert_eq!(updated.role_models["planner"].model, "mock/planner");
+                assert_eq!(
+                    updated.role_models["planner"].thinking_level.as_deref(),
+                    Some("medium")
+                );
+                assert_eq!(updated.node_agent_settings(), initial.node_agent_settings());
             } else {
                 let direct = service_for_run(&service, &id, false).unwrap();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -626,16 +606,35 @@ fn deliver(
     definition: &Definition,
     run: &str,
     prompt: String,
+    catalog: Option<&Value>,
 ) -> Result<(), String> {
     let new_run = definition.target_run_id.is_none();
     let target = service_for_run(service, run, new_run)?;
     let (mode, config) = if new_run {
+        let mode = definition.mode.unwrap_or(Mode::Direct);
         let mut config = bootstrap_projection(&target, true, false, false)?.config;
         config.repository = repo.to_owned();
-        (definition.mode.unwrap_or(Mode::Direct), config)
+        if let Some(catalog) = catalog {
+            definition.apply_models(&mut config, mode, catalog)?;
+        }
+        (mode, config)
     } else {
-        let state = snapshot(&target)?;
-        let mode = target_mode(repo, &state)?;
+        let (mode, config) = {
+            let mut rt = target.runtime.lock().map_err(|e| e.to_string())?;
+            if rt.state.run_id != run {
+                return Err("Target conversation changed".into());
+            }
+            let mode = target_mode(repo, &rt.state)?;
+            let mut config = rt
+                .state
+                .effective_config()
+                .ok_or("Target project unavailable")?;
+            if let Some(catalog) = catalog {
+                definition.apply_models(&mut config, mode, catalog)?;
+                rt.update_node_models(&config)?;
+            }
+            (mode, config)
+        };
         match mode {
             Mode::Direct => {
                 // The normal intervention endpoint resolves a live task to steer under the Run lock.
@@ -706,7 +705,7 @@ fn deliver(
             }
             Mode::Compile => {}
         }
-        (mode, state.config.ok_or("Target project unavailable")?)
+        (mode, config)
     };
     plan_goal_internal_with_started(
         prompt,
@@ -780,8 +779,8 @@ fn receive(
         };
         return Ok((200, json!({"status":status,"runId":run,"error":error})));
     }
-    let Some(prompt) = definition
-        .prompt(&id, directory, &event)
+    let Some(mut task) = definition
+        .matched_task(directory, &event)
         .map_err(|e| (400, e))?
     else {
         return Ok((200, json!({"status":"ignored"})));
@@ -808,7 +807,8 @@ fn receive(
     tx.commit().map_err(internal)?;
     let result = json!({"status":"accepted", "runId":run});
     let service = service.clone();
-    let event_id = event.id;
+    let directory = directory.to_owned();
+    let event_id = event.id.clone();
     let hook = id.clone();
     let delivery = event_id.clone();
     let root = service_data_root(&service).map_err(internal)?;
@@ -816,7 +816,29 @@ fn receive(
         .name("ambient-hook".into())
         .spawn(move || {
             let _slot = slot;
-            let error = deliver(&service, &repository, &definition, &run, prompt).err();
+            if let Some(script) = definition
+                .trigger_script
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+            {
+                let result = trigger_script::run(script, &directory, &repository, encoded);
+                task.push_str("\n\nTrigger script result:\n");
+                task.push_str(&result.to_string());
+            }
+            let prompt = definition.prompt(&hook, &directory, &event, task);
+            let error = definition
+                .model_catalog()
+                .and_then(|catalog| {
+                    deliver(
+                        &service,
+                        &repository,
+                        &definition,
+                        &run,
+                        prompt,
+                        catalog.as_ref(),
+                    )
+                })
+                .err();
             let status = if error.is_some() {
                 "failed"
             } else {
@@ -843,110 +865,70 @@ fn receive(
     Ok((202, result))
 }
 
-pub(super) fn handle(
-    mut request: tiny_http::Request,
-    path: &str,
-    service: &Arc<Service>,
-    port: u16,
-) {
-    let result = (|| -> Result<(u16, Value), HttpFailure> {
-        if request.method() != &tiny_http::Method::Post
-            || !request.headers().iter().any(|h| {
-                h.field.equiv("Content-Type")
-                    && h.value
-                        .as_str()
-                        .split(';')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .eq_ignore_ascii_case("application/json")
-            })
-        {
-            return Err((415, "JSON POST required".into()));
-        }
-        if !request
-            .remote_addr()
-            .is_some_and(|addr| addr.ip().is_loopback())
-            || request.headers().iter().any(|h| h.field.equiv("Origin"))
-        {
-            return Err((403, "Local scripts only".into()));
-        }
-        let (id, op) = path.split_once('/').ok_or((404, "Unknown hook".into()))?;
-        if Uuid::parse_str(id).is_err() || !matches!(op, "events" | "definition" | "file") {
-            return Err((404, "Unknown hook".into()));
-        }
-        let mut auth = request
-            .headers()
-            .iter()
-            .filter(|h| h.field.equiv("Authorization"));
-        let token = auth
-            .next()
-            .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
-            .ok_or((403, "Invalid hook token".into()))?;
-        if auth.next().is_some() {
-            return Err((403, "Invalid hook token".into()));
-        }
-        let root = service_data_root(service).map_err(internal)?;
-        if !root.join("ambient-hooks.sqlite").is_file() {
-            return Err((403, "Invalid hook token".into()));
-        }
-        let mut db = database(&root).map_err(internal)?;
-        let query = if op != "events" {
-            "SELECT repository,project,token FROM hooks WHERE id=?1 AND editor=?2"
-        } else {
-            "SELECT repository,project,token FROM hooks WHERE id=?1 AND token=?2"
-        };
-        let (repo, project, event_token): (String, String, String) = db
-            .query_row(query, params![id, token], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
-            .optional()
-            .map_err(internal)?
-            .ok_or((403, "Invalid hook token".into()))?;
-        let (_, body) = read_json_request_body(
-            request.as_reader(),
-            if op == "file" { 1024 * 1024 } else { 64 * 1024 },
-        );
-        let body = body.map_err(|e| (400, e))?;
-        let directory = hook_directory(&root, &project, id).map_err(internal)?;
-        if op == "file" {
-            let relative: String = argument(&body, "path").map_err(|e| (400, e))?;
-            let content: String = argument(&body, "content").map_err(|e| (400, e))?;
-            let path = script_destination(&directory, &relative).map_err(|e| (400, e))?;
-            let _guard = listeners::edit_guard().map_err(internal)?;
-            crate::path_safety::real_child_path(&root, &path, true).map_err(|e| (400, e))?;
-            crate::path_safety::write_file_no_follow(&path, content.as_bytes())
-                .map_err(internal)?;
-            return Ok((200, json!({"path":crate::native::host_path(&path)})));
-        }
-        if op == "definition" {
-            let _guard = listeners::edit_guard().map_err(internal)?;
-            let mut definition = serde_json::from_value(body).map_err(|e| (400, e.to_string()))?;
-            save(&mut db, id, &repo, &mut definition, &directory, service).map_err(|e| (400, e))?;
-            listeners::apply(
-                &root,
+pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<Service>) {
+    let result =
+        (|| -> Result<(u16, Value), HttpFailure> {
+            if request.method() != &tiny_http::Method::Post
+                || !request.headers().iter().any(|h| {
+                    h.field.equiv("Content-Type")
+                        && h.value
+                            .as_str()
+                            .split(';')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .eq_ignore_ascii_case("application/json")
+                })
+            {
+                return Err((415, "JSON POST required".into()));
+            }
+            if !request
+                .remote_addr()
+                .is_some_and(|addr| addr.ip().is_loopback())
+                || request.headers().iter().any(|h| h.field.equiv("Origin"))
+            {
+                return Err((403, "Local scripts only".into()));
+            }
+            let (id, op) = path.split_once('/').ok_or((404, "Unknown hook".into()))?;
+            if Uuid::parse_str(id).is_err() || op != "events" {
+                return Err((404, "Unknown hook".into()));
+            }
+            let mut auth = request
+                .headers()
+                .iter()
+                .filter(|h| h.field.equiv("Authorization"));
+            let token = auth
+                .next()
+                .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
+                .ok_or((403, "Invalid hook token".into()))?;
+            if auth.next().is_some() {
+                return Err((403, "Invalid hook token".into()));
+            }
+            let root = service_data_root(service).map_err(internal)?;
+            if !root.join("ambient-hooks.sqlite").is_file() {
+                return Err((403, "Invalid hook token".into()));
+            }
+            let db = database(&root).map_err(internal)?;
+            let (project, active): (String,Option<String>) = db.query_row(
+            "SELECT h.project,f.active_definition FROM hooks h JOIN file_hooks f ON f.id=h.id
+             WHERE h.id=?1 AND h.token=?2", params![id,token],
+            |row| Ok((row.get(0)?,row.get(1)?)),
+        ).optional().map_err(internal)?.ok_or((403,"Invalid hook token".into()))?;
+            let encoded = active.ok_or((409, "Hook definition is inactive".into()))?;
+            let active: ActiveHook = serde_json::from_str(&encoded).map_err(internal)?;
+            let (_, body) = read_json_request_body(request.as_reader(), 64 * 1024);
+            let body = body.map_err(|e| (400, e))?;
+            let directory = hook_directory(&root, &project, id).map_err(internal)?;
+            receive(
+                db,
+                service,
+                id.into(),
+                active.repository,
+                active.definition,
                 &directory,
-                &repo,
-                &definition.source,
-                &format!("http://127.0.0.1:{port}/ambient/{id}/events"),
-                &event_token,
+                body,
             )
-            .map_err(internal)?;
-            return Ok((
-                200,
-                json!({"url":format!("http://127.0.0.1:{port}/ambient/{id}/events"),"token":event_token,"definitionPath":crate::native::host_path(&directory.join("hook.json")),"portFile":crate::native::host_path(&root.join(PORT_FILE))}),
-            ));
-        }
-        receive(
-            db,
-            service,
-            id.into(),
-            repo,
-            read_definition(&root, &directory).map_err(|e| (400, e))?,
-            &directory,
-            body,
-        )
-    })();
+        })();
     let (status, body) = result.unwrap_or_else(|(code, error)| (code, json!({"error":error})));
     respond_closed(
         request,
@@ -966,56 +948,46 @@ pub(super) fn restore(root: &Path, port: u16) -> Result<(), String> {
     let _edit = listeners::edit_guard()?;
     let db = database(root)?;
     let mut query = db
-        .prepare("SELECT id,project,repository,token,definition FROM hooks")
+        .prepare("SELECT id,project,definition FROM hooks WHERE definition IS NOT NULL")
         .map_err(|e| e.to_string())?;
-    let entries = query
-        .query_map([], |r| {
+    let rows = query
+        .query_map([], |row| {
             Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
             ))
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     drop(query);
-    for (id, project, repo, token, legacy) in entries {
-        let restore_one = || -> Result<(), String> {
+    for (id, project, encoded) in rows {
+        let migrated = || -> Result<(), String> {
             let dir = hook_directory(root, &project, &id)?;
-            let exists =
-                crate::path_safety::real_child_path(root, &dir.join("hook.json"), true)?.is_some();
-            if let Some(encoded) = legacy {
-                if !exists {
-                    let mut definition: Definition =
-                        serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
-                    definition.validate()?;
-                    write_definition(root, &dir, &mut definition)?;
-                }
-                db.execute("UPDATE hooks SET definition=NULL WHERE id=?1", [&id])
-                    .map_err(|e| e.to_string())?;
-            } else if !exists {
-                return Ok(());
+            if crate::path_safety::real_child_path(root, &dir.join("hook.json"), true)?.is_none() {
+                let mut definition: Definition =
+                    serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
+                definition.validate()?;
+                write_definition(root, &dir, &mut definition)?;
             }
-            let definition = read_definition(root, &dir)?;
-            listeners::apply(
-                root,
-                &dir,
-                &repo,
-                &definition.source,
-                &format!("http://127.0.0.1:{port}/ambient/{id}/events"),
-                &token,
-            )
+            db.execute("UPDATE hooks SET definition=NULL WHERE id=?1", [&id])
+                .map_err(|e| e.to_string())?;
+            Ok(())
         };
-        if let Err(e) = restore_one() {
-            eprintln!("Cannot restore Hook {id}: {e}");
+        if let Err(error) = migrated() {
+            eprintln!("Cannot restore Hook {id}: {error}");
         }
     }
+    db.execute(
+        "INSERT OR IGNORE INTO file_hooks(id) SELECT id FROM hooks",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
+pub(super) use files::watch;
 pub(super) use listeners::shutdown;
 
 #[cfg(all(
@@ -1034,13 +1006,16 @@ pub(crate) fn run_script_directories(
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| e.to_string())?;
     let project = crate::path_identity::path_key(Path::new(repository));
-    let mut query = db.prepare("SELECT DISTINCT h.id FROM deliveries d JOIN hooks h ON h.id=d.hook WHERE d.run_id=?1 AND h.project=?2").map_err(|e| e.to_string())?;
+    let mut query = db.prepare("SELECT DISTINCT h.id,h.project FROM deliveries d JOIN hooks h ON h.id=d.hook JOIN hook_runs r ON r.run_id=d.run_id WHERE d.run_id=?1 AND r.project=?2").map_err(|e| e.to_string())?;
     let ids = query
-        .query_map(params![run_id, project], |r| r.get::<_, String>(0))
+        .query_map(params![run_id, project], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
         .map_err(|e| e.to_string())?;
     let mut dirs = Vec::new();
     for id in ids {
-        let dir = hook_directory(root, &project, &id.map_err(|e| e.to_string())?)?.join("scripts");
+        let (id, storage_project) = id.map_err(|e| e.to_string())?;
+        let dir = hook_directory(root, &storage_project, &id)?.join("scripts");
         if let Some(real) = crate::path_safety::real_child_path(root, &dir, false)? {
             dirs.push(real);
         }

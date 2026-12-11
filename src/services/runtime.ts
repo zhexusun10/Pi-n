@@ -105,9 +105,9 @@ async function requestBody<T>(command: string, body: Record<string, unknown>, si
 }
 
 export const runtimeService = {
-  ambientHookContext: (repository: string, projects: readonly { name: string; path: string }[]) =>
-    request<import("./ambientHook").HookAuthoringContext>("ambient_hook_context", {
-      repository, projects: projects.map(({ name, path }) => ({ name, path })),
+  ambientHookDraft: (repository: string) =>
+    request<import("./ambientHook").HookDestination>("ambient_hook_draft", {
+      repository,
     }),
   ambientHookRuns: (repository: string) =>
     request<{ runId: string; name: string }[]>("ambient_hook_runs", { repository }),

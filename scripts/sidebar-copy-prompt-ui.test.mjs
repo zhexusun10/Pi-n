@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { before, after } from "node:test";
+import { expect } from "@playwright/test";
 import { connectOrLaunchBrowser } from "./fixtures/ui-browser.mjs";
 import { createServer } from "vite";
 
@@ -2198,9 +2199,10 @@ test("ambienthook authored in an existing Direct conversation stays in that conv
   const { context, page, calls } = await openApp(async (route, command, body) => {
     let result;
     if (["history", "load_run", "snapshot", "control"].includes(command) && body.runId === "b") result = existing;
-    else if (command === "ambient_hook_context") result = {
-      prepareUrl: "http://127.0.0.1:1421/api/prepare_ambient_hook", contextId: "context",
-      portFile: "/data/port", projects: ["Other"],
+    else if (command === "ambient_hook_draft") result = {
+      dataRoot: "/data",
+      definitionPath: "/data/ambient-hooks/owner/hook-123/hook.json",
+      scriptsDirectory: "/data/ambient-hooks/owner/hook-123/scripts",
     };
     else return false;
     await route.fulfill({ json: { result } });
@@ -2209,15 +2211,21 @@ test("ambienthook authored in an existing Direct conversation stays in that conv
   try {
     await page.locator('.run-item[data-run-id="b"]').click();
     const input = page.locator(".conversation-pane textarea").first();
-    await input.fill("/ambient hook For project Other. Use a managed listener and call scripts/process.py.");
+    await input.fill("/ambient hook For project /work/other. Use a managed listener and call scripts/process.py.");
     await input.press("Escape");
+    await input.press("Enter");
+    await expect(input).toHaveValue(/hook-123\/hook\.json/);
+    const visiblePrompt = await input.inputValue();
+    assert.match(visiblePrompt, /For project \/work\/other/);
+    assert.equal(calls.some(call => call.command === "control" && call.body.action === "intervene"), false);
     const request = page.waitForRequest(req => req.url().endsWith("/api/control") && req.postDataJSON().action === "intervene");
     await input.press("Enter");
     const body = (await request).postDataJSON();
     assert.equal(body.runId, "b");
     assert.equal(body.node, "task");
+    assert.equal(body.instruction, visiblePrompt.split("\n").slice(1).join("\n"));
     assert.match(body.instruction, /Use a managed listener and call scripts\/process.py/);
-    assert.match(body.instruction, /For project Other/);
+    assert.match(body.instruction, /For project \/work\/other/);
     assert.ok(!body.instruction.includes(repository));
     assert.equal(calls.some(call => call.command === "plan_goal_stream"), false);
   } finally { await context.close(); }

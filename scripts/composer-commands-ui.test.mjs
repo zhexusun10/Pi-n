@@ -1159,15 +1159,30 @@ test("inline composer model selector uses white rounded cards with a thinking-le
 });
 
 test("ambienthook fills an editable localized template and starts Direct authoring", async () => {
-  for (const [locale, field] of [["en-US", "My request:"], ["zh-CN", "我的需求："]]) {
+  for (const [locale, labels] of [
+    ["en-US", ["Wake condition", "Dynamic prompt", "Target conversation", "New conversation mode", "Execution model", "Execution thinking level", "Planner model", "Planner thinking level"]],
+    ["zh-CN", ["唤醒条件", "动态提示词", "目标对话", "新会话执行模式", "执行模型 model", "执行思考等级 thinkingLevel", "规划模型 plannerModel", "规划思考等级 plannerThinkingLevel"]],
+  ]) {
     const page = await browser.newPage({ locale });
     try {
       const prepared = [];
+      const dataRoot = locale === "zh-CN" ? String.raw`D:\用户 数据\Hook` : "/custom data/hooks";
+      const separator = locale === "zh-CN" ? "\\" : "/";
+      const hookDirectory = [dataRoot, "ambient-hooks", "3e471a", "unique-draft"].join(separator);
+      const definitionPath = hookDirectory + separator + "hook.json";
+      const scriptsDirectory = hookDirectory + separator + "scripts";
+      const model = { provider: "private", api: "mock", name: "Model", contextWindow: 1000, available: true, thinkingLevelFallbacks: {} };
       await page.route("**/api/*", async route => {
         let result = [];
-        if (route.request().url().endsWith("/ambient_hook_context")) {
+        if (route.request().url().endsWith("/ambient_hook_draft")) {
           prepared.push(route.request().postDataJSON());
-          result = { prepareUrl: "http://127.0.0.1:1421/api/prepare_ambient_hook", contextId: "fixture-context", projects: ["Billing"], portFile: "/data/ambient-hook-port" };
+          result = { definitionPath, scriptsDirectory, dataRoot };
+        } else if (route.request().url().endsWith("/provider_auth")) {
+          result = { providers: [], warning: null, models: [
+            { ...model, id: "a", thinkingLevels: ["off", "high"] },
+            { ...model, id: "b", thinkingLevels: ["minimal", "medium"], hidden: true },
+            { ...model, id: "c", thinkingLevels: [], available: false },
+          ] };
         }
         await route.fulfill({ json: { result } });
       });
@@ -1175,28 +1190,81 @@ test("ambienthook fills an editable localized template and starts Direct authori
       const input = page.locator("textarea").first();
       await input.fill(locale === "zh-CN" ? "/ambient hook" : "/ambienthook");
       await input.press("Tab");
-      await expect(input).toHaveValue(new RegExp(field));
+      await expect(input).toHaveValue(new RegExp(labels[1]));
       const template = await input.inputValue();
+      const fields = template.split("\n").slice(-labels.length);
+      assert.deepEqual(fields.map(line => line.split(/ ?[（(]/)[0]), labels);
+      assert.match(fields[2], locale === "zh-CN" ? /复制对话ID/ : /Copy conversation ID/);
+      assert.ok(template.split("\n").some(line => line.endsWith(definitionPath)));
+      assert.ok(template.split("\n").some(line => line.endsWith(scriptsDirectory)));
+      assert.doesNotMatch(template, /归属项目（|可选项目名|项目名|project names?|Project \(optional|projectDefinitions/i);
       assert.match(template, /Direct/);
       assert.match(template, /Compile/);
-      assert.doesNotMatch(template, /脚本需求|Scripts \(optional\)|Match fields:|匹配字段：/);
-      const draft = template + "\nFor Billing. Include the failing test.";
+      assert.doesNotMatch(template, /构建失败|failed build|build\.finished|脚本需求|Scripts \(optional\)/i);
+      assert.match(template, /projectPath/);
+      assert.match(template, /PI_N_HOOK_TOKEN/);
+      assert.doesNotMatch(template, /prepare_ambient_hook|ambient_hook_draft|contextId|\/definition|注册接口|编辑令牌|editor token/i);
+      assert.match(template, /matchFields/);
+      assert.match(template, /dynamicPrompt/);
+      for (const term of ["coding agent", "triggerScript", "exitCode", "stdout", "stderr"]) {
+        assert.ok(template.includes(term));
+      }
+      assert.match(template, locale === "zh-CN" ? /自行决定是否运行脚本/ : /decide whether to run a script/);
+      assert.match(template, locale === "zh-CN" ? /非零退出仍会唤醒/ : /nonzero exit still wakes/);
+      assert.doesNotMatch(template, /\bactions\b|Additional requirements|其他需求/i);
+      assert.match(template, /connection\.json/);
+      assert.ok(template.split("\n").some(line => line.includes(dataRoot) && !line.includes("ambient-hook-port")));
+      assert.doesNotMatch(template, /<pi-n local data>|<event-id>|<context-id>|scripts\/watch\.py|示例|example/i);
+      const modelRows = template.split("\n").filter(line => line.startsWith('{"model":')).map(line => JSON.parse(line));
+      assert.deepEqual(modelRows, [{ model: "private/a", thinkingLevels: ["off", "high"] },
+        { model: "private/b", thinkingLevels: ["minimal", "medium"] }]);
+      assert.match(template, /run-a/);
+      assert.equal(prepared.length, 1);
+      const prompt = template.split("\n").slice(1).filter(line => !line.includes("PI_N_HOOK_TOKEN")).join("\n")
+        + "\nFor the project at /work/other, when a test run fails, identify the cause. Include the failing test. Mention /ambienthook in the report.";
+      const draft = (locale === "zh-CN" ? "/ambient hook" : "/ambienthook") + "\n" + prompt;
+      assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls, []);
       await input.fill(draft);
       await input.press("Enter");
       await expect(page.locator("output")).toContainText("Include the failing test.");
       const { calls } = JSON.parse(await page.locator("output").textContent());
-      assert.equal(calls[0].draft, draft);
-      assert.match(calls[0].author, /run-a/);
-      assert.match(calls[0].author, /api\/prepare_ambient_hook/);
-      assert.match(calls[0].author, /fixture-context/);
-      assert.match(calls[0].author, /hook\.json/);
-      assert.match(calls[0].author, /Add actions only when the user requests automation/);
+      assert.equal(calls[0].author, prompt);
+      assert.equal(calls[0].sourceRunId, "run-a");
       assert.doesNotMatch(calls[0].author, /这个 Direct 对话|this (?:new )?Direct (?:authoring )?conversation/i);
       assert.doesNotMatch(calls[0].author, /\/private\/Billing|\/project/);
-      assert.match(calls[0].author, /PI_N_HOOK_URL/);
       assert.equal(prepared.length, 1);
       assert.equal(prepared[0].repository, "/project");
-      assert.deepEqual(prepared[0].projects, [{ name: "Billing", path: "/private/Billing" }]);
+      assert.equal("projects" in prepared[0], false);
     } finally { await page.close(); }
   }
+});
+
+test("ambienthook completion preserves edits made while loading the project context", async () => {
+  const page = await browser.newPage();
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  try {
+    await page.route("**/api/*", async route => {
+      if (!route.request().url().endsWith("/ambient_hook_draft")) {
+        const result = route.request().url().endsWith("/provider_auth") ? { providers: [], models: [], warning: null } : [];
+        await route.fulfill({ json: { result } });
+        return;
+      }
+      await hold;
+      await route.fulfill({ json: { result: { definitionPath: "/data/late/hook.json", scriptsDirectory: "/data/late/scripts", dataRoot: "/data" } } });
+    });
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1`);
+    const input = page.locator("textarea").first();
+    await input.fill("/ambient hook");
+    const pending = page.waitForRequest("**/api/ambient_hook_draft");
+    await input.press("Tab");
+    await pending;
+    await input.fill("A different draft");
+    const response = page.waitForResponse("**/api/ambient_hook_draft");
+    release();
+    await (await response).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await input.inputValue(), "A different draft");
+    assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls, []);
+  } finally { release(); await page.close(); }
 });

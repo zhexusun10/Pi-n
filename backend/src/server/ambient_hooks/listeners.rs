@@ -35,27 +35,12 @@ fn registry() -> &'static Mutex<Registry> {
     REGISTRY.get_or_init(Default::default)
 }
 
-fn script_path(root: &Path, directory: &Path, script: &str) -> Result<PathBuf, String> {
-    let path = script_destination(directory, script)?;
-    crate::path_safety::real_child_path(root, &path, true)?
-        .ok_or_else(|| format!("Listener script is missing: {script}"))
-}
-
-pub(super) fn validate_source(
-    root: &Path,
-    directory: &Path,
-    source: &Source,
-) -> Result<(), String> {
-    if let Source::Managed {
-        program, script, ..
-    } = source
-    {
-        if program.trim().is_empty() {
-            return Err("Managed listener requires an interpreter".into());
-        }
-        script_path(root, directory, script)?;
+pub(super) fn script_path(directory: &Path, script: &str) -> Result<PathBuf, String> {
+    let path = directory.join(script);
+    if !path.is_file() {
+        return Err(format!("Listener script is not a file: {script}"));
     }
-    Ok(())
+    Ok(path)
 }
 
 fn spawn(command: &mut Command) -> Result<(Child, ProcessTree), String> {
@@ -135,7 +120,7 @@ pub(super) fn apply(
     else {
         return Ok(());
     };
-    let path = script_path(root, directory, script)?;
+    let path = script_path(directory, script)?;
     let mut command = Command::new(program);
     command
         .arg(path)
