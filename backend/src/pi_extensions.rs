@@ -27,6 +27,12 @@ fn catalog_fingerprint(agent_dir: &Path) -> Vec<(PathBuf, Option<(u64, i64, u32)
         agent_dir.join("settings.json"),
         agent_dir.join("extensions"),
         agent_dir.join("skills"),
+        std::env::var_os("PI_BETTER_WEB_SEARCH_SETTINGS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| agent_dir.join("better-web-search-settings.json")),
+        std::env::var_os("PI_BETTER_WEB_SEARCH_AUTH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| agent_dir.join("better-web-search-auth.json")),
     ];
     let global_dir = std::env::var_os("PI_N_GLOBAL_PI_AGENT_DIR")
         .map(PathBuf::from)
@@ -36,6 +42,7 @@ fn catalog_fingerprint(agent_dir: &Path) -> Vec<(PathBuf, Option<(u64, i64, u32)
                 .map(|home| PathBuf::from(home).join(".pi").join("agent"))
         });
     if let Some(global) = global_dir {
+        watched.push(global.join("better-web-search-auth.json"));
         watched.push(global.join("extensions.json"));
         watched.push(global.join("settings.json"));
         watched.push(global.join("extensions"));
@@ -82,7 +89,13 @@ pub fn request(body: Value) -> Result<Value, String> {
     if body["version"] != 1
         || !matches!(
             body["operation"].as_str(),
-            Some("catalog" | "mcp_catalog" | "set_enabled")
+            Some(
+                "catalog"
+                    | "mcp_catalog"
+                    | "set_enabled"
+                    | "web_search_settings"
+                    | "configure_web_search"
+            )
         )
     {
         return Err("Invalid Pi extension operation".into());
@@ -111,7 +124,7 @@ pub fn request(body: Value) -> Result<Value, String> {
                 }
             }
         }
-    } else if operation == Some("set_enabled") {
+    } else if matches!(operation, Some("set_enabled" | "configure_web_search")) {
         if let Ok(mut cache) = CATALOG_CACHE.get_or_init(|| Mutex::new(None)).lock() {
             *cache = None;
         }

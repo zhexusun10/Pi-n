@@ -50,17 +50,21 @@ function readSavedApisSettings(agentDir) {
   }
 }
 
-export function isKeenableDisabledInDir(agentDir) {
-  return readSavedApisSettings(agentDir)?.keenable === false;
+export function publicConsent(apis, legacyConsent) {
+  if (apis?.keenable === false || apis?.keenableKeyRequired === true) return false;
+  return apis?.keenable === true || legacyConsent === true;
+}
+
+export function publicConsentInDir(agentDir, legacyConsent) {
+  return publicConsent(readSavedApisSettings(agentDir), legacyConsent);
 }
 
 export function readPiNKeenablePublic(agentDir) {
   try {
     const parsed = JSON.parse(readFileSync(join(agentDir, 'extensions.json'), 'utf8').replace(/^\uFEFF/, ''));
-    if (parsed?.overrides?.['npm:pi-better-web-search'] === false) return false;
-    return parsed?.webSearch?.keenablePublic !== false;
+    return parsed?.webSearch?.keenablePublic === true;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -112,9 +116,8 @@ export function withInheritedSearchCredentials(upstream) {
   };
 }
 
-// Enable Keenable's public endpoint by default when web search is enabled
-// (unless explicitly opted out), and automatically stop once Parallel, Octen,
-// Keenable, Exa or Perplexity has an API key configured.
+// Pi^n's explicit public opt-in yields to a configured top-tier retrieval API.
+// Keep upstream CLI choices and the older extensions.json opt-in readable.
 export function withPiNSearchPreferences(upstream, credentials, getAgentDir) {
   const syntheticApis = new WeakSet();
   return {
@@ -122,7 +125,7 @@ export function withPiNSearchPreferences(upstream, credentials, getAgentDir) {
     readProviderPreferences() {
       const base = upstream.readProviderPreferences();
       if (base.apis?.keenable !== undefined) return base;
-      if (!readPiNKeenablePublic(getAgentDir())) return base;
+      if (!publicConsent(base.apis, readPiNKeenablePublic(getAgentDir()))) return base;
       if (hasConfiguredDedicatedSearchApi(credentials, base.apis)) return base;
       const apis = { ...base.apis, keenable: true };
       syntheticApis.add(apis);
@@ -132,7 +135,7 @@ export function withPiNSearchPreferences(upstream, credentials, getAgentDir) {
       if (preferences?.apis?.keenable === true && !preferences.apis.keenableKeyRequired) {
         const base = upstream.readProviderPreferences();
         const wasSynthetic = base.apis?.keenable === undefined
-          && readPiNKeenablePublic(getAgentDir())
+          && publicConsent(base.apis, readPiNKeenablePublic(getAgentDir()))
           && !hasConfiguredDedicatedSearchApi(credentials, base.apis);
         if (wasSynthetic) {
           const otherApisChanged = Object.keys({ ...base.apis, ...preferences.apis })

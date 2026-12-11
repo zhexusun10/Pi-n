@@ -40,7 +40,7 @@ import { fileURLToPath } from 'node:url';
 import { withPiNSearchPreferences, withInheritedSearchCredentials } from './search-credentials.mjs';
 import { resolveAgentDir } from './agent-dir.mjs';
 
-export async function loadBundledWebSearch() {
+export async function loadBundledSearchModules() {
   // Reuse Pi's loader and SDK modules for the one bundled compatibility shim.
   const [{ createJiti }, { VIRTUAL_MODULES }] = await Promise.all([
     import('../pi/packages/coding-agent/src/core/extensions/jiti-loader.ts'),
@@ -48,10 +48,21 @@ export async function loadBundledWebSearch() {
   ]);
   const credentialPath = fileURLToPath(new URL('../node_modules/pi-better-web-search/lib/credentials.ts', import.meta.url));
   const preferencesPath = fileURLToPath(new URL('../node_modules/pi-better-web-search/lib/preferences.ts', import.meta.url));
-  const secretInputPath = fileURLToPath(new URL('../node_modules/pi-better-web-search/lib/secret-input.ts', import.meta.url));
   const loader = createJiti(import.meta.url, { moduleCache: false, virtualModules: VIRTUAL_MODULES, tsconfigPaths: true });
-  const credentials = withInheritedSearchCredentials(await loader.import(credentialPath));
-  const preferences = withPiNSearchPreferences(await loader.import(preferencesPath), credentials, getAgentDir);
+  const local = await loader.import<typeof import('../node_modules/pi-better-web-search/lib/credentials.ts')>(credentialPath);
+  const credentials = withInheritedSearchCredentials(local);
+  const raw = await loader.import<typeof import('../node_modules/pi-better-web-search/lib/preferences.ts')>(preferencesPath);
+  const preferences = withPiNSearchPreferences(raw, credentials, getAgentDir);
+  const virtualModules = { ...VIRTUAL_MODULES, './credentials.ts': credentials,
+    './preferences.ts': preferences, '../preferences.ts': preferences };
+  const searchLoader = (overrides = {}) => createJiti(import.meta.url, { moduleCache: false,
+    virtualModules: { ...virtualModules, ...overrides }, tsconfigPaths: true });
+  return { local, raw, preferences, loader, searchLoader };
+}
+
+export async function loadBundledWebSearch() {
+  const { loader, searchLoader } = await loadBundledSearchModules();
+  const secretInputPath = fileURLToPath(new URL('../node_modules/pi-better-web-search/lib/secret-input.ts', import.meta.url));
   const originalSecretInput = await loader.import<Record<string, any>>(secretInputPath);
   const secretInput = {
     ...originalSecretInput,
@@ -67,14 +78,7 @@ export async function loadBundledWebSearch() {
   };
   // This relative module belongs only to this package-local loader. Other
   // user extensions keep their own imports and credential implementations.
-  const jiti = createJiti(import.meta.url, { moduleCache: false,
-    virtualModules: {
-      ...VIRTUAL_MODULES,
-      './credentials.ts': credentials,
-      './preferences.ts': preferences,
-      '../preferences.ts': preferences,
-      './secret-input.ts': secretInput,
-    }, tsconfigPaths: true });
+  const jiti = searchLoader({ './secret-input.ts': secretInput });
   const factory = await jiti.import<import('../pi/packages/coding-agent/src/index.ts').ExtensionFactory>(
     fileURLToPath(new URL('../node_modules/pi-better-web-search/extensions/index.ts', import.meta.url)), { default: true });
   // Allow /pi-better-web-search login|logout|status inside Pi^n's trusted
