@@ -82,7 +82,7 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 
 <p align="center">
   <img src="assets/readme-direct.png" width="100%" alt="Pi^n Direct mode in detailed view solving an OAuth token refresh race: Chain of Thought, read on src/auth/session.ts, web_search for RFC 9700, edit on src/auth/session.ts, and a passing vitest command">
-  <br><sub><strong>Detailed view:</strong> Inspect reasoning, individual tool calls, and command exit codes in the transcript.</sub>
+  <br><sub><strong>Detailed view:</strong> Inspect reasoning and tool calls in the transcript. Expand a Bash card to see its exit code when available.</sub>
 </p>
 
 <p align="center">

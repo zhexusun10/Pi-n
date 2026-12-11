@@ -131,14 +131,14 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
   } finally { await context.close(); }
 });
 
-test("retired Auto mode falls back to Direct and Settings groups execution and UI cards cleanly", { timeout: 90_000 }, async () => {
+test("home always starts in Direct and Settings groups execution and UI cards cleanly", { timeout: 90_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
   let savedConfig = { ...config };
   const errors = [], saves = [];
   await context.addInitScript(({ repository }) => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Mode fallback", lastOpened: 1 }]));
-    if (!localStorage.getItem("pi_n_plan_mode")) localStorage.setItem("pi_n_plan_mode", "auto");
+    if (!localStorage.getItem("pi_n_plan_mode")) localStorage.setItem("pi_n_plan_mode", "graph");
   }, { repository });
   await context.route("**/api/*", async route => {
     const command = new URL(route.request().url()).pathname.slice(5), body = route.request().postDataJSON();
@@ -163,9 +163,20 @@ test("retired Auto mode falls back to Direct and Settings groups execution and U
   const uiCard = page.getByRole("region", { name: "UI settings", exact: true });
   try {
     await page.goto(origin, { waitUntil: "domcontentloaded" });
-    await modes.filter({ hasText: "Direct" }).waitFor();
+    const direct = modes.filter({ hasText: "Direct" });
+    const compile = modes.filter({ hasText: "Compile" });
+    await direct.waitFor();
     assert.deepEqual(await modes.allTextContents(), ["Direct", "Compile"]);
-    assert.equal(await modes.filter({ hasText: "Direct" }).getAttribute("aria-pressed"), "true");
+    assert.equal(await direct.getAttribute("aria-pressed"), "true", "a legacy Compile preference is ignored");
+    await page.evaluate(() => localStorage.removeItem("pi_n_plan_mode"));
+    await compile.click();
+    assert.equal(await compile.getAttribute("aria-pressed"), "true", "Compile can still be selected for the current draft");
+    assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_plan_mode")), null, "the selection is not saved");
+    await page.getByRole("button", { name: "New conversation", exact: true }).click();
+    assert.equal(await direct.getAttribute("aria-pressed"), "true", "a new conversation resets the selection");
+    await compile.click();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    assert.equal(await direct.getAttribute("aria-pressed"), "true", "reloading does not restore the selected mode");
     await openSettings(page);
     const planningCard = page.getByRole("region", { name: "Compile mode settings", exact: true });
     assert.deepEqual(await planningCard.getByRole("checkbox").evaluateAll(inputs => inputs.map(input => input.getAttribute("aria-label"))), [
@@ -183,7 +194,7 @@ test("retired Auto mode falls back to Direct and Settings groups execution and U
     const response = page.waitForResponse("**/api/plan_goal_stream");
     await page.locator(".landing-screen textarea").fill("Use the visible Direct mode");
     await page.locator(".landing-screen textarea").press("Enter");
-    assert.equal((await request).postDataJSON().mode, "serial", "a stale stored Auto mode must not reach the backend");
+    assert.equal((await request).postDataJSON().mode, "serial", "submitting with the default selection sends Direct");
     await response;
     assert.deepEqual(errors, []);
   } finally { await context.close(); }

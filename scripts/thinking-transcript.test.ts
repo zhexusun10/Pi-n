@@ -296,6 +296,7 @@ test("a giant tool result keeps its card and failure metadata, but only renders 
   assert.equal(toolCount(html), 1);
   assert.ok(!html.includes("tool-truncated-pill"), "display-only result previews do not claim truncation");
   assert.ok(html.includes("PREVIEW_HEAD"), "the result preview is bounded");
+  assert.ok(html.includes(`>${t("失败 (Exit {0})", 2)}<`), "failed commands still show their exit code in the header");
   assert.ok(html.includes("tool-result-code error"), "failed results keep their error presentation");
   assert.ok(html.includes("..."), "truncated output shows an ellipsis");
   assert.ok(!html.includes("HUGE_OUTPUT_TAIL"), "the bounded result drops the giant tail");
@@ -305,6 +306,16 @@ test("a giant tool result keeps its card and failure metadata, but only renders 
   assert.ok(direct.includes("PREVIEW_HEAD"), "direct callers keep the preview head");
   assert.ok(!direct.includes("HUGE_OUTPUT_TAIL"), "direct callers drop the giant tail");
   assert.ok(direct.length < TOOL_OUTPUT_PREVIEW_BYTES + 20_000);
+});
+
+test("Bash cards omit unknown exit codes from status and expanded details", () => {
+  for (const [status, label] of [["running", "执行中..."], ["error", "失败"], ["interrupted", "已中断"]] as const) {
+    const item: TranscriptItem = { id: status, type: "tool_call", toolName: "bash", status, exitCode: null };
+    const html = renderToStaticMarkup(createElement(ToolCallCard, { item, defaultExpanded: true }));
+    assert.ok(html.includes(`>${t(label)}<`), `the ${status} label stays visible`);
+    assert.ok(!html.includes(t("退出码:")), "expanded details skip the exit-code field");
+    assert.ok(html.includes(t("输出状态:")), "other output details remain visible");
+  }
 });
 
 test("tool-reported result truncation still marks the card", () => {
@@ -320,7 +331,7 @@ test("tool-reported result truncation still marks the card", () => {
   assert.equal(item.truncated, true);
   const html = renderToStaticMarkup(createElement(ToolCallCard, { item, defaultExpanded: true }));
   assert.ok(!html.includes("tool-truncated-pill"), "tool cards do not render a separate truncation pill");
-  assert.ok(html.includes(t("完成 (Exit {0})（已截断）", 0)), "tool-reported truncation appends the truncated suffix after completed");
+  assert.ok(html.includes(`>${t("完成（已截断）")}<`), "truncated Bash results show the truncated suffix without an exit code");
   assert.ok(html.includes(t("已截断 (Truncated)")), "the bash output status reflects tool truncation");
 
   const nonBashHtml = renderToStaticMarkup(createElement(ToolCallCard, {
@@ -344,8 +355,8 @@ test("display projection markers do not present a truncated tool call", () => {
   assert.equal(item.truncated, false);
   const html = renderToStaticMarkup(createElement(ToolCallCard, { item, defaultExpanded: true }));
   assert.ok(!html.includes("tool-truncated-pill"), "projection-only cuts show no truncation pill");
-  assert.ok(html.includes(t("完成 (Exit {0})", 0)), "projection-only cuts keep the non-truncated completed label");
-  assert.ok(!html.includes(t("完成 (Exit {0})（已截断）", 0)), "projection-only cuts do not add the truncated suffix");
+  assert.ok(html.includes(`>${t("完成")}<`), "successful Bash results show only the completed label");
+  assert.ok(html.includes('class="meta-val success">0</span>'), "the exit code remains in the expanded details");
   assert.ok(html.includes(t("完整 (Complete)")), "the bash output status stays complete");
 });
 

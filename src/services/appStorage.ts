@@ -17,7 +17,6 @@ export const STORAGE_KEYS = {
   runModes: "pi_n_run_modes",
   config: "pi_n_config",
   dataPath: "pi_n_data_path",
-  planMode: "pi_n_plan_mode",
 } as const;
 
 type StoredJson = {

@@ -640,7 +640,6 @@ test("workspace size warning appears only when sending Compile with isolated par
     context = await browser.newContext({ locale: "en-US", reducedMotion: "reduce" });
     await context.addInitScript(({ repository, config }) => {
       localStorage.setItem("pi_n_language_v1", "en");
-      localStorage.setItem("pi_n_plan_mode", "graph");
       localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Alpha", lastOpened: 1 }]));
       localStorage.setItem("pi_n_config", JSON.stringify(config));
     }, { repository, config });
@@ -707,7 +706,7 @@ test("workspace size warning appears only when sending Compile with isolated par
     assert.equal(await alert.count(), 0, "joining or selecting a workspace must not show a size warning");
 
     const composer = page.locator("textarea").first();
-    await composer.waitFor();
+    await page.locator(".landing-screen").getByRole("button", { name: "Compile", exact: true }).click();
     await composer.fill("Plan a multi-node build");
     await composer.press("Enter");
     await alert.waitFor();

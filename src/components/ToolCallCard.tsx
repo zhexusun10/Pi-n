@@ -306,15 +306,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
               {status !== "running" && status !== "interrupted" && !isError && !hasSubcommandWarning && (
                 <span className="tool-status success">
                   <CheckCircle2 size={13} />
-                  <span>
-                    {toolName === "bash" && exitCode !== null
-                      ? isTruncated
-                        ? t("完成 (Exit {0})（已截断）", exitCode)
-                        : t("完成 (Exit {0})", exitCode)
-                      : isTruncated
-                        ? t("完成（已截断）")
-                        : t("完成")}
-                  </span>
+                  <span>{isTruncated ? t("完成（已截断）") : t("完成")}</span>
                 </span>
               )}
               {status !== "running" && status !== "interrupted" && !isError && hasSubcommandWarning && (
@@ -327,12 +319,8 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
                 <span className="tool-status error">
                   <AlertCircle size={13} />
                   <span>
-                    {toolName === "bash"
-                      ? exitCode !== null
-                        ? t("失败 (Exit {0})", exitCode)
-                        : isInterrupted
-                          ? t("已中断")
-                          : t("失败 (退出码未知)")
+                    {toolName === "bash" && exitCode !== null
+                      ? t("失败 (Exit {0})", exitCode)
                       : isInterrupted
                         ? t("已中断")
                         : t("失败")}
@@ -354,16 +342,12 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = React.memo(
             <div className="tool-call-body">
               {toolName === "bash" && (
                 <div className="tool-meta-bar">
-                  <div className="tool-meta-item">
-                    <span className="meta-lbl">{t("退出码:")}</span>
-                    <span
-                      className={`meta-val ${
-                        exitCode === 0 ? "success" : exitCode !== null ? "error" : "neutral"
-                      }`}
-                    >
-                      {exitCode !== null ? exitCode : t("退出码未知")}
-                    </span>
-                  </div>
+                  {exitCode !== null && (
+                    <div className="tool-meta-item">
+                      <span className="meta-lbl">{t("退出码:")}</span>
+                      <span className={`meta-val ${exitCode === 0 ? "success" : "error"}`}>{exitCode}</span>
+                    </div>
+                  )}
                   <div className="tool-meta-item">
                     <span className="meta-lbl">{t("输出状态:")}</span>
                     <span className={`meta-val ${isTruncated ? "warning" : "neutral"}`}>

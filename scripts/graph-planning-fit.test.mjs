@@ -42,7 +42,6 @@ test("actual App: node results render before Planner completion; edges rearrange
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "no-preference" });
   await context.addInitScript(config => {
     localStorage.setItem("pi_n_language_v1", "en");
-    localStorage.setItem("pi_n_plan_mode", "graph");
     localStorage.setItem("pi_n_projects", JSON.stringify([{ id: config.repository, path: config.repository, name: "Live graph", lastOpened: 1 }]));
   }, config);
   const errors = [];
@@ -85,6 +84,7 @@ test("actual App: node results render before Planner completion; edges rearrange
   try {
     await page.goto(origin, { waitUntil: "networkidle" });
     const input = page.locator(".landing-screen textarea");
+    await page.locator(".landing-screen").getByRole("button", { name: "Compile", exact: true }).click();
     await input.fill(goal); await input.press("Enter");
     for (let i = 0; !planningResponse && i < 100; i++) await page.waitForTimeout(20);
     assert.ok(planningResponse, "Planner stream started");

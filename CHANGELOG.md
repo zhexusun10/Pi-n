@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Refreshed the English and Chinese README screenshots to show the updated Bash cards.
+- Successful Bash cards no longer show `Exit 0` in the header. Unknown exit codes are omitted entirely; known codes still appear in expanded details and in failed-command headers.
+- The home composer defaults to **Direct** when opening the app or starting a new conversation. Selecting **Compile** no longer saves it as the default.
 - Use an 11px corner radius for compact interface elements, including sidebar workspace and conversation cards, tool calls, thinking, and error cards. Match sent message bubbles to the conversation input’s corner radius.
 - Show up to four lines of the task summary on execution graph cards, using the space above the status footer.
 - Refresh the English and Chinese README screenshots to show the updated card corners, message bubbles, and execution graph. The token comparison uses the same recorded GPT-6 Luna session.

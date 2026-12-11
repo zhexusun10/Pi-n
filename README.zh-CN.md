@@ -81,8 +81,8 @@
 ### 详尽审查与简约阅读，一键共存
 
 <p align="center">
-  <img src="assets/readme-direct-zh.png" width="100%" alt="Pi^n Direct 详尽视图：修复 OAuth 令牌刷新竞态，逐步展示思考、read、web_search、edit 与 vitest 退出码卡片">
-  <br><sub><strong>详尽视图：</strong>在对话中逐步查看思考、工具调用和命令退出码。</sub>
+  <img src="assets/readme-direct-zh.png" width="100%" alt="Pi^n Direct 详尽视图：修复 OAuth 令牌刷新竞态，逐步展示思考、read、web_search、edit 与 vitest 运行状态">
+  <br><sub><strong>详尽视图：</strong>在对话中逐步查看思考和工具调用。若命令有退出码，展开 Bash 卡片即可查看。</sub>
 </p>
 
 <p align="center">

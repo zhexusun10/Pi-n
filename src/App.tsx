@@ -466,16 +466,8 @@ export default function App() {
   const [revertedPlannerSteers, setRevertedPlannerSteers] = useState<ReadonlySet<string>>(() => new Set());
   const planningAbortControllerRef = useRef<AbortController | null>(null);
 
-  // 规划路由模式选择：serial (默认 Direct，单Agent直接执行) / graph (Compile，Planner编排工作图)
-  const [planMode, setPlanMode] = useState<PlanMode>(() => {
-    const saved = readStorageString(STORAGE_KEYS.planMode);
-    return saved === "graph" ? "graph" : "serial";
-  });
-
-  const handlePlanModeChange = useCallback((mode: PlanMode) => {
-    setPlanMode(mode);
-    writeStorageString(STORAGE_KEYS.planMode, mode);
-  }, []);
+  // The landing mode is a draft choice, not a saved preference.
+  const [planMode, setPlanMode] = useState<PlanMode>("serial");
 
   const resetSessionMessages = useCallback(() => {
     resetPresentedCardIds();
@@ -1169,6 +1161,7 @@ export default function App() {
     setState(emptySnapshot);
     setPlannerStream(initialPlannerStream);
     setRouteType("undecided");
+    setPlanMode("serial");
     setLandingGoal(loadLandingDraft(repository));
     setGoal("");
     setSelected("");
@@ -2288,7 +2281,7 @@ export default function App() {
                   onPlanGoal={actions.plan}
                   isBusy={waitingForConversation || busy || isPlanning || backendPlanning || repositoryBlocked}
                   planMode={planMode}
-                  onPlanModeChange={handlePlanModeChange}
+                  onPlanModeChange={setPlanMode}
                   isWorking={!waitingForConversation && isAgentWorking}
                   onInterrupt={handleInterrupt}
                   repository={config?.repository}
