@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Reduced the default text output limit for `read`, `bash`, `grep`, `find`, and `ls` from 50 KiB to 20 KiB. Read results include the next offset and Bash saves full truncated output to a temporary file.
+
 ## [2.3.0] - 2026-12-11
 
 ### Added

@@ -229,6 +229,7 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
   }
   const state = {
     key: installationRoot,
+    truncateUrl: pathToFileURL(join(piRoot, "packages/coding-agent/src/core/tools/truncate.ts")).href,
     piRoot,
     aliases,
     aliasCache: new Map(),
@@ -237,6 +238,16 @@ export function installPiRuntimeResolver({ installationRoot = root } = {}) {
   activeResolverState = state;
   if (!shouldRegister) return;
   registerHooks({
+    load(url, context, nextLoad) {
+      const loaded = nextLoad(url, context);
+      if (url !== activeResolverState?.truncateUrl) return loaded;
+      // Pi has no setting for this shared limit. Adapt the pinned declaration
+      // in memory so paging, spill files and tool descriptions use the same cap.
+      const upstream = "export const DEFAULT_MAX_BYTES = 50 * 1024;";
+      const source = Buffer.from(loaded.source).toString("utf8");
+      if (!source.includes(upstream)) throw new Error("Review the tool output byte limit for this Pi version");
+      return { ...loaded, source: source.replace(upstream, "export const DEFAULT_MAX_BYTES = 20 * 1024;") };
+    },
     resolve(specifier, context, nextResolve) {
       const current = activeResolverState;
       if (!current) return nextResolve(specifier, context);
