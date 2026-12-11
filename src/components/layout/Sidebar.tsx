@@ -11,7 +11,7 @@ import { normalizeWorkspacePath, workspaceKey } from "../../services/workspaceCo
 import { copyTextToClipboard } from "../../services/externalLink";
 import { workspacePathDisplay } from "./workspacePathDisplay";
 import { RunSelectionBar } from "./RunSelectionBar";
-import { GripVertical, ListChecks } from "lucide-react";
+import { ListChecks } from "lucide-react";
 import { RunHoverPreview } from "./RunHoverPreview";
 import { ContextMenu, ContextMenuSubmenu, contextMenuAnchor, type ContextMenuAnchor } from "../ui/context-menu";
 import { PiBrandMark } from "../ui/PiBrandMark";
@@ -1063,10 +1063,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         onHold={!selection && !id.startsWith("pending-") ? () => beginSelection(id) : undefined}
         onClick={() => selection ? toggleSelection(id) : onLoadRun(id)}
         onPointerDown={(event) => {
-          if (selection || !onReorderRuns) return;
-          const fromGrip = !!(event.target as Element).closest(".run-drag-grip");
-          // Touch swipes on the title scroll the list; only the grip reserves vertical movement.
-          if (event.pointerType !== "touch" || fromGrip) runDrag.startDrag(event, index, dragBounds, fromGrip);
+          // Touch swipes scroll the list; holding a conversation enters selection mode.
+          if (selection || !onReorderRuns || event.pointerType === "touch") return;
+          runDrag.startDrag(event, index, dragBounds);
         }}
         selected={isChosen}
         busy={isLoadingThisRun}
@@ -1113,10 +1112,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             {renderRunTitle(displayLabel)}
           </span>
         </span>
-        <span className="run-action-slot" aria-hidden="true">
-          {selection ? <span className="run-selection-mark">{selection.has(id) && <Check size={11} strokeWidth={3} />}</span>
-            : onReorderRuns && dragBounds.minIndex < dragBounds.maxIndex && <span className="run-drag-grip"><GripVertical size={14} /></span>}
-        </span>
+        {selection && (
+          <span className="run-selection-mark" aria-hidden="true">{selection.has(id) && <Check size={11} strokeWidth={3} />}</span>
+        )}
       </RunItem>
     );
   };

@@ -275,8 +275,8 @@ h3 {
 }
 
 :where(html[data-windows-titlebar-mica]) .desktop-titlebar.is-windows {
-  /* Brighten Light Mica Alt while preserving its stronger wallpaper tint. */
-  background-color: color-mix(in srgb, var(--bg-canvas) 68%, transparent);
+  /* Let the native light Mica supply the wallpaper tint. */
+  background: transparent;
 }
 
 :where(html[data-windows-titlebar-mica]) .desktop-window-control {

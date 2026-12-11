@@ -482,11 +482,6 @@
 .selection-divider { width: 1px; height: 13px; margin-inline: 4px; background: var(--border-default); }
 .run-selection-bar .selection-delete:hover:not(:disabled) { color: var(--status-danger-strong); background: var(--status-danger-subtle); }
 .run-selection-bar button:disabled, .run-item:disabled .run-selection-mark { opacity: .4; }
-.run-action-slot { flex: 0 0 24px; display: grid; place-items: center; align-self: stretch; }
-.run-drag-grip {
-  flex: none; display: grid; place-items: center; width: 24px; align-self: stretch;
-  touch-action: none; cursor: grab; color: var(--text-muted);
-}
 .run-selection-mark {
   width: 16px; height: 16px; border-radius: 50%; flex: none; box-sizing: border-box;
   border: 1px solid var(--border-hover); display: grid; place-items: center;

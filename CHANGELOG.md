@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- Refreshed the English and Chinese README workbench screenshots. A fresh GPT-6 Luna (`max`) Direct session shows 1.17k of 272k context tokens after replying to `Hi`; the Codex screenshot remains the earlier baseline.
-
 ## [2.3.0] - 2026-12-11
 
 ### Added
@@ -42,13 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replace the execution graph's “Awaiting approval” filter with “Waiting”, which shows nodes in the waiting state regardless of the run phase.
 - Remove the current tool, Git commit, and token usage from execution graph cards while keeping duration.
 - Localize the sidebar's Workspace, Conversation and Settings labels in Chinese, using “项目” for Workspace and its related sidebar actions. Always show the “Earlier” group heading when it follows Pinned (previously unpinned older conversations looked pinned).
-- Refresh the English and Chinese README screenshots (`assets/readme-*.png`) with the latest UI, including the sidebar workspace card branch status and the Pinned / Today / Yesterday conversation groups.
+- Refresh the English and Chinese README screenshots with the latest sidebar and workbench. A fresh GPT-6 Luna (`max`) Direct session shows 1.17k of 272k context tokens after replying to `Hi`; the Codex screenshot remains the earlier baseline.
+- Remove the six-dot drag handle from sidebar conversations. Drag the row with a mouse or pen to reorder it; on touchscreens, swipe to scroll or hold to select.
 
 ### Fixed
 
 - Remove the native hover tooltip from the sidebar’s **Select conversations** button while keeping its accessible label.
 - Exclude recalled queued messages from Markdown conversation exports while keeping their events in JSON traces.
-- Restore touch and pen conversation reordering with a drag grip. Swiping the title still scrolls the list, and holding it selects the conversation.
+- Use standard light Mica for the Windows 11 titlebar instead of the darker Mica Alt. Show its wallpaper tint without a white overlay or the legacy blur layer that darkened the focused window. The workspace and non-Mica titlebar remain opaque.
 - Show “删除对话” instead of “删除 Conversation” in the Chinese conversation deletion dialog.
 - Handle `Alt+S` in the Windows desktop client even when WebView2 consumes the shortcut before it reaches the page.
 - On macOS and Windows, show task completion notifications from other workspaces even while the Pi^n window is focused.

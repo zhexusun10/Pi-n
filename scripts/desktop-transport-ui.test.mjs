@@ -1017,7 +1017,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
   }
 });
 
-test("Windows Mica titlebar softly tints the native backdrop and keeps the canvas opaque", async () => {
+test("Windows Mica titlebar exposes the native backdrop and keeps the canvas opaque", async () => {
   const { context, page, pageErrors } = await setupContext({
     tauriMode: true,
     platformOverride: {
@@ -1042,15 +1042,9 @@ test("Windows Mica titlebar softly tints the native backdrop and keeps the canva
     await page.emulateMedia({ colorScheme: "light" });
     const control = bar.getByRole("button", { name: "Minimize" });
     const lightControlColor = await control.evaluate(el => getComputedStyle(el).color);
+    assert.equal(await bar.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
     await page.emulateMedia({ colorScheme: "dark" });
-    const [r, g, b, alpha] = await bar.evaluate(el => {
-      const ctx = document.createElement("canvas").getContext("2d");
-      ctx.fillStyle = getComputedStyle(el).backgroundColor;
-      ctx.fillRect(0, 0, 1, 1);
-      return [...ctx.getImageData(0, 0, 1, 1).data];
-    });
-    assert.ok(Math.min(r, g, b) * alpha / 255 >= 140, "the light tint softens even a black backdrop");
-    assert.ok(alpha <= 0.7 * 255, "at least 30% of the native backdrop shows through");
+    assert.equal(await bar.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
     assert.equal(await control.evaluate(el => getComputedStyle(el).color), lightControlColor, "caption controls stay dark on the light tint");
     assert.equal(await canvas.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(255, 255, 255)");
     await page.evaluate(() => window.__TEST_WINDOW__.setFullscreen(true));

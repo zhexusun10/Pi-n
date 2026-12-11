@@ -110,7 +110,6 @@ export function useSidebarCardDrag({
     event: React.PointerEvent<HTMLButtonElement>,
     originIndex: number,
     bounds: SidebarCardDragBounds,
-    fromGrip = false,
   ) => {
     if (event.button !== 0 || !event.isPrimary) return;
     if (bounds.minIndex >= bounds.maxIndex) return;
@@ -121,7 +120,7 @@ export function useSidebarCardDrag({
     cleanupRef.current = null;
 
     const pointerId = event.pointerId;
-    const waitForTouchHold = event.pointerType === "touch" && !fromGrip;
+    const waitForTouchHold = event.pointerType === "touch";
     const originCard = event.currentTarget;
     const pressClientX = event.clientX;
     const pressClientY = event.clientY;

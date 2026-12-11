@@ -76,7 +76,7 @@ async function openApp(handler, language = "en", reducedMotion = "reduce") {
   return { context, page, calls, errors };
 }
 
-test("conversation grips reorder by touch and pen while a stationary touch selects", async () => {
+test("conversation rows reorder by pen while touch swipes preserve order and a hold selects", async () => {
   const { context, page, calls } = await openApp(async () => false);
   try {
     const cdp = await context.newCDPSession(page);
@@ -87,22 +87,17 @@ test("conversation grips reorder by touch and pen while a stationary touch selec
       const { x, y, width, height } = await locator.boundingBox();
       return { x: x + width / 2, y: y + height / 2 };
     };
-    for (const pointer of ["touch", "pen"]) {
-      const id = await cards.first().getAttribute("data-run-id");
-      const from = await center(cards.first().locator(".run-drag-grip"));
-      const to = await center(cards.nth(1).locator(".run-drag-grip"));
-      if (pointer === "touch") {
-        await touch("touchStart", [from]);
-        await touch("touchMove", [to]);
-        await touch("touchEnd", []);
-      } else {
-        const pen = (type, point, buttons) => cdp.send("Input.dispatchMouseEvent", {
-          type, ...point, pointerType: "pen", button: "left", buttons, clickCount: 1,
-        });
-        await pen("mousePressed", from, 1); await pen("mouseMoved", to, 1); await pen("mouseReleased", to, 0);
-      }
-      await page.waitForFunction(id => document.querySelectorAll(".runs-list .run-item")[1]?.dataset.runId === id, id);
-    }
+    const id = await cards.first().getAttribute("data-run-id");
+    const from = await center(cards.first());
+    const to = await center(cards.nth(1));
+    assert.equal(await cards.locator(".lucide-grip-vertical").count(), 0);
+    await touch("touchStart", [from]); await touch("touchMove", [to]); await touch("touchEnd", []);
+    assert.equal(await cards.first().getAttribute("data-run-id"), id);
+    const pen = (type, point, buttons) => cdp.send("Input.dispatchMouseEvent", {
+      type, ...point, pointerType: "pen", button: "left", buttons, clickCount: 1,
+    });
+    await pen("mousePressed", from, 1); await pen("mouseMoved", to, 1); await pen("mouseReleased", to, 0);
+    await page.waitForFunction(id => document.querySelectorAll(".runs-list .run-item")[1]?.dataset.runId === id, id);
     await touch("touchStart", [await center(cards.first())]);
     await page.getByText("Selected: 1", { exact: true }).waitFor();
     await touch("touchEnd", []);
