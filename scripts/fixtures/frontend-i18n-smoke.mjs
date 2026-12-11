@@ -119,7 +119,10 @@ try {
       assert.match(copy, locale === "en" ? /without creating a commit/i : /不创建提交/);
       assert.match(copy, locale === "en" ? /Git\/Pi\^n internals are excluded/i : /Git\/Pi\^n 内部文件除外/);
     }
-    if (name === "Sidebar") assert.ok(html.includes(t("暂无工作区")));
+    if (name === "Sidebar") {
+      const emptyProjects = locale === "en" ? "No workspaces yet" : "暂无项目";
+      assert.ok(html.includes(`<span>${emptyProjects}</span>`), "the workspace empty state must use the active locale");
+    }
     if (name === "GraphWorkbench") {
       if (props.activity) {
         for (const [phase, label] of [
