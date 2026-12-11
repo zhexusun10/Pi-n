@@ -121,6 +121,32 @@ function planningPage(body, planningId) {
 const recoveryBootstrap = snapshot => ({ ...bootstrap, snapshot: empty, runs: [snapshot.runId],
   conversations: [{ runId: snapshot.runId, repository, title: snapshot.graph.originalGoal, phase: snapshot.phase, hasActiveExecutions: false }] });
 
+test("Direct navigation opens the persisted MCP Code Mode switch", async () => {
+  let enabled = true;
+  const { context, page } = await app(async (route, command, body) => {
+    if (command !== "pi_extensions") return false;
+    if (body.operation === "set_enabled") {
+      assert.equal(body.id, "pi-n:mcp-auto-codemode");
+      enabled = body.enabled;
+    }
+    await route.fulfill({ json: { result: { extensions: [], mcpAutoCodemode: enabled } } });
+    return true;
+  });
+  try {
+    await openSettings(page);
+    await page.getByRole("navigation").getByRole("button", { name: "Direct", exact: true }).click();
+    const toggle = page.getByRole("region", { name: "Direct mode settings" })
+      .getByRole("checkbox", { name: /Automatically enable Code Mode for MCP/ });
+    assert.ok(await toggle.isChecked());
+    await toggle.uncheck();
+    await until(() => !enabled && toggle.isEnabled());
+    await page.locator(".settings-modal").getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    await openSettings(page);
+    assert.equal(await toggle.isChecked(), false);
+  } finally { await context.close(); }
+});
+
 test("extension toggles preview independently and retry only the failed selection", async () => {
   const entries = ['A', 'B'].map(name => ({ id: name, name, source: 'fixture', path: name, enabled: false }));
   const result = () => ({ globalDirectory: 'test', extensions: entries });

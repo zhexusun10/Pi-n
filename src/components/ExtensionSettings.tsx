@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Puzzle, Plus, Trash2, RefreshCw, LockKeyhole, Globe, ExternalLink } from 'lucide-react';
 import { t, localizeError } from '../i18n';
-import { MCP_AUTO_CODEMODE_ID, piExtensions, type PiExtension } from '../services/piExtensions';
+import { piExtensions, type PiExtension } from '../services/piExtensions';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import './ExtensionSettings.css';
 
@@ -159,11 +159,6 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
     setPendingWebSearch(null);
     if (extension) update(extension, { keenablePublic });
   };
-  const mcpChange = changes.get(MCP_AUTO_CODEMODE_ID);
-  const mcpSaving = !!mcpChange && !mcpChange.error;
-  const setMcpAutoCodemode = (enabled: boolean) => {
-    void piExtensions.setEnabled(MCP_AUTO_CODEMODE_ID, enabled).catch(() => {});
-  };
   const webSearchPublicActive = Boolean(catalog?.webSearch?.keenablePublic && !catalog?.webSearch?.hasDedicatedApi);
   const extensions = catalog?.extensions.map(extension => {
     const change = changes.get(extension.id);
@@ -189,21 +184,6 @@ export function ExtensionSettings({ disabled = false }: { disabled?: boolean }) 
     <p className="section-desc">{t('按需启用内置与全局扩展，增强 Agent 能力；移除仅在 Pi^n 中停用，不会卸载原扩展。')}</p>
     {refreshing && !catalog && <p role="status" className="section-desc">{t('正在读取扩展…')}</p>}
     {error && <p role="alert" className="settings-language-error">{localizeError(error)}</p>}
-    {catalog?.mcpAutoCodemode !== undefined && <div className="settings-group-surface">
-      <label className="settings-toggle-row">
-        <span>
-          <strong>{t('为 MCP 自动启用 Code Mode')}</strong>
-          <small>{t('新会话中，一个启用的 MCP 服务即可触发。关闭后默认通过工具搜索调用，mcp.json 中的显式配置优先。')}</small>
-        </span>
-        <input type="checkbox" disabled={disabled || mcpSaving}
-          checked={mcpSaving ? mcpChange.enabled : catalog.mcpAutoCodemode}
-          onChange={event => setMcpAutoCodemode(event.target.checked)} />
-      </label>
-      {mcpChange?.error && <p role="alert" className="settings-language-error">{localizeError(mcpChange.error)}{' '}
-        {mcpChange.retryable && <button type="button" className="secondary" disabled={disabled}
-          onClick={() => setMcpAutoCodemode(mcpChange.enabled)}>{t('重试')}</button>}
-      </p>}
-    </div>}
     {catalog && <>
       <h5>{t('已启用')}</h5>
       <ul>{list(true)}</ul>
