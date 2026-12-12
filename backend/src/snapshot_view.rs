@@ -478,8 +478,10 @@ pub(crate) fn checkpoint_projection(state: &Snapshot) -> Value {
 #[derive(Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename = "Snapshot")]
-pub(crate) struct SnapshotMetadata<'a> {
+pub(crate) struct SnapshotProjection<'a> {
     run_id: &'a str,
+    #[ts(optional)]
+    activity_facts: Option<crate::model::RunActivityFacts>,
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<&'a str>,
@@ -501,9 +503,9 @@ pub(crate) struct SnapshotMetadata<'a> {
     #[ts(type = "ConversationModelConfig | null", optional)]
     model_config: Option<&'a crate::model::RunModelConfig>,
     #[ts(type = "Plan | null")]
-    plan: &'a Option<crate::model::Plan>,
+    plan: Option<&'a crate::model::Plan>,
     #[ts(type = "Record<string, NodeState>")]
-    nodes: &'a std::collections::BTreeMap<String, crate::model::NodeState>,
+    nodes: std::collections::BTreeMap<&'a str, NodeStateView<'a>>,
     executions: Vec<ExecutionMetadata<'a>>,
     #[ts(optional)]
     mergers: Option<Vec<ExecutionMetadata<'a>>>,
@@ -542,49 +544,6 @@ pub(crate) struct SnapshotMetadata<'a> {
     file_changes: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    stop_requested: Option<bool>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SnapshotProjection<'a> {
-    run_id: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    title: Option<&'a str>,
-    isolated_workspaces: Option<bool>,
-    private_batch: Option<&'a Vec<String>>,
-    batch_handoff: Option<&'a crate::model::BatchHandoff>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    planning_id: Option<&'a str>,
-    planning: Option<&'a crate::model::PlanningSummary>,
-    graph: &'a crate::model::Graph,
-    config: &'a Option<crate::model::Config>,
-    model_config: Option<&'a crate::model::RunModelConfig>,
-    plan: Option<&'a crate::model::Plan>,
-    nodes: std::collections::BTreeMap<&'a str, NodeStateView<'a>>,
-    executions: Vec<ExecutionMetadata<'a>>,
-    mergers: Option<Vec<ExecutionMetadata<'a>>>,
-    superseded_execution_ids: Option<&'a Vec<String>>,
-    publication: Option<&'a crate::model::Publication>,
-    events: Vec<EventMetadata<'a>>,
-    approved: bool,
-    paused: bool,
-    can_resume: Option<bool>,
-    phase: &'a str,
-    base: &'a str,
-    feedback_counts: &'a std::collections::BTreeMap<String, usize>,
-    environment_policy: &'a Option<String>,
-    environment_baseline: &'a Option<crate::environment::CompositeResult>,
-    published_result: &'a Option<crate::environment::ResultDescriptor>,
-    result_execution: Option<&'a crate::model::ResultExecution>,
-    run_metrics: Option<&'a crate::model::RunMetrics>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    plan_type: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    file_changes_omitted: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    file_changes: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     stop_requested: Option<bool>,
 }
 
@@ -736,6 +695,7 @@ pub fn snapshot_metadata(state: &Snapshot) -> Result<Value, String> {
     };
     serde_json::to_value(SnapshotProjection {
         run_id: &state.run_id,
+        activity_facts: Some(state.activity_facts()),
         title: state.title.as_deref(),
         isolated_workspaces: state.isolated_workspaces,
         private_batch: Some(&state.private_batch),

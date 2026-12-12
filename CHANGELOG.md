@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pausing a node keeps message receipts visible. If execution ends before the agent confirms reading a queued message, the receipt shows **Delivery unknown**.
 - The API rejects malformed message attachments, request IDs and Planner revision targets before dispatch to prevent unintended retries or new conversations.
 
+- Compile closes the Planner's graph editor before committing a turn, preventing late requests from changing the saved draft or showing an outdated preview.
 - Pausing a Run while the Planner waits for active nodes now keeps it paused when the revision ends. A later Planner Stop also preserves a Run-wide Stop.
 - Approval now applies only to the draft you reviewed. Editing the graph or switching Runs while approval waits for the workspace prevents that request from starting a different plan.
 

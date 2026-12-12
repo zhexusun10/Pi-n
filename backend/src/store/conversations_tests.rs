@@ -93,6 +93,40 @@ fn execution(id: &str, node: &str) -> Execution {
 }
 
 #[test]
+fn sidebar_cache_ages_unchanged_runs_and_preserves_live_planner_revisions() {
+    let fixture = Fixture::new();
+    let mut state = fixture.create("revision", "/repo", "revise");
+    let phase = state.phase.clone();
+    let mut planning = crate::model::PlanningSummary {
+        planning_id: "revision-turn".into(), status: Some("running".into()), ..Default::default()
+    };
+    fixture.store.append(&mut state, EventKind::PlannerWorkspaceSelected { planning: planning.clone() }).unwrap();
+    for i in 0..(RECENT_STATES + 4) {
+        fixture.create(&format!("idle-{i}"), "/repo", "idle");
+        fixture.summaries();
+    }
+    let summaries = fixture.summaries();
+    let revision = summaries.iter().find(|s| s.run_id == "revision").unwrap();
+    assert_eq!(revision.phase, phase);
+    assert!(revision.planner_running && !revision.has_active_executions);
+    assert_eq!(crate::snapshot_view::snapshot_metadata(&state).unwrap()["activityFacts"]["plannerRunning"], true);
+    let catalog = CATALOGS.get().unwrap().lock().unwrap()[&fixture.path].1.clone();
+    {
+        let catalog = catalog.lock().unwrap();
+        assert!(catalog.runs["idle-0"].state.is_none());
+        assert!(catalog.runs["revision"].state.is_some());
+        assert_eq!(catalog.runs.values().filter(|e| e.state.is_some()).count(), RECENT_STATES + 1);
+        let mut heavy = catalog.runs["revision"].clone();
+        heavy.replay_bytes = MAX_REPLAY_BYTES + 1;
+        assert!(!ProjectionBudget::default().admit(0, &heavy));
+    }
+    planning.status = Some("failed".into());
+    fixture.store.append(&mut state, EventKind::PlannerTurnAborted { planning }).unwrap();
+    assert!(!fixture.summaries().iter().find(|s| s.run_id == "revision").unwrap().planner_running);
+    assert!(catalog.lock().unwrap().runs["revision"].state.is_none());
+}
+
+#[test]
 fn sidebar_summaries_never_materialize_current_logs() {
     let fixture = Fixture::new();
     fixture.create("first", "C:/Alpha", "First");

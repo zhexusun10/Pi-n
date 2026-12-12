@@ -82,6 +82,11 @@ use sse::*;
 use transcript::*;
 use workspace_attachments::{delete_workspace_attachment, write_workspace_attachment};
 
+/// The composition root joins the transport registry to framework-free DTOs.
+pub fn typescript_contract() -> String {
+    crate::api_contract::typescript(commands::policies())
+}
+
 pub struct Service {
     runtime: Mutex<Runtime>,
     driving: AtomicBool,

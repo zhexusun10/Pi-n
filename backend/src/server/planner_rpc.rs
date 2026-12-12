@@ -50,6 +50,18 @@ struct ActivePlannerRpc {
     on_graph_preview: Option<GraphPreviewCallback>,
     handled_edit: Arc<AtomicBool>,
     mutation_lock: Arc<RwLock<()>>,
+    closed: AtomicBool,
+}
+
+impl ActivePlannerRpc {
+    // A request can outlive token lookup (e.g. while reading its body). Check
+    // this turn's own lifetime under the gate, not just the reusable Run ID.
+    fn check_open(&self) -> Result<(), (u16, String)> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err((409, "Planner turn has ended".into()));
+        }
+        check_planning_cancelled(&self.owner_run_id).map_err(|error| (409, error))
+    }
 }
 
 static PLANNER_RPC_SESSIONS: OnceLock<Mutex<HashMap<String, Arc<ActivePlannerRpc>>>> =
@@ -78,10 +90,14 @@ impl PlannerRpcGuard {
 
 impl Drop for PlannerRpcGuard {
     fn drop(&mut self) {
-        if let Some(sessions) = PLANNER_RPC_SESSIONS.get() {
-            if let Ok(mut guard) = sessions.lock() {
-                guard.remove(&self.token);
-            }
+        let session = PLANNER_RPC_SESSIONS.get().and_then(|sessions| {
+            sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.token)
+        });
+        if let Some(session) = session {
+            session.closed.store(true, Ordering::Release);
+            // Drain admitted edits through preview publication before the turn
+            // reads the final candidate. Never wait with the registry or Run locked.
+            drop(session.mutation_lock.write().unwrap_or_else(|e| e.into_inner()));
         }
     }
 }
@@ -110,6 +126,7 @@ pub(super) fn register_planner_rpc(
         on_graph_preview,
         handled_edit: handled_edit.clone(),
         mutation_lock: mutation_lock.clone(),
+        closed: AtomicBool::new(false),
     });
     PLANNER_RPC_SESSIONS
         .get_or_init(Default::default)
@@ -239,11 +256,11 @@ fn execute_read_graph(
     session: &ActivePlannerRpc,
     request: ReadGraphRequest,
 ) -> Result<serde_json::Value, (u16, String)> {
-    check_planning_cancelled(&session.owner_run_id).map_err(|error| (409, error))?;
     let _guard = session
         .mutation_lock
         .read()
         .map_err(|error| (500, error.to_string()))?;
+    session.check_open()?;
     let graph = read_candidate_graph(&session.graph_path).map_err(|error| (500, error))?;
     let selected_node = if let Some(node_id) = request.node_id {
         Some(
@@ -323,7 +340,6 @@ fn execute_edit_graph(
     session: &ActivePlannerRpc,
     patch: compiler::GraphPatch,
 ) -> Result<serde_json::Value, (u16, String)> {
-    check_planning_cancelled(&session.owner_run_id).map_err(|error| (409, error))?;
     if patch.nodes.is_empty() && patch.edges.is_empty() {
         return Err((
             400,
@@ -334,6 +350,7 @@ fn execute_edit_graph(
         .mutation_lock
         .write()
         .map_err(|error| (500, error.to_string()))?;
+    session.check_open()?;
     let previous_graph =
         read_candidate_graph(&session.graph_path).map_err(|error| (500, error))?;
 
@@ -762,6 +779,45 @@ mod tests {
         let token = guard.token().to_string();
         drop(guard);
         assert!(lookup_planner_rpc(&token).is_none());
+    }
+
+    #[test]
+    fn planner_rpc_close_drains_edits_and_rejects_previously_looked_up_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = test_service(temp.path());
+        let run = service.runtime.lock().unwrap().state.run_id.clone();
+        let path = temp.path().join("candidate.json");
+        let graph = Graph::default();
+        write_candidate_graph_atomic(&path, &graph).unwrap();
+        let register = || {
+            register_planner_rpc(
+                1421, service.clone(), run.clone(), None, path.clone(), false, false, None,
+            ).unwrap()
+        };
+        let guard = register();
+        let old = lookup_planner_rpc(guard.token()).unwrap();
+        // Simulate one edit inside the gate and another still reading its body.
+        let admitted = old.mutation_lock.write().unwrap();
+        let closing = std::thread::spawn(move || drop(guard));
+        let start = std::time::Instant::now();
+        while !old.closed.load(Ordering::Acquire) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+        assert!(!closing.is_finished());
+        drop(admitted);
+        closing.join().unwrap();
+
+        let next = register();
+        let patch = serde_json::from_value(serde_json::json!({
+            "nodes": [{"id":"late", "task":"late"}]
+        })).unwrap();
+        assert_eq!(execute_edit_graph(&old, patch).unwrap_err().0, 409);
+        assert_eq!(execute_read_graph(&old, ReadGraphRequest::default()).unwrap_err().0, 409);
+        assert_eq!(read_candidate_graph(&path).unwrap(), graph);
+        assert!(service.runtime.lock().unwrap().state.preview_graph.is_none());
+        let current = lookup_planner_rpc(next.token()).unwrap();
+        assert!(execute_read_graph(&current, ReadGraphRequest::default()).is_ok());
     }
 
     #[test]

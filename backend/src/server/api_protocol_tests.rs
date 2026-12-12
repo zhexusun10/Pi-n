@@ -101,7 +101,7 @@ fn api_contract_dispatch_preserves_typed_errors_and_operation_policy() {
     assert!(cmd.needs_receipt(&json!({"operation":"withdraw"})));
     assert!(!cmd.needs_receipt(&json!({"operation":"withdraw", "requestId":Uuid::new_v4().to_string()})));
     assert!(cmd.needs_receipt(&json!({"operation":"send_queued", "requestId":Uuid::new_v4().to_string()})));
-    assert!(!crate::api_contract::is_read("unknown", &json!({})));
+    assert!(commands::lookup("unknown").is_err());
 }
 
 #[test]

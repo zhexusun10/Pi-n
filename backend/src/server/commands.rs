@@ -226,15 +226,19 @@ impl Request<'_> {
     // Project once, after the mutation, rather than dispatching separately for
     // metadata and full snapshots. Never strip output from durable state.
     fn snapshot(&self, state: Snapshot) -> ApiResult<Value> {
-        if self.metadata() {
-            return snapshot_metadata(&state).map_err(ApiError::internal);
-        }
-        let mut result = value(state)?;
-        if self.compact() {
-            compact(&mut result);
-        }
-        Ok(result)
+        project_snapshot(state, self.metadata(), self.compact())
     }
+}
+
+fn project_snapshot(state: Snapshot, metadata: bool, strip_output: bool) -> ApiResult<Value> {
+    if metadata {
+        return snapshot_metadata(&state).map_err(ApiError::internal);
+    }
+    let mut result = value(state)?;
+    if strip_output {
+        compact(&mut result);
+    }
+    Ok(result)
 }
 
 fn value(result: impl Serialize) -> ApiResult<Value> {
@@ -311,16 +315,12 @@ static COMMANDS: &[Command] = &[
         )?)
     }),
     json("control", Control, MUTATE, |r| {
-        r.snapshot(control_with_request_id(
-            r.arg("action")?,
-            r.arg("node")?,
-            r.arg("instruction")?,
-            r.arg("runId")?,
-            r.arg("executionId")?,
-            r.arg("images")?,
-            r.arg("requestId")?,
-            r.service,
-        )?)
+        let metadata = r.metadata();
+        let strip_output = r.compact();
+        let command = serde_json::from_value(r.body)
+            .map_err(|e| ApiError::invalid(e.to_string()))?;
+        let state = dispatch_control(command, r.service)?;
+        project_snapshot(state, metadata, strip_output)
     }),
     json("edit_planner", Run, MUTATE, |r| {
         r.snapshot(edit_planner(

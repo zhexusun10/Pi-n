@@ -189,6 +189,21 @@ pub(super) fn control_with_request_id(
     request_id: Option<String>,
     service: &Arc<Service>,
 ) -> ApiResult<Snapshot> {
+    let action = serde_json::from_value(serde_json::Value::String(action))
+        .map_err(|_| ApiError::invalid("Unknown action"))?;
+    dispatch_control(crate::api_contract::ControlRequest {
+        action, node, instruction, run_id, execution_id, images, request_id,
+    }, service)
+}
+
+pub(super) fn dispatch_control(
+    command: crate::api_contract::ControlRequest,
+    service: &Arc<Service>,
+) -> ApiResult<Snapshot> {
+    use crate::api_contract::ControlAction::*;
+    let crate::api_contract::ControlRequest {
+        action, node, instruction, run_id, execution_id, images, request_id,
+    } = command;
     // A viewed historical Run is not necessarily the backend's active Run.
     // Never apply controls (especially stop) to a different conversation.
     if let Some(expected) = &run_id {
@@ -207,17 +222,25 @@ pub(super) fn control_with_request_id(
         images,
         request_id,
     };
-    match action.as_str() {
-        "interrupt_steer" | "interrupt_steer_planner" => {
-            request.interrupt(service, action == "interrupt_steer_planner")
-        }
-        "steer_planner" => request.steer_planner(service),
-        "message_node" => request.message_node(service),
-        "intervene" => request.intervene(service),
-        "steer" => request.steer_node(service),
-        "continue_merger" => request.continue_merger(service),
-        "stop_planner" | "stop" | "cancel" | "stop_merger" => request.stop(service, &action),
-        _ => request.transition(service, &action),
+    match action {
+        InterruptSteer => request.interrupt(service, false),
+        InterruptSteerPlanner => request.interrupt(service, true),
+        SteerPlanner => request.steer_planner(service),
+        MessageNode => request.message_node(service),
+        Intervene => request.intervene(service),
+        Steer => request.steer_node(service),
+        ContinueMerger => request.continue_merger(service),
+        StopPlanner => request.stop(service, "stop_planner"),
+        StopMerger => request.stop(service, "stop_merger"),
+        Stop | Cancel => request.stop(service, "stop"),
+        Approve => request.transition(service, "approve"),
+        Reject => request.transition(service, "reject"),
+        Resume => request.transition(service, "resume"),
+        ResumeNode => request.transition(service, "resume_node"),
+        ResumeAfterIntervention => request.transition(service, "resume_after_intervention"),
+        Resolve => request.transition(service, "resolve"),
+        RetryPublication => request.transition(service, "retry_publication"),
+        Pause => request.transition(service, "pause"),
     }
 }
 
