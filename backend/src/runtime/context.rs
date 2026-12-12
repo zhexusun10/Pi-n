@@ -23,6 +23,8 @@ impl AppContext {
             settings: SettingsStore {
                 root: root.into(),
                 writer: Mutex::new(()),
+                #[cfg(windows)]
+                replacement: RwLock::new(()),
             },
             bindings: Default::default(),
             _lease: lease,
@@ -62,21 +64,27 @@ pub(crate) struct SavedSettings {
 pub(crate) struct SettingsStore {
     root: PathBuf,
     writer: Mutex<()>,
+    // Windows can deny atomic replacement while a reader holds the old file
+    // open. Exclude readers only across persist, not temp file writes or fsync.
+    #[cfg(windows)]
+    replacement: RwLock<()>,
 }
 
 impl SettingsStore {
-    // Readers can observe either complete version. Only read-modify-write
-    // operations need the directory-wide gate, always after the Run mutex.
     pub(crate) fn load(&self) -> Result<Option<Config>, String> {
         Ok(self.load_settings()?.map(|saved| saved.config))
     }
 
     pub(crate) fn load_settings(&self) -> Result<Option<SavedSettings>, String> {
+        #[cfg(windows)]
+        let reader = self.replacement.read().map_err(|e| e.to_string())?;
         let bytes = match fs::read(self.root.join("config.json")) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.to_string()),
         };
+        #[cfg(windows)]
+        drop(reader);
         serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|e| e.to_string())
@@ -120,6 +128,8 @@ impl SettingsStore {
             let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
             file.write_all(&bytes)?;
             file.as_file().sync_all()?;
+            #[cfg(windows)]
+            let _replace = self.replacement.write().unwrap_or_else(|e| e.into_inner());
             file.persist(self.root.join("config.json"))
                 .map_err(|e| e.error)?;
             Ok(())

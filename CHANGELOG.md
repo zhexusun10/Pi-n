@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Windows can save settings while another conversation reads them without intermittently reporting “Access is denied”.
 - Hiding Compile no longer erases the saved graph overview preference. Saving unrelated settings in another window preserves the latest Compile visibility choice.
 - Pressing Right Arrow on a model now focuses its thinking levels even if hovering already opened the submenu.
 
