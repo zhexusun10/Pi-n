@@ -369,6 +369,8 @@ test("browser terminal uses HTTP for creation, output, input, resize and close",
     await page.locator('[data-testid="composer-terminal-toggle"]').click();
     await waitForTerminalText(page, "welcome:");
     assert.equal(webCalls.find(c => c.command === "terminal_create").body.workspacePath, repoA);
+    const maximize = page.getByRole("button", { name: "Maximize terminal", exact: true });
+    assert.equal(await maximize.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(39, 201, 63)");
     await page.locator('.workspace-terminal-xterm').click();
     await page.keyboard.type('pwd');
     await page.waitForTimeout(200);

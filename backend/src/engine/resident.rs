@@ -293,6 +293,7 @@ pub(crate) fn park_test_shell(run_id: &str, session_id: &str) -> process_control
 /// Stop every parked shell and held background service.
 #[cfg(not(feature = "fixture"))]
 pub fn stop_lingering() {
+    super::home::shutdown();
     if let Some(pool) = LINGER_POOL.get() {
         pool.shutdown();
     }
@@ -330,6 +331,7 @@ pub fn stop_planner_services_for_run(run_id: &str) {
 /// services) and prune exited background service trees.
 #[cfg(not(feature = "fixture"))]
 pub fn reap_idle_lingering() -> usize {
+    super::home::reap();
     let reaped = LINGER_POOL
         .get()
         .map(lingering::Lingering::reap_idle)
@@ -418,6 +420,9 @@ pub fn release_resident_processes(
                 };
             }
         }
+    }
+    if target_run.is_none() && !matches!(scope, ResidentReleaseScope::Services) {
+        released_agents += super::home::release_idle();
     }
     ResidentReleaseResult {
         released_agents,
@@ -544,7 +549,7 @@ pub(super) fn serial_selection(request: &PiRequest<'_>) -> (String, Option<Strin
 const PARKED_RPC_SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(not(feature = "fixture"))]
-fn send_parked_rpc(
+pub(super) fn send_parked_rpc(
     host: &mut ParkedSerial,
     mut payload: serde_json::Value,
     timeout: Duration,
@@ -638,7 +643,7 @@ fn resolve_parked_model_target(
 }
 
 #[cfg(not(feature = "fixture"))]
-fn switch_parked_serial_selection(
+pub(super) fn switch_parked_serial_selection(
     host: &mut ParkedSerial,
     desired: &(String, Option<String>),
     timeout: Duration,

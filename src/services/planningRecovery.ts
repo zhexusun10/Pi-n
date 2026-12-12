@@ -2,7 +2,12 @@ import type { PlanningSummary, Snapshot } from "../types";
 import { workspaceKey } from "./workspaceConversations";
 import { deduceRouteType } from "./executionRoute";
 
+export function isPlannerStop(error: string): boolean {
+  return error === "Planning was stopped for this Run";
+}
+
 export function planningErrorForDisplay(error: string): string {
+  if (isPlannerStop(error)) return "";
   if (!error.trimStart().startsWith("[")) return error;
   try {
     const diagnostics = JSON.parse(error);

@@ -107,6 +107,7 @@ impl Store {
             crate::model::apply_without_metrics(state, &event);
             let repository = state.config.as_ref().map_or("", |config| config.repository.as_str());
             let data_root = self.connection.path().and_then(|path| Path::new(path).parent());
+            crate::server::ambient_hooks::internal::input_committed(data_root, &state.run_id, &event.kind);
             match &event.kind {
                 EventKind::PlanningStarted {
                     config, planning, ..

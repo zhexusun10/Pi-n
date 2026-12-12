@@ -419,6 +419,84 @@ test("standalone extension commands work before a conversation and follow the se
   }
 });
 
+test("standalone commands follow the home model and show only the extension notice", async () => {
+  const page = await browser.newPage();
+  try {
+    const executed = [];
+    await page.route("**/api/*", async route => {
+      const { operation, model, home, draftId, mode, instance } = route.request().postDataJSON();
+      let result = {};
+      if (route.request().url().endsWith("/provider_auth")) result = { providers: [], models: [] };
+      if (route.request().url().endsWith("/extension_command")) {
+        if (operation === "catalog") result = { instance: draftId ?? `home:${mode}`, draftId: draftId ?? `home:${mode}`, commands: [{ name: "codex-fast", source: "extension" }] };
+        if (operation === "execute") executed.push({ model, home, instance });
+        if (operation === "poll") {
+          const times = executed.filter(call => call.instance === instance).length;
+          result = { status: "complete", events: [{ method: "notify", message: `Fast mode ${times === 2 ? 'disabled' : 'enabled'} (${executed.at(-1).model}).` }] };
+        }
+      }
+      await route.fulfill({ json: { result } });
+    });
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands`);
+    const composer = page.locator("textarea").first();
+    const notice = page.locator('.prompt-command-popover[role="status"]');
+    for (const [button, expected] of [[null, "enabled (test/one)"], ["Apply newer settings", "disabled (test/two)"], ["Switch mode", "enabled (test/one)"]]) {
+      if (button) await page.getByRole("button", { name: button, exact: true }).click();
+      await composer.fill("/codex-fast");
+      await composer.press("Escape");
+      await composer.press("Enter");
+      await expect(notice).toHaveText(`Fast mode ${expected}.`);
+    }
+    assert.deepEqual(executed, [{ model: "test/one", home: true, instance: "home:graph" },
+      { model: "test/two", home: true, instance: "home:graph" }, { model: "test/one", home: true, instance: "home:serial" }]);
+    const send = async text => { await composer.fill(text); await composer.press('Enter'); await expect(composer).toHaveValue(''); };
+    const switchProject = () => page.getByRole('button', { name: 'Switch project', exact: true }).click();
+    await switchProject();
+    await send('other');
+    await switchProject();
+    await send('first');
+    assert.deepEqual(JSON.parse(await page.locator('output').textContent()).calls,
+      [{ prompt: 'other' }, { prompt: 'first', extensionDraftId: 'home:serial' }]);
+  } finally { await page.close(); }
+});
+
+test('home menu browsing never binds an ordinary message to a disposable process', async () => {
+  const page = await browser.newPage();
+  try {
+    const catalogs = [];
+    let expired = false;
+    await page.route('**/api/*', async route => {
+      const body = route.request().postDataJSON();
+      let result = {};
+      if (route.request().url().endsWith('/provider_auth')) result = { providers: [], models: [] };
+      if (route.request().url().endsWith('/extension_command') && body.operation === 'catalog') {
+        catalogs.push(body);
+        const instance = body.draftId ?? `home:${catalogs.length}`;
+        result = body.draftId && expired ? { draftExpired: true } : {
+          instance, draftId: instance, commands: [{ name: `preview-${catalogs.length}`, source: 'extension' }],
+        };
+      }
+      await route.fulfill({ json: { result } });
+    });
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands`);
+    const composer = page.locator('textarea').first();
+    await composer.fill('/');
+    await expect(page.getByText('/preview-1', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '刷新指令', exact: true }).click();
+    await expect(page.getByText('/preview-2', { exact: true })).toBeVisible();
+    assert.equal(catalogs[1].refresh, true);
+    expired = true;
+    await composer.fill('normal message');
+    await composer.press('Enter');
+    const calls = async () => JSON.parse(await page.locator('output').textContent()).calls;
+    await expect.poll(calls).toEqual([{ prompt: 'normal message' }]);
+    await composer.fill('/');
+    await expect(page.getByText('/preview-4', { exact: true })).toBeVisible();
+    assert.equal(catalogs[2].draftId, 'home:1');
+    assert.equal(catalogs[3].draftId, undefined, 'a menu-only process may be rediscovered after eviction');
+  } finally { await page.close(); }
+});
+
 test("extension catalogs show loading and retry, refresh selections and reject stale results", { timeout: 30_000 }, async () => {
   const page = await browser.newPage();
   try {
@@ -1160,8 +1238,8 @@ test("inline composer model selector uses white rounded cards with a thinking-le
 
 test("ambienthook fills an editable localized template and starts Direct authoring", async () => {
   for (const [locale, labels] of [
-    ["en-US", ["Wake condition", "Dynamic prompt", "Target conversation", "New conversation mode", "Execution model", "Execution thinking level", "Planner model", "Planner thinking level"]],
-    ["zh-CN", ["唤醒条件", "动态提示词", "目标对话", "新会话执行模式", "执行模型 model", "执行思考等级 thinkingLevel", "规划模型 plannerModel", "规划思考等级 plannerThinkingLevel"]],
+    ["en-US", ["Trigger", "Work", "Target conversation"]],
+    ["zh-CN", ["触发条件", "执行内容", "目标对话"]],
   ]) {
     const page = await browser.newPage({ locale });
     try {
@@ -1170,13 +1248,17 @@ test("ambienthook fills an editable localized template and starts Direct authori
       const separator = locale === "zh-CN" ? "\\" : "/";
       const hookDirectory = [dataRoot, "ambient-hooks", "3e471a", "unique-draft"].join(separator);
       const definitionPath = hookDirectory + separator + "hook.json";
+      const statusPath = hookDirectory + separator + "hook-status.json";
       const scriptsDirectory = hookDirectory + separator + "scripts";
+      const localData = hookDirectory + separator + "localData";
+      const modelCatalogPath = hookDirectory + separator + "models.jsonl";
+      const sourceLogPath = [dataRoot, "sessions", "origin", "run-a.jsonl"].join(separator);
       const model = { provider: "private", api: "mock", name: "Model", contextWindow: 1000, available: true, thinkingLevelFallbacks: {} };
       await page.route("**/api/*", async route => {
         let result = [];
         if (route.request().url().endsWith("/ambient_hook_draft")) {
           prepared.push(route.request().postDataJSON());
-          result = { definitionPath, scriptsDirectory, dataRoot };
+          result = { definitionPath, statusPath, scriptsDirectory, localData, dataRoot, sourceLogPath, currentRunId: "run-a", modelCatalogPath };
         } else if (route.request().url().endsWith("/provider_auth")) {
           result = { providers: [], warning: null, models: [
             { ...model, id: "a", thinkingLevels: ["off", "high"] },
@@ -1196,28 +1278,40 @@ test("ambienthook fills an editable localized template and starts Direct authori
       assert.deepEqual(fields.map(line => line.split(/ ?[（(]/)[0]), labels);
       assert.match(fields[2], locale === "zh-CN" ? /复制对话ID/ : /Copy conversation ID/);
       assert.ok(template.split("\n").some(line => line.endsWith(definitionPath)));
+      assert.ok(template.split("\n").some(line => line.endsWith(statusPath)));
       assert.ok(template.split("\n").some(line => line.endsWith(scriptsDirectory)));
+      assert.ok(template.split("\n").some(line => line.endsWith(sourceLogPath)));
+      assert.equal(prepared[0].sourceRunId, "run-a");
+      assert.equal(prepared[0].modelCatalog, true);
+      assert.ok(template.split("\n").some(line => line.endsWith(localData)));
+      assert.ok(template.split("\n").some(line => line.endsWith(modelCatalogPath)));
+      assert.doesNotMatch(template, /payload\.log(Path|EndBytes)/);
+      assert.ok(template.includes('"file":') && template.includes('"program":'));
+      assert.ok(template.includes("{{inputs.") && template.includes("PI_N_SOURCE_LOG_BYTES"));
       assert.doesNotMatch(template, /归属项目（|可选项目名|项目名|project names?|Project \(optional|projectDefinitions/i);
       assert.match(template, /Direct/);
       assert.match(template, /Compile/);
       assert.doesNotMatch(template, /构建失败|failed build|build\.finished|脚本需求|Scripts \(optional\)/i);
-      assert.match(template, /projectPath/);
+      assert.doesNotMatch(template, /projectPath|wakeEvent|matchFields|triggerScript|dynamicPrompt|targetRunId|plannerThinkingLevel/);
       assert.match(template, /PI_N_HOOK_TOKEN/);
       assert.doesNotMatch(template, /prepare_ambient_hook|ambient_hook_draft|contextId|\/definition|注册接口|编辑令牌|editor token/i);
-      assert.match(template, /matchFields/);
-      assert.match(template, /dynamicPrompt/);
-      for (const term of ["coding agent", "triggerScript", "exitCode", "stdout", "stderr"]) {
-        assert.ok(template.includes(term));
-      }
-      assert.match(template, locale === "zh-CN" ? /自行决定是否运行脚本/ : /decide whether to run a script/);
-      assert.match(template, locale === "zh-CN" ? /非零退出仍会唤醒/ : /nonzero exit still wakes/);
+      assert.ok(template.includes('"*"') && template.includes('"pi:*"') && template.includes("{{data."));
+      assert.match(template, locale === "zh-CN" ? /任一匹配即可/ : /any may match/);
+      assert.ok(template.includes('{"wake":false}') && template.includes('"target":"current"'));
+      assert.ok(template.includes('defaultTarget') && template.includes('new-direct'));
+      assert.match(template, locale === "zh-CN" ? /不要打开含令牌的 connection\.json/ : /Never open connection\.json/);
+      assert.match(template, locale === "zh-CN" ? /绝对路径原样交给文件工具/ : /absolute hook\.json path unchanged to the file tool/);
+      assert.match(template, locale === "zh-CN" ? /不扫描数据根目录/ : /rather than scanning the data root/);
+      for (const field of ["pi:conversation.turn.ended", "runId", "completed", "failed", "stopped",
+        "PI_N_LOCAL_DATA", "handler", "listen", "target", "{{event.id}}", "{{hook.dir}}", "coding agent",
+        "stdout", "stderr", "20 KiB", "50 KiB", "grep"]) assert.ok(template.includes(field), field);
+      assert.match(template, locale === "zh-CN" ? /只发送最终提示词/ : /Only the final prompt is sent/);
+      assert.match(template, locale === "zh-CN" ? /没有 prompt 即只运行脚本/ : /without prompt it runs script only/);
       assert.doesNotMatch(template, /\bactions\b|Additional requirements|其他需求/i);
       assert.match(template, /connection\.json/);
       assert.ok(template.split("\n").some(line => line.includes(dataRoot) && !line.includes("ambient-hook-port")));
       assert.doesNotMatch(template, /<pi-n local data>|<event-id>|<context-id>|scripts\/watch\.py|示例|example/i);
-      const modelRows = template.split("\n").filter(line => line.startsWith('{"model":')).map(line => JSON.parse(line));
-      assert.deepEqual(modelRows, [{ model: "private/a", thinkingLevels: ["off", "high"] },
-        { model: "private/b", thinkingLevels: ["minimal", "medium"] }]);
+      assert.doesNotMatch(template, /private\/[abc]|thinkingLevels/);
       assert.match(template, /run-a/);
       assert.equal(prepared.length, 1);
       const prompt = template.split("\n").slice(1).filter(line => !line.includes("PI_N_HOOK_TOKEN")).join("\n")
@@ -1251,7 +1345,7 @@ test("ambienthook completion preserves edits made while loading the project cont
         return;
       }
       await hold;
-      await route.fulfill({ json: { result: { definitionPath: "/data/late/hook.json", scriptsDirectory: "/data/late/scripts", dataRoot: "/data" } } });
+      await route.fulfill({ json: { result: { definitionPath: "/data/late/hook.json", statusPath: "/data/late/hook-status.json", scriptsDirectory: "/data/late/scripts", localData: "/data/late/localData", dataRoot: "/data" } } });
     });
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1`);
     const input = page.locator("textarea").first();

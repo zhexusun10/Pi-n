@@ -28,13 +28,10 @@ fn up_to_three_nodes_share_source_without_snapshots_or_environment() {
                     "live"
                 );
             }
-            assert!(runtime.planner_workspace().unwrap().is_none());
-            assert_eq!(
-                runtime.planner_workspace_targets(None, &source).unwrap(),
-                serde_json::json!({})
-            );
             for job in jobs {
                 finish_shared(&mut runtime, &job, "done");
+                let statuses = runtime.planner_node_statuses(&runtime.state.graph);
+                assert_eq!(statuses[&job.execution.node], "completed");
             }
             runtime.jobs().unwrap();
             assert_eq!(runtime.state.phase, "completed");

@@ -96,8 +96,7 @@ pub struct PlanningSummary {
     pub worktree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_execution_id: Option<String>,
-    /// True only when Planner explicitly selected a node workspace via
-    /// `switch_workspace`; legacy auto-selected slots default to false.
+    /// Legacy Planner turns may have explicitly selected a node workspace.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub workspace_explicit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

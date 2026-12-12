@@ -239,7 +239,10 @@ test("actual App preserves a landing draft while authoritative bootstrap blocks 
     await input.waitFor();
     await input.fill("KEEP_PLANNER_DRAFT");
     await input.press("Enter");
-    await page.locator(".floating-error-banner").filter({ hasText: "Backend settings are still loading" }).waitFor();
+    const bannerContent = page.locator(".floating-error-content").filter({ hasText: "Backend settings are still loading" });
+    await bannerContent.waitFor();
+    assert.ok(await bannerContent.evaluate(el => el.scrollWidth === el.clientWidth && el.scrollHeight === el.clientHeight),
+      "the short bootstrap warning should fit without scrollbars");
     await page.waitForTimeout(100);
     assert.equal(await input.inputValue(), "KEEP_PLANNER_DRAFT", "a blocked Planner turn must keep the draft");
     assert.equal(planRequests, 0, "a blocked Planner turn must not reach the backend");

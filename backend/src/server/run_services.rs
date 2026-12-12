@@ -1,47 +1,183 @@
 //! Run identity, service lookup and lifetime.
 use super::{transcript, Service};
+use crate::{runtime::Runtime, runtime_lock::RuntimeLock, store::Store};
 use std::{
-    path::PathBuf,
-    sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, Weak},
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, RwLock, TryLockError, Weak},
 };
 
-pub(super) type RunServiceMap =
-    std::collections::HashMap<PathBuf, std::collections::HashMap<String, Weak<Service>>>;
+pub(super) type RunServiceMap = HashMap<PathBuf, HashMap<String, Weak<Service>>>;
 type HotServiceQueue = std::collections::VecDeque<(PathBuf, String, Arc<Service>)>;
-
-// Keep only weak references: active workers own their service; idle runs can
-// always be reconstructed from the shared event store on demand.
 pub(super) static RUN_SERVICES: OnceLock<Mutex<RunServiceMap>> = OnceLock::new();
-// Active workers retain their own services; only two idle/historical services
-// are pinned so repeated polls do not replay a Run on every HTTP request.
+// Active workers own their services; pin only two historical projections.
 pub(super) static HOT_SERVICES: OnceLock<Mutex<HotServiceQueue>> = OnceLock::new();
 
-// Roots are immutable for a Service. Weak ownership must not keep a Runtime
-// lease alive after its last reader/worker has gone away.
-type ServiceRoots = std::collections::HashMap<usize, (Weak<Service>, PathBuf)>;
-static SERVICE_ROOTS: OnceLock<Mutex<ServiceRoots>> = OnceLock::new();
+#[derive(Clone)]
+struct LookupContext {
+    root: PathBuf,
+    lease: Weak<RuntimeLock>,
+    construction: Arc<RwLock<()>>,
+}
+type Contexts = HashMap<usize, (Weak<Service>, LookupContext)>;
+static CONTEXTS: OnceLock<Mutex<Contexts>> = OnceLock::new();
 
-pub(super) fn remember_service_root(service: &Arc<Service>, root: &std::path::Path) {
-    if let Ok(mut roots) = SERVICE_ROOTS.get_or_init(Default::default).lock() {
-        roots.retain(|_, (service, _)| service.strong_count() > 0);
-        roots.insert(
-            Arc::as_ptr(service) as usize,
-            (Arc::downgrade(service), root.to_owned()),
-        );
-    }
+fn known_context(service: &Arc<Service>) -> Option<LookupContext> {
+    let contexts = CONTEXTS.get()?.lock().ok()?;
+    let (owner, context) = contexts.get(&(Arc::as_ptr(service) as usize))?;
+    owner
+        .ptr_eq(&Arc::downgrade(service))
+        .then(|| context.clone())
 }
 
 pub(super) fn known_service_root(service: &Arc<Service>) -> Option<PathBuf> {
-    let roots = SERVICE_ROOTS.get()?.lock().ok()?;
-    let (owner, root) = roots.get(&(Arc::as_ptr(service) as usize))?;
-    owner
-        .upgrade()
-        .filter(|owner| Arc::ptr_eq(owner, service))
-        .map(|_| root.clone())
+    known_context(service).map(|context| context.root)
 }
 
-fn cache_service(root: &std::path::Path, id: &str, service: Arc<Service>) -> Arc<Service> {
-    remember_service_root(&service, root);
+fn lookup_lock(root: &Path, id: &str) -> Result<Arc<Mutex<()>>, String> {
+    type Locks = HashMap<(PathBuf, String), Weak<Mutex<()>>>;
+    static LOCKS: OnceLock<Mutex<Locks>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| e.to_string())?;
+    locks.retain(|_, weak| weak.strong_count() > 0);
+    let entry = locks.entry((root.to_owned(), id.to_owned())).or_default();
+    Ok(entry.upgrade().unwrap_or_else(|| {
+        let lock = Arc::new(Mutex::new(()));
+        *entry = Arc::downgrade(&lock);
+        lock
+    }))
+}
+
+/// Kept in the Runtime, so identity transitions publish to the index while
+/// still holding the projection lock, before the new ID can become durable.
+pub(crate) struct RunBinding {
+    owner: Weak<Service>,
+    id: String,
+}
+
+impl RunBinding {
+    pub(crate) fn rebind(&mut self, root: &Path, next: &str) -> Result<(), String> {
+        self.rebind_after(root, next, || Ok(()))
+    }
+
+    pub(crate) fn rebind_after(
+        &mut self,
+        root: &Path,
+        next: &str,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.id == next {
+            return commit();
+        }
+        // Construction/replay reserves just its target. Never wait behind it
+        // with a live Runtime locked, or behind an unrelated projection.
+        if next.is_empty() {
+            commit()?;
+            return self.publish(root, next);
+        }
+        let reservation = lookup_lock(root, next)?;
+        let _guard = reservation.try_lock().map_err(lookup_contention)?;
+        if indexed(root, next)?.is_some_and(|other| !self.owner.ptr_eq(&Arc::downgrade(&other))) {
+            return Err("Run already has another live owner".into());
+        }
+        // The reservation excludes other claimants without holding the global
+        // index across SQLite. A failed selection leaves both identities alone.
+        commit()?;
+        self.publish(root, next)
+    }
+
+    // Caller owns the target reservation (or is only releasing an identity).
+    fn publish(&mut self, root: &Path, next: &str) -> Result<(), String> {
+        let mut registry = RUN_SERVICES
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|e| e.to_string())?;
+        let runs = registry.entry(root.to_owned()).or_default();
+        runs.retain(|_, owner| owner.strong_count() > 0);
+        if runs
+            .get(next)
+            .is_some_and(|other| other.strong_count() > 0 && !other.ptr_eq(&self.owner))
+        {
+            return Err("Run already has another live owner".into());
+        }
+        if runs
+            .get(&self.id)
+            .is_some_and(|old| old.ptr_eq(&self.owner))
+        {
+            runs.remove(&self.id);
+        }
+        if !next.is_empty() {
+            runs.insert(next.to_owned(), self.owner.clone());
+        }
+        self.id = next.to_owned();
+        Ok(())
+    }
+}
+
+fn attach(
+    service: &Arc<Service>,
+    runtime: &mut Runtime,
+    context: &LookupContext,
+) -> Result<(), String> {
+    let mut binding = RunBinding {
+        owner: Arc::downgrade(service),
+        id: String::new(),
+    };
+    binding.publish(&context.root, &runtime.state.run_id)?;
+    runtime.bind(binding);
+    let mut contexts = CONTEXTS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| e.to_string())?;
+    contexts.retain(|_, (owner, _)| owner.strong_count() > 0);
+    contexts.insert(
+        Arc::as_ptr(service) as usize,
+        (Arc::downgrade(service), context.clone()),
+    );
+    Ok(())
+}
+
+fn lookup_context(primary: &Arc<Service>) -> Result<LookupContext, String> {
+    if let Some(context) = known_context(primary) {
+        return Ok(context);
+    }
+    // Bootstrap calls this before accepting requests. Standalone Services can
+    // attach lazily; double-check after acquiring the initialization lock.
+    let mut runtime = primary.runtime.lock().map_err(|e| e.to_string())?;
+    if let Some(context) = known_context(primary) {
+        return Ok(context);
+    }
+    let context = LookupContext {
+        root: runtime.root.clone(),
+        lease: runtime.weak_lease(),
+        construction: Default::default(),
+    };
+    let lock = lookup_lock(&context.root, &runtime.state.run_id)?;
+    let _guard = lock.lock().map_err(|e| e.to_string())?;
+    attach(primary, &mut runtime, &context)?;
+    Ok(context)
+}
+
+pub(super) fn register_primary(service: &Arc<Service>) -> Result<(), String> {
+    lookup_context(service).map(|_| ())
+}
+
+// Clearing history must enumerate a stable set of live projections. Cold
+// lookups share this gate with each other; only a workspace-wide clear is exclusive.
+pub(super) fn construction_gate(service: &Arc<Service>) -> Result<Arc<RwLock<()>>, String> {
+    Ok(lookup_context(service)?.construction)
+}
+
+fn lookup_contention<T>(error: TryLockError<T>) -> String {
+    match error {
+        TryLockError::WouldBlock => SERVICE_LOOKUP_BUSY.to_owned(),
+        TryLockError::Poisoned(error) => error.to_string(),
+    }
+}
+
+fn cache_service(root: &Path, id: &str, service: Arc<Service>) -> Arc<Service> {
     if let Ok(mut cache) = HOT_SERVICES.get_or_init(Default::default).lock() {
         cache.retain(|(path, key, saved)| {
             path != root || (key != id && !Arc::ptr_eq(saved, &service))
@@ -54,14 +190,9 @@ fn cache_service(root: &std::path::Path, id: &str, service: Arc<Service>) -> Arc
     service
 }
 
-pub(super) fn invalidate_service_cache(root: &std::path::Path, id: Option<&str>) {
-    if let Some(registry) = RUN_SERVICES.get() {
-        if let Ok(mut registry) = registry.lock() {
-            if let Some(runs) = registry.get_mut(root) {
-                runs.retain(|key, _| id.is_some_and(|id| key != id));
-            }
-        }
-    }
+pub(super) fn invalidate_service_cache(root: &Path, id: Option<&str>) {
+    // Identity is released by the Runtime transition, not by cache eviction.
+    // Removing an index entry here could unpublish a concurrent new owner.
     if let Ok(mut cache) = HOT_SERVICES.get_or_init(Default::default).lock() {
         cache.retain(|(path, key, _)| path != root || id.is_some_and(|id| key != id));
     }
@@ -71,19 +202,6 @@ pub(super) fn invalidate_service_cache(root: &std::path::Path, id: Option<&str>)
 pub(super) const SERVICE_LOOKUP_BUSY: &str =
     "Run lookup is busy; retry after the current workspace operation";
 
-/// How long an existing-Run lookup waits for an unrelated Run to release its
-/// projection lock before reporting [`SERVICE_LOOKUP_BUSY`].
-///
-/// A colliding reader usually finishes in milliseconds, but scheduler jitter on
-/// a loaded host stretches even a short critical section by an order of
-/// magnitude, so this budget cannot be a tight bound on that work. It must stay
-/// far below client retry patience instead: a genuinely busy alias still fails
-/// fast rather than queueing behind a long replay.
-pub(super) const SERVICE_LOOKUP_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
-
-/// Polling a background Run can collide with another Run's replay. That is a
-/// retryable condition, not a client error; encode it in the same shape as a
-/// busy Run lock so the poller backs off without a failed HTTP request.
 pub(super) fn busy_snapshot_poll(
     command: &str,
     input: &str,
@@ -100,24 +218,18 @@ pub(super) fn busy_snapshot_poll(
                 .map(str::to_owned)
         })
         .unwrap_or_default();
-    Some(serde_json::json!({
-        "version": version, "snapshot": null, "activity": [], "busy": true
-    }))
+    Some(serde_json::json!({"version": version, "snapshot": null, "activity": [], "busy": true}))
 }
 
-pub(super) fn remember_run_service(
-    root: &std::path::Path,
-    run_id: &str,
-    service: Arc<Service>,
-) -> Result<Arc<Service>, String> {
-    RUN_SERVICES
+fn indexed(root: &Path, id: &str) -> Result<Option<Arc<Service>>, String> {
+    let registry = RUN_SERVICES
         .get_or_init(Default::default)
         .lock()
-        .map_err(|error| error.to_string())?
-        .entry(root.to_owned())
-        .or_default()
-        .insert(run_id.to_owned(), Arc::downgrade(&service));
-    Ok(cache_service(root, run_id, service))
+        .map_err(|e| e.to_string())?;
+    Ok(registry
+        .get(root)
+        .and_then(|runs| runs.get(id))
+        .and_then(Weak::upgrade))
 }
 
 pub(super) fn hot_child_service(
@@ -127,18 +239,11 @@ pub(super) fn hot_child_service(
     let Some(root) = known_service_root(primary) else {
         return Ok(None);
     };
-    let cached = RUN_SERVICES.get().and_then(|registry| {
-        registry
-            .lock()
-            .ok()
-            .and_then(|runs| runs.get(&root)?.get(run_id)?.upgrade())
-    });
-    if let Some(cached) = cached.filter(|cached| !Arc::ptr_eq(cached, primary)) {
-        let reader = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
-        if !reader.contains_run(run_id)? {
+    if let Some(child) = indexed(&root, run_id)?.filter(|child| !Arc::ptr_eq(child, primary)) {
+        if !Store::open_reader(&root.join("events.sqlite"))?.contains_run(run_id)? {
             return Err("Run not found".into());
         }
-        return Ok(Some(cache_service(&root, run_id, cached)));
+        return Ok(Some(cache_service(&root, run_id, child)));
     }
     Ok(None)
 }
@@ -148,132 +253,71 @@ pub(super) fn service_for_run(
     run_id: &str,
     create: bool,
 ) -> Result<Arc<Service>, String> {
-    // A hot child Run already has an identity owner. Do not queue its reads
-    // (including nonblocking snapshot polls) behind an unrelated primary Run.
-    if !create {
-        if let Some(cached) = hot_child_service(primary, run_id)? {
-            return Ok(cached);
-        }
+    let context = lookup_context(primary)?;
+    let root = &context.root;
+    if run_id.is_empty() {
+        return if primary
+            .runtime
+            .lock()
+            .map_err(|e| e.to_string())?
+            .state
+            .run_id
+            .is_empty()
+        {
+            Ok(primary.clone())
+        } else {
+            Err("Run not found".into())
+        };
     }
-    let (root, exists, open_run) = {
-        let runtime = primary.runtime.lock().map_err(|e| e.to_string())?;
-        remember_service_root(primary, &runtime.root);
-        if runtime.state.run_id == run_id {
-            return Ok(primary.clone());
+    let reader = Store::open_reader(&root.join("events.sqlite"))?;
+    let existing_owner = || -> Result<Option<Arc<Service>>, String> {
+        let Some(service) = indexed(root, run_id)? else {
+            return Ok(None);
+        };
+        let is_primary = Arc::ptr_eq(&service, primary);
+        // A primary/provisional owner may not have written its first event
+        // yet. Never use a cached projection to resurrect a deleted Run.
+        if !reader.contains_run(run_id)?
+            && ((!create && !is_primary) || reader.run_was_deleted(run_id)?)
+        {
+            return Err("Run not found".into());
         }
-        (
-            runtime.root.clone(),
-            runtime.store.contains_run(run_id)?,
-            runtime.run_opener(),
-        )
+        Ok(Some(if is_primary {
+            service
+        } else {
+            cache_service(root, run_id, service)
+        }))
     };
-    if !create && !exists {
+    if let Some(owner) = existing_owner()? {
+        return Ok(owner);
+    }
+    let lookup = lookup_lock(root, run_id)?;
+    let _guard = lookup.lock().map_err(|e| e.to_string())?;
+    if let Some(owner) = existing_owner()? {
+        return Ok(owner);
+    }
+    let _construction = context.construction.try_read().map_err(lookup_contention)?;
+    let exists = reader.contains_run(run_id)?;
+    if !exists && (!create || reader.run_was_deleted(run_id)?) {
         return Err("Run not found".into());
     }
-    // Serialize construction of this identity only. Never hold the primary or
-    // registry mutex while waiting on another Run or replaying its database.
-    type LookupLocks = std::collections::HashMap<(PathBuf, String), Weak<Mutex<()>>>;
-    static LOOKUP_LOCKS: OnceLock<Mutex<LookupLocks>> = OnceLock::new();
-    let lookup = {
-        let mut locks = LOOKUP_LOCKS
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|e| e.to_string())?;
-        locks.retain(|_, weak| weak.strong_count() > 0);
-        let key = (root.clone(), run_id.to_owned());
-        let lock = locks
-            .get(&key)
-            .and_then(Weak::upgrade)
-            .unwrap_or_else(|| Arc::new(Mutex::new(())));
-        locks.insert(key, Arc::downgrade(&lock));
-        lock
-    };
-    let _lookup = lookup.lock().map_err(|e| e.to_string())?;
-    let (cached, candidates) = {
-        let mut registry = RUN_SERVICES
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|e| e.to_string())?;
-        let runs = registry.entry(root.clone()).or_default();
-        runs.retain(|_, weak| weak.strong_count() > 0);
-        (
-            runs.get(run_id).and_then(Weak::upgrade),
-            runs.values().filter_map(Weak::upgrade).collect::<Vec<_>>(),
-        )
-    };
-    if let Some(service) = cached {
-        return Ok(cache_service(&root, run_id, service));
-    }
-    // Planning persists identities before publishing them. A new provisional
-    // ID cannot alias an existing service, so it need not inspect busy Runs.
-    if exists {
-        let mut busy_candidates = Vec::new();
-        for service in candidates {
-            let mut alias = false;
-            let mut busy = false;
-            match service.runtime.try_lock() {
-                Ok(runtime) => alias = runtime.state.run_id == run_id,
-                Err(std::sync::TryLockError::WouldBlock) => busy = true,
-                Err(error) => return Err(error.to_string()),
-            }
-            if alias {
-                return remember_run_service(&root, run_id, service);
-            }
-            if busy {
-                busy_candidates.push(service);
-            }
-        }
-        // A poll can collide with another Run's snapshot/replay for a few
-        // milliseconds. Give those short-lived readers a moment to release
-        // before treating an unverifiable identity as a real alias conflict.
-        if !busy_candidates.is_empty() {
-            let deadline = std::time::Instant::now() + SERVICE_LOOKUP_GRACE;
-            loop {
-                let mut remaining = Vec::new();
-                for service in busy_candidates {
-                    let mut alias = false;
-                    let mut busy = false;
-                    match service.runtime.try_lock() {
-                        Ok(runtime) => alias = runtime.state.run_id == run_id,
-                        Err(std::sync::TryLockError::WouldBlock) => busy = true,
-                        Err(error) => return Err(error.to_string()),
-                    }
-                    if alias {
-                        return remember_run_service(&root, run_id, service);
-                    }
-                    if busy {
-                        remaining.push(service);
-                    }
-                }
-                if remaining.is_empty() {
-                    break;
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(SERVICE_LOOKUP_BUSY.into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                busy_candidates = remaining;
-            }
-        }
-    }
-    let mut child_runtime = open_run(if exists { run_id } else { "" })?;
+    let lease = context.lease.upgrade().ok_or("Workspace is closed")?;
+    let mut runtime =
+        Runtime::open_run_with_lease(root.clone(), lease, if exists { run_id } else { "" })?;
     if !exists {
-        child_runtime.state.run_id = run_id.to_owned();
+        runtime.unbound_state_mut()?.run_id = run_id.to_owned();
     }
     let child = Arc::new(Service {
-        runtime: Mutex::new(child_runtime),
+        runtime: Mutex::new(runtime),
         driving: AtomicBool::new(false),
         drive_signal: (Mutex::new(0), Condvar::new()),
         planning: AtomicBool::new(false),
         extension: primary.extension.clone(),
     });
-    RUN_SERVICES
-        .get()
-        .unwrap()
-        .lock()
-        .map_err(|e| e.to_string())?
-        .entry(root.clone())
-        .or_default()
-        .insert(run_id.to_owned(), Arc::downgrade(&child));
-    Ok(cache_service(&root, run_id, child))
+    attach(
+        &child,
+        &mut *child.runtime.lock().map_err(|e| e.to_string())?,
+        &context,
+    )?;
+    Ok(cache_service(root, run_id, child))
 }

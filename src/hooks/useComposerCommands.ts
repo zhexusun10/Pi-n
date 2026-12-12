@@ -23,7 +23,8 @@ function scoreMatch(candidate: string, query: string): number {
 
 type CommandSession = { instance: string; commandId: string; runId: string; node?: string; standalone?: boolean; repository?: string; requests: ExtensionUIRequest[] };
 type StandaloneCommandState = { status: 'pending' | 'complete' | 'cancelled' | 'failed'; events: ExtensionUIRequest[]; error?: string };
-type CommandCatalog = { catalog: PiCommandCatalog; standalone: boolean };
+type CommandCatalog = { catalog: PiCommandCatalog; standalone: boolean; draftId?: string };
+class ExpiredHomeSession extends Error {}
 type CommandCatalogState = { key: string; revision: number; result?: CommandCatalog; loading: boolean; error: string };
 const isCommandCatalog = (value: PiCommandCatalog | null | undefined): value is PiCommandCatalog =>
   typeof value?.instance === 'string' && Array.isArray(value.commands) && value.commands.every(command =>
@@ -43,8 +44,9 @@ async function cancelDialogs(session: CommandSession, requests: ExtensionUIReque
   }).catch(() => {})));
 }
 
-export function useComposerCommands({ text, repository, runId, node, planMode, conversationModel, setText }: {
+export function useComposerCommands({ text, repository, runId, node, planMode, conversationModel, extensionDraftIds, draftKey, setText }: {
   text: string; repository?: string; runId?: string; node?: string; planMode?: string; conversationModel?: boolean;
+  extensionDraftIds: Map<string, string>; draftKey: string;
   setText: (text: string) => void;
 }) {
   const context = useContext(ComposerModels);
@@ -58,14 +60,23 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   currentDraft.current = text;
   const catalog = useSyncExternalStore(providerAuth.subscribeCatalog, providerAuth.getCachedCatalog, () => null);
   const selectionRevision = useSyncExternalStore(piExtensions.subscribeSelection, piExtensions.getSelectionRevision, () => 0);
-  const catalogKey = JSON.stringify([scopeKey, selectionRevision]);
+  const effectiveConfig = context && modelNode && context.snapshot.nodes[modelNode]?.modelOverride && context.snapshot.nodes[modelNode]?.modelConfig
+    ? updateRoleModelConfig(context.config, role, context.snapshot.nodes[modelNode].modelConfig!) : context?.config;
+  const settings = effectiveConfig ? roleModelConfig(effectiveConfig, role, context?.envOverrides)
+    : { model: "", thinkingLevel: "low" as ThinkingLevel };
+  const home = !runId && !node && Boolean(commandRepository);
+  const plannerWriteTools = context?.config.plannerWriteTools !== false;
+  const catalogKey = JSON.stringify([scopeKey, selectionRevision, settings.model, settings.thinkingLevel, plannerWriteTools]);
   const catalogIdentity = useRef(catalogKey);
   catalogIdentity.current = catalogKey;
   const [commandCatalog, setCommandCatalog] = useState<CommandCatalogState>({ key: catalogKey, revision: -1, loading: false, error: '' });
   const [refreshRevision, setRefreshRevision] = useState(0);
   const catalogRequest = useRef<{ key: string; task: Promise<CommandCatalog> } | null>(null);
+  // Browsing '/' is not a commitment to use a process for the next send.
+  // Only an actual extension invocation promotes this handle into the draft.
+  const menuDraft = useRef<string | undefined>(undefined);
   const commandResult = commandCatalog.key === catalogKey ? commandCatalog.result : undefined;
-  const commandResultFresh = commandCatalog.key === catalogKey && commandCatalog.revision === refreshRevision && Boolean(commandCatalog.result);
+  const commandResultFresh = !commandCatalog.loading && commandCatalog.key === catalogKey && commandCatalog.revision === refreshRevision && Boolean(commandCatalog.result);
   const commands = commandResult?.catalog;
   const [ui, setUI] = useState<ExtensionUIRequest[]>([]);
   const [noticeState, setNoticeState] = useState<{ text: string; autoDismissMs?: number; id: number }>({ text: "", id: 0 });
@@ -79,10 +90,6 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   const [scopedModelsOpen, setScopedModelsOpen] = useState(false);
   const active = useRef<CommandSession | null>(null);
   const generation = useRef(0);
-  const effectiveConfig = context && modelNode && context.snapshot.nodes[modelNode]?.modelOverride && context.snapshot.nodes[modelNode]?.modelConfig
-    ? updateRoleModelConfig(context.config, role, context.snapshot.nodes[modelNode].modelConfig!) : context?.config;
-  const settings = effectiveConfig ? roleModelConfig(effectiveConfig, role, context?.envOverrides)
-    : { model: "", thinkingLevel: "low" as ThinkingLevel };
   const settingsKey = JSON.stringify([settings.model, settings.thinkingLevel,
     context?.envOverrides[role], context?.envOverrides[`${role}Thinking`]]);
   const settingsIdentity = useRef(settingsKey);
@@ -108,25 +115,55 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     setUI([]); clearNotice(); setScopedModelsOpen(false);
     return () => {
       generation.current++;
+      catalogRequest.current = null;
+      const instance = menuDraft.current;
+      menuDraft.current = undefined;
+      if (instance) void runtimeService.extensionCommand({ operation: 'release', repository: commandRepository, instance }).catch(() => {});
       const session = active.current;
       active.current = null;
       if (session) void cancelDialogs(session, session.requests.splice(0));
     };
-  }, [scopeKey, clearNotice]);
-  const loadCommandCatalog = useCallback((): Promise<CommandCatalog> => {
+  }, [scopeKey, clearNotice, commandRepository]);
+  const loadCommandCatalog = useCallback((refresh = false): Promise<CommandCatalog> => {
     const key = JSON.stringify([catalogKey, refreshRevision]);
     if (catalogRequest.current?.key === key) return catalogRequest.current.task;
     setCommandCatalog(previous => ({ key: catalogKey,
       revision: previous.key === catalogKey ? previous.revision : -1,
       result: previous.key === catalogKey ? previous.result : undefined, loading: true, error: '' }));
+    const startedGeneration = generation.current;
     const task = (async () => {
       if (runId && !runId.startsWith('pending-')) {
         const catalog = await runtimeService.composerCommand<PiCommandCatalog>({ runId, node, operation: 'catalog' }).catch(() => null);
         if (isCommandCatalog(catalog)) return { catalog, standalone: false };
       }
-      const catalog = await runtimeService.extensionCommand<PiCommandCatalog>({ repository: commandRepository, operation: 'catalog' });
+      const activeDraftId = home ? extensionDraftIds.get(draftKey) : undefined;
+      const current = () => generation.current === startedGeneration && catalogIdentity.current === catalogKey
+        && catalogRequest.current?.task === task && extensionDraftIds.get(draftKey) === activeDraftId;
+      const read = (draftId?: string) => runtimeService.extensionCommand<PiCommandCatalog & { draftExpired?: boolean; draftId?: string }>({
+        repository: commandRepository, model: settings.model, operation: 'catalog',
+        ...(home ? { home, draftId, mode: planMode, plannerWriteTools, thinkingLevel: settings.thinkingLevel, refresh } : {}),
+      });
+      let draftId = home ? activeDraftId ?? menuDraft.current : undefined;
+      let catalog = await read(draftId);
+      if (catalog?.draftExpired && draftId && current()) {
+        if (activeDraftId) {
+          extensionDraftIds.delete(draftKey);
+          throw new ExpiredHomeSession(t('扩展会话已失效，请重新执行扩展指令。'));
+        }
+        // An unused menu has no command state to lose on eviction.
+        menuDraft.current = undefined;
+        draftId = undefined;
+        catalog = await read();
+      }
       if (!isCommandCatalog(catalog)) throw new Error('Invalid extension command catalog');
-      return { catalog, standalone: true };
+      if (home && catalog.draftId) {
+        if (!current()) {
+          if (!draftId) void runtimeService.extensionCommand({ operation: 'release', repository: commandRepository, instance: catalog.instance }).catch(() => {});
+          throw new Error('Home composer changed');
+        }
+        if (!activeDraftId) menuDraft.current = catalog.draftId;
+      }
+      return { catalog, standalone: true, draftId: catalog.draftId };
     })().then(result => {
       if (catalogIdentity.current === catalogKey && catalogRequest.current?.task === task) {
         setCommandCatalog({ key: catalogKey, revision: refreshRevision, result, loading: false, error: '' });
@@ -134,13 +171,15 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       return result;
     }, error => {
       if (catalogIdentity.current === catalogKey && catalogRequest.current?.task === task) {
-        setCommandCatalog({ key: catalogKey, revision: -1, loading: false, error: t('扩展指令加载失败，请重试。') });
+        setCommandCatalog({ key: catalogKey, revision: -1, loading: false,
+          error: error instanceof ExpiredHomeSession ? error.message : t('扩展指令加载失败，请重试。') });
       }
       throw error;
     }).finally(() => { if (catalogRequest.current?.task === task) catalogRequest.current = null; });
     catalogRequest.current = { key, task };
     return task;
-  }, [catalogKey, refreshRevision, runId, node, commandRepository]);
+  }, [catalogKey, refreshRevision, runId, node, commandRepository, settings.model, settings.thinkingLevel,
+    draftKey, extensionDraftIds, home, planMode, plannerWriteTools]);
   const commandTrigger = /^\/[^\s/]*$/.test(text) || /^\/(model|thinking)\s/.test(text) || loginQuery !== undefined;
   useEffect(() => {
     if (!commandTrigger) return;
@@ -232,13 +271,10 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       // works for recalled drafts even if the user removed every runtime detail.
       if (!command.args || !/^\/(?:ambienthook|ambient[ \t]+hook)[ \t]*\r?\n/.test(text)) {
         const original = currentDraft.current;
-        const [authoring, modelCatalog] = await Promise.all([
-          runtimeService.ambientHookDraft(commandRepository),
-          providerAuth.catalog(),
-        ]);
+        const sourceRunId = runId?.startsWith("pending-") ? undefined : runId;
+        const authoring = await runtimeService.ambientHookDraft(commandRepository, sourceRunId);
         if (isCurrent() && currentDraft.current === original) {
-          setText(ambientHookTemplate(authoring, availableCatalogModels(modelCatalog, true),
-            runId?.startsWith("pending-") ? undefined : runId, command.args));
+          setText(ambientHookTemplate(authoring, command.args));
         }
         return "menu";
       }
@@ -306,22 +342,31 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     }
     const requiresHistory = command.name === "compact"
       || (!command.args && ["session", "stats", "copy"].includes(command.name));
-    const cachedMatch = commandResult?.catalog.commands.find(item => item.name === command.name);
+    // Prefer a real /codex command. Accept the spaced spelling only when the
+    // corresponding speed extension is registered, never as a built-in toggle.
+    const findCommand = (items: PiCommandCatalog['commands']) => items.find(item => item.name === command.name)
+      ?? (command.name === 'codex' && /^(fast|ultrafast)$/.test(command.args)
+        ? items.find(item => item.source === 'extension' && item.name === `codex-${command.args}`) : undefined);
+    const cachedMatch = commandResult && findCommand(commandResult.catalog.commands);
     const mayUpgradeToActive = Boolean(runId && !runId.startsWith("pending-") && commandResult?.standalone);
     if (commandResultFresh && !requiresHistory && !mayUpgradeToActive && (!cachedMatch || cachedMatch.source === "prompt")) {
       return "prompt";
     }
     const knownExtensionCommand = Boolean(cachedMatch && cachedMatch.source !== "prompt");
+    const hadDraft = home && extensionDraftIds.has(draftKey);
     let resolved: CommandCatalog;
     try {
       resolved = await loadCommandCatalog();
-    } catch {
-      if (requiresHistory || knownExtensionCommand) throw new Error(t('扩展指令加载失败，请重试。'));
+    } catch (error) {
+      if (!isCurrent() || catalogIdentity.current !== catalogKey) return 'menu';
+      if (error instanceof ExpiredHomeSession) throw error;
+      if (requiresHistory || knownExtensionCommand || hadDraft) throw new Error(t('扩展指令加载失败，请重试。'));
       return "prompt";
     }
-    if (!isCurrent()) return 'menu';
+    if (!isCurrent() || (resolved.standalone && catalogIdentity.current !== catalogKey)) return 'menu';
     const available = resolved.catalog;
-    const registeredItem = available.commands.find(item => item.name === command.name);
+    const registeredItem = findCommand(available.commands);
+    const commandText = registeredItem && registeredItem.name !== command.name ? `/${registeredItem.name}` : text;
     const registered = Boolean(registeredItem && registeredItem.source !== "prompt");
     if (!registered && !requiresHistory) return "prompt";
     ensureNoAttachment();
@@ -340,7 +385,12 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       const fields = { repository, instance: session.instance, commandId: session.commandId };
       let editorChanged = false;
       try {
-        await runtimeService.extensionCommand({ ...fields, operation: 'execute', text });
+        if (home && resolved.draftId) {
+          menuDraft.current = undefined;
+          extensionDraftIds.set(draftKey, resolved.draftId);
+        }
+        await runtimeService.extensionCommand({ ...fields, operation: 'execute', model: settings.model, home,
+          draftId: resolved.draftId, text: commandText });
         while (isCurrent() && active.current === session) {
           const state = await runtimeService.extensionCommand<StandaloneCommandState>({ ...fields, operation: 'poll' });
           if (!isCurrent() || active.current !== session) return 'menu';
@@ -396,7 +446,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     };
     const timer = setInterval(() => { void poll().catch(() => {}); }, 200);
     try {
-      const result = await runtimeService.composerCommand({ runId, node, instance: session.instance, commandId: session.commandId, operation: "execute", text });
+      const result = await runtimeService.composerCommand({ runId, node, instance: session.instance, commandId: session.commandId, operation: "execute", text: commandText });
       // Join an earlier read, then drain events emitted immediately before
       // the command acknowledgement (notifications/editor replacement).
       await poll().catch(() => {});
@@ -420,6 +470,6 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   return { suggestions, argumentMode: !!argument || completeWebSearchLogin || completeAmbientHook, execute, ui: ui[0], respond, notice,
     commandsLoading: commandCatalog.key === catalogKey && commandCatalog.loading,
     commandsError: commandCatalog.key === catalogKey ? commandCatalog.error : '',
-    refreshCommands: () => setRefreshRevision(value => value + 1),
+    refreshCommands: () => { void loadCommandCatalog(true).catch(() => {}); },
     clearNotice, scopedModelsOpen, openScopedModels: () => setScopedModelsOpen(true), closeScopedModels: () => setScopedModelsOpen(false) };
 }

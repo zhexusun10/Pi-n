@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { expect } from "@playwright/test";
 import { fixtureSummaries, fixtureFileChanges } from "./fixtures/current-api.mjs";
 import test, { before, after } from "node:test";
 import { connectOrLaunchBrowser } from "./fixtures/ui-browser.mjs";
@@ -555,6 +556,7 @@ test("Planner shows generated tools immediately and moves a queued steer only wh
     plan: null, executions: [], events: [{ type: "created", sequence: 1, planning_id: "old-plan", timestamp: 1 }],
     paused: false, base: "", feedbackCounts: {} };
   let snapshot = initial, stream, requestId;
+  const sentQueued = [];
   const emit = event => stream.write(`event: planner\ndata: ${JSON.stringify({ event })}\n\n`);
   onPlanStream = (_body, res) => {
     stream = res;
@@ -583,7 +585,8 @@ test("Planner shows generated tools immediately and moves a queued steer only wh
         snapshot = { ...snapshot, modelConfig: { ...config, roleModels: { planner: body.settings } } };
         result = snapshot; break;
       case "composer_command":
-        result = body.operation === "withdraw" ? { snapshot, messages: [] } : { instance: "live", commands: [] }; break;
+        if (body.operation === "send_queued") sentQueued.push([body.runId, body.node, body.queuedMessageId]);
+        result = ["withdraw", "send_queued"].includes(body.operation) ? { snapshot, messages: [] } : { instance: "live", commands: [] }; break;
       case "get_planning_output": {
         const text = assistant("OLD ANSWER"), from = body.offset ?? 0;
         result = { planningId: body.planningId, role: "planner", content: text.slice(from), startOffset: from,
@@ -622,6 +625,8 @@ test("Planner shows generated tools immediately and moves a queued steer only wh
     emit({ type: "tool_execution_start", toolCallId: "tool-one", toolName: "bash", args: { command: "sleep 10" } });
     await page.getByText("Running...", { exact: true }).waitFor();
     assert.equal(await page.locator('[data-testid="tool-call-card"]').count(), 1);
+    await input.press("Alt+s");
+    await expect.poll(() => sentQueued).toEqual([[initial.runId, undefined, requestId]]);
     emit({ type: "tool_execution_end", toolCallId: "tool-one", toolName: "bash", result: { content: [{ type: "text", text: "done" }], details: { exitCode: 0 } } });
     const marked = `STEER WHILE TOOL RUNS\n\n<pi-n-steer-id>${requestId}</pi-n-steer-id>`;
     emit({ type: "message_start", message: { role: "user", content: [{ type: "text", text: marked }] } });

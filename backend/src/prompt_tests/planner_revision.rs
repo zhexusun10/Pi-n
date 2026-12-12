@@ -532,7 +532,7 @@ fn planner_node_status_distinguishes_user_paused_and_failed_nodes() {
     assert!(!real_failures.contains(&"paused_task".to_string()));
 
     // Follow-ups carry only the one-shot rework note (no workspace announcement
-    // or node status list; Planner uses switch_workspace and read_graph).
+    // or node status list; Planner uses read_graph).
     let followup = planner_followup_prompt("Please replan", Some("test-run"), &snapshot);
     assert_eq!(
         followup,
@@ -607,111 +607,40 @@ fn planner_followup_context_is_omitted_when_there_is_no_active_work() {
 }
 
 #[test]
-fn planner_workspace_catalog_reports_source_and_unavailable_reasons() {
+fn planner_source_availability_tracks_the_current_result_not_previous_publications() {
     let temp = tempfile::tempdir().unwrap();
-    let repo = temp.path().join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    let mut runtime = Runtime::open(&temp.path().join("runtime")).unwrap();
-    let mut config: Config = serde_json::from_value(serde_json::json!({
-        "repository": repo,
-        "model": "mock/model",
-        "isolateParallelNodes": true,
-    }))
-    .unwrap();
-    let graph = Graph {
-        original_goal: "test".into(),
-        nodes: vec![
-            Node { id: "first".into(), task: "first".into() },
-            Node { id: "second".into(), task: "second".into() },
-        ],
-        edges: vec![],
-    };
-    runtime.create(graph, config.clone()).unwrap();
-    runtime.set_route("graph").unwrap();
-
-    // Unapproved draft exposes only source and explains why node workspaces do not exist.
-    let draft = runtime.planner_workspace_catalog(&repo, false).unwrap();
-    assert_eq!(draft["__piNWorkspaceCatalog"], 1);
-    assert_eq!(draft["targets"]["source"]["isSource"], true);
-    assert!(draft["runReason"].as_str().unwrap().contains("not been approved"));
-
-    // Shared-source mode explains that nodes share the source workspace.
-    runtime.state.approved = true;
-    runtime.state.phase = "running".into();
-    runtime.state.isolated_workspaces = Some(false);
-    let shared = runtime.planner_workspace_catalog(&repo, true).unwrap();
-    assert!(shared["runReason"].as_str().unwrap().contains("directly in the source workspace"));
-
-    // Completed graph explains automatic return to source when already in source,
-    // and instructs mid-turn private Planner sessions to pass "source" now.
-    runtime.state.isolated_workspaces = Some(true);
-    let completed = runtime.planner_workspace_catalog(&repo, false).unwrap();
-    assert!(completed["runReason"].as_str().unwrap().contains("automatically returned to the source workspace"));
-    let mid_turn_completed = runtime
-        .planner_workspace_catalog(&temp.path().join("other-slot"), false)
-        .unwrap();
-    assert!(mid_turn_completed["runReason"]
-        .as_str()
-        .unwrap()
-        .contains("next turn will return automatically"));
-
-    // Legacy planning summary with workspace_execution_id but workspace_explicit == false
-    // must not be treated as an explicit switch.
-    runtime.state.planning = Some(PlanningSummary {
-        planning_id: "legacy".into(),
-        workspace_execution_id: Some("exec-old".into()),
-        workspace_explicit: false,
-        ..Default::default()
-    });
-    assert!(runtime.planner_workspace().unwrap().is_none());
-
-    // Creating a new node literally named "source" is rejected by edit_graph.
-    let mut candidate = runtime.state.graph.clone();
-    let reserved_err = crate::compiler::apply_graph_patch(
+    let mut runtime = Runtime::open(temp.path()).unwrap();
+    let mut candidate = Graph::default();
+    crate::compiler::apply_graph_patch(
         &mut candidate,
         &crate::compiler::GraphPatch {
             nodes: vec![crate::compiler::NodeEdit {
                 id: "source".into(),
-                task: Some("Should be rejected".into()),
+                task: Some("An ordinary node id".into()),
                 delete: false,
             }],
             edges: vec![],
         },
         false,
     )
-    .unwrap_err();
-    assert_eq!(reserved_err[0].code, "reserved-node-id");
-
-    // Active private graph reports per-node reasons for unstarted nodes and retains source.
-    config.isolate_parallel_nodes = true;
-    runtime.state.config = Some(config);
-    let active = runtime.planner_workspace_catalog(&repo, true).unwrap();
-    assert!(active.get("runReason").is_none());
-    assert_eq!(active["targets"]["source"]["isSource"], true);
-    assert!(active["unavailable"]["first"]
-        .as_str()
-        .unwrap()
-        .contains("not started executing yet"));
-
-    // Active private graph stays in source by default (no automatic jump to latest execution).
-    assert!(runtime.planner_workspace().unwrap().is_none());
-
-    // Mid-turn grant restriction moves newly created workspaces into unavailable with an explanation.
-    let mut restricted = serde_json::json!({
-        "__piNWorkspaceCatalog": 1,
-        "targets": {
-            "source": { "requestedNode": "source", "actualNode": "source", "executionId": "", "workspace": repo, "isSource": true },
-            "later": { "requestedNode": "later", "actualNode": "later", "executionId": "exec-later", "workspace": temp.path().join("slot-later") },
-        },
-        "unavailable": {},
-    });
-    restrict_planner_workspace_targets(&mut restricted, &[repo.to_string_lossy().into_owned()]);
-    assert!(restricted["targets"].get("later").is_none());
-    assert!(restricted["targets"].get("source").is_some());
-    assert!(restricted["unavailable"]["later"]
-        .as_str()
-        .unwrap()
-        .contains("created after this turn started"));
+    .unwrap();
+    runtime.state.graph = candidate.clone();
+    runtime.state.approved = true;
+    runtime.state.published_heads.push("old".into());
+    let node = runtime.state.nodes.entry("source".into()).or_default();
+    node.status = "completed".into();
+    node.head = Some("old".into());
+    assert_eq!(runtime.planner_node_statuses(&candidate)["source"], "completed");
+    runtime.state.nodes.get_mut("source").unwrap().head = Some("new".into());
+    for phase in ["running", "publishing", "merging", "publication_failed"] {
+        runtime.state.phase = phase.into();
+        assert_eq!(runtime.planner_node_statuses(&candidate)["source"], "awaiting_integration");
+        assert_eq!(runtime.state.nodes["source"].status, "completed");
+    }
+    runtime.state.published_heads.push("new".into());
+    assert_eq!(runtime.planner_node_statuses(&candidate)["source"], "completed");
+    candidate.nodes[0].task = "Rework".into();
+    assert_eq!(runtime.planner_node_statuses(&candidate)["source"], "waiting");
 }
 
 #[test]

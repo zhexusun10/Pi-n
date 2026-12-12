@@ -23,6 +23,11 @@ if (args.length === 1 && args[0] === '--pi-n-prepare-runtime-cache') {
   flushRuntimeCompileCache();
   process.exit(0);
 }
+if (args[0] === '--pi-n-home') {
+  const { runHomeSession } = await import('./command-drafts.ts');
+  await runHomeSession(args.slice(1));
+  process.exit(0);
+}
 if (args[0] === '--pi-n-prewarm') {
   if (args.length !== 2) throw new Error('Invalid prepared-host arguments');
   const { bindPreparedHost } = await import('./prepared-host.ts');

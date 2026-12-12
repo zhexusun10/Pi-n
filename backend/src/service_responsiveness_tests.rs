@@ -9,7 +9,7 @@ fn primary(root: &std::path::Path) -> Arc<Service> {
         planning: AtomicBool::new(false),
         extension: root.join("unused.ts"),
     });
-    remember_service_root(&service, root);
+    register_primary(&service).unwrap();
     service
 }
 
@@ -102,7 +102,8 @@ fn transcript_reads_fall_back_to_durable_metadata_while_a_run_is_busy() {
             "limit": 64, "compact": true, "detail": "metadata"
         });
         let scoped = api_service(&reader, "get_execution_output", &body).unwrap();
-        tx.send(dispatch(&scoped, "get_execution_output", body)).unwrap();
+        tx.send(dispatch(&scoped, "get_execution_output", body))
+            .unwrap();
     });
 
     let result = rx.recv_timeout(Duration::from_secs(2));
@@ -165,7 +166,7 @@ fn nonblocking_fallback_survives_primary_unlock_before_dispatch_for_other_run() 
     stored_execution_run(&service, "other-run", "other-exec");
     {
         let mut runtime = service.runtime.lock().unwrap();
-        runtime.state.run_id = "primary-run".into();
+        runtime.replace_state(Snapshot { run_id: "primary-run".into(), ..Default::default() }).unwrap();
     }
 
     let output_body = serde_json::json!({
@@ -194,7 +195,7 @@ fn nonblocking_fallback_survives_primary_unlock_before_dispatch_for_other_run() 
 fn metadata_snapshot_without_run_id_waits_for_contended_runtime_instead_of_returning_would_block() {
     let temp = tempfile::tempdir().unwrap();
     let service = primary(temp.path());
-    service.runtime.lock().unwrap().state.run_id = "active-run".into();
+    service.runtime.lock().unwrap().replace_state(Snapshot { run_id: "active-run".into(), ..Default::default() }).unwrap();
 
     let held = service.runtime.lock().unwrap();
     let reader = service.clone();
@@ -459,68 +460,73 @@ fn concurrent_lookups_of_one_identity_share_one_writer() {
 }
 
 #[test]
-fn a_briefly_busy_unrelated_run_does_not_fail_an_existing_lookup() {
+fn run_lookup_opens_cold_history_while_unrelated_projections_remain_locked() {
     let temp = tempfile::tempdir().unwrap();
     let primary = primary(temp.path());
-    // A durable Run routes lookup through the alias-check path.
-    let config: Config = serde_json::from_value(serde_json::json!({
-        "repository": temp.path(), "model": "mock/model", "maxParallel": 1
-    }))
-    .unwrap();
-    let mut stored = Snapshot {
-        run_id: "existing".into(),
-        ..Default::default()
-    };
-    primary
-        .runtime
-        .lock()
-        .unwrap()
-        .store
-        .append(
-            &mut stored,
-            EventKind::Created {
-                graph: Graph::default(),
-                config,
-                planning_id: None,
-                planning: None,
-            },
-        )
-        .unwrap();
+    stored_run(&primary, "existing");
     let busy = service_for_run(&primary, "busy", true).unwrap();
-    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-    // This hold is a stand-in for a brief reader, not a schedule guarantee:
-    // the lookup budget absorbs the jitter of waking this thread on a loaded
-    // host, so the hold must stay an order of magnitude below it.
-    let hold = Duration::from_millis(20);
-    assert!(
-        hold * 8 < SERVICE_LOOKUP_GRACE,
-        "the lookup grace must absorb jitter"
-    );
-    let holder = thread::spawn(move || {
-        let guard = busy.runtime.lock().unwrap();
-        locked_tx.send(()).unwrap();
-        thread::sleep(hold);
-        drop(guard);
+    let primary_guard = primary.runtime.lock().unwrap();
+    let busy_guard = busy.runtime.lock().unwrap();
+    let reader = primary.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let lookup = thread::spawn(move || {
+        tx.send(service_for_run(&reader, "existing", false))
+            .unwrap()
     });
-    locked_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-    let lookup = service_for_run(&primary, "existing", false);
-    holder.join().unwrap();
-    assert!(
-        lookup.is_ok(),
-        "a short unrelated lock must not poison the lookup"
-    );
+    let result = rx.recv_timeout(Duration::from_secs(3));
+    drop((primary_guard, busy_guard));
+    lookup.join().unwrap();
+    let opened = result
+        .expect("must not wait for either projection")
+        .unwrap();
+    assert_eq!(snapshot(&opened).unwrap().run_id, "existing");
     invalidate_service_cache(temp.path(), None);
 }
 
 #[test]
-fn a_busy_renamed_alias_fails_fast_instead_of_opening_a_second_writer() {
+fn run_lookup_scoped_snapshots_fence_a_switch_after_routing() {
+    let temp = tempfile::tempdir().unwrap();
+    let primary = primary(temp.path());
+    stored_run(&primary, "A");
+    stored_run(&primary, "B");
+    primary.runtime.lock().unwrap().load_run("A").unwrap();
+    let body = serde_json::json!({"runId":"A", "version":"A:previous", "delta":true, "detail":"metadata"});
+    let routed = api_service(&primary, "snapshot_if_changed", &body).unwrap();
+    primary.runtime.lock().unwrap().load_run("B").unwrap();
+    let poll = dispatch(&routed, "snapshot_if_changed", body.clone()).unwrap();
+    assert_eq!(poll["busy"], true);
+    assert_eq!(poll["version"], "A:previous");
+    assert!(poll["snapshot"].is_null() && poll["delta"].is_null());
+    assert_eq!(dispatch(&routed, "snapshot", serde_json::json!({"runId":"A"})).unwrap_err(), SERVICE_LOOKUP_BUSY);
+    assert_eq!(dispatch(&routed, "snapshot", body).unwrap()["runId"], "A");
+    assert_eq!(dispatch(&primary, "snapshot", serde_json::json!({})).unwrap()["runId"], "B");
+}
+
+#[test]
+fn run_lookup_classifies_workspace_wide_contention_as_retryable() {
+    let temp = tempfile::tempdir().unwrap();
+    let primary = primary(temp.path());
+    stored_run(&primary, "cold");
+    let gate = construction_gate(&primary).unwrap();
+    let clear = gate.write().unwrap();
+    let error = service_for_run(&primary, "cold", false).err().unwrap();
+    let (status, body) = api_transport::classify(error, "lookup-request");
+    assert_eq!(status, 503);
+    assert_eq!(body["errorInfo"]["code"], "RUN_LOOKUP_BUSY");
+    assert_eq!(body["errorInfo"]["retryable"], true);
+    drop(clear);
+    assert!(service_for_run(&primary, "cold", false).is_ok());
+    invalidate_service_cache(temp.path(), None);
+}
+
+#[test]
+fn run_lookup_reuses_a_locked_renamed_writer_and_releases_the_old_key() {
     let temp = tempfile::tempdir().unwrap();
     let primary = primary(temp.path());
     let busy = service_for_run(&primary, "original-alias", true).unwrap();
     let mut held = busy.runtime.lock().unwrap();
-    // Older callers may change a service's durable identity. Its old registry
-    // key is not proof that another writer can safely replay the new Run.
-    held.state.run_id = "durable-identity".into();
+    assert!(held.unbound_state_mut().is_err());
+    held.replace_state(Snapshot { run_id: "durable-identity".into(), ..Default::default() }).unwrap();
     let config: Config = serde_json::from_value(serde_json::json!({
         "repository": temp.path(), "model": "mock/model", "maxParallel": 1
     }))
@@ -543,13 +549,24 @@ fn a_busy_renamed_alias_fails_fast_instead_of_opening_a_second_writer() {
     drop(held);
     lookup.join().unwrap();
     assert!(primary_available);
-    let result = result.expect("Busy alias lookup should return without waiting for its lock");
-    assert!(
-        result.is_err(),
-        "Do not create another writer for an unverified busy alias"
-    );
-    let resolved = service_for_run(&primary, "durable-identity", false).unwrap();
+    let resolved = result
+        .expect("must resolve the identity without its projection lock")
+        .unwrap();
     assert!(Arc::ptr_eq(&resolved, &busy));
+    let old = service_for_run(&primary, "original-alias", true).unwrap();
+    assert!(!Arc::ptr_eq(&old, &busy));
+    // Do not move a different writer onto an already owned identity.
+    let mut runtime = old.runtime.lock().unwrap();
+    let prior = runtime.state.run_id.clone();
+    assert!(runtime
+        .replace_state(Snapshot {
+            run_id: "durable-identity".into(),
+            ..Default::default()
+        })
+        .is_err());
+    assert_eq!(runtime.state.run_id, prior);
+    assert!(Arc::ptr_eq(&old, &service_for_run(&primary, &prior, true).unwrap()));
+    assert!(Arc::ptr_eq(&busy, &service_for_run(&primary, "durable-identity", false).unwrap()));
     invalidate_service_cache(temp.path(), None);
 }
 

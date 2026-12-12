@@ -352,7 +352,8 @@ impl Runtime {
     }
 
     /// Snapshot the authoritative committed graph and completed nodes when a
-    /// Planner tool starts. Never expose another Run's state to the Planner.
+    /// Planner tool starts. Rerun risk includes finished work even when
+    /// read_graph still reports it as awaiting_integration.
     pub fn planner_revision_context(&self) -> PlannerRevisionContext {
         PlannerRevisionContext {
             graph: self.state.graph.clone(),
@@ -368,7 +369,7 @@ impl Runtime {
     }
 
     /// Preview a committed revision's status transitions without changing the Run.
-    /// The Planner sees invalidated and blocked work as waiting.
+    /// Only read_graph distinguishes finished private work from delivered results.
     pub(crate) fn planner_node_statuses(&self, candidate: &Graph) -> BTreeMap<String, String> {
         let invalidated = if self.state.graph != *candidate
             && (self.state.approved || !self.state.executions.is_empty())
@@ -391,6 +392,17 @@ impl Runtime {
                 let status = match self.state.nodes.get(&node.id) {
                     None => "waiting",
                     Some(state) if invalidated.contains(&node.id) => state.invalidated_status(),
+                    // Direct writers finish with an empty head. For private work
+                    // require delivery of this head, not an earlier attempt.
+                    Some(state) if state.status == "completed" => {
+                        if state.head.as_ref().is_some_and(|head| {
+                            head.is_empty() || self.state.published_heads.contains(head)
+                        }) {
+                            "completed"
+                        } else {
+                            "awaiting_integration"
+                        }
+                    }
                     Some(state) => state.visible_status(composing.contains(node.id.as_str())),
                 };
                 let status = match status {

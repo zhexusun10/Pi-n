@@ -48,9 +48,9 @@ async function fixture(run: (host: ExtensionCommands, paths: { base: string; own
     rmSync(base, { recursive: true, force: true });
   }
 }
-async function start(host: ExtensionCommands, repository: string, text: string) {
+async function start(host: ExtensionCommands, repository: string, text: string, model?: string) {
   const fields = { repository, instance: host.instance, commandId: randomUUID() };
-  await host.dispatch({ ...fields, operation: 'execute', text });
+  await host.dispatch({ ...fields, operation: 'execute', text, model });
   return fields;
 }
 async function poll(host: ExtensionCommands, fields: object, ready: (state: any) => boolean) {
@@ -91,6 +91,21 @@ test('standalone command discovery loads user extensions, bundled commands and M
   const completed = await poll(host, fields, state => state.status === 'complete');
   assert.ok(completed.events.some((event: any) => event.message === `Saved: custom-value in ${paths.a}`));
   for (const directory of [paths.own, paths.a]) assert.equal(existsSync(join(directory, 'sessions')), false);
+}));
+
+test('standalone commands use the selected model without exposing session entries', { timeout: 30_000 }, () => fixture(async (host, paths) => {
+  writeFileSync(join(paths.a, '.pi/extensions/inspect.ts'), `export default function(pi) {
+    pi.registerCommand('inspect-model', { handler: async (_args, ctx) => {
+      pi.appendEntry('private', 'private command data');
+      ctx.ui.notify(ctx.model.provider + '/' + ctx.model.id);
+    }});
+  }`);
+  const model = 'openai/gpt-6.3-astra';
+  const fields = await start(host, paths.a, '/inspect-model', model);
+  const result = await poll(host, fields, state => state.status === 'complete');
+  assert.equal(dialog(result, 'notify').message, model);
+  assert.doesNotMatch(JSON.stringify(result), /private command data/);
+  assert.equal(existsSync(join(paths.own, 'sessions')), false);
 }));
 
 test('project extension and MCP discovery follows the selected project and preserves configuration bytes', { timeout: 30_000 }, () => fixture(async (host, paths) => {

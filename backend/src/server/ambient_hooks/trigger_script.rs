@@ -1,17 +1,17 @@
 //! Foreground scripts run once per admitted event, before its coding agent wakes.
+use super::output::{self, Kind};
 use crate::process_control;
 use serde::Serialize;
 use std::{
-    io::{self, Read, Write},
+    io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
-    sync::{mpsc, Arc, Mutex},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
-const OUTPUT_LIMIT: usize = 32 * 1024;
 
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -28,7 +28,18 @@ struct ScriptResult {
     error: Option<String>,
 }
 
-fn command(path: &Path) -> Command {
+pub(super) fn program(cwd: &Path, name: &str, args: &[String]) -> Command {
+    let path = Path::new(name);
+    let mut cmd = if path.components().count() > 1 {
+        Command::new(crate::native::host_path(&cwd.join(path)))
+    } else {
+        Command::new(path)
+    };
+    cmd.args(args);
+    cmd
+}
+
+pub(super) fn command(path: &Path) -> Command {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -63,51 +74,38 @@ fn command(path: &Path) -> Command {
     command
 }
 
-// Both pipes must drain while the script runs, even after their retained prefix fills.
-struct Capture {
-    prefix: Arc<Mutex<Vec<u8>>>,
-    done: mpsc::Receiver<io::Result<()>>,
-}
+// Drain both pipes concurrently. Large data is spooled while the process runs;
+// only complete, unmodified JSON can decide whether to deliver an instruction.
+struct Capture(mpsc::Receiver<Result<(String, bool), String>>);
 
 impl Capture {
-    fn start(mut pipe: impl Read + Send + 'static) -> Self {
-        let prefix = Arc::new(Mutex::new(Vec::new()));
-        let buffer = Arc::clone(&prefix);
+    fn start(pipe: impl Read + Send + 'static, directory: &Path, kind: Kind) -> Self {
+        let directory = directory.to_owned();
         let (tx, done) = mpsc::channel();
         thread::spawn(move || {
-            let mut read = || -> io::Result<()> {
-                let mut chunk = [0; 8192];
-                loop {
-                    let size = pipe.read(&mut chunk)?;
-                    if size == 0 {
-                        return Ok(());
-                    }
-                    let mut bytes = buffer.lock().unwrap();
-                    let keep = size.min(OUTPUT_LIMIT + 1 - bytes.len());
-                    bytes.extend_from_slice(&chunk[..keep]);
-                }
-            };
-            let _ = tx.send(read());
+            let _ = tx.send(output::capture(pipe, &directory, kind));
         });
-        Self { prefix, done }
+        Self(done)
     }
 
     fn finish(self) -> (String, bool, Option<String>) {
-        let error = match self.done.recv_timeout(Duration::from_secs(2)) {
-            Ok(result) => result.err().map(|e| e.to_string()),
-            Err(e) => Some(format!("Output capture did not finish: {e}")),
-        };
-        let bytes = self.prefix.lock().unwrap();
-        let truncated = bytes.len() > OUTPUT_LIMIT || error.is_some();
-        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(OUTPUT_LIMIT)]).into_owned();
-        (text, truncated, error)
+        match self.0.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok((text, truncated))) => (text, truncated, None),
+            Ok(Err(e)) => (String::new(), true, Some(e)),
+            Err(e) => (
+                String::new(),
+                true,
+                Some(format!("Output capture did not finish: {e}")),
+            ),
+        }
     }
 }
 
 fn execute(
     mut command: Command,
-    event: String,
+    context: &Context<'_>,
     timeout: Duration,
+    kind: Kind,
     result: &mut ScriptResult,
 ) -> Result<(), String> {
     command
@@ -116,9 +114,15 @@ fn execute(
         .stderr(Stdio::piped());
     process_control::configure_command(&mut command);
     let (mut child, tree) = process_control::spawn_tracked(&mut command, None)?;
-    let stdout = Capture::start(child.stdout.take().unwrap());
-    let stderr = Capture::start(child.stderr.take().unwrap());
+    let stdout = Capture::start(child.stdout.take().unwrap(), context.directory, kind);
+    let err_kind = if matches!(kind, Kind::Control) {
+        Kind::Diagnostic
+    } else {
+        Kind::Command
+    };
+    let stderr = Capture::start(child.stderr.take().unwrap(), context.directory, err_kind);
     let mut stdin = child.stdin.take().unwrap();
+    let event = context.event.to_owned();
     thread::spawn(move || {
         // Scripts are free to finish without consuming the event.
         let _ = writeln!(stdin, "{event}");
@@ -164,34 +168,99 @@ fn execute(
     }
 }
 
-pub(super) fn run(
-    script: &str,
-    directory: &Path,
-    repository: &str,
-    event: String,
-) -> serde_json::Value {
-    let path = crate::native::host_path(&directory.join(script));
-    let mut command = command(&path);
-    command
-        .current_dir(repository)
-        .env("PI_N_PROJECT", repository)
-        .env("PI_N_HOOK_DIR", crate::native::host_path(directory));
-    let mut result = ScriptResult {
-        path: path.to_string_lossy().into_owned(),
-        program: command.get_program().to_string_lossy().into_owned(),
-        args: command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect(),
-        cwd: repository.into(),
-        ..ScriptResult::default()
-    };
-    result.error = if path.is_file() {
-        execute(command, event, TIMEOUT, &mut result).err()
-    } else {
-        Some("Trigger script is missing or is not a regular file".into())
-    };
-    serde_json::json!(result)
+pub(super) struct Context<'a> {
+    pub project: &'a str,
+    pub directory: &'a Path,
+    pub event: &'a str,
+    pub source_log: Option<&'a (std::path::PathBuf, u64)>,
+}
+
+impl Context<'_> {
+    fn configure(&self, command: &mut Command) {
+        command
+            .current_dir(self.project)
+            .env("PI_N_PROJECT", self.project)
+            .env("PI_N_HOOK_DIR", crate::native::host_path(self.directory))
+            .env(
+                "PI_N_LOCAL_DATA",
+                crate::native::host_path(&self.directory.join("localData")),
+            )
+            .env_remove("PI_N_HOOK_URL")
+            .env_remove("PI_N_HOOK_TOKEN")
+            .env_remove("PI_N_SOURCE_LOG")
+            .env_remove("PI_N_SOURCE_LOG_BYTES");
+        if let Some((path, end)) = self.source_log {
+            command
+                .env("PI_N_SOURCE_LOG", path)
+                .env("PI_N_SOURCE_LOG_BYTES", end.to_string());
+        }
+    }
+
+    pub(super) fn output(
+        &self,
+        program: &str,
+        args: &[String],
+        timeout: Duration,
+    ) -> Result<String, String> {
+        self.command_output(program, args, timeout, Kind::Command)
+    }
+
+    pub(super) fn handler_command(
+        &self,
+        program: &str,
+        args: &[String],
+        timeout: Duration,
+    ) -> Result<String, String> {
+        self.command_output(program, args, timeout, Kind::Control)
+    }
+
+    fn command_output(
+        &self,
+        name: &str,
+        args: &[String],
+        timeout: Duration,
+        kind: Kind,
+    ) -> Result<String, String> {
+        let mut cmd = program(Path::new(self.project), name, args);
+        self.configure(&mut cmd);
+        let mut result = ScriptResult::default();
+        execute(cmd, self, timeout, kind, &mut result)?;
+        Ok(result.stdout)
+    }
+
+    pub(super) fn run(&self, script: &str) -> serde_json::Value {
+        serde_json::json!(self.invoke(script, Kind::Command))
+    }
+
+    pub(super) fn script_output(&self, script: &str) -> Result<String, String> {
+        let result = self.invoke(script, Kind::Control);
+        if let Some(error) = result.error {
+            return Err(error);
+        }
+        Ok(result.stdout)
+    }
+
+    fn invoke(&self, script: &str, kind: Kind) -> ScriptResult {
+        let path = crate::native::host_path(&self.directory.join(script));
+        let mut command = command(&path);
+        self.configure(&mut command);
+        let mut result = ScriptResult {
+            path: path.to_string_lossy().into_owned(),
+            program: command.get_program().to_string_lossy().into_owned(),
+            args: command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+            cwd: self.project.into(),
+            ..ScriptResult::default()
+        };
+        result.error = if path.is_file() {
+            execute(command, self, TIMEOUT, kind, &mut result).err()
+        } else {
+            Some("Trigger script is missing or is not a regular file".into())
+        };
+        result
+    }
 }
 
 #[cfg(test)]
@@ -203,9 +272,24 @@ mod tests {
         let mut command = Command::new("node");
         command.args(["-e", "process.stdout.write('x'.repeat(100000)); process.stderr.write('failed'); setInterval(()=>{},1000)"]);
         let mut result = ScriptResult::default();
-        let error = execute(command, "{}".into(), Duration::from_secs(2), &mut result).unwrap_err();
+        let dir = tempfile::tempdir().unwrap();
+        let context = Context {
+            project: dir.path().to_str().unwrap(),
+            directory: dir.path(),
+            event: "{}",
+            source_log: None,
+        };
+        let error = execute(
+            command,
+            &context,
+            Duration::from_secs(2),
+            Kind::Command,
+            &mut result,
+        )
+        .unwrap_err();
         assert!(error.contains("timed out"));
-        assert_eq!(result.stdout.len(), OUTPUT_LIMIT);
+        assert_eq!(result.stdout.len(), output::COMMAND);
+        assert!(result.stdout.contains("grep: "));
         assert!(result.stdout_truncated);
         assert_eq!(result.stderr, "failed");
         assert!(!result.stderr_truncated);

@@ -241,7 +241,7 @@ try {
   writeFileSync(process.env.PI_N_GRAPH_PATH!, JSON.stringify({ originalGoal: "Test", nodes: [], edges: [] }));
   const loaded = await loadExtensions([join(source, "backend/resources/planner.ts"), adapterPath], repository);
   assert.deepEqual(loaded.errors, []);
-  assert.deepEqual([...loaded.extensions[1].tools.keys()].sort(), ["bash", "edit", "read", "switch_workspace", "write"], "Planner adapter preserves its tool surface");
+  assert.deepEqual([...loaded.extensions[1].tools.keys()].sort(), ["bash", "edit", "read", "write"], "Planner adapter preserves its tool surface");
   assert.equal(loaded.extensions[1].handlers.has("tool_call"), false, "Planner graph tools must not get shell hooks");
   const extension = loaded.extensions[0];
   assert.deepEqual([...extension.tools.keys()].sort(), ["edit_graph", "read_graph"]);
@@ -332,7 +332,14 @@ try {
   assert.equal(readTool.promptSnippet, undefined, "read_graph must not inject a <tools> snippet into generated system prompts");
   assert.doesNotMatch(readWire.description, /truncat|full snapshot|full output/i,
     "Overflow guidance belongs to truncated results, not the standing tool description");
-  assert.doesNotMatch(readFileSync(join(source, "backend/resources/prompts/planner.md"), "utf8"), /read_graph/);
+  assert.doesNotMatch(bundledPrompt, /read_graph|in_source/, "Graph inspection belongs to the tool description, not the system prompt");
+  assert.match(bundledPrompt, /in an isolated workspace initialized from the source project's snapshot/);
+  assert.match(bundledPrompt, /results of all nodes marked completed have already been integrated and are available to you/);
+  assert.match(readWire.description, /waiting \(initial state/);
+  assert.match(readWire.description, /awaiting_integration \(execution finished, results not yet integrated/);
+  assert.match(readWire.description, /completed \(execution finished, results available in your source workspace\)/);
+  assert.doesNotMatch(readWire.description, /in_source/);
+  assert.match(editTool.description, /rerun both completed and awaiting_integration nodes/);
 
   // Reads bind to this planning attempt, not cwd or another loaded Planner.
   // They inspect invalid topology without invoking the compiler.
@@ -363,11 +370,14 @@ try {
     assert.equal(readFileSync(process.env.PI_N_GRAPH_PATH!, "utf8"), candidateBytes, "Read leaves the stored graph and original goal untouched");
     const readStatusContext = `${process.env.PI_N_GRAPH_PATH}.impact-f9e6e6ef197c2b25.json`; // tool id "test"
     process.env.PI_N_PLANNER_RUN_ID = "read-with-runtime-status";
-    writeFileSync(readStatusContext, JSON.stringify({ toolCallId: "test", nodeStatuses: { new: "running" } }));
-    assert.deepEqual(await snapshot({ node_id: "new" }), {
-      status: "running", task: candidate.nodes[0].task,
-    }, "The no-RPC runtime snapshot supplies the current candidate status");
-    assert.equal(fs.existsSync(readStatusContext), false, "Read consumes its per-call runtime snapshot");
+    for (const status of ["running", "awaiting_integration", "completed"]) {
+      const context = JSON.stringify({ toolCallId: "test", nodeStatuses: { new: status } });
+      writeFileSync(readStatusContext, context);
+      assert.deepEqual((await snapshot()).nodes, [{ id: "new", status }]);
+      writeFileSync(readStatusContext, context);
+      assert.deepEqual(await snapshot({ node_id: "new" }), { status, task: candidate.nodes[0].task });
+      assert.equal(fs.existsSync(readStatusContext), false, "Read consumes its per-call runtime snapshot");
+    }
     delete process.env.PI_N_PLANNER_RUN_ID;
     const savedPath = process.env.PI_N_GRAPH_PATH!;
     const nextPath = join(root, "next-planning-attempt.json");
@@ -490,7 +500,7 @@ try {
     const longWarning = await node({ id: "focus", task: "PRIVATE_SHARED_TASK" });
     assert.equal(graphResult(longWarning).applied, true);
     assert.equal(longWarning.details.truncation.truncatedBy, "lines");
-    assert.match(longWarning.content[0].text, /Current draft will invalidate and rerun 1 completed node/);
+    assert.match(longWarning.content[0].text, /Current draft will invalidate and rerun 1 finished node/);
     assert.ok(longWarning.content[0].text.indexOf("Current draft") < longWarning.content[0].text.indexOf("identical task text"));
     const warningReport = readFileSync(longWarning.details.fullOutputPath, "utf8");
     assert.ok(warningReport.includes(`- n${leaves.length - 1}`));
@@ -499,7 +509,7 @@ try {
     warningRevision();
     const independentEdit = graphResult(await edge({ from: "n0", to: "n1" }));
     assert.equal(independentEdit.warnings.length, 1);
-    assert.match(independentEdit.warnings[0], /Current draft will invalidate and rerun 1 completed node/);
+    assert.match(independentEdit.warnings[0], /Current draft will invalidate and rerun 1 finished node/);
     assert.doesNotMatch(independentEdit.text, /identical task text/);
     assert.deepEqual(reportFiles(), reportsBeforeIndependent);
   } finally {
@@ -547,12 +557,12 @@ try {
     const risky = await node({ id: longId, task: "Changed completed work" });
     assert.equal(graphResult(risky).applied, true);
     assert.equal(risky.details.truncation.firstLineExceedsLimit, true);
-    assert.match(risky.content[0].text, /^The edit succeeded\.\nWarning: Current draft will invalidate and rerun 2 completed nodes since /);
+    assert.match(risky.content[0].text, /^The edit succeeded\.\nWarning: Current draft will invalidate and rerun 2 finished nodes since /);
     assert.ok(risky.content[0].text.includes("Nodes with changed tasks use the new tasks; other affected nodes use their original tasks and the latest workspace after dependencies complete."), "Overflow retains the new-task versus original-task distinction");
     assertOutputFile(risky, "edit_graph-result");
     const riskReport = readFileSync(risky.details.fullOutputPath, "utf8");
     assert.ok(riskReport.includes(longId));
-    assert.match(riskReport, /Current draft will invalidate and rerun 2 completed nodes since:/);
+    assert.match(riskReport, /Current draft will invalidate and rerun 2 finished nodes since:/);
     assert.ok(riskReport.includes('Tasks changed; rerun these nodes with their updated tasks:\n- ' + JSON.stringify(longId)));
     assert.ok(riskReport.includes('Graph changes affect these nodes; after their dependencies complete, they will rerun their original tasks using the latest workspace, incorporating workspaces passed down by their dependencies:\n- "sink"'));
     assert.doesNotMatch(riskReport, /workspace state/);
@@ -1732,7 +1742,7 @@ fn main() {
   revisionContext();
   const removeFeedback = graphResult(await edge({ from: "review", to: "build", feedback: true, delete: true }));
   const rerunWarning = [
-    "Current draft will invalidate and rerun 2 completed nodes since:",
+    "Current draft will invalidate and rerun 2 finished nodes since:",
     "Graph changes affect these nodes; after their dependencies complete, they will rerun their original tasks using the latest workspace, incorporating workspaces passed down by their dependencies:",
     '- "consumer"',
     '- "review"',
@@ -1753,7 +1763,7 @@ fn main() {
   revisionContext();
   const changeTask = graphResult(await node({ id: "build", task: "Changed build" }));
   assert.deepEqual(changeTask.warnings, [[
-    "Current draft will invalidate and rerun 3 completed nodes since:",
+    "Current draft will invalidate and rerun 3 finished nodes since:",
     "Tasks changed; rerun these nodes with their updated tasks:",
     '- "build"',
     "",
@@ -1771,7 +1781,7 @@ fn main() {
   revisionContext();
   const allUpdatedTasks = graphResult(await applyEdits("node", ["build", "review", "consumer"].map(id => ({ id, task: `PRIVATE_GROUPED_TASK_${id}` }))));
   assert.deepEqual(allUpdatedTasks.warnings, [[
-    "Current draft will invalidate and rerun 3 completed nodes since:",
+    "Current draft will invalidate and rerun 3 finished nodes since:",
     "Tasks changed; rerun these nodes with their updated tasks:",
     '- "build"',
     '- "consumer"',
@@ -1784,7 +1794,7 @@ fn main() {
   revisionContext(["build", "review", "unrelated"]);
   const changedState = graphResult(await edge({ from: "review", to: "build", feedback: true, delete: true }));
   assert.deepEqual(changedState.warnings, [[
-    "Current draft will invalidate and rerun 1 completed node since:",
+    "Current draft will invalidate and rerun 1 finished node since:",
     "Graph changes affect these nodes; after their dependencies complete, they will rerun their original tasks using the latest workspace, incorporating workspaces passed down by their dependencies:",
     '- "review"',
   ].join("\n")]);
@@ -1934,5 +1944,6 @@ fn main() {
   console.log(`Pi extension smoke passed on ${process.platform}: read/write/edit/bash, external paths and symlinks, shell semantics, failures/cancellation, Planner graph tools. This is not a production launcher or transparent mapping test.`);
 } finally {
   process.chdir(source);
-  rmSync(root, { recursive: true, force: true });
+  // On Windows a cancelled Bash child can briefly retain its working directory.
+  await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
 }

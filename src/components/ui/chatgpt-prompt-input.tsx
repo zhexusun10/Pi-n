@@ -12,7 +12,7 @@ import {
   TerminalSquare,
 } from "lucide-react";
 import { useWorkspaceTerminalControl } from "../../hooks/useWorkspaceTerminals";
-import { isMacosPlatform, isWindowsPlatform } from "../../services/apiBase";
+import { isMacosPlatform, isWindowsPlatform, isWindowsTauriDesktop } from "../../services/apiBase";
 import { runtimeService } from "../../services/runtime";
 import { ComposerDrafts } from "../../services/composerDrafts";
 import { useComposerCommands } from "../../hooks/useComposerCommands";
@@ -60,10 +60,10 @@ export { PROMPT_BOX_RESIZE_DURATION, type PromptBoxSubmitOptions };
 
 function composerShortcutKey(event: KeyboardEvent) {
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
-  // macOS WebKit can dispatch the Option chord with keyCode 229 after the
-  // input method has committed its text. The physical key is still available.
-  if (event.keyCode === 229 && !isMacosPlatform()) return;
-  if (event.code) return event.code;
+  // Both WebKit and WebView2 can report an IME key (229) after commit.
+  // On Windows only accept it for an unambiguous physical interrupt chord.
+  if (event.keyCode === 229 && !isMacosPlatform() && !(isWindowsPlatform() && event.code === "KeyS")) return;
+  if (event.code && event.code !== "Unidentified") return event.code;
   if (event.key === "œ" || event.key === "Œ") return "KeyQ";
   if (event.key === "ß") return "KeyS";
   return `Key${event.key.toUpperCase()}`;
@@ -83,6 +83,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       isWorking = false,
       onInterrupt,
       onWithdraw,
+      onSendQueued,
       draftStore,
       draftKey,
       onContinue,
@@ -271,8 +272,9 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         internalTextareaRef.current?.setSelectionRange(text.length, text.length);
       });
     };
+    const extensionKey = ComposerDrafts.extensionKey(key, planMode);
     const commands = useComposerCommands({ text: currentText, repository, runId, node, planMode,
-      conversationModel, setText: setCommandText });
+      conversationModel, extensionDraftIds: drafts.extensionDraftIds, draftKey: extensionKey, setText: setCommandText });
 
     const {
       triggerMode,
@@ -395,7 +397,21 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       const trimmed = currentText.trim();
       if (disabled || isBusy || isPreparing || isVerifyingModel || submittingRef.current) return;
       if (!trimmed && !hasAttachment) {
-        if (interrupt) return;
+        if (interrupt) {
+          if (!onSendQueued) return;
+          const generation = attachmentGenerationRef.current;
+          if (document.activeElement === internalTextareaRef.current) submitFocusKey.current = key;
+          setCommandError("");
+          try {
+            // The queue action owns the pending lock; do not create a second prompt.
+            await onSendQueued();
+          } catch (error) {
+            if (mountedRef.current && generation === attachmentGenerationRef.current) {
+              setCommandError(error instanceof Error ? error.message : String(error));
+            }
+          }
+          return;
+        }
         if (isWorking || !onContinue) return;
         // Hold the same synchronous lock as a send: repeated Enter/clicks
         // must not queue a second continuation while acceptance is pending.
@@ -580,8 +596,9 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
           const requestId = createUuid();
           setIsAwaitingAcceptance(true);
           if (wasExpandedBeforeSubmit) changeExpanded(false);
+          const extensionDraftId = !runId && !node ? submitDrafts.extensionDraftIds.get(extensionKey) : undefined;
           const accepted = await onSubmit(combinedPrompt, {
-            requestId,
+            requestId, extensionDraftId,
             files: externalFiles,
             images: combinedImages,
             interrupt: interrupt && (isExecuting || isWorking),
@@ -670,22 +687,27 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     };
 
     // On macOS and Windows, send after focus moves to the transcript or body
-    // only when a live conversation has a draft. Alt+Q already works outside
-    // the composer on all platforms.
-    const canInterruptFromWindow = (isWorking || isExecuting) && (hasText || hasAttachment) &&
-      !!onSubmit && (isMacosPlatform() || isWindowsPlatform());
+    // only for a live draft or a queued message in this conversation.
+    const canInterruptFromWindow = (hasText || hasAttachment ? (isWorking || isExecuting) && !!onSubmit : !!onSendQueued) &&
+      (isMacosPlatform() || isWindowsPlatform());
+    const altDownTarget = useRef<EventTarget | null>(null);
     useEffect(() => {
-      if (!isPresent || (!onWithdraw && !canInterruptFromWindow)) return;
-      const handleWindowKeyDown = (event: KeyboardEvent) => {
+      if (!isPresent || (!onWithdraw && !canInterruptFromWindow)) {
+        altDownTarget.current = null;
+        return;
+      }
+      const windowsDesktop = isWindowsTauriDesktop();
+      const handleWindowShortcut = (event: KeyboardEvent, releaseFallback = false) => {
         if (event.defaultPrevented || event.repeat || composingRef.current) return;
         const key = composerShortcutKey(event);
         const withdraw = key === "KeyQ" && !!onWithdraw;
         const interrupt = key === "KeyS" && canInterruptFromWindow;
         if (!withdraw && !interrupt) return;
-        if (event.target instanceof Element && event.target.closest(
+        const textarea = internalTextareaRef.current;
+        // Normal textarea keydowns belong to handleKeyDown below.
+        if (!(releaseFallback && event.target === textarea) && event.target instanceof Element && event.target.closest(
           'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="menu"]',
         )) return;
-        const textarea = internalTextareaRef.current;
         if (!textarea || !textarea.isConnected || textarea.closest("[inert]")) return;
         if (interrupt && textarea.disabled) return;
         if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) return;
@@ -694,8 +716,33 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         if (withdraw) void handleWithdraw();
         else void handleSubmitAction(false, true);
       };
+      const disarm = () => { altDownTarget.current = null; };
+      const handleWindowKeyDown = (event: KeyboardEvent) => {
+        // Some WebView2 accelerators swallow S-down but deliver S-up. Arm only
+        // on a fresh Alt press; *any* subsequent keydown (including the desktop
+        // shell's forwarded S) disarms, so a release never repeats a submission.
+        altDownTarget.current = windowsDesktop && canInterruptFromWindow && event.key === "Alt" &&
+          !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat && !event.defaultPrevented &&
+          !event.isComposing && !composingRef.current ? event.target : null;
+        handleWindowShortcut(event);
+      };
+      const handleWindowKeyUp = (event: KeyboardEvent) => {
+        const armed = altDownTarget.current !== null && altDownTarget.current === event.target;
+        disarm();
+        if (armed && composerShortcutKey(event) === "KeyS") handleWindowShortcut(event, true);
+      };
       window.addEventListener("keydown", handleWindowKeyDown, true);
-      return () => window.removeEventListener("keydown", handleWindowKeyDown, true);
+      if (windowsDesktop) {
+        window.addEventListener("keyup", handleWindowKeyUp, true);
+        window.addEventListener("blur", disarm, true);
+        window.addEventListener("compositionstart", disarm, true);
+      }
+      return () => {
+        window.removeEventListener("keydown", handleWindowKeyDown, true);
+        window.removeEventListener("keyup", handleWindowKeyUp, true);
+        window.removeEventListener("blur", disarm, true);
+        window.removeEventListener("compositionstart", disarm, true);
+      };
     }, [canInterruptFromWindow, handleSubmitAction, handleWithdraw, isPresent, onWithdraw]);
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -710,7 +757,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         e.stopPropagation();
         if (!e.repeat) {
           if (shortcut === "KeyQ") void handleWithdraw();
-          else if (hasText || hasAttachment) void handleSubmitAction(false, true);
+          else void handleSubmitAction(false, true);
         }
         return;
       }

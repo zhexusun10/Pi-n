@@ -790,9 +790,13 @@ test("Planner and Node Agent tool history both render cards in headless browser"
     return true;
   });
   try {
-    await page.locator(".tool-call-card").waitFor();
-    assert.equal(await page.locator(".tool-call-card").count(), 1, "Planner tool output is a card, not raw JSON");
-    assert.match(await page.locator(".tool-call-card").innerText(), /edit_graph/);
+    const card = page.locator(".tool-call-card");
+    await card.waitFor();
+    assert.equal(await card.count(), 1, "Planner tool output is a card, not raw JSON");
+    assert.match(await card.innerText(), /edit_graph/);
+    const status = card.locator(".tool-status.success");
+    assert.equal(await status.locator("span").evaluate(el => getComputedStyle(el).color), "rgb(16, 185, 129)");
+    assert.equal(await status.locator("svg").evaluate(el => getComputedStyle(el).stroke), "rgb(16, 185, 129)");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

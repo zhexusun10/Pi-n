@@ -28,7 +28,7 @@ export { resolveToCwd } from '../pi/packages/coding-agent/src/core/tools/path-ut
 import type { MainOptions, InlineExtension } from '../pi/packages/coding-agent/src/index.ts';
 import { AgentSession, SessionManager, SettingsManager, DefaultPackageManager,
   createEditToolDefinition as piEditTool, getAgentDir } from '../pi/packages/coding-agent/src/index.ts';
-import { Agent } from '../pi/packages/agent/src/index.ts';
+import { Agent, type AgentLoopConfig } from '../pi/packages/agent/src/index.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
 import { existsSync, fstatSync, readFileSync, readdirSync, mkdirSync, openSync, readSync, writeFileSync, closeSync } from 'node:fs';
@@ -132,11 +132,11 @@ export interface BashTimeoutBridge {
   setPolicy(policy: BashTimeoutPolicy): void;
 }
 
-export function createBashTimeoutBridge(): BashTimeoutBridge {
+export function createBashTimeoutBridge(deferredHost = false): BashTimeoutBridge {
   let host: ((policy: BashTimeoutPolicy) => void) | undefined;
   let currentPolicy: BashTimeoutPolicy | undefined;
   return {
-    hasBashHost: () => host !== undefined,
+    hasBashHost: () => deferredHost || host !== undefined,
     setBashHost: nextHost => {
       host = nextHost;
     },
@@ -345,6 +345,19 @@ export function installQueueIdentity() {
   const sessionFollowUp = AgentSession.prototype.followUp;
   const subscribe = AgentSession.prototype.subscribe;
   const agentPrompt = Agent.prototype.prompt;
+  // The pinned Pi loop polls its queues again after an interrupted tool
+  // finishes. That run must not drain input belonging to its replacement.
+  const loop = Agent.prototype as unknown as { createLoopConfig(options?: { skipInitialSteeringPoll?: boolean }): AgentLoopConfig };
+  const createLoopConfig = loop.createLoopConfig;
+  loop.createLoopConfig = function (this: Agent, options) {
+    const config = createLoopConfig.call(this, options);
+    const signal = this.signal;
+    for (const key of ['getSteeringMessages', 'getFollowUpMessages'] as const) {
+      const poll = config[key];
+      if (poll) config[key] = () => signal?.aborted ? Promise.resolve([]) : poll();
+    }
+    return config;
+  };
   const steer = Agent.prototype.steer;
   const followUp = Agent.prototype.followUp;
   const clearQueue = AgentSession.prototype.clearQueue;
@@ -444,6 +457,7 @@ export function installQueueIdentity() {
     AgentSession.prototype.followUp = sessionFollowUp;
     AgentSession.prototype.subscribe = subscribe;
     Agent.prototype.prompt = agentPrompt;
+    loop.createLoopConfig = createLoopConfig;
     Agent.prototype.steer = steer;
     Agent.prototype.followUp = followUp;
     AgentSession.prototype.clearQueue = clearQueue;
@@ -461,13 +475,61 @@ export function preparePiCli() {
     throw error;
   });
 }
-export async function runPiCommandCli(args: string[], options: MainOptions = {}) {
+// Only the Rust-owned home RPC can promote a draft. The ordinary standalone
+// command host never receives this capability.
+export async function runPiCommandCli(args: string[], options: MainOptions = {},
+  home?: {
+    promote: (binding: unknown, session: AgentSession) => Promise<string>;
+    refresh: () => Promise<{ extensions: string[]; skills: string[] } | undefined>;
+  }) {
   const needsSession = () => { throw new Error('This operation requires an active conversation.'); };
   const prompt = AgentSession.prototype.prompt;
-  const restore: Array<() => void> = [];
-  AgentSession.prototype.prompt = function (text, promptOptions) {
-    const name = /^\/([^\s]+)/.exec(text)?.[1];
-    if (!name || !this.extensionRunner.getCommand(name)) return Promise.reject(new Error('Only registered extension commands can run without a conversation.'));
+  // A custom trigger bypasses prompt(). Reject it *before* Pi records a
+  // failed turn, while still allowing passive and next-turn plugin context.
+  const sendCustomMessage = AgentSession.prototype.sendCustomMessage;
+  AgentSession.prototype.sendCustomMessage = async function (message, options) {
+    if (options?.triggerTurn && options.deliverAs !== 'nextTurn') needsSession();
+    return sendCustomMessage.call(this, message, options);
+  };
+  const restore = [() => { AgentSession.prototype.sendCustomMessage = sendCustomMessage; }];
+  let live = false;
+  AgentSession.prototype.prompt = async function (text, promptOptions) {
+    if (live) return prompt.call(this, text, promptOptions);
+    const action = String(promptOptions?.streamingBehavior);
+    if (home && promptOptions?.source === 'rpc' && (action === 'pi-n-promote' || action === 'pi-n-refresh')) {
+      const manager = this.sessionManager;
+      if (!this.isIdle || manager.isPersisted() || this.messages.some(message => message.role === 'user' || message.role === 'assistant')) {
+        throw new Error('Expected an idle draft');
+      }
+      if (action === 'pi-n-refresh') {
+        const paths = await home.refresh();
+        if (paths) {
+          // Pi disables automatic discovery for our explicit allowlist. Feed
+          // its reload mechanism the updated CLI paths, not just the old set.
+          Object.assign(this.resourceLoader, { additionalExtensionPaths: paths.extensions, additionalSkillPaths: paths.skills });
+          await this.reload();
+        }
+        promptOptions.preflightResult?.('handled');
+        return;
+      }
+      const directory = await home.promote(JSON.parse(text), this);
+      const header = manager.getHeader()!;
+      if (!directory || header.id !== process.env.PI_N_ACTIVE_RUN_ID) throw new Error('Draft session identity mismatch');
+      // Enable Pi's ordinary first-message flush on the *same* manager. No
+      // replacement, branch, entry copying, second session_start or early file.
+      const stamp = header.timestamp.replace(/[:.]/g, '-');
+      Object.assign(manager, { customSessionDir: directory, sessionDir: directory,
+        sessionFile: join(directory, `${stamp}_${header.id}.jsonl`), persist: true });
+      markNewSession(manager);
+      for (const reset of restore.splice(0)) reset();
+      live = true;
+      promptOptions.preflightResult?.('handled');
+      return;
+    }
+    // Pi only dispatches slash commands with expansion enabled and a literal
+    // space separator. A slash-shaped sendUserMessage is otherwise a prompt.
+    const name = text.startsWith('/') && promptOptions?.expandPromptTemplates !== false ? text.slice(1).split(' ', 1)[0] : undefined;
+    if (!name || !this.extensionRunner.getCommand(name)) throw new Error('Only registered extension commands can run without a conversation.');
     return prompt.call(this, text, promptOptions);
   };
   // Commands can manage configuration and credentials. They cannot create a
@@ -485,7 +547,21 @@ export async function runPiCommandCli(args: string[], options: MainOptions = {})
     }
   }
   try { await runPiCli(args, options); }
-  finally { AgentSession.prototype.prompt = prompt; for (const reset of restore) reset(); }
+  finally {
+    AgentSession.prototype.prompt = prompt;
+    for (const reset of restore) reset();
+  }
+}
+
+export async function loadPlannerFactory(path: string) {
+  // Use the same Pi virtual modules even when the embedded Planner is
+  // materialized in the Run directory outside the installation tree.
+  const [{ createJiti }, { VIRTUAL_MODULES }] = await Promise.all([
+    import('../pi/packages/coding-agent/src/core/extensions/jiti-loader.ts'),
+    import('../pi/packages/coding-agent/src/core/extensions/virtual-modules.ts'),
+  ]);
+  return createJiti(import.meta.url, { moduleCache: false, virtualModules: VIRTUAL_MODULES, tsconfigPaths: true })
+    .import<import('../pi/packages/coding-agent/src/index.ts').ExtensionFactory>(path, { default: true });
 }
 
 export const PI_N_SESSION_FORMAT = 1;

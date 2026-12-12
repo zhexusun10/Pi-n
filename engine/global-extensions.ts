@@ -228,7 +228,9 @@ export async function executionResources(args: string[], directory: string, role
   const discoverSkills = !args.includes('--no-skills') && !args.includes('-ns');
   const simpleTimeoutAllowed = role === 'planner' || role === 'node' || role === 'merger';
   const simpleTimeoutEnabled = simpleTimeoutAllowed && discoverExtensions && (getOverride(state, simpleTimeoutId) ?? bundledDefault(simpleTimeoutId));
-  const bashTimeoutBridge = simpleTimeoutEnabled ? createBashTimeoutBridge() : undefined;
+  // A home Planner installs the workspace bash tool only at Run admission.
+  // Keep its timeout settings on the bridge even before that host exists.
+  const bashTimeoutBridge = simpleTimeoutEnabled ? createBashTimeoutBridge(role === 'planner') : undefined;
   const extensionFactories: InlineExtension[] = [{
     name: workspacePolicyName,
     factory: bashTimeoutBridge ? createWorkspacePolicy(bashTimeoutBridge) : workspacePolicy,

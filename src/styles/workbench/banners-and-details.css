@@ -107,9 +107,13 @@
 .floating-error-content {
   flex: 1;
   min-width: 0;
+  /* Use the full icon row rather than scrolling a tight single-line box. */
+  align-self: stretch;
+  align-content: safe center;
   max-height: 140px;
+  overflow-x: hidden;
   overflow-y: auto;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 

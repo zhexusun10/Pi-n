@@ -26,6 +26,8 @@ use std::{
 };
 
 pub mod composer;
+#[cfg(not(feature = "fixture"))]
+pub(crate) mod home;
 mod context_stats;
 mod file_evidence;
 pub(crate) mod feedback_input;
@@ -1021,44 +1023,10 @@ fn run_pi_with_timeout(
             }
         }
         drop(gate); // This host remains registered to the session across both owners.
-        return run_resumed(host, &request, on_output, timeout, launch_started);
+        return run_resumed(host, &request, on_output, timeout, launch_started, false);
     }
     // Production always runs the pinned, Pi^n-owned entrypoint. Persisted
     // legacy command fields cannot select a different engine implementation.
-    #[cfg(not(feature = "fixture"))]
-    let planner_workspaces = if request.role == PiRole::Planner {
-        let targets = request
-            .environment
-            .iter()
-            .find(|(key, _)| *key == "PI_N_PLANNER_WORKSPACES")
-            .map(|(_, value)| serde_json::from_str::<serde_json::Value>(value))
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        targets
-            .as_ref()
-            .and_then(|value| {
-                if value
-                    .get("__piNWorkspaceCatalog")
-                    .and_then(serde_json::Value::as_u64)
-                    == Some(1)
-                {
-                    value.get("targets").and_then(serde_json::Value::as_object)
-                } else {
-                    value.as_object()
-                }
-            })
-            .into_iter()
-            .flat_map(|targets| targets.values())
-            .filter_map(|target| {
-                target
-                    .get("workspace")
-                    .and_then(serde_json::Value::as_str)
-                    .map(PathBuf::from)
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
     #[cfg(not(feature = "fixture"))]
     let data_root = crate::workspace::data_root();
     #[cfg(all(not(feature = "fixture"), any(target_os = "macos", target_os = "linux")))]
@@ -1111,7 +1079,6 @@ fn run_pi_with_timeout(
         request.cwd,
         &data_root,
         request.session_dir,
-        &planner_workspaces,
         &read_only_data,
     )?;
     // Process substitution is exclusively a test capability.
@@ -1418,6 +1385,13 @@ fn run_pi_with_timeout(
     process_control::configure_command(&mut command);
     let started = Instant::now();
     let launch_resource_generation = current_resource_generation();
+    #[cfg(not(feature = "fixture"))]
+    if !resuming_existing_session {
+        if let Some(host) = home::claim(&request, &command)? {
+            drop(gate);
+            return run_resumed(host, &request, on_output, timeout, launch_started, true);
+        }
+    }
     #[cfg(not(feature = "fixture"))]
     let warm_node = (request.role == PiRole::NodeAgent
         && request.extension.is_none()
@@ -1799,8 +1773,6 @@ struct TurnOutcome {
     stderr_lines: Vec<String>,
     raw_stdout_lines: Vec<String>,
     first_output_ms: Option<u128>,
-    #[cfg(not(feature = "fixture"))]
-    visited_private_workspace: bool,
 }
 
 fn source_write_tracker(request: &PiRequest<'_>) -> Option<source_write_gate::SourceWriteTracker> {
@@ -1847,8 +1819,6 @@ fn run_turn(
     let mut timed_out = false;
     let mut agent_ended = None::<Instant>;
     let mut first_output_ms = None;
-    #[cfg(not(feature = "fixture"))]
-    let mut visited_private_workspace = false;
     let mut file_evidence = (rpc_agent && is_source_native_agent(request))
         .then(|| file_evidence::EvidenceBridge::new(request.cwd.to_owned()));
     let mut tool_output = tool_output::ToolOutputProjection::default();
@@ -2118,21 +2088,6 @@ fn run_turn(
                                 }
                             }
                         }
-                        #[cfg(not(feature = "fixture"))]
-                        "tool_execution_end"
-                            if request.role == PiRole::Planner
-                                && event["toolName"] == "switch_workspace"
-                                && event["isError"] != true
-                                && event["result"]["isError"] != true =>
-                        {
-                            let actual = event["result"]["details"]
-                                .get("actualId")
-                                .or_else(|| event["result"]["details"].get("requestedId"))
-                                .and_then(Value::as_str);
-                            if actual != Some("source") {
-                                visited_private_workspace = true;
-                            }
-                        }
                         "error" => {
                             let msg = event["error"]["message"]
                                 .as_str()
@@ -2210,8 +2165,6 @@ fn run_turn(
         stderr_lines,
         raw_stdout_lines,
         first_output_ms,
-        #[cfg(not(feature = "fixture"))]
-        visited_private_workspace,
     })
 }
 
@@ -2426,12 +2379,7 @@ fn finish_turn(
         );
     }
     #[cfg(not(feature = "fixture"))]
-    if retain_source_planner_services(
-        request,
-        &process_tree,
-        settled_response,
-        source_role && !outcome.visited_private_workspace,
-    ) {
+    if retain_source_planner_services(request, &process_tree, settled_response, source_role) {
         eprintln!("[Pi^n] Retaining source Planner background processes");
     }
     Ok(outcome.final_text)
@@ -2458,7 +2406,11 @@ fn begin_resumed_turn(
     host: &mut ParkedSerial,
     request: &PiRequest<'_>,
 ) -> Result<(NodeRpcGuard, String), String> {
-    let id = node_rpc_id(request)?;
+    let planner_run = (request.role == PiRole::Planner).then(|| host.run_id.clone());
+    let id = match &planner_run {
+        Some(run) => format!("planner:{run}"),
+        None => node_rpc_id(request)?,
+    };
     *host.channels.rpc_ui.lock().map_err(|e| e.to_string())? = composer::CommandUi::default();
     let pending = host
         .channels
@@ -2482,7 +2434,7 @@ fn begin_resumed_turn(
                 instance: uuid::Uuid::new_v4().to_string(),
                 ui: host.channels.rpc_ui.clone(),
                 revision_run_id: None,
-                run_id: None,
+                run_id: planner_run,
             },
         );
     // Construct the guard immediately so a failed `sender.send()` cannot leak
@@ -2502,7 +2454,7 @@ fn begin_resumed_turn(
     Ok((rpc_guard, initial_rpc_id))
 }
 
-/// Reuse a parked Serial shell for a new turn of the same conversation.
+/// Reuse a parked Serial shell or a just-promoted home session.
 #[cfg(not(feature = "fixture"))]
 fn run_resumed(
     mut host: ParkedSerial,
@@ -2510,8 +2462,11 @@ fn run_resumed(
     mut on_output: impl FnMut(String),
     timeout: Option<Duration>,
     launch_started: Instant,
+    from_home: bool,
 ) -> Result<String, String> {
-    invalidate_warm_node();
+    if request.role == PiRole::NodeAgent {
+        invalidate_warm_node();
+    }
     let owner = match process_control::current_owner() {
         Some(owner) => owner,
         None => {
@@ -2539,17 +2494,23 @@ fn run_resumed(
             return Err(error);
         }
     };
-    on_output(format!(
-        "{}\n",
-        serde_json::json!({"type":"pi_n_session_resumed", "pid":host.child.id(), "sessionId":request.session_id, "cwd":request.cwd, "launchPreparationMs":launch_started.elapsed().as_millis(), "timestamp":crate::model::now()})
-    ));
+    let mut event = serde_json::json!({
+        "type": if from_home { "pi_n_process_started" } else { "pi_n_session_resumed" },
+        "pid": host.child.id(), "sessionId":request.session_id, "cwd":request.cwd,
+        "launchPreparationMs":launch_started.elapsed().as_millis(), "timestamp":crate::model::now()
+    });
+    if from_home {
+        event["prewarmed"] = true.into();
+        event["prewarmStage"] = "home".into();
+    }
+    on_output(format!("{event}\n"));
     let started = Instant::now();
     let mut rpc_guard = Some(rpc_guard);
     let outcome = match run_turn(
         request,
         true,
         true,
-        true,
+        !from_home,
         &initial_rpc_id,
         timeout,
         started,

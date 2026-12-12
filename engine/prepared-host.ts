@@ -9,13 +9,16 @@ const roles = new Set(['planner', 'node']);
 const bindingEnvironment = new Set([
   'PI_N_MODE', 'PI_N_AGENT_KIND', 'PI_N_EXECUTION_KIND', 'PI_N_ISOLATE_PARALLEL_NODES', 'PI_N_SOURCE_ALIAS', 'PI_N_SOURCE_CASE_INSENSITIVE',
   'PI_N_WORKSPACE_ROOT', 'PI_N_ORIGINAL_ROOT', 'PI_N_GRAPH_PATH', 'PI_N_UNREMOVABLE_NODES',
-  'PI_N_PLANNER_RUN_ID', 'PI_N_ACTIVE_RUN_ID', 'PI_N_PLANNER_FOLLOWUP', 'PI_N_PLANNER_WORKSPACES', 'PI_N_PLANNER_WORKSPACES_FILE', 'PI_N_PLANNER_WRITE_TOOLS', 'PI_N_PLANNER_RPC_URL', 'PI_N_PLANNER_RPC_TOKEN', 'PI_N_NODE_EXECUTION_ID',
+  'PI_N_PLANNER_RUN_ID', 'PI_N_ACTIVE_RUN_ID', 'PI_N_PLANNER_WRITE_TOOLS', 'PI_N_PLANNER_RPC_URL', 'PI_N_PLANNER_RPC_TOKEN', 'PI_N_NODE_EXECUTION_ID',
   'PI_N_COMPILER_PATH', 'PI_CODING_AGENT_DIR', 'PI_N_TRUSTED_GIT', 'PI_N_BASELINE_CONTEXT', 'PI_N_VERIFIED_BASELINE', 'PI_N_LAUNCH_BINDING', 'PI_N_UPSTREAM_PI_MODELS',
   'PI_N_ENVIRONMENT_DATA', 'PI_N_CONTINUE_INTERRUPTED', 'PI_N_FEEDBACK_SOURCE', 'PI_N_FEEDBACK_ENABLED', 'PI_N_PREVIOUS_AGENT_ENVIRONMENT_HINTS', 'PYTHONDONTWRITEBYTECODE',
   'TMPDIR', 'TMP', 'TEMP', 'XDG_RUNTIME_DIR',
 ]);
-const clearedEnvironment = new Set([
+const parentSessionEnvironment = [
   'PI_MODEL', 'PI_THINKING', 'PI_PROVIDER', 'PI_REASONING_LEVEL', 'PI_SESSION_ID', 'PI_SESSION_FILE', 'PI_N_NODE_NAME',
+];
+const clearedEnvironment = new Set([
+  ...parentSessionEnvironment,
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_COUNT',
   'GIT_CONFIG_PARAMETERS', 'GIT_CEILING_DIRECTORIES', 'PI_N_LAUNCH_BINDING', 'PI_N_SOURCE_CASE_INSENSITIVE',
@@ -105,12 +108,32 @@ function validateBinding(value: any, role: string, cwd: string): asserts value i
   }
 }
 
+export function applySourceBinding(binding: unknown, role: string, cwd: string): string[] {
+  validateBinding(binding, role, cwd);
+  for (const [key, entry] of Object.entries(binding.environment)) {
+    if (entry === null) delete process.env[key]; else process.env[key] = entry;
+  }
+  applyDisabledProviders(process.env);
+  process.chdir(binding.cwd);
+  process.argv = [process.argv[0], process.argv[1], ...binding.args];
+  return binding.args;
+}
+
+// Do not inherit an outer Run's identity into a new source process.
+export function clearRunBinding() {
+  for (const key of [
+    ...parentSessionEnvironment, 'PI_N_AGENT_KIND', 'PI_N_GRAPH_PATH', 'PI_N_UNREMOVABLE_NODES', 'PI_N_PLANNER_RUN_ID',
+    'PI_N_ACTIVE_RUN_ID',
+    'PI_N_PLANNER_WRITE_TOOLS', 'PI_N_PLANNER_RPC_URL', 'PI_N_PLANNER_RPC_TOKEN', 'PI_N_NODE_EXECUTION_ID',
+    'PI_N_COMPILER_PATH', 'PI_N_ENVIRONMENT_DATA', 'PI_N_CONTINUE_INTERRUPTED', 'PI_N_FEEDBACK_SOURCE',
+    'PI_N_FEEDBACK_ENABLED', 'PI_N_PREVIOUS_AGENT_ENVIRONMENT_HINTS', 'PI_N_ISOLATE_PARALLEL_NODES', 'PI_N_LAUNCH_BINDING',
+  ]) delete process.env[key];
+}
+
 export async function bindPreparedHost(role: string): Promise<string[] | null> {
   if (!roles.has(role)) throw new Error('Unsupported prepared role');
   const cwd = process.cwd();
-  // Do not inherit an outer Run's identity. Factories are only loaded after bind.
-  for (const key of ['PI_N_AGENT_KIND', 'PI_N_GRAPH_PATH', 'PI_N_UNREMOVABLE_NODES', 'PI_N_PLANNER_RUN_ID', 'PI_N_ACTIVE_RUN_ID', 'PI_N_PLANNER_FOLLOWUP', 'PI_N_PLANNER_WORKSPACES', 'PI_N_PLANNER_WORKSPACES_FILE', 'PI_N_PLANNER_WRITE_TOOLS', 'PI_N_PLANNER_RPC_URL', 'PI_N_PLANNER_RPC_TOKEN', 'PI_N_NODE_EXECUTION_ID', 'PI_N_NODE_NAME', 'PI_N_COMPILER_PATH', 'PI_N_ENVIRONMENT_DATA', 'PI_N_CONTINUE_INTERRUPTED', 'PI_N_FEEDBACK_SOURCE', 'PI_N_FEEDBACK_ENABLED', 'PI_N_PREVIOUS_AGENT_ENVIRONMENT_HINTS']) delete process.env[key];
-  delete process.env.PI_N_ISOLATE_PARALLEL_NODES;
+  clearRunBinding();
   await preparePiCli();
   flushRuntimeCompileCache();
   const first = await controlLine();
@@ -124,14 +147,8 @@ export async function bindPreparedHost(role: string): Promise<string[] | null> {
   const line = await controlLine();
   if (line === null) return null;
   const binding = JSON.parse(line);
-  try { validateBinding(binding, role, cwd); }
+  try { applySourceBinding(binding, role, cwd); }
   catch (error) { await respond(binding, false, String(error)); throw error; }
-  for (const [key, entry] of Object.entries(binding.environment)) {
-    if (entry === null) delete process.env[key]; else process.env[key] = entry;
-  }
-  applyDisabledProviders(process.env);
-  process.chdir(binding.cwd);
-  process.argv = [process.argv[0], process.argv[1], ...binding.args];
   await respond(binding, true);
   // One binding only. No control reader remains; execution-cli now builds the
   // exact ordinary Pi session and Rust must verify get_state before prompting.

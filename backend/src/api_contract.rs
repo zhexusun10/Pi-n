@@ -8,6 +8,7 @@ use ts_rs::TS;
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
     RunNotFound,
+    RunLookupBusy,
     NotFound,
     Conflict,
     InvalidRequest,
@@ -170,8 +171,9 @@ pub struct OperationResponse {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum OperationState {
+    NotDispatched,
     Pending,
     Completed,
     Unknown,

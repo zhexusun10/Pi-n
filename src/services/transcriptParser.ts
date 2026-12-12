@@ -14,6 +14,7 @@ import {
 import { toolOutputPreview, truncateToolArgs } from "./toolOutput";
 import { findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
+import { settleInterruptedItems } from "./transcriptSettle";
 
 function imageContent(content: unknown): ImageAttachment[] | undefined {
   if (!Array.isArray(content)) return undefined;
@@ -83,6 +84,18 @@ export function parseTranscriptChunkLines(
   const rowId = (type: string) => `${type}_${state.source}_${lineOffset}_${localId++}`;
   let noticeTracker: NoticeTrackerState = (state.noticeTracker ??= {});
 
+  // An interrupt-and-send can start another turn in the *same* process
+  // without a tool_execution_end. Only settle rows parsed up to this boundary,
+  // never a later live card in a retained tail.
+  const settleTurn = () => {
+    currentItems = settleInterruptedItems(currentItems);
+    if (tailItems) {
+      for (const item of currentItems) if (item.status === "interrupted" && item.toolCallId) pendingTools.delete(item.toolCallId);
+    } else pendingTools.clear();
+    state.inTagThinking = false;
+    state.assistantStartIndex = currentItems.length;
+  };
+
   const appendNotices = (notices: ReturnType<typeof collectAssistantMessageNotices>, ts?: unknown) => {
     if (!notices.length) return;
     const parsedTs = typeof ts === "number" && Number.isFinite(ts) && ts > 0
@@ -148,7 +161,7 @@ export function parseTranscriptChunkLines(
           args: hasArgs ? args : existingInTail.args,
           argsTruncated: existingInTail.argsTruncated || argsTruncated || undefined,
           toolPhase: laterToolPhase(existingInTail.toolPhase, phase),
-          status: existingInTail.result !== undefined ? existingInTail.status : status,
+          status: existingInTail.result !== undefined || existingInTail.status === "interrupted" ? existingInTail.status : status,
           ...(state.source ? { source: state.source } : {}),
           ...(options.executionId ? { executionId: options.executionId } : {}),
           ...(rawArgsRange ? { rawArgsRange } : {}),
@@ -177,7 +190,7 @@ export function parseTranscriptChunkLines(
           toolCallId: toolCallId || existing.toolCallId, toolContentIndex: contentIndex ?? existing.toolContentIndex,
           toolPhase: nextPhase, args: hasArgs ? args : existing.args,
           argsTruncated: existing.argsTruncated || argsTruncated || undefined,
-          status: existing.result !== undefined ? existing.status : status,
+          status: existing.result !== undefined || existing.status === "interrupted" ? existing.status : status,
           ...(state.source ? { source: state.source } : {}),
           ...(options.executionId ? { executionId: options.executionId } : {}),
           ...(rawArgsRange ? { rawArgsRange } : {}),
@@ -276,6 +289,7 @@ export function parseTranscriptChunkLines(
   const pushSessionMessage = (message: any, entryId?: string, explicitOffset?: number, envelopeRawRange?: [number, number], isLeadingFragment = false) => {
     if (!message || typeof message !== "object") return;
     if (message.role === "user") {
+      settleTurn();
       if (!options.showUserTurns) return;
       if (options.skipLeadingUserTurn && !state.seenFirstUser && !isLeadingFragment && currentItems.length === 0) {
         state.seenFirstUser = true;
@@ -334,6 +348,7 @@ export function parseTranscriptChunkLines(
     });
     retireFinalResponseCopy(message.content.filter((part: any) => part?.type === "text")
       .map((part: any) => part.text || "").join(""));
+    if (message.stopReason === "aborted" || message.stopReason === "error") settleTurn();
     appendNotices(collectAssistantMessageNotices(noticeTracker, message), message.timestamp);
   };
 
@@ -372,7 +387,9 @@ export function parseTranscriptChunkLines(
       state.inFinalResponse = false;
       state.finalResponseSuppressed = false;
 
-      if (options.showUserTurns && (event.type === "message_start" || event.type === "message_end") && event.message?.role === "user") {
+      if ((event.type === "message_start" || event.type === "message_end") && event.message?.role === "user") {
+        settleTurn();
+        if (!options.showUserTurns) continue;
         const messageId = event.message.id;
         const piNRequestId = typeof event.piNRequestId === "string" && event.piNRequestId
           ? event.piNRequestId
@@ -585,11 +602,10 @@ export function parseTranscriptChunkLines(
       if (event.type === "tool_execution_start") {
         currentItems = closeThinkingItems(currentItems);
         state.inTagThinking = false;
-        const toolItem = addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing", {
+        addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing", {
           rawArgsRange: parseRawRange(event.piNRawRange),
           argsOmitted: Boolean(event.piNBodyOmitted),
         });
-        if (event.toolCallId) pendingTools.set(event.toolCallId, toolItem);
         continue;
       }
 
@@ -615,6 +631,11 @@ export function parseTranscriptChunkLines(
 
         const message = event.message;
         const rawRange = parseRawRange(event.piNRawRange);
+        // A toolResult can be the only surviving terminal record. Prefer an
+        // actual execution_end when present; its result may carry more detail.
+        if (message?.role === "toolResult" && pendingTools.has(message.toolCallId)) {
+          pushSessionMessage(message, undefined, undefined, rawRange);
+        }
         if (message?.role === "assistant" &&
             (message.stopReason === "error" || message.stopReason === "aborted") && message.errorMessage) {
           currentItems.push({
@@ -673,6 +694,7 @@ export function parseTranscriptChunkLines(
           });
         }
         if (message?.role === "assistant") {
+          if (message.stopReason === "aborted" || message.stopReason === "error") settleTurn();
           appendNotices(collectAssistantMessageNotices(noticeTracker, message), message.timestamp ?? event.timestamp);
           state.assistantStartIndex = currentItems.length;
         }
@@ -725,20 +747,9 @@ export function parseTranscriptChunkLines(
         continue;
       }
 
-      // Pi^n process lifecycle - kept in workspace details, not in chat transcript
-      if (event.type === "pi_n_process_started" || event.type === "pi_n_process_exited") {
-        if (event.type === "pi_n_process_exited") {
-          // A dead process cannot still be compacting.
-          state.compacting = false;
-          currentItems = closeThinkingItems(currentItems);
-          for (const toolCallId of pendingTools.keys()) {
-            const index = currentItems.findIndex(item => item.type === "tool_call" && item.toolCallId === toolCallId);
-            // A clean process exit is not a tool result. A generated or
-            // executing call with no result was interrupted, not completed.
-            if (index >= 0) currentItems[index] = { ...currentItems[index], status: "interrupted" };
-          }
-          pendingTools.clear();
-        }
+      if (event.type === "agent_end" || event.type === "agent_settled" || event.type === "pi_n_process_exited") {
+        if (event.type === "pi_n_process_exited") state.compacting = false;
+        settleTurn();
         continue;
       }
     } catch {

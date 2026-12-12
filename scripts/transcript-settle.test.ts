@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { VirtualizedTranscript } from "../src/components/VirtualizedTranscript.tsx";
 import { settleInterruptedItems } from "../src/services/transcriptSettle.ts";
+import { applyPlannerToolExecutionStart, applyPlannerUserMessageStart, initialPlannerStream } from "../src/services/plannerStream.ts";
 import type { TranscriptItem } from "../src/types.ts";
 
 const line = (event: unknown) => JSON.stringify(event) + "\n";
@@ -47,6 +48,32 @@ test("a live transcript keeps the executing spinner for unterminated tool calls"
   const html = render(interruptedTool, false);
   assert.match(html, /tool-status running/);
   assert.doesNotMatch(html, /tool-status interrupted/);
+});
+
+test("a follow-up in the same live execution settles only the preceding unfinished calls", () => {
+  const followUp = { role: "user", content: "change direction" };
+  const next = { type: "tool_execution_start", toolCallId: "new", toolName: "read" };
+  for (const boundary of [{ type: "message_start", message: followUp }, { type: "message", message: followUp },
+    { type: "message_end", message: { role: "assistant", stopReason: "aborted", content: [] } }, { type: "agent_settled" }]) {
+    const html = render([
+      ...interruptedTool,
+      { type: "tool_execution_start", toolCallId: "done", toolName: "read" },
+      { type: "message_end", message: { role: "toolResult", toolCallId: "done", toolName: "read", content: [] } },
+      boundary, start(), next,
+    ], false);
+    assert.equal((html.match(/tool-status interrupted/g) || []).length, 1);
+    assert.equal((html.match(/tool-status success/g) || []).length, 1);
+    assert.equal((html.match(/tool-status running/g) || []).length, 1);
+    assert.match(html, /tool-call-card terminal interrupted/);
+  }
+});
+
+test("a follow-up in the live Planner cannot leave the previous tool spinning", () => {
+  const running = applyPlannerToolExecutionStart(initialPlannerStream, { toolCallId: "old", toolName: "bash" });
+  const followUp = applyPlannerUserMessageStart(running, "change direction", "steer-1");
+  const next = applyPlannerToolExecutionStart(followUp, { toolCallId: "new", toolName: "read" });
+  assert.deepEqual(next.tools.map(tool => [tool.toolCallId, tool.status]), [["old", "interrupted"], ["new", "running"]]);
+  assert.equal(running.items[0].status, "running");
 });
 
 test("completed tool calls keep their result state in a settled transcript", () => {

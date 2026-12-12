@@ -760,10 +760,10 @@ test('refreshed catalog exposes reviewed API changes and does not resurrect reti
   assert.equal(runtime.getModel('opencode-go', 'minimax-m3.1-flash')?.api, 'openai-completions');
   assert.equal(runtime.getModel('openai', 'gpt-6.1-terra')?.api, 'openai-responses');
   assert.equal(runtime.getModel('xai', 'grok-4.7')?.api, 'openai-responses');
-  // Pi 1.6.0 requires reasoning on GPT-6.2. Codex retains minimal as an
+  // Pi 1.6.0 and 1.10.0 require reasoning on GPT-6.2 and GPT-6.3 Astra. Codex retains minimal as an
   // alias for low; the direct OpenAI and Azure APIs reject it altogether.
   for (const provider of ['openai', 'azure', 'openai-codex']) {
-    for (const id of ['gpt-6.2-sol', 'gpt-6.2-astra']) {
+    for (const id of ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra']) {
       const model = runtime.getModel(provider, id);
       assert.ok(model, `${provider}/${id}`);
       const capabilities = getModelThinkingCapabilities(model);
@@ -900,6 +900,40 @@ test('queued message actions select by identity and interrupt before starting th
     restore();
     AgentSession.prototype.prompt = original;
   }
+});
+
+test('an interrupted tool turn cannot drain the next steer ahead of the selected queued message', { timeout: 15_000 }, async () => {
+  const { createHarness, getUserTexts } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
+  const { obj } = await import('../pi/packages/schema/src/index.ts');
+  const entered = Promise.withResolvers<void>();
+  const restore = installQueueIdentity();
+  const harness = await createHarness({ initialActiveToolNames: ['wait_tool'], tools: [{
+    name: 'wait_tool', label: 'Wait', description: 'Wait until interrupted', parameters: obj({}),
+    async execute(_id, _args, signal) {
+      entered.resolve();
+      await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }));
+      return { content: [{ type: 'text', text: 'interrupted' }], details: {} };
+    },
+  }] });
+  try {
+    harness.setResponses([fauxAssistantMessage([fauxToolCall('wait_tool', {})], { stopReason: 'toolUse' }),
+      ...Array.from({ length: 3 }, () => fauxAssistantMessage('done'))]);
+    const { session } = harness;
+    const original = session.prompt('initial');
+    await Promise.race([entered.promise, original.then(() => assert.fail('tool did not start'))]);
+    const ids = [1, 2].map(n => `12345678-1234-4123-8123-123456789ab${n}`);
+    for (const [index, id] of ids.entries()) await session.prompt(`queued ${index}\n\n<pi-n-node-steer-id>${id}</pi-n-node-steer-id>`,
+      { source: 'rpc', streamingBehavior: 'steer' });
+    await session.prompt(`send ${ids[0]}`, { source: 'rpc', streamingBehavior: 'pi-n-queue-action' as any });
+    await original;
+    assert.deepEqual(getUserTexts(harness), ['initial', 'queued 0', 'queued 1']);
+    assert.equal(harness.eventsOfType('tool_execution_end').length, 1);
+    const aborted = harness.events.findIndex(event => event.type === 'agent_settled' && event.aborted);
+    assert.ok(aborted >= 0);
+    assert.deepEqual(harness.events.slice(aborted + 1).filter(event => event.type === 'message_start' && event.message.role === 'user')
+      .map(event => (event as any).piNRequestId), ids);
+  } finally { harness.cleanup(); restore(); }
 });
 
 test('installQueueIdentity tags emitted message_start/message_end with piNRequestId even when text is rewritten', async () => {

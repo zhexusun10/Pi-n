@@ -90,7 +90,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
                 .finish(&job.execution, Ok((head, "done".into())))
                 .unwrap();
         }
-        // Explicitly pin Planner into a private node workspace before the failed turn.
+        // A previous selection must not affect the new turn.
         let pinned = runtime.state.executions.last().unwrap().clone();
         runtime
             .emit(EventKind::PlannerWorkspaceSelected {
@@ -119,10 +119,24 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
     .unwrap_err()
     .1
     .unwrap();
-    let private = PathBuf::from(failed.worktree.as_ref().unwrap());
-    assert!(!crate::path_identity::same_path(&private, &repository));
+    assert!(crate::path_identity::same_path(
+        std::path::Path::new(failed.worktree.as_ref().unwrap()),
+        &repository,
+    ));
+    let private;
     {
         let mut runtime = current.runtime.lock().unwrap();
+        // Simulate a failed turn recorded by a version that could enter a slot.
+        let pinned = runtime.state.executions.last().unwrap().clone();
+        private = PathBuf::from(&pinned.worktree);
+        runtime.emit(EventKind::PlannerTurnAborted {
+            planning: PlanningSummary {
+                worktree: Some(pinned.worktree),
+                workspace_execution_id: Some(pinned.id),
+                workspace_explicit: true,
+                ..failed.as_ref().clone()
+            },
+        }).unwrap();
         assert!(runtime.jobs().unwrap().is_empty());
         let publication = runtime.state.publication.clone().unwrap();
         let head = crate::graph_merge::merge_graph_scoped(
@@ -181,7 +195,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
 }
 
 #[test]
-fn planner_continuation_shares_active_source_and_private_workspaces() {
+fn planner_continuation_stays_in_source_during_shared_and_private_batches() {
     for (mode, drain_at) in [
         ("source", "never"),
         ("source", "during-turn"),
@@ -304,106 +318,18 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
         .1
         .unwrap();
         let workspace = PathBuf::from(failed.worktree.as_ref().unwrap());
-        assert_eq!(
-            crate::path_identity::same_path(&workspace, &repository),
-            mode == "source"
-        );
-        assert!(current.runtime.lock().unwrap().path_is_running(&workspace));
-        let retry = || {
-            plan_goal_internal_with_options(
-                "revise".into(),
-                config.clone(),
-                Some("graph"),
-                None,
-                Some(run_id.clone()),
-                &current,
-                false,
-                Some(&failed.planning_id),
-                |_| {},
-                |_| {},
-                |_| {},
-            )
-        };
-        let expected_owner = if mode != "source" {
-            // A missing directory must still reject without replacing the turn.
-            let saved = workspace.with_extension("saved");
-            fs::rename(&workspace, &saved).unwrap();
-            let before = current.runtime.lock().unwrap().state.events.len();
-            assert!(retry().unwrap_err().0.contains("workspace is missing"));
-            fs::rename(&saved, &workspace).unwrap();
-            assert_eq!(current.runtime.lock().unwrap().state.events.len(), before);
-
-            // Reproduce restart/retry reusing the same physical directory. The
-            // old Prepared event must not authorize its still-preparing successor.
-            let successor = {
-                let mut runtime = current.runtime.lock().unwrap();
-                let previous = runtime
-                    .state
-                    .executions
-                    .iter()
-                    .find(|execution| Some(&execution.id) == failed.workspace_execution_id.as_ref())
-                    .unwrap()
-                    .clone();
-                runtime
-                    .finish(&previous, Err("worker interrupted".into()))
-                    .unwrap();
-                let successor = Execution {
-                    id: Uuid::new_v4().to_string(),
-                    attempt: previous.attempt + 1,
-                    status: "running".into(),
-                    completed_at: None,
-                    ..previous
-                };
-                runtime
-                    .emit(EventKind::Started {
-                        execution: successor.clone(),
-                        message_sequences: Some(vec![]),
-                        fresh_restart: false,
-                    })
-                    .unwrap();
-                successor
-            };
-            let before = current.runtime.lock().unwrap().state.events.len();
-            let error = retry().unwrap_err();
-            assert!(
-                error.0.contains("preparation has not completed"),
-                "{}",
-                error.0
-            );
-            assert!(
-                error.1.is_none(),
-                "reject before recording or launching a turn"
-            );
-            {
-                let mut runtime = current.runtime.lock().unwrap();
-                assert_eq!(runtime.state.events.len(), before);
-                assert_eq!(
-                    runtime.state.planning.as_ref().unwrap().planning_id,
-                    failed.planning_id
-                );
-                runtime
-                    .emit(EventKind::Prepared {
-                        execution_id: successor.id.clone(),
-                        head: successor.before.clone(),
-                    })
-                    .unwrap();
-            }
-            Some(successor.id)
-        } else {
-            None
-        };
+        assert!(crate::path_identity::same_path(&workspace, &repository));
+        assert_eq!(failed.workspace_execution_id, None);
+        assert_eq!(current.runtime.lock().unwrap().path_is_running(&workspace), mode == "source");
         let drain_workers = || {
             let mut runtime = current.runtime.lock().unwrap();
-            let mut workers: Vec<_> = runtime
+            let workers: Vec<_> = runtime
                 .state
                 .executions
                 .iter()
                 .filter(|execution| execution.status == "running")
                 .cloned()
                 .collect();
-            // The selected writer finishes first; an unrelated completion must
-            // not reclaim the cwd, before or during the continued Planner turn.
-            workers.sort_by_key(|execution| Some(&execution.id) != expected_owner.as_ref());
             for execution in workers {
                 let head = if mode == "source" {
                     String::new()
@@ -452,17 +378,19 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
         assert_eq!(result.run_id, run_id);
         assert_eq!(planning.status.as_deref(), Some("success"));
         assert_eq!(planning.worktree, failed.worktree);
-        assert_eq!(planning.workspace_execution_id, expected_owner);
+        assert_eq!(planning.workspace_execution_id, None);
         assert!(result.graph.nodes.iter().any(|node| node.id == "partial"));
         assert_eq!(
             fs::read_to_string(workspace.join("continued.txt")).unwrap(),
             "Planner shares the active workspace"
         );
-        if mode != "source" {
-            assert!(!repository.join("continued.txt").exists());
-        }
         let runtime = current.runtime.lock().unwrap();
-        assert_eq!(runtime.path_is_running(&workspace), drain_at == "never");
+        if mode != "source" {
+            assert!(runtime.state.executions.iter().all(|execution| {
+                !std::path::Path::new(&execution.worktree).join("continued.txt").exists()
+            }));
+        }
+        assert_eq!(runtime.path_is_running(&workspace), mode == "source" && drain_at == "never");
         assert!(
             !runtime.state.paused,
             "Planner continuation must not pause shared writers"
@@ -473,11 +401,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
             .iter()
             .filter(|event| matches!(&event.kind, EventKind::PlannerWorkspaceSnapshotted { .. }))
             .count();
-        assert_eq!(
-            captures,
-            usize::from(drain_at == "before-launch"),
-            "Planner captures late edits only after the selected writer has drained"
-        );
+        assert_eq!(captures, 0, "Planner never captures a private worker's files");
         let replay = runtime.store.load(&run_id).unwrap();
         assert_eq!(replay.planning, result.planning);
         assert_eq!(replay.graph, result.graph);

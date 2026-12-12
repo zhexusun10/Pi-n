@@ -93,9 +93,8 @@ pub(super) fn drive(service: Arc<Service>) {
                     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
                     // Only nodes that a pending feedback verdict could invalidate
                     // must drain. Independent branches may fill available slots.
-                    // Drain the selected writer before Planner borrows its worktree.
-                    // Dispatch new work only after the turn records its selected
-                    // workspace snapshot and graph.
+                    // Existing writers may finish during planning. New dispatch
+                    // and private batch delivery wait for the Planner turn to settle.
                     let mut jobs = Vec::new();
                     if halt.is_none() && !service.planning.load(Ordering::SeqCst) {
                         halt = runtime.collect_jobs(true, &[], &mut jobs).err();
@@ -462,6 +461,8 @@ pub(super) fn drive(service: Arc<Service>) {
             .unwrap_or(false);
         if resume {
             drive(service.clone());
+        } else {
+            ambient_hooks::internal::settled(&service, &run_id, false);
         }
     }) {
         eprintln!("Cannot start Run driver: {error}");

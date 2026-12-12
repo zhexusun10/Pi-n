@@ -67,16 +67,25 @@ fn planner_tool_snapshots_use_current_run_state_at_each_tool_start() {
     );
     assert!(write_planner_revision_context(&primary, "other-run", &graph_path, "third").is_err());
 
+    {
+        let mut runtime = primary.runtime.lock().unwrap();
+        runtime.state.nodes.get_mut("running").unwrap().head = Some("private".into());
+        runtime.state.nodes.get_mut("completed").unwrap().head = Some(String::new());
+    }
     candidate.nodes[0].task = "Updated task".into();
     fs::write(&graph_path, serde_json::to_vec(&candidate).unwrap()).unwrap();
     let read = write_planner_read_snapshot(&primary, owner, &graph_path, "read").unwrap();
     let data: serde_json::Value = serde_json::from_slice(&fs::read(read).unwrap()).unwrap();
     assert_eq!(data["nodeStatuses"], serde_json::json!({
         "completed": "waiting",
-        "running": "completed",
+        "running": "awaiting_integration",
         "rerun": "waiting",
         "blocked": "waiting",
     }));
+    primary.runtime.lock().unwrap().state.published_heads.push("private".into());
+    let read = write_planner_read_snapshot(&primary, owner, &graph_path, "after-delivery").unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(read).unwrap()).unwrap();
+    assert_eq!(data["nodeStatuses"]["running"], "completed");
 }
 
 #[test]
@@ -323,6 +332,7 @@ fn restart_discards_a_foreground_planner_preview_before_serving_the_committed_gr
         assert_eq!(live["graph"]["nodes"][0]["id"], "draft");
         assert_eq!(live["phase"], "planning");
     }
+    drop(child); // A restart releases the old writer, not just its cache pin.
     invalidate_service_cache(temp.path(), Some(&id));
     recover_plannings(&primary).unwrap();
     let restored = service_for_run(&primary, &id, false).unwrap();

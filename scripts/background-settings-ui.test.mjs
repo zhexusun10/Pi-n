@@ -67,7 +67,7 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
   const checkbox = name => harnessCard.getByRole("checkbox", { name, exact: true });
   const feedback = checkbox("Enable Feedback");
   const maxParallelInput = harnessCard.getByRole("spinbutton", { name: "Parallel agents", exact: true });
-  const maxFeedbackInput = harnessCard.getByRole("spinbutton", { name: "Feedback budget", exact: true });
+  const maxFeedbackInput = harnessCard.getByRole("spinbutton", { name: "Feedback rework budget", exact: true });
   try {
     await page.goto(origin, { waitUntil: "domcontentloaded" });
     await modes.filter({ hasText: "Compile" }).waitFor();
@@ -76,6 +76,7 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
     for (const label of defaultOnHarnessLabels) assert.equal(await checkbox(label).isChecked(), true, label);
     assert.equal(await uiCard.getByRole("checkbox", { name: "Hide Auto mode", exact: true }).count(), 0);
     assert.equal(await feedback.isChecked(), false, "Feedback is opt-in when absent from saved settings");
+    assert.equal(await harnessCard.getByText("Maximum number of automatic rework cycles Feedback can trigger per run (2–40, default 4).", { exact: true }).isVisible(), true);
     assert.equal(await maxFeedbackInput.isDisabled(), true);
     assert.equal(await maxParallelInput.inputValue(), "20", "legacy maxParallel=0 defaults to 20");
     assert.equal(await maxParallelInput.getAttribute("min"), "2");
@@ -320,16 +321,20 @@ test("home background saves only after acceptance, persists, and preserves the a
   }
 });
 
-test("Graph Running and sidebar logo keep their colors when display preferences change", { timeout: 30_000 }, async () => {
+test("Graph status labels and sidebar logo keep their colors when display preferences change", { timeout: 30_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
   const runningGraph = {
     ...conversation, planType: "graph", phase: "running", approved: true,
-    graph: { ...conversation.graph, nodes: [{ id: "task", task: "Run a task" }] },
-    nodes: { task: { status: "running", revision: 1, head: null, instruction: "", error: null } },
+    graph: { ...conversation.graph, nodes: [{ id: "task", task: "Run a task" }, { id: "done", task: "Finished task" }] },
+    nodes: {
+      task: { status: "running", revision: 1, head: null, instruction: "", error: null },
+      done: { status: "completed", revision: 1, head: null, instruction: "", error: null },
+    },
   };
   let graphBootstrap = { ...bootstrap, conversations: fixtureSummaries([runningGraph]) };
   try {
     await context.addInitScript(path => {
+      localStorage.setItem("pi_n_execution_overview_v1", "1");
       localStorage.setItem("pi_n_language_v1", "en");
       localStorage.setItem("pi_n_projects", JSON.stringify([{ id: path, path, name: "Background", lastOpened: 1 }]));
     }, repository);
@@ -349,12 +354,16 @@ test("Graph Running and sidebar logo keep their colors when display preferences 
     const page = await context.newPage();
     await page.goto(origin, { waitUntil: "domcontentloaded" });
     await page.locator(`[data-run-id="${runningGraph.runId}"]`).click();
-    const label = page.locator('.task-node[data-node-id="task"]').getByText("Running", { exact: true });
-    await label.waitFor();
-    const labelColor = () => label.evaluate(element => getComputedStyle(element).color);
+    const runningLabel = page.locator('.task-node[data-node-id="task"] .status.running');
+    const completedLabel = page.locator('.task-node[data-node-id="done"] .status.completed');
+    const assertStatusColors = async () => {
+      assert.equal(await runningLabel.evaluate(element => getComputedStyle(element).color), "rgb(49, 104, 223)");
+      assert.equal(await completedLabel.evaluate(element => getComputedStyle(element).color), "rgb(16, 185, 129)");
+      assert.equal(await page.locator(".chip-dot.completed").evaluate(element => getComputedStyle(element).backgroundColor), "rgb(16, 185, 129)");
+    };
     const logoFills = () => page.locator(".sidebar .brand svg path")
       .evaluateAll(elements => elements.map(element => getComputedStyle(element).fill));
-    assert.equal(await labelColor(), "rgb(37, 99, 235)");
+    await assertStatusColors();
     const palette = await logoFills();
     assert.equal(new Set(palette).size, 4);
 
@@ -366,7 +375,7 @@ test("Graph Running and sidebar logo keep their colors when display preferences 
       await page.locator(".settings-modal").waitFor({ state: "detached" });
       await page.waitForFunction(({ accent, background }) => document.documentElement.dataset.accentColor === accent &&
         localStorage.getItem("pi_n_landing_background_v1") === background, { accent, background });
-      assert.equal(await labelColor(), "rgb(37, 99, 235)");
+      await assertStatusColors();
       assert.deepEqual(await logoFills(), palette);
     }
   } finally {
@@ -1029,9 +1038,9 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       const pulse = document.querySelector(".run-dot.running-pulse");
       return ws && send && pill && pulse
         && getComputedStyle(ws).backgroundColor === previewBg
-        && getComputedStyle(send).backgroundColor === "rgb(37, 99, 235)"
-        && getComputedStyle(pill).backgroundColor === "rgb(37, 99, 235)"
-        && getComputedStyle(pulse).backgroundColor === "rgb(37, 99, 235)";
+        && getComputedStyle(send).backgroundColor === "rgb(49, 104, 223)"
+        && getComputedStyle(pill).backgroundColor === "rgb(49, 104, 223)"
+        && getComputedStyle(pulse).backgroundColor === "rgb(49, 104, 223)";
     }, bluePreview.bubbleBg);
     const blueStyles = await readHomeAccentStyles();
     assert.equal(blueStyles.attr, "blue");
@@ -1071,7 +1080,7 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     assert.equal(blueConv.bubbleBg, bluePreview.bubbleBg);
     assert.equal(blueConv.bubbleBorder, bluePreview.bubbleBorder);
     assert.equal(blueConv.chosenBg, bluePreview.bubbleBg);
-    assert.equal(blueConv.latestBg, "rgb(37, 99, 235)");
+    assert.equal(blueConv.latestBg, "rgb(49, 104, 223)");
     assert.equal(blueConv.runningToolBorder, "rgba(59, 130, 246, 0.42)");
     assert.equal(blueConv.runningToolShadow, "rgba(59, 130, 246, 0.09) 0px 0px 14px 0px, rgba(59, 130, 246, 0.11) 0px 1px 0px 0px inset");
     assert.equal(blueConv.runningStatusColor, "rgb(59, 130, 246)");

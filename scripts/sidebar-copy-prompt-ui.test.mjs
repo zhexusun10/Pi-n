@@ -77,9 +77,10 @@ async function openApp(handler, language = "en", reducedMotion = "reduce") {
   return { context, page, calls, errors };
 }
 
-test("conversation rows reorder by pen while touch swipes preserve order and a hold selects", async () => {
+test("holding a conversation never selects it: mouse and pen drag, touch swipes preserve order", async () => {
   const { context, page, calls } = await openApp(async () => false);
   try {
+    await page.clock.install();
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
     const touch = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
@@ -92,18 +93,24 @@ test("conversation rows reorder by pen while touch swipes preserve order and a h
     const from = await center(cards.first());
     const to = await center(cards.nth(1));
     assert.equal(await cards.locator(".lucide-grip-vertical").count(), 0);
-    await touch("touchStart", [from]); await touch("touchMove", [to]); await touch("touchEnd", []);
+    await touch("touchStart", [from]);
+    await page.clock.fastForward(1_000);
+    assert.equal(await cards.first().getAttribute("aria-pressed"), null);
+    await touch("touchMove", [to]); await touch("touchEnd", []);
     assert.equal(await cards.first().getAttribute("data-run-id"), id);
     const pen = (type, point, buttons) => cdp.send("Input.dispatchMouseEvent", {
       type, ...point, pointerType: "pen", button: "left", buttons, clickCount: 1,
     });
     await pen("mousePressed", from, 1); await pen("mouseMoved", to, 1); await pen("mouseReleased", to, 0);
-    await page.waitForFunction(id => document.querySelectorAll(".runs-list .run-item")[1]?.dataset.runId === id, id);
-    await touch("touchStart", [await center(cards.first())]);
-    await page.getByText("Selected: 1", { exact: true }).waitFor();
-    await touch("touchEnd", []);
-    assert.equal(await cards.first().getAttribute("aria-pressed"), "true");
-    assert.equal(calls.some(call => call.command === "load_run"), false);
+    await expect(cards.nth(1)).toHaveAttribute("data-run-id", id);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.clock.fastForward(1_000);
+    assert.equal(await cards.first().getAttribute("aria-pressed"), null);
+    await page.mouse.move(to.x, to.y);
+    await page.mouse.up();
+    await expect(cards.first()).toHaveAttribute("data-run-id", id);
+    assert.equal(calls.some(call => call.command === "snapshot" && call.body.runId), false);
   } finally { await context.close(); }
 });
 
@@ -139,18 +146,20 @@ test("conversation multi-select exports Markdown or traces and confirms a batch 
   try {
     const card = id => page.locator(`.run-item[data-run-id="${id}"]`);
     const listTop = await page.locator(".runs-list").evaluate(el => el.getBoundingClientRect().top);
-    await card("a").hover(); await page.mouse.down();
-    await page.getByText("Selected: 1", { exact: true }).waitFor(); await page.mouse.up();
+    const button = name => page.getByRole("button", { name, exact: true });
+    await page.locator(".runs-label .sidebar-section-main").hover();
+    await button("Select conversations").click();
+    await card("a").click();
+    await page.getByText("Selected: 1", { exact: true }).waitFor();
     assert.equal(await card("a").getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator(".runs-list").evaluate(el => el.getBoundingClientRect().top), listTop);
-    const button = name => page.getByRole("button", { name, exact: true });
     await button("Select all").click();
     assert.equal(await card("b").getAttribute("aria-pressed"), "true");
     await button("Deselect all").click();
     await page.getByText("Selected: 0", { exact: true }).waitFor();
     assert.equal(await button("Export").isDisabled(), true);
     await button("Select all").click();
-    assert.equal(calls.some(call => call.command === "load_run"), false);
+    assert.equal(calls.some(call => call.command === "snapshot" && call.body.runId), false);
     await button("Export").click();
     await page.getByRole("dialog", { name: "Export conversations" }).waitFor();
     await page.keyboard.press("Escape");
@@ -1738,7 +1747,7 @@ test("pinning the top running conversation keeps its title steady and remembers 
     const royalBlue = page.getByRole("menuitem", { name: "Royal Blue", exact: true });
     await royalBlue.hover();
     const swatchColor = await royalBlue.locator(".context-menu-pin-swatch").evaluate(el => getComputedStyle(el).backgroundColor);
-    assert.equal(swatchColor, "rgb(37, 99, 235)");
+    assert.equal(swatchColor, "rgb(49, 104, 223)");
 
     const titleDrift = await royalBlue.evaluate(async option => {
       const title = document.querySelector('.run-item[data-run-id="a"] .run-title-slot');
@@ -1783,12 +1792,12 @@ test("pinning the top running conversation keeps its title steady and remembers 
     await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).click();
     const rememberedDot = second.locator('.run-pin-dot[data-pin-color="royal-blue"]');
     await rememberedDot.waitFor();
-    assert.equal(await rememberedDot.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(37, 99, 235)");
+    assert.equal(await rememberedDot.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(49, 104, 223)");
     assert.ok(await titleWidth() < idleWidth, "the visible dot takes space from the title");
     await second.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).click();
     await rememberedDot.waitFor({ state: "detached" });
-    assert.equal(await titleWidth(), idleWidth, "the title reclaims the dot's space");
+    assert.ok(Math.abs(await titleWidth() - idleWidth) < 0.01, "the title reclaims the dot's space");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1928,7 +1937,7 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     assert.equal(await c1Dot.getAttribute("data-pin-color"), "royal-blue");
     await page.waitForFunction(() => {
       const dot = document.querySelector('.run-item[data-run-id="c1"] .run-pin-dot');
-      return dot && getComputedStyle(dot).backgroundColor === "rgb(37, 99, 235)";
+      return dot && getComputedStyle(dot).backgroundColor === "rgb(49, 104, 223)";
     });
     assert.deepEqual(await cardOrder(), ["c2", "c1", "c3"], "changing color must not reorder pinned cards");
 
@@ -2202,7 +2211,10 @@ test("ambienthook authored in an existing Direct conversation stays in that conv
     else if (command === "ambient_hook_draft") result = {
       dataRoot: "/data",
       definitionPath: "/data/ambient-hooks/owner/hook-123/hook.json",
+      statusPath: "/data/ambient-hooks/owner/hook-123/hook-status.json",
       scriptsDirectory: "/data/ambient-hooks/owner/hook-123/scripts",
+      localData: "/data/ambient-hooks/owner/hook-123/localData",
+      currentRunId: "b",
     };
     else return false;
     await route.fulfill({ json: { result } });

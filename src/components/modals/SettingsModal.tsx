@@ -603,8 +603,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
               </label>
               <label className="settings-number-row">
                 <span>
-                  <strong>{t("反馈预算")}</strong>
-                  <small>{t("单次运行中允许自动返工的最大次数（2–40，默认 4）。")}</small>
+                  <strong>{t("Feedback反馈预算")}</strong>
+                  <small>{t("单次运行中允许Feedback自动返工的最大次数（2–40，默认 4）。")}</small>
                 </span>
                 <input
                   type="number"
@@ -621,7 +621,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   onBlur={() => {
                     setMaxFeedbackInput(String(normalizeMaxFeedback(maxFeedbackInput)));
                   }}
-                  aria-label={t("反馈预算")}
+                  aria-label={t("Feedback反馈预算")}
                 />
               </label>
               </div>

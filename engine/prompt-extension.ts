@@ -3,13 +3,10 @@ import { plannerSteerContext } from './planner-steer.ts';
 import { feedbackInputContext } from './feedback-input.ts';
 import { createTrackedWriteToolDefinition, registerWorkspaceTools } from './workspace-tools.ts';
 import { registerToolFileEvidence } from './tool-file-evidence.ts';
-import { configurePlannerWorkspace, onPlannerWorkspaceChanged, plannerWorkspaceState, trySwitchPlannerWorkspace } from './planner-workspace.ts';
 import { managedLaunch, managedBashOptions, managedBashCommand } from './launch-binding.mjs';
 import {
   createBashToolDefinition,
   createLocalBashOperations,
-  obj,
-  str,
   type BashOperations,
   type BashTimeoutBridge,
   type BashTimeoutPolicy,
@@ -94,16 +91,9 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
   const plannerWriteTools = process.env.PI_N_PLANNER_WRITE_TOOLS === 'true';
   const graph = process.env.PI_N_EXECUTION_KIND === 'graph';
   const project = process.env.PI_N_ORIGINAL_ROOT || (planner && !graph ? cwd : undefined);
-  // Planner uses the same model-facing namespace before, during and after
-  // private execution. Its physical cwd is backend/UI metadata, not a prompt.
-  let activePaths: ReturnType<typeof createWorkspacePaths> | undefined;
-  if (planner && project) {
-    configurePlannerWorkspace(cwd, project, process.env.PI_N_SOURCE_ALIAS || project);
-    activePaths = plannerWorkspaceState().paths;
-    onPlannerWorkspaceChanged(next => { activePaths = next.paths; });
-  } else if (graph && project) {
-    activePaths = createWorkspacePaths(cwd, project, process.env.PI_N_SOURCE_ALIAS || project);
-  }
+  const activePaths = (planner || graph) && project
+    ? createWorkspacePaths(cwd, project, process.env.PI_N_SOURCE_ALIAS || project)
+    : undefined;
   const view = (value: any): any => activePaths ? activePaths.view(value) : value;
   const pathGuideline = 'Use project-root-relative paths when working with files';
   const graphNode = process.env.PI_N_MODE === 'node' &&
@@ -127,37 +117,6 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
       });
       return changed ? { messages } : undefined;
     });
-  }
-  if (planner && process.env.PI_N_ISOLATE_PARALLEL_NODES !== 'false') {
-    pi.registerTool({
-      name: 'switch_workspace',
-      label: 'switch workspace',
-      constrainedSampling: { type: 'json_schema', strict: 'prefer' },
-      description: 'Switch your working directory to a graph node\'s workspace, or pass "source" to return to the source workspace. Once graph execution completes, the next turn automatically returns to the source workspace.',
-      parameters: obj({
-        node_id: str({ description: 'ID of the node whose workspace to switch to, or "source" to return to the source workspace' }),
-      }),
-      async execute(_id: string, params: { node_id: string }) {
-        const outcome = trySwitchPlannerWorkspace(params.node_id);
-        if (!outcome.ok) {
-          return {
-            content: [{ type: 'text', text: outcome.message }],
-            details: { switched: false, requestedId: outcome.requestedId },
-            isError: true,
-          };
-        }
-        return {
-          content: [{ type: 'text', text: outcome.message }],
-          details: {
-            switched: true,
-            alreadyThere: outcome.alreadyThere,
-            requestedId: outcome.requestedId,
-            actualId: outcome.actualId,
-            ...(outcome.redirected ? { redirected: true } : {}),
-          },
-        };
-      },
-    } as any);
   }
   if (activePaths || !planner) {
     pi.on('before_agent_start', async event => {
@@ -224,8 +183,8 @@ export function createWorkspacePolicy(bashTimeoutBridge?: BashTimeoutBridge) {
   // edit_graph/read_graph belong to the Planner extension.
   if (graph && !project) throw new Error('Graph execution is missing its host-owned project binding');
   if (activePaths && project) {
-    registerWorkspaceTools(pi, activePaths?.root || cwd, project, process.env.PI_N_SOURCE_ALIAS || project, view,
-      planner ? (plannerWriteTools ? ['read', 'write', 'edit'] : ['read']) : undefined, () => activePaths?.root || cwd);
+    registerWorkspaceTools(pi, activePaths.root, project, process.env.PI_N_SOURCE_ALIAS || project, view,
+      planner ? (plannerWriteTools ? ['read', 'write', 'edit'] : ['read']) : undefined);
 
     // Normalize model-facing paths only; never change stored files, tool input
     // contents, provider signatures, or image bytes.

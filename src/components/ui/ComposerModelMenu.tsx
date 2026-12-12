@@ -667,8 +667,6 @@ export default function ComposerModelMenu({
         >
           {!settingsReady ? (
             <div className="composer-model-status" role="status">{t("正在加载后端设置…")}</div>
-          ) : entries.length > 0 && catalogLoading ? (
-            <div className="composer-model-status" role="status">{t("正在更新上次的模型列表…")}</div>
           ) : entries.length > 0 && catalogError ? (
             <div className="composer-model-status" role="status">
               {catalogError}{" "}

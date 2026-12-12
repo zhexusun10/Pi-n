@@ -8,6 +8,8 @@ import { emptySnapshot } from "../types";
 import type { PlannerStreamState } from "../services/plannerStream";
 import {
   appendPlannerError,
+  settlePlannerTurn,
+  stopPlannerStream,
   applyPlannerAssistantMessageEnd,
   applyPlannerExtensionError,
   applyPlannerGraphEditsToState,
@@ -37,7 +39,7 @@ import { ComposerDrafts, type ComposerDraftAttachment } from "../services/compos
 import type { RunSnapshotStore } from "../services/runSnapshotStore";
 import { snapshotBelongsToWorkspace } from "../services/workspaceConversations";
 import { STORAGE_KEYS, writeStorageJson } from "../services/appStorage";
-import { createPlanningRecovery } from "../services/planningRecovery";
+import { createPlanningRecovery, isPlannerStop } from "../services/planningRecovery";
 
 // This hook owns the browser-side Planner turn. The backend stream remains the
 // authority for durable state. Local graph edits and transcript rows are only
@@ -47,6 +49,7 @@ type PlanningRecovery = ReturnType<typeof createPlanningRecovery>;
 type SetState<T> = Dispatch<SetStateAction<T>>;
 type PlannerStartOptions = {
   requestId?: string;
+  extensionDraftId?: string;
   displayText?: string;
   rawText?: string;
   files?: Array<File | FileAttachment>;
@@ -211,6 +214,8 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
     let startedRunId: string | undefined;
     let provisionalRunId: string | undefined;
     const landingAttachmentKey = landingDraftKey(targetRepo);
+    const extensionDraftId = isContinuing ? undefined : plannerOptions?.extensionDraftId;
+    const extensionKey = ComposerDrafts.extensionKey(landingAttachmentKey, effectiveMode);
     const rawLandingGoal = plannerOptions?.rawText !== undefined
       ? plannerOptions.rawText
       : stripManagedAttachmentMentions(targetGoal);
@@ -219,6 +224,10 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
     const messageId = editedMessage?.id || `msg-${plannerOptions?.requestId ?? Date.now()}`;
 
     if (!isContinuing) {
+      // Claim before dispatch, not when the stream ends: another home draft
+      // can be started while this one runs, and rejection may restore this ID.
+      const drafts = landingComposerDraftsRef.current.extensionDraftIds;
+      if (extensionDraftId && drafts.get(extensionKey) === extensionDraftId) drafts.delete(extensionKey);
       provisionalRunId = `pending-${Date.now()}`;
       setGoal("");
       setLandingGoal("");
@@ -395,7 +404,9 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
             } else if (plannerEvent?.type === "message_start" && plannerEvent.message?.role === "user") {
               const content = plannerEvent.message.content;
               const steerId = plannerContentSteerId(content);
-              if (steerId) setPlannerStream(previous => applyPlannerUserMessageStart(previous, content, steerId));
+              setPlannerStream(previous => applyPlannerUserMessageStart(previous, content, steerId));
+            } else if (plannerEvent?.type === "agent_end" || plannerEvent?.type === "agent_settled") {
+              setPlannerStream(settlePlannerTurn);
             } else if (plannerEvent?.type === "message_start" && plannerEvent.message?.role === "assistant") {
               graphEditQueue.clear();
               setPlannerStream(previous => ({ ...previous, items: closeThinkingItems(previous.items), plannerMessageStart: previous.items.length }));
@@ -470,7 +481,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
             }
           } else if (event.type === "error") {
             endLocalWork(scope);
-            if (event.error) setPlannerStream(previous => appendPlannerError(previous, event.error!));
+            if (event.error && !isPlannerStop(event.error)) setPlannerStream(previous => appendPlannerError(previous, event.error!));
             void planningRecovery.finish(scope, event.summary, event.planningId);
           } else if (event.type === "complete" && event.snapshot) {
             const applied = applyForegroundSnapshot(event.snapshot, foregroundGeneration.current);
@@ -482,7 +493,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
               ? previous : { ...previous, representedPlanningIds: [...previous.representedPlanningIds, planningId] });
             void planningRecovery.finish(scope);
           }
-        }, effectiveMode, abortController.signal, plannerOptions?.images, effectiveRevisionRunId, continuePlanningId);
+        }, effectiveMode, abortController.signal, plannerOptions?.images, effectiveRevisionRunId, continuePlanningId, extensionDraftId);
 
         endLocalWork(scope);
         if (!planningRecovery.current(scope) || snapshots.isDeleted(snapshot.runId)) return;
@@ -510,17 +521,23 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
           setGoal(targetGoal);
           setLandingGoal(rawLandingGoal);
           saveLandingDraft(targetRepo, rawLandingGoal);
+          const drafts = landingComposerDraftsRef.current.extensionDraftIds;
+          // A dead or expired process cannot be restored on the next send.
+          if (extensionDraftId && !drafts.has(extensionKey) && !error?.info?.message?.startsWith('Extension draft not found')) {
+            drafts.set(extensionKey, extensionDraftId);
+          }
           if (clearedLandingAttachments.length > 0 && landingComposerDraftsRef.current.attachments(landingAttachmentKey).length === 0) {
             landingComposerDraftsRef.current.setAttachments(landingAttachmentKey, clearedLandingAttachments, { revokeReplaced: false });
             restoredLandingAttachments = true;
           }
         }
         const isAbort = error?.name === "AbortError" || String(error?.message || error).includes("AbortError") || String(error?.message || error).includes("The user aborted a request");
-        if (isAbort) {
+        const errorMessage = String(error?.message || error);
+        if (isAbort || isPlannerStop(errorMessage)) {
+          setPlannerStream(stopPlannerStream);
           void restoreCommittedGraph();
           return;
         }
-        const errorMessage = String(error?.message || error);
         setError(errorMessage);
         void restoreCommittedGraph();
         if (provisionalRunId && !startedRunId) failureSummary = error?.summary ?? {

@@ -31,7 +31,7 @@ fn compact_checkpoints_preserve_business_history_without_materializing_streams()
     let path = temp.path().join("events.sqlite");
     let mut runtime = pi_n::runtime::Runtime::open(temp.path()).unwrap();
     assert!(runtime.store.load("missing").is_err());
-    runtime.state.run_id = "run".into();
+    runtime.unbound_state_mut().unwrap().run_id = "run".into();
     let config = serde_json::from_value(serde_json::json!({
         "repository": "/repo", "model": "test", "maxParallel": 1
     }))
@@ -184,7 +184,7 @@ fn corrupted_checkpoint_recovers_delivered_heads_by_current_event_replay() {
 fn assert_current_delivered_heads_replayed() {
     let temp = TempDir::new().unwrap();
     let mut runtime = pi_n::runtime::Runtime::open(temp.path()).unwrap();
-    runtime.state.run_id = "run".into();
+    runtime.unbound_state_mut().unwrap().run_id = "run".into();
     runtime
         .emit(EventKind::Created {
             graph: Graph {

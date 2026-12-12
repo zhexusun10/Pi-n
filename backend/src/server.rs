@@ -76,6 +76,7 @@ use file_diff::*;
 use open_file::*;
 use project_discovery::*;
 use run_services::*;
+pub(crate) use run_services::RunBinding;
 use sse::*;
 pub(crate) use sse::{notify_output_available, notify_snapshot_changed};
 use transcript::*;
@@ -755,13 +756,17 @@ fn durable_snapshot_metadata(
     snapshot_metadata(&state)
 }
 
+#[cfg(test)]
 fn snapshot(service: &Arc<Service>) -> Result<Snapshot, String> {
-    Ok(service
-        .runtime
-        .lock()
-        .map_err(|error| error.to_string())?
-        .state
-        .clone())
+    scoped_snapshot(service, None)
+}
+
+fn scoped_snapshot(service: &Arc<Service>, requested: Option<&str>) -> Result<Snapshot, String> {
+    let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    if requested.is_some_and(|id| runtime.state.run_id != id) {
+        return Err(SERVICE_LOOKUP_BUSY.into());
+    }
+    Ok(runtime.state.clone())
 }
 
 fn history(run_id: String, service: &Arc<Service>) -> Result<Snapshot, String> {
@@ -1053,7 +1058,14 @@ pub fn dispatch(
             serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
         let activity = poll.run_id.as_deref().map(run_activity).unwrap_or_default();
         let requested = poll.version.as_deref().unwrap_or_default();
-        let Ok(runtime) = service.runtime.try_lock() else {
+        // Routing owns the Service, not its current identity. Fence the ID
+        // under the same mutex as the snapshot, delta base and version.
+        let runtime = match service.runtime.try_lock() {
+            Ok(guard) if poll.run_id.as_ref().is_none_or(|id| *id == guard.state.run_id) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(error)) => return Err(error.to_string()),
+            _ => None,
+        };
+        let Some(runtime) = runtime else {
             return to_value(SnapshotPollResponse {
                 version: requested.into(),
                 snapshot: None,
@@ -1235,6 +1247,10 @@ pub fn dispatch(
                     crate::workspace::validate_binding(std::path::Path::new(repository))?;
                 }
             }
+            #[cfg(not(feature = "fixture"))]
+            if crate::engine::home::handles(&body) {
+                return crate::engine::home::dispatch(&body);
+            }
             to_value(crate::provider_auth::request(serde_json::json!({
                 "version": 1, "operation": "extension_command", "command": body,
             }))?)
@@ -1318,7 +1334,7 @@ pub fn dispatch(
             to_value(runtime.result_descriptor()?)
         }
         "bootstrap" => to_value(bootstrap(service, metadata)?),
-        "snapshot" => to_value(snapshot(service)?),
+        "snapshot" => to_value(scoped_snapshot(service, body.get("runId").and_then(serde_json::Value::as_str))?),
         "history" => to_value(history(argument(&body, "runId")?, service)?),
         "load_run" => to_value(load_run(argument(&body, "runId")?, service)?),
         "compile_graph" => to_value(
@@ -1563,7 +1579,7 @@ fn active_planning_service(primary: &Arc<Service>) -> Result<Arc<Service>, Strin
         .into_iter()
         .flat_map(|runs| runs.values())
         .filter_map(Weak::upgrade)
-        .filter(|child| child.planning.load(Ordering::SeqCst));
+        .filter(|child| !Arc::ptr_eq(child, primary) && child.planning.load(Ordering::SeqCst));
     let first = if primary.planning.load(Ordering::SeqCst) {
         Some(primary.clone())
     } else {
@@ -1577,9 +1593,8 @@ fn active_planning_service(primary: &Arc<Service>) -> Result<Arc<Service>, Strin
 }
 
 fn latest_service(primary: &Arc<Service>) -> Result<Arc<Service>, String> {
-    let runtime = primary.runtime.lock().map_err(|e| e.to_string())?;
-    let latest = runtime.store.selected_run()?;
-    drop(runtime);
+    let root = service_data_root(primary)?;
+    let latest = crate::store::Store::open_reader(&root.join("events.sqlite"))?.selected_run()?;
     if let Some(id) = latest {
         service_for_run(primary, &id, false)
     } else {
@@ -1860,7 +1875,7 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
         planning: AtomicBool::new(false),
         extension,
     });
-    remember_service_root(&service, &root);
+    register_primary(&service)?;
     #[cfg(not(feature = "fixture"))]
     crate::native::check_retired_leases(&root)?;
     recover_plannings(&service)?;

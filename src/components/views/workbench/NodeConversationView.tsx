@@ -128,6 +128,7 @@ export interface NodeConversationViewProps {
   onInterrupt?: (node?: string, executionId?: string, kind?: "node" | "merger") => void;
   restoreUncommittedSteerDrafts: (targetNode?: string) => void;
   withdrawMessages?: (requestId: string) => Promise<RecalledMessage[]>;
+  sendQueuedMessage?: () => Promise<void>;
   continueSelectedAgent?: () => boolean | void | Promise<boolean | void>;
   nodeComposerDisabled: boolean;
 }
@@ -225,6 +226,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
   onInterrupt,
   restoreUncommittedSteerDrafts,
   withdrawMessages,
+  sendQueuedMessage,
   continueSelectedAgent,
   nodeComposerDisabled,
 }) => {
@@ -496,6 +498,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
           onInterrupt(conversationNode, runningExecutionId, isMerger ? "merger" : "node");
         } : undefined}
         onWithdraw={withdrawMessages}
+        onSendQueued={sendQueuedMessage}
         onContinue={continueSelectedAgent}
         disabled={nodeComposerDisabled}
       />

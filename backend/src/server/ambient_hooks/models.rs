@@ -1,7 +1,42 @@
 use super::*;
 
+// Whitelist the two fields the author needs. Never persist provider metadata,
+// account details or credentials. One line per model makes grep cheap.
+fn reference(catalog: &Value) -> Result<String, String> {
+    let mut lines = String::new();
+    for row in catalog["models"].as_array().ok_or("Missing models")? {
+        let (Some(provider), Some(id)) = (row["provider"].as_str(), row["id"].as_str()) else {
+            continue;
+        };
+        if row["available"] != true {
+            continue;
+        }
+        let levels: Vec<_> = row["thinkingLevels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        lines.push_str(
+            &json!({"model":format!("{provider}/{id}"),"thinkingLevels":levels}).to_string(),
+        );
+        lines.push('\n');
+    }
+    Ok(lines)
+}
+
+pub(super) fn write_reference(root: &Path, directory: &Path) -> Result<PathBuf, String> {
+    let catalog = crate::provider_auth::request(json!({"version":1,"operation":"catalog"}))?;
+    let path = directory.join("models.jsonl");
+    crate::path_safety::real_child_path(root, &path, true)?;
+    crate::path_safety::write_file_no_follow(&path, reference(&catalog)?.as_bytes())?;
+    Ok(crate::native::host_path(&path))
+}
+
 impl Definition {
-    fn model_changes(&self) -> impl Iterator<Item = (PiRole, Option<&str>, Option<&str>)> {
+    pub(super) fn model_changes(
+        &self,
+    ) -> impl Iterator<Item = (PiRole, Option<&str>, Option<&str>)> {
         [
             (PiRole::NodeAgent, &self.model, &self.thinking_level),
             (
@@ -88,6 +123,19 @@ impl Definition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambient_compact_catalog_has_no_provider_metadata_or_unavailable_models() {
+        let text = reference(&json!({"providers":[{"secret":"x"}], "models":[
+            {"provider":"p","id":"one","available":true,"thinkingLevels":["max"],"key":"private"},
+            {"provider":"p","id":"two","available":false}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"model":"p/one","thinkingLevels":["max"]})
+        );
+    }
 
     #[test]
     fn validates_partial_selections_against_each_roles_model() {

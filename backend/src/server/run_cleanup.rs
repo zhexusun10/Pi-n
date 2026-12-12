@@ -25,6 +25,8 @@ pub(super) fn clear_history(service: &Arc<Service>) -> Result<(), String> {
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
         return Err("Wait for the current operation to finish".into());
     }
+    let gate = construction_gate(service)?;
+    let construction = gate.write().map_err(|e| e.to_string())?;
     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
         return Err("Wait for the current operation to finish".into());
@@ -62,10 +64,11 @@ pub(super) fn clear_history(service: &Arc<Service>) -> Result<(), String> {
     let run_ids = runtime.store.runs()?;
     runtime.clear_history_deferred()?;
     for guard in &mut child_guards {
-        guard.forget_deleted_runs(&run_ids);
+        guard.forget_deleted_runs(&run_ids)?;
     }
     drop(child_guards);
     drop(runtime);
+    drop(construction);
     invalidate_service_cache(&root, None);
     #[cfg(not(feature = "fixture"))]
     crate::engine::invalidate_warm_node();
@@ -149,7 +152,7 @@ pub(super) fn delete_workspace(repository: String, service: &Arc<Service>) -> Re
     }
     runtimes[0].delete_runs_deferred(&ids)?;
     for runtime in &mut runtimes {
-        runtime.forget_deleted_runs(&ids);
+        runtime.forget_deleted_runs(&ids)?;
     }
     drop(runtimes);
     for id in &ids {

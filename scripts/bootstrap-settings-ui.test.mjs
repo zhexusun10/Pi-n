@@ -519,7 +519,8 @@ for (const withdrawn of [false, true]) test(
       await menu.getByText("Loading backend settings…").waitFor();
       assert.equal(await savedChoice.isDisabled(), true, "the hint cannot override unloaded settings");
       await pendingBootstrap.fulfill({ json: { result: bootstrap } });
-      await menu.getByText("Refreshing last used model list…").waitFor();
+      await menu.getByText("Loading backend settings…").waitFor({ state: "hidden" });
+      assert.equal(await menu.getByRole("status").count(), 0, "refresh cached choices without a status banner");
       await savedChoice.click();
       await selector.getByText("new", { exact: true }).waitFor();
       assert.equal(await selector.getAttribute("aria-busy"), "true");
@@ -571,7 +572,7 @@ test("Feedback defaults off and is staged until saved, then survives reopening a
   try {
     await openSettings(page);
     const feedback = () => page.getByRole("checkbox", { name: "Enable Feedback", exact: true });
-    const budget = () => page.getByRole("spinbutton", { name: "Feedback budget", exact: true });
+    const budget = () => page.getByRole("spinbutton", { name: "Feedback rework budget", exact: true });
     assert.equal(await feedback().isChecked(), false);
     assert.equal(await budget().isDisabled(), true);
     await feedback().check();
@@ -2132,6 +2133,59 @@ test("slash model menu matches all Settings choices and tracks catalog refresh w
     assert.ok(refreshed.includes("test/fresh-only"));
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
+});
+
+test("home extension state accompanies the first Direct or Compile message without changing settings", { timeout: 30_000 }, async () => {
+  for (const mode of ["serial", "graph"]) {
+    const { context, page, calls } = await app(async (route, command, body) => {
+      if (command === "extension_command") {
+        const result = body.operation === "catalog" ? { instance: "home:live", draftId: "home:live", commands: [{ name: "codex-fast", source: "extension" }] }
+          : body.operation === "poll" ? { status: "complete", events: [] } : {};
+        await route.fulfill({ json: { result } });
+        return true;
+      }
+      if (command === "plan_goal_stream") {
+        if (body.goal === "Retry first message") {
+          await route.fulfill({ contentType: "text/event-stream", body:
+            `event: run_started\ndata: ${JSON.stringify({ runId: fast.runId })}\n\nevent: complete\ndata: ${JSON.stringify({ snapshot: fast })}\n\n` });
+          return true;
+        }
+        await route.fulfill({ status: 400, json: { error: "fixture rejected before dispatch" } });
+        return true;
+      }
+      return false;
+    });
+    try {
+      await page.locator('[data-run-id="fast"]').waitFor();
+      if (mode === "graph") await page.getByRole("button", { name: "Compile", exact: true }).click();
+      const input = page.locator(".landing-composer textarea").first();
+      await input.fill("/codex fast"); await input.press("Enter");
+      await until(async () => await input.inputValue() === "");
+      assert.equal(calls.find(call => call.command === "extension_command" && call.body.operation === "execute")?.body.text, "/codex-fast");
+      assert.ok(!calls.some(call => call.command === "save_config" || call.command === "plan_goal_stream"));
+      await input.fill("First message"); await input.press("Enter");
+      await until(() => calls.some(call => call.command === "plan_goal_stream"));
+      const { body } = calls.find(call => call.command === "plan_goal_stream");
+      assert.equal(body.mode, mode);
+      assert.equal(body.goal, "First message");
+      assert.equal(body.extensionDraftId, "home:live");
+      assert.equal(body.config.extensionDraftId, undefined);
+      // Admission failures keep the failed attempt mounted until we return home.
+      await page.getByText(/fixture rejected before dispatch/).first().waitFor();
+      await page.getByRole("button", { name: "New conversation", exact: true }).click();
+      if (mode === "graph") await page.getByRole("button", { name: "Compile", exact: true }).click();
+      await input.fill("Retry first message");
+      await input.press("Enter");
+      await until(() => calls.filter(call => call.command === "plan_goal_stream").length === 2);
+      assert.equal(calls.filter(call => call.command === "plan_goal_stream")[1].body.extensionDraftId, "home:live",
+        "a pre-dispatch failure restores the draft for retry");
+      await page.locator('.pane-bottom-chat textarea').first().waitFor();
+      await page.getByRole("button", { name: "New conversation", exact: true }).click();
+      await input.fill("Independent conversation"); await input.press("Enter");
+      await until(() => calls.filter(call => call.command === "plan_goal_stream").length === 3);
+      assert.equal(calls.filter(call => call.command === "plan_goal_stream")[2].body.extensionDraftId, undefined);
+    } finally { await context.close(); }
+  }
 });
 
 test("home slash model changes are reflected in Settings and persist as global defaults", { timeout: 30_000 }, async () => {

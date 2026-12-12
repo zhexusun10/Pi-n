@@ -341,7 +341,7 @@ export default function piNPlanner(pi: ExtensionAPI) {
       ? "Edit rejected. The graph is unchanged. Earlier successful edits remain."
       : "The edit succeeded.";
     const risk = rerunRisk === undefined ? ""
-      : `\nWarning: Current draft will invalidate and rerun ${rerunRisk} completed ${rerunRisk === 1 ? "node" : "nodes"} since this draft changes their tasks or execution inputs. Nodes with changed tasks use the new tasks; other affected nodes use their original tasks and the latest workspace after dependencies complete. See the full output for grouped node lists.`;
+      : `\nWarning: Current draft will invalidate and rerun ${rerunRisk} finished ${rerunRisk === 1 ? "node" : "nodes"} since this draft changes their tasks or execution inputs. Nodes with changed tasks use the new tasks; other affected nodes use their original tasks and the latest workspace after dependencies complete. See the full output for grouped node lists.`;
     const preview = truncation.content || truncateLine(text.split("\n", 1)[0], 512).text;
     return {
       content: [{ type: "text" as const, text: `${status}${risk}\n\n${preview}\n\n${outputNotice(fullOutputPath, truncation, text)}` }],
@@ -484,9 +484,10 @@ export default function piNPlanner(pi: ExtensionAPI) {
     name: "read_graph", label: "Read graph",
     constrainedSampling: { type: "json_schema", strict: "prefer" },
     description:
-      "Read the current planning graph as JSON. Without node_id, return the edges and each node's id and status. With node_id, return only that node's status and full task."
-      + " Status is read-only: waiting (awaiting dispatch or dependencies), running (execution in progress),"
-      + " completed (finished), paused (user stopped), or failed (execution failed).",
+      "Returns the current planning graph as JSON. Without node_id, the response includes the edges and each node's ID and status. With node_id, it includes that node's status and full task."
+      + " Status is read-only: waiting (initial state, awaiting dispatch or dependencies), running (execution in progress),"
+      + " awaiting_integration (execution finished, results not yet integrated into your source workspace),"
+      + " completed (execution finished, results available in your source workspace), paused (user stopped), or failed (execution failed).",
     parameters: Type.Object({
       node_id: Type.Optional(Type.String({ description: "ID of the node to inspect (omit for the graph overview)" })),
     }, { additionalProperties: false }),
@@ -701,6 +702,7 @@ export default function piNPlanner(pi: ExtensionAPI) {
     description:
       "Create, replace, or delete one or more graph nodes, dependency edges, or both. Only one edge per ordered pair. For a dependency edge, the `to` node depends on the `from` node and waits for it to complete."
       + (feedbackEnabled ? " With feedback: true, the `from` node can optionally send a feedback message to the `to` node, which must be an ancestor of the `from` node. Each feedback source has at most one target. When feedback is sent, the target receives the source's completed workspace and feedback, and continues from its own context to improve its previous work. The source and other previously run descendants retain their own context and recheck their tasks using the updated workspace after their dependencies complete." : "")
+      + " Changes to tasks or inputs can rerun both completed and awaiting_integration nodes."
       + " Replacing a node overwrites its entire task; an existing ordered edge pair is replaced. Deleting a node removes its incident edges; deleting a missing node or edge, or a published node, is an error. Include each node id and ordered edge pair only once. Edges may reference nodes created in the same batch. Only the final graph is validated: dependency cycles are rejected, and redundant direct dependencies implied by indirect paths are automatically removed and reported. The batch is committed together or leaves the graph unchanged.",
     parameters: Type.Object({
       nodes: Type.Optional(Type.Array(nodeSchema, { description: "Node creations, complete task replacements, or deletions" })),
@@ -776,9 +778,6 @@ export default function piNPlanner(pi: ExtensionAPI) {
         if (duplicates.length) return duplicates;
         const missing: Diagnostic[] = [];
         for (const edit of nodes) {
-          if (!edit.delete && edit.id === "source" && !graph.nodes.some(node => node.id === "source")) {
-            missing.push({ code: "reserved-node-id", message: 'Node id "source" is reserved for the source workspace. Choose a different node id. The graph is unchanged.' });
-          }
           if (edit.delete && !graph.nodes.some(node => node.id === edit.id)) {
             missing.push({ code: "not-found", message: `Node ${JSON.stringify(edit.id)} does not exist; nothing to delete.` });
           }

@@ -7,9 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Holding a sidebar conversation before dragging it no longer triggers multi-select. Use **Select conversations** in the conversation header to select multiple conversations.
+
+- With a project selected, home extension commands and the first message now use the same live Pi process and session. Changing models keeps plugin memory and connections intact. Direct and Compile have separate drafts. `/codex-fast` (also `/codex fast` with the extension installed) now toggles the selected session without changing global settings.
+- Browsing `/` alone no longer makes an ordinary send depend on a cached process. Refresh picks up changed commands without restarting unchanged extensions. Home commands can no longer spoil the first turn by triggering inference or changing Pi's model behind the composer, and Compile retains its configured Bash timeout.
+
+- Ambient Hook drafts now point to a separate `hook-status.json` for activation checks. It shows the status, any error and the default destination of a configured prompt without exposing the conversation ID or sender's token. Existing senders can still use `connection.json`.
+
+- On Windows, a managed ambient Hook can now start a Node listener referenced relative to `hook.json`, including in directories with spaces or Unicode names. Previously the Hook could report `active` while the listener repeatedly exited before reading any events.
+
+- With an empty composer, `Alt+S` (`Option+S` on macOS) now interrupts the current tool and sends the oldest unread queued message in that conversation. An interrupted tool turn no longer takes the next queued instruction ahead of the selected message.
+- In the Windows desktop composer, `Alt+S` can interrupt and send a draft when WebView2 delivers only the S key release or reports the physical S key as an IME key after composition ends.
+- Tool cards without a final result now show **Interrupted** instead of **Running** when a follow-up starts in the same execution, including in the live Planner.
+
+- Single-line floating error banners no longer show a stray scrollbar. Long errors still wrap and scroll vertically when needed.
+
+- Hovering over Send or Stop slightly darkens and enlarges the button background without moving or scaling the icon. Stop retains its red warning color.
+
+- Sent image thumbnails no longer show a wide empty frame around panoramic attachments.
+
+- Stopping the Planner no longer shows an error banner, including when reopening a stopped conversation.
+
+- Opening a historical conversation no longer waits for unrelated Runs to finish. A snapshot requested during a Run switch cannot return the other conversation's state. Reads briefly retry transient lookup conflicts; writes are not retried automatically, but an identical manual retry can reuse its operation ID if the original request never reached dispatch.
+
 ### Added
 
-- Describe a project-specific event hook in Chinese or English with `/ambient hook` (or `/ambienthook`). The composer shows the complete editable prompt with the exact absolute `hook.json` destination for the draft, the manifest fields and each available model’s thinking levels. Saving the file enables or updates the Hook automatically. Hooks can select execution and planner profiles independently or inherit the target conversation’s settings. An inline request opens the same draft with the request filled in. The slash command opens the editor locally. Pi receives the edited prompt body. An optional `projectPath` in the definition selects the execution and sidebar project. A blank value uses the conversation’s original project. Changing this field keeps the definition at the same path. The prompt also gives the absolute path to the persistent `scripts/` directory beside `hook.json` in application data for new Hook scripts. Hooks support external event sources, pi-n-managed listeners and scripts called by the awakened agent. Scripts may be referenced by absolute path outside local data. Use `dynamicPrompt` to tell the coding agent when it may call a script. Set the optional `triggerScript` path for a script the receiver runs immediately on a matching event. The coding agent receives the invocation, exit status, output and any error with its task. Authenticated events start a Direct (single-agent) conversation by default, can start Compile (multi-agent) on request, or continue an existing conversation in its own mode using the conversation ID copied from the sidebar. These conversations appear under **Hook** below pinned conversations.
+- Create [Ambient Hooks](docs/user-guide.md#ambient-hooks) in Chinese or English with `/ambient hook` or `/ambienthook`. The editable draft gives exact file paths and links to available model profiles instead of including the entire catalog. Saving `hook.json` activates the Hook. Older `wakeEvent` definitions still load.
+- The Chinese and English Hook drafts now show how to combine existing file and command inputs without wrapper scripts, select log fields without loading whole sessions and check the intended destination before finishing. Continuing the draft conversation requires an explicit `"target":"current"`; omitting the target still starts a fresh Direct conversation.
+- A Hook can combine `pi:conversation.turn.ended`, authenticated local HTTP events and multiple supervised listeners. New definitions use just `name`, `project`, `on`, `listen`, `handler`, `prompt` and `target`. Start with `on` and either a prompt or a local handler. Each Hook gets persistent `localData/`; local programs can inspect the source Direct or Planner log up to the event's byte boundary.
+- Handlers can finish without calling a model, skip an event or choose the message and destination at runtime. Send only the final prompt to a new Direct or Compile conversation or continue an existing one. Templates can combine files and command output. Large command outputs (20 KiB), file inputs and messages (50 KiB) get previews with paths to the full text.
 
 - Web Search settings now automatically enable a retrieval service when its API key is saved and use one preferred provider for search and fetch. The Keenable row includes its public endpoint opt-in, disabled on new installations.
 
@@ -17,10 +45,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Compile Planner now stays in the source workspace. For the Planner, `read_graph` reports `awaiting_integration` for finished work not yet written back and `completed` only when results are available in source. The graph UI and scheduling are unchanged. Removed `switch_workspace`; `source` is now an ordinary node ID.
+
+- Ambient Hooks now share a filesystem watch across the Hook tree. Moving or replacing a Hook directory refreshes its registration, and changing a managed script without changing its size or timestamp reloads the listener. External scripts share watches by parent directory. Internal events wake the delivery queue directly; periodic checks still catch missed notifications.
+- Internal-only Hooks reject unknown payload fields and invalid turn filters. Missing required scripts prevent activation. A missing legacy pre-script with a `dynamicPrompt` reports `degraded` and still allows the agent to handle the failure; a failed `handler` stops delivery.
+- Queued internal events survive a temporarily unavailable project or failed activation, including across restarts. Restoring the same definition resumes delivery; deleting or replacing the definition cancels obsolete work. Compile revisions also retain their Hook origin to prevent a Hook from waking itself again.
+
+- Update bundled Pi from 1.9.1 to 1.10.0 and refresh the offline model catalog.
+
+- The composer’s model picker now shows cached models without a refresh message while the list updates in the background.
+
+- Update the blue accent and Royal Blue conversation pins to `#3168DF`.
+
 - Disabled the standalone `grep`, `find`, and `ls` tools across Pi^n sessions. Agents can still run shell commands via Bash.
+
+- The Feedback budget label and description now clarify that the limit applies to automatic rework triggered by Feedback, in both Chinese and English.
 
 - Harness settings list configured MCP servers for the selected project, including their sources, overrides and enabled state.
 - Harness settings now include a default-on 20 KiB Bash output budget to keep long logs from filling model context. Turn it off to use Pi’s default. Bash saves the full output to a temporary file after truncation. The `read` tool follows Pi’s upstream default.
+- Remove the divider below the Windows Mica titlebar. The solid fallback titlebar keeps its divider.
 
 ## [2.3.0] - 2026-12-11
 

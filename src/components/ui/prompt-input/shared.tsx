@@ -64,6 +64,7 @@ export function visionImageMimeType(file: File): string | null {
 
 export interface PromptBoxSubmitOptions {
   requestId?: string;
+  extensionDraftId?: string;
   files?: File[];
   images?: ImageAttachment[];
   rawText?: string;
@@ -96,6 +97,7 @@ export interface PromptBoxProps
   isWorking?: boolean;
   onInterrupt?: () => void;
   onWithdraw?: (requestId: string) => Promise<RecalledMessage[]>;
+  onSendQueued?: () => Promise<void>;
   draftStore?: ComposerDrafts;
   draftKey?: string;
   onContinue?: () => boolean | void | Promise<boolean | void>;

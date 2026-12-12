@@ -114,7 +114,7 @@ for (const mode of ["serial", "graph"]) {
       await expect(bubbles).toHaveCount(1);
       await input.fill("");
       await input.press("Alt+s");
-      assert.equal(await page.evaluate(() => window.steerAudit.submissions.length), 2, "empty interruption does nothing");
+      assert.equal(await page.evaluate(() => window.steerAudit.submissions.length), 2, "empty draft with no unread queue does nothing");
       await input.fill("SAME");
       await input.evaluate(element => element.blur());
       await expect(input).not.toBeFocused();
@@ -147,6 +147,80 @@ for (const mode of ["serial", "graph"]) {
       await expect(page.getByText("OUTPUT AFTER STEER", { exact: true })).toHaveCount(2);
       await expect(bubbles).toHaveCount(2, { timeout: 3000 });
       assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
+  if (platform === "Windows") test("WebView2: recover a missing Alt+S keydown without resending on release", async () => {
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, "userAgentData", { value: { platform: "Windows" } });
+      window.__TAURI_INTERNALS__ = { invoke: async () => location.origin };
+    });
+    await context.route("**/api/*", route => route.fulfill({ json: { result: {} } }));
+    const page = await fixturePage(context);
+    try {
+      await page.goto(`${origin}/__steer?mode=${mode}`);
+      const input = page.locator(".pane-bottom-chat textarea").first();
+      const alt = { key: "Alt", code: "AltLeft", altKey: true };
+      const s = { key: "s", code: "KeyS", altKey: true };
+      await input.fill("missing keydown");
+      await input.dispatchEvent("keyup", s); // An unpaired release is not a shortcut.
+      await expect(input).toHaveValue("missing keydown");
+      await input.dispatchEvent("keydown", alt);
+      await input.dispatchEvent("keyup", s);
+      await expect(input).toHaveValue("");
+      await input.fill("forwarded keydown");
+      await input.dispatchEvent("keydown", alt);
+      await input.dispatchEvent("keydown", s);
+      await expect(input).toHaveValue("");
+      await input.fill("keep this draft");
+      await input.dispatchEvent("keyup", s);
+      await expect(input).toHaveValue("keep this draft");
+      assert.deepEqual(await page.evaluate(() => window.steerAudit.submissions.map(({ text, interrupt }) => [text, interrupt])),
+        [["missing keydown", true], ["forwarded keydown", true]]);
+    } finally { await context.close(); }
+  });
+
+  test(`${mode}: Alt+S with an empty composer sends only the oldest unread queued message`, { timeout: 30_000 }, async () => {
+    const context = await browser.newContext();
+    await context.addInitScript(platform => {
+      localStorage.setItem("pi_n_language_v1", "en");
+      Object.defineProperty(navigator, "userAgentData", { value: { platform } });
+    }, platform);
+    const page = await fixturePage(context);
+    const sent = [];
+    let events = [];
+    await context.route("**/api/composer_command", async route => {
+      const { operation, queuedMessageId, node, runId } = route.request().postDataJSON();
+      if (operation !== "send_queued") return route.fulfill({ json: { result: {} } });
+      sent.push([queuedMessageId, node, runId]);
+      await page.evaluate(id => window.steerAudit.consume("SAME", id), queuedMessageId);
+      return route.fulfill({ json: { result: { snapshot: withdrawSnapshot(events), messages: [] } } });
+    });
+    try {
+      await page.goto(`${origin}/__steer?mode=${mode}`);
+      const input = page.locator(".pane-bottom-chat textarea").first();
+      const queued = page.getByRole("button", { name: "Interrupt and send this message" });
+      for (let i = 0; i < 3; i++) {
+        await input.fill("SAME"); await input.press("Enter"); await expect(input).toHaveValue("");
+      }
+      events = await page.evaluate(() => window.steerAudit.events);
+      await page.evaluate(id => window.steerAudit.consume("SAME", id), events[0].request_id);
+      await expect(queued).toHaveCount(2);
+      // A draft takes priority; the shortcut must not also promote a queue entry.
+      await input.fill("draft first"); await input.press("Alt+s"); await expect(input).toHaveValue("");
+      assert.deepEqual(sent, []);
+      events = await page.evaluate(() => window.steerAudit.events);
+      await page.evaluate(id => window.steerAudit.consume("draft first", id), events[3].request_id);
+      await expect(queued).toHaveCount(2);
+      await input.evaluate(el => el.blur());
+      await page.keyboard.press("Alt+s");
+      await expect(queued).toHaveCount(1);
+      await input.press("Alt+s");
+      await expect(queued).toHaveCount(0);
+      await input.press("Alt+s");
+      assert.deepEqual(sent, events.slice(1, 3).map(e => [e.request_id, "task", "steer-run"]));
+      assert.equal(await page.evaluate(() => window.steerAudit.submissions.length), 4, "never re-submit the queued text");
     } finally { await context.close(); }
   });
 
@@ -233,10 +307,10 @@ for (const mode of ["serial", "graph"]) {
       assert.equal(await page.evaluate(() => window.steerAudit.submissions.length), 0);
       await input.dispatchEvent("compositionend");
       if (platform === "Windows") {
-        await input.dispatchEvent("keydown", { ...optionS, keyCode: 229 });
+        await input.dispatchEvent("keydown", { key: "Process", code: "Unidentified", altKey: true, keyCode: 229 });
         assert.equal(await page.evaluate(() => window.steerAudit.submissions.length), 0);
       }
-      await input.dispatchEvent("keydown", { ...optionS, keyCode: platform === "macOS" ? 229 : 83 });
+      await input.dispatchEvent("keydown", { ...optionS, key: platform === "macOS" ? "ß" : "Process", keyCode: 229 });
       await expect(input).toHaveValue("");
       assert.deepEqual(await page.evaluate(() => window.steerAudit.submissions[0]), {
         text: "draft\n\ninspect queued image", interrupt: true, images: [image],
@@ -468,7 +542,7 @@ for (const mode of ["serial", "graph"]) {
     try {
       await page.goto(`${origin}/__steer?mode=${mode}`);
       await page.getByText("OUTPUT BEFORE STEER", { exact: true }).waitFor();
-      const [width, height] = mode === "serial" ? [640, 360] : [360, 640];
+      const [width, height] = mode === "serial" ? [1280, 128] : [128, 1280];
       const png = await page.evaluate(([w, h]) => {
         const canvas = document.createElement("canvas");
         canvas.width = w;
@@ -527,6 +601,11 @@ for (const mode of ["serial", "graph"]) {
       const bounds = await image.boundingBox();
       assert.ok(bounds && bounds.width <= 160 && bounds.height <= 96);
       assert.ok(Math.abs(bounds.width / bounds.height - width / height) < 0.02);
+      const frame = await thumbnail.boundingBox();
+      // Only the border and the 32px minimum click target may add space.
+      assert.ok(frame && frame.width <= Math.max(32, bounds.width + 2) + 1 &&
+        frame.height <= Math.max(32, bounds.height + 2) + 1,
+        `thumbnail ${frame?.width}×${frame?.height} should fit image ${bounds.width}×${bounds.height}`);
       await thumbnail.hover();
       await thumbnail.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
       assert.deepEqual(await image.boundingBox(), bounds);

@@ -4,6 +4,37 @@ import { registerFrontendAudit, deferred, waitFor } from "./fixtures/frontend-au
 
 const { fixture, ui } = registerFrontendAudit(import.meta.url);
 
+test("hovering Send and Stop keeps the icon steady without dimming it", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("interruptPrompt");
+  try {
+    const snapshot = button => button.evaluate(async element => {
+      await Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished));
+      const { x, y, width, height } = element.querySelector("svg").getBoundingClientRect();
+      const { filter, backgroundColor, boxShadow } = getComputedStyle(element);
+      const pixel = document.createElement("canvas").getContext("2d");
+      pixel.fillStyle = backgroundColor;
+      pixel.fillRect(0, 0, 1, 1);
+      const rgb = Array.from(pixel.getImageData(0, 0, 1, 1).data).slice(0, 3);
+      return { bounds: [x, y, width, height], filter, rgb, boxShadow };
+    });
+    for (const state of ["Stop", "Send"]) {
+      if (state === "Send") await page.locator("textarea").fill("Steer");
+      const button = page.locator(`.prompt-box-send-btn${state === "Stop" ? ".working" : ".active:not(.working)"}`);
+      const before = await snapshot(button);
+      await button.hover();
+      const after = await snapshot(button);
+      assert.deepEqual(after.bounds, before.bounds, `${state} icon must not move or resize`);
+      assert.equal(after.filter, "none");
+      const base = state === "Stop" ? [239, 68, 68] : before.rgb;
+      assert.ok(after.rgb.every((channel, i) => channel < base[i] && channel >= 0.92 * base[i]),
+        `${state} should only slightly darken its ${state === "Stop" ? "warning red" : "accent"}`);
+      assert.match(after.boxShadow, /0px 0px 0px 0\.\d+px/, "only the painted circle grows, by less than a pixel on each side");
+      await page.mouse.move(0, 0);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("a pointer send does not flash the Stop control under the cursor", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await fixture("latestScroll&layout=live-tool");
   try {

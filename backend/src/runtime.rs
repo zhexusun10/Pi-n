@@ -108,11 +108,6 @@ pub struct Job {
     pub initial_recovery: bool,
 }
 
-pub(crate) struct PlannerWorkspaceResolution {
-    pub execution: Execution,
-    pub redirected_from: Option<String>,
-}
-
 /// Test builds alone support actuator selection.
 #[cfg(feature = "fixture")]
 fn known_engine(engine: &str) -> bool {
@@ -286,9 +281,21 @@ impl SlotReclaimPlan {
     }
 }
 
+/// Read-only projection for consumers of a Runtime. In particular, a live
+/// Service cannot change `state.run_id` independently of its routing entry.
+/// ```compile_fail
+/// fn bypass(runtime: &mut pi_n::runtime::Runtime) {
+///     runtime.state.run_id = "another".into();
+/// }
+/// ```
+pub struct RuntimeProjection {
+    pub state: Snapshot,
+}
+
 pub struct Runtime {
     pub store: Store,
-    pub state: Snapshot,
+    projection: RuntimeProjection,
+    run_binding: Option<crate::server::RunBinding>,
     // Changes whenever the in-memory snapshot changes. The epoch prevents a
     // client from reusing a version after a backend restart.
     epoch: Uuid,
@@ -298,6 +305,23 @@ pub struct Runtime {
     browser_base: Option<(String, Arc<serde_json::Value>)>,
     pub root: PathBuf,
     _lock: Arc<RuntimeLock>,
+}
+
+impl std::ops::Deref for Runtime {
+    type Target = RuntimeProjection;
+    fn deref(&self) -> &Self::Target {
+        &self.projection
+    }
+}
+
+// Unit fixtures build synthetic, detached projections field by field. This
+// access is absent from the library API and never available on a live owner.
+#[cfg(test)]
+impl std::ops::DerefMut for Runtime {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        assert!(self.run_binding.is_none(), "use replace_state for a registered Run");
+        &mut self.projection
+    }
 }
 
 impl Runtime {
@@ -343,12 +367,13 @@ impl Runtime {
         }
         let mut runtime = Self {
             store,
-            state,
+            projection: RuntimeProjection { state },
             epoch: Uuid::new_v4(),
             revision: 0,
             browser_metadata: Default::default(),
             browser_base: None,
             file_changes_revision: 0,
+            run_binding: None,
             root: root.into(),
             _lock: lock,
         };
@@ -383,18 +408,47 @@ impl Runtime {
     /// A run-scoped runtime has its own projection and scheduler but shares the
     /// database and the single-process data-directory lease with its parent.
     pub fn open_run(&self, run_id: &str) -> Result<Self, String> {
-        self.run_opener()(run_id)
+        Self::open_run_with_lease(self.root.clone(), self._lock.clone(), run_id)
     }
 
-    /// Capture only the immutable path/lease, not the parent's projection lock.
-    /// HTTP routing can replay another Run after releasing the primary mutex.
-    pub(crate) fn run_opener(&self) -> impl FnOnce(&str) -> Result<Self, String> + Send + 'static {
-        let root = self.root.clone();
-        let lock = self._lock.clone();
-        move |run_id| Self::open_run_with_lease(root, lock, run_id)
+    pub(crate) fn weak_lease(&self) -> std::sync::Weak<RuntimeLock> {
+        Arc::downgrade(&self._lock)
     }
 
-    fn open_run_with_lease(
+    /// Replace a live projection only after claiming its new identity. Unscoped
+    /// recovery/read runtimes never register themselves as service owners.
+    pub(crate) fn replace_state(&mut self, next: Snapshot) -> Result<(), String> {
+        if let Some(binding) = &mut self.run_binding {
+            binding.rebind(&self.root, &next.run_id)?;
+        }
+        self.projection.state = next;
+        Ok(())
+    }
+
+    /// Initialize a detached projection, never a registered Service.
+    pub fn unbound_state_mut(&mut self) -> Result<&mut Snapshot, String> {
+        if self.run_binding.is_some() {
+            return Err("Cannot directly mutate a registered Run projection".into());
+        }
+        Ok(&mut self.projection.state)
+    }
+
+    pub(crate) fn bind(&mut self, binding: crate::server::RunBinding) {
+        self.run_binding = Some(binding);
+    }
+
+    pub(crate) fn into_snapshot(self) -> Snapshot { self.projection.state }
+
+    pub(crate) fn executions_mut(&mut self) -> impl Iterator<Item = &mut Execution> {
+        let state = &mut self.projection.state;
+        state.executions.iter_mut().chain(&mut state.mergers)
+    }
+
+    pub(crate) fn refresh_run_metrics(&mut self) {
+        self.projection.state.run_metrics = Some(self.state.compute_run_metrics());
+    }
+
+    pub(crate) fn open_run_with_lease(
         root: PathBuf,
         lock: Arc<RuntimeLock>,
         run_id: &str,
@@ -414,12 +468,13 @@ impl Runtime {
         }
         let mut runtime = Self {
             store,
-            state,
+            projection: RuntimeProjection { state },
             epoch: Uuid::new_v4(),
             revision: 0,
             browser_metadata: Default::default(),
             browser_base: None,
             file_changes_revision: 0,
+            run_binding: None,
             root,
             _lock: lock,
         };
@@ -644,7 +699,7 @@ impl Runtime {
         } = &kind
         {
             self.store.append(
-                &mut self.state,
+                &mut self.projection.state,
                 EventKind::Output {
                     execution_id: execution_id.clone(),
                     text: format!("\nMerger failed: {error}\n"),
@@ -733,7 +788,7 @@ impl Runtime {
         );
         let metrics_changed = self
             .store
-            .append_reporting_metrics(&mut self.state, kind)?;
+            .append_reporting_metrics(&mut self.projection.state, kind)?;
         self.persist_file_changes_if(persist_changes);
         if let Some((execution_id, before_bytes)) = output_target {
             let after_bytes = self.execution_bytes(&execution_id);
@@ -827,7 +882,7 @@ impl Runtime {
         });
         let metrics_changed = self
             .store
-            .append_batch_reporting_metrics(&mut self.state, events)?;
+            .append_batch_reporting_metrics(&mut self.projection.state, events)?;
         self.persist_file_changes_if(persist_changes);
         let mut crossed_zero = false;
         let mut notifications = Vec::with_capacity(targets.len());
@@ -972,11 +1027,10 @@ impl Runtime {
         }
         self.cleanup_worktrees()?;
         self.store.select_run(None)?;
-        let current_config = self.state.config.clone();
-        self.state = Snapshot {
-            config: current_config,
+        self.replace_state(Snapshot {
+            config: self.state.config.clone(),
             ..Snapshot::default()
-        };
+        })?;
         self.touch();
         Ok(self.state.clone())
     }
@@ -1031,11 +1085,10 @@ impl Runtime {
         // Validate every directory first, then atomically transfer ownership to
         // the cleanup queue with deletion. Filesystem failure cannot orphan it.
         self.store.clear_with_cleanup_deferred(&cleanups)?;
-        let current_config = self.state.config.clone();
-        self.state = Snapshot {
-            config: current_config,
+        self.replace_state(Snapshot {
+            config: self.state.config.clone(),
             ..Snapshot::default()
-        };
+        })?;
         self.touch();
         Ok(())
     }
@@ -1081,18 +1134,18 @@ impl Runtime {
         }
         // Validate the whole batch before either SQL deletion or filesystem I/O.
         self.store.delete_runs_with_cleanup_deferred(&cleanups)?;
-        self.forget_deleted_runs(run_ids);
-        Ok(())
+        self.forget_deleted_runs(run_ids)
     }
 
-    pub(crate) fn forget_deleted_runs(&mut self, run_ids: &[String]) {
+    pub(crate) fn forget_deleted_runs(&mut self, run_ids: &[String]) -> Result<(), String> {
         if run_ids.contains(&self.state.run_id) {
-            self.state = Snapshot {
+            self.replace_state(Snapshot {
                 config: self.state.config.clone(),
                 ..Snapshot::default()
-            };
+            })?;
             self.touch();
         }
+        Ok(())
     }
 
     pub fn load_run(&mut self, run_id: &str) -> Result<Snapshot, String> {
@@ -1113,8 +1166,13 @@ impl Runtime {
             .filter(|execution| execution.status == "running")
             .cloned()
             .collect();
-        self.store.select_run(Some(run_id))?;
-        self.state = state;
+        let select = || self.store.select_run(Some(run_id));
+        if let Some(binding) = &mut self.run_binding {
+            binding.rebind_after(&self.root, &state.run_id, select)?;
+        } else {
+            select()?;
+        }
+        self.projection.state = state;
         self.touch();
         for execution in interrupted {
             self.emit(EventKind::Failed {
@@ -1185,10 +1243,10 @@ impl Runtime {
             } else {
                 Uuid::new_v4().to_string()
             };
-            self.state = Snapshot {
+            self.replace_state(Snapshot {
                 run_id,
                 ..Snapshot::default()
-            };
+            })?;
             self.touch();
         }
         // Production workspace admission is resolved by Rust after planning;

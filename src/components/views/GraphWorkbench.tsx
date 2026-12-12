@@ -380,15 +380,20 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
         markers.find(item => item.key === inlineSteerKey(steer)), stopped),
     }));
   };
-  const renderSteerBubble = (steer: ChatMessage) => {
+  const queuedSteerTarget = (steer: ChatMessage) => {
     const id = steer.steerRequestId;
-    if (id) markUserTurnPresented(`msg-${id}`);
-    const execution = [...state.executions, ...(state.mergers ?? [])].find(exec => exec.id === steer.executionId);
-    const window = execution && inlineUserTurns[execution.id];
-    const live = id && liveSteers.find(item => item.requestId === id);
-    const queued = !!id && execution?.status === "running" &&
-      !window?.turns?.some(turn => turn.requestId === id) && !Object.hasOwn(window?.steerOffsets ?? {}, id) &&
-      (window?.steerOffsetsAuthoritative || (live ? !liveSteerConsumed(live, window) : isPendingSteer(steer, inlineUserTurns)));
+    const execution = allExecutions.find(exec => exec.id === steer.executionId);
+    if (!id || execution?.status !== "running") return;
+    const window = inlineUserTurns[execution.id];
+    if (window?.turns?.some(turn => turn.requestId === id) || Object.hasOwn(window?.steerOffsets ?? {}, id)) return;
+    const live = liveSteers.find(item => item.requestId === id);
+    if (window?.steerOffsetsAuthoritative || (live ? !liveSteerConsumed(live, window) : isPendingSteer(steer, inlineUserTurns))) {
+      return { id, node: execution.node };
+    }
+  };
+  const renderSteerBubble = (steer: ChatMessage) => {
+    if (steer.steerRequestId) markUserTurnPresented(`msg-${steer.steerRequestId}`);
+    const queued = queuedSteerTarget(steer);
     return (
     <div key={steer.id} className="chat-message-row user planner-follow-up queued-steer-message">
       <EditableUserBubble
@@ -405,7 +410,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
             exec.id === steer.executionId && exec.status === "running") && isUncommittedSteer(steer, inlineUserTurns))
           ? () => { setEditingTaskNode(""); onEditMessage(steer) }
           : undefined}
-        onQueueAction={queued && onWithdrawMessages ? action => actOnQueuedMessage(execution.node, id, action) : undefined}
+        onQueueAction={queued && onWithdrawMessages ? action => actOnQueuedMessage(queued.node, queued.id, action) : undefined}
         onCancel={() => onCancelEditMessage?.()}
         onSend={(value, nextImages) => onEditMessageSubmit ? onEditMessageSubmit(steer, value, undefined, nextImages) : onSendMessage(value)}
         disabled={locked}
@@ -638,6 +643,23 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     await composerDrafts.queueAction(composerDraftKey,
       requestId => onWithdrawMessages(node, requestId, selection), selection);
   }
+  // Use the same eligibility and IDs as the per-message ↑ buttons. A stale
+  // transcript may lose the race with Pi; never retry by matching draft text.
+  function firstQueuedTarget() {
+    if (routeType === "graph" && !selectedNode) {
+      const row = pendingPlannerSteers.find(row => row.status === "queued");
+      return row && { id: row.id, node: undefined };
+    }
+    for (const turn of routeType === "serial" ? serialTurns : nodeTurns) {
+      if (!turn.executions.some(exec => exec.status === "running")) continue;
+      for (const steer of turn.steerMessages ?? []) {
+        const target = queuedSteerTarget(steer);
+        if (target) return target;
+      }
+    }
+  }
+  const firstQueued = onWithdrawMessages && firstQueuedTarget();
+  const sendQueuedMessage = firstQueued ? () => actOnQueuedMessage(firstQueued.node, firstQueued.id, "send") : undefined;
   // Live SSE and the durable-JSONL poller can both observe the Planner's
   // compaction; either source is enough to relabel the working indicator.
   const isMainViewCompacting = isMainViewWorking &&
@@ -1073,6 +1095,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
             onInterrupt={onInterrupt}
             restoreUncommittedSteerDrafts={restoreUncommittedSteerDrafts}
             withdrawMessages={withdrawMessages}
+            sendQueuedMessage={sendQueuedMessage}
             continueSelectedAgent={continueSelectedAgent}
             nodeComposerDisabled={nodeComposerDisabled}
           />
@@ -1194,6 +1217,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
             onInterrupt={onInterrupt}
             restoreUncommittedSteerDrafts={restoreUncommittedSteerDrafts}
             withdrawMessages={withdrawMessages}
+            sendQueuedMessage={sendQueuedMessage}
             canContinueNode={canContinueNode}
             continueNode={continueNode}
             canRetryPublication={canRetryPublication}

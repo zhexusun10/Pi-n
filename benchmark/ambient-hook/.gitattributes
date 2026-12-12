@@ -1,0 +1,4 @@
+# Reproducing a comparison checks the raw SHA-256 of the frozen inputs.
+*.py text eol=lf
+*.mjs text eol=lf
+*.txt text eol=lf

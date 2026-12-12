@@ -607,6 +607,7 @@ mod tests {
             runtime.state.nodes.get_mut("a").unwrap().status = "completed".into();
             runtime.state.nodes.get_mut("a").unwrap().head = Some("head-a".into());
             runtime.state.nodes.get_mut("b").unwrap().status = "completed".into();
+            runtime.state.nodes.get_mut("b").unwrap().head = Some("head-b".into());
             let independent = runtime.state.nodes.get_mut("independent").unwrap();
             independent.status = "failed".into();
             independent.error = Some("paused by user".into());
@@ -635,6 +636,16 @@ mod tests {
         .unwrap();
 
         let session = lookup_planner_rpc(guard.token()).unwrap();
+
+        let overview = execute_read_graph(&session, ReadGraphRequest::default()).unwrap();
+        assert_eq!(overview["nodes"], serde_json::json!([
+            { "id": "a", "status": "completed" },
+            { "id": "b", "status": "awaiting_integration" },
+            { "id": "independent", "status": "paused" },
+        ]));
+        let detail = execute_read_graph(&session, ReadGraphRequest { node_id: Some("b".into()) }).unwrap();
+        assert_eq!(detail, serde_json::json!({ "ok": true, "status": "awaiting_integration", "task": "B" }));
+        assert_eq!(service.runtime.lock().unwrap().state.nodes["b"].status, "completed");
 
         // 1. Live unremovable constraint rejects deleting published node `a`.
         let rejected = execute_edit_graph(
@@ -688,7 +699,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok["ok"], true);
-        assert_eq!(ok["rerunRisk"], 2);
+        assert_eq!(ok["rerunRisk"], 2, "both delivered and awaiting-integration nodes would rerun");
         assert!(ok["notes"]
             .as_array()
             .unwrap()

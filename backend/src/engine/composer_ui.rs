@@ -146,6 +146,12 @@ impl CommandUi {
         }
     }
 
+    pub(crate) fn abandon(&mut self, sender: &mpsc::Sender<String>) {
+        self.cancel_dialogs(sender);
+        self.events.clear();
+        self.owner = None;
+    }
+
     pub(crate) fn expire(&mut self, sender: &mpsc::Sender<String>) {
         if self.owner.as_ref().is_some_and(|owner| {
             !owner.abandoned && owner.last_seen.elapsed() > CLIENT_IDLE_TIMEOUT

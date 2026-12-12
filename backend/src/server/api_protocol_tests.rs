@@ -154,7 +154,7 @@ fn http_receipts_prevent_repeated_writes_before_service_creation_and_expose_mach
     let worker_service = service.clone();
     let root = temp.path().to_path_buf();
     let worker = thread::spawn(move || {
-        for _ in 0..7 {
+        for _ in 0..12 {
             handle_http_request(
                 server.recv().unwrap(),
                 &worker_service,
@@ -239,7 +239,73 @@ fn http_receipts_prevent_repeated_writes_before_service_creation_and_expose_mach
         assert_eq!(reply["result"]["messages"][0]["text"], large_message);
         assert_eq!(service.runtime.lock().unwrap().state.events.len(), count);
     }
+    // Cold routing during a workspace clear fails BEFORE dispatch. An explicit
+    // retry with the same fingerprint may proceed exactly once after release.
+    let cold = Uuid::new_v4().to_string();
+    let mut stored = Snapshot { run_id: cold.clone(), ..Default::default() };
+    service.runtime.lock().unwrap().store.append(&mut stored, EventKind::ConversationRenamed { title: "before".into() }).unwrap();
+    let token = format!("{}:{time}:{}", api_transport::instance(), Uuid::new_v4());
+    let gate = construction_gate(&service).unwrap();
+    let clear = gate.write().unwrap();
+    let rename = json!({"runId":cold,"title":"after"});
+    let (headers, busy) = post("composer_rename", rename.clone(), Some(&token));
+    assert!(headers.starts_with("HTTP/1.1 503"));
+    assert_eq!(busy["errorInfo"]["code"], "RUN_LOOKUP_BUSY");
+    drop(clear);
+    let (_, status) = post("operation_status", json!({"operationId":token}), None);
+    assert_eq!(status["result"]["state"], "not_dispatched");
+    let (_, conflict) = post("composer_rename", json!({"runId":cold,"title":"different"}), Some(&token));
+    assert_eq!(conflict["errorInfo"]["code"], "IDEMPOTENCY_CONFLICT");
+    let (headers, done) = post("composer_rename", rename.clone(), Some(&token));
+    assert!(headers.starts_with("HTTP/1.1 200"));
+    assert!(!headers.contains("X-Pi-N-Replayed: 1"));
+    let (headers, replay) = post("composer_rename", rename, Some(&token));
+    assert!(headers.contains("X-Pi-N-Replayed: 1"));
+    assert_eq!(replay, done);
     worker.join().unwrap();
+    invalidate_service_cache(temp.path(), None);
+}
+
+#[test]
+fn ambient_hook_draft_shows_only_the_selected_projects_existing_main_log() {
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let service = service(data.path());
+    let id = {
+        let mut rt = service.runtime.lock().unwrap();
+        let config: Config =
+            serde_json::from_value(json!({"repository":project.path(),"model":"test/model"})).unwrap();
+        rt.create(
+            Graph {
+                original_goal: "plan".into(),
+                nodes: vec![Node { id: "first".into(), task: "review".into() }],
+                edges: vec![],
+            },
+            config,
+        )
+        .unwrap();
+        rt.set_route("graph").unwrap();
+        rt.state.run_id.clone()
+    };
+    let draft = |repo: &std::path::Path| {
+        ambient_hooks::draft(&json!({"repository":repo,"sourceRunId":id}), &service).unwrap()
+    };
+    assert!(draft(project.path()).get("sourceLogPath").is_none());
+    let dir = data.path().join("planner-sessions").join(&id);
+    fs::create_dir_all(&dir).unwrap();
+    let log = dir.join(format!("test_{id}.jsonl"));
+    fs::write(&log, "not included in draft").unwrap();
+    let result = draft(project.path());
+    assert_eq!(
+        result["sourceLogPath"],
+        json!(crate::native::host_path(&log.canonicalize().unwrap()))
+    );
+    assert!(!result.to_string().contains("not included in draft"));
+    assert_eq!(result["currentRunId"], id);
+    let unbound = draft(other.path());
+    assert!(unbound.get("sourceLogPath").is_none());
+    assert!(unbound.get("currentRunId").is_none());
 }
 
 #[test]
@@ -310,15 +376,19 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
         let (status, body) = post("/api/ambient_hook_draft", "", &json!({"repository":path}));
         assert_eq!(status, 200, "{body}");
         let result = body["result"].as_object().unwrap();
-        assert_eq!(result.len(), 3);
+        assert_eq!(result.len(), 5);
         assert_eq!(
             result["dataRoot"],
             json!(crate::native::host_path(data.path()))
         );
         let manifest = PathBuf::from(result["definitionPath"].as_str().unwrap());
+        assert_eq!(result["statusPath"], json!(manifest.with_file_name("hook-status.json")));
         let scripts = PathBuf::from(result["scriptsDirectory"].as_str().unwrap());
         assert_eq!(scripts, manifest.with_file_name("scripts"));
         assert!(scripts.is_dir());
+        let local_data = PathBuf::from(result["localData"].as_str().unwrap());
+        assert_eq!(local_data, manifest.with_file_name("localData"));
+        assert!(local_data.is_dir());
         manifest
     };
     fn wait_for(mut check: impl FnMut() -> bool) {
@@ -339,7 +409,11 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
     };
     let definition = json!({"name":"CI","wakeEvent":"build","matchFields":{"status":"failed"},
         "targetRunId":id, "triggerScript":"scripts/check build.cjs",
-        "dynamicPrompt":"Inspect {{payload.branch}}. If needed, use {{hook.dir}}/scripts/analyze.js."});
+        "inputs":{
+            "guide":{"file":"review instructions.txt"},
+            "stamp":{"program":"node","args":["-e","const fs=require('fs'); const {id}=JSON.parse(fs.readFileSync(0,'utf8'));fs.appendFileSync('input-calls',id+'\\n');process.stdout.write(id)"]}
+        },
+        "dynamicPrompt":"{{event.id}}: Inspect {{payload.branch}}. Use {{hook.dir}}/scripts/analyze.js.\n{{inputs.guide}} {{inputs.stamp}}/{{inputs.stamp}}\n{{script}}"});
     // Write in the author's Hook directory and route to a run in a different project.
     let manifest = destination(other.path());
     assert!(manifest.is_absolute() && manifest.starts_with(data.path().join("ambient-hooks")));
@@ -359,18 +433,31 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
         r#"const fs = require('node:fs');
 const event = JSON.parse(fs.readFileSync(0, 'utf8'));
 fs.appendFileSync('calls', event.id + '\n');
+fs.writeFileSync('review instructions.txt','guide {{event.id}}');
 process.stdout.write(event.payload.branch + ' {{payload.untouched}}');
 process.stderr.write('diagnostic');
 process.exitCode = event.payload.exitCode || 0;"#,
     )
     .unwrap();
+    let status_path = dir.join("hook-status.json");
+    let public_status = || fs::read(&status_path).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .unwrap_or_default();
     write_manifest(&definition);
-    wait_for(|| connection(&manifest)["status"] == "invalid");
+    wait_for(|| public_status()["status"] == "invalid");
+    assert!(public_status()["error"].is_string());
+    assert_eq!(public_status().as_object().unwrap().len(), 2);
+    assert_eq!(connection(&manifest)["status"], "invalid");
     let mut disk = definition.clone();
     disk["projectPath"] = json!(repo);
     write_manifest(&disk);
-    wait_for(|| connection(&manifest)["status"] == "active");
+    let expected_status = json!({"status":"active", "defaultTarget":"existing"});
+    wait_for(|| public_status() == expected_status);
     let saved = connection(&manifest);
+    assert_eq!(saved["status"], "active");
+    fs::remove_file(&status_path).unwrap();
+    wait_for(|| public_status() == expected_status);
+    assert_eq!(connection(&manifest)["token"], saved["token"]);
     assert_eq!(saved["definitionPath"], json!(manifest));
     assert_eq!(
         saved["projectPath"],
@@ -404,27 +491,20 @@ process.exitCode = event.payload.exitCode || 0;"#,
     assert_eq!(post(events, token, &skipped).0, 409);
     let script_result = |event_id: &str| {
         let rt = service.runtime.lock().unwrap();
-        let mut prompts = rt.state.events.iter().filter_map(|e| {
+        let prefix = format!(
+            "{event_id}: Inspect main. Use {}/scripts/analyze.js.\nguide {{{{event.id}}}} {event_id}/{event_id}\n",
+            crate::native::host_path(dir).display()
+        );
+        let mut reports = rt.state.events.iter().filter_map(|e| {
             let EventKind::NodeMessaged { instruction, .. } = &e.kind else {
                 return None;
             };
-            let prompt: serde_json::Value = serde_json::from_str(instruction).ok()?;
-            (prompt["event"]["id"] == event_id).then_some(prompt)
+            instruction.strip_prefix(&prefix)
         });
-        let prompt = prompts
+        let report = reports
             .next()
-            .expect("delivered a task to the coding agent");
-        assert!(prompts.next().is_none());
-        let (task, report) = prompt["task"]
-            .as_str()
-            .unwrap()
-            .split_once("\n\nTrigger script result:\n")
-            .unwrap();
-        assert!(
-            task.contains("Inspect main")
-                && task.contains("analyze.js")
-                && !task.contains("{{hook.dir}}")
-        );
+            .expect("delivered the authored prompt verbatim");
+        assert!(reports.next().is_none());
         serde_json::from_str::<serde_json::Value>(report).unwrap()
     };
     let report = script_result("one");
@@ -433,7 +513,10 @@ process.exitCode = event.payload.exitCode || 0;"#,
     assert_eq!(report["stdout"], "main {{payload.untouched}}");
     assert_eq!(report["stderr"], "diagnostic");
     assert_eq!(report["cwd"], saved["projectPath"]);
-    assert_eq!(report["path"], json!(crate::native::host_path(&script)));
+    assert_eq!(
+        std::path::Path::new(report["path"].as_str().unwrap()),
+        crate::native::host_path(&script)
+    );
     assert_eq!(report["args"], json!([report["path"]]));
     assert_eq!(report["program"], "node");
     let mut failing = event.clone();
@@ -446,6 +529,7 @@ process.exitCode = event.payload.exitCode || 0;"#,
     assert_eq!(failure["stderr"], "diagnostic");
     assert!(failure["error"].is_string());
     fs::remove_file(&script).unwrap();
+    wait_for(|| connection(&manifest)["status"] == "degraded");
     let mut missing = event.clone();
     missing["id"] = json!("three");
     assert_eq!(post(events, token, &missing).0, 202);
@@ -457,10 +541,49 @@ process.exitCode = event.payload.exitCode || 0;"#,
         fs::read_to_string(repo.join("calls")).unwrap(),
         "one\ntwo\n"
     );
+    assert_eq!(fs::read_to_string(repo.join("input-calls")).unwrap(), "one\ntwo\nthree\n");
     let runs =
         |repo| post("/api/ambient_hook_runs", "", &json!({"repository":repo})).1["result"].clone();
     assert_eq!(runs(repo), json!([{"runId":id,"name":"CI"}]));
     assert_eq!(runs(other.path()), json!([]));
+
+    // Script-only deliveries use the same receipts, but do not allocate/continue a Run.
+    let script_manifest = destination(repo);
+    let script_dir = script_manifest.parent().unwrap();
+    fs::write(script_dir.join("scripts/log.cjs"), r#"const fs = require('node:fs');
+const {id,payload} = JSON.parse(fs.readFileSync(0,'utf8'));
+fs.appendFileSync('script-only.calls',id+'\n'); process.exitCode = payload.exitCode || 0;"#).unwrap();
+    let script_def = json!({"name":"Log", "wakeEvent":"build", "matchFields":{"status":"failed"}, "condition":{"file":"enabled.json"}, "triggerScript":"scripts/log.cjs"});
+    fs::write(repo.join("enabled.json"), "false").unwrap();
+    let script_path = script_dir.join("scripts/log.cjs");
+    let log_script = fs::read(&script_path).unwrap();
+    fs::remove_file(&script_path).unwrap();
+    fs::write(&script_manifest, script_def.to_string()).unwrap();
+    wait_for(|| connection(&script_manifest)["status"] == "invalid");
+    assert!(connection(&script_manifest).get("token").is_none());
+    fs::write(&script_path, log_script).unwrap();
+    wait_for(|| connection(&script_manifest)["status"] == "active");
+    let credentials = connection(&script_manifest);
+    let script_url = credentials["url"].as_str().unwrap().strip_prefix(&format!("http://{addr}")).unwrap();
+    let script_token = credentials["token"].as_str().unwrap();
+    assert_eq!(post(script_url, script_token, &mismatch).1["status"], "ignored");
+    let disabled = json!({"id":"off", "type":"build", "payload":{"status":"failed"}});
+    assert_eq!(post(script_url, script_token, &disabled).0, 202);
+    wait_for(|| post(script_url, script_token, &disabled).1["status"] == "ignored");
+    fs::write(repo.join("enabled.json"), "true").unwrap();
+    assert_eq!(post(script_url, script_token, &disabled).1["status"], "ignored");
+    assert!(!repo.join("script-only.calls").exists());
+    for (body, expected) in [(&event, "completed"), (&failing, "failed")] {
+        let (status, receipt) = post(script_url, script_token, body);
+        assert_eq!(status, 202, "{receipt}");
+        assert_eq!(receipt.get("runId"), Some(&serde_json::Value::Null));
+        wait_for(|| post(script_url, script_token, body).1["status"] == expected);
+        let replay = post(script_url, script_token, body).1;
+        assert_eq!(replay.get("runId"), Some(&serde_json::Value::Null));
+        assert_eq!(replay["error"].is_string(), expected == "failed");
+    }
+    assert_eq!(fs::read_to_string(repo.join("script-only.calls")).unwrap(), "one\ntwo\n");
+    assert_eq!(runs(repo), json!([{"runId":id,"name":"CI"}]));
     #[cfg(all(
         not(feature = "fixture"),
         any(target_os = "linux", target_os = "macos")
@@ -479,6 +602,127 @@ process.exitCode = event.payload.exitCode || 0;"#,
         .unwrap()
         .is_empty());
     }
+    // A conditional wake claims its event first. Replays must never re-run the
+    // predicate, pre-script or prompt inputs, even while the decision is pending.
+    let gated = destination(repo);
+    let gate_dir = gated.parent().unwrap();
+    fs::write(gate_dir.join("scripts/check.cjs"), r#"
+const fs = require('node:fs');
+const event = JSON.parse(fs.readFileSync(0,'utf8'));
+fs.appendFileSync('decisions',event.id+'\n');
+if (event.id==='bad') {console.log('not json');}
+else console.log(JSON.stringify({match:event.payload.stats.count > 3,details:{note:'result {{event.id}}'}}));
+"#).unwrap();
+    fs::write(gate_dir.join("scripts/act.cjs"), "require('fs').appendFileSync('actions-log','!');").unwrap();
+    let gated_def = json!({"name":"Gate", "wakeEvent":["ci.*","job"], "condition":"scripts/check.cjs",
+        "targetRunId":id, "triggerScript":"scripts/act.cjs",
+        "inputs":{"proof":{"program":"node","args":["-e","require('fs').appendFileSync('input-log','!');process.stdout.write('ready')"]}},
+        "dynamicPrompt":"{{payload.label}}: {{condition.details.note}} / {{inputs.proof}}"});
+    fs::write(&gated,gated_def.to_string()).unwrap();
+    wait_for(|| connection(&gated)["status"] == "active");
+    let gate_conn = connection(&gated);
+    let gate_url = gate_conn["url"].as_str().unwrap().strip_prefix(&format!("http://{addr}")).unwrap();
+    let send = |body: &serde_json::Value| post(gate_url, gate_conn["token"].as_str().unwrap(), body);
+    assert_eq!(send(&event).1["status"], "ignored");
+    assert!(!repo.join("decisions").exists());
+    for (key, expected) in [("low", "ignored"), ("bad", "failed")] {
+        // No label: a rejected event must not even expand the dynamic prompt.
+        let body = json!({"id":key,"type":"ci.done","payload":{"stats":{"count":2}}});
+        let (code, accepted) = send(&body);
+        assert_eq!(code, 202);
+        assert!(accepted["runId"].is_null());
+        wait_for(|| send(&body).1["status"] == expected);
+        let receipt = send(&body).1;
+        assert!(receipt["runId"].is_null());
+        assert_eq!(receipt["error"].is_string(), expected == "failed");
+    }
+    assert!(!repo.join("actions-log").exists() && !repo.join("input-log").exists());
+    let positive = json!({"id":"high","type":"job","payload":{"stats":{"count":9},"label":"deliver"}});
+    assert_eq!(send(&positive).0, 202);
+    wait_for(|| send(&positive).1["status"] == "submitted");
+    assert_eq!(send(&positive).1["runId"],id);
+    assert_eq!(fs::read_to_string(repo.join("decisions")).unwrap(),"low\nbad\nhigh\n");
+    for path in ["actions-log", "input-log"] { assert_eq!(fs::read_to_string(repo.join(path)).unwrap(),"!"); }
+    let count = service.runtime.lock().unwrap().state.events.iter().filter(|e| {
+        matches!(&e.kind, EventKind::NodeMessaged { instruction, .. }
+            if instruction == "deliver: result {{event.id}} / ready")
+    }).count();
+    assert_eq!(count, 1);
+
+    // One compact Hook, two supervised producers, an external sender and a
+    // trusted turn subscription. No internal source or ID can be spoofed by POST.
+    let mixed = ambient_hooks::draft(&json!({"repository":repo,"sourceRunId":id}), &service).unwrap();
+    let path = PathBuf::from(mixed["definitionPath"].as_str().unwrap());
+    let state_dir = PathBuf::from(mixed["localData"].as_str().unwrap());
+    let scripts = PathBuf::from(mixed["scriptsDirectory"].as_str().unwrap());
+    fs::write(scripts.join("listen.cjs"), r#"
+const {PI_N_HOOK_URL:url, PI_N_HOOK_TOKEN:token, PI_N_LOCAL_DATA:dir}=process.env;
+const id=process.argv[2] || 'a';
+require('fs').writeFileSync(require('path').join(dir,'producer-'+id),id);
+fetch(url,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+  body:JSON.stringify({id,type:'watch.'+id,payload:{}})});
+setInterval(()=>{},1000);"#).unwrap();
+    fs::write(scripts.join("route.cjs"), r#"
+const fs=require('fs'), path=require('path');
+const {id,type}=JSON.parse(fs.readFileSync(0,'utf8'));
+if (process.env.PI_N_SOURCE_LOG || process.env.PI_N_HOOK_TOKEN) throw Error('leaked process context');
+fs.appendFileSync(path.join(process.env.PI_N_LOCAL_DATA,id+'.txt'),type+'\n');
+if (id==='go') console.log(JSON.stringify({target:'current',prompt:'literal {{event.id}}'}));
+if (id==='big') console.log(JSON.stringify({target:'current',prompt:'查'.repeat(22000)+'final'}));
+if (id==='skip') console.log(JSON.stringify({wake:false}));"#).unwrap();
+    let manifest_body = json!({"name":"Mixed", "on":["pi:*", "watch.*", "request"],
+        "listen":["scripts/listen.cjs", {"program":"node", "args":["scripts/listen.cjs","b"]}],
+        "handler":"scripts/route.cjs"});
+    fs::write(&path, manifest_body.to_string()).unwrap();
+    wait_for(|| connection(&path)["status"] == "active");
+    let mixed_conn = connection(&path);
+    let mixed_url = mixed_conn["url"].as_str().unwrap().strip_prefix(&format!("http://{addr}")).unwrap();
+    let send_mixed = |key:&str, kind:&str| post(mixed_url, mixed_conn["token"].as_str().unwrap(),&json!({"id":key,"type":kind,"payload":{}}));
+    assert_eq!(send_mixed("spoof", "pi:conversation.turn.ended").0,403);
+    assert_eq!(send_mixed("pi:turn:spoof", "request").0,403);
+    for key in ["a", "b"] {
+        let kind = format!("watch.{key}");
+        let record = state_dir.join(format!("{key}.txt"));
+        wait_for(|| record.is_file()); // Wait for the listener, don't generate the event by polling.
+        wait_for(|| send_mixed(key,&kind).1["status"] == "completed");
+        assert_eq!(fs::read_to_string(record).unwrap(), format!("{kind}\n"));
+        assert_eq!(fs::read_to_string(state_dir.join(format!("producer-{key}"))).unwrap(), key);
+    }
+    for (key, status) in [("skip","ignored"),("go","submitted"),("big","submitted")] {
+        let (code, receipt) = send_mixed(key,"request");
+        assert_eq!(code,202);
+        assert!(receipt["runId"].is_null());
+        wait_for(|| send_mixed(key,"request").1["status"] == status);
+        let receipt = send_mixed(key,"request").1;
+        if status == "submitted" { assert_eq!(receipt["runId"],id); } else { assert!(receipt["runId"].is_null()); }
+        assert_eq!(fs::read_to_string(state_dir.join(format!("{key}.txt"))).unwrap(),"request\n");
+    }
+    {
+        let rt = service.runtime.lock().unwrap();
+        let messages:Vec<_> = rt.state.events.iter().filter_map(|e| match &e.kind {
+            EventKind::NodeMessaged { instruction, .. } => Some(instruction.as_str()), _ => None,
+        }).collect();
+        assert!(messages.contains(&"literal {{event.id}}"));
+        let preview = messages.iter().find(|s|s.starts_with('查')).unwrap();
+        assert!(preview.len() <= 50 * 1024 && !preview.contains('�'));
+        let full = preview.split_once("grep: ").unwrap().1.strip_suffix(']').unwrap();
+        assert_eq!(fs::read_to_string(full).unwrap(), "查".repeat(22000)+"final");
+        let outputs = path.with_file_name("outputs");
+        assert!(std::path::Path::new(full).starts_with(&outputs));
+        assert!(crate::native::validate_read_only_data_directory(data.path(), &outputs).is_ok());
+        assert!(crate::native::validate_read_only_data_directory(data.path(), &state_dir).is_err());
+        assert!(crate::native::validate_read_only_data_directory(data.path(), path.parent().unwrap()).is_err());
+    }
+    fs::remove_file(&path).unwrap();
+    wait_for(|| !path.with_file_name("connection.json").exists());
+    assert_eq!(fs::read_to_string(state_dir.join("go.txt")).unwrap(),"request\n");
+    fs::write(&path, r#"{"on":"pi:*","handler":"scripts/route.cjs"}"#).unwrap();
+    wait_for(|| connection(&path)["status"] == "active");
+    assert!(connection(&path).get("token").is_none());
+    assert_eq!(send_mixed("old-token","request").0,403);
+    assert_eq!(fs::read_to_string(state_dir.join("go.txt")).unwrap(),"request\n");
+    fs::remove_file(&path).unwrap();
+
     // The managed script stays in the user's project, outside local data.
     let listener = repo.join("watch.cjs");
     fs::write(
@@ -497,9 +741,16 @@ if (n > 1) setInterval(()=>{},1000);"#,
         saved["projectPath"]
     );
     assert_eq!(connection(&manifest)["token"], token);
+    // An atomic update can preserve both the script's mtime and its size.
+    let stamp = fs::metadata(&listener).unwrap().modified().unwrap();
+    let changed = listener.with_extension("new");
+    fs::write(&changed, fs::read_to_string(&listener).unwrap().replace("seen-", "edit-")).unwrap();
+    fs::OpenOptions::new().write(true).open(&changed).unwrap().set_modified(stamp).unwrap();
+    fs::rename(&changed, &listener).unwrap();
+    wait_for(|| dir.join("edit-3").is_file());
     // Deleting just the manifest stops the listener and disables event admission.
     fs::remove_file(&manifest).unwrap();
-    wait_for(|| !dir.join("connection.json").exists());
+    wait_for(|| !dir.join("connection.json").exists() && !status_path.exists());
     assert_eq!(post(events, token, &event).0, 409);
     // Old SQLite-only definitions retain the hook ID, credentials and original project.
     let legacy = json!({"name":"Legacy", "wakeEvent":"ready", "dynamicPrompt":"Review", "matchFields":{}, "projectPath":"   "});
@@ -519,6 +770,17 @@ if (n > 1) setInterval(()=>{},1000);"#,
         ))
     );
     assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
+    // Removing the containing directory must stop admission. A replacement at
+    // the same path and its subsequent edits must be picked up without a sweep.
+    fs::rename(dir, dir.with_file_name("moved")).unwrap();
+    wait_for(|| post(events, token, &event).0 == 409);
+    fs::create_dir(dir).unwrap();
+    write_manifest(&legacy);
+    wait_for(|| connection(&manifest)["status"] == "active");
+    let mut invalid = legacy.clone();
+    invalid["wakeEvent"] = json!("");
+    write_manifest(&invalid);
+    wait_for(|| connection(&manifest)["status"] == "invalid");
     stop.store(true, Ordering::SeqCst);
     ambient_hooks::shutdown(data.path());
     server.unblock();

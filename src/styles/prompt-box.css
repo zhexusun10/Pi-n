@@ -483,9 +483,12 @@
   box-shadow: var(--composer-accent-shadow);
 }
 
-.prompt-box-send-btn.active:hover {
-  background: var(--composer-accent-hover);
-  transform: scale(1.05);
+.prompt-box-send-btn.active:hover:not(:disabled) {
+  --send-hover-fill: color-mix(in srgb, var(--send-hover-base, var(--composer-accent)) 96%, black);
+  background: var(--send-hover-fill);
+  /* Grow the painted circle, not the button or its icon. */
+  box-shadow: var(--send-hover-glow, var(--composer-accent-shadow)), 0 0 0 0.6px var(--send-hover-fill);
+  filter: none;
 }
 
 .prompt-box-send-btn.active:active {
@@ -499,28 +502,18 @@
 
 /* 发送按钮工作/打断状态 */
 .prompt-box-send-btn.working {
+  --send-hover-base: var(--status-danger);
+  --send-hover-glow: 0 0 8px rgba(239, 68, 68, 0.35);
   opacity: 1 !important;
   background: var(--composer-accent);
   box-shadow: var(--composer-accent-working-shadow);
   cursor: pointer;
 }
 
-.prompt-box-send-btn.working:hover {
-  background: #ef4444;
-  /* 悬停变为警示红色表示打断 */
-  box-shadow: 0 0 8px rgba(239, 68, 68, 0.35);
-  transform: scale(1.06);
-}
-
 .prompt-box-stop-icon {
   fill: currentColor;
   stroke: currentColor;
   border-radius: 1.5px;
-  transition: transform 0.15s ease;
-}
-
-.prompt-box-send-btn.working:hover .prompt-box-stop-icon {
-  transform: scale(1.15);
 }
 
 .prompt-box-interrupt-btn:hover:not(:disabled) {

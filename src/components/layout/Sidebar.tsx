@@ -375,21 +375,13 @@ const RunItem: React.FC<{
   selected: boolean;
   checked?: boolean;
   disabled: boolean;
-  onHold?: () => void;
   busy: boolean;
   menuOpen: boolean;
   previewEnabled: boolean;
   provisionalPrompt?: string;
   children: React.ReactNode;
-}> = ({ runId, index, reduceMotion, entranceMode, pinColor, className = "", onClick, onPointerDown, onContextMenu, selected, checked, disabled, onHold, busy, menuOpen, previewEnabled, provisionalPrompt, children }) => {
+}> = ({ runId, index, reduceMotion, entranceMode, pinColor, className = "", onClick, onPointerDown, onContextMenu, selected, checked, disabled, busy, menuOpen, previewEnabled, provisionalPrompt, children }) => {
   const ref = React.useRef<HTMLButtonElement | null>(null);
-  const hold = React.useRef<{ x: number; y: number; timer: number } | null>(null);
-  const held = React.useRef(false);
-  const cancelHold = React.useCallback(() => {
-    if (hold.current) window.clearTimeout(hold.current.timer);
-    hold.current = null;
-  }, []);
-  React.useEffect(() => cancelHold, [cancelHold, runId]);
   const previewId = React.useId();
   const [previewAnchor, setPreviewAnchor] = useState<HTMLButtonElement | null>(null);
   const closePreview = React.useCallback(() => setPreviewAnchor(null), []);
@@ -412,41 +404,20 @@ const RunItem: React.FC<{
         data-pinned={pinColor ? "true" : undefined}
         data-pin-color={pinColor}
         className={`run-item ${className}`.trim()}
-        onClick={e => {
-          if (held.current && e.detail !== 0) { held.current = false; return; }
-          onClick();
-        }}
+        onClick={onClick}
         onPointerEnter={event => {
           if (previewEnabled && event.pointerType !== "touch" && event.buttons === 0) setPreviewAnchor(event.currentTarget);
         }}
-        onPointerLeave={() => { cancelHold(); closePreview(); }}
-        onPointerUp={cancelHold}
-        onPointerCancel={cancelHold}
-        onPointerMove={e => {
-          if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) >= 5) cancelHold();
-        }}
+        onPointerLeave={closePreview}
         onFocus={event => {
           if (previewEnabled && event.currentTarget.matches(":focus-visible")) setPreviewAnchor(event.currentTarget);
         }}
-        onBlur={() => { cancelHold(); closePreview(); }}
+        onBlur={closePreview}
         onPointerDown={event => {
           closePreview();
-          cancelHold();
-          held.current = false;
-          if (onHold && event.isPrimary && event.button === 0) {
-            const button = event.currentTarget;
-            hold.current = { x: event.clientX, y: event.clientY, timer: window.setTimeout(() => {
-              if (!button.isConnected || button.closest('[inert]')) return;
-              held.current = true;
-              onHold();
-            }, 500) };
-          }
           onPointerDown(event);
         }}
-        onContextMenu={event => {
-          if (hold.current || held.current || checked !== undefined) { event.preventDefault(); return; }
-          onContextMenu(event);
-        }}
+        onContextMenu={onContextMenu}
         onKeyDown={onContextMenu}
         {...cardMotion(reduceMotion)}
       >
@@ -644,19 +615,18 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   React.useLayoutEffect(() => { setSelection(null); }, [activeRepoKey, showArchivedRuns, isCollapsed, runsCollapsed]);
   const selecting = selection !== null;
   React.useLayoutEffect(() => {
-    // Entering from the section action removes the focused button. Keep keyboard
-    // navigation inside the list without moving focus away from a pressed card.
+    // The header button disappears in selection mode. Keep keyboard focus in the list.
     if (selecting && document.activeElement === document.body) {
       runsListRef.current?.querySelector<HTMLButtonElement>('.run-item:not(:disabled)')?.focus({ preventScroll: true });
     }
   }, [selecting]);
   const selectableIds = React.useMemo(() => visibleRuns.filter(id => !id.startsWith("pending-")), [visibleRuns]);
   const selectedIds = selection ? selectableIds.filter(id => selection.has(id)) : [];
-  const beginSelection = (id?: string) => {
+  const beginSelection = () => {
     runDrag.cancelDrag();
     setProjectContextMenu(null);
     setRunContextMenu(null);
-    setSelection(new Set(id ? [id] : []));
+    setSelection(new Set());
   };
   const toggleSelection = (id: string) => setSelection(prev => {
     if (!prev || id.startsWith("pending-")) return prev;
@@ -1063,10 +1033,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         className={`${!selection && isChosen ? "chosen" : ""} ${isLoadingThisRun ? "is-loading" : ""}`}
         checked={selection?.has(id)}
         disabled={!!selection && id.startsWith("pending-")}
-        onHold={!selection && !id.startsWith("pending-") ? () => beginSelection(id) : undefined}
         onClick={() => selection ? toggleSelection(id) : onLoadRun(id)}
         onPointerDown={(event) => {
-          // Touch swipes scroll the list; holding a conversation enters selection mode.
+          // Reserve touch swipes for scrolling.
           if (selection || !onReorderRuns || event.pointerType === "touch") return;
           runDrag.startDrag(event, index, dragBounds);
         }}
@@ -1285,7 +1254,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           <ArchiveDrawer size={16} />
         </button>
         <button type="button" className="icon-tiny-btn" aria-label={t("选择对话")}
-          disabled={!selectableIds.length} onClick={() => beginSelection()}>
+          disabled={!selectableIds.length} onClick={beginSelection}>
           <ListChecks size={16} />
         </button>
         {onOpenSearch && (

@@ -466,14 +466,17 @@ test('Harness settings preserve defaults and explicit selections, with feedback 
     assert.match(maxParallelMarkup({ ...defaultConfig, maxParallel: 24 }) ?? '', /value="24"/);
     assert.match(maxParallelMarkup({ ...defaultConfig, maxParallel: 99 }) ?? '', /value="40"/);
     assert.match(maxParallelMarkup({ ...defaultConfig, maxParallel: 1 }) ?? '', /value="2"/);
+    const feedbackBudgetLabel = t('Feedback反馈预算');
+    assert.ok(planningCard.includes(`<strong>${feedbackBudgetLabel}</strong>`));
+    assert.ok(planningCard.includes(`<small>${t('单次运行中允许Feedback自动返工的最大次数（2–40，默认 4）。')}</small>`));
     const maxFeedbackMarkup = (config: Config) => {
       const rendered = renderToStaticMarkup(React.createElement(SettingsModal, {
         isOpen: true, onClose() {}, config, dataPath: '', onSaveConfig() {},
       }));
-      return rendered.match(/<input\b[^>]*>/g)?.find(input => input.includes(`aria-label="${t('反馈预算')}"`));
+      return rendered.match(/<input\b[^>]*>/g)?.find(input => input.includes(`aria-label="${feedbackBudgetLabel}"`));
     };
     const defaultFeedbackInput = maxFeedbackMarkup(defaultConfig);
-    assert.ok(defaultFeedbackInput && planningCard.includes(`aria-label="${t('反馈预算')}"`), 'feedback budget input is inside the Harness card');
+    assert.ok(defaultFeedbackInput && planningCard.includes(`aria-label="${feedbackBudgetLabel}"`), 'feedback budget input is inside the Harness card');
     assert.match(defaultFeedbackInput, /type="number"/);
     assert.match(defaultFeedbackInput, /min="2"/);
     assert.match(defaultFeedbackInput, /max="40"/);

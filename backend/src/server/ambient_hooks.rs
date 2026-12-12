@@ -1,10 +1,17 @@
 //! Project-owned event definitions. Only the receiver turns event data into Pi input.
 use super::*;
+mod changes;
+mod compact;
 mod files;
+mod inputs;
+pub(crate) mod internal;
 mod listeners;
 mod models;
+mod output;
+mod prompt;
 mod trigger_script;
-use rusqlite::{params, Connection, OptionalExtension};
+mod wake;
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -35,15 +42,21 @@ fn optional_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Mo
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Definition {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     project_path: Option<String>,
-    wake_event: String,
+    wake_event: wake::Events,
+    #[serde(default)]
     match_fields: Map<String, Value>,
-    dynamic_prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    condition: Option<wake::Condition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dynamic_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    inputs: inputs::Inputs,
     #[serde(skip_serializing_if = "Option::is_none")]
     trigger_script: Option<String>,
     #[serde(
@@ -64,13 +77,17 @@ pub(super) struct Definition {
     target_run_id: Option<String>,
     #[serde(default)]
     source: Source,
+    // Private normalized plan in the active snapshot, not a hook.json field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compact: Option<compact::Plan>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+// Struct variants make serde reject stray fields even for sources without options.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Source {
-    #[default]
-    External,
+    External {},
+    Internal {},
     Managed {
         program: String,
         script: String,
@@ -79,7 +96,13 @@ enum Source {
     },
 }
 
-#[derive(Deserialize)]
+impl Default for Source {
+    fn default() -> Self {
+        Self::External {}
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HookEvent {
     id: String,
@@ -90,16 +113,62 @@ struct HookEvent {
 
 impl Definition {
     fn validate(&self) -> Result<(), String> {
-        if [&self.name, &self.wake_event, &self.dynamic_prompt]
-            .iter()
-            .any(|field| field.trim().is_empty())
+        if self.name.trim().is_empty() {
+            return Err("Hook name is required".into());
+        }
+        let builtin = matches!(self.source, Source::Internal {});
+        self.wake_event.validate(builtin)?;
+        if builtin {
+            internal::validate_filters(&self.match_fields)?;
+        }
+        if self
+            .target_run_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
         {
-            return Err("Name, wake event and dynamic prompt are required".into());
+            return Err("targetRunId must be a non-empty conversation ID".into());
+        }
+        if self.script_path().is_some_and(|path| path.contains('\0')) {
+            return Err("Invalid triggerScript path".into());
+        }
+        if let Some(condition) = &self.condition {
+            condition.validate()?;
+        }
+        match &self.dynamic_prompt {
+            Some(text) if text.trim().is_empty() => {
+                return Err("The prompt must not be blank; omit it for a script-only Hook".into())
+            }
+            Some(text) => {
+                inputs::validate(&self.inputs)?;
+                prompt::prepare(text, self, None)?;
+            }
+            None if !self.inputs.is_empty() => {
+                return Err("Hook inputs require dynamicPrompt".into())
+            }
+            None if self.handler().is_some() => {}
+            None if self.script_path().is_none() => {
+                return Err("A Hook needs dynamicPrompt or triggerScript".into())
+            }
+            None if self.target_run_id.is_some()
+                || self.mode.is_some()
+                || self.model_changes().next().is_some() =>
+            {
+                return Err("A script-only Hook has no target, mode or model".into());
+            }
+            None => {}
         }
         if let Source::Managed {
-            program, script, ..
+            program,
+            script,
+            args,
         } = &self.source
         {
+            if program.contains('\0')
+                || script.contains('\0')
+                || args.iter().any(|s| s.contains('\0'))
+            {
+                return Err("Invalid managed listener program, script or argument".into());
+            }
             if program.trim().is_empty() || script.trim().is_empty() {
                 return Err("A managed listener needs an interpreter and a script path".into());
             }
@@ -107,87 +176,86 @@ impl Definition {
         if serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 32 * 1024 {
             return Err("Hook definition exceeds 32 KiB".into());
         }
-        render(&self.dynamic_prompt, |_| Ok(String::new()))?;
         Ok(())
     }
 
-    fn matched_task(&self, directory: &Path, event: &HookEvent) -> Result<Option<String>, String> {
-        if event.kind != self.wake_event
-            || !self
+    fn script_path(&self) -> Option<&str> {
+        self.trigger_script
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    fn handler(&self) -> Option<&compact::Program> {
+        self.compact.as_ref()?.handler.as_ref()
+    }
+
+    fn accepts_external(&self) -> bool {
+        self.compact.as_ref().map_or_else(
+            || !matches!(self.source, Source::Internal {}),
+            compact::Plan::external,
+        )
+    }
+
+    fn matches_event(&self, event: &HookEvent) -> bool {
+        if let Some(plan) = &self.compact {
+            return plan.accepts(event);
+        }
+        self.wake_event.accepts(&event.kind)
+            && self
                 .match_fields
                 .iter()
                 .all(|(key, value)| event.payload.get(key) == Some(value))
-        {
+    }
+
+    fn prepare_wake(
+        &self,
+        id: &str,
+        directory: &Path,
+        event: &HookEvent,
+        decision: Option<&Value>,
+    ) -> Result<Option<prompt::Prompt>, String> {
+        let Some(template) = &self.dynamic_prompt else {
             return Ok(None);
-        }
-        let lookup = |field: &str| {
-            if field == "hook.dir" {
-                return Ok(crate::native::host_path(directory)
-                    .to_string_lossy()
-                    .into_owned());
-            }
-            let path = field
-                .strip_prefix("payload.")
-                .ok_or("Expected a payload field")?;
-            let mut components = path.split('.');
-            let mut item = event.payload.get(components.next().unwrap_or_default());
-            for key in components {
-                item = item.and_then(|value| value.get(key));
-            }
-            item.map(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| v.to_string())
-            })
-            .ok_or_else(|| format!("Missing payload field: {path}"))
         };
-        render(&self.dynamic_prompt, lookup).map(Some)
+        let mut inputs = json!({
+            "hook": {"id": id, "name": self.name, "directory": crate::native::host_path(directory)},
+            "event": event
+        });
+        if let Some(value) = decision {
+            let key = if self.handler().is_some() {
+                "data"
+            } else {
+                "condition"
+            };
+            inputs[key] = value.clone();
+        }
+        prompt::prepare(template, self, Some(&inputs)).map(Some)
     }
 
-    fn prompt(&self, hook_id: &str, directory: &Path, event: &HookEvent, task: String) -> String {
-        json!({
-            "schemaVersion": 2, "hook": {"id": hook_id, "name": self.name, "directory": crate::native::host_path(directory)},
-            "event": {"id": event.id, "type": event.kind, "payload": event.payload},
-            "task": task
-        })
-        .to_string()
+    fn wake_target(&self, task: prompt::Prompt) -> (String, prompt::Prompt) {
+        let run = self
+            .target_run_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        (run, task)
     }
-}
 
-fn render(
-    template: &str,
-    mut lookup: impl FnMut(&str) -> Result<String, String>,
-) -> Result<String, String> {
-    let mut rest = template;
-    let mut output = String::new();
-    while let Some((before, tail)) = rest.split_once("{{") {
-        output.push_str(before);
-        let (field, after) = tail
-            .split_once("}}")
-            .ok_or("Unclosed payload placeholder")?;
-        let field = field.trim();
-        if field != "hook.dir"
-            && !field
-                .strip_prefix("payload.")
-                .is_some_and(|path| path.split('.').all(|key| !key.trim().is_empty()))
-        {
-            return Err("Expected {{hook.dir}} or {{payload.field}}".into());
-        }
-        let value = lookup(field)?;
-        if output.len() + value.len() > 128 * 1024 {
-            return Err("Expanded Hook prompt exceeds 128 KiB".into());
-        }
-        output.push_str(&value);
-        rest = after;
+    fn record_target(&self, db: &Connection, repository: &str, run: &str) -> Result<(), String> {
+        db.execute(
+            "INSERT OR IGNORE INTO hook_runs VALUES (?1,?2,?3)",
+            params![
+                crate::path_identity::path_key(Path::new(repository)),
+                run,
+                self.name
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
-    if output.len() + rest.len() > 128 * 1024 {
-        return Err("Expanded Hook prompt exceeds 128 KiB".into());
-    }
-    output.push_str(rest);
-    Ok(output)
 }
 
 const PORT_FILE: &str = "ambient-hook-port";
+const STATUS_FILE: &str = "hook-status.json";
 
 pub(super) fn publish_port(root: &Path, port: u16) -> Result<(), String> {
     let mut file = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
@@ -197,11 +265,11 @@ pub(super) fn publish_port(root: &Path, port: u16) -> Result<(), String> {
     Ok(())
 }
 
-fn database(root: &Path) -> Result<Connection, String> {
+fn open_database(root: &Path, flags: OpenFlags) -> Result<Connection, String> {
     let path = root.join("ambient-hooks.sqlite");
     crate::path_safety::real_child_path(root, &path, true)?;
     #[cfg(unix)]
-    {
+    if flags.contains(OpenFlags::SQLITE_OPEN_CREATE) {
         use std::os::unix::fs::OpenOptionsExt;
         fs::OpenOptions::new()
             .create(true)
@@ -210,17 +278,44 @@ fn database(root: &Path) -> Result<Connection, String> {
             .open(&path)
             .map_err(|e| e.to_string())?;
     }
-    let db = Connection::open(path).map_err(|e| e.to_string())?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS hooks (
+    Connection::open_with_flags(path, flags).map_err(|e| e.to_string())
+}
+
+// Only startup and draft creation may create/migrate the database. In particular,
+// receipt lookups and Run callbacks never execute DDL or create an empty store.
+fn database(root: &Path) -> Result<Connection, String> {
+    open_database(root, OpenFlags::SQLITE_OPEN_READ_WRITE)
+}
+
+fn initialize_database(root: &Path) -> Result<Connection, String> {
+    let db = open_database(
+        root,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+    )?;
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if version != 0 {
+        return Ok(db);
+    }
+    db.execute_batch("BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS hooks (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, repository TEXT NOT NULL,
       token TEXT NOT NULL, editor TEXT NOT NULL, definition TEXT
     );
     CREATE TABLE IF NOT EXISTS file_hooks (id TEXT PRIMARY KEY, active_definition TEXT);
+    CREATE INDEX IF NOT EXISTS internal_subscriptions ON file_hooks(id)
+      WHERE json_extract(active_definition,'$.definition.source.type')='internal';
     CREATE TABLE IF NOT EXISTS deliveries (hook TEXT NOT NULL, event TEXT NOT NULL, body TEXT NOT NULL, run_id TEXT NOT NULL, status TEXT NOT NULL, error TEXT, PRIMARY KEY(hook,event));
     CREATE INDEX IF NOT EXISTS deliveries_by_run ON deliveries(run_id);
+    CREATE TABLE IF NOT EXISTS internal_turns(run TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS internal_causes(run TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(run,path));
+    CREATE TABLE IF NOT EXISTS internal_pending(hook TEXT NOT NULL,event TEXT NOT NULL,definition TEXT NOT NULL,body TEXT NOT NULL,path TEXT NOT NULL,PRIMARY KEY(hook,event));
     CREATE TABLE IF NOT EXISTS hook_runs (
       project TEXT NOT NULL, run_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(project,run_id)
-    );").map_err(|e| e.to_string())?;
+    );
+    PRAGMA user_version=1;
+    COMMIT;").map_err(|e| e.to_string())?;
     Ok(db)
 }
 
@@ -235,10 +330,12 @@ fn hook_directory(root: &Path, project: &str, id: &str) -> Result<PathBuf, Strin
 }
 
 fn prepare_directory(root: &Path, directory: &Path) -> Result<(), String> {
-    let scripts = directory.join("scripts");
-    crate::path_safety::real_child_path(root, &scripts, false)?;
-    fs::create_dir_all(&scripts).map_err(|e| e.to_string())?;
-    crate::path_safety::real_child_path(root, &scripts, false)?;
+    for name in ["scripts", "localData"] {
+        let path = directory.join(name);
+        crate::path_safety::real_child_path(root, &path, false)?;
+        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        crate::path_safety::real_child_path(root, &path, false)?;
+    }
     Ok(())
 }
 
@@ -255,18 +352,16 @@ fn write_definition(root: &Path, dir: &Path, definition: &mut Definition) -> Res
     crate::path_safety::write_file_no_follow(&file, &bytes)
 }
 
-fn read_definition(root: &Path, directory: &Path) -> Result<Definition, String> {
-    let file = crate::path_safety::real_child_path(root, &directory.join("hook.json"), true)?
-        .ok_or("Hook definition has not been saved")?;
-    let metadata = fs::metadata(&file).map_err(|e| e.to_string())?;
+fn read_definition(
+    file: &Path,
+    metadata: &fs::Metadata,
+    current: Option<&str>,
+) -> Result<Definition, String> {
     if !metadata.is_file() || metadata.len() > 64 * 1024 {
         return Err("Expected a regular hook.json file of at most 64 KiB".into());
     }
     let bytes = fs::read(file).map_err(|e| e.to_string())?;
-    let definition: Definition =
-        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid hook.json: {e}"))?;
-    definition.validate()?;
-    Ok(definition)
+    compact::parse(&bytes, current)
 }
 
 fn target_mode(repository: &str, state: &Snapshot) -> Result<Mode, String> {
@@ -321,6 +416,13 @@ fn check_data_location(root: &Path, repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Use the same project main session as sidebar export. Only locate the existing
+// file; never export or parse its contents just to create a Hook.
+fn log_path(root: &Path, state: &Snapshot) -> Option<PathBuf> {
+    let (file, _) = session_export::main_session_file(root, state).ok()??;
+    Some(crate::native::host_path(&file))
+}
+
 pub(super) fn draft(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
     let repository: String = argument(body, "repository")?;
     let root = service_data_root(service)?;
@@ -329,22 +431,65 @@ pub(super) fn draft(body: &Value, service: &Arc<Service>) -> Result<Value, Strin
     let project = crate::path_identity::path_key(repo);
     let id = Uuid::new_v4().to_string();
     let directory = hook_directory(&root, &project, &id)?;
-    let mut db = database(&root)?;
+    // A draft's current conversation is immutable. Never look at the sidebar at
+    // delivery time, and never treat an old SQLite editor secret as a Run ID.
+    let selected = body
+        .get("sourceRunId")
+        .and_then(Value::as_str)
+        .and_then(|run| {
+            let state = history(run.into(), service).ok()?;
+            (state.run_id == run
+                && state
+                    .config
+                    .as_ref()
+                    .is_some_and(|c| same_repository_binding(&repository, &c.repository)))
+            .then_some(state)
+        });
+    let editor = selected
+        .as_ref()
+        .map(|s| format!("current:{}", s.run_id))
+        .unwrap_or_default();
+    let mut db = initialize_database(&root)?;
     let tx = db.transaction().map_err(|e| e.to_string())?;
     tx.execute(
-        "INSERT INTO hooks(id,project,repository,token,editor) VALUES (?1,?2,?3,?4,'')",
-        params![id, project, repository, Uuid::new_v4().simple().to_string()],
+        "INSERT INTO hooks(id,project,repository,token,editor) VALUES (?1,?2,?3,?4,?5)",
+        params![
+            id,
+            project,
+            repository,
+            Uuid::new_v4().simple().to_string(),
+            editor
+        ],
     )
     .map_err(|e| e.to_string())?;
     tx.execute("INSERT INTO file_hooks(id) VALUES (?1)", [&id])
         .map_err(|e| e.to_string())?;
     prepare_directory(&root, &directory)?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(json!({
+    changes::refresh(&root, id);
+    let mut destination = json!({
         "definitionPath": crate::native::host_path(&directory.join("hook.json")),
+        "statusPath": crate::native::host_path(&directory.join(STATUS_FILE)),
         "scriptsDirectory": crate::native::host_path(&directory.join("scripts")),
+        "localData": crate::native::host_path(&directory.join("localData")),
         "dataRoot": crate::native::host_path(&root),
-    }))
+    });
+    // A new conversation may not have a session file yet. Never substitute a
+    // different Run's log if the sidebar changed while the draft was opening.
+    if let Some(state) = selected {
+        destination["currentRunId"] = json!(state.run_id);
+        if let Some(path) = log_path(&root, &state) {
+            destination["sourceLogPath"] = json!(path);
+        }
+    }
+    if body["modelCatalog"] == true {
+        // Optional reference material. Provider availability must never gate a
+        // script-only draft, or a Hook that simply inherits the target profile.
+        if let Ok(path) = models::write_reference(&root, &directory) {
+            destination["modelCatalogPath"] = json!(path);
+        }
+    }
+    Ok(destination)
 }
 
 fn validate_binding(
@@ -379,7 +524,7 @@ pub(super) fn runs(body: &Value, service: &Arc<Service>) -> Result<Value, String
     if !root.join("ambient-hooks.sqlite").exists() {
         return Ok(json!([]));
     }
-    let db = database(&root)?;
+    let db = open_database(&root, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let project = crate::path_identity::path_key(Path::new(&repository));
     let mut query = db
         .prepare("SELECT run_id, name FROM hook_runs WHERE project=?1")
@@ -388,12 +533,18 @@ pub(super) fn runs(body: &Value, service: &Arc<Service>) -> Result<Value, String
         .query_map([project], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Ok(json!([]));
+    }
     let reader = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
+    let ids: Vec<_> = rows.iter().map(|(id, _)| id.as_str()).collect();
+    let visible = reader.visible_run_ids(&ids)?;
     let mut result = Vec::new();
-    for row in rows {
-        let (id, name) = row.map_err(|e| e.to_string())?;
-        if reader.contains_run(&id)? && !reader.run_was_deleted(&id)? {
+    for (id, name) in rows {
+        if visible.contains(&id) {
             result.push(json!({"runId":id, "name":name}));
         }
     }
@@ -403,6 +554,61 @@ pub(super) fn runs(body: &Value, service: &Arc<Service>) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ambient_watch_concurrent_claim_and_read_only_receipt_poll() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let service = Arc::new(Service {
+            runtime: Mutex::new(Runtime::open_lazy(root).unwrap()),
+            driving: AtomicBool::new(false),
+            drive_signal: (Mutex::new(0), Condvar::new()),
+            planning: AtomicBool::new(false),
+            extension: root.join("unused"),
+        });
+        let db = initialize_database(root).unwrap();
+        let send = |connection, kind| {
+            let definition = serde_json::from_value(json!({
+                "name":"Test", "wakeEvent":"build", "matchFields":{}, "triggerScript":"missing.js"
+            }))
+            .unwrap();
+            receive(
+                connection,
+                &service,
+                "hook".into(),
+                "repo".into(),
+                definition,
+                root,
+                json!({"id":kind,"type":kind,"payload":{}}),
+                internal::Origin::default(),
+            )
+            .unwrap()
+        };
+        let barrier = std::sync::Barrier::new(4);
+        let mut statuses = thread::scope(|scope| {
+            let jobs: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let connection = database(root).unwrap();
+                        barrier.wait();
+                        send(connection, "build").0
+                    })
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|job| job.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        statuses.sort_unstable();
+        assert_eq!(statuses, [200, 200, 200, 202]);
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        for kind in ["build", "ignored"] {
+            let connection = database(root).unwrap();
+            connection.busy_timeout(std::time::Duration::ZERO).unwrap();
+            assert_eq!(send(connection, kind).0, 200);
+        }
+        db.execute_batch("ROLLBACK").unwrap();
+    }
+
     #[test]
     fn project_hook_matches_and_renders_once() {
         let definition: Definition = serde_json::from_value(json!({
@@ -414,20 +620,47 @@ mod tests {
             "id":"delivery-1", "type":"build", "payload":{"success":true, "build":{"branch":"{{payload.secret}}"}}
         })).unwrap();
         let directory = Path::new("/data/hook");
-        assert!(definition
-            .matched_task(directory, &event)
-            .unwrap()
-            .is_none());
+        assert!(!definition.matches_event(&event));
         event.payload.insert("success".into(), json!(false));
-        let task = definition.matched_task(directory, &event).unwrap().unwrap();
-        let prompt: Value =
-            serde_json::from_str(&definition.prompt("hook", directory, &event, task)).unwrap();
-        assert_eq!(prompt["task"], "Analyze {{payload.secret}}");
-        assert_eq!(prompt["event"]["id"], "delivery-1");
+        assert!(definition.matches_event(&event));
+        let task = definition
+            .prepare_wake("ci", directory, &event, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            task.finish(None, |_| unreachable!()).unwrap(),
+            "Analyze {{payload.secret}}"
+        );
     }
 
     #[test]
-    fn project_hook_accepts_blank_options_and_preserves_the_event_prompt_shape() {
+    fn project_hook_script_only_requires_a_script_and_no_conversation_settings() {
+        let base = json!({"name":"Log", "wakeEvent":"ready", "matchFields":{}, "triggerScript":"scripts/log.cjs"});
+        let valid = |manifest| {
+            serde_json::from_value::<Definition>(manifest)
+                .unwrap()
+                .validate()
+                .is_ok()
+        };
+        assert!(valid(base.clone()));
+        for (field, value) in [
+            ("triggerScript", json!(" ")),
+            ("dynamicPrompt", json!(" ")),
+            ("mode", json!("direct")),
+            ("model", json!("test/model")),
+            ("targetRunId", json!("some-run")),
+        ] {
+            let mut manifest = base.clone();
+            manifest[field] = value;
+            assert!(!valid(manifest), "{field}");
+        }
+        let mut null = base;
+        null["dynamicPrompt"] = Value::Null;
+        assert!(valid(null));
+    }
+
+    #[test]
+    fn project_hook_accepts_blank_options_and_delivers_literal_prompt() {
         let mut manifest = json!({
             "name":"CI", "wakeEvent":"build", "matchFields":{}, "dynamicPrompt":"Explain the failure"
         });
@@ -445,11 +678,14 @@ mod tests {
             definition.validate().unwrap();
             assert!(definition.mode.is_none());
             let dir = Path::new("ci");
-            let task = definition.matched_task(dir, &event).unwrap().unwrap();
-            let prompt: Value =
-                serde_json::from_str(&definition.prompt("ci", dir, &event, task)).unwrap();
-            assert_eq!(prompt["task"], "Explain the failure");
-            assert_eq!(prompt["schemaVersion"], 2);
+            let task = definition
+                .prepare_wake("ci", dir, &event, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                task.finish(None, |_| unreachable!()).unwrap(),
+                "Explain the failure"
+            );
         }
         let mut obsolete = manifest.clone();
         obsolete["actions"] = json!("unused");
@@ -469,7 +705,7 @@ if test -n "$PI_N_GRAPH_PATH"; then
   cat >/dev/null
   printf '%s' '{"originalGoal":"Build","nodes":[{"id":"work","task":"Report"}],"edges":[]}' > "$PI_N_GRAPH_PATH"
 else
-  node -e 'const prompt = JSON.parse(require("fs").readFileSync(0, "utf8")); require("child_process").execFileSync(process.execPath, [prompt.task]);'
+  node -e 'const task = require("fs").readFileSync(0, "utf8"); require("child_process").execFileSync(process.execPath, [task]);'
 fi
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done"}]}}'
 "#).unwrap();
@@ -520,10 +756,10 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
                 payload: Map::new(),
             };
             let task = definition
-                .matched_task(&directory, &event)
+                .prepare_wake(&id, &directory, &event, None)
                 .unwrap()
                 .unwrap();
-            let prompt = definition.prompt(&id, &directory, &event, task);
+            let prompt = task.finish(None, |_| unreachable!()).unwrap();
             deliver(&service, repo, &definition, &id, prompt, Some(&catalog)).unwrap();
             let state = history(id.clone(), &service).unwrap();
             assert_eq!(state.plan_type.as_deref(), Some(route));
@@ -588,10 +824,12 @@ struct WorkerSlot;
 static WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl WorkerSlot {
+    const LIMIT: usize = 8;
+
     fn acquire() -> Option<Self> {
         let occupied = WORKERS.fetch_add(1, Ordering::AcqRel);
         let slot = Self;
-        (occupied < 8).then_some(slot)
+        (occupied < Self::LIMIT).then_some(slot)
     }
 }
 impl Drop for WorkerSlot {
@@ -738,28 +976,16 @@ fn internal(error: impl std::fmt::Display) -> HttpFailure {
     (500, error.to_string())
 }
 
-fn receive(
-    mut db: Connection,
-    service: &Arc<Service>,
-    id: String,
-    repository: String,
-    definition: Definition,
-    directory: &Path,
-    body: Value,
-) -> Result<(u16, Value), HttpFailure> {
-    let event: HookEvent =
-        serde_json::from_value(body.clone()).map_err(|e| (400, e.to_string()))?;
-    if event.id.trim().is_empty() || event.id.len() > 256 {
-        return Err((400, "Invalid event id".into()));
-    }
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(internal)?;
-    let encoded = body.to_string();
-    let receipt: Option<(String, String, String, Option<String>)> = tx
+fn previous_receipt(
+    db: &Connection,
+    id: &str,
+    event: &str,
+    encoded: &str,
+) -> Result<Option<Value>, HttpFailure> {
+    let receipt: Option<(String, Option<String>, String, Option<String>)> = db
         .query_row(
-            "SELECT body,run_id,status,error FROM deliveries WHERE hook=?1 AND event=?2",
-            params![id, event.id],
+            "SELECT body,NULLIF(run_id,''),status,error FROM deliveries WHERE hook=?1 AND event=?2",
+            params![id, event],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
@@ -777,33 +1003,73 @@ fn receive(
         } else {
             &status
         };
-        return Ok((200, json!({"status":status,"runId":run,"error":error})));
+        return Ok(Some(json!({"status":status,"runId":run,"error":error})));
     }
-    let Some(mut task) = definition
-        .matched_task(directory, &event)
-        .map_err(|e| (400, e))?
-    else {
+    Ok(None)
+}
+
+fn receive(
+    mut db: Connection,
+    service: &Arc<Service>,
+    id: String,
+    repository: String,
+    definition: Definition,
+    directory: &Path,
+    body: Value,
+    origin: internal::Origin,
+) -> Result<(u16, Value), HttpFailure> {
+    let encoded = body.to_string();
+    let event: HookEvent = serde_json::from_value(body).map_err(|e| (400, e.to_string()))?;
+    if event.id.trim().is_empty() || event.id.len() > 256 {
+        return Err((400, "Invalid event id".into()));
+    }
+    // Receipt polling, ignored events and template validation need no writer lock.
+    if let Some(receipt) = previous_receipt(&db, &id, &event.id, &encoded)? {
+        return Ok((200, receipt));
+    }
+    if !definition.matches_event(&event) {
         return Ok((200, json!({"status":"ignored"})));
+    }
+    // A local decision may reject the event or replace both task and target.
+    // Claim the receipt first. Only the winning worker may execute user code.
+    let deferred = definition.condition.is_some() || definition.handler().is_some();
+    let wake = if !deferred {
+        definition
+            .prepare_wake(&id, directory, &event, None)
+            .map_err(|e| (400, e))?
+            .map(|task| definition.wake_target(task))
+    } else {
+        None
     };
+    let run = wake.as_ref().map(|(id, _)| id.as_str());
+    let tx = db.transaction().map_err(internal)?;
+    // The UNIQUE key arbitrates concurrent first deliveries, not the unlocked
+    // read above. A script-only receipt uses '' for the legacy NOT NULL run_id.
+    let inserted = tx
+        .execute(
+            "INSERT INTO deliveries(hook,event,body,run_id,status) VALUES (?1,?2,?3,?4,?5)
+         ON CONFLICT(hook,event) DO NOTHING",
+            params![
+                id,
+                event.id,
+                encoded,
+                run.unwrap_or_default(),
+                api_transport::instance()
+            ],
+        )
+        .map_err(internal)?;
+    if inserted == 0 {
+        let receipt = previous_receipt(&tx, &id, &event.id, &encoded)?
+            .ok_or_else(|| internal("Missing concurrent Hook receipt"))?;
+        return Ok((200, receipt));
+    }
+    // A busy result rolls the uncommitted claim back, so it remains retryable.
     let slot = WorkerSlot::acquire().ok_or((429, "Hook workers are busy".into()))?;
-    let run = definition
-        .target_run_id
-        .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    tx.execute(
-        "INSERT INTO deliveries(hook,event,body,run_id,status) VALUES (?1,?2,?3,?4,?5)",
-        params![id, event.id, encoded, run, api_transport::instance()],
-    )
-    .map_err(internal)?;
-    tx.execute(
-        "INSERT OR IGNORE INTO hook_runs VALUES (?1,?2,?3)",
-        params![
-            crate::path_identity::path_key(Path::new(&repository)),
-            run,
-            definition.name
-        ],
-    )
-    .map_err(internal)?;
+    if let Some(run) = run {
+        definition
+            .record_target(&tx, &repository, run)
+            .map_err(internal)?;
+    }
     tx.commit().map_err(internal)?;
     let result = json!({"status":"accepted", "runId":run});
     let service = service.clone();
@@ -816,33 +1082,88 @@ fn receive(
         .name("ambient-hook".into())
         .spawn(move || {
             let _slot = slot;
-            if let Some(script) = definition
-                .trigger_script
-                .as_deref()
-                .filter(|p| !p.trim().is_empty())
-            {
-                let result = trigger_script::run(script, &directory, &repository, encoded);
-                task.push_str("\n\nTrigger script result:\n");
-                task.push_str(&result.to_string());
-            }
-            let prompt = definition.prompt(&hook, &directory, &event, task);
-            let error = definition
-                .model_catalog()
-                .and_then(|catalog| {
-                    deliver(
-                        &service,
-                        &repository,
-                        &definition,
-                        &run,
-                        prompt,
-                        catalog.as_ref(),
-                    )
-                })
-                .err();
-            let status = if error.is_some() {
-                "failed"
-            } else {
-                "submitted"
+            let context = trigger_script::Context {
+                project: &repository,
+                directory: &directory,
+                event: &encoded,
+                source_log: origin.source_log.as_ref(),
+            };
+            let outcome = (|| -> Result<&'static str, String> {
+                let mut definition = definition;
+                let wake = if definition.handler().is_some() {
+                    match compact::handle(&mut definition, &hook, &event, &context)? {
+                        compact::Decision::Skip => return Ok("ignored"),
+                        compact::Decision::Done => return Ok("completed"),
+                        compact::Decision::Wake(task) => Some(definition.wake_target(task)),
+                    }
+                } else if let Some(condition) = &definition.condition {
+                    let Some(decision) = condition.evaluate(&context)? else {
+                        return Ok("ignored");
+                    };
+                    definition
+                        .prepare_wake(&hook, &directory, &event, Some(&decision))?
+                        .map(|task| definition.wake_target(task))
+                } else {
+                    wake
+                };
+                let result = definition.script_path().map(|script| context.run(script));
+                match wake {
+                    Some((run, task)) => task
+                        .finish(
+                            result.as_ref(),
+                            inputs::resolver(&definition.inputs, &context),
+                        )
+                        .and_then(|prompt| {
+                            if prompt.trim().is_empty() {
+                                return Err("Expanded Hook prompt is empty".into());
+                            }
+                            let prompt = output::message(&directory, prompt)?;
+                            let catalog = definition.model_catalog()?;
+                            if deferred {
+                                // A handler can change the target. Verify ownership before
+                                // recording a Run or exposing its Hook directories.
+                                if definition.handler().is_some() {
+                                    validate_binding(
+                                        &definition,
+                                        &repository,
+                                        &service,
+                                        catalog.as_ref(),
+                                    )?;
+                                }
+                                let tx = db.transaction().map_err(|e| e.to_string())?;
+                                tx.execute(
+                                    "UPDATE deliveries SET run_id=?1 WHERE hook=?2 AND event=?3",
+                                    params![run, hook, delivery],
+                                )
+                                .map_err(|e| e.to_string())?;
+                                definition.record_target(&tx, &repository, &run)?;
+                                tx.commit().map_err(|e| e.to_string())?;
+                            }
+                            internal::dispatch(&run, origin.lineage, || {
+                                deliver(
+                                    &service,
+                                    &repository,
+                                    &definition,
+                                    &run,
+                                    prompt,
+                                    catalog.as_ref(),
+                                )
+                            })?;
+                            sse::notify_hook_runs_changed();
+                            Ok("submitted")
+                        }),
+                    None => match result {
+                        Some(report) => match report["error"].as_str() {
+                            Some(error) => Err(error.to_owned()),
+                            None => Ok("completed"),
+                        },
+                        None => Err("Script-only Hook has no script".into()),
+                    },
+                }
+            })();
+            let (status, error) = match outcome {
+                Ok(status) => (status, None),
+                Err(error) => ("failed", Some(error)),
             };
             if let Err(e) = db.execute(
                 "UPDATE deliveries SET status=?1,error=?2 WHERE hook=?3 AND event=?4",
@@ -850,7 +1171,6 @@ fn receive(
             ) {
                 eprintln!("Cannot finalize Hook receipt: {e}");
             }
-            sse::notify_hook_runs_changed();
         });
     if let Err(e) = spawned {
         database(&root)
@@ -916,8 +1236,19 @@ pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<
         ).optional().map_err(internal)?.ok_or((403,"Invalid hook token".into()))?;
             let encoded = active.ok_or((409, "Hook definition is inactive".into()))?;
             let active: ActiveHook = serde_json::from_str(&encoded).map_err(internal)?;
+            if !active.definition.accepts_external() {
+                return Err((403, "Internal event source".into()));
+            }
             let (_, body) = read_json_request_body(request.as_reader(), 64 * 1024);
             let body = body.map_err(|e| (400, e))?;
+            if active.definition.compact.is_some()
+                && (body["type"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("pi:"))
+                    || body["id"].as_str().is_some_and(|id| id.starts_with("pi:")))
+            {
+                return Err((403, "Reserved internal Hook event".into()));
+            }
             let directory = hook_directory(&root, &project, id).map_err(internal)?;
             receive(
                 db,
@@ -927,6 +1258,7 @@ pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<
                 active.definition,
                 &directory,
                 body,
+                internal::Origin::default(),
             )
         })();
     let (status, body) = result.unwrap_or_else(|(code, error)| (code, json!({"error":error})));
@@ -946,7 +1278,7 @@ pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<
 pub(super) fn restore(root: &Path, port: u16) -> Result<(), String> {
     publish_port(root, port)?;
     let _edit = listeners::edit_guard()?;
-    let db = database(root)?;
+    let db = initialize_database(root)?;
     let mut query = db
         .prepare("SELECT id,project,definition FROM hooks WHERE definition IS NOT NULL")
         .map_err(|e| e.to_string())?;
@@ -984,6 +1316,7 @@ pub(super) fn restore(root: &Path, port: u16) -> Result<(), String> {
         [],
     )
     .map_err(|e| e.to_string())?;
+    changes::rescan(root);
     Ok(())
 }
 
@@ -1015,9 +1348,11 @@ pub(crate) fn run_script_directories(
     let mut dirs = Vec::new();
     for id in ids {
         let (id, storage_project) = id.map_err(|e| e.to_string())?;
-        let dir = hook_directory(root, &storage_project, &id)?.join("scripts");
-        if let Some(real) = crate::path_safety::real_child_path(root, &dir, false)? {
-            dirs.push(real);
+        let dir = hook_directory(root, &storage_project, &id)?;
+        for name in ["scripts", "outputs"] {
+            if let Some(real) = crate::path_safety::real_child_path(root, &dir.join(name), false)? {
+                dirs.push(real);
+            }
         }
     }
     Ok(dirs)

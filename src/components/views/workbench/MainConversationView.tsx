@@ -158,6 +158,7 @@ export interface MainConversationViewProps {
   onInterrupt?: (node?: string, executionId?: string, kind?: "node" | "merger") => void;
   restoreUncommittedSteerDrafts: (targetNode?: string) => void;
   withdrawMessages?: (requestId: string) => Promise<RecalledMessage[]>;
+  sendQueuedMessage?: () => Promise<void>;
   canContinueNode: (node?: { canResume?: boolean }) => boolean;
   continueNode: (node: string) => void;
   canRetryPublication: boolean;
@@ -283,6 +284,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   onInterrupt,
   restoreUncommittedSteerDrafts,
   withdrawMessages,
+  sendQueuedMessage,
   canContinueNode,
   continueNode,
   canRetryPublication,
@@ -717,6 +719,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
         isWorking={isMainViewWorking}
         onInterrupt={onInterrupt ? () => { restoreUncommittedSteerDrafts(); onInterrupt(); } : undefined}
         onWithdraw={withdrawMessages}
+        onSendQueued={sendQueuedMessage}
         onContinue={isSerialExecution && serialNode && canContinueNode(serialNodeState) ? () => continueNode(serialNode.id)
           : routeType === "graph" && canRetryPublication ? retryPublication
             : routeType === "graph" && !isMainViewWorking && (failedPlanning ?? state.planning)?.status === "failed" &&

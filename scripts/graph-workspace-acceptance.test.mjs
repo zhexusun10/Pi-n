@@ -21,7 +21,7 @@ const toolText = result => (typeof result.content === 'string' ? result.content
   : result.content.map(part => part.text).join('\n')).trim();
 const tool = (name, args, expect) => ({ name, args, expect });
 
-test('private Graph paths follow launch, Planner switch and recovery', { timeout: 300_000 }, async t => {
+test('private Graph paths stay separate from the source Planner across recovery', { timeout: 300_000 }, async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'pin-paths-')));
   const source = join(directory, '源 project # %');
   const data = join(directory, 'data');
@@ -37,14 +37,14 @@ test('private Graph paths follow launch, Planner switch and recovery', { timeout
   const initialTools = [write(`draft\n${sourcePath}`), edit('draft', 'worker'), read('worker'), bash('worker')];
   const ids = ['worker', 'peer', 'backup', 'spare'];
   const modelId = 'workspace-paths/probe';
-  let backend, ready, spawnError, providerError, held, switchTarget;
+  let backend, ready, spawnError, providerError, held;
   let recovering = false, diagnostics = '', calls = 0;
   const provider = createServer(async (request, response) => {
     try {
       assert.equal(request.url, '/v1/chat/completions');
       let raw = ''; request.setEncoding('utf8');
       for await (const chunk of request) raw += chunk;
-      const { model, messages } = JSON.parse(raw);
+      const { model, messages, tools } = JSON.parse(raw);
       assert.equal(model, 'probe');
       const lastUser = messages.findLastIndex(message => message.role === 'user');
       const input = JSON.stringify(messages[lastUser]?.content);
@@ -52,16 +52,14 @@ test('private Graph paths follow launch, Planner switch and recovery', { timeout
       const results = messages.slice(lastUser + 1).filter(message => message.role === 'tool');
       const turn = results.length;
       let steps;
-      if (input?.includes('PATH_PLANNER_SWITCH')) {
-        // Planner starts in source by default; explicitly switch into a
-        // completed peer workspace and verify subsequent tools follow it.
-        switchTarget = 'peer';
-        if (turn >= 2) {
-          const switched = toolText(results[1]);
-          assert.match(switched, new RegExp(`Switched to node "${switchTarget}"'s workspace`));
+      if (input?.includes('PATH_PLANNER_SOURCE')) {
+        assert.ok(!tools.some(tool => tool.function.name === 'switch_workspace'));
+        if (turn === 1) {
+          const { nodes } = JSON.parse(toolText(results[0]));
+          assert.deepEqual(nodes.find(node => node.id === 'peer'), { id: 'peer', status: 'awaiting_integration' });
+          assert.deepEqual(nodes.find(node => node.id === 'worker'), { id: 'worker', status: 'running' });
         }
-        steps = [read(), tool('switch_workspace', { node_id: switchTarget }), read(switchTarget),
-          write(`draft:${switchTarget}`), edit(`draft:${switchTarget}`, `planned:${switchTarget}`), bash(`planned:${switchTarget}`)];
+        steps = [tool('read_graph', {}), read('source'), bash('source')];
       } else if (label === 'worker') {
         if (recovering) assert.ok(turn >= initialTools.length, 'Resume must retain the original tool exchanges');
         steps = recovering ? [...initialTools, read('worker'), write(`checkpoint\n${sourcePath}`),
@@ -170,7 +168,7 @@ test('private Graph paths follow launch, Planner switch and recovery', { timeout
   try {
     await mkdir(join(source, 'sub'), { recursive: true });
     await mkdir(agent);
-    // Exercise the backend's automatic host-path discovery in switch targets
+    // Exercise the backend's automatic host-path discovery in private workspaces
     // without installing Playwright, Rust or any toolchain files.
     const browserCache = windows ? env.LOCALAPPDATA : process.platform === 'darwin'
       ? join(directory, 'Library', 'Caches') : env.XDG_CACHE_HOME;
@@ -213,18 +211,17 @@ test('private Graph paths follow launch, Planner switch and recovery', { timeout
     const slots = Object.fromEntries(active.executions.map(execution => [execution.node, execution]));
     const physical = await Promise.all(ids.map(id => realpath(slots[id].worktree)));
     assert.equal(new Set([await realpath(source), ...physical]).size, ids.length + 1);
-    const assertMarkers = async (worker, moved) => {
+    const assertMarkers = async worker => {
       assert.equal(await readFile(sourcePath, 'utf8'), 'source', 'Source must remain unchanged before publication');
       for (const id of ids) {
-        const expected = id === 'worker' ? `${worker}\n${sourcePath}` : id === moved ? `planned:${id}` : id;
+        const expected = id === 'worker' ? `${worker}\n${sourcePath}` : id;
         assert.equal(await readFile(join(slots[id].worktree, filename), 'utf8'), expected, id);
       }
     };
     await assertMarkers('worker');
 
-    // The live worker provides a Planner frontier while the completed
-    // peers retain their distinct private views as valid switch targets.
-    const revision = await post('plan_goal_stream', { goal: 'PATH_PLANNER_SWITCH', mode: 'graph', revisionRunId: runId,
+    // Completed peers remain private while the last worker is running.
+    const revision = await post('plan_goal_stream', { goal: 'PATH_PLANNER_SOURCE', mode: 'graph', revisionRunId: runId,
       config: { ...config, repository: created.config.repository } });
     let planned;
     for (const frame of (await revision.text()).split(/\r?\n\r?\n/)) {
@@ -234,8 +231,9 @@ test('private Graph paths follow launch, Planner switch and recovery', { timeout
       if (event === 'error') throw new Error(payload.error);
       planned = payload.snapshot;
     }
-    assert.equal(planned?.planning?.workspaceExecutionId, slots[switchTarget].id, 'Backend must persist the selected slot');
-    await assertMarkers('worker', switchTarget);
+    assert.equal(await realpath(planned.planning.worktree), await realpath(source));
+    assert.equal(planned.planning.workspaceExecutionId, undefined);
+    await assertMarkers('worker');
 
     await control('pause');
     await until(async () => {
@@ -247,7 +245,8 @@ test('private Graph paths follow launch, Planner switch and recovery', { timeout
     await start();
     const retained = await snapshot();
     assert.equal(retained.paused, true);
-    assert.equal(retained.planning.workspaceExecutionId, slots[switchTarget].id);
+    assert.equal(await realpath(retained.planning.worktree), await realpath(source));
+    assert.equal(retained.planning.workspaceExecutionId, undefined);
     recovering = true;
     await control('resume');
     const resumed = await until(async () => {
@@ -260,7 +259,7 @@ test('private Graph paths follow launch, Planner switch and recovery', { timeout
     }, 'Resumed worker did not finish its tool exchanges');
     assert.equal(resumed.sessionId, slots.worker.sessionId);
     assert.equal(await realpath(resumed.worktree), await realpath(slots.worker.worktree));
-    await assertMarkers('resumed', switchTarget);
+    await assertMarkers('resumed');
   } catch (error) {
     const failure = providerError ?? error;
     throw new Error(`Graph workspace acceptance failed\n${failure.stack ?? failure}\n${diagnostics}`, { cause: failure });

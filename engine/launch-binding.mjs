@@ -13,77 +13,9 @@ let deviceEnvironment = {};
 let businessNodeEnvironment = {};
 const runtimePathKey = key => /^(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_CACHE_HOME|TMPDIR|TMP|TEMP|XDG_RUNTIME_DIR|npm_config_cache|PIP_CACHE_DIR|CONDA_ENVS_PATH|CONDA_PKGS_DIRS)$/i.test(key);
 const workspaceBindingKey = key => runtimePathKey(key) || /^(GIT_CONFIG_GLOBAL|GIT_CEILING_DIRECTORIES)$/i.test(key);
-// Rust's workspace_environment also supplies discovered host tool paths on
-// Planner switches. Don't make these keys protected bindings for managed hooks.
-const plannerWorkspaceBindingKey = key => workspaceBindingKey(key)
-  || /^(PLAYWRIGHT_BROWSERS_PATH|RUSTUP_HOME|CARGO_HOME)$/i.test(key);
 let runtimeEnvironment = process.env.PI_N_EXECUTION_KIND === 'graph'
   ? Object.fromEntries(Object.entries(process.env).filter(([key]) => workspaceBindingKey(key))) : {};
-const initialPlannerEnv = Object.fromEntries(
-  Object.entries(process.env).filter(([key]) => plannerWorkspaceBindingKey(key)),
-);
-let reboundPlannerKeys = new Set();
 export function managedLaunch() { return active; }
-
-function deleteEnvKey(target, key) {
-  if (process.platform === 'win32') {
-    const upper = key.toUpperCase();
-    for (const existing of Object.keys(target)) {
-      if (existing.toUpperCase() === upper) delete target[existing];
-    }
-  } else {
-    delete target[key];
-  }
-}
-
-// Values come from the backend's current physical-slot target, not a frontend
-// environment choice. Planner uses host tools rather than a node's activation L.
-export function rebindWorkspaceEnvironment(bindings, workspace) {
-  if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)
-      || !bindings.HOME || !bindings.GIT_CONFIG_GLOBAL || !bindings.GIT_CEILING_DIRECTORIES
-      || Object.entries(bindings).some(([key, value]) => !plannerWorkspaceBindingKey(key)
-        || typeof value !== 'string' || value.includes('\0') || !isAbsolute(value))) {
-    throw new Error('Invalid backend workspace runtime binding');
-  }
-  if (active) throw new Error('Managed business launch requires its own full backend rebind');
-  if (workspace) process.chdir(workspace);
-  for (const key of Object.keys(bindings)) {
-    reboundPlannerKeys.add(key);
-    deleteEnvKey(runtimeEnvironment, key);
-  }
-  Object.assign(runtimeEnvironment, bindings);
-  Object.assign(process.env, bindings);
-}
-
-// Restore host environment keys when returning to the source workspace, both
-// for source-launched turns that visited a private slot and for private-launched
-// turns that receive a backend host-environment snapshot on the `source` target.
-export function restoreSourceWorkspaceEnvironment(workspace, sourceEnvironment) {
-  if (workspace) process.chdir(workspace);
-  if (sourceEnvironment && typeof sourceEnvironment === 'object' && !Array.isArray(sourceEnvironment)) {
-    for (const [key, value] of Object.entries(sourceEnvironment)) {
-      if (!plannerWorkspaceBindingKey(key)) continue;
-      if (typeof value === 'string' && !value.includes('\0')) {
-        process.env[key] = value;
-      } else if (value === null || value === undefined) {
-        delete process.env[key];
-      }
-      deleteEnvKey(runtimeEnvironment, key);
-    }
-    reboundPlannerKeys.clear();
-    return;
-  }
-  if (process.env.PI_N_EXECUTION_KIND === 'graph') return;
-  for (const key of reboundPlannerKeys) {
-    if (Object.hasOwn(initialPlannerEnv, key)) {
-      process.env[key] = initialPlannerEnv[key];
-    } else {
-      delete process.env[key];
-    }
-    deleteEnvKey(runtimeEnvironment, key);
-  }
-  reboundPlannerKeys.clear();
-}
 
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 const isNativeAbsolute = value => typeof value === 'string' && isAbsolute(value)

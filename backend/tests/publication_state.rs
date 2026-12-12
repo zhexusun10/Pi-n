@@ -42,7 +42,7 @@ fn publication_is_durable_before_completed_and_merger_does_not_mutate_a_node_nam
     let root = temp.path().join("runtime");
     let mut runtime = Runtime::open(&root).unwrap();
     // Record a current private batch; adaptive small Graphs otherwise use source.
-    runtime.state.run_id = uuid::Uuid::new_v4().to_string();
+    runtime.unbound_state_mut().unwrap().run_id = uuid::Uuid::new_v4().to_string();
     runtime
         .emit(EventKind::Created {
             graph: Graph {
@@ -195,7 +195,7 @@ fn load_run_recovers_publication_and_serial_has_no_publication_step() {
         .unwrap();
     let run = runtime.state.run_id.clone();
     // Loading an interrupted stored run takes the same recovery path as startup.
-    runtime.state = Snapshot::default();
+    *runtime.unbound_state_mut().unwrap() = Snapshot::default();
     runtime.load_run(&run).unwrap();
     assert_eq!(runtime.state.phase, "publication_failed");
     assert!(runtime.state.publication.as_ref().unwrap().error.is_some());

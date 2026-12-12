@@ -601,6 +601,8 @@ fn batch_conflict_blocks_next_batch_until_publication_retry_resolves_it() {
     }
     runtime.jobs().unwrap();
     let publication = runtime.state.publication.clone().unwrap();
+    let planner_statuses = |runtime: &Runtime| runtime.planner_node_statuses(&runtime.state.graph);
+    assert_eq!(planner_statuses(&runtime)["a"], "awaiting_integration");
     let error = crate::graph_merge::merge_graph_scoped(&source, &publication.heads, &[], |_| {
         Err("repair required".into())
     })
@@ -614,6 +616,7 @@ fn batch_conflict_blocks_next_batch_until_publication_retry_resolves_it() {
     assert_eq!(runtime.state.nodes["join"].status, "waiting");
     assert!(runtime.take_shared_workspace_review().unwrap().is_none());
     runtime.state = runtime.store.load(&runtime.state.run_id).unwrap();
+    assert_eq!(planner_statuses(&runtime)["a"], "awaiting_integration");
     runtime.retry_publication().unwrap();
     let head = crate::graph_merge::merge_graph_scoped(&source, &publication.heads, &[], |path| {
         fs::write(path.join("conflict.txt"), "resolved together")
@@ -629,6 +632,7 @@ fn batch_conflict_blocks_next_batch_until_publication_retry_resolves_it() {
     let join = runtime.jobs().unwrap().remove(0);
     assert_eq!(join.execution.node, "join");
     assert!(join.source_direct);
+    assert_eq!(planner_statuses(&runtime)["a"], "completed");
     assert_eq!(
         fs::read_to_string(source.join("conflict.txt")).unwrap(),
         "resolved together"

@@ -1,0 +1,141 @@
+{
+  "profile": {
+    "model": "openai-codex/gpt-6-luna",
+    "thinkingLevel": "max"
+  },
+  "binary": "c746c2d32a4655d1f0ba02dc844dc6d2ff610cd737e2ff25bedaa5373cf30000",
+  "candidates": {
+    "A": "88330cd2fee9bcab2f458603c0f1e0e6d72ace07a2660d578f9ceade6abc140b",
+    "B": "9f5904089c63b9cceb0478c4171ef01da849c5a286e877d6158822e0ef662202"
+  },
+  "harness": {
+    "run.py": "4aff4159c9bedfeebe8c1bb8eb957f5239e6d5a672842427b0a65c481ecf84af",
+    "cases.py": "61ae519ab8358a22d422cee04d65ee6c75d5eb37526d45f0e6be99d4dd7948f3",
+    "observe.py": "6c044f622b8008bc66dca172b24e5141f42b110a51ae53e2e7f93ccf9c91b7c5",
+    "sidecar.py": "5e335f23c8a46028908cf0a6405f24c5f6787d79df4c80c41b9b58704f768e35",
+    "render.mjs": "67dbb6b8c7163f4f45c003aee192d93280e2da462632e76576971e4edd8ef7f9"
+  },
+  "jobs": [
+    [
+      "B",
+      "route",
+      1
+    ],
+    [
+      "A",
+      "route",
+      1
+    ],
+    [
+      "B",
+      "watch",
+      1
+    ],
+    [
+      "A",
+      "watch",
+      1
+    ],
+    [
+      "B",
+      "large",
+      1
+    ],
+    [
+      "A",
+      "large",
+      1
+    ],
+    [
+      "B",
+      "compose",
+      1
+    ],
+    [
+      "A",
+      "compose",
+      1
+    ],
+    [
+      "A",
+      "journal",
+      1
+    ],
+    [
+      "B",
+      "journal",
+      1
+    ],
+    [
+      "A",
+      "fixed",
+      1
+    ],
+    [
+      "B",
+      "fixed",
+      1
+    ],
+    [
+      "A",
+      "journal",
+      2
+    ],
+    [
+      "B",
+      "journal",
+      2
+    ],
+    [
+      "B",
+      "large",
+      2
+    ],
+    [
+      "A",
+      "large",
+      2
+    ],
+    [
+      "A",
+      "fixed",
+      2
+    ],
+    [
+      "B",
+      "fixed",
+      2
+    ],
+    [
+      "A",
+      "route",
+      2
+    ],
+    [
+      "B",
+      "route",
+      2
+    ],
+    [
+      "A",
+      "watch",
+      2
+    ],
+    [
+      "B",
+      "watch",
+      2
+    ],
+    [
+      "A",
+      "compose",
+      2
+    ],
+    [
+      "B",
+      "compose",
+      2
+    ]
+  ],
+  "workers": 6
+}

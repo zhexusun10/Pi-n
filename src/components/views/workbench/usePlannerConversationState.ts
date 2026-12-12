@@ -67,7 +67,7 @@ export function usePlannerConversationState({
   // holds the user turn, its partial output and the error. Keep those rows
   // visible until the next turn or a reload retires the stream, and replay the
   // earlier turns without this one so the failed turn is not rendered twice.
-  const failedLivePlanningId = !isPlanning && plannerStream.stage === "error"
+  const interruptedLivePlanningId = !isPlanning && (plannerStream.stage === "error" || plannerStream.stage === "stopped")
     ? (failedPlanning?.planningId || state.planning?.planningId || state.planningId || "")
     : "";
   // A run owns one Planner conversation, although each planning attempt has
@@ -83,7 +83,7 @@ export function usePlannerConversationState({
     recoveredPlanningId,
     routeType,
     representedIds: plannerStream.representedPlanningIds,
-  }).filter(id => id !== failedLivePlanningId), [routeType, isPlanning, backgroundReview, recoveredPlanningId, state.events, savedPlannerId, showLivePlanner, plannerStream.isContinuation, plannerStream.representedPlanningIds, failedLivePlanningId]);
+  }).filter(id => id !== interruptedLivePlanningId), [routeType, isPlanning, backgroundReview, recoveredPlanningId, state.events, savedPlannerId, showLivePlanner, plannerStream.isContinuation, plannerStream.representedPlanningIds, interruptedLivePlanningId]);
   const plannerEdits = useMemo(() => plannerConversationEdits(state.events), [state.events]);
   // A post-task review continues this Planner conversation as a new section:
   // the saved replay separates its durable output from the graph's turns.
@@ -165,7 +165,7 @@ export function usePlannerConversationState({
   // A failure (or a stop) leaves the live rows as the only complete record of
   // the turn, so the durable replay must not replace them until the next turn.
   const renderLivePlanner = showLivePlanner &&
-    (isPlanning || Boolean(failedLivePlanningId) || !savedPlannerReady);
+    (isPlanning || Boolean(interruptedLivePlanningId) || !savedPlannerReady);
   // A saved transcript only replaces optimistic user turns while it actually
   // renders user rows; hiding a message the transcript suppresses would lose it.
   const savedPlannerShowsUserTurns = !isPlanning || backgroundReview || !!recoveredPlanningId

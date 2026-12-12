@@ -407,7 +407,8 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
       const tools = body.tools?.map(tool => tool.function.name) ?? [];
       if (role === 'planner') {
         assert.match(system, /You are (?:a|the) planner operating inside (?:Pi\^n, )?a (?:graph-based )?coding agent harness/);
-        assert.ok(['edit_graph', 'read_graph', 'switch_workspace', 'read', 'bash', 'write', 'edit'].every(tool => tools.includes(tool)));
+        assert.ok(['edit_graph', 'read_graph', 'read', 'bash', 'write', 'edit'].every(tool => tools.includes(tool)));
+        assert.ok(!tools.includes('switch_workspace'), 'Planner stays in source');
         assert.ok(['node', 'edge'].every(tool => !tools.includes(tool)), 'retired mutation tools are not advertised');
         assert.ok(['ls', 'find', 'grep'].every(tool => !tools.includes(tool)));
         const edgeDescription = body.tools.find(tool => tool.function.name === 'edit_graph').function.description;
@@ -460,7 +461,7 @@ test('prepared Planner and Node roles bind real isolated sessions; paths, extens
       } else {
         assert.ok(['read', 'write', 'edit', 'bash'].every(tool => tools.includes(tool)));
         assert.ok(!tools.includes('read_graph'), 'graph inspection is Planner-only');
-        assert.ok(!tools.includes('switch_workspace'), 'workspace switching is Planner-only');
+        assert.ok(!tools.includes('switch_workspace'));
         assert.ok(['ls', 'find', 'grep'].every(tool => !tools.includes(tool)), 'node tool surface excludes ls/find/grep for every project');
       }
       // Match Rust's Planner/Node steer handoff window before closing RPC.

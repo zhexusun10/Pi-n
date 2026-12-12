@@ -54,8 +54,6 @@ fn fixture(retire: bool) -> (tempfile::TempDir, PathBuf, PathBuf, Arc<Service>) 
             .enqueue_cleanup(&runtime.state.run_id, &manifest)
             .unwrap();
     }
-    let root = runtime.root.clone();
-    let run_id = runtime.state.run_id.clone();
     let service = Arc::new(Service {
         runtime: Mutex::new(runtime),
         driving: AtomicBool::new(true),
@@ -63,7 +61,7 @@ fn fixture(retire: bool) -> (tempfile::TempDir, PathBuf, PathBuf, Arc<Service>) 
         planning: AtomicBool::new(false),
         extension: temp.path().join("unused"),
     });
-    remember_run_service(&root, &run_id, service.clone()).unwrap();
+    register_primary(&service).unwrap();
     (temp, source, workspace, service)
 }
 
@@ -392,7 +390,7 @@ fn online_deletion_queues_files_and_recovers_cleanup_after_restart() {
             planning: AtomicBool::new(false),
             extension: temp.path().join("unused"),
         });
-        remember_service_root(&resumed, &root);
+        register_primary(&resumed).unwrap();
         let history = dispatch(&resumed, "history", serde_json::json!({"runId": next_id})).unwrap();
         assert_eq!(history["runId"], next_id);
         assert_eq!(

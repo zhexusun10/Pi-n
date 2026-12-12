@@ -486,7 +486,7 @@ fn tail_pages_never_discard_a_tool_result_larger_than_the_page() {
 fn committed_finished_has_no_text_and_carries_metrics_and_pid() {
     let temp = TempDir::new().unwrap();
     let mut runtime = pi_n::runtime::Runtime::open(temp.path()).unwrap();
-    runtime.state.run_id = "run".into();
+    runtime.unbound_state_mut().unwrap().run_id = "run".into();
     runtime.emit(created("repo", None, None)).unwrap();
     let exec = execution("completed");
     runtime
@@ -548,7 +548,7 @@ fn runtime_completion_tail_and_feedback_roll_back_and_retry_together() {
     for rejected in ["finished", "feedback_queued"] {
         let temp = TempDir::new().unwrap();
         let mut runtime = pi_n::runtime::Runtime::open(temp.path()).unwrap();
-        runtime.state.run_id = "run".into();
+        runtime.unbound_state_mut().unwrap().run_id = "run".into();
         let mut initial = created("repo", None, None);
         if let EventKind::Created { graph, .. } = &mut initial {
             graph.edges = vec![
@@ -712,7 +712,7 @@ fn runtime_completion_recovers_the_log_prefix_missing_from_live_metadata() {
     for split in [stream.len(), 70] {
         let temp = TempDir::new().unwrap();
         let mut runtime = pi_n::runtime::Runtime::open(temp.path()).unwrap();
-        runtime.state.run_id = "run".into();
+        runtime.unbound_state_mut().unwrap().run_id = "run".into();
         runtime.emit(created("repo", None, None)).unwrap();
         let exec = execution("completed");
         runtime
@@ -728,7 +728,7 @@ fn runtime_completion_recovers_the_log_prefix_missing_from_live_metadata() {
                 text: stream[..split].into(),
             }])
             .unwrap();
-        runtime.state = runtime.store.load("run").unwrap();
+        *runtime.unbound_state_mut().unwrap() = runtime.store.load("run").unwrap();
         assert!(runtime.state.executions[0].output.is_empty());
         if split < stream.len() {
             runtime
@@ -770,7 +770,7 @@ fn runtime_completion_rejects_an_incomplete_recovered_log_before_writing_its_tai
     for damage in ["missing", "truncated", "inflated-metadata"] {
         let temp = TempDir::new().unwrap();
         let mut runtime = pi_n::runtime::Runtime::open(temp.path()).unwrap();
-        runtime.state.run_id = "run".into();
+        runtime.unbound_state_mut().unwrap().run_id = "run".into();
         runtime.emit(created("repo", None, None)).unwrap();
         let exec = execution("completed");
         runtime
@@ -786,7 +786,7 @@ fn runtime_completion_rejects_an_incomplete_recovered_log_before_writing_its_tai
                 text: "committed 中文 prefix\n".into(),
             }])
             .unwrap();
-        runtime.state = runtime.store.load("run").unwrap();
+        *runtime.unbound_state_mut().unwrap() = runtime.store.load("run").unwrap();
         let db = Connection::open(temp.path().join("events.sqlite")).unwrap();
         match damage {
             "missing" => {
@@ -797,7 +797,7 @@ fn runtime_completion_rejects_an_incomplete_recovered_log_before_writing_its_tai
                     .unwrap();
             }
             _ => {
-                runtime.state.executions[0].output_bytes += 1;
+                runtime.unbound_state_mut().unwrap().executions[0].output_bytes += 1;
             }
         }
         let before = serde_json::to_value(&runtime.state).unwrap();
@@ -937,7 +937,7 @@ fn terminal_checkpoint_is_written_once_and_resets_the_periodic_interval() {
 fn runtime_merger_failure_and_failed_bytes_survive_reload() {
     let temp = TempDir::new().unwrap();
     let mut runtime = pi_n::runtime::Runtime::open(temp.path()).unwrap();
-    runtime.state.run_id = "run".into();
+    runtime.unbound_state_mut().unwrap().run_id = "run".into();
     runtime.emit(created("repo", None, None)).unwrap();
     runtime
         .emit(EventKind::Started {
@@ -1002,7 +1002,7 @@ fn interrupted_runtime_preserves_committed_logs_bytes_and_metrics() {
     let text = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"usage\":{\"totalTokens\":42}}}\n失败前𠀀\n";
     {
         let mut runtime = pi_n::runtime::Runtime::open(temp.path()).unwrap();
-        runtime.state.run_id = "run".into();
+        runtime.unbound_state_mut().unwrap().run_id = "run".into();
         runtime.emit(created("repo", None, None)).unwrap();
         runtime.store.select_run(Some("run")).unwrap();
         runtime

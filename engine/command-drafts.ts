@@ -1,0 +1,86 @@
+// A project-bound home composer is an ordinary Pi RPC session. Only its
+// persistence and Run-owned capabilities are withheld until the first send.
+import { readFileSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { resolveAgentDir } from './agent-dir.mjs';
+import { executionResources, workspacePolicyName } from './global-extensions.ts';
+import { applySourceBinding, clearRunBinding } from './prepared-host.ts';
+import { loadPlannerFactory, parsePiArgs, runPiCommandCli, type ExtensionAPI } from './pi-compat.ts';
+
+// Re-scan on an explicit menu refresh, not on each keystroke or model switch.
+// Re-reading an unchanged catalog must not restart stateful extensions.
+function catalogResources(args: string[]) {
+  const { extensions = [], skills = [] } = parsePiArgs(args);
+  const stamp = JSON.stringify([extensions.map(path => {
+    const file = isAbsolute(path) ? statSync(path, { throwIfNoEntry: false }) : undefined;
+    return [path, file?.mtimeMs, file?.size];
+  }), skills]);
+  return { extensions, skills, stamp };
+}
+
+export async function runHomeSession(args: string[]) {
+  const cwd = process.cwd();
+  const offline = process.env.PI_OFFLINE;
+  const role = process.env.PI_N_MODE;
+  const planner = role === 'planner';
+  const initial = parsePiArgs(args);
+  if ((!planner && role !== 'node') || !initial.sessionId || initial.mode !== 'rpc' || !initial.noSession
+      || !args.includes(planner ? '--no-approve' : '--approve')) throw new Error('Invalid home session');
+  clearRunBinding();
+  if (!planner) process.env.PI_N_AGENT_KIND = 'serial';
+  process.env.PI_N_EXECUTION_KIND = 'source';
+  process.env.PI_N_ORIGINAL_ROOT = process.env.PI_N_WORKSPACE_ROOT = process.env.PI_N_SOURCE_ALIAS = cwd;
+  const resources = await executionResources(args, resolveAgentDir(), role);
+  // The Planner's graph path, authenticated RPC and workspace grants don't
+  // exist until admission. Defer only Pi^n's own factories, not user plugins.
+  let mount: (() => Promise<void>) | undefined;
+  let plannerPath: string | undefined;
+  if (planner) {
+    const policy = resources.extensionFactories.find(item => item.name === workspacePolicyName);
+    if (!policy || typeof policy === 'function') throw new Error('Missing Planner workspace policy');
+    const factory = policy.factory;
+    const install = async (pi: ExtensionAPI) => {
+      const graph = await loadPlannerFactory(plannerPath!);
+      await graph(pi);
+      await factory(pi);
+    };
+    policy.factory = pi => {
+      if (plannerPath) return install(pi); // explicit /reload after promotion
+      mount = () => install(pi);
+    };
+  }
+  let { stamp } = catalogResources(resources.args);
+  await runPiCommandCli(resources.args, { extensionFactories: resources.extensionFactories }, {
+    async refresh() {
+      const next = catalogResources((await executionResources(args, resolveAgentDir(), role)).args);
+      if (next.stamp === stamp) return;
+      stamp = next.stamp;
+      return next;
+    },
+    async promote(binding, session) {
+      const task = parsePiArgs(applySourceBinding(binding, role, cwd));
+      // --offline was only for discovery; the Run inherits the original policy.
+      if (offline === undefined) delete process.env.PI_OFFLINE;
+      else process.env.PI_OFFLINE = offline;
+      if (task.sessionId !== session.sessionId || !task.sessionDir || !isAbsolute(task.sessionDir)
+          || task.sessionId !== process.env.PI_N_ACTIVE_RUN_ID || task.noSession
+          || task.model !== `${session.model?.provider}/${session.model?.id}`) {
+        throw new Error('Home session does not match the Run');
+      }
+      if (planner) {
+        if (!mount || !task.systemPrompt || task.extensions?.length !== 1 || !task.noContextFiles
+            || (initial.excludeTools ?? []).join() !== (task.excludeTools ?? []).join()) {
+          throw new Error('Invalid Planner home binding');
+        }
+        const systemPrompt = readFileSync(task.systemPrompt, 'utf8');
+        session.resourceLoader.getSystemPrompt = () => systemPrompt;
+        plannerPath = task.extensions[0];
+        await mount();
+        session.setActiveToolsByName(session.getActiveToolNames());
+      } else if (process.env.PI_N_AGENT_KIND !== 'serial' || task.extensions?.length || task.systemPrompt) {
+        throw new Error('Only a fresh Direct Run may adopt this session');
+      }
+      return task.sessionDir;
+    },
+  });
+}

@@ -10,6 +10,7 @@ import {
   resetNoticeCacheTracking,
   type NoticeTrackerState,
 } from "./transcriptNotices";
+import { settleInterruptedItems } from "./transcriptSettle";
 import { upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { appendItemDelta } from "./transcriptUpdates";
@@ -17,7 +18,7 @@ import { extensionErrorText } from "./extensionErrors";
 
 export interface PlannerStreamState {
   runId: string;
-  stage: "idle" | "planning" | "completed" | "error";
+  stage: "idle" | "planning" | "completed" | "stopped" | "error";
   items: TranscriptItem[];
   plannerMessageStart: number;
   representedPlanningIds: string[];
@@ -65,6 +66,17 @@ function appendErrorItem(items: TranscriptItem[], errorMsg: string): TranscriptI
       timestamp: Date.now(),
     },
   ];
+}
+
+export function settlePlannerTurn(prev: PlannerStreamState): PlannerStreamState {
+  const items = settleInterruptedItems(prev.items);
+  if (items === prev.items && !prev.plannerThinkingActive && prev.plannerMessageStart === items.length) return prev;
+  return { ...prev, items, tools: items.filter(item => item.type === "tool_call"),
+    plannerThinkingActive: false, plannerMessageStart: items.length };
+}
+
+export function stopPlannerStream(prev: PlannerStreamState): PlannerStreamState {
+  return { ...settlePlannerTurn(prev), stage: "stopped", startedAt: undefined, compacting: false };
 }
 
 export function appendPlannerError(
@@ -150,14 +162,16 @@ export function applyPlannerExtensionError(
 export function applyPlannerUserMessageStart(
   prev: PlannerStreamState,
   content: unknown,
-  steerId: string,
+  steerId: string | undefined,
 ): PlannerStreamState {
-  if (prev.items.some(item => item.id === `msg-${steerId}`)) return prev;
+  if (steerId && prev.items.some(item => item.id === `msg-${steerId}`)) return prev;
+  prev = settlePlannerTurn(prev);
+  if (!steerId) return prev;
   const images = Array.isArray(content) ? content.filter((part: any) => part?.type === "image") : [];
   return {
     ...prev,
     items: [
-      ...closeThinkingItems(prev.items),
+      ...prev.items,
       {
         id: `msg-${steerId}`,
         type: "text",
@@ -248,8 +262,9 @@ export function applyPlannerAssistantMessageEnd(
       }, prev.plannerMessageStart);
     }
   });
-  if ((failureStopReason === "error" || failureStopReason === "aborted") && failureMessage) {
-    items = appendErrorItem(items, failureMessage);
+  if (failureStopReason === "error" || failureStopReason === "aborted") {
+    items = settleInterruptedItems(items);
+    if (failureMessage) items = appendErrorItem(items, failureMessage);
   }
   const noticeTracker: NoticeTrackerState = { ...prev.noticeTracker };
   const notices = collectAssistantMessageNotices(noticeTracker, message);

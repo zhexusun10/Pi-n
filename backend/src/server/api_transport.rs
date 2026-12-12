@@ -40,6 +40,7 @@ pub(super) fn error(
         | ErrorCode::OperationOutcomeUnknown
         | ErrorCode::IdempotencyConflict => 409,
         ErrorCode::InternalError => 500,
+        ErrorCode::RunLookupBusy => 503,
         ErrorCode::CapacityExceeded => 429,
         ErrorCode::UnknownCommand | ErrorCode::InvalidRequest => 400,
     };
@@ -52,6 +53,9 @@ pub(super) fn error(
     (status, json!({"error":info.message,"errorInfo":info}))
 }
 pub(super) fn classify(message: String, request_id: &str) -> (u16, Value) {
+    if message == super::SERVICE_LOOKUP_BUSY {
+        return error(ErrorCode::RunLookupBusy, message, true, request_id);
+    }
     let code = if message == "Run not found" {
         ErrorCode::RunNotFound
     } else if message == "Unknown command" {
@@ -83,6 +87,7 @@ struct Receipt {
     state: ReceiptState,
 }
 enum ReceiptState {
+    NotDispatched,
     Pending,
     Finished(Option<(u16, Value)>),
     Unknown,
@@ -117,6 +122,17 @@ pub(super) struct ReceiptGuard {
     finished: bool,
 }
 impl ReceiptGuard {
+    /// Routing failed before dispatch. Keep the fingerprint, but allow one
+    /// later, identical request to claim this token again.
+    pub(super) fn not_dispatched(mut self) {
+        if let Ok(mut receipts) = RECEIPTS.get_or_init(Default::default).lock() {
+            if let Some(receipt) = receipts.entries.get_mut(&self.token) {
+                receipt.state = ReceiptState::NotDispatched;
+            }
+        }
+        self.finished = true;
+    }
+
     pub(super) fn finish(self, status: u16, body: &Value) {
         let bytes = body.to_string().len();
         self.finish_with_size(status, body, bytes);
@@ -217,7 +233,7 @@ impl Receipts {
                 }
             }
         }
-        if let Some(receipt) = self.entries.get(token) {
+        if let Some(receipt) = self.entries.get_mut(token) {
             let (status, body) = if receipt.fingerprint != &fingerprint[..] {
                 error(
                     ErrorCode::IdempotencyConflict,
@@ -227,6 +243,10 @@ impl Receipts {
                 )
             } else {
                 match &receipt.state {
+                    ReceiptState::NotDispatched => {
+                        receipt.state = ReceiptState::Pending;
+                        return Ok(());
+                    }
                     ReceiptState::Finished(Some((status, body))) => (*status, body.clone()),
                     ReceiptState::Pending => error(
                         ErrorCode::OperationInProgress,
@@ -342,6 +362,7 @@ pub(super) fn operation_status(token: &str) -> Value {
         })
         .map(|receipt| &receipt.state)
     {
+        Some(ReceiptState::NotDispatched) => (OperationState::NotDispatched, None),
         Some(ReceiptState::Pending) => (OperationState::Pending, None),
         Some(ReceiptState::Finished(response)) => (
             OperationState::Completed,
@@ -464,6 +485,22 @@ mod tests {
             begin(&token, "control", &json!({"action":"stop"}), 1421, "fourth"),
             Begin::Reply(409, _)
         ));
+        assert_eq!(operation_status(&token)["state"], "completed");
+    }
+    #[test]
+    fn run_lookup_retry_can_be_claimed_once_and_never_reopens_a_dispatched_write() {
+        let token = token();
+        let body = json!({"action":"pause"});
+        let attempt = || begin(&token, "control", &body, 1421, "request");
+        let Begin::New(first) = attempt() else { panic!() };
+        first.not_dispatched();
+        let Begin::New(retry) = attempt() else { panic!() };
+        assert!(matches!(attempt(), Begin::Reply(409, ref info) if info["errorInfo"]["code"] == "OPERATION_IN_PROGRESS"));
+        // The same error *from dispatch* has a final receipt. A status or
+        // error-code match alone must never authorize replay of a mutation.
+        let (status, busy) = classify(super::super::SERVICE_LOOKUP_BUSY.into(), "request");
+        retry.finish(status, &busy);
+        assert!(matches!(attempt(), Begin::Reply(503, info) if info == busy));
         assert_eq!(operation_status(&token)["state"], "completed");
     }
     #[test]

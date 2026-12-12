@@ -368,7 +368,7 @@
 /* Links are part of the answer, not chrome: keep them visibly distinct from
    prose and give keyboard users the same focus treatment as other controls. */
 .markdown-content a {
-  color: var(--brand-default, #2563EB);
+  color: var(--brand-default);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
@@ -376,7 +376,7 @@
 }
 
 .markdown-content a:hover {
-  color: var(--brand-hover, #1D4ED8);
+  color: var(--brand-hover);
   text-decoration-thickness: 2px;
 }
 

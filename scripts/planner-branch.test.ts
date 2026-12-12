@@ -7,6 +7,11 @@ import { defaultConfig, emptySnapshot, type PlanningSummary, type Snapshot } fro
 const source = (id: string) => JSON.stringify({ type: 'pi_n_planning_source', planningId: id });
 const user = (text: string) => JSON.stringify({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text }] } });
 
+test('planning notice hides a user stop but not a planner failure', () => {
+  assert.equal(planningErrorForDisplay('Planning was stopped for this Run'), '');
+  assert.equal(planningErrorForDisplay('Planner process stopped unexpectedly'), 'Planner process stopped unexpectedly');
+});
+
 test('planning notice omits the empty graph diagnostic', () => {
   const empty = { code: 'E001', message: 'Graph must contain at least one node' };
   const other = { code: 'E204', message: 'Unknown endpoint' };

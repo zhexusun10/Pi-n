@@ -69,7 +69,13 @@ fn rejected_run_deletion_preserves_its_parked_services() {
     let target = service_for_run(&primary, &ids[0], false).unwrap();
     let _cleanup = Cleanup(ids[0].clone());
     let tree = crate::engine::park_test_shell(&ids[0], &Uuid::new_v4().to_string());
-    target.runtime.lock().unwrap().state.phase = "planning".into();
+    let set_phase = |phase: &str| {
+        let mut runtime = target.runtime.lock().unwrap();
+        let mut next = runtime.state.clone();
+        next.phase = phase.into();
+        runtime.replace_state(next).unwrap();
+    };
+    set_phase("planning");
     assert!(delete_run(ids[0].clone(), &target).is_err());
     assert!(
         tree.has_live_members(),
@@ -83,7 +89,7 @@ fn rejected_run_deletion_preserves_its_parked_services() {
         .contains_run(&ids[0])
         .unwrap());
 
-    target.runtime.lock().unwrap().state.phase = "draft".into();
+    set_phase("draft");
     delete_run(ids[0].clone(), &target).unwrap();
     assert!(
         !tree.has_live_members(),

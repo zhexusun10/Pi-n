@@ -66,7 +66,7 @@ fn create_private(runtime: &mut Runtime, graph: Graph, config: Config) {
         )
         .unwrap();
     }
-    runtime.state.run_id = uuid::Uuid::new_v4().to_string();
+    runtime.unbound_state_mut().unwrap().run_id = uuid::Uuid::new_v4().to_string();
     runtime
         .emit(EventKind::Created {
             graph,
@@ -895,7 +895,7 @@ fn exhausted_feedback_continues_downstream_without_rework_or_text_injection() {
                 .contains("Last instruction"),
             "do not duplicate the body in node state or events"
         );
-        runtime.state = runtime.store.load(&runtime.state.run_id).unwrap();
+        *runtime.unbound_state_mut().unwrap() = runtime.store.load(&runtime.state.run_id).unwrap();
         let jobs = runtime.jobs().unwrap();
         assert_eq!(
             jobs.iter()

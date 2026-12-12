@@ -84,19 +84,9 @@ export function registerWorkspaceTools(
   alias = project,
   view: (value: any) => any = value => value,
   names?: readonly string[],
-  workspaceGetter: () => string = () => workspace,
   options: CaseSensitivityOptions = {},
 ) {
-  let cachedWorkspace: string | undefined;
-  let cachedMapper: ((input: string) => string) | undefined;
-  const physical = (input: string) => {
-    const current = workspaceGetter();
-    if (!cachedMapper || current !== cachedWorkspace) {
-      cachedWorkspace = current;
-      cachedMapper = workspacePathMapper(current, project, alias, options);
-    }
-    return cachedMapper(input);
-  };
+  const physical = workspacePathMapper(workspace, project, alias, options);
   // ls/find/grep are deliberately absent for every project and role: search and
   // listing go through Bash, so the model-facing tool surface stays read/write/edit.
   for (const factory of [createReadToolDefinition, createTrackedWriteToolDefinition, createEditToolDefinition]) {
@@ -106,14 +96,13 @@ export function registerWorkspaceTools(
       ...tool,
       async execute(id: string, params: any, signal?: AbortSignal, update?: any, ctx?: any) {
         if (signal?.aborted) throw new Error('Operation aborted');
-        const currentWorkspace = workspaceGetter();
         const mapped = { ...params, path: physical(params?.path ?? '.') };
         // Mapping before native path resolution also covers Pi's own read
         // existence/Unicode checks. Native results stay intact.
         try {
           return view(await (tool.execute as any)(id, mapped, signal,
             update ? (value: any) => update(view(value)) : undefined,
-            ctx ? { ...ctx, cwd: currentWorkspace } : ctx));
+            ctx ? { ...ctx, cwd: workspace } : ctx));
         } catch (error) {
           if (error instanceof Error) error.message = view(error.message);
           throw error;

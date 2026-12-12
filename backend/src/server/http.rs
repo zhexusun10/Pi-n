@@ -458,16 +458,31 @@ pub(super) fn handle_http_request_with_options(
                 None
             };
             let (tx, rx) = std::sync::mpsc::sync_channel(512);
-            let service_clone = match revision_run_id.as_deref() {
-                Some(run_id) => service_for_run(service, run_id, false),
-                None => service_for_run(service, &Uuid::new_v4().to_string(), true),
+            #[cfg(not(feature = "fixture"))]
+            let mut home = None;
+            let service_clone = match (revision_run_id.as_deref(), receipt_body["extensionDraftId"].as_str()) {
+                (Some(run_id), _) => service_for_run(service, run_id, false),
+                #[cfg(not(feature = "fixture"))]
+                (None, Some(draft)) => {
+                    crate::engine::home::reserve(draft, &config, plan_mode.as_deref()).and_then(|reservation| {
+                        let owner = service_for_run(service, reservation.run_id(), true)?;
+                        home = Some(reservation);
+                        Ok(owner)
+                    })
+                }
+                (None, _) => service_for_run(service, &Uuid::new_v4().to_string(), true),
             };
             let service_clone = match service_clone {
                 Ok(service) => service,
                 Err(error) => {
+                    let busy = error == SERVICE_LOOKUP_BUSY;
                     let (status, body) = api_transport::classify(error, &request_id);
                     if let Some(receipt) = stream_receipt {
-                        receipt.finish(status, &body);
+                        if busy {
+                            receipt.not_dispatched();
+                        } else {
+                            receipt.finish(status, &body);
+                        }
                     }
                     respond_api_json(
                         request,
@@ -507,6 +522,10 @@ pub(super) fn handle_http_request_with_options(
                         );
                     })),
                     |run_id| {
+                        #[cfg(not(feature = "fixture"))]
+                        if let Some(reservation) = home.take() {
+                            reservation.commit();
+                        }
                         send_sse_event(
                             &tx,
                             "run_started",
@@ -608,6 +627,10 @@ pub(super) fn handle_http_request_with_options(
             });
             let (bytes, mime, status) = match result {
                 Ok((bytes, mime)) => (bytes, mime, 200),
+                Err(error) if error == SERVICE_LOOKUP_BUSY => {
+                    let (status, body) = api_transport::classify(error, &request_id);
+                    (body.to_string().into_bytes(), "application/json", status)
+                }
                 Err(error) => (
                     serde_json::json!({"error": error}).to_string().into_bytes(),
                     "application/json",
@@ -647,7 +670,13 @@ pub(super) fn handle_http_request_with_options(
                     }
                 }
             }
-            let scoped = api_service(service, command, &body)?;
+            let scoped = api_service(service, command, &body).inspect_err(|error| {
+                if error == SERVICE_LOOKUP_BUSY {
+                    if let Some(guard) = receipt.take() {
+                        guard.not_dispatched();
+                    }
+                }
+            })?;
             dispatch(&scoped, command, body)
         });
         let replayed = replay.is_some();

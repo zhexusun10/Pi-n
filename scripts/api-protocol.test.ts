@@ -65,13 +65,18 @@ test('snapshot polling applies patches and requests a full projection for an inv
     if (calls === 3) return response({ version: 'epoch:3', snapshot: null, delta: {
       baseVersion: 'wrong', version: 'epoch:3', set: {}, removed: [], afterSequence: 0, events: [],
     } });
+    if (calls === 4) return response({ version: '', snapshot: null, busy: true });
     return response({ version: 'epoch:3', snapshot: { ...snapshot, phase: 'completed' } });
   };
   try {
     const poll = createPoll(runId);
     assert.equal((await poll()).snapshot?.phase, emptySnapshot.phase);
     assert.equal((await poll()).snapshot?.phase, 'running');
+    const busy = await poll();
+    assert.equal(busy.busy, true);
+    assert.equal(busy.version, 'epoch:2');
     assert.equal((await poll()).snapshot?.phase, 'completed');
+    assert.equal(bodies[4].version, 'epoch:2');
     assert.equal(bodies[1].delta, true);
     assert.equal(bodies[3].version, null);
     assert.equal(bodies[3].delta, false);
@@ -97,6 +102,37 @@ test('busy polls never acknowledge or replace a cached base', async () => {
     await poll();
     assert.equal((await poll()).busy, true);
     assert.equal((await poll()).snapshot?.phase, 'paused');
+  } finally { globalThis.fetch = original; }
+});
+
+test('Run lookup busy retries only reads, within the original timeout and attempt budget', async () => {
+  const original = globalThis.fetch;
+  let calls = 0;
+  let succeedAt = 2;
+  globalThis.fetch = async () => ++calls === succeedAt ? response('ok') : new Response(JSON.stringify({
+    errorInfo: { code: 'RUN_LOOKUP_BUSY', message: 'busy', retryable: true, requestId: 'server' },
+  }), { status: 503 });
+  const busy = (e: unknown) => e instanceof ApiRequestError && e.code === 'RUN_LOOKUP_BUSY' && e.retryable;
+  try {
+    assert.equal(await jsonRequest('history'), 'ok');
+    assert.equal(calls, 2);
+    succeedAt = 0; calls = 0;
+    await assert.rejects(jsonRequest('snapshot'), busy);
+    assert.equal(calls, 3);
+    calls = 0;
+    await assert.rejects(jsonRequest('save_graph'), busy);
+    assert.equal(calls, 1);
+    calls = 0;
+    await assert.rejects(jsonRequest('history', {}, { timeoutMs: 30 }), RequestTimeoutError);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(calls, 1);
+    calls = 0;
+    globalThis.fetch = async () => ++calls === 1 ? new Response(JSON.stringify({
+      errorInfo: { code: 'RUN_LOOKUP_BUSY', message: 'busy', retryable: true },
+    }), { status: 503, headers: { 'Content-Type': 'application/json' } }) :
+      new Response('preview', { headers: { 'Content-Type': 'image/png' } });
+    assert.equal((await runtimeService.getAttachmentImage('preview.png', 'run')).type, 'image/png');
+    assert.equal(calls, 2);
   } finally { globalThis.fetch = original; }
 });
 

@@ -580,14 +580,6 @@ pub fn apply_graph_patch(
 
     let mut missing = Vec::new();
     for edit in &patch.nodes {
-        if !edit.delete && edit.id == "source" && !graph.nodes.iter().any(|node| node.id == "source")
-        {
-            missing.push(Diagnostic {
-                code: "reserved-node-id".into(),
-                message: "Node id \"source\" is reserved for the source workspace. Choose a different node id. The graph is unchanged.".into(),
-                dependency_path: None,
-            });
-        }
         if edit.delete && !graph.nodes.iter().any(|node| node.id == edit.id) {
             missing.push(Diagnostic {
                 code: "not-found".into(),
@@ -860,7 +852,7 @@ pub fn compile_with_context(
                     .collect::<Vec<_>>()
                     .join("\n\n");
                     let message = format!(
-                        "Current draft will invalidate and rerun {count} completed {noun} since:\n{groups}"
+                        "Current draft will invalidate and rerun {count} finished {noun} since:\n{groups}"
                     );
                     plan.warnings.push(format!("W304: {message}"));
                     if let Some(warnings) = &mut mutation_warnings {

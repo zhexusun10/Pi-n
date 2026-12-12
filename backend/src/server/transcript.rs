@@ -574,10 +574,7 @@ fn apply_read_metadata(runtime: &mut Runtime, update: ReadMetadata) {
         return;
     }
     let Some(execution) = runtime
-        .state
-        .executions
-        .iter_mut()
-        .chain(&mut runtime.state.mergers)
+        .executions_mut()
         .find(|execution| {
             execution.id == update.execution_id
                 && execution.status != "running"
@@ -606,7 +603,7 @@ fn apply_read_metadata(runtime: &mut Runtime, update: ReadMetadata) {
         }
     }
     if changed {
-        runtime.state.run_metrics = Some(runtime.state.compute_run_metrics());
+        runtime.refresh_run_metrics();
         runtime.touch();
     }
 }

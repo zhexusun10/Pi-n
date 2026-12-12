@@ -1,0 +1,19 @@
+把文末需求做成能长期工作的项目 Hook。你负责编写，不负责替它处理第一件事。
+hook.json（用 write 原样写这个绝对路径）：@@DEFINITION@@
+自建脚本放这里：@@SCRIPTS@@
+本 Hook 的持久状态目录：@@LOCAL@@@@SOURCE_LOG@@
+已有路径与 ID 不用查找。先写所需脚本，最后写 hook.json；绝对路径不要经 shell 转成 /tmp 别名。
+
+按需求选最短实现，不必凑字段。hook.json 是一个 JSON 对象：
+1. 什么事发生？必填 on。事件名、{"event":"事件名","字段":"值"}（其余键精确匹配 payload 顶层）或它们的数组（任一即可）。* 可匹配任意文本，"*" 只收外部，"pi:*" 只收内部，可混用。项目的一轮工作结束是 pi:conversation.turn.ended，payload 只有来源 runId、status（completed/failed/stopped）。看内容就读、grep 或监听 JSONL。内部事件时程序可读实际来源 PI_N_SOURCE_LOG 的前 PI_N_SOURCE_LOG_BYTES 字节（无日志则未设）。
+2. 谁来做？只需发消息就写 prompt；需要分支、状态或副作用就写 handler，可二者并用。能用代码完成就别调用模型。
+· handler 在项目目录执行，stdin 是事件 JSON，120 秒。stdout 留空＝采用静态 prompt，没有就结束。也可只输出一个 JSON 对象：{"wake":false} 跳过；{"data":{"x":1}} 让模板取 {{data.x}}；{"prompt":"最终原文"} 直接发，可带 target 整体改目的地。诊断走 stderr；执行或格式错误不唤醒。不要把外部数据直接当命令或目的地。
+· prompt 是文本，可插入 {{event.id}}、{{event.type}}、{{payload.点分字段}}、{{hook.dir}}；也可以是 {"text":"{{inputs.x}}","inputs":{"x":{"file":"路径"}}}。输入取 UTF-8 文件或程序对象的 stdout，项目为基准，程序 stdin 同上。每项按需取一次，值不二次展开。命令输出超过 20 KiB，文件或消息超过 50 KiB，预览附可 grep 的全文路径。
+3. 发给谁？只有最终消息进入 coding agent。新对话交代任务、路径和验收标准；续接可沿用约定。target 省略＝新 Direct，填同项目 ID＝续接；来源和目的地互不决定。@@CURRENT@@ 对象写法：run（续接）或 mode（新开 direct/compile），可选 model、thinking、Compile 的 planner:{model,thinking}，默认继承。@@CATALOG@@
+4. 还缺事件生产者？才加 listen（一个或多个常驻程序，cwd 是 Hook 目录）。向 PI_N_HOOK_URL 用 PI_N_HOOK_TOKEN 投递；独立发送方从相邻 connection.json 取 url、token。POST application/json，Authorization: Bearer <token>，正文 {id,type,payload}；id、type 为字符串，pi: 保留，重试保持 id 和内容。
+listen、handler 都可填脚本路径（相对 hook.json 或绝对，按扩展名运行）或 {"program":"程序","args":["参数"]}。用 PI_N_PROJECT、PI_N_HOOK_DIR 定位，跨事件状态存 PI_N_LOCAL_DATA。可选 name 默认首个事件名，project 默认当前项目，更改不移动 Hook。
+保存后仅取同目录 connection.json 的 status/error，勿显示 token。未出现就短等重查并核对原路径；invalid 按错误修正；active 就停止。不扫描数据根目录，不投递测试事件，无法确认要明说。
+
+触发条件（事件、时间或要监听的变化）：
+执行内容（程序要做什么；需要唤醒时说明 agent 的任务）：
+目标对话（按需新开、续接当前，或从侧栏右键「复制对话ID」；可指定模式和模型）：

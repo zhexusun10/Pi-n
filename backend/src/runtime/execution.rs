@@ -978,7 +978,15 @@ impl Runtime {
                 session_id: resume
                     .filter(|_| session_fork.is_none())
                     .map(|previous| previous.session_id.clone())
-                    .unwrap_or_else(|| Uuid::new_v4().to_string()),
+                    .unwrap_or_else(|| {
+                        #[cfg(not(feature = "fixture"))]
+                        if self.is_serial() && self.state.executions.is_empty()
+                            && engine::home::is_bound(&self.state.run_id)
+                        {
+                            return self.state.run_id.clone();
+                        }
+                        Uuid::new_v4().to_string()
+                    }),
                 worktree,
                 before,
                 workspace_lineage,

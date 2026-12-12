@@ -3,7 +3,10 @@
 use super::*;
 use std::{path::Path, process::Command, time::Duration};
 
-fn main_session_file(root: &Path, state: &Snapshot) -> Result<Option<(PathBuf, String)>, String> {
+pub(super) fn main_session_file(
+    root: &Path,
+    state: &Snapshot,
+) -> Result<Option<(PathBuf, String)>, String> {
     Uuid::parse_str(&state.run_id).map_err(|_| "Invalid Run ID")?;
     let (bucket, owner, session) = if state.plan_type.as_deref() == Some("serial") {
         let Some(task) = state.graph.nodes.first() else {

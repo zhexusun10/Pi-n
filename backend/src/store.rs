@@ -2,7 +2,7 @@ use crate::model::{now, Event, EventKind, Snapshot};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Mutex, MutexGuard, OnceLock},
 };
@@ -561,6 +561,19 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(|error| error.to_string())
+    }
+
+    /// Check a sidebar's candidates against both indexes in one read snapshot.
+    /// A single JSON parameter avoids SQLite's variable limit for large projects.
+    pub(crate) fn visible_run_ids(&self, ids: &[&str]) -> Result<HashSet<String>, String> {
+        let mut query = self.connection.prepare(
+            "SELECT candidate.value FROM json_each(?1) AS candidate
+             WHERE EXISTS(SELECT 1 FROM events WHERE run_id=candidate.value)
+               AND NOT EXISTS(SELECT 1 FROM deleted_runs WHERE run_id=candidate.value)",
+        ).map_err(|e| e.to_string())?;
+        let rows = query.query_map([serde_json::to_string(ids).map_err(|e| e.to_string())?], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
     pub fn runs(&self) -> Result<Vec<String>, String> {
@@ -1130,7 +1143,10 @@ mod load_snapshot_tests {
         let loaded = reader.load("run-snap").unwrap();
         assert_eq!(loaded.run_id, "run-snap");
         assert_eq!(loaded.events.len(), 1);
+        let candidates = ["missing", "run-snap"];
+        assert_eq!(reader.visible_run_ids(&candidates).unwrap(), HashSet::from(["run-snap".into()]));
         store.delete_run("run-snap").unwrap();
         assert!(reader.load("run-snap").is_err());
+        assert!(reader.visible_run_ids(&candidates).unwrap().is_empty());
     }
 }

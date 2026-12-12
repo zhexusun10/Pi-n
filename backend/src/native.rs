@@ -703,36 +703,6 @@ pub(crate) fn workspace_environment(
     Ok(bindings)
 }
 
-/// Host environment snapshot for returning a private-launched Planner back to
-/// the source workspace. Keys unset on the host are emitted as `None` so the
-/// engine deletes the private-slot override (`GIT_CONFIG_GLOBAL`,
-/// `GIT_CEILING_DIRECTORIES`, private caches, etc.).
-pub(crate) fn source_workspace_environment(
-) -> std::collections::BTreeMap<String, Option<String>> {
-    let mut bindings = std::collections::BTreeMap::new();
-    for key in [
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CEILING_DIRECTORIES",
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_CACHE_HOME",
-        "npm_config_cache",
-        "PIP_CACHE_DIR",
-        "CONDA_ENVS_PATH",
-        "CONDA_PKGS_DIRS",
-        "PLAYWRIGHT_BROWSERS_PATH",
-        "RUSTUP_HOME",
-        "CARGO_HOME",
-    ] {
-        bindings.insert(key.to_string(), std::env::var(key).ok());
-    }
-    bindings
-}
-
 fn is_managed_worktrees_or_workspaces_bucket(path: &Path) -> bool {
     crate::workspace_state::is_managed_worktrees_bucket(path)
         || path
@@ -750,7 +720,7 @@ fn is_managed_worktrees_or_workspaces_bucket(path: &Path) -> bool {
             })
 }
 
-pub fn validate_workspace(_role: PiRole, repository: &Path, cwd: &Path) -> Result<(), String> {
+pub fn validate_workspace(role: PiRole, repository: &Path, cwd: &Path) -> Result<(), String> {
     crate::workspace::validate_binding(repository)?;
     if let Some(bucket) = cwd
         .parent()
@@ -773,9 +743,9 @@ pub fn validate_workspace(_role: PiRole, repository: &Path, cwd: &Path) -> Resul
         return Err("Source and execution paths must be valid UTF-8 for model path mapping".into());
     }
     if !crate::path_identity::same_path(&cwd, &repository) {
-        // Planner follow-ups and conflict repair can use a current node slot.
-        // Private Planner/Merger turns retain the same workspace validation and
-        // platform boundaries as other private executions.
+        if role == PiRole::Planner {
+            return Err("Planner requires the source project workspace".into());
+        }
         if cwd.starts_with(&repository) || repository.starts_with(&cwd) {
             return Err("Graph workspace must not overlap the source directory".into());
         }
@@ -1185,12 +1155,11 @@ pub fn execution_command(
     data: &Path,
     session: &Path,
 ) -> Result<Command, String> {
-    execution_command_scoped(role, repository, cwd, data, session, &[], &[])
+    execution_command_scoped(role, repository, cwd, data, session, &[])
 }
 
-pub(crate) const PLANNER_WORKSPACE_TARGETS_DIR: &str = "workspace-targets";
-
-/// Validate the shape of scoped attachment, Hook script and Planner grants.
+/// Validate scoped attachment and Hook script/output grants. Never
+/// grant the whole Hook directory: it also contains credentials and localData.
 pub(crate) fn validate_read_only_data_directory(root: &Path, path: &Path) -> Result<PathBuf, String> {
     let directory = crate::path_safety::real_child_path(root, path, false)?
         .ok_or("Read-only runtime directory is missing")?;
@@ -1200,20 +1169,12 @@ pub(crate) fn validate_read_only_data_directory(root: &Path, path: &Path) -> Res
         .map_err(|_| "Read-only runtime directory is outside the data root")?;
     let attachments = Path::new(crate::attachment_inputs::BUCKET);
     let is_attachment = relative.starts_with(attachments) && relative != attachments;
-    let is_planner_targets = relative.ends_with(PLANNER_WORKSPACE_TARGETS_DIR)
-        && relative.parent().is_some_and(|attempt| {
-            attempt.parent() == Some(Path::new("planning"))
-                && attempt
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-        });
     let parts: Vec<_> = relative.iter().map(|part| part.to_str()).collect();
-    let is_hook_scripts = matches!(parts.as_slice(), [Some("ambient-hooks"), Some(project), Some(id), Some("scripts")]
+    let is_hook_directory = matches!(parts.as_slice(), [Some("ambient-hooks"), Some(project), Some(id), Some("scripts" | "outputs")]
         if project.len() == 40 && project.bytes().all(|c| c.is_ascii_hexdigit()) && uuid::Uuid::parse_str(id).is_ok());
-    if !(is_attachment || is_planner_targets || is_hook_scripts) {
+    if !(is_attachment || is_hook_directory) {
         return Err(
-            "Read-only runtime directory must contain Run attachments, Hook scripts or Planner workspace targets".into(),
+            "Read-only runtime directory must contain Run attachments or Hook scripts or outputs".into(),
         );
     }
     Ok(directory)
@@ -1237,22 +1198,12 @@ fn denied_paths_value(
     data: &Path,
     session: &Path,
     engine: &Path,
-    allowances: &[PathBuf],
     merger_git: &[PathBuf],
     read_only_data: &[PathBuf],
 ) -> String {
     let mut allowed = vec![current.to_path_buf(), session.to_path_buf()];
     if let Ok(state) = crate::workspace_state::prepare(current) {
         allowed.push(state);
-    }
-    // The sandbox also exposes each authorized Planner follow-up workspace and
-    // its per-slot state, so both are allowed here or a switched Planner would
-    // misreport a genuine error under the new state as a sandbox denial.
-    for workspace in allowances {
-        allowed.push(workspace.clone());
-        if let Ok(state) = crate::workspace_state::prepare(workspace) {
-            allowed.push(state);
-        }
     }
     allowed.extend(merger_git.iter().cloned());
     let mut read_allowed = Vec::new();
@@ -1306,43 +1257,11 @@ pub(crate) fn execution_command_scoped(
     cwd: &Path,
     data: &Path,
     session: &Path,
-    workspaces: &[PathBuf],
     read_only_data: &[PathBuf],
 ) -> Result<Command, String> {
     validate_workspace(role, repository, cwd)?;
     let source = crate::path_identity::actual_path(repository).map_err(|e| e.to_string())?;
     let current = crate::path_identity::actual_path(cwd).map_err(|e| e.to_string())?;
-    let mut allowances = Vec::new();
-    let mut run_parent = (!crate::path_identity::same_path(&source, &current))
-        .then(|| current.parent().map(Path::to_path_buf))
-        .flatten();
-    for workspace in workspaces {
-        if role != PiRole::Planner {
-            return Err("Only Planner can switch authorized workspaces".into());
-        }
-        validate_workspace(role, repository, workspace)?;
-        let target = crate::path_identity::actual_path(workspace).map_err(|e| e.to_string())?;
-        if crate::path_identity::same_path(&target, &source) {
-            continue;
-        }
-        let target_parent = target
-            .parent()
-            .ok_or("Planner workspace has no parent Run directory")?;
-        if let Some(expected) = &run_parent {
-            if target_parent != expected.as_path() {
-                return Err("Planner workspace belongs to a different physical Run owner".into());
-            }
-        } else {
-            run_parent = Some(target_parent.to_path_buf());
-        }
-        let state = crate::workspace_state::prepare(&target)?;
-        let home = state.join(".agent-home");
-        crate::path_safety::real_child_path(&state, &home, false)?;
-        fs::create_dir_all(home).map_err(|e| e.to_string())?;
-        if target != current && !allowances.contains(&target) {
-            allowances.push(target);
-        }
-    }
     let bound_data = crate::path_identity::actual_path(data).map_err(|e| e.to_string())?;
     let bound_session = crate::path_identity::actual_path(session).map_err(|e| e.to_string())?;
     if crate::workspace::scope_contains(&bound_data, &source)
@@ -1366,17 +1285,6 @@ pub(crate) fn execution_command_scoped(
     let engine = prepared_runtime()?;
     crate::path_identity::ensure_windows_path(&engine, "Native engine")?;
     crate::path_identity::ensure_windows_path(session, "Execution session")?;
-    // Planner runs with host-user permissions rather than a per-turn OS
-    // filesystem sandbox: it already owns `source` access, uses path adaptation
-    // and per-slot HOME/Git/cache bindings when visiting a private node slot,
-    // and keeps source prewarm and Linux background-service retention intact.
-    if role == PiRole::Planner {
-        let mut command = unsandboxed_command(&engine, &current)?;
-        bind_source_case(&mut command, &source);
-        bind_process_paths(&mut command, session);
-        bind_workspace_state(&mut command, &current)?;
-        return Ok(command);
-    }
     // A bound project view keeps its composition merge (MERGE_HEAD and the
     // unmerged index) in the hidden graph Git; the Merger is the only role that
     // targets it (through GIT_DIR). Expose exactly that repository to the
@@ -1397,7 +1305,6 @@ pub(crate) fn execution_command_scoped(
         data,
         session,
         &engine,
-        &allowances,
         &merger_git,
         read_only_data,
     );
@@ -1413,7 +1320,7 @@ pub(crate) fn execution_command_scoped(
             session,
             &engine,
             &crate::native::installation_root(),
-            &allowances,
+            &[],
             &merger_git,
             read_only_data,
         )?;
@@ -1458,7 +1365,7 @@ pub(crate) fn execution_command_scoped(
             session,
             &engine,
             &pi_dir,
-            &allowances,
+            &[],
             &merger_git,
             read_only_data,
         )?;
@@ -1490,10 +1397,8 @@ pub(crate) fn execution_command_scoped(
     }
 }
 
-/// Run the verified engine without a platform sandbox. Planner turns use host
-/// permissions across platforms; Windows also uses the host boundary directly,
-/// and fixture result launches cannot use production sandbox geometry because
-/// their disposable workspaces live under the test data root.
+/// Windows and fixture result launches use the host boundary directly.
+#[cfg(any(windows, feature = "fixture"))]
 fn unsandboxed_command(engine: &Path, current: &Path) -> Result<Command, String> {
     let mut command = Command::new(trusted_node()?);
     command
@@ -2050,7 +1955,7 @@ mod tests {
         crate::workspace::git(&private, &["init", "-q"]).unwrap();
         crate::workspace::git(&private, &["commit", "--allow-empty", "-qm", "base"]).unwrap();
         let error = validate_workspace(PiRole::Planner, &source, &private).unwrap_err();
-        assert!(error.contains("private Git"), "{error}");
+        assert!(error.contains("source project"), "{error}");
         let private = temp
             .path()
             .join(".pi-n-worktrees")
@@ -2058,10 +1963,10 @@ mod tests {
             .join("planner");
         let input = crate::workspace::materialize_shadow_repo(&source, &[]).unwrap();
         crate::workspace::prepare(&source, &private, &input, &[]).unwrap();
-        validate_workspace(PiRole::Planner, &source, &private).unwrap();
+        assert!(validate_workspace(PiRole::Planner, &source, &private).is_err());
         assert!(command(PiRole::Planner, &source, &private)
             .unwrap_err()
-            .contains("platform context"));
+            .contains("source project"));
         #[cfg(unix)]
         {
             let alias = temp.path().join("alias");
@@ -2223,7 +2128,7 @@ export default function () {
 
     #[test]
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    fn planner_private_launcher_uses_each_selected_worktree_and_native_bash() {
+    fn planner_launcher_uses_source_tools_with_or_without_node_isolation() {
         let temp = tempfile::tempdir().unwrap();
         let base = host_path(&temp.path().canonicalize().unwrap());
         let source = base.join("source");
@@ -2244,7 +2149,7 @@ export default async function () {
     const { default: policy } = await import(pathToFileURL(join(process.env.PI_N_TEST_RUNTIME, 'engine/prompt-extension.ts')).href);
     const tools = new Map(), hooks = new Map();
     policy({ registerTool(tool) { tools.set(tool.name, tool); }, on(name, hook) { hooks.set(name, hook); } });
-    assert.deepEqual([...tools.keys()].sort(), ['bash', 'edit', 'read', 'switch_workspace', 'write']);
+    assert.deepEqual([...tools.keys()].sort(), ['bash', 'edit', 'read', 'write']);
     const bash = tools.get('bash');
     const text = result => result.content.filter(part => part.type === 'text').map(part => part.text).join('\n').trim();
     await bash.execute('planner-cwd', { command: 'printf frontier > planner-probe.txt' });
@@ -2264,14 +2169,11 @@ export default async function () {
   } catch (error) { console.error(error); process.exit(1); }
 }
 "#).unwrap();
-        for label in ["first", "next"] {
-            let cwd = base.join(".pi-n-worktrees/run").join(label);
+        for isolate in ["true", "false"] {
             let session = data.join("planner-session");
             fs::create_dir_all(&session).unwrap();
-            let input = crate::workspace::snapshot_repository(&source).unwrap();
-            crate::workspace::prepare(&source, &cwd, &input, &[]).unwrap();
             let mut command =
-                execution_command(PiRole::Planner, &source, &cwd, &data, &session).unwrap();
+                execution_command(PiRole::Planner, &source, &source, &data, &session).unwrap();
             command
                 .args([
                     "--mode",
@@ -2286,10 +2188,11 @@ export default async function () {
                 .arg("--session-dir")
                 .arg(&session)
                 .env("PI_N_MODE", "planner")
-                .env("PI_N_EXECUTION_KIND", "graph")
+                .env("PI_N_EXECUTION_KIND", "source")
+                .env("PI_N_ISOLATE_PARALLEL_NODES", isolate)
                 .env("PI_N_PLANNER_WRITE_TOOLS", "true")
                 .env("PI_N_TEST_RUNTIME", &engine)
-                .env("EXPECTED_CWD", &cwd)
+                .env("EXPECTED_CWD", &source)
                 .env("PI_N_ORIGINAL_ROOT", &source)
                 .env("PI_N_SOURCE_ALIAS", &source)
                 .env("PI_CODING_AGENT_DIR", base.join("agent"))
@@ -2306,132 +2209,14 @@ export default async function () {
                 String::from_utf8_lossy(&output.stderr)
             );
             assert_eq!(
-                fs::read_to_string(cwd.join("planner-probe.txt")).unwrap(),
+                fs::read_to_string(source.join("planner-probe.txt")).unwrap(),
                 "frontier"
             );
-            assert!(!source.join("planner-probe.txt").exists());
             assert_eq!(
-                fs::read_to_string(cwd.join("planner-plan.md")).unwrap(),
+                fs::read_to_string(source.join("planner-plan.md")).unwrap(),
                 "planned: second\n"
             );
-            assert!(!source.join("planner-plan.md").exists());
         }
-    }
-
-    #[test]
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    fn planner_switch_keeps_exact_slot_permissions_and_native_runtime_state() {
-        let temp = tempfile::tempdir().unwrap();
-        let base = host_path(&temp.path().canonicalize().unwrap());
-        let source = base.join("source");
-        let data = base.join("data");
-        let session = data.join("session");
-        for path in [&source, &session] {
-            fs::create_dir_all(path).unwrap();
-        }
-        crate::workspace::git(&source, &["init", "-q"]).unwrap();
-        fs::write(source.join("business.txt"), "source").unwrap();
-        let input = crate::workspace::snapshot_repository(&source).unwrap();
-        let mut slots = Vec::new();
-        for label in ["initial", "target", "denied"] {
-            let path = base.join(".pi-n-worktrees/run").join(label);
-            crate::workspace::prepare(&source, &path, &input, &[]).unwrap();
-            fs::write(path.join("business.txt"), label).unwrap();
-            slots.push(path);
-        }
-        let state = crate::workspace_state::process_root(&slots[1]).unwrap();
-        fs::write(
-            state.join(".git-config/global"),
-            "[user]\n\tname = target-state\n",
-        )
-        .unwrap();
-        let targets = serde_json::json!({ "target": {
-            "requestedNode": "target", "actualNode": "target", "executionId": "target-execution",
-            "workspace": slots[1], "runtimeEnvironment": workspace_environment(&slots[1]).unwrap(),
-        }});
-        let attempt = data.join("planning").join(uuid::Uuid::new_v4().to_string());
-        let targets_dir = attempt.join(PLANNER_WORKSPACE_TARGETS_DIR);
-        let targets_file = targets_dir.join("planner-workspaces.json");
-        crate::path_safety::write_file_no_follow(&targets_file, targets.to_string().as_bytes()).unwrap();
-        let private_log = attempt.join("planner.jsonl");
-        fs::write(&private_log, "private transcript").unwrap();
-        let runtime = prepared_runtime().unwrap();
-        let probe = base.join("planner-switch.ts");
-        fs::write(
-            &probe,
-            include_str!("../../scripts/planner-switch-launcher-probe.ts"),
-        )
-        .unwrap();
-        let mut command = execution_command_scoped(
-            PiRole::Planner,
-            &source,
-            &slots[0],
-            &data,
-            &session,
-            &slots[1..2],
-            std::slice::from_ref(&targets_dir),
-        )
-        .unwrap();
-        command
-            .args([
-                "--mode",
-                "json",
-                "--print",
-                "--no-session",
-                "--no-extensions",
-                "--no-skills",
-                "--extension",
-            ])
-            .arg(&probe)
-            .arg("--session-dir")
-            .arg(&session)
-            .env("PI_N_MODE", "planner")
-            .env("PI_N_EXECUTION_KIND", "graph")
-            .env("PI_N_ORIGINAL_ROOT", &source)
-            .env("PI_N_SOURCE_ALIAS", &source)
-            .env("PI_N_PLANNER_FOLLOWUP", "true")
-            .env("PI_N_PLANNER_WRITE_TOOLS", "true")
-            .env("PI_N_PLANNER_WORKSPACES", targets.to_string())
-            .env("PI_N_PLANNER_WORKSPACES_FILE", &targets_file)
-            .env("PI_N_TEST_PRIVATE_LOG", &private_log)
-            .env("PI_N_TEST_RUNTIME", runtime)
-            .env("PI_N_TEST_DENIED", &slots[2]);
-        let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        // Pi redirects factory-time stdout to stderr until initialization ends.
-        let log = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(log.contains("planner-switch-ok"), "{log}");
-        assert_eq!(
-            fs::read_to_string(slots[1].join("task.txt")).unwrap(),
-            "selected target"
-        );
-        assert!(!slots[0].join("task.txt").exists());
-        assert_eq!(
-            fs::read_to_string(state.join(".agent-home/planner-written")).unwrap(),
-            "target-owned"
-        );
-        assert!(!crate::workspace_state::process_root(&slots[0])
-            .unwrap()
-            .join(".agent-home/planner-written")
-            .exists());
-        assert!(execution_command_scoped(
-            PiRole::NodeAgent,
-            &source,
-            &slots[0],
-            &data,
-            &session,
-            &slots[1..2],
-            &[],
-        )
-        .is_err());
     }
 
     #[test]

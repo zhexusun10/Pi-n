@@ -4,7 +4,7 @@ import type { GraphEvent, ExecutionMetrics, FileChangeSummary, Graph, Config, Co
 export type Execution = { id: string, node: string, revision: number, attempt: number, sessionId: string, worktree: string, before: string, after: string | null, workspaceLineage: Array<string>, input: unknown, result: unknown, status: string, startedAt: number, completedAt: number | null, output: string, outputBytes: number, pid: number | null, metrics: ExecutionMetrics | null, fileChanges?: FileChangeSummary, };
 export type Snapshot = { runId: string, title?: string, isolatedWorkspaces?: boolean | null, privateBatch?: Array<string>, batchHandoff?: { recoveryExecutionIds: string[] } | null, planningId?: string, planning?: PlanningSummary | null, graph: Graph, config: Config | null, modelConfig?: ConversationModelConfig | null, plan: Plan | null, nodes: Record<string, NodeState>, executions: Array<Execution>, mergers?: Array<Execution>, supersededExecutionIds?: Array<string>, publication?: Publication | null, events: GraphEvent[], approved: boolean, paused: boolean, canResume?: boolean, phase: string, base: string, feedbackCounts: Record<string, number>, resultExecution?: { status: string } | null, runMetrics?: RunMetrics | null, planType?: 'serial' | 'graph', fileChangesOmitted?: boolean, fileChanges?: FileChangeSummary, stopRequested?: boolean, };
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
-export type ErrorCode = "RUN_NOT_FOUND" | "NOT_FOUND" | "CONFLICT" | "INVALID_REQUEST" | "INTERNAL_ERROR" | "UNKNOWN_COMMAND" | "OPERATION_IN_PROGRESS" | "OPERATION_OUTCOME_UNKNOWN" | "IDEMPOTENCY_CONFLICT" | "CAPACITY_EXCEEDED";
+export type ErrorCode = "RUN_NOT_FOUND" | "RUN_LOOKUP_BUSY" | "NOT_FOUND" | "CONFLICT" | "INVALID_REQUEST" | "INTERNAL_ERROR" | "UNKNOWN_COMMAND" | "OPERATION_IN_PROGRESS" | "OPERATION_OUTCOME_UNKNOWN" | "IDEMPOTENCY_CONFLICT" | "CAPACITY_EXCEEDED";
 export type ApiErrorInfo = { code: ErrorCode, message: string, retryable: boolean, requestId: string, };
 export type SnapshotPollRequest = { version: string | null, runId?: string, delta: boolean, };
 export type SnapshotDelta = { baseVersion: string, version: string, set: { [key in string]?: JsonValue }, removed: Array<string>, afterSequence: number, events: GraphEvent[], };
@@ -15,7 +15,7 @@ export type PlanningOutputPage = { planningId: string, role: string, content: st
 export type ConversationSearchMatch = { runId: string, conversationTitle: string, planType?: string, role: string, sourceKind: string, node?: string, executionId?: string, snippetBefore: string, snippetMatch: string, snippetAfter: string, timestamp?: number, };
 export type ConversationSearchResponse = { query: string, matches: Array<ConversationSearchMatch>, totalMatches: number, matchedConversations: number, truncated: boolean, };
 export type OperationResponse = { status: number, body: JsonValue, };
-export type OperationState = "pending" | "completed" | "unknown";
+export type OperationState = "not_dispatched" | "pending" | "completed" | "unknown";
 export type OperationStatus = { operationId: string, state: OperationState, response: OperationResponse | null, };
 export type PlannerOutputFrame = { raw?: string, event?: JsonValue, };
 

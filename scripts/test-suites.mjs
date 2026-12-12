@@ -95,7 +95,7 @@ export const suites = {
     ],
   },
   'native:scripts': {
-    description: 'Native paths, storage, workspace tools and Planner rebinding; Git/Bash and pinned Pi.',
+    description: 'Native paths, storage, workspace tools and source Planner binding; Git/Bash and pinned Pi.',
     steps: [nodeTests('workspace-paths.test.mjs', 'native-runtime-storage.test.mjs'),
       sourceTests('workspace-tools.test.ts', 'planner-workspace-runtime.test.ts')],
   },
@@ -156,7 +156,7 @@ export const suites = {
     steps: [verifyPi, ['scripts/environment-build.mjs'], sourceTests('environment-chain.test.ts')],
   },
   'graph-workspace': {
-    description: 'Private Graph path acceptance through native launch, Planner switch and recovery; scripted loopback responses.',
+    description: 'Private Graph path acceptance through native launch, source Planner inspection and recovery; scripted loopback responses.',
     steps: [headlessBuild, nodeTests('graph-workspace-acceptance.test.mjs')],
   },
   merger: {

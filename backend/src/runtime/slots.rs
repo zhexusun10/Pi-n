@@ -120,9 +120,8 @@ impl Runtime {
         if self.path_is_running(path) {
             return true;
         }
-        // A running Planner borrows its selected/switched slots; a failed
-        // Planner retains its final cwd for explicit continuation. Never let
-        // idle-slot allocation or another node overwrite that workspace.
+        // Legacy Planner turns could write to multiple private slots. Never
+        // recycle those workspaces while their writes may still need recovery.
         if let Some(planning) = self
             .state
             .planning

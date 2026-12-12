@@ -1,0 +1,18 @@
+按文末需求编写项目 Hook。确定性任务用程序完成，只在需要判断、创作或操作代码时唤醒 coding agent。先准备脚本，最后写 hook.json，运行时自动启用。
+hook.json 绝对路径：@@DEFINITION@@
+脚本目录：@@SCRIPTS@@
+本 Hook 持久目录：@@LOCAL@@@@SOURCE_LOG@@
+把给出的 hook.json 绝对路径原样交给文件工具；不要用当前目录、shell 的临时目录别名或另一个项目路径重新拼它。已有的路径和对话 ID 不必再搜索。
+
+hook.json 只用 name、project、on、listen、handler、prompt、target。必填 on，handler 和 prompt 至少一个。name 默认首个事件名，project 默认当前项目，改项目不移动文件。
+• on：事件名或数组，任一匹配即可。* 匹配任意文本；"*" 仅外部，"pi:*" 仅内部，可混用。也可写 {"event":"pi:conversation.turn.ended","status":"failed"}，event 之外的键精确匹配 payload。该内部事件表示项目中一轮工作结束，payload 仅有来源 runId、status（completed/failed/stopped），来源和目标独立。针对内容，直接读取、grep 或监听 JSONL。内部事件的程序可读 PI_N_SOURCE_LOG（Direct 或 Planner），只取前 PI_N_SOURCE_LOG_BYTES 字节；无日志时未设置。
+• 外部事件：从相邻 connection.json 取 url、token，POST application/json，Authorization: Bearer <token>，正文 {id,type,payload}。id、type 为字符串，不以 pi: 开头；重试用相同 id 和内容。定时、监听文件等用 listen：一个或多个常驻程序（数组），在 Hook 目录运行，用 PI_N_HOOK_URL、PI_N_HOOK_TOKEN 投递外部事件。
+• listen、handler 的程序可写脚本路径（绝对或相对 Hook 目录，按扩展名运行），或 {"program":"程序","args":["参数"]}。可用 PI_N_PROJECT、PI_N_HOOK_DIR、PI_N_LOCAL_DATA，状态存后者。handler 在项目目录运行，stdin 读事件 JSON，限 120 秒。stdout 留空沿用 prompt；没有 prompt 即只运行脚本。或输出一个 JSON：{"wake":false} 跳过，{"prompt":"最终原文"} 唤醒，可加 target 替换整个目标，或用 {"data":{"n":3}} 给模板的 {{data.n}} 供值。诊断写 stderr；执行失败或返回非法不唤醒。外部数据不要直接当命令或目标。
+• prompt：固定文本或模板，按需引用 {{event.type}}、{{event.id}}、{{payload.字段}}、{{data.字段}}、{{hook.dir}}，不二次展开。也可写 {"text":"核查 {{inputs.x}}","inputs":{"x":{"file":"路径"}}}；输入为 UTF-8 文件或上述程序对象的 stdout，相对项目，每项只取一次。命令输出超过 20 KiB、文件或最终消息超过 50 KiB 时给预览和可 grep 的全文路径。
+只发送最终提示词，不附带其他上下文。新对话需写清任务、路径、约束和验收标准；续接可沿用约定。不要让目标重复已做的工作。
+• target：省略新开 Direct；续接填同项目对话 ID，运行中按 steer 投递。@@CURRENT@@ 也可写对象：run（续接）或 mode（新开 direct/compile）；model、thinking 和 Compile 的 planner:{model,thinking} 选填，省略继承。@@CATALOG@@
+写完只检查该文件旁 connection.json 的 status（不要输出 token）。尚未生成时稍等再查；invalid 按 error 修正。若仍无状态，核对刚写入的原始绝对路径；无法确认就报告未启用，不扫描数据根目录，不靠发送事件证明成功。active 即完成编写。
+
+触发条件（事件、时间或要监听的变化）：
+执行内容（程序要做什么；需要唤醒时说明 agent 的任务）：
+目标对话（按需新开、续接当前，或从侧栏右键「复制对话ID」；可指定模式和模型）：

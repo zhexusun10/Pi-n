@@ -36,10 +36,9 @@ import { useConfigPersistence } from "./hooks/useConfigPersistence";
 import { deduceRouteType } from "./services/executionRoute";
 import { createPlanningRecovery } from "./services/planningRecovery";
 import { useStartupPlannerRecovery } from "./hooks/useStartupPlannerRecovery";
-import { closeThinkingItems } from "./services/thinkingTranscript";
 import { plannerContentSteerId } from "./services/plannerText";
 import { plannerSteerOwner } from "./services/plannerSteers";
-import { initialPlannerStream } from "./services/plannerStream";
+import { initialPlannerStream, stopPlannerStream } from "./services/plannerStream";
 import { useSnapshotState } from "./hooks/useSnapshotState";
 import { useConversationTranscriptCache } from "./hooks/useConversationTranscriptCache";
 import { useFrameBatchedState } from "./hooks/useFrameBatchedState";
@@ -1323,6 +1322,13 @@ export default function App() {
         });
         clearLandingDraft(pathToRemove);
         landingComposerDraftsRef.current.clearAttachment(landingDraftKey(pathToRemove));
+        for (const mode of ['serial', 'graph']) {
+          const drafts = landingComposerDraftsRef.current.extensionDraftIds;
+          const draftKey = ComposerDrafts.extensionKey(landingDraftKey(pathToRemove), mode);
+          const instance = drafts.get(draftKey);
+          drafts.delete(draftKey);
+          if (instance) void runtimeService.extensionCommand({ operation: 'release', repository: pathToRemove, instance }).catch(() => {});
+        }
         workspaceTerminals.closeTerminalForPath(pathToRemove);
         setRunCardKeys((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !deletedIds.has(id))));
         setProjects(prev => {
@@ -1896,11 +1902,7 @@ export default function App() {
     if (generation !== foregroundGeneration.current) return;
     if (!targetNode && isPlanning) {
       setIsPlanning(false);
-      setPlannerStream((prev) => ({
-        ...prev,
-        items: closeThinkingItems(prev.items),
-        stage: "error",
-      }));
+      setPlannerStream(stopPlannerStream);
     }
   }, [backendPlanning, isPlanning, routeType, state.runId, plannerStream.runId, snapshots]);
 

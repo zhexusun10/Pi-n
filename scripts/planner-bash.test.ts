@@ -20,7 +20,7 @@ const text = (result: any) => result.content.filter((part: any) => part.type ===
 
 async function plannerTools(source: string, workspace = source, writeTools = true) {
   const previous = process.cwd();
-  const keys = ['PI_N_MODE', 'PI_N_EXECUTION_KIND', 'PI_N_ORIGINAL_ROOT', 'PI_N_SOURCE_ALIAS', 'PI_N_LAUNCH_BINDING', 'PI_N_PLANNER_WRITE_TOOLS'];
+  const keys = ['PI_N_MODE', 'PI_N_AGENT_KIND', 'PI_N_EXECUTION_KIND', 'PI_N_ORIGINAL_ROOT', 'PI_N_SOURCE_ALIAS', 'PI_N_LAUNCH_BINDING', 'PI_N_PLANNER_WRITE_TOOLS'];
   const environment = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   try {
     process.chdir(workspace);
@@ -29,6 +29,7 @@ async function plannerTools(source: string, workspace = source, writeTools = tru
     const boundCwd = process.cwd();
     Object.assign(process.env, { PI_N_MODE: 'planner', PI_N_EXECUTION_KIND: workspace === source ? 'source' : 'graph',
       PI_N_ORIGINAL_ROOT: source, PI_N_SOURCE_ALIAS: source, PI_N_PLANNER_WRITE_TOOLS: String(writeTools) });
+    delete process.env.PI_N_AGENT_KIND;
     delete process.env.PI_N_LAUNCH_BINDING;
     const loaded = await loadExtensions([join(root, 'backend/resources/planner.ts')], workspace);
     assert.deepEqual(loaded.errors, []);
@@ -39,8 +40,8 @@ async function plannerTools(source: string, workspace = source, writeTools = tru
       on(name: string, hook: any) { hooks.set(name, [...(hooks.get(name) ?? []), hook]); },
     } as any);
     assert.deepEqual([...tools.keys()].sort(), writeTools
-      ? ['bash', 'edit', 'edit_graph', 'read', 'read_graph', 'switch_workspace', 'write']
-      : ['bash', 'edit_graph', 'read', 'read_graph', 'switch_workspace'], 'the setting controls only write/edit mounting');
+      ? ['bash', 'edit', 'edit_graph', 'read', 'read_graph', 'write']
+      : ['bash', 'edit_graph', 'read', 'read_graph'], 'the setting controls only write/edit mounting');
     // ctx.cwd mirrors what production Pi passes to tools: its own process.cwd().
     return { boundCwd, tools, hooks, context: { cwd: boundCwd, sessionManager: { getSessionId: () => 'planner-test', getSessionFile: () => undefined } } as any };
   } finally {

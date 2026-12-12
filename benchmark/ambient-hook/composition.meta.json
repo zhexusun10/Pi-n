@@ -1,0 +1,41 @@
+{
+  "profile": {
+    "model": "openai-codex/gpt-6-luna",
+    "thinkingLevel": "max"
+  },
+  "binary": "bd1e6c72b08c65f559af9291c2ad6ba0bef94d1d9d5f18c89080408fd1597299",
+  "candidates": {
+    "A+": "a938a389a19b50b2da104b289411df663d4a34ea8199444ad4eac4db799219c2",
+    "A2": "7a6fe43579e222f1f31d6110792eb94a79139dc1929c68ad34a762c04706d640"
+  },
+  "harness": {
+    "run.py": "4aff4159c9bedfeebe8c1bb8eb957f5239e6d5a672842427b0a65c481ecf84af",
+    "cases.py": "61ae519ab8358a22d422cee04d65ee6c75d5eb37526d45f0e6be99d4dd7948f3",
+    "observe.py": "6c044f622b8008bc66dca172b24e5141f42b110a51ae53e2e7f93ccf9c91b7c5",
+    "sidecar.py": "5e335f23c8a46028908cf0a6405f24c5f6787d79df4c80c41b9b58704f768e35",
+    "render.mjs": "67dbb6b8c7163f4f45c003aee192d93280e2da462632e76576971e4edd8ef7f9"
+  },
+  "jobs": [
+    [
+      "A2",
+      "compose",
+      1
+    ],
+    [
+      "A+",
+      "compose",
+      1
+    ],
+    [
+      "A+",
+      "compose",
+      2
+    ],
+    [
+      "A2",
+      "compose",
+      2
+    ]
+  ],
+  "workers": 4
+}

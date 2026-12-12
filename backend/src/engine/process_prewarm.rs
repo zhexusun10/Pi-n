@@ -125,6 +125,14 @@ pub(super) fn bind(
     command: &Command,
 ) -> Result<(ReadyProcess, u128), String> {
     let started = Instant::now();
+    process.exchange(binding(role, command)?, Duration::from_secs(30))?;
+    // Host-ready is not session-ready. No user prompt is sent until the actual
+    // freshly created/resumed Pi session has acknowledged this second probe.
+    process.exchange(json!({"type":"get_state"}), Duration::from_secs(30))?;
+    Ok((process, started.elapsed().as_millis()))
+}
+
+pub(super) fn binding(role: PiRole, command: &Command) -> Result<Value, String> {
     // Reuse the exact host-built cold-launch arguments and environment. No
     // second implementation of Planner tools, prompts, images or auth policy.
     let args = command
@@ -156,11 +164,7 @@ pub(super) fn bind(
         })
         .collect::<Result<Map<String, Value>, String>>()?;
     let cwd = command.get_current_dir().ok_or("Missing task cwd")?;
-    process.exchange(json!({"type":"pi_n_bind", "role":mode(role), "cwd":cwd, "args":args, "environment":environment}), Duration::from_secs(30))?;
-    // Host-ready is not session-ready. No user prompt is sent until the actual
-    // freshly created/resumed Pi session has acknowledged this second probe.
-    process.exchange(json!({"type":"get_state"}), Duration::from_secs(30))?;
-    Ok((process, started.elapsed().as_millis()))
+    Ok(json!({"type":"pi_n_bind", "role":mode(role), "cwd":cwd, "args":args, "environment":environment}))
 }
 
 pub(super) fn invalidate() {

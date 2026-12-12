@@ -3,15 +3,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { root } from './pi-baseline.mjs';
+import { cargoTestEnv } from './cargo.mjs';
 
 const delay = ms => new Promise(completed => setTimeout(completed, ms));
 
-test('NodeAgent refills during execution and model changes retain the unbound ready worker', { timeout: 180000 }, async () => {
+test('NodeAgent refills during execution and model changes retain the unbound ready worker', { timeout: 180000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'pi-n-prewarm-http-'));
   let backend;
   let diagnostics = '';
@@ -22,12 +24,14 @@ test('NodeAgent refills during execution and model changes retain the unbound re
   const turnEntered = new Promise(completed => { enteredTurn = completed; });
   const errors = [];
   const requests = [];
+  const homeRequests = [];
   const modelServer = createServer(async (request, response) => {
     try {
       let body = '';
       for await (const chunk of request) body += chunk;
       const value = JSON.parse(body);
       requests.push(value.model);
+      if (value.homeProbe) homeRequests.push(value);
       if (value.model === 'node') {
         enteredTurn();
         await turnRelease;
@@ -74,7 +78,10 @@ test('NodeAgent refills during execution and model changes retain the unbound re
     const port = listener.address().port;
     await new Promise(completed => listener.close(completed));
     const target = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, 'backend/target');
-    const env = { ...process.env, HOME: directory, USERPROFILE: directory,
+    // A developer may be running this test inside an installed Pi^n. Never
+    // mix that older runtime/parent session with the just-built backend.
+    const env = { ...cargoTestEnv(), HOME: directory, USERPROFILE: directory,
+      PI_N_INSTALLATION_ROOT: root, PI_N_TRUSTED_NODE: process.execPath,
       PI_N_DATA_DIR: data, PI_N_PORT: String(port), PI_CODING_AGENT_DIR: agent,
       PI_N_GLOBAL_PI_AGENT_DIR: join(directory, 'global-agent'), PI_N_ISOLATED_PI_MODELS: '0',
       PI_N_NATIVE_RUNTIME_PARENT: join(directory, 'runtime'), PI_N_WORKSPACE_PARENT: join(directory, 'workspaces'),
@@ -87,9 +94,10 @@ test('NodeAgent refills during execution and model changes retain the unbound re
     backend.stderr.on('data', bytes => { diagnostics += bytes; });
     let spawnError;
     backend.on('error', error => { spawnError = error; });
+    const post = (command, body) => fetch(`http://127.0.0.1:${port}/api/${command}`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(60000) });
     const api = async (command, body = {}) => {
-      const response = await fetch(`http://127.0.0.1:${port}/api/${command}`, { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(60000) });
+      const response = await post(command, body);
       const payload = await response.json();
       if (!response.ok || payload.error) throw new Error(payload.error || String(response.status));
       return payload.result;
@@ -172,6 +180,72 @@ test('NodeAgent refills during execution and model changes retain the unbound re
       assert.equal(graphState.graph.nodes[0].id, 'A');
       assert.equal(graphState.approved, false);
     }
+    await t.test('home commands survive plan_goal_stream admission instead of claiming an unbound prewarm', async () => {
+      // This extension has no persistent state. A new worker, replayed command
+      // or copied transcript cannot reproduce the identity on the wire.
+      await mkdir(join(agent, 'extensions'), { recursive: true });
+      await writeFile(join(agent, 'extensions/home.ts'), `export default function(pi) {
+        let starts = 0, count = 0;
+        pi.on('session_start', () => { starts++; });
+        const probe = ctx => ({ pid: process.pid, session: ctx.sessionManager.getSessionId(), model: ctx.model.id, starts, count });
+        pi.registerCommand('speed-test', { handler: async (_, ctx) => { count++; ctx.ui.notify(JSON.stringify(probe(ctx))); } });
+        pi.on('before_provider_request', (event, ctx) => ({ ...event.payload, homeProbe: probe(ctx),
+          ...(count % 2 ? { service_tier: 'priority' } : {}) }));
+      }`);
+      for (const mode of process.platform === 'win32' ? ['serial', 'graph'] : ['serial']) {
+        const model = mode === 'serial' ? nextConfig.model : env.PLANNER_MODEL;
+        const before = requests.length;
+        const start = homeRequests.length;
+        let draftId, probe;
+        for (let count = 1; count <= 3; count++) {
+          const menu = await api('extension_command', { operation: 'catalog', repository: source, mode, home: true,
+            draftId, model, thinkingLevel: 'off', plannerWriteTools: false, refresh: count === 2 });
+          assert.ok(menu.commands.some(command => command.name === 'speed-test'));
+          draftId ??= menu.draftId;
+          assert.equal(menu.draftId, draftId);
+          const fields = { instance: menu.instance, repository: source, commandId: randomUUID() };
+          await api('extension_command', { ...fields, operation: 'execute', text: '/speed-test' });
+          const events = [];
+          await until(async () => {
+            const reply = await api('extension_command', { ...fields, operation: 'poll' });
+            events.push(...reply.events);
+            return reply.status !== 'pending';
+          }, 'Home command did not settle');
+          await api('extension_command', { ...fields, operation: 'cancel' });
+          const observed = JSON.parse(events.find(event => event.method === 'notify').message);
+          probe = { ...(probe ?? observed), starts: 1, count, model: model.split('/')[1] };
+          assert.deepEqual(observed, probe);
+        }
+        assert.equal(requests.length, before, 'commands must not start a model turn');
+        const body = { mode, goal: 'Return Completed', extensionDraftId: draftId, config: { ...nextConfig, plannerWriteTools: false } };
+        const response = await post('plan_goal_stream', body);
+        const frames = (await response.text()).split(/\r?\n/).filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+        const runId = frames[0]?.runId;
+        assert.equal(runId, probe.session);
+        assert.notEqual(runId, draftId);
+        if (mode === 'serial') {
+          const complete = async n => until(async () => {
+            const { executions } = await api('snapshot', { runId });
+            return executions.length === n && executions.at(-1).status === 'completed';
+          }, `Direct turn ${n} did not complete`);
+          await complete(1);
+          await api('control', { action: 'intervene', node: 'task', instruction: 'Follow up', runId, requestId: randomUUID() });
+          await complete(2);
+        } else {
+          assert.equal(frames.at(-1)?.snapshot?.graph?.nodes[0].id, 'A');
+        }
+        const calls = homeRequests.slice(start);
+        assert.equal(calls.length, 2);
+        for (const call of calls) {
+          assert.deepEqual(call.homeProbe, probe);
+          assert.equal(call.service_tier, 'priority');
+          assert.equal(call.model, probe.model);
+        }
+        const replay = await post('plan_goal_stream', body);
+        assert.equal(replay.status, 404, 'a consumed handle must not create a second Run');
+        assert.match((await replay.json()).error, /Extension draft not found/);
+      }
+    });
     assert.equal(await readFile(join(source, 'base.txt'), 'utf8'), 'keep');
   } finally {
     releaseTurn();

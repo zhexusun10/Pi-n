@@ -1043,6 +1043,7 @@ test("Windows Mica titlebar exposes the native backdrop and keeps the canvas opa
     const control = bar.getByRole("button", { name: "Minimize" });
     const lightControlColor = await control.evaluate(el => getComputedStyle(el).color);
     assert.equal(await bar.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+    assert.equal(await bar.evaluate(el => getComputedStyle(el).borderBottomWidth), "0px", "Mica titlebar has no bottom divider");
     await page.emulateMedia({ colorScheme: "dark" });
     assert.equal(await bar.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
     assert.equal(await control.evaluate(el => getComputedStyle(el).color), lightControlColor, "caption controls stay dark on the light tint");

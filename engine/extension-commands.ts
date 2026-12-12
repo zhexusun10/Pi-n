@@ -30,8 +30,8 @@ class Worker {
   private closing = false;
   private pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   private closed = false;
-  constructor(repository: string, event: (value: Event) => void) {
-    this.child = spawn(process.execPath, ['--import', resolver, resolve(root, 'engine/extension-command-worker.ts')], {
+  constructor(repository: string, model: string, event: (value: Event) => void) {
+    this.child = spawn(process.execPath, ['--import', resolver, resolve(root, 'engine/extension-command-worker.ts'), model], {
       cwd: repository || (process.env.PI_CODING_AGENT_DIR ? resolveAgentDir() : globalAgentDir()), windowsHide: true,
       env: { ...process.env, PI_N_MODE: 'node', PI_N_EXECUTION_KIND: 'source', PI_N_COMMAND_PROJECT: repository ? '1' : '0' },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -125,11 +125,11 @@ export class ExtensionCommands {
     job.dialogs.clear();
     job.worker?.close();
   }
-  private async execute(text: string, job: Job) {
+  private async execute(text: string, model: string, job: Job) {
     try {
       const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
       if (!match) throw new Error('Unknown extension command');
-      const worker = new Worker(job.repository, event => {
+      const worker = new Worker(job.repository, model, event => {
         if (job.status !== 'pending') return;
         if (['select', 'confirm', 'input', 'editor'].includes(event.method) && typeof event.id === 'string' && event.id) {
           job.dialogs.set(event.id, event);
@@ -165,9 +165,11 @@ export class ExtensionCommands {
     if (this.closed) throw new Error('Extension command host stopped');
     if (!request || typeof request !== 'object') throw new Error('Invalid extension command request');
     const repository = typeof request.repository === 'string' && request.repository ? resolve(request.repository) : '';
+    const model = typeof request.model === 'string' ? request.model.trim() : '';
+    if (model && !/^[^/\0\r\n]+\/[^\0\r\n]+$/.test(model)) throw new Error('Expected provider/model');
     if (request.operation === 'catalog') {
       if (this.catalogs.size >= 4) throw new Error('Too many extension catalog requests');
-      const worker = new Worker(repository, () => {});
+      const worker = new Worker(repository, model, () => {});
       this.catalogs.add(worker);
       const timeout = setTimeout(() => worker.close(), 25_000);
       timeout.unref();
@@ -187,7 +189,7 @@ export class ExtensionCommands {
       const job: Job = { repository, status: 'pending', events: [], dialogs: new Map() };
       this.jobs.set(id, job);
       this.touch(id, job);
-      void this.execute(request.text, job);
+      void this.execute(request.text, model, job);
       return { status: job.status };
     }
     const job = this.jobs.get(id);

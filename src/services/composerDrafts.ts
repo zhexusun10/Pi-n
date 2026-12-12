@@ -34,6 +34,11 @@ function revokePreview(attachment: ComposerDraftAttachment | null | undefined) {
  * only recalls/attachment changes notify subscribers. Failed recalls retain
  * their request identity so retrying cannot clear a newer queue. */
 export class ComposerDrafts extends Map<string, string> {
+  // Direct trusts project resources; a Planner must never adopt its process.
+  readonly extensionDraftIds = new Map<string, string>();
+  static extensionKey(key: string, mode?: string) {
+    return JSON.stringify([key, mode === 'graph' ? 'graph' : 'serial']);
+  }
   private recalls = new Map<string, RecallState>();
   private attachmentLists = new Map<string, ComposerDraftAttachment[]>();
   private listeners = new Set<() => void>();

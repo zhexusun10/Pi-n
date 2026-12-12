@@ -324,8 +324,9 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   min-height: 32px;
   max-width: 100%;
   padding: 0;
-  display: grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   appearance: none;
   border-radius: var(--radius-compact);
   overflow: hidden;
@@ -385,7 +386,10 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 
 .chat-user-img {
   display: block;
-  max-width: min(160px, 100%);
+  /* A definite cap also limits the button's intrinsic width; flex shrinking
+     handles rows narrower than this without a cyclic percentage on the image. */
+  min-width: 0;
+  max-width: 160px;
   max-height: 96px;
 }
 

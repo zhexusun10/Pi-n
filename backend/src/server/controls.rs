@@ -425,48 +425,6 @@ pub(super) fn control_with_request_id(
         }
         let include_rework_note =
             planner_rework_note_pending(&runtime.state, active_run_id.as_deref());
-        let allow_node_workspaces = active_run_id.is_some()
-            && runtime.state.approved
-            && runtime.state.plan_type.as_deref() == Some("graph")
-            && planner_followup_context_required(&runtime.state);
-        let current_workspace = runtime
-            .state
-            .planning
-            .as_ref()
-            .and_then(|planning| planning.worktree.as_ref())
-            .map(PathBuf::from)
-            .or_else(|| {
-                runtime
-                    .state
-                    .config
-                    .as_ref()
-                    .map(|config| PathBuf::from(&config.repository))
-            })
-            .ok_or("Missing Planner workspace")?;
-        if let Some(planning) = &runtime.state.planning {
-            let attempt = runtime.root.join("planning").join(&planning.planning_id);
-            let grants = fs::read(attempt.join("planner-workspace-grants.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
-                .unwrap_or_default();
-            let workspace_targets = if runtime.state.config.is_some() {
-                planner_switchable_workspace_targets(
-                    &runtime,
-                    &current_workspace,
-                    allow_node_workspaces,
-                    Some(&grants),
-                )?
-            } else {
-                source_only_workspace_catalog(
-                    &current_workspace,
-                    "the graph has not been approved for execution yet; no node workspaces exist",
-                )
-            };
-            crate::path_safety::write_file_no_follow(
-                &planner_workspace_targets_path(&attempt),
-                &serde_json::to_vec(&workspace_targets).map_err(|e| e.to_string())?,
-            )?;
-        }
         let trimmed_instruction = instruction.trim();
         let planner_instruction = if !trimmed_instruction.starts_with('/')
             && images.as_deref().is_some_and(|imgs| !imgs.is_empty())

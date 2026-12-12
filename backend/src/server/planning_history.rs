@@ -171,7 +171,7 @@ pub(super) fn recover_plannings(service: &Arc<Service>) -> Result<(), String> {
                 // the durable output without touching the graph or phase.
                 recovered.emit(EventKind::PlannerTurnAborted { planning: summary })?;
                 if primary.state.run_id == run_id {
-                    primary.state = recovered.state;
+                    primary.replace_state(recovered.into_snapshot())?;
                     primary.touch();
                 }
             }
@@ -189,7 +189,7 @@ pub(super) fn recover_plannings(service: &Arc<Service>) -> Result<(), String> {
             ) else {
                 continue;
             };
-            recovered.state.run_id = run_id.clone();
+            recovered.unbound_state_mut()?.run_id = run_id.clone();
             recovered.emit(EventKind::PlanningStarted {
                 goal,
                 config,
@@ -212,7 +212,7 @@ pub(super) fn recover_plannings(service: &Arc<Service>) -> Result<(), String> {
                 recovered.emit(EventKind::PlanningFailed { planning: summary })?;
             }
             if primary.state.run_id == run_id {
-                primary.state = recovered.state;
+                primary.replace_state(recovered.into_snapshot())?;
                 primary.touch();
             }
         }

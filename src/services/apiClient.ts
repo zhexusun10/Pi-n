@@ -85,15 +85,37 @@ export function responseError(body: unknown, status: number, requestId: string, 
   const displayMessage = code === 'OPERATION_IN_PROGRESS' ? t('操作仍在处理中，请稍后刷新查看结果。') :
     code === 'OPERATION_OUTCOME_UNKNOWN' ? t('操作结果尚未确认，请刷新检查后再重试。') :
     code === 'IDEMPOTENCY_CONFLICT' ? t('请求与先前提交的操作不一致，请刷新后再试。') :
+    code === 'RUN_LOOKUP_BUSY' ? t('会话暂时繁忙，请稍后重试。') :
     code === 'CAPACITY_EXCEEDED' ? t('后端正在处理过多操作，请稍后重试。') : message;
   return new ApiRequestError({ code, message, retryable: raw?.retryable === true,
     requestId: typeof raw?.requestId === 'string' ? raw.requestId : requestId } as ApiErrorInfo, status, operationId, displayMessage);
 }
 
+function waitForLookup(delay: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => { clearTimeout(timer); reject(signal?.reason ?? new DOMException('Cancelled', 'AbortError')); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', cancel); resolve(); }, delay);
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort', cancel, { once: true });
+  });
+}
+
+export async function retryLookupRead<T>(send: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) throw signal.reason ?? new DOMException('Cancelled', 'AbortError');
+    try { return await send(); }
+    catch (error) {
+      if (attempt >= 2 || !(error instanceof ApiRequestError) ||
+          error.code !== 'RUN_LOOKUP_BUSY' || !error.retryable) throw error;
+      await waitForLookup(100 * (attempt + 1), signal);
+    }
+  }
+}
+
 export async function jsonRequest<T>(command: string, body: Record<string, unknown> = {}, options: ApiRequestOptions<T> = {}): Promise<T> {
   const read = isReadRequest(command, body);
   const { headers, requestId, operationId } = requestHeaders(command, body, options);
-  const work = async (signal?: AbortSignal): Promise<T> => {
+  const send = async (signal?: AbortSignal): Promise<T> => {
     let response: Response;
     try {
       response = await fetchApi(`/api/${command}`, { method: 'POST', headers, cache: 'no-store', body: JSON.stringify(body), signal }, { retrySafe: read });
@@ -129,6 +151,7 @@ export async function jsonRequest<T>(command: string, body: Record<string, unkno
     return response.headers.get('x-pi-n-replayed') === '1' && options.revalidateReplay
       ? options.revalidateReplay(result, signal) : result;
   };
+  const work = read ? (signal?: AbortSignal) => retryLookupRead(() => send(signal), signal) : send;
   try {
     const timeoutMs = options.timeoutMs === undefined ? (read ? 15_000 : null) : options.timeoutMs;
     return timeoutMs === null ? await work(options.signal) : await withRequestTimeout(work, timeoutMs,

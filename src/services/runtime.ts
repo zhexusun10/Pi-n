@@ -2,7 +2,7 @@ import { t } from "../i18n";
 import { isManagedAttachmentPath } from "../utils/attachmentPath";
 import { DesktopBackendError, fetchApi, getTauriInvoke, isCurrentApiResponse, isTauriDesktop, probeDesktopBackendError, resolveBackendBaseUrl } from "./apiBase";
 import { invalidateTranscriptCaches } from "./transcriptCache";
-import { ApiRequestError, jsonRequest, observeApiResponse, requestHeaders, responseError, recoverOperationResponse } from "./apiClient";
+import { ApiRequestError, jsonRequest, observeApiResponse, requestHeaders, responseError, recoverOperationResponse, retryLookupRead } from "./apiClient";
 import type { SnapshotPollRequest, SnapshotPollResponse, ExecutionOutputPage, PlanningOutputPage, OperationStatus, ConversationSearchResponse } from "./apiContract.generated";
 import { applySnapshotDelta, validateSnapshot } from "./snapshotDelta";
 import { RequestTimeoutError, withRequestTimeout } from "./requestTimeout";
@@ -104,10 +104,26 @@ async function requestBody<T>(command: string, body: Record<string, unknown>, si
   }
 }
 
+function readImage(command: 'get_workspace_image' | 'get_attachment_image', body: Record<string, unknown>, allowed: RegExp, signal?: AbortSignal): Promise<Blob> {
+  return withRequestTimeout(deadline => retryLookupRead(async () => {
+    const { headers, requestId } = requestHeaders(command, body);
+    const response = await fetchApi(`/api/${command}`, {
+      method: 'POST', headers, body: JSON.stringify(body), signal: deadline,
+    }, { retrySafe: true });
+    const mime = (response.headers.get('Content-Type') || '').split(';', 1)[0].trim();
+    if (response.status === 503 && mime === 'application/json') {
+      const error = responseError(await response.json().catch(() => null), response.status, requestId);
+      if (error.code === 'RUN_LOOKUP_BUSY') throw error;
+    }
+    if (!response.ok || !allowed.test(mime)) throw new Error(t('无法加载图片'));
+    return response.blob();
+  }, deadline), metadataTimeoutMs, t('后端响应超时，请稍后重试。'), signal);
+}
+
 export const runtimeService = {
-  ambientHookDraft: (repository: string) =>
+  ambientHookDraft: (repository: string, sourceRunId?: string) =>
     request<import("./ambientHook").HookDestination>("ambient_hook_draft", {
-      repository,
+      repository, sourceRunId, modelCatalog: true,
     }),
   ambientHookRuns: (repository: string) =>
     request<{ runId: string; name: string }[]>("ambient_hook_runs", { repository }),
@@ -160,6 +176,9 @@ export const runtimeService = {
         result = { ...result, snapshot: applySnapshotDelta(base, version, result.version, result.delta) };
       } catch {
         result = await read(null, false);
+        // A re-route can be busy even during a full-snapshot fallback. Do
+        // not acknowledge another generation or discard the previous base.
+        if (result?.busy && result.snapshot === null && !result.delta) return { ...result, version: version ?? '' };
         if (!result || typeof result.version !== "string" || !result.snapshot || result.delta) throw new Error("Invalid full snapshot response");
       }
     }
@@ -217,10 +236,11 @@ export const runtimeService = {
     signal?: AbortSignal,
     images?: import("../types").ImageAttachment[],
     revisionRunId?: string,
-    continuePlanningId?: string
+    continuePlanningId?: string,
+    extensionDraftId?: string
   ): Promise<Snapshot> {
     historyRequests.clear();
-    const streamBody = { goal, config, mode, images, revisionRunId, continuePlanningId };
+    const streamBody = { goal, config, mode, images, revisionRunId, continuePlanningId, extensionDraftId };
     const { headers, requestId, operationId } = requestHeaders("plan_goal_stream", streamBody);
     const completeFromReceipt = async (response: Response): Promise<Snapshot> => {
       const body = await response.json();
@@ -414,29 +434,10 @@ export const runtimeService = {
   openWorkspaceFile: (input: OpenWorkspaceFileRequest) =>
     request<{ path: string }>("open_workspace_file", { ...input }),
   getWorkspaceImage: (runId: string, path: string, executionId?: string, signal?: AbortSignal): Promise<Blob> =>
-    withRequestTimeout(async deadline => {
-      const response = await fetchApi("/api/get_workspace_image", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ runId, path, ...(executionId ? { executionId } : {}) }), signal: deadline,
-      }, { retrySafe: true });
-      const contentType = (response.headers.get("Content-Type") || "").split(";", 1)[0].trim();
-      if (!response.ok || !/^image\/(?:png|jpeg|gif|webp|bmp|avif|x-icon|svg\+xml)$/i.test(contentType)) {
-        throw new Error(t("无法加载图片"));
-      }
-      return response.blob();
-    }, metadataTimeoutMs, t("后端响应超时，请稍后重试。"), signal),
+    readImage('get_workspace_image', { runId, path, ...(executionId ? { executionId } : {}) },
+      /^image\/(?:png|jpeg|gif|webp|bmp|avif|x-icon|svg\+xml)$/i, signal),
   getAttachmentImage: (path: string, runId?: string, signal?: AbortSignal): Promise<Blob> =>
-    withRequestTimeout(async deadline => {
-      const response = await fetchApi("/api/get_attachment_image", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path, ...(runId ? { runId } : {}) }), signal: deadline,
-      }, { retrySafe: true });
-      const contentType = (response.headers.get("Content-Type") || "").split(";", 1)[0].trim();
-      if (!response.ok || !/^image\/(?:png|jpeg|gif|webp)$/i.test(contentType)) {
-        throw new Error(t("无法加载图片"));
-      }
-      return response.blob();
-    }, metadataTimeoutMs, t("后端响应超时，请稍后重试。"), signal),
+    readImage('get_attachment_image', { path, ...(runId ? { runId } : {}) }, /^image\/(?:png|jpeg|gif|webp)$/i, signal),
   getMergerPrompt: async (runId: string, executionId: string, signal?: AbortSignal): Promise<string> => {
     const res = await request<{ runId: string; executionId: string; prompt: string }>(
       "get_merger_prompt", { runId, executionId }, signal
