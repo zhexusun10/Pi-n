@@ -262,6 +262,40 @@ test('package resolution uses managed installs even when a retired global resolv
   assert.equal(path, join(process.cwd(), 'npm/node_modules/fixture-package'));
 });
 
+test('Pi sessions deliver each queue in order in a single model request', async t => {
+  const { createAgentSession } = await import('../pi/packages/coding-agent/src/core/sdk.ts');
+  const { createTestResourceLoader } = await import('../pi/packages/coding-agent/test/utilities.ts');
+  const { contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider } = await import('../pi/packages/ai/src/index.ts');
+  const root = mkdtempSync(join(tmpdir(), 'pi-n-queue-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { session } = await createAgentSession({ cwd: root, agentDir: root, sessionManager: SessionManager.inMemory(root),
+    resourceLoader: createTestResourceLoader(), model: fauxProvider().getModel(), tools: [] });
+  t.after(() => session.dispose());
+  const requests: string[][] = [];
+  session.agent.streamFunction = async (_model, { messages }) => {
+    requests.push(messages.filter(message => message.role === 'user').map(message => contentText(message.content)));
+    if (requests.length === 1) {
+      await session.steer('first');
+      await session.steer('second');
+      await session.followUp('later');
+      await session.followUp('later');
+    }
+    const stream = createAssistantMessageEventStream();
+    stream.end(fauxAssistantMessage('done'));
+    return stream;
+  };
+  await session.agent.prompt('initial');
+  assert.deepEqual(requests, [
+    ['initial'],
+    ['initial', 'first', 'second'],
+    ['initial', 'first', 'second', 'later', 'later'],
+  ]);
+  await session.reload();
+  assert.equal(session.steeringMode, 'all');
+  assert.equal(session.followUpMode, 'all');
+  assert.equal(existsSync(join(root, 'settings.json')), false);
+});
+
 test('queue recall excludes drained-but-not-yet-rendered turns and preserves queue modes', () => {
   const agent = new Agent({ streamFn: () => { throw new Error('no model calls'); } });
   const message = (text: string) => ({ role: 'user' as const, content: [{ type: 'text' as const, text }], timestamp: 0 });

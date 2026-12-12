@@ -1,0 +1,97 @@
+{
+  "profile": {
+    "model": "openai/gpt-6.3-astra",
+    "thinkingLevel": "medium"
+  },
+  "binary": "03f0ace8da649373450b834c7fe30b5f42c18af42277a9d37ddd5525b628e79c",
+  "inputs": {
+    "benchmark/ambient-hook/sidecar.py": "5e335f23c8a46028908cf0a6405f24c5f6787d79df4c80c41b9b58704f768e35",
+    "benchmark/ambient-hook/run.py": "4aff4159c9bedfeebe8c1bb8eb957f5239e6d5a672842427b0a65c481ecf84af",
+    "benchmark/ambient-hook/cases.py": "61ae519ab8358a22d422cee04d65ee6c75d5eb37526d45f0e6be99d4dd7948f3",
+    "benchmark/ambient-hook/observe.py": "6c044f622b8008bc66dca172b24e5141f42b110a51ae53e2e7f93ccf9c91b7c5",
+    "benchmark/ambient-hook/program.py": "f0a77915832810b4783524bc375d982bc5245359fbecc235d447368bfa8dc3d5",
+    "benchmark/ambient-hook/render.mjs": "67dbb6b8c7163f4f45c003aee192d93280e2da462632e76576971e4edd8ef7f9",
+    "src/services/ambientHook.ts": "7e3e1fc08c3942a5f513dae7856f20beeb26b6d55b390931f8ac9610870d0841",
+    "src/services/ambientHookMessage.ts": "59bd970540cf51c380f821c83ca40f07166d401a158e98344d50c9fbda902272",
+    "src/services/ambientHook.zh.txt": "bdba5ef98c12a474c5f0220f335c04009e58981818cccbeb43e7469eaad5c651",
+    "benchmark/ambient-hook/sol/lab.py": "e8d7d26d9b5926472629a2bb5d604deafb26aae0d36dc62cf5a95188263bc90f",
+    "benchmark/ambient-hook/contract/workflows.py": "b0130bec4ee1362041cb3c920ae3113730324b6324bfc6b6033eb1f7f2da7b4b",
+    "benchmark/ambient-hook/contract/measure.py": "c2ca86eb6231c7d5c8daffc3db45cf3e93dd207c4426ebf2ad14b88b474caa9e",
+    "benchmark/ambient-hook/contract/profiles.py": "77cc2e2e53ff1130fbd9564d0ad44185d153c75ebc38525ac2501caf0454b05b",
+    "benchmark/ambient-hook/contract/effort.js": "90fdb5c044851f1a3dd02045f63451c85aca11d7ae867e207696212798191d1f",
+    "benchmark/ambient-hook/contract/render.mjs": "ab85c5a0c7e56f1e6c92c520b49c596d4d99adf2972565f74c8f49dc49745a0e",
+    "benchmark/ambient-hook/contract/PROTOCOL.md": "38733edf51ce96bb8cdb6e9e1d369b1061a0f4a77db61b424955e4c5250ed4eb",
+    "benchmark/ambient-hook/contract/s2.zh.txt": "bdba5ef98c12a474c5f0220f335c04009e58981818cccbeb43e7469eaad5c651",
+    "benchmark/ambient-hook/contract/interface.zh.txt": "a343170d2c89bb17b79e2597bef679809c6b6c048366bd16c5c54a847033ec5b",
+    "benchmark/ambient-hook/sol/api_profile.py": "3e3586a6291ebb883c07c5b06d4998d525b9a5c01cf67c7372360ffb3b3bcd10",
+    "benchmark/ambient-hook/sol/readme.py": "0cf70dda9d9a1c1db329511c412080608d4b2a3590ba8f15a5711fec9ac51826",
+    "benchmark/ambient-hook/sol/readme_cases.py": "22556f240f0a4d68debe9f03a14e20027ad8921ab99ac1803ce06bb5e193bd1e"
+  },
+  "candidates": {
+    "A": "bdba5ef98c12a474c5f0220f335c04009e58981818cccbeb43e7469eaad5c651",
+    "B": "a343170d2c89bb17b79e2597bef679809c6b6c048366bd16c5c54a847033ec5b"
+  },
+  "jobs": [
+    [
+      "B",
+      "mail",
+      1
+    ],
+    [
+      "A",
+      "mail",
+      1
+    ],
+    [
+      "B",
+      "streak",
+      1
+    ],
+    [
+      "A",
+      "streak",
+      1
+    ],
+    [
+      "B",
+      "journal",
+      1
+    ],
+    [
+      "A",
+      "journal",
+      1
+    ],
+    [
+      "B",
+      "issue",
+      1
+    ],
+    [
+      "A",
+      "issue",
+      1
+    ],
+    [
+      "A",
+      "deprecated",
+      1
+    ],
+    [
+      "B",
+      "deprecated",
+      1
+    ],
+    [
+      "A",
+      "review",
+      1
+    ],
+    [
+      "B",
+      "review",
+      1
+    ]
+  ],
+  "workers": 2
+}

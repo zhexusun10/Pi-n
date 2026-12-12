@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Compile no longer publishes stale downstream results after an upstream edit. Reworked joins keep their files separate from sibling branches, unrelated graph edits no longer start feedback reviews early, and resuming a private worker also schedules ready work in spare slots.
+
+- Messages waiting in the same agent queue now reach the model together, in order, instead of triggering a separate reply for each message.
+
+- Choosing **Continue this Direct** in Ambient Hook now opens a separate Direct to write the Hook. The original conversation stays bound as the wake target and no longer receives the setup instructions.
+- The attachment, terminal, and Ambient Hook icons now share a slightly larger size in both standard and compact composers.
+- The terminal icon in the browser composer no longer jumps sideways the first time you open the terminal.
+
+- Graph task and Merger cards now show cumulative execution time across retries and resumes, excluding gaps between executions.
+
 - A delayed Stop reply no longer marks a newer Planner turn in the same conversation as stopped. Late replies from other conversations no longer force hidden Planner text to render before the window is visible.
 
 - Withdrawing or sending a queued message stays bound to the original conversation and applies the reply only once, even if the action is triggered again immediately.
@@ -54,7 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Continue** now recovers a verified private Graph snapshot if its local commit succeeded but import was interrupted, instead of failing the next launch with “Project view preparation is incomplete”.
 - Fixed Graph snapshot imports failing on Windows when the launcher disabled MSYS path conversion or a folder name contained apostrophes or brackets. Local Git transfers also preserve literal names such as `project%20copy` instead of treating `%20` as a space.
 
-- Graph mode now keeps independent workflows side by side, with separate paths for long dependencies and feedback. Branches no longer weave through an unrelated workflow when it widens or ends.
+- Graph mode keeps independent workflows side by side without leaving wide gaps between their main paths. Large branches spread out only where needed, and long dependencies and feedback use separate lanes for each workflow.
 
 - Card header icons no longer jump sideways when expanding an activity summary or switching to **Expand cards** during the animation at fractional display scaling.
 
@@ -88,7 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **pi-n-fast** starts off under **Settings → Global Pi extensions**. Use **Add**, **Configure** and **Remove** just as you would for Web Search. **Per session** lets you use `/fast` and `/ultra` on demand. **Global** starts new conversations in Fast without changing existing ones. The main Compile input changes the Planner and all nodes except the Merger. A node's own speed setting survives restarts until the next graph-wide speed command. Availability and pricing depend on your provider and model.
 
-- Create [Ambient Hooks](docs/user-guide.md#ambient-hooks) **(Experimental)** from the radio icon beside the terminal in the composer. It expands into an **Ambient Hook** pill only while the dialog is open. Choose a trigger, action and target, then preview the request before sending it to Direct. A compact card centered below the reply lists the generated `hook.json` and scripts with copyable paths. It updates automatically until the authoring turn ends. `/ambient hook` and `/ambienthook` still open an editable text draft. Chinese and English drafts now focus on ordinary programs and put details about logs, file/command inputs and destinations in local `reference/` pages. From Compile, `"target":"current"` continues the selected Compile, not the new Direct writing the Hook. Saving `hook.json` activates the Hook. Older `wakeEvent` definitions still load.
+- Create [Ambient Hooks](docs/user-guide.md#ambient-hooks) **(Experimental)** from the radio icon beside the terminal in the composer. Hover over the icon or focus it with the keyboard to reveal a smaller **Ambient Hook** label without a browser tooltip. The label slides and fades in, then stays visible while the dialog is open. Describe when the Hook should run and what it should do in a single text box. The example is now a placeholder rather than a separate button. Choose a target and click **Create Hook** to send the request to Direct without a separate preview step. A compact card centered below the reply lists the generated `hook.json` and scripts with copyable paths. It updates automatically until the authoring turn ends. `/ambient hook` and `/ambienthook` open the same dialog, with any text after the command already filled in. **Follow description** lets you specify the destination in natural language. Chat, copy and edit show the request rather than the internal guide. The sidebar’s **Hook** group also includes authoring conversations, even for script-only Hooks, without duplicating pinned conversations. Chinese and English drafts now focus on ordinary programs and put details about logs, file/command inputs and destinations in local `reference/` pages. From Compile, `"target":"current"` continues the selected Compile, not the new Direct writing the Hook. Saving `hook.json` activates the Hook. Older `wakeEvent` definitions still load.
 - Supervised listeners can now opt into `"listen":{"stdout":"scripts/watch.py"}` and print one JSON event per line without implementing HTTP or handling tokens. Events share filtering and deduplication with HTTP. Existing listeners still ignore stdout. Python script paths use UTF-8 for event input and output on Windows.
 - A Hook can combine `pi:conversation.turn.ended`, authenticated local HTTP events and multiple supervised listeners. New definitions use just `name`, `project`, `on`, `listen`, `handler`, `prompt` and `target`. Start with `on` and either a prompt or a local handler. Each Hook gets persistent `localData/`; local programs can inspect the source Direct or Planner log up to the event's byte boundary.
 - Handlers can finish without calling a model, skip an event or choose the message and destination at runtime. Send only the final prompt to a new Direct or Compile conversation or continue an existing one. Templates can combine files and command output. Large command outputs (20 KiB), file inputs and messages (50 KiB) get previews with paths to the full text.
@@ -99,7 +109,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The expanded sidebar grows from 330px to 500px as the window widens from 1920px to 3840px, showing more of long workspace names and conversation titles.
+- The Chinese sidebar now keeps **Workspace**, **Conversation**, and **Settings** in English.
+
+- When you specify what to do first, the default Planner now includes the rest of your request in the same graph unless you ask it to stop or wait for a decision.
+
+- In Compile mode, ready downstream nodes can use free private workers while unrelated nodes are still running. They read completed parent snapshots and join the same write-back, so unfinished files stay out of the source project.
+
+- The Fast extension description now clarifies that `/fast` and `/ultra` apply to OpenAI/Codex models.
+
+- The expanded sidebar grows from 330px at a window width of 1440px to 350px at 1920px and 500px at 3840px, showing more of long workspace names and conversation titles.
 
 - Pi^n now uses a minimum context window of 500,000 tokens for OpenAI API and Codex sign-in models. Larger windows and other providers keep their original limits. Providers still enforce their own request limits.
 

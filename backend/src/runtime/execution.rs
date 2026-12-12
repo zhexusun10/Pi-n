@@ -187,13 +187,18 @@ impl Runtime {
         {
             ready.retain(|node| self.retained_private_continuation(&node.id).is_some());
         }
-        // Shared mode keeps dependency-driven refill. Private mode binds a
-        // whole visible topology batch before applying the worker cap.
+        // A private batch has first claim on slots, then ready descendants
+        // can use spare capacity without exposing any results in source.
         if !publishing && batch_workspaces {
             if !self.state.private_batch.is_empty() {
+                let pipeline = available > 0 && self.can_pipeline_private(mode);
                 ready.retain(|node| {
                     self.state.private_batch.contains(&node.id)
                         || self.retained_private_continuation(&node.id).is_some()
+                        || (pipeline
+                            && dependencies.get(&node.id).is_some_and(|parents| {
+                                self.private_pipeline_candidate(&node.id, parents)
+                            }))
                 });
                 // A held batch may need an earlier source-native parent to
                 // recover. Never mix its source dispatch with private peers.
@@ -309,8 +314,13 @@ impl Runtime {
                 || (!batch_workspaces
                     && self.state.nodes[&node.id].continuation
                     && self.state.nodes[&node.id].source_direct_recovery);
+            let joining = target == DispatchTarget::Private
+                && !self.state.private_batch.is_empty()
+                && !self.state.private_batch.contains(&node.id)
+                && self.retained_private_continuation(&node.id).is_none();
             let request = Request {
                 node: &node,
+                pipelined: joining || self.state.private_pipeline.contains(&node.id),
                 config,
                 target,
                 repository: &resolved_repository,
@@ -321,11 +331,24 @@ impl Runtime {
             };
             match self.plan_admission(request)? {
                 Admission::Busy => continue,
+                // A fixed native environment may require the next shared
+                // dispatch. Optional overlap must not turn that into failure.
+                Admission::Blocked(_) if joining => continue,
                 Admission::Blocked(error) => self.emit(EventKind::Blocked {
                     node: node.id,
                     error,
                 })?,
-                Admission::Ready { events, job } => {
+                Admission::Ready { mut events, job } => {
+                    if joining {
+                        // Reserve delivery in the same transaction as Started,
+                        // never for a busy slot or an uncommitted dispatch suffix.
+                        events.insert(
+                            0,
+                            EventKind::PrivateBatchExtended {
+                                nodes: vec![node.id.clone()],
+                            },
+                        );
+                    }
                     self.commit_batch(events, baselines.as_deref_mut())?;
                     jobs.push(*job);
                 }
@@ -677,6 +700,12 @@ impl Runtime {
                     .map(|path| path.to_string_lossy().into())
                     .unwrap_or_else(fresh_path)
             }
+        } else if request.pipelined {
+            // A fresh or revised pipeline task composes sealed commits. A
+            // retained retry above still owns its original partial workspace.
+            self.idle_workspace_path()
+                .map(|path| path.to_string_lossy().into())
+                .unwrap_or_else(fresh_path)
         } else {
             let parent_executions: Vec<_> = parent_names
                 .iter()
@@ -746,7 +775,7 @@ impl Runtime {
             }
         };
         let copy_from_workspace = if batch_workspaces && !Path::new(&worktree).is_dir() {
-            if feedback_workspace.is_some() {
+            if request.pipelined || feedback_workspace.is_some() {
                 None
             } else if parent_names.is_empty() {
                 Some(resolved_repository.to_string_lossy().into_owned())
@@ -773,6 +802,11 @@ impl Runtime {
         } else {
             None
         };
+        // Even after a merge repair or rework, finishing a pipelined join
+        // must never advance a parent's head for its other consumers.
+        if request.pipelined {
+            workspace_lineage.clear();
+        }
         workspace_lineage.insert(node.id.clone());
         if !shared_source
             && self.state.executions.iter().any(|execution| {
@@ -1299,10 +1333,13 @@ impl Runtime {
         } else {
             result
         };
+        // The reducer retains obsolete attempts for history only. Don't let
+        // their verdicts or workspace errors affect a newer revision either.
+        let stale = self.state.stale_node_attempt(execution);
         match result {
             Ok((head, output)) => {
                 let mut composite = None;
-                let node_environment = if self.shared_source_workspace() {
+                let node_environment = if stale || self.shared_source_workspace() {
                     None
                 } else {
                     self.environments()?
@@ -1343,12 +1380,13 @@ impl Runtime {
                         }
                     }
                 }
-                let feedback_source = self
+                let feedback_edge = self
                     .state
                     .graph
                     .edges
                     .iter()
-                    .any(|edge| edge.feedback && edge.from == execution.node);
+                    .find(|edge| !stale && edge.feedback && edge.from == execution.node);
+                let feedback_source = feedback_edge.is_some();
                 if feedback_source {
                     if let Err(error) = engine::feedback(&output) {
                         self.emit(EventKind::Failed {
@@ -1405,13 +1443,7 @@ impl Runtime {
                     output_bytes,
                     metrics,
                 });
-                if let Some(edge) = self
-                    .state
-                    .graph
-                    .edges
-                    .iter()
-                    .find(|edge| edge.feedback && edge.from == execution.node)
-                {
+                if let Some(edge) = feedback_edge {
                     let target = &self.state.nodes[&edge.to];
                     terminal.push(EventKind::FeedbackQueued {
                         feedback: PendingFeedback {
@@ -1502,6 +1534,9 @@ impl Runtime {
                     output_bytes: 0,
                     metrics: None,
                 })?;
+                if stale {
+                    return Ok((None, None));
+                }
                 if kind == FailureKind::WorkspaceConflict {
                     self.emit(EventKind::Blocked {
                         node: execution.node.clone(),

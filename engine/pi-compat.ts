@@ -793,7 +793,12 @@ piSettings.migrateSettings = function (settings: Record<string, any>) {
 const createSettings = SettingsManager.create;
 SettingsManager.create = function (cwd, agentDir = resolveAgentDir(), ...args) {
   assertCurrentPiDirectories(cwd, agentDir, args[0]?.projectTrusted !== false);
-  return createSettings.call(this, cwd, agentDir, ...args);
+  const settings = createSettings.call(this, cwd, agentDir, ...args);
+  // Pi reads these on session creation and /reload. Batch each queue at its
+  // own delivery point without writing to the user's Pi settings.
+  settings.getSteeringMode = () => 'all';
+  settings.getFollowUpMode = () => 'all';
+  return settings;
 };
 const packagePrototype = DefaultPackageManager.prototype as any;
 packagePrototype.getNpmInstallPath = function (source: unknown, scope: unknown) {

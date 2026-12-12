@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { locale, t } from "../../i18n";
 import { runtimeService } from "../../services/runtime";
+import { ambientHookSummary } from "../../services/ambientHookMessage";
 import { formatManagedAttachmentDisplayLabel } from "../../utils/attachmentPath";
 
 const PREVIEW_DELAY_MS = 350;
@@ -65,7 +66,7 @@ export function RunHoverPreview({ id, runId, anchor, provisionalPrompt, onDismis
   }, [anchor, preview]);
 
   if (!preview) return null;
-  const prompt = formatManagedAttachmentDisplayLabel(preview.firstPrompt.trim(), 512);
+  const prompt = formatManagedAttachmentDisplayLabel(ambientHookSummary(preview.firstPrompt.trim(), true), 512);
   const updatedAt = new Date(preview.updatedAt);
   return createPortal(
     <div ref={tooltipRef} id={id} role="tooltip" className="sidebar-run-preview">

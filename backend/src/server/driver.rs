@@ -229,6 +229,10 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                     }
                     break;
                 }
+                // A retry-only pass can make a held batch active again. Check
+                // for spare private slots once after dispatch, without waiting
+                // for a completion or a second external control event.
+                let refill_private = jobs.iter().any(|job| job.batch_workspaces && !job.source_direct);
                 let batch_materializer = (jobs.iter().filter(|job| job.materialize_source).count()
                     > 1)
                 .then(|| Arc::new(BatchSourceMaterializer::new()));
@@ -392,8 +396,8 @@ pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuar
                             }
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => {
-                            if *generation != observed {
-                                // A control event arrived while scheduling.
+                            if *generation != observed || (refill_private && halt.is_none()) {
+                                // No spin: an empty refill has no jobs and waits normally.
                                 continue;
                             }
                             drop(service.drive_signal.1.wait(generation).map_err(|e| e.to_string())?);

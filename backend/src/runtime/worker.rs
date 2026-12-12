@@ -385,8 +385,10 @@ fn perform_with_merger_inner(
     // from the current source files, so parent commits recorded before it no
     // longer exist. Empty heads come from source-direct edits. In both cases the
     // parent's content is already part of the prepared source snapshot, so it
-    // must not be resolved or merged as a commit.
-    if !source_tree {
+    // must not be resolved or merged as a commit. A same-batch parent, on
+    // the other hand, has not been delivered. Let composition fail if its
+    // snapshot is missing rather than starting a child with incomplete input.
+    if !source_tree && !job.require_parent_heads {
         let standard_git = workspace::is_standard_git(&repository);
         input_heads.retain(|head| {
             if head.is_empty() {

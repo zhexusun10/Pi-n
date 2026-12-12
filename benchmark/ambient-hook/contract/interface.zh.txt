@@ -1,0 +1,18 @@
+按以上需求编写项目 Hook。只做配置，不提前执行任务。业务逻辑可用普通程序；只有需要 coding agent 时才唤醒。
+hook.json：@@DEFINITION@@
+脚本目录：@@SCRIPTS@@
+持久目录：@@LOCAL@@
+目录已建好。绝对路径原样交给文件工具 write。先写脚本，最后写 hook.json。
+
+hook.json 接口：必需 on 和 handler 或 prompt，其余可选。
+- name 显示名；project 工作项目，默认当前项目。
+- on 事件名或数组，任一匹配。* 通配，"*" 只收外部、"pi:*" 只收内部。{"event":"名称","字段":"值"} 精确匹配 payload 顶层。
+- listen 常驻事件生产程序，已有发送方无需配置。例："listen":{"stdout":"scripts/watch.py"}。支持数组。cwd 为 Hook 目录，每行输出并刷新一条 {id,type,payload} JSON。id、type 是不以 pi: 开头的字符串。按 Hook + ID 去重，重投内容须一致。
+- handler 每个匹配事件执行一次，cwd 为项目，stdin 是事件 JSON，限 120 秒。stdout 留空表示本地完成（有静态 prompt 则发送它），或一个 JSON：{"prompt":"最终原文"} 唤醒，可附 target 整体覆盖去向；{"wake":false} 跳过。诊断走 stderr，失败不唤醒。
+- 程序可写脚本路径（相对 hook.json 或绝对）或 {"program":"程序","args":["参数"]}。环境变量 PI_N_PROJECT、PI_N_HOOK_DIR、PI_N_LOCAL_DATA。不要直接执行外部输入。
+- prompt 静态消息，可插入 {{event.id}}、{{event.type}}、{{payload.点分字段}}。目标只收到最终消息。
+- target 省略即每次新开 Direct；续接填同项目对话 ID。@@CURRENT@@
+- pi:conversation.turn.ended 是项目一轮结束，payload 为 {runId,status}，status 为 completed/failed/stopped。来源主日志为 PI_N_SOURCE_LOG，读至 PI_N_SOURCE_LOG_BYTES 字节。
+按需查 events.md（日志格式、监听和 HTTP）、inputs.md（文件与命令组合）、targets.md（去向和模型）。目录：@@REFERENCE@@
+验收只 read 下方状态文件，未出现短等再查，invalid 看 error 修正，active 核对 defaultTarget（默认去向，不含动态覆盖）后停止。不要打开含令牌的 connection.json 或发送测试事件。
+验收路径：@@STATUS@@

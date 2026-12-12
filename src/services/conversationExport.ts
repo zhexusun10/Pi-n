@@ -4,6 +4,7 @@ import { plannerTurnIds, reviewPlanningIds } from "../lib/plannerOutput";
 import { stripLeadingAttachmentPrefix } from "../utils/attachmentPath";
 import { getTauriInvoke } from "./apiBase";
 import { activeNodeEventFilter, nodeConversationExecutions, type ConversationExecution } from "./conversationBranch";
+import { ambientHookSummary } from "./ambientHookMessage";
 import { deduceRouteType } from "./executionRoute";
 import { triggerBrowserDownload } from "./imageActions";
 import { runtimeService } from "./runtime";
@@ -62,7 +63,7 @@ async function renderConversation(id: string, trace: boolean) {
   const snapshot = await runtimeService.exportHistory(id);
   if (snapshot.runId !== id) throw new Error(t("执行记录与请求不匹配"));
   const turns = trace ? [] : humanTurns(snapshot);
-  const messages = turns.map(({ text, time }) => ({ role: "User", text, time }));
+  const messages = turns.map(({ text, time }) => ({ role: "User", text: ambientHookSummary(text), time }));
   const remaining = [...turns];
   const logs: { kind: string; id: string; content: string }[] = [];
   const add = (kind: string, source: string, content: string, time: number) => {

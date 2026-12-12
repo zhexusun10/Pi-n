@@ -157,8 +157,9 @@ fn activate(
         .filter(|_| definition.condition.is_none() && definition.handler().is_none())
     {
         definition.record_target(db, &active.repository, target)?;
-        sse::notify_hook_runs_changed();
     }
+    // Script-only Hooks also have a writer, even when no Run will ever wake.
+    sse::notify_hook_runs_changed();
     Ok(())
 }
 

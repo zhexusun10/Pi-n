@@ -76,6 +76,8 @@ pub struct Job {
     pub batch_workspaces: bool,
     pub run_id: String,
     pub parent_heads: Vec<String>,
+    /// Same-batch inputs are not in source, including on preparation retries.
+    pub require_parent_heads: bool,
     pub config: Config,
     pub task: String,
     pub images: Option<Vec<ImageAttachment>>,

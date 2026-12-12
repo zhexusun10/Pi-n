@@ -23,12 +23,16 @@ export interface HookArtifacts {
   truncated: boolean;
 }
 
+// Historical renderers still compare the editable template with the original
+// three-field dialog. Neither is used by the live composer anymore.
 export function ambientHookTemplate(destination: HookDestination, request = "", language = locale) {
   const body = ambientHookPrompt(destination, undefined, language);
   return `/ambient hook\n${body}${request ? `\n\n${request}` : ""}`;
 }
 
-export function ambientHookPrompt(destination: HookDestination, form?: { trigger: string; work: string; target: string }, language = locale) {
+type HookRequest = { description: string; target?: string; continueCurrent?: boolean } | { trigger: string; work: string; target: string };
+
+export function ambientHookPrompt(destination: HookDestination, form?: HookRequest, language = locale) {
   const chinese = language === "zh-CN";
   const [guide, questions = ""] = (chinese ? zh : en).replace(/\r\n/g, "\n").split("@@QUESTIONS@@");
   const { modelCatalogPath, sourceLogPath } = destination;
@@ -42,7 +46,7 @@ export function ambientHookPrompt(destination: HookDestination, form?: { trigger
     SOURCE_LOG: sourceLogPath
       ? `\n${chinese ? "当前对话 JSONL（只读，非固定事件来源）：" : "Current conversation JSONL (read only; not a fixed source): "}${sourceLogPath}`
       : "",
-    CURRENT: binding(destination, chinese),
+    CURRENT: binding(destination, chinese, form && "description" in form && form.continueCurrent),
     CATALOG: modelCatalogPath
       ? `\n${chinese ? "仅需选模型或思考等级时查：" : "Only to select a model or thinking level, consult: "}${modelCatalogPath}`
       : "",
@@ -53,21 +57,22 @@ export function ambientHookPrompt(destination: HookDestination, form?: { trigger
     .replace(/@@(DEFINITION|STATUS|REFERENCE|SCRIPTS|LOCAL|SOURCE_LOG|CURRENT|CATALOG|POSITION)@@/g, (_, key: string) => fields[key]);
   if (!form) return body;
   const colon = chinese ? "：" : ": ";
-  const summary = [
-    HOOK_MESSAGE_PREFIX + form.trigger,
-    translate(language, "执行内容") + colon + form.work,
-    translate(language, "目标对话") + colon + form.target,
-  ].join("\n");
-  return summary + HOOK_GUIDE_SEPARATOR + body;
+  const description = "description" in form ? form.description
+    : `${form.trigger}\n${translate(language, "执行内容")}${colon}${form.work}`;
+  const target = form.target ? `\n${translate(language, "目标对话")}${colon}${form.target}` : "";
+  return HOOK_MESSAGE_PREFIX + description + target + HOOK_GUIDE_SEPARATOR + body;
 }
 
-function binding({ currentRunId, currentMode }: HookDestination, chinese: boolean) {
+function binding({ currentRunId, currentMode }: HookDestination, chinese: boolean, continueCurrent = false) {
   if (!currentRunId) return chinese
     ? '本草稿没有绑定，不能用 "current"。续接本次编写对话时，从 PI_N_ACTIVE_RUN_ID 取实际 ID。'
     : 'No binding: do not use "current". To continue the writer, use the actual ID from PI_N_ACTIVE_RUN_ID.';
   if (currentMode === 'compile') return chinese
     ? `"target":"current" 指打开草稿的 Compile（${currentRunId}），不是本次编写的 Direct。续接编写者需从 PI_N_ACTIVE_RUN_ID 取实际 ID。`
     : `"target":"current" means the selected Compile (${currentRunId}), not the writing Direct. To continue the writer, use the actual ID from PI_N_ACTIVE_RUN_ID.`;
+  if (continueCurrent) return chinese
+    ? `目标是打开草稿的 Direct（${currentRunId}），不是本次编写的 Direct。写顶层 "target":"current"，验收时 defaultTarget 应为 current。`
+    : `Continue the selected Direct (${currentRunId}), not the writing Direct. Set top-level "target":"current" and verify that defaultTarget is current.`;
   if (currentMode === 'direct') return chinese
     ? `若要求续接本次编写的 Direct（${currentRunId}），写 "target":"current"，验收时 defaultTarget 应为 current。`
     : `To continue this writing Direct (${currentRunId}), set "target":"current" and verify that defaultTarget is current.`;

@@ -30,9 +30,12 @@ export function calculateExecutionDurationMs(execution?: Pick<Execution, "starte
   return Math.max(0, (execution.completedAt ?? now) - execution.startedAt);
 }
 
-function executionDurationSeconds(execution: Execution): number {
-  // Other in-flight attempts must not add live time to the displayed clock.
-  return execution.completedAt == null ? 0 : (calculateExecutionDurationMs(execution) ?? 0) / 1000;
+/** Sum settled attempts only; the displayed execution has its own live clock. */
+export function priorExecutionDurationSeconds(attempts: readonly Execution[], current: Execution): number {
+  const totalMs = attempts.reduce((sum, execution) =>
+    execution.id === current.id || execution.completedAt == null
+      ? sum : sum + (calculateExecutionDurationMs(execution) ?? 0), 0);
+  return totalMs / 1000;
 }
 
 /** Attempts of the displayed Execution's Pi session, oldest first. */
@@ -57,11 +60,9 @@ export function executionSessionTiming(
   if (!current) return EMPTY_TIMING;
   const session = executionSessionAttempts(executions, current);
   const starts = session.map(execution => positiveMs(execution.startedAt)).filter((ms): ms is number => ms != null);
-  const priorDurationSeconds = session.reduce((sum, execution) =>
-    execution.id === current.id ? sum : sum + executionDurationSeconds(execution), 0);
   return {
     startedAt: starts.length ? Math.min(...starts) : positiveMs(current.startedAt),
-    priorDurationSeconds,
+    priorDurationSeconds: priorExecutionDurationSeconds(session, current),
   };
 }
 

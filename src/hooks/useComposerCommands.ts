@@ -43,10 +43,11 @@ async function cancelDialogs(session: CommandSession, requests: ExtensionUIReque
   }).catch(() => {})));
 }
 
-export function useComposerCommands({ text, repository, runId, node, planMode, conversationModel, extensionDraftIds, draftKey, setText }: {
+export function useComposerCommands({ text, repository, runId, node, planMode, conversationModel, extensionDraftIds, draftKey, setText, openHook }: {
   text: string; repository?: string; runId?: string; node?: string; planMode?: string; conversationModel?: boolean;
   extensionDraftIds: Map<string, string>; draftKey: string;
   setText: (text: string) => void;
+  openHook: (description: string) => void;
 }) {
   const context = useContext(ComposerModels);
   const role = node || (planMode ?? context?.snapshot.planType) === "serial" ? "nodeAgent" : "planner";
@@ -55,8 +56,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   const scopeKey = JSON.stringify([commandRepository, runId, node, role, conversationModel]);
   const identity = useRef(scopeKey);
   identity.current = scopeKey;
-  const currentDraft = useRef(text);
-  currentDraft.current = text;
+  const canAuthorHook = !!context?.supportsAmbientHooks && !!context.authorHook && !modelNode;
   const catalog = useSyncExternalStore(providerAuth.subscribeCatalog, providerAuth.getCachedCatalog, () => null);
   const selectionRevision = useSyncExternalStore(piExtensions.subscribeSelection, piExtensions.getSelectionRevision, () => 0);
   const effectiveConfig = context && modelNode && context.snapshot.nodes[modelNode]?.modelOverride && context.snapshot.nodes[modelNode]?.modelConfig
@@ -223,12 +223,12 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       title: `/${loginName}`, subtitle: t("配置网页搜索 API 密钥"), value: `/${loginName}`, score,
     });
     if (completeWebSearchLogin) return [loginSuggestion(1)];
-    if (completeAmbientHook) return [{ title: "/ambient hook", subtitle: t("编写项目事件 Hook"), value: "/ambient hook", score: 1 }];
+    if (completeAmbientHook && canAuthorHook) return [{ title: "/ambient hook", subtitle: t("编写项目事件 Hook"), value: "/ambient hook", score: 1 }];
 
     const query = text.match(/^\/([^\s/]*)$/)?.[1].toLowerCase();
     if (query === undefined) return [];
     const matched = mergeCommands(commands?.commands ?? [])
-      .filter(command => !modelNode || command.name !== "name")
+      .filter(command => (!modelNode || command.name !== "name") && (canAuthorHook || command.name !== "ambienthook"))
       .map(command => ({
         title: `/${command.name}`, subtitle: t(command.description ?? "Pi command"),
         value: command.name === "ambienthook" ? "/ambient hook" : `/${command.name} `, score: scoreMatch(command.name, query),
@@ -236,7 +236,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     if (hasWebSearch) matched.push(loginSuggestion(scoreMatch(loginName, query)));
     if (query) matched.sort((a, b) => b.score - a.score || a.title.length - b.title.length);
     return matched.filter(item => item.score > 0);
-  }, [text, catalog, commands, settings.model, settings.thinkingLevel, modelNode, hasWebSearch, completeWebSearchLogin, completeAmbientHook]);
+  }, [text, catalog, commands, settings.model, settings.thinkingLevel, modelNode, hasWebSearch, completeWebSearchLogin, completeAmbientHook, canAuthorHook]);
 
   const respond = async (id: string, response: Record<string, unknown>) => {
     const session = active.current;
@@ -265,24 +265,13 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     }
     if (command.name === "ambienthook") {
       ensureNoAttachment();
-      if (!commandRepository || !context?.authorHook) throw new Error(t("请先在左侧工作区选择工作文件夹"));
-      // A command on its own line introduces the final editable message. This
-      // works for recalled drafts even if the user removed every runtime detail.
-      if (!command.args || !/^\/(?:ambienthook|ambient[ \t]+hook)[ \t]*\r?\n/.test(text)) {
-        const original = currentDraft.current;
-        const sourceRunId = runId?.startsWith("pending-") ? undefined : runId;
-        const [authoring, { ambientHookTemplate }] = await Promise.all([
-          runtimeService.ambientHookDraft(commandRepository, sourceRunId),
-          import("../services/ambientHook"),
-        ]);
-        if (isCurrent() && currentDraft.current === original) {
-          setText(ambientHookTemplate(authoring, command.args));
-        }
-        return "menu";
-      }
-      const accepted = await context.authorHook(command.args, runId);
-      // The authoring Direct can replace this composer before acceptance.
-      return accepted ? "handled" : "menu";
+      if (!commandRepository) throw new Error(t("请先在左侧工作区选择工作文件夹"));
+      if (!canAuthorHook) throw new Error(t("请在首页或主对话中创建 Ambient Hook。"));
+      if (runId?.startsWith("pending-")) throw new Error(t("Direct 会话正在启动，请稍后再提交 Hook。"));
+      // A slash command only opens the same dialog as the toolbar. No draft
+      // registration or generated instructions until the user confirms.
+      openHook(command.args);
+      return "menu";
     }
     if (command.name === "scoped-models") {
       ensureNoAttachment();

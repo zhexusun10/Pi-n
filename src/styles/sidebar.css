@@ -1,10 +1,11 @@
 /* 侧边栏 (悬浮圆角卡片模式) */
 .sidebar {
-  /* Keep 330px from 1440px through 1920px, then grow to 500px at 3840px. */
+  /* Grow from 330px at 1440px to 350px at 1920px and 500px at 3840px. */
   --sidebar-width: calc(
     clamp(280px, 310px + (100vw - 1440px) * 41 / 240, 310px)
     + clamp(0px, 8vw - 84px, 20px)
-    + clamp(0px, (100vw - 1920px) * 170 / 1920, 170px)
+    + clamp(0px, (100vw - 1440px) * 20 / 480, 20px)
+    + clamp(0px, (100vw - 1920px) * 150 / 1920, 150px)
   );
   --sidebar-heading-inset: 4px;
   --sidebar-card-radius: var(--radius-compact);

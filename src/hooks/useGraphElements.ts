@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 import { useMemo, useRef } from "react";
 import { shareById } from "../services/structuralSharing";
+import { priorExecutionDurationSeconds } from "../services/sessionMetrics";
 import type { Edge } from "@xyflow/react";
 import { type FeedbackExhaustion, type Graph, type Plan, type RuntimeActivity, type Snapshot } from "../types";
 import { graphCardIds, graphEdgeId } from "../lib/graphNodeIdentity";
@@ -20,23 +21,28 @@ export function orderGraphLayers(layers: string[][], edges: readonly GraphEdge[]
   return layoutGraphColumns(layers, edges).layers;
 }
 
+function add<T>(map: Map<string, T[]>, key: string, value: T) {
+  const items = map.get(key);
+  if (items) items.push(value); else map.set(key, [value]);
+}
+
+function indexAttempts(executions: Snapshot["executions"]) {
+  const attempts = new Map<string, Snapshot["executions"]>();
+  for (const execution of executions) add(attempts, execution.node, execution);
+  return attempts;
+}
+
 export function indexGraphInputs(graph: Graph, executions: Snapshot["executions"]) {
   const incoming = new Map<string, Graph["edges"]>();
   const outgoing = new Map<string, Graph["edges"]>();
   const hints = new Map<string, Graph["edges"]>();
-  const attempts = new Map<string, Snapshot["executions"]>();
-  const add = <T,>(map: Map<string, T[]>, key: string, value: T) => {
-    const items = map.get(key);
-    if (items) items.push(value); else map.set(key, [value]);
-  };
   for (const edge of graph.edges) {
     add(incoming, edge.to, edge);
     add(outgoing, edge.from, edge);
     add(hints, edge.to, edge);
     if (edge.feedback && edge.from !== edge.to) add(hints, edge.from, edge);
   }
-  for (const execution of executions) add(attempts, execution.node, execution);
-  return { incoming, outgoing, hints, attempts };
+  return { incoming, outgoing, hints, attempts: indexAttempts(executions) };
 }
 
 /** Show skipped verdicts only for the current completed execution and route. */
@@ -107,10 +113,14 @@ export function graphFeedbackEnabled(state: Pick<Snapshot, "graph" | "config">, 
     || (state.config ? (state.config.feedbackEnabled ?? false) : draftEnabled);
 }
 
-function executionDetails(execution?: Snapshot["executions"][number]) {
-  if (!execution) return undefined;
-  const { id, startedAt, completedAt, status } = execution;
-  return { id, startedAt, completedAt, status };
+function cardTiming(attempts: Snapshot["executions"]) {
+  const latest = attempts.at(-1);
+  if (!latest) return {};
+  const { id, startedAt, completedAt, status } = latest;
+  return {
+    execution: { id, startedAt, completedAt, status },
+    priorDurationSeconds: priorExecutionDurationSeconds(attempts, latest),
+  };
 }
 
 /** Derive topology from the snapshot only when its graph/execution inputs change. */
@@ -137,14 +147,9 @@ export function useGraphElements(
 
   // Bind the card to the publication that launched this execution, not the
   // Run's current publication (which is cleared when the next group starts).
-  const publicationMerger = useMemo(
-    () => (state.mergers ?? []).filter((merger) => merger.node === "merger").at(-1),
-    [state.mergers],
-  );
-  const publicationAttempts = useMemo(
-    () => (state.mergers ?? []).filter((merger) => merger.node === "merger").length,
-    [state.mergers],
-  );
+  const mergerAttempts = useMemo(() => indexAttempts(state.mergers ?? []), [state.mergers]);
+  const publicationAttempts = mergerAttempts.get("merger");
+  const publicationMerger = publicationAttempts?.at(-1);
   const publicationContext = useMemo(() => {
     let start = -1;
     for (let index = state.events.length - 1; index >= 0; index--) {
@@ -263,11 +268,6 @@ export function useGraphElements(
 
   const indexes = useMemo(() => indexGraphInputs(state.graph, state.executions), [state.graph, state.executions]);
   const feedbackExhaustion = useMemo(() => indexFeedbackExhaustion(state), [state.graph, state.nodes, state.executions, state.events, state.supersededExecutionIds]);
-  const mergerAttempts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const merger of state.mergers ?? []) counts.set(merger.node, (counts.get(merger.node) ?? 0) + 1);
-    return counts;
-  }, [state.mergers]);
   const runningMergerTargets = useMemo(() => {
     const targets = new Set<string>();
     for (const merger of state.mergers ?? []) {
@@ -311,7 +311,7 @@ export function useGraphElements(
           // A merger conversation is its own selected card; the node card is not
           // highlighted while one of its merger attempts is addressed.
           selected: selected === node.id && !selectedMergerId,
-          execution: executionDetails(nodeAttempts.at(-1)),
+          ...cardTiming(nodeAttempts),
           worktree: nodeAttempts.at(-1)?.worktree ?? "",
           hasTop: !!mergerPlacement || incoming.some((edge) => route(edge)?.targetHandle === "top"),
           hasBottom: outgoing.some((edge) => route(edge)?.sourceHandle === "bottom") ||
@@ -327,23 +327,23 @@ export function useGraphElements(
     // target only after a real conflict has launched the resolver.
     const mergerNodes = Array.from(mergeTargets, ([target, merger]): WorkNode => {
       const placement = graphLayout.mergerPlacements.get(target)!;
-      const attempts = mergerAttempts.get(`merge:${target}`) ?? 0;
+      const attempts = mergerAttempts.get(merger.node)!;
       return {
         id: cardIds.mergers.get(target)!, type: "work", width: NODE_WIDTH, origin: NODE_ORIGIN,
         position: { x: placement.x, y: placement.y },
         data: {
           id: "merger", task: t("合并上游分支冲突"), kind: "merger",
           status: merger.status === "completed" ? "completed" : merger.status === "running" ? "running" : "failed",
-          attempts, hint: t("合并至 {0}", target), reviewer: false,
+          attempts: attempts.length, hint: t("合并至 {0}", target), reviewer: false,
           selected: selected === cardIds.mergers.get(target) || merger.id === selectedMergerId,
-          execution: executionDetails(merger),
+          ...cardTiming(attempts),
           worktree: merger.worktree, hasTop: true, hasBottom: true,
           hasLeftTarget: false, hasLeftSource: false,
           hasRightTarget: false, hasRightSource: false,
         },
       };
     });
-    if (!publicationMerger || !publicationPosition) return [...taskNodes, ...mergerNodes];
+    if (!publicationAttempts || !publicationMerger || !publicationPosition) return [...taskNodes, ...mergerNodes];
     return [...taskNodes, ...mergerNodes, {
       id: cardIds.publication, type: "work", width: NODE_WIDTH, origin: NODE_ORIGIN,
       position: { x: publicationPosition.x, y: publicationPosition.y },
@@ -351,9 +351,9 @@ export function useGraphElements(
         id: "merger",
         task: t("合并以及修复已完成的节点的写回冲突，一次合并可能调用多次merger合并多个工作区"), kind: "merger",
         status: publicationMerger.status === "completed" ? "completed" : publicationMerger.status === "running" ? "running" : "failed",
-        attempts: publicationAttempts, hint: t("合并至源目录"), reviewer: false,
+        attempts: publicationAttempts.length, hint: t("合并至源目录"), reviewer: false,
         selected: publicationMerger.id === selectedMergerId,
-        execution: executionDetails(publicationMerger),
+        ...cardTiming(publicationAttempts),
         worktree: publicationMerger.worktree, hasTop: true, hasBottom: publicationHasDownstream,
         hasLeftTarget: false, hasLeftSource: false, hasRightTarget: false, hasRightSource: false,
       },

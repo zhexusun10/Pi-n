@@ -1,6 +1,10 @@
 //! Planner prompts, session continuation and graph previews.
 use super::*;
 
+// "Isolated workspace" is a planning abstraction, not a guarantee of physical
+// isolation. The Planner should reason about each node's inputs (the source
+// snapshot plus completed upstream work), not when the runtime shares the
+// source directory, creates private workspaces or reuses them.
 pub(super) const PLANNER_PROMPT: &str = include_str!("../../resources/prompts/planner.md");
 pub(super) const PLANNER_REVIEW_RULE: &str =
     "Once all nodes you assigned have completed, the harness will resume your session.";

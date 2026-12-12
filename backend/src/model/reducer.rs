@@ -19,6 +19,26 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
     if let Some(planning) = event.planning_summary() {
         state.record_planning_turn(planning);
     }
+    // A worker can drain after an ancestor invalidated its inputs. Record
+    // the attempt's terminal history, but never update the newer node or
+    // select the old result for delivery. Replay must make the same decision.
+    if let EventKind::Finished { execution_id, .. }
+    | EventKind::Failed {
+        execution_id: Some(execution_id),
+        ..
+    } = &event.kind
+    {
+        if !state.superseded_execution_ids.contains(execution_id)
+            && state
+                .executions
+                .iter()
+                .rev()
+                .find(|e| e.id == *execution_id)
+                .is_some_and(|execution| state.stale_node_attempt(execution))
+        {
+            state.superseded_execution_ids.push(execution_id.clone());
+        }
+    }
     match &event.kind {
         EventKind::PlanningStarted {
             goal,
@@ -199,6 +219,15 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
         }
         EventKind::PrivateBatchSelected { nodes } => {
             state.private_batch = nodes.clone();
+            state.private_pipeline.clear();
+        }
+        EventKind::PrivateBatchExtended { nodes } => {
+            for node in nodes {
+                if !state.private_batch.contains(node) {
+                    state.private_batch.push(node.clone());
+                    state.private_pipeline.insert(node.clone());
+                }
+            }
         }
         EventKind::ExecutionBatchStarted {
             nodes, isolated, ..
@@ -867,6 +896,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             state.stop_requested = false;
             if !*human {
                 state.private_batch.clear();
+                state.private_pipeline.clear();
             }
             if *human && !instruction.is_empty() {
                 let node = state.nodes.get_mut(target).unwrap();
@@ -1106,6 +1136,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
         }
         EventKind::PublicationCompleted { head } => {
             state.private_batch.clear();
+            state.private_pipeline.clear();
             state.published_head = Some(head.clone());
             // Accumulate instead of replacing: a post-review publication must
             // not re-request earlier heads whose objects were reclaimed.

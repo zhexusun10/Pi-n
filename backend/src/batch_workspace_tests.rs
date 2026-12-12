@@ -1390,7 +1390,59 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
 }
 
 #[test]
-fn driver_publishes_the_whole_visible_private_batch_not_each_worker_group() {
+fn driver_private_pipeline_refills_after_single_resume_without_external_wakeup() {
+    let (temp, _repo, service) = setup(false, true, true);
+    let root = temp.path();
+    fs::remove_file(root.join("fail-a")).unwrap();
+    fs::write(root.join("hold-source-a"), "hold").unwrap();
+    fs::write(root.join("fail-b"), "fail").unwrap();
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        let mut graph = runtime.state.graph.clone();
+        graph.nodes.push(Node { id: "child".into(), task: "child".into() });
+        graph.edges.push(crate::model::Edge {
+            from: "a".into(),
+            to: "child".into(),
+            feedback: false,
+        });
+        let config = runtime.state.config.clone().unwrap();
+        runtime.create(graph, config).unwrap();
+        runtime.set_route("graph").unwrap();
+        runtime.approve().unwrap();
+    }
+    // Make b fail before a finishes so child is still waiting at resume.
+    drive(service.clone());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while service.runtime.lock().unwrap().state.nodes["b"].status != "failed"
+        && Instant::now() < deadline
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(root.join("release-source-a"), "release").unwrap();
+    let held = wait_for_idle(&service);
+    assert_eq!(held.nodes["a"].status, "completed");
+    assert_eq!(held.nodes["child"].status, "waiting");
+    fs::remove_file(root.join("fail-b")).unwrap();
+    fs::write(root.join("recover-b"), "retry").unwrap();
+    fs::write(root.join("hold-b"), "hold").unwrap();
+    service.runtime.lock().unwrap().resume_node("b").unwrap();
+    drive(service.clone());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && service.driving.load(Ordering::SeqCst) {
+        if root.join("active-b").exists() && root.join("audit-child.json").exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let overlapped = root.join("active-b").exists() && root.join("audit-child.json").exists();
+    fs::write(root.join("release-b"), "release").unwrap();
+    let completed = wait_for_idle(&service);
+    assert!(overlapped, "child waited for the unrelated retry");
+    assert_eq!(completed.phase, "completed", "{:?}", completed.nodes);
+}
+
+#[test]
+fn driver_private_pipeline_starts_child_before_slow_peer_and_publishes_once() {
     let (temp, repo, service) = setup(false, true, true);
     fs::remove_file(temp.path().join("fail-a")).unwrap();
     fs::write(temp.path().join("hold-e"), "hold").unwrap();
@@ -1421,21 +1473,22 @@ fn driver_publishes_the_whole_visible_private_batch_not_each_worker_group() {
     let deadline = Instant::now() + Duration::from_secs(120);
     let checks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loop {
         let state = service.runtime.lock().unwrap().state.clone();
-        if temp.path().join("active-e").exists() && state.nodes["d"].status == "completed" {
-            assert_eq!(
-                state.private_batch,
-                state.plan.as_ref().unwrap().execution_batches[0]
-            );
-            assert_eq!(state.nodes["child"].status, "waiting");
+        if temp.path().join("active-e").exists() && state.nodes["child"].status == "completed" {
+            let mut members = state.plan.as_ref().unwrap().execution_batches[0].clone();
+            members.push("child".into());
+            assert_eq!(state.private_batch, members);
+            assert_eq!(state.nodes["e"].status, "running");
+            let child = state.executions.iter().find(|e| e.node == "child").unwrap();
+            assert_eq!(fs::read_to_string(Path::new(&child.worktree).join("a.txt")).unwrap(), "a");
             assert!(state.publication.is_none());
-            for name in ["a", "b", "c", "d"] {
+            for name in ["a", "b", "c", "d", "child"] {
                 assert!(!repo.join(format!("{name}.txt")).exists());
             }
             break;
         }
         assert!(
-            Instant::now() < deadline,
-            "the capped private batch did not refill"
+            Instant::now() < deadline && state.nodes["child"].status != "failed",
+            "the capped private batch did not refill: {:?}", state.nodes
         );
         thread::sleep(Duration::from_millis(20));
     }));

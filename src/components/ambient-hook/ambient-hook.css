@@ -1,30 +1,56 @@
 .prompt-box-icon-btn.ambient-hook-trigger {
   display: inline-grid;
-  grid-template-columns: 32px 0fr;
+  /* Keep the icon pinned while the label's fractional track grows. */
+  justify-content: start;
+  grid-template-columns: var(--prompt-icon-btn-size) var(--hook-label-track, 0fr);
   width: auto;
-  padding: 0;
+  overflow: hidden;
+  padding: 0 calc(9px * var(--hook-reveal, 0)) 0 0;
   gap: 0;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 7px;
   font-weight: 500;
+  transition: none;
 }
 .ambient-hook-trigger svg { justify-self: center; }
-.ambient-hook-trigger span { overflow: hidden; white-space: nowrap; }
-.prompt-box-icon-btn.ambient-hook-trigger[aria-expanded="true"] {
-  grid-template-columns: 32px 1fr;
-  padding-right: 11px;
+.ambient-hook-trigger span {
+  min-width: 0;
+  white-space: nowrap;
+  text-align: start;
+  opacity: var(--hook-reveal, 0);
+  transform: translateX(calc(4px * var(--hook-reveal, 0) - 4px));
+}
+@media (hover: hover) {
+  .ambient-hook-trigger:hover {
+    --hook-label-track: 1fr;
+    --hook-reveal: 1;
+  }
+}
+.ambient-hook-trigger:is(:focus-visible, [aria-expanded="true"]) {
+  --hook-label-track: 1fr;
+  --hook-reveal: 1;
+}
+.prompt-box-container .ambient-hook-trigger:is(:hover:enabled, :focus-visible, [aria-expanded="true"]) {
   background: var(--composer-accent-subtle);
   color: var(--composer-accent);
   box-shadow: inset 0 0 0 1px var(--composer-accent-border);
 }
 @media (prefers-reduced-motion: no-preference) {
   .prompt-box-icon-btn.ambient-hook-trigger {
-    transition: grid-template-columns 180ms ease, padding-right 180ms ease, background-color 150ms ease, color 150ms ease;
+    --hook-slide: 240ms cubic-bezier(0.36, 0, 0.22, 1);
+    transition: grid-template-columns var(--hook-slide), padding-right var(--hook-slide),
+      background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+  }
+  .ambient-hook-trigger span {
+    /* Let the pill open before fading in, but fade out immediately on exit. */
+    transition: opacity 120ms ease calc(90ms * var(--hook-reveal, 0)), transform var(--hook-slide);
   }
 }
 
 .modal-backdrop.ambient-hook-backdrop { z-index: 1500; }
-.modal.ambient-hook-dialog { width: 568px; }
+.modal.ambient-hook-dialog { width: min(590px, 100%); max-height: calc(100dvh - var(--desktop-titlebar-inset, 0px) - 48px); overflow-y: auto; }
+.modal.ambient-hook-dialog > header { gap: 12px; margin-bottom: 22px; }
+.ambient-hook-dialog header .icon-button { width: 30px; height: 30px; flex: none; }
 .ambient-hook-dialog > header > div { flex: 1; min-width: 0; }
 .ambient-hook-dialog h2, .ambient-hook-dialog p { margin: 0; }
 .ambient-hook-dialog p { font-size: 12px; line-height: 1.55; color: var(--text-secondary); }
@@ -41,18 +67,19 @@
   color: var(--brand-default);
 }
 .ambient-hook-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.ambient-hook-fields > div { display: flex; align-items: center; justify-content: space-between; min-height: 18px; }
-.ambient-hook-fields > div button { padding: 0; color: var(--brand-default); font-size: 12px; }
 .ambient-hook-fields label, .ambient-hook-fields legend { display: block; padding: 0; font-weight: 600; }
-.ambient-hook-fields > label, .ambient-hook-fields > fieldset { margin-top: 16px; }
+.ambient-hook-fields > fieldset { margin-top: 20px; }
+.ambient-hook-fields > label, .ambient-hook-fields legend { font-size: 13px; color: var(--text-primary); }
+.ambient-hook-fields textarea::placeholder { color: var(--text-secondary); opacity: .78; }
 .ambient-hook-fields textarea {
   display: block;
   width: 100%;
   margin-top: 7px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-compact);
-  padding: 10px 12px;
+  padding: 12px 14px;
   background: var(--bg-surface);
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.6;
   color: var(--text-primary);
@@ -64,38 +91,44 @@
   box-shadow: 0 0 0 3px var(--brand-ring);
   background: var(--bg-canvas);
 }
-.ambient-hook-targets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ambient-hook-targets { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 9px; }
 .ambient-hook-targets label {
+  grid-column: span 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   position: relative;
-  padding: 7px 10px;
+  min-height: 38px;
+  padding: 7px;
   border: 1px solid var(--border-default);
-  border-radius: 99px;
+  border-radius: var(--radius-compact);
+  text-align: center;
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
+.ambient-hook-targets:has(> :last-child:nth-child(5)) label:nth-last-child(-n+2) { grid-column: span 3; }
 .ambient-hook-targets input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .ambient-hook-targets label:hover { background: var(--bg-surface-hover); }
 .ambient-hook-targets label:has(:checked) { background: var(--brand-subtle); color: var(--brand-active); border-color: var(--brand-default); }
 .ambient-hook-targets label:has(:focus-visible) { outline: 2px solid var(--border-focus); outline-offset: 2px; }
-.ambient-hook-review { overflow-wrap: anywhere; }
-.ambient-hook-review dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px 18px; line-height: 1.6; }
-.ambient-hook-review dt { color: var(--text-secondary); }
-.ambient-hook-review dd { margin: 0; white-space: pre-wrap; }
-.ambient-hook-review p { display: flex; align-items: center; gap: 10px; }
-.ambient-hook-review summary { cursor: pointer; font-size: 12px; margin-top: 14px; }
-.ambient-hook-review pre, .ambient-hook-review p {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  padding: 10px 12px;
-  border-radius: var(--radius-compact);
-  font: 12px/1.6 var(--font-mono);
-}
-.ambient-hook-review pre { white-space: pre-wrap; max-height: 28vh; overflow-y: auto; user-select: text; }
 .ambient-hook-dialog [role="alert"] { color: var(--status-danger-strong); margin-top: 12px; overflow-wrap: anywhere; }
-.ambient-hook-dialog footer { padding-top: 16px; border-top: 1px solid var(--border-subtle); }
+.ambient-hook-dialog footer { align-items: center; gap: 12px; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
 .ambient-hook-dialog footer p { flex: 1 1 180px; margin-right: auto; }
+.ambient-hook-dialog footer button { flex: none; min-height: 36px; }
+@media (max-height: 680px) {
+  .modal.ambient-hook-dialog > header { margin-bottom: 12px; padding-bottom: 10px; }
+  .ambient-hook-fields > textarea { height: 92px; }
+  .ambient-hook-fields > fieldset { margin-top: 12px; }
+  .ambient-hook-dialog footer { margin-top: 12px; padding-top: 10px; }
+}
+@media (max-width: 540px) {
+  .ambient-hook-targets label { grid-column: span 3; }
+  .ambient-hook-targets:has(> :last-child:nth-child(5)) label:first-child { grid-column: 1 / -1; }
+  .ambient-hook-dialog footer { flex-wrap: wrap; }
+}
 
 .ambient-artifacts {
   align-self: center;

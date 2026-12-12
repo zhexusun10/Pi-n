@@ -50,7 +50,9 @@ Connect any event you can listen for, inside or outside Pi, to any action Pi or 
 
 **Ambient Hook runs independently of your conversations.** Listening for and filtering events requires no model calls. Pi never injects Hook definitions or background logic into prompts. When Pi is needed, only the new or selected conversation receives the task. **Every other conversation uses zero extra tokens.**
 
-**Try it:** Select a project and click the **Ambient Hook** radio icon in the composer. Set the trigger, action and target, then preview the draft and send it to Direct. The artifacts card at the bottom of the authoring conversation lists the generated `hook.json` and scripts with copyable paths. You can also use `/ambient hook`. If you’re signed in to the GitHub CLI (`gh`), try this in a GitHub project:
+**Try it:** Select a project, then click the **Ambient Hook** radio icon or type `/ambient hook` or `/ambienthook` to open the same dialog. Describe when the Hook should run and what it should do. The target defaults to **Follow description**. If you choose to continue the current conversation, **Create Hook** opens a separate Direct to write it. The original conversation receives the task only when the Hook fires. Find the authoring conversation under **Hook** in the sidebar and copy the paths to `hook.json` and its scripts from the artifacts card.
+
+You can also put the request after the command. If you’re signed in to the GitHub CLI (`gh`), try this in a GitHub project:
 
 > `/ambient hook` Check this repo every five minutes with gh. Whenever someone requests my review on a new PR, open a conversation highlighting the changes most worth my attention and any missing tests. Don’t post comments on GitHub.
 

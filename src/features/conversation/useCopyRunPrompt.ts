@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { t } from "../../i18n";
 import { runtimeService } from "../../services/runtime";
+import { ambientHookSummary } from "../../services/ambientHookMessage";
 import type { RunOperations } from "./useRunOperations";
 
 export function useCopyRunPrompt(setError: RunOperations["setError"]) {
@@ -34,7 +35,7 @@ export function useCopyRunPrompt(setError: RunOperations["setError"]) {
       // A slower request must not overwrite a newer copy selection.
       if (request !== copyPromptRequestRef.current) throw new Error("Copy superseded");
       if (!prompt) throw new Error(emptyError);
-      return prompt;
+      return ambientHookSummary(prompt);
     })();
     // ClipboardItem lets the browser receive the write during the user gesture,
     // even if reading the backend takes longer than transient activation lasts.

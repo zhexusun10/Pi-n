@@ -52,8 +52,8 @@ export function HarnessSettings({ disabled, repository }: { disabled: boolean; r
   const preferences = [
     { id: MCP_AUTO_CODEMODE_ID, value: catalog?.mcpAutoCodemode, label: t("为 MCP 自动启用 Code Mode"),
       description: t("一个启用的 MCP 服务即可触发，模型可以在脚本中组合调用。关闭后默认使用工具搜索。mcp.json 中的显式配置优先。") },
-    { id: COMPACT_BASH_OUTPUT_ID, value: catalog?.compactBashOutput, label: t("精简 Bash 输出（20 KiB）"),
-      description: t("限制返回给模型的长日志，为后续对话保留上下文。截断时可从临时文件取回完整输出。关闭后使用 Pi 的默认预算。") },
+    { id: COMPACT_BASH_OUTPUT_ID, value: catalog?.compactBashOutput, label: t("限制 Bash 输出"),
+      description: t("限制Bash返回给模型的日志长度，优化上下文窗口，从Pi默认的40kib到20kib。截断时agent可从临时文件取回完整输出。") },
   ];
   const update = (id: string, value: boolean) => {
     void piExtensions.setEnabled(id, value).catch(() => {});

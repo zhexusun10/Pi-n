@@ -152,6 +152,42 @@ test("node attempt badges use recorded numbers rather than pause/resume executio
   assert.equal(state.executions.length, 5, "all execution records remain available");
 });
 
+test("graph card clocks add prior active time across retries and resumes without counting gaps or the latest execution twice", () => {
+  const state: Snapshot = {
+    ...emptySnapshot, graph,
+    executions: [
+      { id: "failed", node: "a", attempt: 1, sessionId: "first", status: "failed", startedAt: 1000, completedAt: 2500 },
+      { id: "other", node: "b", attempt: 1, status: "completed", startedAt: 1000, completedAt: 9000 },
+      { id: "paused", node: "a", attempt: 2, sessionId: "second", status: "paused", startedAt: 10000, completedAt: 12250 },
+      { id: "resumed", node: "a", attempt: 2, sessionId: "second", status: "running", startedAt: 20000, completedAt: null },
+    ] as Execution[],
+  };
+  const [a, b, c] = projectGraph(state, "").nodes;
+  assert.equal(a.data.priorDurationSeconds, 3.75);
+  assert.equal(a.data.execution?.id, "resumed");
+  assert.equal(b.data.priorDurationSeconds, 0);
+  assert.equal(c.data.execution, undefined);
+  Object.assign(state.executions.at(-1)!, { status: "completed", completedAt: 22250 });
+  const settled = projectGraph(state, "").nodes[0].data;
+  assert.equal(settled.priorDurationSeconds, 3.75);
+  assert.equal(settled.execution?.completedAt, 22250);
+});
+
+test("graph merger clocks keep fan-in and publication attempts separate", () => {
+  const state = mergerState();
+  const join = state.mergers![0];
+  const publish = publicationMergerState().mergers![0];
+  state.mergers = [
+    { ...join, completedAt: join.startedAt + 2000 },
+    { ...publish, completedAt: publish.startedAt + 4000 },
+    { ...join, id: "join-retry", startedAt: 5000, completedAt: 6000 },
+    { ...publish, id: "publish-retry", startedAt: 7000, completedAt: 8000 },
+  ];
+  const { nodes } = projectGraph(state, "");
+  assert.equal(nodes.find(node => node.data.execution?.id === "join-retry")?.data.priorDurationSeconds, 2);
+  assert.equal(nodes.find(node => node.data.execution?.id === "publish-retry")?.data.priorDurationSeconds, 4);
+});
+
 test("visual layer ordering follows dependency medians", () => {
   const layered = [
     ["p1", "p2"],
@@ -192,6 +228,38 @@ test("independent flows keep their own columns through interleaved fan-outs, joi
   assert.equal(x("b5"), x("b"), "the longer flow does not jump to the canvas center");
   assert.deepEqual(orderGraphLayers(batches, edges), [["a", "b"], ["a1", "a2", "b1", "b2", "b3"], ["a3", "b4"], ["b5"]]);
   assert.deepEqual(state.plan, before, "visual ordering does not change execution batches");
+});
+
+test("wide fan-outs and detached cards do not leave a full-width void between narrow trunks", () => {
+  const roots = ["b1", "b2", "b3", "b4", "b5"];
+  const leaves = Array.from({ length: 7 }, (_, i) => `leaf${i}`);
+  const batches = [["a", ...roots, "note", "reference"], ["a-mid", "b-mid"], ["a-end", "b-end"], leaves];
+  const state: Snapshot = {
+    ...emptySnapshot,
+    graph: {
+      originalGoal: "uneven flows", nodes: batches.flat().map(id => ({ id, task: id })),
+      edges: [
+        { from: "a", to: "a-mid" }, { from: "a-mid", to: "a-end" },
+        ...leaves.map(to => ({ from: "a-end", to })),
+        ...roots.map(from => ({ from, to: "b-mid" })), { from: "b-mid", to: "b-end" },
+      ].map(edge => ({ ...edge, feedback: false })),
+    },
+  };
+  const { nodes } = projectGraph(state, "");
+  const x = (id: string) => nodes.find(node => node.id === id)!.position.x;
+  const width = nodes[0].width!;
+  const gap = x("b-mid") - x("a-mid") - width;
+  assert.ok(gap > 0 && gap < 2 * width, `narrow rows should stay close, got a ${gap}px gap`);
+  assert.equal(x("a-mid"), x("a-end"));
+  assert.equal(x("b-mid"), x("b-end"));
+  assert.ok(x("a") + width < Math.min(...roots.map(x)));
+  assert.ok(Math.max(...roots.map(x)) + width < x("note"));
+  assert.equal(new Set(leaves.map(x)).size, leaves.length);
+  assert.equal((x(leaves[0]) + x(leaves.at(-1)!)) / 2, x("a-end"), "the last fork can use both sides of its parent");
+
+  const published = projectGraph({ ...state, mergers: publicationMergerState().mergers }, "");
+  const lane = published.edges.find(edge => edge.source === "b-end" && edge.target === "merger:publication")!.data?.routeX as number;
+  assert.ok(lane > Math.max(...leaves.map(x)) + width, "publication wiring clears the widened final fork");
 });
 
 test("long dependencies and feedback stay in separate lanes between neighboring flows", () => {

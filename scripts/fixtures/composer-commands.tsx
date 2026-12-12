@@ -32,7 +32,7 @@ function Fixture() {
     setCalls(calls => [...calls, { rename: { runId, title } }]);
     setSnapshot(next);
   };
-  return <ComposerModels.Provider value={{ config, snapshot, envOverrides: {}, save, rename,
+  return <ComposerModels.Provider value={{ config, snapshot, envOverrides: {}, save, rename, supportsAmbientHooks: true,
     authorHook: (author, sourceRunId) => { setCalls(previous => [...previous, { author, sourceRunId }]); return true; } }}>
     <div style={{ margin: "16px auto 0", maxWidth: 700 }}>
       <button onClick={() => setMode(mode === "graph" ? "serial" : "graph")}>Switch mode</button>

@@ -530,17 +530,22 @@ pub(super) fn runs(body: &Value, service: &Arc<Service>) -> Result<Value, String
         .prepare("SELECT run_id, name FROM hook_runs WHERE project=?1")
         .map_err(|e| e.to_string())?;
     let rows = query
-        .query_map([project], |r| {
+        .query_map([&project], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })
         .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
+        .collect::<Result<std::collections::BTreeMap<_, _>, _>>()
         .map_err(|e| e.to_string())?;
-    if rows.is_empty() {
+    let events = root.join("events.sqlite");
+    if !events.is_file() {
         return Ok(json!([]));
     }
-    let reader = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
-    let ids: Vec<_> = rows.iter().map(|(id, _)| id.as_str()).collect();
+    let reader = crate::store::Store::open_reader(&events)?;
+    // Authoring is display metadata only. Never grant a writer the access of a
+    // delivery target or mistake the selected Compile for its Direct writer.
+    let mut rows = rows;
+    artifacts::include_authors(&reader, &db, &root, &project, &mut rows)?;
+    let ids: Vec<_> = rows.keys().map(String::as_str).collect();
     let visible = reader.visible_run_ids(&ids)?;
     let mut result = Vec::new();
     for (id, name) in rows {

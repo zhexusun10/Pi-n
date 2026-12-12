@@ -267,6 +267,48 @@ impl Runtime {
             .collect()
     }
 
+    /// A new private batch binds a whole layer. Refill only borrows spare
+    /// slots while there is still a writer to overlap; at idle, deliver first
+    /// and let adaptive selection choose the next group's workspace mode.
+    pub(super) fn can_pipeline_private(&self, mode: DispatchMode) -> bool {
+        mode == DispatchMode::Normal
+            && self.state.phase == "running"
+            && self.state.isolated_workspaces == Some(true)
+            && !self.state.stop_requested
+            && !self.latest_source_head().is_empty()
+            && self.state.private_batch.iter().any(|id| self.state.nodes[id].status == "running")
+            && !self.state.private_batch.iter().any(|id| {
+                matches!(self.state.nodes[id].status.as_str(), "failed" | "blocked" | "paused")
+            })
+            && !self.state.executions.iter().any(|execution| {
+                execution.status == "running"
+                    && self.state.execution_stop_requests.contains(&execution.id)
+            })
+    }
+
+    pub(super) fn has_private_input(&self, parents: &[String]) -> bool {
+        parents.iter().any(|parent| {
+            self.state.private_batch.contains(parent)
+                && self.state.nodes[parent].head.as_ref().is_some_and(|head| {
+                    !head.is_empty() && !self.state.published_heads.contains(head)
+                })
+        })
+    }
+
+    /// Dependency readiness and feedback gates have already been checked.
+    /// Only start ordinary new work from a concrete private input. In particular,
+    /// a feedback sender must not invalidate an as-yet unpublished target.
+    pub(super) fn private_pipeline_candidate(&self, id: &str, parents: &[String]) -> bool {
+        let node = &self.state.nodes[id];
+        node.status == "waiting"
+            && !node.continuation
+            && !node.human_instruction
+            && node.feedback_continuation.is_none()
+            && node.edit_execution_id.is_none()
+            && self.has_private_input(parents)
+            && !self.state.graph.edges.iter().any(|edge| edge.feedback && edge.from == id)
+    }
+
     /// Keep unfinished prerequisite layers schedulable: a whole layer can
     /// contain blocked peers whose parents are outside the original dispatch.
     fn private_batch_scope(&self, nodes: &[String]) -> Vec<String> {
@@ -357,9 +399,34 @@ impl Runtime {
             return Ok(());
         }
         if !self.state.private_batch.is_empty() {
-            let scope = self.private_batch_scope(&self.state.private_batch);
-            if scope != self.state.private_batch {
-                self.emit(EventKind::PrivateBatchSelected { nodes: scope })?;
+            // Only the original cohort selects whole layers. A later join is
+            // not permission to pull its peers (especially feedback senders)
+            // into this delivery group when the graph is edited or reopened.
+            let (mut exact, seeds): (Vec<_>, Vec<_>) = self
+                .state
+                .private_batch
+                .iter()
+                .filter(|id| self.state.nodes.contains_key(*id))
+                .cloned()
+                .partition(|id| self.state.private_pipeline.contains(id));
+            let mut layers = self.private_batch_scope(&seeds);
+            if !exact.is_empty() {
+                layers.retain(|id| !self.state.private_pipeline.contains(id));
+                // A revision may give an admitted node a new prerequisite.
+                // Include only the missing inputs, never their unrelated peers.
+                let parents = crate::compiler::DependencyIndex::parents(&self.state.graph);
+                let required = parents.reachable(exact.iter().map(String::as_str));
+                let members: BTreeSet<_> = layers.iter().chain(&exact).cloned().collect();
+                exact.extend(required.into_iter().filter(|id| {
+                    !members.contains(id) && self.state.nodes[id].status != "completed"
+                }));
+            }
+            if !layers.iter().chain(&exact).eq(&self.state.private_batch) {
+                let mut events = vec![EventKind::PrivateBatchSelected { nodes: layers }];
+                if !exact.is_empty() {
+                    events.push(EventKind::PrivateBatchExtended { nodes: exact });
+                }
+                self.emit_outputs(events)?;
             }
             if self.state.private_batch.is_empty() {
                 return Ok(());

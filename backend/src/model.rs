@@ -832,9 +832,13 @@ pub enum EventKind {
         isolated: bool,
     },
     WorkspaceIsolationRequested,
-    /// Whole topology layer retained across slot-capped private dispatches.
-    /// Empty nodes retire a delivered or explicitly superseded batch.
+    /// Whole topology layers reserved for private delivery. An empty selection
+    /// retires the batch, including any individually admitted descendants.
     PrivateBatchSelected {
+        nodes: Vec<String>,
+    },
+    /// Exact additions, not seeds for selecting another whole topology layer.
+    PrivateBatchExtended {
         nodes: Vec<String>,
     },
     /// Records a slot-capped ready group, including shared-source replenishment.
@@ -1329,6 +1333,10 @@ pub struct Snapshot {
     pub isolated_workspaces: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private_batch: Vec<String>,
+    /// Subset of private_batch admitted individually. Keep this distinction
+    /// across revisions and checkpoint restores, including reworked joins.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub private_pipeline: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_handoff: Option<BatchHandoff>,
     /// Model/thinking selection saved for this conversation. Missing on Runs
@@ -1386,6 +1394,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn stale_node_attempt(&self, execution: &Execution) -> bool {
+        self.superseded_execution_ids.contains(&execution.id)
+            || self.nodes.get(&execution.node).is_some_and(|node| {
+                // Legacy attempts may have no revision (zero). A live node's
+                // first revision is one; invalidation advances it from there.
+                execution.revision.max(1) < node.revision
+            })
+    }
+
     /// Reconcile the committed graph independently of who authored the edit.
     /// Approval gates dispatch, not the validity of retained work.
     fn apply_graph_revision(&mut self, graph: Option<&Graph>, invalidated: &[String], source_head: Option<&str>) {

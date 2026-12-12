@@ -153,7 +153,7 @@ function openEventSource(url: string): void {
         scheduleRetry();
       }
     };
-    es.addEventListener("hook_runs_changed", () => dispatch(() => { for (const listener of hookRunListeners) listener(); }));
+    es.addEventListener("hook_runs_changed", () => dispatch(notifyHookRunChanges));
     es.addEventListener("snapshot_changed", (event: MessageEvent) => {
       try {
         const data = JSON.parse(String(event.data)) as SnapshotChangedEvent;
@@ -270,6 +270,10 @@ export function subscribeRuntimeEventsStatus(listener: (status: RuntimeEventsSta
   return () => {
     statusListeners.delete(listener);
   };
+}
+
+export function notifyHookRunChanges() {
+  for (const listener of hookRunListeners) listener();
 }
 
 export function subscribeHookRunChanges(listener: () => void): () => void {

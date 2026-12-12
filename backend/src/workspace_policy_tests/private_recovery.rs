@@ -303,7 +303,11 @@ fn paused_private_node_stop_holds_delivery_until_followup_finishes() {
             "unfinished work"
         );
         assert!(!path.join("deleted.txt").exists() && !path.join("external.txt").exists());
-        assert!(runtime.jobs().unwrap().is_empty());
+        let mut later = runtime.jobs().unwrap().remove(0);
+        assert_eq!(later.execution.node, "later");
+        prepare_private(&mut runtime, &mut later);
+        assert!(!Path::new(&later.execution.worktree).join("partial.txt").exists());
+        finish_private(&mut runtime, &later, "later.txt", "done");
         assert!(runtime.state.publication.is_none());
         finish_private(&mut runtime, job, "a.txt", "done");
         assert!(runtime.jobs().unwrap().is_empty());
@@ -320,7 +324,8 @@ fn paused_private_node_stop_holds_delivery_until_followup_finishes() {
             fs::read_to_string(source.join("external.txt")).unwrap(),
             "source edit during pause"
         );
-        assert_eq!(runtime.jobs().unwrap()[0].execution.node, "later");
+        assert!(source.join("later.txt").is_file());
+        assert!(runtime.jobs().unwrap().is_empty());
     }
 }
 
@@ -511,7 +516,8 @@ fn failed_private_retries_keep_partial_work_and_successful_siblings_private_acro
             assert!(runtime.jobs().unwrap().is_empty());
             assert_eq!(runtime.state.phase, "needs_attention");
             assert!(runtime.state.publication.is_none() && runtime.state.batch_handoff.is_none());
-            assert_eq!(runtime.state.nodes["child"].status, "waiting");
+            let expected = if round == 0 { "waiting" } else { "completed" };
+            assert_eq!(runtime.state.nodes["child"].status, expected);
             assert_eq!(runtime.state.nodes["b"].status, "completed");
             for file in [
                 "b.txt",
@@ -561,7 +567,16 @@ fn failed_private_retries_keep_partial_work_and_successful_siblings_private_acro
             assert_eq!(workspace::git(path, &["diff", "--cached"]).unwrap(), staged);
             assert!(path.join("partial.txt").exists() && path.join("ignored.txt").exists());
             assert!(!path.join("deleted.txt").exists() && !path.join("external.txt").exists());
+            if round == 0 {
+                let mut child = runtime.jobs().unwrap().remove(0);
+                assert_eq!(child.execution.node, "child");
+                prepare_private(&mut runtime, &mut child);
+                assert!(Path::new(&child.execution.worktree).join("b.txt").is_file());
+                finish_private(&mut runtime, &child, "child.txt", "done");
+            }
             assert!(runtime.jobs().unwrap().is_empty());
+            assert!(!source.join("child.txt").exists());
+            assert!(runtime.state.private_batch.iter().any(|id| id == "child"));
             assert!(runtime.state.publication.is_none());
             previous = retry.execution.clone();
             if round == 0 {
@@ -573,7 +588,7 @@ fn failed_private_retries_keep_partial_work_and_successful_siblings_private_acro
             }
         }
         assert!(runtime.jobs().unwrap().is_empty());
-        assert_eq!(runtime.state.publication.as_ref().unwrap().heads.len(), 4);
+        assert_eq!(runtime.state.publication.as_ref().unwrap().heads.len(), 5);
         assert!(runtime
             .state
             .batch_handoff
@@ -616,7 +631,9 @@ fn failed_private_retries_keep_partial_work_and_successful_siblings_private_acro
                 .count(),
             2
         );
-        assert_eq!(runtime.jobs().unwrap()[0].execution.node, "child");
+        assert!(source.join("child.txt").exists());
+        assert!(runtime.jobs().unwrap().is_empty());
+        assert_eq!(runtime.state.executions.iter().filter(|e| e.node == "child").count(), 1);
     }
 }
 

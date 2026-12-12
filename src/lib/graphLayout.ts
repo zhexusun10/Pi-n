@@ -3,13 +3,14 @@ import type { GraphEdge } from "../types";
 export const NODE_WIDTH = 260;
 export const PADDING_X = 160;
 const COLUMN_PITCH = 300;
-const FLOW_GAP = 160;
+const FLOW_GAP = 112;
 const LANE_PITCH = 18;
-const LANE_INSET = 32;
+const LANE_INSET = 24;
 const INNER_LANE_LIMIT = FLOW_GAP / 2 - 8;
 
 type FlowRows = Map<number, string[]>;
-type Flow = { minX: number; maxX: number; first: boolean; last: boolean };
+type Bounds = { minX: number; maxX: number };
+type Flow = Bounds & { rows: Bounds[]; first: boolean; last: boolean };
 // Only the shared publication card has no flow of its own.
 type Column = { x: number; flow?: Flow; flowRow?: number; leftmost?: boolean; rightmost?: boolean };
 export type GraphPosition = Column & { y: number; layer: number };
@@ -17,7 +18,7 @@ export type GraphPosition = Column & { y: number; layer: number };
 /** Group by dependency connectivity, not by root: several roots can join later.
  * Keep the original batch numbers, including gaps, and use first appearance in
  * the plan for stable left-to-right order. Feedback never changes scheduling. */
-function orderGraphFlows(layers: string[][], edges: readonly GraphEdge[]): FlowRows[] {
+function orderGraphFlows(layers: string[][], edges: readonly GraphEdge[]) {
   const layerOf = new Map<string, number>();
   const incoming = new Map<string, string[]>();
   const outgoing = new Map<string, string[]>();
@@ -40,7 +41,7 @@ function orderGraphFlows(layers: string[][], edges: readonly GraphEdge[]): FlowR
     let rows = flowOf.get(id);
     if (!rows) {
       rows = incoming.get(id)!.length || outgoing.get(id)!.length ? new Map() : isolated;
-      if (!rows.size) flows.push(rows);
+      if (rows !== isolated) flows.push(rows);
       const connected = new Set([id]);
       for (const node of connected) {
         flowOf.set(node, rows);
@@ -78,32 +79,44 @@ function orderGraphFlows(layers: string[][], edges: readonly GraphEdge[]): FlowR
       for (let i = rows.length - 2; i >= 0; i--) sweep(rows[i], outgoing, 1);
     }
   }
-  return flows;
+  return { flows, isolated };
 }
 
-/** Center each flow on its widest row rather than recentering the entire batch. */
+const rowWidth = (count: number) => NODE_WIDTH + (count - 1) * COLUMN_PITCH;
+
+/** Keep narrow trunks near their shared gutter. Broad rows grow outwards,
+ * rather than pushing every row apart for the full height of the graph. */
 export function layoutGraphColumns(layers: string[][], edges: readonly GraphEdge[]) {
-  const flows = orderGraphFlows(layers, edges);
-  const widths = flows.map(rows => {
-    const widest = Math.max(...Array.from(rows.values(), row => row.length));
-    return NODE_WIDTH + (widest - 1) * COLUMN_PITCH;
-  });
+  const { flows, isolated } = orderGraphFlows(layers, edges);
+  const connectedCount = flows.length;
+  if (isolated.size) flows.push(isolated);
+  // Once only one flow remains, its forks can spread to both sides again.
+  const lastShared = flows.map(rows => Math.max(...rows.keys())).sort((a, b) => b - a)[1] ?? -1;
+  const widths = flows.map(rows => rowWidth(Math.max(...Array.from(rows.values(), row => row.length))));
   const width = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, flows.length - 1) * FLOW_GAP;
   const columns = new Map<string, Column>();
   const ordered = layers.map(() => [] as string[]);
   let x = PADDING_X + (NODE_WIDTH - width) / 2;
   flows.forEach((rows, index) => {
-    const flow = { minX: x, maxX: x + widths[index], first: index === 0, last: index === flows.length - 1 };
-    let flowRow = 0;
+    const flow: Flow = { minX: x, maxX: x + widths[index], rows: [], first: index === 0, last: index === flows.length - 1 };
+    // Leave room for a centered two-way fork, but don't let a large fan-in
+    // or a block of disconnected cards dictate the distance between trunks.
+    const onLeft = connectedCount > 1 && index === 0;
+    const onRight = connectedCount > 1 && index === connectedCount - 1;
+    const trunkWidth = Math.min(widths[index], rowWidth(2));
+    const center = onLeft ? flow.maxX - trunkWidth / 2 : onRight ? flow.minX + trunkWidth / 2 : (flow.minX + flow.maxX) / 2;
     for (const [layer, row] of rows) {
-      const start = x + (widths[index] - NODE_WIDTH - (row.length - 1) * COLUMN_PITCH) / 2;
+      const span = rowWidth(row.length);
+      const centered = center - span / 2;
+      const start = layer > lastShared ? centered : Math.max(flow.minX, Math.min(centered, flow.maxX - span));
+      const flowRow = flow.rows.length;
+      flow.rows.push({ minX: start, maxX: start + span });
       row.forEach((id, i) => {
         columns.set(id, { x: start + i * COLUMN_PITCH, flow, flowRow, leftmost: i === 0, rightmost: i === row.length - 1 });
         ordered[layer].push(id);
       });
-      flowRow++;
     }
-    x = flow.maxX + FLOW_GAP;
+    x += widths[index] + FLOW_GAP;
   });
   return { columns, layers: ordered };
 }
@@ -116,6 +129,18 @@ type Link = { id: string; from?: GraphPosition; to?: GraphPosition; feedback?: b
 export function routeGraphEdges(links: Link[], publication?: GraphPosition) {
   const routing = new Map<string, Route>();
   const lanes = new Map<number, { direction: number; outside: boolean; routes: Route[] }>();
+  // A short flow can still have a link to the final publication below a
+  // sibling's wider, centered tail. Keep that link outside the expanded row.
+  const expanded = new Map<number, Bounds>();
+  if (publication) {
+    for (const { from, to } of links) {
+      for (const card of [from, to]) {
+        if (card?.flow && (card.x < card.flow.minX || card.x + NODE_WIDTH > card.flow.maxX)) {
+          expanded.set(card.layer, card.flow.rows[card.flowRow!]);
+        }
+      }
+    }
+  }
   for (const { id, from, to, feedback } of links) {
     const route: Route = { sourceHandle: "bottom", targetHandle: "top" };
     routing.set(id, route);
@@ -128,15 +153,32 @@ export function routeGraphEdges(links: Link[], publication?: GraphPosition) {
     if (!feedback && from.x === to.x && from.flowRow !== undefined && to.flowRow === from.flowRow + 1 &&
         (!crossesPublication || Math.abs(publication.x - from.x) > NODE_WIDTH / 2)) continue;
 
-    let right = from.x + to.x + NODE_WIDTH > flow.minX + flow.maxX;
+    // Only rows traversed by this edge can obstruct its lane. A wide fork
+    // elsewhere in the flow should not send a short detour across the canvas.
+    const first = from.flowRow ?? 0;
+    const last = to.flow === flow ? to.flowRow! : flow.rows.length - 1;
+    let minX = Infinity, maxX = -Infinity;
+    for (let i = Math.min(first, last); i <= Math.max(first, last); i++) {
+      minX = Math.min(minX, flow.rows[i].minX);
+      maxX = Math.max(maxX, flow.rows[i].maxX);
+    }
+    if (to === publication) {
+      for (const [layer, row] of expanded) {
+        if (from.layer < layer && layer < to.layer) {
+          minX = Math.min(minX, row.minX);
+          maxX = Math.max(maxX, row.maxX);
+        }
+      }
+    }
+    let right = from.x + to.x + NODE_WIDTH > minX + maxX;
     // A publication can be shared across flows. Keep the vertical run beside
     // the task, with the horizontal span on the publication's dedicated row.
-    if (Math.min(from.x, to.x) < flow.minX) right = true;
-    if (Math.max(from.x, to.x) + NODE_WIDTH > flow.maxX) right = false;
+    if (minX < flow.minX || Math.min(from.x, to.x) < minX) right = true;
+    if (maxX > flow.maxX || Math.max(from.x, to.x) + NODE_WIDTH > maxX) right = false;
     if (crossesPublication) {
       const left = publication.x, end = left + NODE_WIDTH;
-      if (left < flow.maxX + INNER_LANE_LIMIT && end > flow.maxX) right = false;
-      if (left < flow.minX && end > flow.minX - INNER_LANE_LIMIT) right = true;
+      if (left < maxX + INNER_LANE_LIMIT && end > maxX) right = false;
+      if (left < minX && end > minX - INNER_LANE_LIMIT) right = true;
     }
     const side = right ? "right" : "left";
     const outer = right ? "rightmost" : "leftmost";
@@ -145,7 +187,7 @@ export function routeGraphEdges(links: Link[], publication?: GraphPosition) {
       route.targetHandle = `${side}-target`;
       route.routeSide = side;
     }
-    const boundary = right ? flow.maxX : flow.minX;
+    const boundary = right ? maxX : minX;
     const lane = lanes.get(boundary) ?? { direction: right ? 1 : -1, outside: right ? flow.last : flow.first, routes: [] };
     lane.routes.push(route);
     lanes.set(boundary, lane);

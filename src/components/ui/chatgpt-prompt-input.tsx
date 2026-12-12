@@ -110,6 +110,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const isBusy = busyProp || recall.pending;
     const reduceMotion = useReducedMotion();
     const workspaceTerminal = useWorkspaceTerminalControl();
+    const leftActionIconSize = compact ? 15 : 18;
     const isPresent = useIsPresent();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const flowRef = useRef<HTMLDivElement | null>(null);
@@ -190,6 +191,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const mountedRef = useRef(true);
     const [attachmentError, setAttachmentError] = useState("");
     const [commandError, setCommandError] = useState("");
+    const [hookCommand, setHookCommand] = useState<{ key: string; text: string; description: string }>();
     const [dismissedTrigger, setDismissedTrigger] = useState<{ mode: "@" | "/"; start: number; query?: string } | null>(null);
     useEffect(() => {
       mountedRef.current = true;
@@ -205,6 +207,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       submittingRef.current = false;
       setPreviewIndex(null);
       setIsWithdrawing(false);
+      setHookCommand(undefined);
       setAttachmentError("");
       setCommandError("");
       setDismissedTrigger(null);
@@ -264,8 +267,24 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       });
     };
     const extensionKey = ComposerDrafts.extensionKey(key, planMode);
+    const textRef = useRef(currentText);
+    textRef.current = currentText;
     const commands = useComposerCommands({ text: currentText, repository, runId, node, planMode,
-      conversationModel, extensionDraftIds: drafts.extensionDraftIds, draftKey: extensionKey, setText: setCommandText });
+      conversationModel, extensionDraftIds: drafts.extensionDraftIds, draftKey: extensionKey, setText: setCommandText,
+      openHook: description => {
+        dismissSuggestions();
+        setHookCommand({ key, text: currentText, description });
+      },
+    });
+    const commandGeneration = attachmentGenerationRef.current;
+    const acknowledgeHook = () => {
+      // A separate Hook author can replace the composer before its Direct gets an ID.
+      if (mountedRef.current && commandGeneration === attachmentGenerationRef.current) {
+        if (textRef.current === currentText) setCommandText("");
+      } else if (runId) {
+        drafts.clearSubmitted(key, currentText, restoredImages);
+      }
+    };
 
     const {
       triggerMode,
@@ -452,12 +471,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         try {
           const result = await commands.execute(trimmed, { hasAttachment });
           promptCommand = result === "prompt";
-          if (result === "handled") {
-            if (isCurrent()) setCommandText("");
-            else if (runId && slash.name === "ambienthook") {
-              submitDrafts.clearSubmitted(submitKey, currentText, restoredImages);
-            }
-          }
+          if (result === "handled" && isCurrent()) setCommandText("");
         } catch (error) {
           if (isCurrent()) setCommandError(error instanceof Error ? error.message : String(error));
         } finally {
@@ -923,7 +937,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
               aria-label={t("添加文本、代码或图片附件")}
               disabled={disabled || isBusy || isPreparing || isSubmitting}
             >
-              <Paperclip size={compact ? 15 : 18} />
+              <Paperclip size={leftActionIconSize} />
             </button>
             {workspaceTerminal?.supported && (
               <button
@@ -951,13 +965,17 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
                 data-testid="composer-terminal-toggle"
                 disabled={workspaceTerminal.disabled}
               >
-                <TerminalSquare size={compact ? 14 : 17} />
+                <TerminalSquare size={leftActionIconSize} />
                 {workspaceTerminal.running && (
                   <span className="prompt-box-terminal-dot" aria-hidden="true" />
                 )}
               </button>
             )}
             {(!node || conversationModel) && <AmbientHookButton key={key} repository={repository} runId={runId}
+              iconSize={leftActionIconSize}
+              command={hookCommand?.key === key && hookCommand.text === currentText ? hookCommand : undefined}
+              onCommandClose={() => setHookCommand(active => active === hookCommand ? undefined : active)}
+              onCommandAccepted={acknowledgeHook}
               direct={!!runId && planMode === "serial"}
               disabled={disabled || isBusy || isPreparing || isSubmitting || isVerifyingModel} />}
           </div>

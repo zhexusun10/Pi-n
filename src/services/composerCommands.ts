@@ -2,6 +2,7 @@ import { createContext } from "react";
 import type { Config, ModelRole, RoleModelConfig, Snapshot } from "../types";
 
 export interface ComposerScope { runId?: string; node?: string; role: ModelRole }
+export interface HookAuthorOptions { preserveLandingDraft: boolean; continueCurrent: boolean }
 export const ComposerModels = createContext<{
   config: Config;
   snapshot: Pick<Snapshot, "planType" | "nodes">;
@@ -9,7 +10,7 @@ export const ComposerModels = createContext<{
   ready?: boolean;
   save: (scope: ComposerScope, settings: RoleModelConfig) => Promise<void>;
   supportsAmbientHooks?: boolean;
-  authorHook?: (prompt: string, sourceRunId?: string, options?: { preserveLandingDraft: boolean }) => boolean | Promise<boolean>;
+  authorHook?: (prompt: string, sourceRunId: string | undefined, options: HookAuthorOptions) => boolean | Promise<boolean>;
   rename?: (runId: string, title: string) => Promise<void>;
 } | null>(null);
 

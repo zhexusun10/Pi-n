@@ -69,6 +69,7 @@ fn event_kind_name(kind: &EventKind) -> &'static str {
         EventKind::WorkspaceIsolationSelected { .. } => "workspace_isolation_selected",
         EventKind::WorkspaceIsolationRequested => "workspace_isolation_requested",
         EventKind::PrivateBatchSelected { .. } => "private_batch_selected",
+        EventKind::PrivateBatchExtended { .. } => "private_batch_extended",
         EventKind::ExecutionBatchStarted { .. } => "execution_batch_started",
         EventKind::BatchHandoffRequested { .. } => "batch_handoff_requested",
         EventKind::SharedWorkspaceReviewRequested { .. } => "shared_workspace_review_requested",
@@ -284,6 +285,9 @@ impl Store {
             CREATE INDEX IF NOT EXISTS idx_exec_logs_run ON execution_logs(run_id);
             CREATE TABLE IF NOT EXISTS events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL, planning_id TEXT, nested_planning_id TEXT, kind TEXT NOT NULL, execution_id TEXT);
             CREATE INDEX IF NOT EXISTS events_run ON events(run_id, sequence);
+            CREATE INDEX IF NOT EXISTS events_hook_inputs ON events(run_id)
+              WHERE kind IN ('created','planning_started','steered','node_messaged','invalidated','conversation_edited')
+                AND instr(payload,'ambient-hooks')>0 AND instr(payload,'hook.json')>0;
             CREATE TABLE IF NOT EXISTS event_outbox (
                 run_id TEXT NOT NULL, topic TEXT NOT NULL, sequence INTEGER NOT NULL,
                 payload TEXT NOT NULL, seal TEXT, PRIMARY KEY(run_id,topic,sequence)
@@ -632,6 +636,33 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(|error| error.to_string())
+    }
+
+    /// Sparse index includes historical first turns and later Direct messages.
+    /// No session/log reads and no per-Run history replay on sidebar refresh.
+    pub(crate) fn hook_author_inputs(&self) -> Result<Vec<(String, String, String)>, String> {
+        let mut query = self.connection.prepare(
+            "SELECT e.run_id,
+                (SELECT CASE WHEN json_valid(c.payload) THEN json_extract(c.payload,'$.config.repository') END
+                 FROM events c WHERE c.run_id=e.run_id AND c.kind IN ('created','planning_started')
+                 ORDER BY c.sequence LIMIT 1),
+                CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, CASE e.kind
+                    WHEN 'created' THEN '$.graph.originalGoal' WHEN 'planning_started' THEN '$.goal'
+                    ELSE '$.instruction' END) END
+             FROM events e
+             WHERE kind IN ('created','planning_started','steered','node_messaged','invalidated','conversation_edited')
+               AND instr(payload,'ambient-hooks')>0 AND instr(payload,'hook.json')>0
+               AND NOT EXISTS (SELECT 1 FROM deleted_runs WHERE run_id=e.run_id)",
+        ).map_err(|e| e.to_string())?;
+        let mut rows = query.query([]).map_err(|e| e.to_string())?;
+        let mut inputs = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            // A malformed row must not prevent unrelated Hooks from appearing.
+            if let (Ok(run), Ok(repo), Ok(text)) = (row.get(0), row.get(1), row.get(2)) {
+                inputs.push((run, repo, text));
+            }
+        }
+        Ok(inputs)
     }
 
     /// Check a sidebar's candidates against both indexes in one read snapshot.

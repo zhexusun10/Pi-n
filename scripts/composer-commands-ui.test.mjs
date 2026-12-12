@@ -1269,11 +1269,8 @@ test("inline composer model selector uses white rounded cards with a thinking-le
   }
 });
 
-test("ambienthook fills an editable localized template and starts Direct authoring", async () => {
-  for (const [locale, labels] of [
-    ["en-US", ["Trigger", "Work", "Target conversation"]],
-    ["zh-CN", ["触发条件", "执行内容", "目标对话"]],
-  ]) {
+test("ambienthook slash and toolbar submit identical localized instructions without exposing the guide", async () => {
+  for (const locale of ["en-US", "zh-CN"]) {
     const page = await browser.newPage({ locale });
     try {
       const prepared = [];
@@ -1304,17 +1301,34 @@ test("ambienthook fills an editable localized template and starts Direct authori
       });
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1`);
       const input = page.locator("textarea").first();
-      await input.fill(locale === "zh-CN" ? "/ambient hook" : "/ambienthook");
+      const alias = locale === "zh-CN" ? "/ambient hook" : "/ambienthook";
+      const dialog = page.getByRole("dialog");
+      const idea = dialog.getByRole("textbox").first();
+      const description = "When a test fails, record the cause.\nKeep @@TARGET@@ and $1. Mention /ambienthook.";
+      await input.fill(alias);
       await input.press("Tab");
-      await expect(input).toHaveValue(new RegExp(labels[1]));
-      const template = await input.inputValue();
-      const fields = template.split("\n").slice(-labels.length);
-      assert.deepEqual(fields.map(line => line.split(/ ?[（(]/)[0]), labels);
-      assert.match(fields[2], locale === "zh-CN" ? /复制对话ID/ : /Copy conversation ID/);
+      await expect(idea).toBeFocused();
+      await expect(idea).toHaveValue("");
+      assert.equal(prepared.length, 0);
+      await idea.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(input).toHaveValue(alias);
+      await input.fill(`${alias} ${description}`);
+      await input.press("Enter");
+      await expect(idea).toHaveValue(description);
+      assert.equal(prepared.length, 0);
+      assert.doesNotMatch(await dialog.innerText(), /PI_N_|hook\.json|connection\.json/);
+      await idea.press("Control+Enter");
+      await expect(dialog).toHaveCount(0);
+      await expect(input).toHaveValue("");
+      const submissions = async () => JSON.parse(await page.locator("output").textContent()).calls;
+      const template = (await submissions())[0].author;
+      assert.ok(template.startsWith(`Ambient Hook · ${description}\n\n---\n\n`));
+      assert.ok(!template.startsWith("/ambient") && !template.includes("@@QUESTIONS@@"));
       assert.ok(template.split("\n").some(line => line.endsWith(definitionPath)));
       assert.ok(template.split("\n").some(line => line.endsWith(statusPath)));
       assert.ok(template.split("\n").some(line => line.endsWith(scriptsDirectory)));
-      assert.ok(template.split("\n").some(line => line.endsWith(referenceDirectory)));
+      assert.ok(template.split("\n").some(line => line.includes(referenceDirectory) && line.includes("events.md")));
       assert.equal(prepared[0].language, locale === "zh-CN" ? "zh-CN" : "en");
       assert.equal(prepared[0].sourceRunId, "run-a");
       assert.equal(prepared[0].modelCatalog, true);
@@ -1330,14 +1344,19 @@ test("ambienthook fills an editable localized template and starts Direct authori
       assert.ok(template.includes('"listen":{"stdout":"scripts/watch.py"}'));
       assert.doesNotMatch(template, /prepare_ambient_hook|ambient_hook_draft|contextId|\/definition|注册接口|编辑令牌|editor token/i);
       assert.ok(template.includes('"target":"current"') && template.includes('defaultTarget'));
-      assert.match(template, locale === "zh-CN" ? /勿打开含令牌的 connection\.json/ : /Never open connection\.json/);
-      assert.match(template, locale === "zh-CN" ? /绝对路径原样交给文件工具/ : /absolute paths unchanged to file tools/);
-      assert.match(template, locale === "zh-CN" ? /不扫描数据根目录/ : /rather than scanning the data root/);
+      assert.match(template, locale === "zh-CN" ? /不要读取含令牌的 connection\.json/ : /Never open connection\.json/);
+      assert.match(template, locale === "zh-CN" ? /hook\.json 由你创建，Pi-n 读取定义后才会生成验收文件/ : /you create hook\.json, and Pi-n generates the status file only after reading it/);
+      assert.doesNotMatch(template, /report\.ready|最小例子/);
+      const headings = locale === "zh-CN" ? ["事件从哪里来", "收到事件后", "对话收到什么"]
+        : ["Where events come from", "When an event matches", "What the conversation receives"];
+      const sections = headings.map(title => template.indexOf(`\n${title}\n`));
+      assert.ok(sections[0] > 0 && sections[0] < sections[1] && sections[1] < sections[2]);
       for (const field of ["pi:conversation.turn.ended", "PI_N_LOCAL_DATA", "handler", "listen", "target",
         "{{inputs.a}}", '"inputs":{', '"target":{"mode":"direct"}', "PI_N_SOURCE_LOG_BYTES",
         "coding agent", "stdin", "stdout", "stderr"]) assert.ok(template.includes(field), field);
-      assert.match(template, locale === "zh-CN" ? /只发送最终提示词/ : /Only the final prompt is sent/);
-      assert.match(template, locale === "zh-CN" ? /stdout 留空就结束/ : /empty stdout to finish locally/);
+      assert.match(template, locale === "zh-CN" ? /只投递最终消息/ : /Only the final message is delivered/);
+      assert.match(template, locale === "zh-CN" ? /stdout 为空则沿用顶层 prompt，没设就结束/ : /empty stdout uses the top-level prompt if set, otherwise it finishes locally/);
+      assert.ok(template.includes('{"wake":false}'));
       assert.doesNotMatch(template, /\bactions\b|Additional requirements|其他需求/i);
       assert.match(template, /connection\.json/);
       assert.ok(template.split("\n").some(line => line.includes(dataRoot) && !line.includes("ambient-hook-port")));
@@ -1345,19 +1364,17 @@ test("ambienthook fills an editable localized template and starts Direct authori
       assert.doesNotMatch(template, /private\/[abc]|thinkingLevels/);
       assert.match(template, /run-a/);
       assert.equal(prepared.length, 1);
-      const prompt = template.split("\n").slice(1).filter(line => !line.includes("events.md")).join("\n")
-        + "\nFor the project at /work/other, when a test run fails, identify the cause. Include the failing test. Mention /ambienthook in the report.";
-      const draft = (locale === "zh-CN" ? "/ambient hook" : "/ambienthook") + "\n" + prompt;
-      assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls, []);
-      await input.fill(draft);
-      await input.press("Enter");
-      await expect(page.locator("output")).toContainText("Include the failing test.");
-      const { calls } = JSON.parse(await page.locator("output").textContent());
-      assert.equal(calls[0].author, prompt);
+      await page.locator(".ambient-hook-trigger").click();
+      await idea.fill(description);
+      await dialog.locator('button[type="submit"]').click();
+      await expect(dialog).toHaveCount(0);
+      const calls = await submissions();
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[1], calls[0]);
       assert.equal(calls[0].sourceRunId, "run-a");
       assert.match(calls[0].author, /defaultTarget (应为|is) current/);
       assert.doesNotMatch(calls[0].author, /\/private\/Billing|\/project/);
-      assert.equal(prepared.length, 1);
+      assert.equal(prepared.length, 2);
       assert.equal(prepared[0].repository, "/project");
       assert.equal("projects" in prepared[0], false);
     } finally { await page.close(); }
@@ -1381,8 +1398,10 @@ test("ambienthook completion preserves edits made while loading the project cont
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1`);
     const input = page.locator("textarea").first();
     await input.fill("/ambient hook");
-    const pending = page.waitForRequest("**/api/ambient_hook_draft");
     await input.press("Tab");
+    await page.getByRole("dialog").getByRole("textbox").fill("When CI fails, tell me.");
+    const pending = page.waitForRequest("**/api/ambient_hook_draft");
+    await page.getByRole("dialog").locator('button[type="submit"]').click();
     await pending;
     await input.fill("A different draft");
     const response = page.waitForResponse("**/api/ambient_hook_draft");

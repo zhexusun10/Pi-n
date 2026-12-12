@@ -457,6 +457,58 @@ fn ambient_hook_artifacts_list_only_the_writers_registered_files() {
 }
 
 #[test]
+fn ambient_hook_sidebar_includes_writers_without_granting_delivery_access() {
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let service = service(data.path());
+    let repo = project.path();
+    let list = |path: &std::path::Path| {
+        ambient_hooks::runs(&json!({"repository":path}), &service).unwrap()
+    };
+    let store = crate::store::Store::open(&data.path().join("events.sqlite")).unwrap();
+    let create = |id: &str, path: &std::path::Path, goal: &str| {
+        let mut state = Snapshot { run_id: id.into(), ..Default::default() };
+        store.append(&mut state, EventKind::Created {
+            graph: Graph {
+                original_goal: goal.into(),
+                nodes: vec![Node { id: "task".into(), task: goal.into() }],
+                edges: vec![],
+            },
+            config: serde_json::from_value(json!({"repository":path,"model":"test/model"})).unwrap(),
+            planning_id: None, planning: None,
+        }).unwrap();
+        state
+    };
+    let mut existing = create("earlier-direct", repo, "Investigate an issue");
+    let draft = ambient_hooks::draft(&json!({"repository":repo}), &service).unwrap();
+    let path = draft["definitionPath"].as_str().unwrap();
+    let guide = format!("hook.json：{path}\nState: PI_N_LOCAL_DATA");
+    create("ordinary", repo, &format!("Please explain {path}"));
+    create("foreign", other.path(), &guide);
+    assert_eq!(list(repo), json!([]));
+    // The writer can be a new Direct or an instruction in an existing one.
+    // A program-only definition has no static or dynamic delivery target.
+    let prompt = format!("Ambient Hook · update a log\n\n---\n\n{guide}");
+    create("new-direct", repo, &prompt);
+    for _ in 0..2 {
+        store.append(&mut existing, EventKind::NodeMessaged {
+            node:"task".into(), instruction: format!("hook.json: {path}\nPI_N_LOCAL_DATA"),
+            images: None, queued: true, request_id: None,
+        }).unwrap();
+    }
+    assert_eq!(list(repo), json!([{"runId":"earlier-direct","name":"Ambient Hook"},
+                                  {"runId":"new-direct","name":"Ambient Hook"}]));
+    assert_eq!(list(other.path()), json!([]));
+    let db = rusqlite::Connection::open(data.path().join("ambient-hooks.sqlite")).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM hook_runs", [], |r| r.get::<_,i64>(0)).unwrap(),0);
+    db.execute("INSERT INTO hook_runs VALUES (?1,'new-direct','CI')",
+        [crate::path_identity::path_key(repo)]).unwrap();
+    store.delete_run("earlier-direct").unwrap();
+    assert_eq!(list(repo),json!([{"runId":"new-direct","name":"CI"}]));
+}
+
+#[test]
 fn ambient_hook_draft_shows_only_the_selected_projects_existing_main_log() {
     let data = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();

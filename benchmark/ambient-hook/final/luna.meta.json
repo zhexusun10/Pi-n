@@ -1,0 +1,125 @@
+{
+  "profile": {
+    "model": "openai/gpt-6-luna",
+    "thinkingLevel": "max"
+  },
+  "binary": "e700799865665c884b530af7586a3bff9edb1a9022779b65ea42f4b36049b55a",
+  "directSeconds": 300,
+  "workers": 2,
+  "jobs": [
+    [
+      "example-life",
+      "rescue",
+      1
+    ],
+    [
+      "example",
+      "rescue",
+      1
+    ],
+    [
+      "example-life",
+      "pickup",
+      1
+    ],
+    [
+      "example",
+      "pickup",
+      1
+    ],
+    [
+      "example-life",
+      "packages",
+      1
+    ],
+    [
+      "example",
+      "packages",
+      1
+    ],
+    [
+      "example",
+      "handover",
+      1
+    ],
+    [
+      "example-life",
+      "handover",
+      1
+    ],
+    [
+      "example",
+      "reconcile",
+      1
+    ],
+    [
+      "example-life",
+      "reconcile",
+      1
+    ],
+    [
+      "example-life",
+      "duty",
+      1
+    ],
+    [
+      "example",
+      "duty",
+      1
+    ],
+    [
+      "example",
+      "board",
+      1
+    ],
+    [
+      "example-life",
+      "board",
+      1
+    ],
+    [
+      "example-life",
+      "rollback",
+      1
+    ],
+    [
+      "example",
+      "rollback",
+      1
+    ]
+  ],
+  "inputs": {
+    "benchmark/ambient-hook/sidecar.py": "5e335f23c8a46028908cf0a6405f24c5f6787d79df4c80c41b9b58704f768e35",
+    "benchmark/ambient-hook/run.py": "4aff4159c9bedfeebe8c1bb8eb957f5239e6d5a672842427b0a65c481ecf84af",
+    "benchmark/ambient-hook/cases.py": "61ae519ab8358a22d422cee04d65ee6c75d5eb37526d45f0e6be99d4dd7948f3",
+    "benchmark/ambient-hook/observe.py": "6c044f622b8008bc66dca172b24e5141f42b110a51ae53e2e7f93ccf9c91b7c5",
+    "benchmark/ambient-hook/program.py": "f0a77915832810b4783524bc375d982bc5245359fbecc235d447368bfa8dc3d5",
+    "benchmark/ambient-hook/render.mjs": "67dbb6b8c7163f4f45c003aee192d93280e2da462632e76576971e4edd8ef7f9",
+    "src/services/ambientHook.ts": "3e46f14c58ce043448864dc444a0f0a3d8f46b7869173b9852ea6957a4c3ea8e",
+    "src/services/ambientHookMessage.ts": "59bd970540cf51c380f821c83ca40f07166d401a158e98344d50c9fbda902272",
+    "benchmark/ambient-hook/sol/lab.py": "e8d7d26d9b5926472629a2bb5d604deafb26aae0d36dc62cf5a95188263bc90f",
+    "benchmark/ambient-hook/lifecycle/experiment.py": "20e54ff6e17632cb5c9f82c62c2f209471b9776beff6622f4577e2428115d071",
+    "benchmark/ambient-hook/lifecycle/scenarios.py": "4a7eb6bffb33c2e7350ca925ec29750bf0ce1daef7148d0cf2bd71e8fee6a8a1",
+    "benchmark/ambient-hook/lifecycle/PROTOCOL.md": "7f93ff9dbd9fd8d7e9efe43d739e8844e163655e5ee4b3167570b6436ee6c8e4",
+    "benchmark/ambient-hook/flow/render.mjs": "d9fc1bb432d20966397793461802cca6f32d99179ddf666a9063e4876d069bab",
+    "benchmark/ambient-hook/flow/flow.zh.txt": "e9a088f7ef303c1fe0d3844cc80be8e8543841d5c2174ca5191f58d60493f55e",
+    "benchmark/ambient-hook/contract/measure.py": "c2ca86eb6231c7d5c8daffc3db45cf3e93dd207c4426ebf2ad14b88b474caa9e",
+    "benchmark/ambient-hook/contract/profiles.py": "77cc2e2e53ff1130fbd9564d0ad44185d153c75ebc38525ac2501caf0454b05b",
+    "benchmark/ambient-hook/contract/workflows.py": "b0130bec4ee1362041cb3c920ae3113730324b6324bfc6b6033eb1f7f2da7b4b",
+    "benchmark/ambient-hook/contract/effort.js": "90fdb5c044851f1a3dd02045f63451c85aca11d7ae867e207696212798191d1f",
+    "benchmark/ambient-hook/sol/api_profile.py": "3e3586a6291ebb883c07c5b06d4998d525b9a5c01cf67c7372360ffb3b3bcd10",
+    "benchmark/ambient-hook/sol/readme.py": "0cf70dda9d9a1c1db329511c412080608d4b2a3590ba8f15a5711fec9ac51826",
+    "benchmark/ambient-hook/sol/readme_cases.py": "22556f240f0a4d68debe9f03a14e20027ad8921ab99ac1803ce06bb5e193bd1e",
+    "benchmark/ambient-hook/ablation300/factors.py": "41a21c622b67c570fc0e19c3679911c01dd3143479ae29892583d2224bfd7921",
+    "benchmark/ambient-hook/ablation300/trials.py": "188b348a750def5124bd5eec9822e2ee16804079d6c2770778bba4a0df46082c",
+    "benchmark/ambient-hook/ablation300/score.py": "a0abaec4783fa5677ca21e4fbba56d1fd9660f3feaa2cadc4e3990af6d6e3c27",
+    "benchmark/ambient-hook/final/final_run.py": "744fe1ff1cc91978c796b7791deb82f323e642c30ee2cd7a15bfaafb5372df46",
+    "benchmark/ambient-hook/final/listeners.py": "b54944161029b168d2e6f3767f3244c38eee4ec2df61e3a4b078e63fe80d73bd",
+    "benchmark/ambient-hook/final/render.mjs": "51861b8a7922d6142901e6b03ed8e2abef46717031d11c5459421ca6451142de",
+    "benchmark/ambient-hook/final/PROTOCOL.md": "85606692ca5a2b6ebc80f5f4c779cb8ac94fd2077211808a90eea6986a4da75a"
+  },
+  "candidates": {
+    "example": "77056d4f1c27c0b486acf03b0c8dac517f673eb3503ae4f087896624f9aff7f4",
+    "example-life": "d8fc68590579667851fbdeff2ce3ffe2baa940dba708c7c86b3d376503ca78b1"
+  }
+}

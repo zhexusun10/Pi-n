@@ -30,6 +30,7 @@ export type WorkNode = Node<{
   hint: string;
   reviewer: boolean;
   execution?: Pick<Execution, "id" | "startedAt" | "completedAt" | "status">;
+  priorDurationSeconds?: number;
   feedbackExhaustion?: FeedbackExhaustion;
   selected: boolean;
   worktree: string;
@@ -42,7 +43,6 @@ export type WorkNode = Node<{
 }, "work">;
 
 export const TaskNode = React.memo(({ id, data }: NodeProps<WorkNode>) => {
-  const execution = data.execution;
   return (
     <div
       data-node-id={data.kind === "merger" ? undefined : data.id}
@@ -54,7 +54,9 @@ export const TaskNode = React.memo(({ id, data }: NodeProps<WorkNode>) => {
         className={`react-flow__handle ${data.hasTop ? "connected" : ""}`} />
       <div className="node-heading">
         <strong>{data.id}</strong>
-        <span className="node-duration" title={t("耗时")}><ExecutionTimeTookText execution={execution} /></span>
+        <span className="node-duration" title={t("耗时")}>
+          <ExecutionTimeTookText execution={data.execution} priorDurationSeconds={data.priorDurationSeconds} />
+        </span>
       </div>
       <p>{data.task}</p>
       <div className="node-footer">

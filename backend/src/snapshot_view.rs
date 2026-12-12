@@ -454,6 +454,7 @@ pub(crate) fn checkpoint_projection(state: &Snapshot) -> Value {
     json!({
         "formatVersion": 1,
         "privateBatch": state.private_batch,
+        "privatePipeline": state.private_pipeline,
         "isolatedWorkspaces": state.isolated_workspaces,
         "batchHandoff": state.batch_handoff,
         "runId": state.run_id, "title": state.title, "planType": state.plan_type,

@@ -10,6 +10,7 @@ pub(super) struct Request<'a> {
     pub target: DispatchTarget,
     pub repository: &'a Path,
     pub parents: Vec<String>,
+    pub pipelined: bool,
     pub feedback_undelivered: bool,
     pub source_direct: bool,
     pub materialize_source: bool,
@@ -132,6 +133,8 @@ impl Runtime {
             },
             run_id: self.state.run_id.clone(),
             parent_heads,
+            require_parent_heads: request.target == DispatchTarget::Private
+                && self.has_private_input(&request.parents),
             config,
             task: input.task,
             images: input.images,

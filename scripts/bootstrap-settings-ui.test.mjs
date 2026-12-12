@@ -151,7 +151,7 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
     await row.waitFor();
     assert.match(await row.innerText(), /Global Pi → Project/);
     assert.match(await row.innerText(), /Disabled/);
-    const bash = page.getByRole("checkbox", { name: /Limit Bash output to 20 KiB/ });
+    const bash = page.getByRole("checkbox", { name: /^Limit Bash output\b/ });
     assert.ok(await bash.isChecked());
     await bash.uncheck();
     await until(() => !compact && bash.isEnabled());

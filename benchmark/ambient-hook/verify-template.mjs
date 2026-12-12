@@ -7,6 +7,9 @@ const files = ['reference.zh.txt', 'workflow.zh.txt', 'refined.zh.txt', 'checked
   'program.zh.txt', 'practical.zh.txt', 'shipping.zh.txt', 'explicit.zh.txt'];
 const texts = await Promise.all(files.map(file => readFile(new URL(file, import.meta.url), 'utf8')));
 assert.equal(new Set(texts).size, files.length);
+// S2 is an archived comparator, no longer the live guide.
+const s2 = await readFile(new URL('contract/s2.zh.txt', import.meta.url), 'utf8');
+assert.equal(s2.replace('@@POSITION@@', '文末').replace('@@QUESTIONS@@', ''), texts[files.indexOf('explicit.zh.txt')]);
 const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, watch: null } });
 try {
   const { ambientHookTemplate } = await server.ssrLoadModule('/src/services/ambientHook.ts');
@@ -31,8 +34,10 @@ try {
       const body = ambientHookTemplate({ ...destination, ...selected }, request, language);
       for (const path of [destination.definitionPath, destination.scriptsDirectory, destination.localData, destination.statusPath,
         destination.referenceDirectory]) {
-        assert.ok(body.split('\n').some(line => line.endsWith(path)), path);
+        assert.ok(body.includes(path), path);
       }
+      assert.doesNotMatch(body, /report\.ready|@@POSITION@@|@@QUESTIONS@@/);
+      assert.match(body, language === 'zh-CN' ? /新草稿，hook\.json 由你创建/ : /new draft: you create hook\.json/);
       assert.ok(body.startsWith('/ambient hook\n') && body.endsWith(`\n\n${request}`));
       assert.ok(body.includes(currentRunId || 'PI_N_ACTIVE_RUN_ID'));
       assert.doesNotMatch(body, /models\.jsonl|test\.jsonl|PI_N_HOOK_TOKEN|Authorization:/);
@@ -50,7 +55,6 @@ try {
           assert.ok(candidate.startsWith(texts[index].split(/\r?\n/)[0]));
           assert.equal(candidate.includes(destination.statusPath), index >= 2);
           assert.equal(candidate.includes('defaultTarget'), index >= 3);
-          if (file === 'explicit.zh.txt') assert.equal(`/ambient hook\n${candidate}`, body);
         }
       }
     }

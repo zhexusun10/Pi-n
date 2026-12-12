@@ -3,6 +3,7 @@ import { createUuid } from "../lib/uuid";
 import { unregisterImageBlobUrl } from "./originalImagePreview";
 import { runStorageKey } from "./appStorage";
 import { loadDraftTexts, updateDraftTexts } from "./draftStorage";
+import { ambientHookSummary, HOOK_MESSAGE_PREFIX } from "./ambientHookMessage";
 
 export interface RecalledMessage { text: string; images?: ImageAttachment[] }
 export type QueuedMessageAction = "send" | "withdraw";
@@ -207,7 +208,12 @@ export class ComposerDrafts {
       this.requests.delete(scope);
       const current = this.recall(key);
       if (action === "send" || !messages.length) { this.update(key, done); return; }
-      const text = messages.map(message => message.text).filter(Boolean).join("\n\n");
+      const text = messages.map(message => {
+        // Reopen an unconsumed Hook request as natural language, not a raw
+        // prompt with paths and a stale destination binding.
+        const summary = ambientHookSummary(message.text);
+        return summary === message.text ? summary : `/ambienthook ${summary.slice(HOOK_MESSAGE_PREFIX.length)}`;
+      }).filter(Boolean).join("\n\n");
       this.set(key, [this.get(key) ?? "", text].filter(Boolean).join("\n\n"));
       this.update(key, { ...done, revision: current.revision + 1,
         images: [...current.images, ...messages.flatMap(message => message.images ?? [])] });

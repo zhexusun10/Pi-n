@@ -238,7 +238,7 @@ fn private_topology_batch_refills_slots_and_delivers_all_peers_together_across_r
         for job in &mut first {
             prepare_private(&mut runtime, job);
         }
-        for job in &first[..3] {
+        for job in &first[..2] {
             finish_private(
                 &mut runtime,
                 job,
@@ -248,6 +248,7 @@ fn private_topology_batch_refills_slots_and_delivers_all_peers_together_across_r
         }
         let baseline = runtime.latest_source_head().to_owned();
         if restart {
+            finish_private(&mut runtime, &first[2], "c.txt", "done");
             finish_private(&mut runtime, &first[3], "d.txt", "done");
             let root = runtime.root.clone();
             drop(runtime);
@@ -290,8 +291,8 @@ fn private_topology_batch_refills_slots_and_delivers_all_peers_together_across_r
             );
         }
         if !restart {
-            assert!(runtime.jobs().unwrap().is_empty());
             assert!(runtime.state.publication.is_none());
+            finish_private(&mut runtime, &first[2], "c.txt", "done");
             finish_private(&mut runtime, &first[3], "d.txt", "done");
         }
         assert!(runtime.jobs().unwrap().is_empty());
@@ -608,7 +609,7 @@ fn resolved_rejects_missing_or_rewritten_preparation_evidence() {
 
 #[cfg(feature = "fixture")]
 #[test]
-fn active_private_batches_do_not_validate_source_before_the_drain_barrier() {
+fn private_pipeline_defers_invalid_source_until_active_writers_drain() {
     let (_temp, source, mut runtime) = adaptive(
         false,
         graph(&["a", "b", "c", "d", "child"], &[("a", "child")]),
@@ -629,15 +630,63 @@ fn active_private_batches_do_not_validate_source_before_the_drain_barrier() {
 
 #[cfg(feature = "fixture")]
 #[test]
-fn private_writers_drain_before_delivering_to_ready_descendants() {
+fn private_pipeline_keeps_unpublished_input_required_on_preparation_retry() {
+    let mut plan = graph(
+        &["fast", "b", "c", "d", "child", "review"],
+        &[("fast", "child"), ("fast", "review")],
+    );
+    plan.edges.push(Edge {
+        from: "review".into(),
+        to: "fast".into(),
+        feedback: true,
+    });
+    let (_temp, source, mut runtime) = adaptive(false, plan, true, 0);
+    let mut roots = runtime.jobs().unwrap();
+    prepare_private(&mut runtime, &mut roots[0]);
+    finish_private(&mut runtime, &roots[0], "fast.txt", "done");
+    let mut next = runtime.jobs().unwrap();
+    assert_eq!(next.len(), 1, "feedback must wait for its target's delivery");
+    let mut child = next.remove(0);
+    assert_eq!(child.execution.node, "child");
+    assert_eq!(runtime.state.nodes["review"].status, "waiting");
+    // Simulate a missing shadow commit without damaging the real parent.
+    child.parent_heads[0] = "f".repeat(40);
+    let error = perform(
+        &child,
+        &runtime.root,
+        &[],
+        |_| {},
+        |_| Err("unexpected fallback to source".into()),
+    )
+    .unwrap_err();
+    assert!(error.contains("Cannot compose Graph workspace"), "{error}");
+    runtime.finish(&child.execution, Err(error)).unwrap();
+    runtime.resume_node("child").unwrap();
+    let mut retry = runtime.jobs().unwrap().remove(0);
+    assert!(retry.require_parent_heads);
+    assert_eq!(retry.execution.worktree, child.execution.worktree);
+    prepare_private(&mut runtime, &mut retry);
+    assert!(Path::new(&retry.execution.worktree).join("fast.txt").is_file());
+    assert!(!source.join("fast.txt").exists());
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_pipeline_forks_ready_children_and_joins_before_unrelated_writer_drains() {
     let (_temp, source, mut runtime) = adaptive(
         false,
         graph(
-            &["fast", "slow", "other", "fourth", "child"],
-            &[("fast", "child")],
+            &["fast", "slow", "other", "fourth", "left", "right", "later", "join"],
+            &[
+                ("fast", "left"),
+                ("fast", "right"),
+                ("slow", "later"),
+                ("left", "join"),
+                ("right", "join"),
+            ],
         ),
         true,
-        0,
+        5,
     );
     let mut first = runtime.jobs().unwrap();
     assert_eq!(first.len(), 4);
@@ -645,10 +694,41 @@ fn private_writers_drain_before_delivering_to_ready_descendants() {
         prepare_private(&mut runtime, job);
     }
     finish_private(&mut runtime, &first[0], "fast.txt", "done");
+    let head = runtime.state.nodes["fast"].head.clone().unwrap();
+    let baseline = runtime.latest_source_head().to_owned();
+    fs::write(source.join("external.txt"), "not in the batch").unwrap();
+    let mut children = runtime.jobs().unwrap();
+    assert_eq!(children.len(), 2);
+    assert_ne!(children[0].execution.worktree, children[1].execution.worktree);
     assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.private_batch.len(), 6);
+    assert!(!runtime.state.private_batch.iter().any(|n| n == "later"));
+    for child in &mut children {
+        assert_eq!(child.parent_heads, [head.clone()]);
+        assert!(child.require_parent_heads && !child.source_direct && !child.materialize_source);
+        assert_eq!(child.expected_source_head, baseline);
+        assert_ne!(child.execution.worktree, first[0].execution.worktree);
+        prepare_private(&mut runtime, child);
+        let path = Path::new(&child.execution.worktree);
+        assert!(path.join("fast.txt").is_file());
+        assert!(!path.join("external.txt").exists() && !path.join("left.txt").exists());
+        finish_private(&mut runtime, child, &format!("{}.txt", child.execution.node), "done");
+        if child.execution.node == "left" {
+            assert!(runtime.jobs().unwrap().is_empty(), "join still needs right");
+        }
+    }
+    let mut join = runtime.jobs().unwrap().remove(0);
+    assert_eq!(join.execution.node, "join");
+    assert_eq!(join.parent_heads.len(), 2);
+    prepare_private(&mut runtime, &mut join);
+    for file in ["fast.txt", "left.txt", "right.txt"] {
+        assert!(Path::new(&join.execution.worktree).join(file).is_file());
+    }
+    finish_private(&mut runtime, &join, "join.txt", "done");
+    assert_eq!(runtime.state.nodes["fast"].head.as_ref(), Some(&head));
     assert_eq!(runtime.state.phase, "running");
     assert!(runtime.state.batch_handoff.is_none());
-    assert!(!source.join("fast.txt").exists());
+    assert!(!source.join("fast.txt").exists() && !source.join("join.txt").exists());
     for job in &first[1..] {
         finish_private(
             &mut runtime,
@@ -661,9 +741,11 @@ fn private_writers_drain_before_delivering_to_ready_descendants() {
     assert_eq!(runtime.state.phase, "publishing");
     deliver_batch(&mut runtime);
     let child = runtime.jobs().unwrap().remove(0);
-    assert_eq!(child.execution.node, "child");
+    assert_eq!(child.execution.node, "later");
     assert!(child.source_direct);
-    assert!(source.join("fast.txt").is_file());
+    for file in ["fast.txt", "left.txt", "right.txt", "join.txt", "slow.txt", "external.txt"] {
+        assert!(source.join(file).is_file(), "missing {file} after delivery");
+    }
 }
 
 #[cfg(feature = "fixture")]

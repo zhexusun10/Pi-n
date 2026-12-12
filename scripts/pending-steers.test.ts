@@ -102,6 +102,17 @@ test("withdrawal preserves consumed attachment cursors and unrelated node handof
   assert.equal(projected[1].occurrence, 2);
 });
 
+test("withdrawing an Ambient Hook restores the request without its authoring guide", async () => {
+  const drafts = new ComposerDrafts();
+  const description = "Watch CI\n\n---\n\nOnly failures.\nTarget conversation: Script only";
+  const guide = "hook.json: /data/ambient-hooks/owner/id/hook.json\nPI_N_LOCAL_DATA";
+  await drafts.withdraw("task", async () => [{ text: `Ambient Hook · ${description}\n\n---\n\n${guide}` }]);
+  assert.equal(drafts.get("task"), `/ambienthook ${description}`);
+  const ordinary = "Ambient Hook · documentation\n\n---\n\nNot an authoring prompt";
+  await drafts.withdraw("other", async () => [{ text: ordinary }]);
+  assert.equal(drafts.get("other"), ordinary);
+});
+
 test("recall completion belongs to the shared draft, not the original mounted composer", async () => {
   const drafts = new ComposerDrafts();
   drafts.set("first", "original");

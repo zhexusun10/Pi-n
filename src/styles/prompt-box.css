@@ -245,8 +245,9 @@
 }
 
 .prompt-box-icon-btn {
-  width: 32px;
-  height: 32px;
+  --prompt-icon-btn-size: 32px;
+  width: var(--prompt-icon-btn-size);
+  height: var(--prompt-icon-btn-size);
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -264,8 +265,7 @@
 }
 
 .prompt-box-container.compact .prompt-box-icon-btn {
-  width: 26px;
-  height: 26px;
+  --prompt-icon-btn-size: 26px;
 }
 
 .prompt-box-icon-btn:hover:not(:disabled) {
@@ -274,6 +274,28 @@
   /* The global hover filter re-rasterizes these round targets and nudges their
      icons; the painted surface already gives the pointer feedback. */
   filter: none;
+}
+
+/* The session dot appears before the lazy terminal dock loads. */
+.prompt-box-terminal-btn {
+  position: relative;
+}
+
+.prompt-box-terminal-btn.is-active {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.prompt-box-terminal-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--status-success);
+  box-shadow: 0 0 0 1.5px var(--bg-canvas);
+  pointer-events: none;
 }
 
 /* Attachment preview clips while its height animates in/out. */

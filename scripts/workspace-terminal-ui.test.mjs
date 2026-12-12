@@ -362,6 +362,32 @@ const readTerminalLines = (page) =>
     return Array.from(document.querySelectorAll(".xterm-rows > div"), (el) => el.textContent ?? "");
   });
 
+test("browser terminal icon stays centered while the dock loads on first click", async () => {
+  const { context, page } = await setupDesktopPage({ tauriMode: false });
+  const dock = Promise.withResolvers();
+  try {
+    await page.route("**/WorkspaceTerminalHost.tsx*", async route => {
+      await dock.promise;
+      await route.continue();
+    });
+    const toggle = page.getByTestId("composer-terminal-toggle");
+    const iconOffset = () => toggle.evaluate(button => {
+      const icon = button.querySelector("svg").getBoundingClientRect();
+      return icon.x - button.getBoundingClientRect().x;
+    });
+    const before = await iconOffset();
+    await toggle.click();
+    await toggle.locator(".prompt-box-terminal-dot").waitFor({ state: "attached" });
+    assert.equal(await iconOffset(), before);
+    dock.resolve();
+    await waitForTerminalText(page, "welcome:");
+    assert.equal(await iconOffset(), before);
+  } finally {
+    dock.resolve();
+    await context.close();
+  }
+});
+
 test("browser terminal uses HTTP for creation, output, input, resize and close", async () => {
   const { context, page, pageErrors, webCalls } = await setupDesktopPage({ tauriMode: false });
   try {

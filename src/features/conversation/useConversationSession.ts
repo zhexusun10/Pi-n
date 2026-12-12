@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useConversationTranscriptCache } from "../../hooks/useConversationTranscriptCache";
 import { steerRollbackKey } from "../../lib/pendingSteers";
 import { resetPresentedCardIds } from "../../services/cardAnimations";
+import { ambientHookSummary } from "../../services/ambientHookMessage";
 import { ComposerDrafts, RunComposerDrafts } from "../../services/composerDrafts";
 import { clearLandingDraft, landingDraftKey, loadLandingDraft, saveLandingDraft, takeLandingDraft } from "../../services/landingDraft";
 import { initialPlannerStream } from "../../services/plannerStream";
@@ -108,7 +109,7 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
     // 剥离可能存在的 [@node] 格式前缀与附件块以便用户编辑纯指令
     const parsed = parseMessageAttachmentsAndText(msg.text, msg.files, msg.images);
     const cleanText = parsed.cleanText.replace(/^\[@[^\]]+\]\s*/, "");
-    setEditPrefillText(cleanText);
+    setEditPrefillText(ambientHookSummary(cleanText));
   }, []);
 
   const handleCancelEditMessage = useCallback(() => {

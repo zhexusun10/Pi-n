@@ -476,28 +476,6 @@
   color: var(--status-danger);
 }
 
-/* Composer toolbar button (placed directly to the right of Paperclip) */
-.prompt-box-terminal-btn {
-  position: relative;
-}
-
-.prompt-box-terminal-btn.is-active {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
-
-.prompt-box-terminal-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--status-success);
-  box-shadow: 0 0 0 1.5px var(--bg-canvas);
-  pointer-events: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .main .workbench,
   .main .landing-screen,

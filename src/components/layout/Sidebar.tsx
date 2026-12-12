@@ -1,4 +1,5 @@
 import { formatManagedAttachmentDisplayLabel } from "../../utils/attachmentPath";
+import { ambientHookSummary } from "../../services/ambientHookMessage";
 import { t } from "../../i18n";
 import React, { useState } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
@@ -1002,7 +1003,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const labelText = runLabels[id];
     const isResolvingLabel = labelText === undefined;
     if (labelText) {
-      displayLabel = formatManagedAttachmentDisplayLabel(labelText);
+      displayLabel = formatManagedAttachmentDisplayLabel(ambientHookSummary(labelText, true));
     }
     return (
       <RunItem
@@ -1148,7 +1149,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </div>
 
       <SidebarSectionHeader
-        title={t("项目")}
+        title="Workspace"
         className="projects-label"
         railCollapsed={isCollapsed}
         folded={projectsCollapsed}
@@ -1210,7 +1211,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       {selection && !isCollapsed && !runsCollapsed ? <RunSelectionBar ids={selectedIds} total={selectableIds.length}
         onToggleAll={() => setSelection(new Set(selectedIds.length === selectableIds.length ? [] : selectableIds))}
         onDelete={onDeleteRuns} onCancel={() => setSelection(null)} /> : <SidebarSectionHeader
-        title={t("对话")}
+        title="Conversation"
         className="runs-label"
         railCollapsed={isCollapsed}
         folded={runsCollapsed}
@@ -1311,10 +1312,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           type="button"
           className="sidebar-bottom-btn"
           onClick={onOpenSettings}
-          aria-label={t("设置")}
+          aria-label="Settings"
         >
           <Settings2 size={18} />
-          <span>{t("设置")}</span>
+          <span>Settings</span>
           {hasUpdateAvailable && (
             <i className="sidebar-update-dot" aria-hidden="true" title={t("发现新版本")} />
           )}
@@ -1390,7 +1391,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         <ContextMenu
           anchor={runContextMenu}
           label={runLabels[runContextMenu.runId]
-            ? formatManagedAttachmentDisplayLabel(runLabels[runContextMenu.runId])
+            ? formatManagedAttachmentDisplayLabel(ambientHookSummary(runLabels[runContextMenu.runId], true))
             : `Graph ${runContextMenu.runId.slice(0, 8)}`}
           onClose={() => setRunContextMenu(null)}
         >

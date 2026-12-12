@@ -3,6 +3,55 @@
 use super::*;
 use crate::{native::host_path, path_safety::real_child_path, workspace_symlinks::is_link};
 
+pub(super) fn include_authors(
+    reader: &crate::store::Store,
+    db: &Connection,
+    root: &Path,
+    project: &str,
+    runs: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let mut registered = db
+        .prepare("SELECT 1 FROM hooks JOIN file_hooks USING(id) WHERE project=?1 AND id=?2")
+        .map_err(|e| e.to_string())?;
+    for (run, repo, prompt) in reader.hook_author_inputs()? {
+        if runs.contains_key(&run) {
+            continue;
+        }
+        // The request may itself quote a different Hook. Only inspect the
+        // generated guide, including older slash drafts with no summary.
+        let guide = prompt
+            .rsplit_once("\n\n---\n\n")
+            .map_or(prompt.as_str(), |(_, tail)| tail);
+        if !guide.contains("PI_N_LOCAL_DATA") {
+            continue;
+        }
+        let Some(path) = guide.lines().find_map(|line| {
+            line.strip_prefix("hook.json：")
+                .or_else(|| line.strip_prefix("hook.json: "))
+        }) else {
+            continue;
+        };
+        let path = Path::new(path.trim());
+        let Some(id) = path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+        else {
+            continue;
+        };
+        if !registered
+            .exists(params![project, id])
+            .map_err(|e| e.to_string())?
+            || path != host_path(&hook_directory(root, project, id)?.join("hook.json"))
+            || crate::path_identity::path_key(Path::new(&repo)) != project
+        {
+            continue;
+        }
+        runs.insert(run, "Ambient Hook".into());
+    }
+    Ok(())
+}
+
 pub(in crate::server) fn list(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
     let repository: String = argument(body, "repository")?;
     let ids: Vec<String> = argument(body, "hookIds")?;

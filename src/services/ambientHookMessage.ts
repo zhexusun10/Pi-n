@@ -1,5 +1,5 @@
-// Keep the request readable in chat while retaining the full instructions for copy,
-// edit and replay. Slash drafts have no summary, but share the same definition line.
+// The guide stays in the original instruction for replay and artifact lookup.
+// Display, copy and editing use only the request above the generated separator.
 export const HOOK_MESSAGE_PREFIX = "Ambient Hook · ";
 export const HOOK_GUIDE_SEPARATOR = "\n\n---\n\n";
 
@@ -11,8 +11,11 @@ export function authoredHookId(text: string) {
   return guide.match(/^hook\.json[:：].*[/\\]ambient-hooks[/\\][^/\\\r\n]+[/\\]([\w-]{1,64})[/\\]hook\.json[ \t]*$/m)?.[1];
 }
 
-export function ambientHookSummaryEnd(text: string) {
-  if (!text.startsWith(HOOK_MESSAGE_PREFIX) || !authoredHookId(text)) return;
+export function ambientHookSummary(text: string, truncatedTitle = false) {
+  if (!text.startsWith(HOOK_MESSAGE_PREFIX)) return text;
   const end = text.lastIndexOf(HOOK_GUIDE_SEPARATOR);
-  if (end > 0) return end;
+  // A bounded sidebar title may stop before the definition path. Only full
+  // messages used for replay and editing require the actual Hook identifier.
+  if (end < 0 || (!truncatedTitle && !authoredHookId(text))) return text;
+  return text.slice(0, end);
 }

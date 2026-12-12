@@ -17,7 +17,7 @@ export function ExtensionItem({ extension, disabled, onToggle, statusNote, error
     'npm:pi-continuity': t('自动从流式中断、网络波动或额度限制中无缝恢复，让长任务稳定跑完。'),
     'npm:pi-simple-timeout': t('为 Bash 命令设置默认超时（180 秒），避免任务卡死。'),
     'npm:pi-better-web-search': t('搜索网页并抓取链接内容。'),
-    [FAST_ID]: t('用 /fast 或 /ultra 加速模型响应。'),
+    [FAST_ID]: t('用 /fast 或 /ultra 加速openai/codex模型的响应。'),
   };
   const description = extension.bundled
     ? `${extension.source}${bundledDescriptions[extension.id] ? ` · ${bundledDescriptions[extension.id]}` : ''}`
