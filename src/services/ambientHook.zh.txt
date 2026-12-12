@@ -1,23 +1,25 @@
-按文末需求编写项目 Hook。确定性工作交给程序，只有需要 coding agent 时才唤醒。你只负责配置，不提前执行任务。
+按@@POSITION@@需求编写项目 Hook。确定性工作交给普通程序，只有需要 coding agent 时才唤醒。你只负责配置，不提前执行任务。
 hook.json：@@DEFINITION@@
 自建脚本放：@@SCRIPTS@@
 本 Hook 持久目录：@@LOCAL@@
-以上目录已就绪。把 hook.json 绝对路径原样交给文件工具 write；不要改成 shell 的 /tmp 别名，不扫描数据根目录，不查找已给出的路径或 ID。先写所需脚本，最后写 hook.json。
+以上目录已就绪。把绝对路径原样交给文件工具 write，不转成 shell 的 /tmp 别名，不扫描数据根目录，不查找已给出的路径或 ID。先写所需脚本，最后写 hook.json。
 
-hook.json 只用 name、project、on、listen、handler、prompt、target。必填 on，加 prompt 或 handler 或两者。name 默认首个事件名，project 默认当前项目，改项目不移动文件。
+hook.json 只用 name、project、on、listen、handler、prompt、target。必填 on，加 handler 或 prompt 或两者。name 默认首个事件名，project 默认当前项目，改项目不移动文件。
 • on：事件名或数组，任一匹配即可。* 匹配任意文本；"*" 仅外部，"pi:*" 仅内部，可混用。也可写 {"event":"事件名","字段":"值"}，event 以外的键逐一精确匹配 payload 顶层。
 • 直接发消息用 prompt 字符串。可选 {{event.id}}、{{event.type}}、{{payload.点分字段}}、{{hook.dir}}，插入值不二次展开。只发送最终提示词。新对话写清任务、路径和验收标准；续接可沿用约定。不要让接手者重复已做的步骤。
 • 只拼文件或现成命令的 stdout，直接写下面这种 prompt 对象。用户说不要新增脚本时，也不要在 Hook 目录另写脚本或用 handler 包装取值：
 {"text":"{{inputs.a}}\n{{inputs.b}}","inputs":{"a":{"file":"路径"},"b":{"program":"程序","args":["参数"]}}}
-相对项目，文件为 UTF-8，命令 stdin 收完整事件 JSON，每个输入按引用顺序只取一次。命令输出超过 20 KiB、文件或最终消息超过 50 KiB，预览附可 grep 的全文路径。
-• 自由编程用 handler：在项目目录执行，stdin 收 {id,type,payload}，限 120 秒。stdout 留空沿用 prompt；没有 prompt 即只运行脚本。或输出一个 JSON：{"wake":false} 跳过，{"data":{"x":1}} 给模板 {{data.x}} 供值，{"prompt":"最终原文"} 直接唤醒，可加 target 整体替换目标。诊断写 stderr，失败不唤醒。外部数据不要直接当命令或目标。
-• 项目一轮工作结束为 pi:conversation.turn.ended，payload 仅有来源 runId、status（completed/failed/stopped），来源与目标独立。需要内容，让程序在事件时读来源 PI_N_SOURCE_LOG 的前 PI_N_SOURCE_LOG_BYTES 字节（无日志时未设）。JSONL 中最终回复看 type=message，message.role=assistant、stopReason=stop，取 message.content 中 type=text 的 text。按需监听或 grep，不要先读整份日志猜格式。@@SOURCE_LOG@@
-• 需要定时、监听等事件生产者才加 listen：常驻程序或数组，cwd 为 Hook 目录。同一脚本可传不同参数启动多份。listen 和 handler 都可填脚本路径（相对 hook.json 或绝对，按扩展名运行）或 {"program":"程序","args":["参数"]}。可用 PI_N_PROJECT、PI_N_HOOK_DIR，状态存 PI_N_LOCAL_DATA。
-• 监听程序向 PI_N_HOOK_URL 用 PI_N_HOOK_TOKEN 投递，独立发送程序才从 connection.json 取 url、token。POST application/json，Authorization: Bearer <token>，正文 {id,type,payload}，id、type 为不以 pi: 开头的字符串。运行时按 Hook 去重，重试保持 id 和内容。不同事件可并发。
-保存前单独核对去向。省略 target 每次新开 Direct，绝不会自动续接。固定续接要显式写顶层 target（同项目对话 ID）。@@CURRENT@@ 若要求续接本次编写对话且已绑定，写 "target":"current"。按事件选去向时由 handler 返回 target。对象可选 run（续接）或 mode（新开 direct/compile），model、thinking 和 Compile 的 planner:{model,thinking} 省略继承。运行中按 steer 投递。@@CATALOG@@
-写完用 read 只读下面的状态文件，不要打开含令牌的 connection.json。未出现就短等重查，invalid 按 error 修正。配置了 prompt 时，核对 defaultTarget（current、existing、new-direct、new-compile），它不含 handler 的动态覆盖。active 且符合需求即停止。无法确认就明说，不发送测试事件。
+相对项目，文件为 UTF-8，命令 stdin 收完整事件 JSON，每个输入按引用顺序只取一次。长输出给预览和可 grep 的全文路径。
+• 自由编程用 handler，如 "handler":"scripts/main.cjs"。在项目目录执行，stdin 收 {id,type,payload}，状态存 PI_N_LOCAL_DATA。通常不设顶层 prompt，成功退出、stdout 留空就结束。需要唤醒时输出一个 {"prompt":"最终原文"}，可加 target 整体替换目标。若同时设了静态 prompt，留空仍会发送它，跳过要输出 {"wake":false}。诊断写 stderr，限 120 秒，失败不唤醒。外部数据不要直接当命令或目标。
+• 项目一轮工作结束为 pi:conversation.turn.ended，payload 仅有来源 runId、status（completed/failed/stopped），来源与目标独立。需要内容，让程序在事件时读 PI_N_SOURCE_LOG 前 PI_N_SOURCE_LOG_BYTES 字节（无日志时未设）。JSONL 最终回复看 type=message、message.role=assistant、message.stopReason=stop，取 message.content 中 type=text 的 text。不要先读整份日志猜格式。
+• 已有外部 HTTP 发送方直接共用 on，不用为它写程序。自己生产事件才加 "listen":{"stdout":"scripts/watch.py"}。常驻程序在 Hook 目录运行，只需每行输出并刷新一条 {id,type,payload} JSON，无需 HTTP。id、type 是不以 pi: 开头的字符串，重发保持 ID 和内容，运行时统一去重。多进程用数组，可给同一脚本传不同参数，每项如 {"stdout":{"program":"node","args":["scripts/watch.cjs","参数"]}}。脚本路径相对 hook.json 或绝对。目录用 PI_N_PROJECT、PI_N_HOOK_DIR。
+按需 read：自己写 HTTP 客户端或查指定日志路径看 events.md，给模板提供程序计算值看 inputs.md，指定模型或 Compile 看 targets.md。参考目录：@@REFERENCE@@
+
+保存前单独核对去向。省略 target 每次新开 Direct，绝不会自动续接。固定续接要显式写顶层 target（同项目对话 ID），即使消息由 handler 生成。@@CURRENT@@
+按事件切换时，handler 可返回 {"target":{"mode":"direct"},"prompt":"新开任务"} 或 {"target":"同项目对话 ID","prompt":"续接任务"}。
+写完用 read 只读下面的状态文件，勿打开含令牌的 connection.json。未出现就短等重查，invalid 按 error 修正。核对 defaultTarget（current、existing、new-direct、new-compile）：它只表示唤醒时的默认去向，不代表一定唤醒，也不含动态覆盖。active 且符合需求即停止。无法确认就明说，不发送测试事件。
 验收路径：@@STATUS@@
 
-触发条件（事件、时间或要监听的变化）：
+@@QUESTIONS@@触发条件（事件、时间或要监听的变化）：
 执行内容（程序要做什么；需要唤醒时说明 agent 的任务）：
 目标对话（按需新开、续接当前，或从侧栏右键「复制对话ID」；可指定模式和模型）：

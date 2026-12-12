@@ -1,13 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod delivery;
+mod failure;
 mod metrics;
+pub use delivery::DeliveryStatus;
+pub use failure::{ExecutionFailure, FailureKind};
 mod recovery_hints;
 mod reducer;
 
 use metrics::merge_recorded_model;
 pub(crate) use metrics::{
-    parse_execution_metric_lines, record_assistant_context, record_context_model, record_context_usage,
+    accumulate_live_metrics, append_preview, MetricStream, record_assistant_context, record_context_model, record_context_usage,
 };
 pub use metrics::{
     append_live_output, parse_context_from_tail, parse_execution_metrics, ExecutionMetrics,
@@ -594,6 +598,8 @@ pub struct NodeState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<crate::environment::CompositeResult>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<FailureKind>,
 }
 
 // Checkpoints use the current node-state vocabulary.
@@ -632,6 +638,7 @@ impl Default for NodeState {
             feedback_continuation: None,
             result: None,
             error: None,
+            failure_kind: None,
         }
     }
 }
@@ -675,8 +682,12 @@ impl NodeState {
         Some((prompt, (!images.is_empty()).then_some(images)))
     }
 
+    pub(crate) fn failure(&self) -> Option<FailureKind> {
+        self.error.as_deref().map(|text| self.failure_kind.unwrap_or_else(|| FailureKind::classify(text)))
+    }
+
     pub fn is_user_paused(&self) -> bool {
-        self.status == "failed" && self.error.as_deref().is_some_and(is_interrupted_error)
+        self.status == "failed" && self.failure().is_some_and(FailureKind::interrupted)
     }
 
     pub(crate) fn visible_status(&self, composing_inputs: bool) -> &str {
@@ -698,7 +709,7 @@ impl NodeState {
     }
 
     pub fn is_real_failure(&self) -> bool {
-        self.status == "failed" && !self.error.as_deref().is_some_and(is_interrupted_error)
+        self.status == "failed" && !self.is_user_paused()
     }
 
     fn clear_turn_directive(&mut self) {
@@ -985,6 +996,13 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         images: Option<Vec<ImageAttachment>>,
     },
+    NodeSteerStatus {
+        execution_id: String,
+        request_id: String,
+        status: DeliveryStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Pi confirmed removal of these unread steers from its live queue.
     SteersWithdrawn {
         execution_id: String,
@@ -1031,7 +1049,8 @@ pub enum EventKind {
     Failed {
         node: String,
         execution_id: Option<String>,
-        error: String,
+        #[serde(flatten)]
+        error: ExecutionFailure,
         #[serde(default)]
         output_bytes: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1244,6 +1263,29 @@ pub struct Publication {
     pub error: Option<String>,
     pub started_at: u64,
     pub completed_at: Option<u64>,
+}
+
+/// Observations, not permissions: a paused Run may still have draining writers,
+/// and a Planner revision can retain a settled graph phase.
+#[derive(Clone, Copy, Debug, Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RunActivityFacts {
+    pub planner_running: bool,
+    pub execution_running: bool,
+    pub node_running: bool,
+    pub merger_running: bool,
+    pub result_running: bool,
+    pub publishing: bool,
+}
+
+impl RunActivityFacts {
+    pub(crate) fn has_active_executions(self) -> bool {
+        self.execution_running || self.node_running || self.merger_running || self.result_running
+    }
+
+    pub(crate) fn owns_workspace(self) -> bool {
+        self.publishing || self.node_running || self.merger_running || self.result_running
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -1569,9 +1611,7 @@ impl Snapshot {
                 if latest.status != "failed" {
                     return None;
                 }
-                if node.status == "failed"
-                    && node.error.as_deref().is_some_and(is_interrupted_error)
-                {
+                if node.is_user_paused() {
                     return Some(name.clone());
                 }
                 if node.status == "blocked"
@@ -1583,7 +1623,7 @@ impl Snapshot {
                                 execution_id: Some(id),
                                 error,
                                 ..
-                            } if id == &latest.id && is_interrupted_error(error)
+                            } if id == &latest.id && error.kind().interrupted()
                         )
                     })
                 {
@@ -1653,13 +1693,9 @@ impl Snapshot {
                     execution_id: Some(id),
                     error,
                     ..
-                } if id == &execution.id => Some(error.as_str()),
+                } if id == &execution.id => Some(error.kind()),
                 _ => None,
-            })
-            .is_some_and(|error| {
-                error.starts_with("Cannot resume node session")
-                    || error.starts_with("Cannot open node session")
-            });
+            }) == Some(FailureKind::SessionStart);
         if session_start {
             return true;
         }
@@ -1721,7 +1757,7 @@ impl Snapshot {
                      EventKind::Blocked { node: blocked_node, error: blocked_error })
                         if failed_node == name && blocked_node == name && id == &latest.id
                             && node.error.as_ref() == Some(blocked_error)
-                            && (failed_error == blocked_error || managed_preparation)
+                            && (failed_error.as_str() == blocked_error || managed_preparation)
                 )
             })
     }
@@ -1812,6 +1848,17 @@ impl Snapshot {
         self.recovery_is_idle()
             && (!self.failed_retry_nodes().is_empty()
                 || !self.preparation_failed_nodes().is_empty())
+    }
+
+    pub fn activity_facts(&self) -> RunActivityFacts {
+        RunActivityFacts {
+            planner_running: self.planning.as_ref().is_some_and(|p| p.status.as_deref() == Some("running")),
+            execution_running: self.executions.iter().rev().any(|e| e.status == "running"),
+            node_running: self.nodes.values().any(|n| n.status == "running"),
+            merger_running: self.mergers.iter().rev().any(|m| m.status == "running"),
+            result_running: self.result_execution.as_ref().is_some_and(|e| e.status == "running"),
+            publishing: matches!(self.phase.as_str(), "publishing" | "merging"),
+        }
     }
 
     /// Whether any execution can still publish. A display-only Planner draft
@@ -1973,7 +2020,7 @@ pub struct RecalledMessage {
     pub images: Option<Vec<ImageAttachment>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageAttachment {
     #[serde(default = "default_image_type")]
     pub r#type: String,

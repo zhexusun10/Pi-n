@@ -1,11 +1,9 @@
 import { t } from "../i18n";
-import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import type {
-  ChatMessage, Config, FileAttachment, ImageAttachment, PlanMode, PlanRouteType, PlanningSummary,
-  Snapshot,
-} from "../types";
+import type { ChatMessage, FileAttachment, ImageAttachment, PlanMode, PlanningSummary, Snapshot } from "../types";
 import { emptySnapshot } from "../types";
-import type { PlannerStreamState } from "../services/plannerStream";
+import type { ConversationSession } from "../features/conversation/useConversationSession";
+import type { RunOperations } from "../features/conversation/useRunOperations";
+import type { PlannerSession } from "../features/planner/usePlannerSession";
 import {
   appendPlannerError,
   settlePlannerTurn,
@@ -31,23 +29,21 @@ import { deduceRouteType } from "../services/executionRoute";
 import { providerAuth } from "../services/providerAuth";
 import { runtimeService } from "../services/runtime";
 import { requestBrowserNotificationPermission } from "../services/completionNotifications";
-import { landingDraftKey, clearLandingDraft, saveLandingDraft } from "../services/landingDraft";
+import { landingDraftKey, takeLandingDraft } from "../services/landingDraft";
 import { stripManagedAttachmentMentions, truncateRunLabel } from "../utils/attachmentPath";
 import { resetPresentedCardIds } from "../services/cardAnimations";
 import { unregisterImageBlobUrl } from "../services/originalImagePreview";
 import { ComposerDrafts, type ComposerDraftAttachment } from "../services/composerDrafts";
-import type { RunSnapshotStore } from "../services/runSnapshotStore";
 import { snapshotBelongsToWorkspace } from "../services/workspaceConversations";
-import { STORAGE_KEYS, writeStorageJson } from "../services/appStorage";
-import { createPlanningRecovery, isPlannerStop } from "../services/planningRecovery";
+import { canContinuePlanner, isPlannerStop } from "../services/planningRecovery";
 
 // This hook owns the browser-side Planner turn. The backend stream remains the
 // authority for durable state. Local graph edits and transcript rows are only
 // a foreground preview until the terminal snapshot is committed.
 
-type PlanningRecovery = ReturnType<typeof createPlanningRecovery>;
-type SetState<T> = Dispatch<SetStateAction<T>>;
 type PlannerStartOptions = {
+  preserveLandingDraft?: boolean;
+  onRunStarted?: () => void;
   requestId?: string;
   extensionDraftId?: string;
   displayText?: string;
@@ -58,83 +54,33 @@ type PlannerStartOptions = {
 
 export interface PlannerLifecycleOptions {
   state: Snapshot;
-  config: Config;
-  routeType: PlanRouteType;
-  planMode: PlanMode;
-  landingGoal: string;
-  goal: string;
-  effectiveMessages: ChatMessage[];
-  sessionEntries: ChatMessage[];
+  operations: RunOperations;
+  session: ConversationSession;
+  planner: PlannerSession;
   isBootstrapReady: boolean;
-  isPlanning: boolean;
-  active: boolean;
   completionNotifications: boolean;
-  repositoryStatus: { repository?: string; valid: boolean; error?: string | null } | null | undefined;
   envOverrides: Record<string, string>;
-  recoveredPlanning: PlanningSummary | null;
-  failedPlanning: PlanningSummary | null;
-  snapshots: RunSnapshotStore;
-  planningRecovery: PlanningRecovery;
-  planningAbortControllerRef: MutableRefObject<AbortController | null>;
-  liveWorkRef: MutableRefObject<boolean>;
-  foregroundGeneration: MutableRefObject<number>;
-  messagesByRunRef: MutableRefObject<Map<string, ChatMessage[]>>;
-  pendingToolArgsRef: MutableRefObject<Map<string, any>>;
-  landingComposerDraftsRef: MutableRefObject<ComposerDrafts>;
-  setState: SetState<Snapshot>;
-  setPlannerStream: SetState<PlannerStreamState>;
-  queuePlannerStream: SetState<PlannerStreamState>;
-  setIsPlanning: SetState<boolean>;
-  setGoal: SetState<string>;
-  setLandingGoal: SetState<string>;
-  setRouteType: (route: PlanRouteType) => void;
-  setSelected: SetState<string>;
-  setError: SetState<string>;
-  setModal: (modal: "settings" | "editor" | "approval" | "search" | null) => void;
-  setSessionEntries: SetState<ChatMessage[]>;
-  setEditingMessage: SetState<ChatMessage | null>;
-  setEditPrefillText: SetState<string>;
-  setRunLabels: SetState<Record<string, string>>;
-  setRunModes: SetState<Record<string, PlanMode>>;
-  setRecentlyAddedNodeNames: SetState<Set<string>>;
-  setRecentlyAddedEdgeIds: SetState<Set<string>>;
-  beginLocalWork: (token: unknown, runId: string) => void;
-  endLocalWork: (token: unknown) => void;
-  noteRunMessage: (runId: string, repository: string, promote?: boolean) => void;
-  recordRunToWorkspace: (runId: string, repository: string, replacedId?: string) => void;
-  replaceProvisionalRunId: (oldId: string, newId: string, label: string, repository: string) => void;
-  removeProvisionalRunId: (id: string, failureSummary?: PlanningSummary) => void;
-  applyForegroundSnapshot: (snapshot: Snapshot, generation: number, composerMutation?: boolean) => boolean;
-  requireRepository: (repository: string) => Promise<void>;
-  run: (work: () => Promise<boolean | void>) => Promise<boolean>;
-  cancelNavigation: () => void;
 }
 
-export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
+export function usePlannerLifecycle({
+  state, operations, session, planner, isBootstrapReady, completionNotifications, envOverrides,
+}: PlannerLifecycleOptions) {
   const {
-    state, config, routeType, planMode, landingGoal, goal, effectiveMessages, sessionEntries,
-    isBootstrapReady, isPlanning, active, completionNotifications, repositoryStatus, envOverrides,
-    recoveredPlanning, failedPlanning, snapshots, planningRecovery, planningAbortControllerRef,
-    liveWorkRef, foregroundGeneration, messagesByRunRef, pendingToolArgsRef, landingComposerDraftsRef,
-    setState, setPlannerStream, queuePlannerStream, setIsPlanning, setGoal, setLandingGoal,
-    setRouteType, setSelected, setError, setModal, setSessionEntries, setEditingMessage,
-    setEditPrefillText, setRunLabels, setRunModes, setRecentlyAddedNodeNames, setRecentlyAddedEdgeIds,
-    beginLocalWork, endLocalWork, recordRunToWorkspace, replaceProvisionalRunId, noteRunMessage,
-    removeProvisionalRunId, applyForegroundSnapshot, requireRepository, run, cancelNavigation,
-  } = options;
-
-  const rememberRunLabel = (runId: string, label: string) => setRunLabels(previous => {
-    if (previous[runId]) return previous;
-    const next = { ...previous, [runId]: label };
-    writeStorageJson(STORAGE_KEYS.runLabels, next);
-    return next;
-  });
-  const rememberRunMode = (runId: string, mode: PlanMode) => setRunModes(previous => {
-    if (previous[runId]) return previous;
-    const next = { ...previous, [runId]: mode };
-    writeStorageJson(STORAGE_KEYS.runModes, next);
-    return next;
-  });
+    config, repositoryStatus, snapshots, planningAbortControllerRef, foregroundGeneration, setError,
+    setModal, index, applyForegroundSnapshot, run, runNavigation,
+  } = operations;
+  const {
+    routeType, planMode, goal, isPlanning, active, failedPlanning, planningRecovery,
+    liveWorkRef, pendingToolArgsRef, setPlannerStream, queuePlannerStream, setIsPlanning, setGoal,
+    setRouteType, setSelected, setRecentlyAddedNodeNames, setRecentlyAddedEdgeIds,
+  } = planner;
+  const {
+    landingGoal, effectiveMessages, sessionEntries, messagesByRunRef, landingComposerDraftsRef, setLandingGoal,
+    setSessionEntries, setEditingMessage, setEditPrefillText, replaceProvisionalRunId, removeProvisionalRunId,
+  } = session;
+  const setState = snapshots.updateView;
+  const { beginLocalWork, endLocalWork } = snapshots.indicators;
+  const { recordRunToWorkspace, noteRunMessage, rememberMode } = index;
 
   const startPlanGoal = (
     inputGoal?: string,
@@ -208,7 +154,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
       }
     }
 
-    cancelNavigation();
+    runNavigation.cancel();
     const scope = planningRecovery.begin(targetRepo);
     if (completionNotifications) void requestBrowserNotificationPermission();
     let startedRunId: string | undefined;
@@ -220,6 +166,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
       ? plannerOptions.rawText
       : stripManagedAttachmentMentions(targetGoal);
     let clearedLandingAttachments: ComposerDraftAttachment[] = [];
+    let restoreLandingDraft: (() => void) | undefined;
     let restoredLandingAttachments = false;
     const messageId = editedMessage?.id || `msg-${plannerOptions?.requestId ?? Date.now()}`;
 
@@ -230,22 +177,19 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
       if (extensionDraftId && drafts.get(extensionKey) === extensionDraftId) drafts.delete(extensionKey);
       provisionalRunId = `pending-${Date.now()}`;
       setGoal("");
-      setLandingGoal("");
-      clearLandingDraft(targetRepo);
-      clearedLandingAttachments = [...landingComposerDraftsRef.current.attachments(landingAttachmentKey)];
-      landingComposerDraftsRef.current.clearAttachments(landingAttachmentKey, { revoke: false });
-      landingComposerDraftsRef.current.clearAttachments(landingDraftKey(undefined));
+      // Authoring from the Hook dialog or a Compile does not submit the home composer.
+      if (!plannerOptions?.preserveLandingDraft) {
+        setLandingGoal("");
+        restoreLandingDraft = takeLandingDraft(targetRepo, landingGoal);
+        clearedLandingAttachments = [...landingComposerDraftsRef.current.attachments(landingAttachmentKey)];
+        landingComposerDraftsRef.current.clearAttachments(landingAttachmentKey, { revoke: false });
+        landingComposerDraftsRef.current.clearAttachments(landingDraftKey(undefined));
+      }
       setIsPlanning(true);
       beginLocalWork(scope, provisionalRunId);
       setRouteType(effectiveMode);
       setSelected("");
-      recordRunToWorkspace(provisionalRunId, targetRepo);
-      setRunLabels(previous => ({ ...previous, [provisionalRunId!]: targetGoal }));
-      setRunModes(previous => {
-        const next = { ...previous, [provisionalRunId!]: effectiveMode };
-        writeStorageJson(STORAGE_KEYS.runModes, next);
-        return next;
-      });
+      recordRunToWorkspace(provisionalRunId, targetRepo, targetGoal, effectiveMode);
 
       const files = plannerOptions?.files && plannerOptions.files.length > 0
         ? plannerOptions.files.map(file => ({ name: file.name, size: file.size, type: file.type }))
@@ -316,50 +260,40 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
         planningAbortControllerRef.current = abortController;
 
         const snapshot = await runtimeService.planGoalStream(targetGoal, config, event => {
-          if (event.type === "run_started" && event.runId && !startedRunId) {
-            startedRunId = event.runId;
+          // A recovered operation receipt can skip run_started entirely.
+          const confirmedId = event.type === "run_started" ? event.runId
+            : event.type === "complete" ? event.snapshot?.runId : undefined;
+          if (!startedRunId && confirmedId) {
+            startedRunId = confirmedId;
+            plannerOptions?.onRunStarted?.();
             // A new card is already at the top. Reopening a failed turn or
             // replacing an existing message is not a new send.
-            if (!continuePlanningId && (!isContinuing || !editedMessage)) noteRunMessage(event.runId, targetRepo, isContinuing);
+            if (!continuePlanningId && (!isContinuing || !editedMessage)) noteRunMessage(confirmedId, targetRepo, isContinuing);
+            if (provisionalRunId) replaceProvisionalRunId(provisionalRunId, confirmedId, targetGoal, event.snapshot?.config?.repository || targetRepo);
           }
-          if (event.type === "complete" && event.snapshot?.runId) startedRunId = event.snapshot.runId;
           if (startedRunId && snapshots.isDeleted(startedRunId)) return;
           if (!planningRecovery.current(scope)) {
-            if (event.type === "run_started" && event.runId) {
-              if (provisionalRunId) replaceProvisionalRunId(provisionalRunId, event.runId, targetGoal, targetRepo);
-              else {
-                recordRunToWorkspace(event.runId, targetRepo);
-                rememberRunLabel(event.runId, truncateRunLabel(state.graph.originalGoal || targetGoal));
-                rememberRunMode(event.runId, effectiveMode);
-              }
+            if (!provisionalRunId && event.type === "run_started" && event.runId) {
+              recordRunToWorkspace(event.runId, targetRepo, truncateRunLabel(state.graph.originalGoal || targetGoal), effectiveMode);
             }
             if (event.type === "complete" && event.snapshot?.runId) {
-              if (provisionalRunId) replaceProvisionalRunId(provisionalRunId, event.snapshot.runId, targetGoal, event.snapshot.config?.repository || targetRepo);
-              else {
-                recordRunToWorkspace(event.snapshot.runId, event.snapshot.config?.repository || targetRepo);
-                rememberRunMode(event.snapshot!.runId, effectiveMode);
-              }
+              if (!provisionalRunId) recordRunToWorkspace(event.snapshot.runId, event.snapshot.config?.repository || targetRepo, undefined, effectiveMode);
               snapshots.commit(event.snapshot, { view: "background" });
               endLocalWork(scope);
             } else if (event.type === "error") endLocalWork(scope);
             return;
           }
 
-          if (event.type === "run_started" && event.runId) {
+          if (!provisionalRunId && event.type === "run_started" && event.runId) {
             const runId = event.runId;
-            if (provisionalRunId) replaceProvisionalRunId(provisionalRunId, runId, targetGoal, targetRepo);
-            else {
-              setPlannerStream(previous => ({ ...previous, runId }));
-              recordRunToWorkspace(runId, targetRepo);
-              setState(previous => ({ ...previous, runId }));
-              setSessionEntries(previous => {
-                const updated = previous.map(message => !message.runId ? { ...message, runId } : message);
-                messagesByRunRef.current.set(runId, updated);
-                return updated;
-              });
-              rememberRunLabel(runId, truncateRunLabel(state.graph.originalGoal || targetGoal));
-              rememberRunMode(runId, effectiveMode);
-            }
+            setPlannerStream(previous => ({ ...previous, runId }));
+            recordRunToWorkspace(runId, targetRepo, truncateRunLabel(state.graph.originalGoal || targetGoal), effectiveMode);
+            setState(previous => ({ ...previous, runId }));
+            setSessionEntries(previous => {
+              const updated = previous.map(message => !message.runId ? { ...message, runId } : message);
+              messagesByRunRef.current.set(runId, updated);
+              return updated;
+            });
           } else if (event.type === "route_decision") {
             if (event.planType) {
               setRouteType(event.planType);
@@ -497,7 +431,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
 
         endLocalWork(scope);
         if (!planningRecovery.current(scope) || snapshots.isDeleted(snapshot.runId)) return;
-        rememberRunMode(snapshot.runId, effectiveMode);
+        rememberMode(snapshot.runId, effectiveMode);
         void planningRecovery.finish(scope);
         setPlannerStream(previous => ({ ...previous, runId: snapshot.runId, items: closeThinkingItems(previous.items),
           representedPlanningIds: snapshot.planningId && !previous.representedPlanningIds.includes(snapshot.planningId)
@@ -519,8 +453,10 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
         };
         if (provisionalRunId && !startedRunId) {
           setGoal(targetGoal);
-          setLandingGoal(rawLandingGoal);
-          saveLandingDraft(targetRepo, rawLandingGoal);
+          if (!plannerOptions?.preserveLandingDraft) {
+            setLandingGoal(landingGoal || rawLandingGoal);
+            restoreLandingDraft?.();
+          }
           const drafts = landingComposerDraftsRef.current.extensionDraftIds;
           // A dead or expired process cannot be restored on the next send.
           if (extensionDraftId && !drafts.has(extensionKey) && !error?.info?.message?.startsWith('Extension draft not found')) {
@@ -567,7 +503,7 @@ export function usePlannerLifecycle(options: PlannerLifecycleOptions) {
 
   const continuePlanner = () => {
     const previous = failedPlanning ?? state.planning;
-    if (!previous || previous.status !== "failed" || previous.planType !== "graph" || !state.runId || previous.runId !== state.runId || !previous.planningId) return false;
+    if (!canContinuePlanner(previous, state.runId)) return false;
     return startPlanGoal(previous.goal || state.graph.originalGoal || goal, undefined, "graph", state.runId, false, undefined, false, previous.planningId).accepted;
   };
   const handlePlanGoal = (...args: Parameters<typeof startPlanGoal>): Promise<boolean> => {

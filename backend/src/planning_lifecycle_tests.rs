@@ -169,6 +169,170 @@ fn config(repository: &std::path::Path) -> Config {
     .unwrap()
 }
 
+#[cfg(feature = "fixture")]
+mod turn_lifecycle {
+    use super::*;
+    use planning_turn::Lifecycle;
+
+    fn draft() -> (tempfile::TempDir, Arc<Service>, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = crate::fixture::repository(temp.path()).unwrap();
+        let service = service(&temp.path().join("runtime"));
+        let run = {
+            let mut runtime = service.runtime.lock().unwrap();
+            let graph = Graph {
+                original_goal: "test".into(),
+                nodes: vec![Node {
+                    id: "task".into(),
+                    task: "work".into(),
+                }],
+                edges: vec![],
+            };
+            runtime.create(graph, config(&repository)).unwrap();
+            runtime.set_route("graph").unwrap();
+            runtime.state.run_id.clone()
+        };
+        (temp, service, run)
+    }
+
+    fn approved() -> (tempfile::TempDir, Arc<Service>, String) {
+        let (temp, service, run) = draft();
+        service.runtime.lock().unwrap().approve().unwrap();
+        (temp, service, run)
+    }
+
+    fn command(service: &Arc<Service>, run: &str, action: &str) -> Snapshot {
+        control(
+            action.into(),
+            None,
+            None,
+            Some(run.into()),
+            None,
+            None,
+            service,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn deferred_approval_only_starts_the_matching_draft_once() {
+        let (_temp, service, run) = draft();
+        // Keep the driver parked so we can count wakeups and approvals.
+        service.driving.store(true, Ordering::SeqCst);
+        let turn = Lifecycle::acquire(&service, true).unwrap();
+        let (old, committed) = {
+            let mut runtime = service.runtime.lock().unwrap();
+            let old = PendingDraft::capture(&runtime.state).unwrap();
+            let mut graph = runtime.state.graph.clone();
+            graph.nodes[0].task = "new work".into();
+            let planning = PlanningSummary {
+                planning_id: Uuid::new_v4().to_string(),
+                run_id: Some(run.clone()),
+                status: Some("success".into()),
+                ..Default::default()
+            };
+            runtime
+                .update_draft_graph(graph, planning.planning_id.clone(), planning)
+                .unwrap();
+            (old, runtime.state.clone())
+        };
+        let mut enabled = committed.config.clone().unwrap();
+        enabled.auto_approve = true;
+        save_config_projection(enabled, Some(run), &service, false).unwrap();
+        assert!(!service.runtime.lock().unwrap().state.approved);
+        let approved = turn.finish(Ok(committed)).unwrap();
+        assert!(approved.approved);
+        assert_eq!(*service.drive_signal.0.lock().unwrap(), 1);
+        assert_eq!(
+            approved
+                .events
+                .iter()
+                .filter(|event| matches!(event.kind, EventKind::Approved { .. }))
+                .count(),
+            1
+        );
+        assert!(old.approve_if_enabled(&service).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_approval_captured_before_a_manual_edit_cannot_start_the_edited_draft() {
+        let (_temp, service, _run) = draft();
+        let stale = {
+            let mut runtime = service.runtime.lock().unwrap();
+            let stale = PendingDraft::capture(&runtime.state).unwrap();
+            let mut config = runtime.state.config.clone().unwrap();
+            config.auto_approve = true;
+            runtime.save_default_config(&config).unwrap();
+            runtime
+                .update_unstarted_node_task("task", "work", "edited")
+                .unwrap();
+            stale
+        };
+        assert!(stale.approve_if_enabled(&service).unwrap().is_none());
+        let current = PendingDraft::capture(&service.runtime.lock().unwrap().state).unwrap();
+        assert!(
+            current
+                .approve_if_enabled(&service)
+                .unwrap()
+                .unwrap()
+                .approved
+        );
+    }
+
+    #[test]
+    fn user_pause_takes_precedence_over_the_revision_drain_pause() {
+        let (_temp, service, run) = approved();
+        let mut turn = Lifecycle::acquire(&service, true).unwrap();
+        turn.pause_for_revision(&mut service.runtime.lock().unwrap())
+            .unwrap();
+        let paused = command(&service, &run, "pause");
+        command(&service, &run, "stop_planner");
+        let settled = turn.finish(Ok(paused)).unwrap();
+        assert!(settled.paused);
+        assert_eq!(settled.phase, "paused");
+        assert!(!settled.stop_requested);
+        assert!(!service.driving.load(Ordering::SeqCst));
+        assert!(!service.planning.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn run_stop_cannot_be_downgraded_by_a_conversation_stop() {
+        let (_temp, service, run) = approved();
+        let turn = Lifecycle::acquire(&service, true).unwrap();
+        command(&service, &run, "stop");
+        command(&service, &run, "stop_planner");
+        assert!(turn.check_cancelled().is_err());
+        assert!(!planner_conversation_stopped(&run).unwrap());
+        let owner = crate::process_control::planning_owner(&run);
+        crate::process_control::with_owner(&owner, || {
+            assert!(crate::process_control::check_current_owner_stop().is_err());
+            assert!(turn.finish(Err(("stopped".into(), None))).is_err());
+            crate::process_control::check_current_owner_stop().unwrap();
+        });
+        let runtime = service.runtime.lock().unwrap();
+        assert!(runtime.state.stop_requested && runtime.state.paused);
+        assert!(!service.driving.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn unwinding_releases_the_owner_and_a_late_stop_does_not_poison_retry() {
+        let (_temp, service, run) = approved();
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _turn = Lifecycle::acquire(&service, true).unwrap();
+            command(&service, &run, "stop_planner");
+            panic!("simulate an interrupted Planner callback");
+        }));
+        assert!(unwind.is_err());
+        assert!(!service.planning.load(Ordering::SeqCst));
+        command(&service, &run, "stop_planner");
+        let retry = Lifecycle::acquire(&service, true).unwrap();
+        retry.check_cancelled().unwrap();
+        crate::process_control::with_owner(&crate::process_control::planning_owner(&run), || {
+            crate::process_control::check_current_owner_stop().unwrap();
+        });
+    }
+}
+
 fn attempt(
     root: &std::path::Path,
     run_id: &str,

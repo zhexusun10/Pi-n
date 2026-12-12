@@ -3,14 +3,14 @@
 use std::time::Instant;
 
 pub(super) struct NodeCompletion<'a, F: FnMut(String)> {
-    activity: crate::server::RuntimeActivityGuard,
+    activity: crate::activity::ActivityGuard,
     output: &'a mut F,
 }
 
 impl<'a, F: FnMut(String)> NodeCompletion<'a, F> {
     pub(super) fn new(run: &str, execution: &str, node: &str, output: &'a mut F) -> Self {
         Self {
-            activity: crate::server::RuntimeActivityGuard::begin(
+            activity: crate::activity::ActivityGuard::begin(
                 run,
                 &format!("finalize-{execution}"),
                 "node_finalize",

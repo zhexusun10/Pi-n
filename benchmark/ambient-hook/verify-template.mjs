@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'vite';
 import { render } from './render.mjs';
-const files = ['reference.zh.txt', 'workflow.zh.txt', 'refined.zh.txt', 'checked.zh.txt'];
+const files = ['reference.zh.txt', 'workflow.zh.txt', 'refined.zh.txt', 'checked.zh.txt',
+  'program.zh.txt', 'practical.zh.txt', 'shipping.zh.txt', 'explicit.zh.txt'];
 const texts = await Promise.all(files.map(file => readFile(new URL(file, import.meta.url), 'utf8')));
 assert.equal(new Set(texts).size, files.length);
 const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, watch: null } });
@@ -13,24 +14,33 @@ try {
   const destination = {
     definitionPath: `${directory}\\hook.json`, scriptsDirectory: `${directory}\\scripts`,
     localData: `${directory}\\localData`, statusPath: `${directory}\\hook-status.json`, dataRoot: '/unrelated/root',
+    referenceDirectory: `${directory}\\reference`,
   };
   const request = '保留 @@DATA@@、$& 和 {{payload.ref}}';
   for (const language of ['zh-CN', 'en-US']) {
+    const compile = ambientHookTemplate({ ...destination, currentRunId: 'compile-42', currentMode: 'compile' }, request, language);
+    assert.ok(compile.includes('compile-42') && compile.includes('"target":"current"') && compile.includes('PI_N_ACTIVE_RUN_ID'));
+    assert.match(compile, /Compile.*(?:不是本次编写的|not the writing) Direct/);
+    const direct = ambientHookTemplate({ ...destination, currentRunId: 'run-42', currentMode: 'direct' }, request, language);
+    assert.match(direct, /defaultTarget (应为|is) current/);
+    assert.ok(!direct.includes('PI_N_ACTIVE_RUN_ID'));
     for (const currentRunId of [undefined, 'run-42']) {
       const selected = currentRunId ? {
         currentRunId, sourceLogPath: '/sessions/原始 @@LOCAL@@/test.jsonl', modelCatalogPath: `${directory}\\models.jsonl`,
       } : {};
       const body = ambientHookTemplate({ ...destination, ...selected }, request, language);
       for (const path of [destination.definitionPath, destination.scriptsDirectory, destination.localData, destination.statusPath,
-        selected.sourceLogPath, selected.modelCatalogPath].filter(Boolean)) {
+        destination.referenceDirectory]) {
         assert.ok(body.split('\n').some(line => line.endsWith(path)), path);
       }
       assert.ok(body.startsWith('/ambient hook\n') && body.endsWith(`\n\n${request}`));
       assert.ok(body.includes(currentRunId || 'PI_N_ACTIVE_RUN_ID'));
-      assert.equal(body.includes('models.jsonl'), Boolean(selected.modelCatalogPath));
+      assert.doesNotMatch(body, /models\.jsonl|test\.jsonl|PI_N_HOOK_TOKEN|Authorization:/);
+      assert.equal(body.includes('"target":"current"'), Boolean(currentRunId));
       assert.doesNotMatch(body, /undefined|wakeEvent|triggerScript|dynamicPrompt|matchFields|targetRunId|thinkingLevels|\/unrelated\/root/);
-      for (const text of ['pi:conversation.turn.ended', 'listen', 'handler', 'PI_N_SOURCE_LOG_BYTES',
-        'PI_N_LOCAL_DATA', '{{inputs.', '{{data.', '{"wake":false}', '20 KiB', '50 KiB']) assert.ok(body.includes(text), text);
+      for (const text of ['pi:conversation.turn.ended', '"listen":{"stdout":', 'handler', 'PI_N_LOCAL_DATA',
+        'PI_N_SOURCE_LOG_BYTES', 'defaultTarget', 'events.md', 'inputs.md', 'targets.md', '"target":{"mode":"direct"}',
+        '{{inputs.a}}', '{"wake":false}']) assert.ok(body.includes(text), text);
       if (language === 'zh-CN') {
         for (const [index, file] of files.entries()) {
           const candidate = await render({...destination, ...selected}, request, file);
@@ -39,8 +49,8 @@ try {
           assert.ok(candidate.includes(currentRunId || 'PI_N_ACTIVE_RUN_ID'));
           assert.ok(candidate.startsWith(texts[index].split(/\r?\n/)[0]));
           assert.equal(candidate.includes(destination.statusPath), index >= 2);
-          assert.equal(candidate.includes('defaultTarget'), file === 'checked.zh.txt');
-          if (file === 'checked.zh.txt') assert.equal(`/ambient hook\n${candidate}`, body);
+          assert.equal(candidate.includes('defaultTarget'), index >= 3);
+          if (file === 'explicit.zh.txt') assert.equal(`/ambient hook\n${candidate}`, body);
         }
       }
     }

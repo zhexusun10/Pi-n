@@ -393,6 +393,62 @@ fn unknown_failure_continue_preserves_and_commits_partial_workspace_after_restar
 }
 
 #[test]
+fn retry_after_failed_snapshot_fetch_restores_readiness_before_launch() {
+    let (temp, source, mut runtime) = setup(false, single());
+    runtime.approve().unwrap();
+    let mut job = runtime.jobs().unwrap().remove(0);
+    prepare_edit_job(&mut runtime, &mut job);
+    super::feedback_workspace::history(&runtime, &job, "original task");
+    let path = Path::new(&job.execution.worktree);
+    let base = workspace::git(path, &["rev-parse", "HEAD"]).unwrap();
+    fs::write(path.join("result.txt"), "finished work").unwrap();
+
+    // Block only the host ref import, after the private commit has succeeded.
+    let block = format!("refs/pi-n/runs/{}/nodes", runtime.state.run_id);
+    workspace::repository_git(&source, &["update-ref", &block, &base]).unwrap();
+    let error = workspace::snapshot_node(path, &source, "task").unwrap_err();
+    assert!(error.contains("fetch"), "{error}");
+    workspace::repository_git(&source, &["update-ref", "-d", &block]).unwrap();
+    let head = workspace::git(path, &["rev-parse", "HEAD"]).unwrap();
+    assert_ne!(head, base);
+    assert!(crate::workspace_view::validate_ready(path, &source).is_err());
+    runtime.finish(&job.execution, Err(error)).unwrap();
+    runtime.jobs().unwrap();
+    let root = runtime.root.clone();
+    drop(runtime);
+
+    let mut runtime = Runtime::open(&root).unwrap();
+    runtime.pause(false).unwrap();
+    let mut retry = runtime.jobs().unwrap().remove(0);
+    assert_eq!(retry.execution.session_id, job.execution.session_id);
+    assert_eq!(retry.execution.worktree, job.execution.worktree);
+    local_agent(&mut retry, &temp);
+    let result = perform(
+        &retry,
+        &root,
+        &[],
+        |_| {},
+        |prepared| {
+            // Fixture agents skip the native launch check, so exercise it here.
+            crate::workspace_view::validate_ready(path, &source)?;
+            assert_eq!(prepared, head);
+            runtime.emit(EventKind::Prepared {
+                execution_id: retry.execution.id.clone(),
+                head: prepared,
+            })
+        },
+    );
+    runtime.finish(&retry.execution, result.clone()).unwrap();
+    assert_eq!(result.unwrap().0, head);
+    assert_eq!(
+        workspace::repository_git(&source, &["rev-parse", &format!("{block}/task")]).unwrap(),
+        head
+    );
+    assert_eq!(fs::read(path.join("result.txt")).unwrap(), b"finished work");
+    assert!(!source.join("result.txt").exists());
+}
+
+#[test]
 fn failed_preparation_retry_recovers_the_last_prepared_attempt_in_the_same_session() {
     let (temp, _source, mut runtime, worker) = prepared_worker(true);
     // This interrupted session already exists; the next failure is in a later

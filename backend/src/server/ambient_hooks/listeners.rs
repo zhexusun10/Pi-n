@@ -10,11 +10,15 @@ use std::{
 
 struct Listener {
     stop: mpsc::Sender<()>,
+    sink: Option<Arc<stream::Sink>>,
     thread: thread::JoinHandle<()>,
 }
 
 impl Listener {
     fn stop(self) {
+        if let Some(sink) = self.sink {
+            sink.stopped.store(true, Ordering::Release);
+        }
         let _ = self.stop.send(());
         let _ = self.thread.join();
     }
@@ -54,16 +58,22 @@ fn supervise(
     mut command: Command,
     stop: mpsc::Receiver<()>,
     name: PathBuf,
+    sink: Option<Arc<stream::Sink>>,
 ) {
     loop {
-        loop {
+        // A fresh child has a fresh pipe. Read concurrently so neither a full
+        // pipe nor a program waiting indefinitely for input blocks supervision.
+        let reader = child
+            .stdout
+            .take()
+            .zip(sink.clone())
+            .map(|(pipe, sink)| thread::spawn(move || sink.read(pipe)));
+        let stopping = loop {
             if !matches!(
                 stop.recv_timeout(Duration::from_millis(150)),
                 Err(mpsc::RecvTimeoutError::Timeout)
             ) {
-                tree.terminate();
-                let _ = child.wait();
-                return;
+                break true;
             }
             match child.try_wait() {
                 Ok(None) => continue,
@@ -71,9 +81,17 @@ fn supervise(
                 Err(error) => eprintln!("Cannot observe Hook listener {}: {error}", name.display()),
             }
             tree.mark_reaped_if_empty();
-            tree.terminate();
-            let _ = child.wait();
-            break;
+            break false;
+        };
+        tree.terminate();
+        let _ = child.wait();
+        if let Some(reader) = reader {
+            // Drain complete lines on natural exit. On replacement the sink is
+            // cancelled before termination, including retries under backpressure.
+            let _ = reader.join();
+        }
+        if stopping {
+            return;
         }
         // Also bound retries for scripts that exit successfully instead of watching.
         let mut delay = Duration::from_secs(2);
@@ -96,13 +114,27 @@ fn supervise(
     }
 }
 
-/// Call under the edit guard so an older save cannot replace a newer listener.
-pub(super) fn apply(
+/// Called under the edit guard before publishing a different receiver snapshot.
+pub(super) fn stop(directory: &Path) -> Result<(), String> {
+    let previous = registry()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .listeners
+        .remove(directory);
+    if let Some(group) = previous {
+        for listener in group {
+            listener.stop();
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn start_group(
     root: &Path,
     directory: &Path,
-    repo: &str,
-    source: &Source,
-    programs: &[compact::Program],
+    service: Weak<Service>,
+    id: &str,
+    active: &ActiveHook,
     url: &str,
     token: &str,
 ) -> Result<(), String> {
@@ -110,40 +142,51 @@ pub(super) fn apply(
     if registry.closing.contains(root) {
         return Err("Sidecar is shutting down".into());
     }
-    if let Some(previous) = registry.listeners.remove(directory) {
-        for listener in previous {
-            listener.stop();
-        }
-    }
     let mut commands = Vec::new();
     if let Source::Managed {
         program,
         script,
         args,
-    } = source
+    } = &active.definition.source
     {
         let mut command = Command::new(program);
         command
             .arg(crate::native::host_path(&script_path(directory, script)?))
             .args(args);
-        commands.push(command);
+        commands.push((command, None));
     }
-    for program in programs {
-        commands.push(match program {
+    for listener in active
+        .definition
+        .compact
+        .iter()
+        .flat_map(|plan| &plan.listeners)
+    {
+        let command = match listener.program() {
             compact::Program::Script(path) => {
                 trigger_script::command(&crate::native::host_path(&script_path(directory, path)?))
             }
             compact::Program::Command { program, args } => {
                 trigger_script::program(directory, program, args)
             }
+        };
+        let sink = matches!(listener, compact::Listener::Pipe { .. }).then(|| {
+            Arc::new(stream::Sink {
+                service: service.clone(),
+                root: root.to_owned(),
+                directory: directory.to_owned(),
+                id: id.to_owned(),
+                active: active.clone(),
+                stopped: AtomicBool::new(false),
+            })
         });
+        commands.push((command, sink));
     }
     if commands.is_empty() {
         return Ok(());
     }
     let mut group = Vec::new();
-    for command in commands {
-        match start(directory, repo, url, token, command) {
+    for (command, sink) in commands {
+        match start(directory, &active.repository, url, token, command, sink) {
             Ok(listener) => group.push(listener),
             Err(error) => {
                 for listener in group {
@@ -163,6 +206,7 @@ fn start(
     url: &str,
     token: &str,
     mut command: Command,
+    sink: Option<Arc<stream::Sink>>,
 ) -> Result<Listener, String> {
     // A canonical draft directory can carry Windows' verbatim prefix. Keep
     // that identity in the registry, not in the interpreter's module argv.
@@ -170,26 +214,37 @@ fn start(
     command
         .current_dir(&host_directory)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .env("PI_N_HOOK_DIR", &host_directory)
         .env("PI_N_LOCAL_DATA", host_directory.join("localData"))
         .env_remove("PI_N_SOURCE_LOG")
         .env_remove("PI_N_SOURCE_LOG_BYTES")
-        .env("PI_N_PROJECT", repo)
-        .env("PI_N_HOOK_URL", url)
-        .env("PI_N_HOOK_TOKEN", token);
+        .env("PI_N_PROJECT", repo);
+    if sink.is_some() {
+        command
+            .stdout(Stdio::piped())
+            .env_remove("PI_N_HOOK_URL")
+            .env_remove("PI_N_HOOK_TOKEN")
+            .env("PYTHONUNBUFFERED", "1")
+            .env("PYTHONIOENCODING", "utf-8");
+    } else {
+        command
+            .stdout(Stdio::null())
+            .env("PI_N_HOOK_URL", url)
+            .env("PI_N_HOOK_TOKEN", token);
+    }
     let (child, tree) = spawn(&mut command)
         .map_err(|e| format!("hook.json saved, listener failed to start: {e}"))?;
     let cleanup = tree.clone();
     let (stop, rx) = mpsc::channel();
     let name = directory.to_owned();
+    let output = sink.clone();
     let thread = thread::Builder::new()
         .name("pi-n-hook-listener".into())
-        .spawn(move || supervise(child, tree, command, rx, name))
+        .spawn(move || supervise(child, tree, command, rx, name, output))
         .inspect_err(|_| cleanup.terminate())
         .map_err(|e| e.to_string())?;
-    Ok(Listener { stop, thread })
+    Ok(Listener { stop, sink, thread })
 }
 
 pub(in crate::server) fn shutdown(root: &Path) {
@@ -237,14 +292,14 @@ mod tests {
         let repo = crate::native::host_path(&root);
         let ready = dir.join("ready.json");
         for script in ["scripts/watch.cjs", r"scripts\watch.cjs"] {
-            let source = Source::Managed {
-                program: "node".into(),
-                script: script.into(),
-                args: vec![],
-            };
+            let active: ActiveHook = serde_json::from_value(json!({"repository":repo,
+                "definition":{"name":"test","wakeEvent":"x", "dynamicPrompt":"test",
+                    "source":{"type":"managed","program":"node","script":script}}
+            }))
+            .unwrap();
             {
                 let _edit = edit_guard().unwrap();
-                apply(&root, &dir, repo.to_str().unwrap(), &source, &[], "", "").unwrap();
+                start_group(&root, &dir, Weak::new(), "test", &active, "", "").unwrap();
             }
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let record: Vec<String> = loop {
@@ -266,16 +321,7 @@ mod tests {
             assert_eq!(record, [host.clone(), host]);
             {
                 let _edit = edit_guard().unwrap();
-                apply(
-                    &root,
-                    &dir,
-                    repo.to_str().unwrap(),
-                    &Source::External {},
-                    &[],
-                    "",
-                    "",
-                )
-                .unwrap();
+                stop(&dir).unwrap();
             }
             fs::remove_file(&ready).unwrap();
         }

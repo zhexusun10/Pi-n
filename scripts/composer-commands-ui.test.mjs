@@ -1252,13 +1252,14 @@ test("ambienthook fills an editable localized template and starts Direct authori
       const scriptsDirectory = hookDirectory + separator + "scripts";
       const localData = hookDirectory + separator + "localData";
       const modelCatalogPath = hookDirectory + separator + "models.jsonl";
+      const referenceDirectory = hookDirectory + separator + "reference";
       const sourceLogPath = [dataRoot, "sessions", "origin", "run-a.jsonl"].join(separator);
       const model = { provider: "private", api: "mock", name: "Model", contextWindow: 1000, available: true, thinkingLevelFallbacks: {} };
       await page.route("**/api/*", async route => {
         let result = [];
         if (route.request().url().endsWith("/ambient_hook_draft")) {
           prepared.push(route.request().postDataJSON());
-          result = { definitionPath, statusPath, scriptsDirectory, localData, dataRoot, sourceLogPath, currentRunId: "run-a", modelCatalogPath };
+          result = { definitionPath, statusPath, scriptsDirectory, localData, dataRoot, sourceLogPath, currentRunId: "run-a", currentMode: "direct", modelCatalogPath, referenceDirectory };
         } else if (route.request().url().endsWith("/provider_auth")) {
           result = { providers: [], warning: null, models: [
             { ...model, id: "a", thinkingLevels: ["off", "high"] },
@@ -1280,41 +1281,38 @@ test("ambienthook fills an editable localized template and starts Direct authori
       assert.ok(template.split("\n").some(line => line.endsWith(definitionPath)));
       assert.ok(template.split("\n").some(line => line.endsWith(statusPath)));
       assert.ok(template.split("\n").some(line => line.endsWith(scriptsDirectory)));
-      assert.ok(template.split("\n").some(line => line.endsWith(sourceLogPath)));
+      assert.ok(template.split("\n").some(line => line.endsWith(referenceDirectory)));
+      assert.equal(prepared[0].language, locale === "zh-CN" ? "zh-CN" : "en");
       assert.equal(prepared[0].sourceRunId, "run-a");
       assert.equal(prepared[0].modelCatalog, true);
       assert.ok(template.split("\n").some(line => line.endsWith(localData)));
-      assert.ok(template.split("\n").some(line => line.endsWith(modelCatalogPath)));
-      assert.doesNotMatch(template, /payload\.log(Path|EndBytes)/);
-      assert.ok(template.includes('"file":') && template.includes('"program":'));
-      assert.ok(template.includes("{{inputs.") && template.includes("PI_N_SOURCE_LOG_BYTES"));
+      assert.ok(!template.includes(modelCatalogPath) && !template.includes(sourceLogPath));
+      assert.doesNotMatch(template, /payload\.log(Path|EndBytes)|PI_N_HOOK_TOKEN|Authorization:|thinkingLevels/);
+      for (const topic of ['events.md', 'inputs.md', 'targets.md']) assert.ok(template.includes(topic));
       assert.doesNotMatch(template, /归属项目（|可选项目名|项目名|project names?|Project \(optional|projectDefinitions/i);
       assert.match(template, /Direct/);
       assert.match(template, /Compile/);
       assert.doesNotMatch(template, /构建失败|failed build|build\.finished|脚本需求|Scripts \(optional\)/i);
       assert.doesNotMatch(template, /projectPath|wakeEvent|matchFields|triggerScript|dynamicPrompt|targetRunId|plannerThinkingLevel/);
-      assert.match(template, /PI_N_HOOK_TOKEN/);
+      assert.ok(template.includes('"listen":{"stdout":"scripts/watch.py"}'));
       assert.doesNotMatch(template, /prepare_ambient_hook|ambient_hook_draft|contextId|\/definition|注册接口|编辑令牌|editor token/i);
-      assert.ok(template.includes('"*"') && template.includes('"pi:*"') && template.includes("{{data."));
-      assert.match(template, locale === "zh-CN" ? /任一匹配即可/ : /any may match/);
-      assert.ok(template.includes('{"wake":false}') && template.includes('"target":"current"'));
-      assert.ok(template.includes('defaultTarget') && template.includes('new-direct'));
-      assert.match(template, locale === "zh-CN" ? /不要打开含令牌的 connection\.json/ : /Never open connection\.json/);
-      assert.match(template, locale === "zh-CN" ? /绝对路径原样交给文件工具/ : /absolute hook\.json path unchanged to the file tool/);
+      assert.ok(template.includes('"target":"current"') && template.includes('defaultTarget'));
+      assert.match(template, locale === "zh-CN" ? /勿打开含令牌的 connection\.json/ : /Never open connection\.json/);
+      assert.match(template, locale === "zh-CN" ? /绝对路径原样交给文件工具/ : /absolute paths unchanged to file tools/);
       assert.match(template, locale === "zh-CN" ? /不扫描数据根目录/ : /rather than scanning the data root/);
-      for (const field of ["pi:conversation.turn.ended", "runId", "completed", "failed", "stopped",
-        "PI_N_LOCAL_DATA", "handler", "listen", "target", "{{event.id}}", "{{hook.dir}}", "coding agent",
-        "stdout", "stderr", "20 KiB", "50 KiB", "grep"]) assert.ok(template.includes(field), field);
+      for (const field of ["pi:conversation.turn.ended", "PI_N_LOCAL_DATA", "handler", "listen", "target",
+        "{{inputs.a}}", '"inputs":{', '"target":{"mode":"direct"}', "PI_N_SOURCE_LOG_BYTES",
+        "coding agent", "stdin", "stdout", "stderr"]) assert.ok(template.includes(field), field);
       assert.match(template, locale === "zh-CN" ? /只发送最终提示词/ : /Only the final prompt is sent/);
-      assert.match(template, locale === "zh-CN" ? /没有 prompt 即只运行脚本/ : /without prompt it runs script only/);
+      assert.match(template, locale === "zh-CN" ? /stdout 留空就结束/ : /empty stdout to finish locally/);
       assert.doesNotMatch(template, /\bactions\b|Additional requirements|其他需求/i);
       assert.match(template, /connection\.json/);
       assert.ok(template.split("\n").some(line => line.includes(dataRoot) && !line.includes("ambient-hook-port")));
-      assert.doesNotMatch(template, /<pi-n local data>|<event-id>|<context-id>|scripts\/watch\.py|示例|example/i);
+      assert.doesNotMatch(template, /<pi-n local data>|<event-id>|<context-id>|undefined|@@REFERENCE@@/i);
       assert.doesNotMatch(template, /private\/[abc]|thinkingLevels/);
       assert.match(template, /run-a/);
       assert.equal(prepared.length, 1);
-      const prompt = template.split("\n").slice(1).filter(line => !line.includes("PI_N_HOOK_TOKEN")).join("\n")
+      const prompt = template.split("\n").slice(1).filter(line => !line.includes("events.md")).join("\n")
         + "\nFor the project at /work/other, when a test run fails, identify the cause. Include the failing test. Mention /ambienthook in the report.";
       const draft = (locale === "zh-CN" ? "/ambient hook" : "/ambienthook") + "\n" + prompt;
       assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls, []);
@@ -1324,7 +1322,7 @@ test("ambienthook fills an editable localized template and starts Direct authori
       const { calls } = JSON.parse(await page.locator("output").textContent());
       assert.equal(calls[0].author, prompt);
       assert.equal(calls[0].sourceRunId, "run-a");
-      assert.doesNotMatch(calls[0].author, /这个 Direct 对话|this (?:new )?Direct (?:authoring )?conversation/i);
+      assert.match(calls[0].author, /defaultTarget (应为|is) current/);
       assert.doesNotMatch(calls[0].author, /\/private\/Billing|\/project/);
       assert.equal(prepared.length, 1);
       assert.equal(prepared[0].repository, "/project");
@@ -1345,7 +1343,7 @@ test("ambienthook completion preserves edits made while loading the project cont
         return;
       }
       await hold;
-      await route.fulfill({ json: { result: { definitionPath: "/data/late/hook.json", statusPath: "/data/late/hook-status.json", scriptsDirectory: "/data/late/scripts", localData: "/data/late/localData", dataRoot: "/data" } } });
+      await route.fulfill({ json: { result: { definitionPath: "/data/late/hook.json", statusPath: "/data/late/hook-status.json", scriptsDirectory: "/data/late/scripts", localData: "/data/late/localData", referenceDirectory: "/data/late/reference", dataRoot: "/data" } } });
     });
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1`);
     const input = page.locator("textarea").first();

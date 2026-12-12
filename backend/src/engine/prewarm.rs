@@ -311,7 +311,7 @@ impl<K: Clone + Eq + Send + 'static, W: Worker> Pool<K, W> {
 enum StderrSink {
     Diagnostics(Vec<u8>),
     Live {
-        sender: mpsc::Sender<(bool, String)>,
+        sender: crate::byte_channel::Sender<(bool, String)>,
         parked: Arc<AtomicBool>,
     },
 }
@@ -372,7 +372,7 @@ impl StderrForwarder {
 
     pub(super) fn attach_live(
         &self,
-        sender: mpsc::Sender<(bool, String)>,
+        sender: crate::byte_channel::Sender<(bool, String)>,
         parked: Arc<AtomicBool>,
     ) {
         if let Ok(mut guard) = self.sink.lock() {

@@ -415,7 +415,7 @@ fn planner_failure_persists_history_without_compiling_or_approving_a_run() {
         |_| {},
         |_| {},
     );
-    assert!(result.unwrap_err().0.contains("provider unavailable"));
+    assert!(result.unwrap_err().0.message.contains("provider unavailable"));
     let runtime = service.runtime.lock().unwrap();
     assert_ne!(runtime.state.run_id, before);
     assert_eq!(runtime.state.phase, "planning_failed");

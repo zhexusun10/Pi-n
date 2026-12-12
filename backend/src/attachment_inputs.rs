@@ -204,7 +204,7 @@ pub(crate) fn store_run_images(
             .data
             .split_once(',')
             .map_or(image.data.as_str(), |(_, rest)| rest);
-        let Some(bytes) = crate::server::decode_base64(data) else {
+        let Ok(bytes) = crate::codec::decode_base64(data, false, usize::MAX) else {
             continue;
         };
         if bytes.is_empty() {

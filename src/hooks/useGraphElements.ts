@@ -4,84 +4,21 @@ import { shareById } from "../services/structuralSharing";
 import type { Edge } from "@xyflow/react";
 import { type FeedbackExhaustion, type Graph, type Plan, type RuntimeActivity, type Snapshot } from "../types";
 import { graphCardIds } from "../lib/graphNodeIdentity";
+import { layoutGraphColumns, NODE_WIDTH, PADDING_X, routeGraphEdges, type GraphPosition } from "../lib/graphLayout";
 import { tokens } from "../tokens";
 import type { WorkNode } from "../components/graph/TaskNode";
 
-// Topology geometry. Column pitch leaves a full card of horizontal room for the
-// side edge lanes; the row pitch leaves room for the taller cards while keeping
-// a generous gap between layers so long edges stay readable and the graph uses
-// the canvas height instead of crowding every card into a narrow band.
-const NODE_WIDTH = 260;
 // Use the same card dimensions and row spacing for tasks and Merger executions.
 const NODE_BASE_HEIGHT = 196;
 const NODE_ORIGIN: [number, number] = [0, 0.5];
-const COLUMN_PITCH = 300;
 const ROW_PITCH = 320;
-const PADDING_X = 160;
 const PADDING_Y = 24;
 
 type GraphEdge = Graph["edges"][number];
 
-/**
- * Keep each layer ordered around the nodes it connects to. A raw planner
- * response often lists siblings in creation order, which makes a perfectly
- * valid graph look tangled when branches are interleaved.
- *
- * Two median sweeps are enough here: the graph is already compiled into
- * execution layers, so this only changes visual order inside a layer and
- * never changes scheduling or edge direction.
- */
-function orderGraphLayers(layers: string[][], edges: readonly GraphEdge[]): string[][] {
-  const layerOf = new Map<string, number>();
-  const originalOrder = new Map<string, number>();
-  layers.forEach((layer, layerIndex) => layer.forEach((node, index) => {
-    layerOf.set(node, layerIndex);
-    originalOrder.set(node, index);
-  }));
-  const incoming = new Map<string, string[]>();
-  const outgoing = new Map<string, string[]>();
-  for (const edge of edges) {
-    if (edge.feedback || !layerOf.has(edge.from) || !layerOf.has(edge.to)) continue;
-    const fromLayer = layerOf.get(edge.from)!;
-    const toLayer = layerOf.get(edge.to)!;
-    if (fromLayer >= toLayer) continue;
-    incoming.set(edge.to, [...(incoming.get(edge.to) ?? []), edge.from]);
-    outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge.to]);
-  }
-
-  const ordered = layers.map(layer => [...layer]);
-  const indexOf = () => {
-    const indexes = new Map<string, number>();
-    ordered.forEach(layer => layer.forEach((node, index) => indexes.set(node, index)));
-    return indexes;
-  };
-  const median = (values: number[]) => {
-    values.sort((a, b) => a - b);
-    const middle = Math.floor(values.length / 2);
-    return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
-  };
-  const sweep = (layerIndex: number, neighbors: Map<string, string[]>) => {
-    if (ordered[layerIndex].length < 2) return;
-    const indexes = indexOf();
-    ordered[layerIndex].sort((left, right) => {
-      const leftNeighbors = (neighbors.get(left) ?? [])
-        .map(node => indexes.get(node)).filter((index): index is number => index !== undefined);
-      const rightNeighbors = (neighbors.get(right) ?? [])
-        .map(node => indexes.get(node)).filter((index): index is number => index !== undefined);
-      const leftMedian = leftNeighbors.length ? median(leftNeighbors) : indexes.get(left) ?? originalOrder.get(left) ?? 0;
-      const rightMedian = rightNeighbors.length ? median(rightNeighbors) : indexes.get(right) ?? originalOrder.get(right) ?? 0;
-      return leftMedian - rightMedian || (originalOrder.get(left) ?? 0) - (originalOrder.get(right) ?? 0);
-    });
-  };
-
-  for (let pass = 0; pass < 2; pass++) {
-    for (let layer = 1; layer < ordered.length; layer++) sweep(layer, incoming);
-    for (let layer = ordered.length - 2; layer >= 0; layer--) sweep(layer, outgoing);
-  }
-  return ordered;
+export function orderGraphLayers(layers: string[][], edges: readonly GraphEdge[]): string[][] {
+  return layoutGraphColumns(layers, edges).layers;
 }
-
-export { orderGraphLayers };
 
 export function graphEdgeId(edge: Pick<Graph["edges"][number], "from" | "to" | "feedback">): string {
   return JSON.stringify([edge.from, edge.feedback ? "fb" : "dep", edge.to]);
@@ -249,14 +186,16 @@ export function useGraphElements(
     );
     return new Set(Array.from(names).filter((name) => !hasDependencyChild.has(name)));
   }, [state.graph, state.plan, state.nodes, state.executions, publicationContext]);
+  const { layers, columns } = useMemo(
+    () => layoutGraphColumns(computeExecutionLayers(state.graph, state.plan), state.graph.edges),
+    [state.graph, state.plan],
+  );
   // Merger helpers follow the vertical execution flow without widening task
   // rows. Dedicated rows keep publication between its producers and downstream tasks.
   const graphLayout = useMemo(() => {
-    const layers = orderGraphLayers(computeExecutionLayers(state.graph, state.plan), state.graph.edges);
-    type Position = { x: number; y: number; layer: number };
-    const positions = new Map<string, Position>();
-    const mergerPlacements = new Map<string, Position>();
-    let publicationPosition: Position | undefined;
+    const positions = new Map<string, GraphPosition>();
+    const mergerPlacements = new Map<string, GraphPosition>();
+    let publicationPosition: GraphPosition | undefined;
     let y = PADDING_Y + NODE_BASE_HEIGHT / 2;
     let renderedLayer = -1;
     const nextRow = () => {
@@ -273,25 +212,18 @@ export function useGraphElements(
     const publicationLayer = layers.reduce((last, batch, layer) =>
       batch.some(name => publicationTargets.has(name)) ? layer : last, layers.length - 1);
     layers.forEach((batch, layer) => {
-      const xFor = (index: number) => PADDING_X + (index - (batch.length - 1) / 2) * COLUMN_PITCH;
-      if (batch.some(name => mergeTargets.has(name))) {
-        const row = nextRow();
-        batch.forEach((name, index) => {
-          if (mergeTargets.has(name)) mergerPlacements.set(name, { x: xFor(index), ...row });
-        });
-      }
+      const mergerRow = batch.some(name => mergeTargets.has(name)) ? nextRow() : undefined;
       const row = nextRow();
-      batch.forEach((name, index) => positions.set(name, { x: xFor(index), ...row }));
+      for (const name of batch) {
+        const column = columns.get(name)!;
+        if (mergerRow && mergeTargets.has(name)) mergerPlacements.set(name, { ...column, ...mergerRow });
+        positions.set(name, { ...column, ...row });
+      }
       if (publicationMerger && publicationContext.batch && layer === publicationLayer) placePublication();
     });
     if (publicationMerger && !publicationPosition) placePublication();
-    const xs = Array.from(positions.values(), position => position.x);
-    return {
-      positions, mergerPlacements, publicationPosition,
-      minX: Math.min(...xs, PADDING_X),
-      maxX: Math.max(...xs.map(x => x + NODE_WIDTH), PADDING_X + NODE_WIDTH),
-    };
-  }, [state.graph, state.plan, mergeTargets, publicationMerger, publicationContext.batch, publicationTargets]);
+    return { positions, mergerPlacements, publicationPosition };
+  }, [layers, columns, mergeTargets, publicationMerger, publicationContext.batch, publicationTargets]);
   const publicationPosition = graphLayout.publicationPosition;
   // A batch publication replaces delivered producers' downstream connections.
   // Coalesce shared destinations so the visible flow is producer -> Merger -> task.
@@ -315,63 +247,23 @@ export function useGraphElements(
     return [...projected.values()];
   }, [state.graph.edges, publicationContext.batch, publicationPosition, publicationTargets, graphLayout, cardIds, mergeTargets]);
   const publicationHasDownstream = projectedDependencies.some(edge => edge.throughPublication);
-  // Reuse the card's existing top/bottom/side ports. Route only long edges
-  // around intermediate rows; never insert a new port or an off-card junction.
   const edgeRouting = useMemo(() => {
-    const rowBounds = new Map<number, { min: number; max: number }>();
-    for (const position of graphLayout.positions.values()) {
-      const row = rowBounds.get(position.layer);
-      if (row) {
-        row.min = Math.min(row.min, position.x);
-        row.max = Math.max(row.max, position.x);
-      } else rowBounds.set(position.layer, { min: position.x, max: position.x });
-    }
-    const laneCount = { left: 0, right: 0 };
-    const center = (graphLayout.minX + graphLayout.maxX) / 2;
-    const routing = new Map<string, { sourceHandle: string; targetHandle: string; routeX?: number; routeSide?: string }>();
-    for (const { id, edge, throughPublication, originalIds } of projectedDependencies) {
-      const from = throughPublication ? publicationPosition : graphLayout.positions.get(edge.from);
-      const to = (!edge.feedback && graphLayout.mergerPlacements.get(edge.to)) || graphLayout.positions.get(edge.to);
-      const edgeCenter = from && to
-        ? (from.x + to.x + NODE_WIDTH) / 2
-        : center;
-      const side = edgeCenter > center ? "right" : "left";
-      const boundary = side === "left" ? "min" : "max";
-      const sideRoute = !!edge.feedback && !!from && !!to &&
-        from.x === rowBounds.get(from.layer)?.[boundary] &&
-        to.x === rowBounds.get(to.layer)?.[boundary];
-      const routed = !!edge.feedback || (!!from && !!to && to.layer - from.layer > 1);
-      const routeX = routed
-        ? side === "left" ? graphLayout.minX - 48 - laneCount.left++ * 18
-          : graphLayout.maxX + 48 + laneCount.right++ * 18
-        : undefined;
-      const route = {
-        sourceHandle: sideRoute ? `${side}-source` : "bottom",
-        targetHandle: sideRoute ? `${side}-target` : "top",
-        routeX,
-        routeSide: sideRoute ? side : undefined,
-      };
-      routing.set(id, route);
-      for (const originalId of originalIds) routing.set(originalId, route);
-    }
-    if (publicationMerger && publicationPosition) {
+    const links = projectedDependencies.map(({ id, edge, throughPublication }) => ({
+      id, feedback: edge.feedback,
+      from: throughPublication ? publicationPosition : graphLayout.positions.get(edge.from),
+      to: (!edge.feedback && graphLayout.mergerPlacements.get(edge.to)) || graphLayout.positions.get(edge.to),
+    }));
+    if (publicationPosition) {
       for (const name of publicationTargets) {
-        const from = graphLayout.positions.get(name);
-        if (!from) continue;
-        const routed = publicationPosition.layer - from.layer > 1;
-        const side = from.x + NODE_WIDTH / 2 > center ? "right" : "left";
-        routing.set(`publication:${name}`, {
-          sourceHandle: "bottom",
-          targetHandle: "top",
-          routeX: routed
-            ? side === "left" ? graphLayout.minX - 48 - laneCount.left++ * 18
-              : graphLayout.maxX + 48 + laneCount.right++ * 18
-            : undefined,
-        });
+        links.push({ id: `publication:${name}`, feedback: false, from: graphLayout.positions.get(name), to: publicationPosition });
       }
     }
+    const routing = routeGraphEdges(links, publicationPosition);
+    for (const { id, originalIds } of projectedDependencies) {
+      for (const originalId of originalIds) routing.set(originalId, routing.get(id)!);
+    }
     return routing;
-  }, [projectedDependencies, graphLayout, publicationMerger, publicationPosition, publicationTargets]);
+  }, [projectedDependencies, graphLayout, publicationPosition, publicationTargets]);
 
   const indexes = useMemo(() => indexGraphInputs(state.graph, state.executions), [state.graph, state.executions]);
   const feedbackExhaustion = useMemo(() => indexFeedbackExhaustion(state), [state.graph, state.nodes, state.executions, state.events, state.supersededExecutionIds]);

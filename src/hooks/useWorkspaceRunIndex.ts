@@ -1,51 +1,44 @@
-import { useCallback, useRef, useState, type RefObject } from "react";
-import { STORAGE_KEYS, writeStorageJson } from "../services/appStorage";
-import { bindRunToWorkspace, promoteRunInWorkspace, workspaceKey, type WorkspaceRuns } from "../services/workspaceConversations";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ConversationIndex } from "../features/conversation/conversationIndex";
+import { initialRunIds } from "../features/conversation/conversationPersistence";
+import type { RunSnapshotStore } from "../services/runSnapshotStore";
+import { workspaceKey } from "../services/workspaceConversations";
+import type { Snapshot } from "../types";
+import { useRunCompletionNotifications } from "./useRunCompletionNotifications";
+import { useRunIndicators } from "./useRunIndicators";
 
 export function useWorkspaceRunIndex(
-  pinnedRunsRef: RefObject<Readonly<Record<string, unknown>>>,
-  isDeleted: (id: string) => boolean,
+  snapshots: RunSnapshotStore, state: Snapshot, repository: string, completionNotifications: boolean,
 ) {
-  // The backend provides the authoritative index after it validates the data directory.
-  const [workspaceRuns, setWorkspaceRuns] = useState<WorkspaceRuns>({});
-  const workspaceRunOrderRef = useRef<WorkspaceRuns>({});
+  const [index] = useState(() => new ConversationIndex(snapshots));
+  const metadata = useSyncExternalStore(index.subscribe, index.getSnapshot);
+  const { workspaceRuns, archivedRuns, runLabels } = metadata;
+  const archivedRunIdSet = useMemo(() => new Set(archivedRuns), [archivedRuns]);
+  const [initialIds] = useState(() => initialRunIds(repository, archivedRunIdSet));
+  const currentRepoPath = workspaceKey(repository);
+  const runs = useMemo(() => workspaceRuns[currentRepoPath] ?? [], [workspaceRuns, currentRepoPath]);
 
-  const syncWorkspaceRunOrder = useCallback((owner: string, ids: readonly string[], force = false) => {
-    if (!owner) return;
-    const previous = workspaceRunOrderRef.current[owner];
-    if (!force && !previous) return;
-    const durable = ids.filter(id => !id.startsWith("pending-"));
-    if (previous?.length === durable.length && previous.every((id, index) => id === durable[index])) return;
-    const next = { ...workspaceRunOrderRef.current, [owner]: durable };
-    workspaceRunOrderRef.current = next;
-    writeStorageJson(STORAGE_KEYS.workspaceRunOrder, next);
-  }, []);
+  useEffect(() => snapshots.onCommit(index.syncSnapshotLabel), [snapshots, index]);
+  useEffect(() => {
+    if (state.runId && state.config?.repository) index.recordRunToWorkspace(state.runId, state.config.repository);
+  }, [index, state.runId, state.config?.repository]);
 
-  const recordRunToWorkspace = useCallback((runId: string, repository: string, replacedId?: string) => {
-    if (isDeleted(runId)) return;
-    const pinned = new Set(Object.keys(pinnedRunsRef.current));
-    setWorkspaceRuns(previous => {
-      const updated = bindRunToWorkspace(previous, runId, repository, replacedId, pinned);
-      if (updated === previous) return previous;
-      writeStorageJson(STORAGE_KEYS.workspaceRuns, updated);
-      const owner = workspaceKey(repository);
-      if (owner && updated[owner]) syncWorkspaceRunOrder(owner, updated[owner]);
-      return updated;
-    });
-  }, [isDeleted, pinnedRunsRef, syncWorkspaceRunOrder]);
-
-  const promoteRun = useCallback((runId: string, repository: string) => {
-    setWorkspaceRuns(previous => {
-      if (isDeleted(runId)) return previous;
-      const pinned = new Set(Object.keys(pinnedRunsRef.current));
-      const updated = promoteRunInWorkspace(previous, runId, repository, pinned);
-      if (updated === previous) return previous;
-      const owner = Object.keys(updated).find(key => updated[key] !== previous[key]);
-      if (owner) syncWorkspaceRunOrder(owner, updated[owner]);
-      writeStorageJson(STORAGE_KEYS.workspaceRuns, updated);
-      return updated;
-    });
-  }, [isDeleted, pinnedRunsRef, syncWorkspaceRunOrder]);
-
-  return { workspaceRuns, setWorkspaceRuns, workspaceRunOrderRef, syncWorkspaceRunOrder, recordRunToWorkspace, promoteRun };
+  const { runIndicators } = useRunIndicators(snapshots);
+  const openNotificationRunRef = useRef<(runId: string) => void>(() => {});
+  const activeWorkingRunIds = useRunCompletionNotifications({
+    store: snapshots, runLabels, runIndicators, activeWorkspaceKey: currentRepoPath,
+    completionNotifications, openNotificationRunRef,
+  });
+  // Reordering cards should not restart snapshot polling.
+  const allRunIdsKey = useMemo(
+    () => [...new Set(Object.values(workspaceRuns).flat().filter(id => !!id && !id.startsWith("pending-")))].sort().join("\u0000"),
+    [workspaceRuns],
+  );
+  const allRunIds = useMemo(() => allRunIdsKey ? allRunIdsKey.split("\u0000") : [], [allRunIdsKey]);
+  return {
+    index, ...metadata, archivedRunIdSet, currentRepoPath, runs, initialRunIds: initialIds, runIndicators,
+    openNotificationRunRef, activeWorkingRunIds, allRunIds,
+  };
 }
+
+export type WorkspaceRunIndex = ReturnType<typeof useWorkspaceRunIndex>;

@@ -1,0 +1,93 @@
+import { useEffect } from "react";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { deduceRouteType } from "../../services/executionRoute";
+import { runtimeService } from "../../services/runtime";
+import type { Graph, ManualNodeRequest, Snapshot } from "../../types";
+import { truncateRunLabel } from "../../utils/attachmentPath";
+import type { RunOperations } from "../conversation/useRunOperations";
+import type { PlannerSession } from "./usePlannerSession";
+
+export function useGraphActions(state: Snapshot, planner: PlannerSession, operations: RunOperations) {
+  const { config, run, foregroundGeneration, requireRepository, applyForegroundSnapshot, setModal,
+    repositoryBlocked, busy, index, snapshots } = operations;
+  const { beginLocalWork, endLocalWork } = snapshots.indicators;
+  const { routeType, selected, setSelected, setGoal, setRouteType } = planner;
+  const control = (action: string, extra: Record<string, unknown> = {}) => run(async () => {
+    const generation = foregroundGeneration.current;
+    const startsWork = ["approve", "resume", "resume_node", "retry_publication"].includes(action) && !!state.runId;
+    const workToken = startsWork ? Symbol(action) : null;
+    if (workToken) beginLocalWork(workToken, state.runId);
+    try {
+      if (["approve", "resume", "resume_node", "intervene", "resolve", "retry_publication"].includes(action)) {
+        await requireRepository(state.config?.repository || config.repository);
+      }
+      if (generation !== foregroundGeneration.current) return;
+      const isGlobalGraphAction = ["pause", "resume", "approve", "reject", "retry_publication"].includes(action);
+      const defaultNode = !isGlobalGraphAction
+        ? (selected || (routeType === "serial" && state.graph.nodes.length > 0 ? (state.graph.nodes[0]?.id || "task") : undefined))
+        : undefined;
+      const targetNode = extra.node !== undefined ? extra.node : defaultNode;
+      const payload: Record<string, unknown> = { runId: state.runId, ...extra };
+      if (targetNode !== undefined) {
+        payload.node = targetNode;
+      }
+      const snapshot = await runtimeService.control(action, payload);
+      if (!applyForegroundSnapshot(snapshot, generation)) return false;
+      setModal(null);
+    } finally {
+      if (workToken) endLocalWork(workToken);
+    }
+  });
+
+  const save = (graph: Graph) => run(async () => {
+    const generation = foregroundGeneration.current;
+    // An unapproved/rejected graph is still the same conversation. Pass its
+    // identity so the backend edits that draft rather than creating a Run.
+    const draftRunId = state.runId && !state.approved &&
+      (state.phase === "rejected" || state.phase === "awaiting_approval"
+        || (state.phase === "completed" && state.graph.nodes.length === 0)) && routeType === "graph"
+      ? state.runId : undefined;
+    const snapshot = await runtimeService.saveGraph(graph, config, draftRunId);
+    if (!applyForegroundSnapshot(snapshot, generation)) return false;
+    const deduced = deduceRouteType(snapshot);
+    setRouteType(deduced);
+    setGoal(graph.originalGoal);
+    setModal(null);
+    if (draftRunId && snapshot.runId === draftRunId) {
+      index.setLabel(draftRunId, truncateRunLabel(graph.originalGoal || ""));
+    }
+    setSelected("");
+  });
+
+  const updateUnstartedNodeTask = (
+    runId: string,
+    node: string,
+    oldTask: string,
+    task: string,
+  ) => run(async () => {
+    if (!runId || state.runId !== runId) return false;
+    const generation = foregroundGeneration.current;
+    const snapshot = await runtimeService.updateUnstartedNodeTask(runId, node, oldTask, task);
+    return applyForegroundSnapshot(snapshot, generation);
+  });
+
+  const addManualNode = (runId: string, request: ManualNodeRequest) => run(async () => {
+    if (!runId || state.runId !== runId) return false;
+    const generation = foregroundGeneration.current;
+    const snapshot = await runtimeService.addManualNode(runId, request);
+    return applyForegroundSnapshot(snapshot, generation);
+  });
+
+  useEffect(() => {
+    // Only an actual serial route may auto-start. A manually edited Graph IR
+    // with a single node named "task" must still wait for explicit approval.
+    if (state.planType === "serial" && routeType === "serial" && state.phase === "awaiting_approval" && !busy && !repositoryBlocked) {
+      control("approve");
+    }
+  }, [routeType, state.planType, state.phase, busy, repositoryBlocked]);
+
+  return {
+    save, control: useStableCallback(control), addManualNode: useStableCallback(addManualNode),
+    updateUnstartedNodeTask: useStableCallback(updateUnstartedNodeTask),
+  };
+}

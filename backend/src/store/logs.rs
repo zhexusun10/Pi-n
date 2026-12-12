@@ -1,5 +1,5 @@
-use super::{store_write_guard, Store};
-use crate::model::{append_live_output, EventKind, Snapshot};
+use super::{store_write_guard, CommittedEvent, Store};
+use crate::model::{accumulate_live_metrics, append_preview, EventKind, Execution, ExecutionMetrics, MetricStream, Snapshot};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -98,7 +98,14 @@ pub struct LogPage {
 
 /// Update live output and derived changes only after its transaction commits.
 /// Returns `true` if the chunk changed the execution's live metrics.
-pub(super) fn apply_output(state: &mut Snapshot, id: &str, text: &str, bytes: usize) -> bool {
+pub(super) fn apply_output(
+    store: &Store,
+    state: &mut Snapshot,
+    id: &str,
+    text: &str,
+    bytes: usize,
+    observe: &mut impl FnMut(CommittedEvent<'_>),
+) -> bool {
     let repo = state
         .config
         .as_ref()
@@ -112,26 +119,29 @@ pub(super) fn apply_output(state: &mut Snapshot, id: &str, text: &str, bytes: us
     else {
         return false;
     };
-    let metrics_changed = append_live_output(execution, text);
-    execution.output_bytes = bytes;
-    if text.contains("\"tool") || text.contains("\"pi_n_process") {
-        crate::file_changes::update_from_log_chunk(
-            &state.run_id,
-            &execution.id,
-            &execution.node,
-            &execution.worktree,
-            repo,
-            text,
-            execution.status == "running",
-        );
-    } else {
-        crate::file_changes::note_read_only_log_append(
-            &state.run_id,
-            &execution.id,
-            execution.output_bytes,
-            execution.status == "running",
-        );
-    }
+    let metrics_changed = {
+        let mut streams = store.metric_streams.borrow_mut();
+        let offset = bytes - text.len();
+        if offset == 0 { streams.insert(id.to_owned(), MetricStream::default()); }
+        if let Some(stream) = streams.get_mut(id).filter(|s| s.bytes == offset) {
+            let changed = stream.push(text) && stream.live(execution);
+            append_preview(execution, text, bytes);
+            // An arbitrary partial record cannot grow the live cursor forever.
+            if stream.partial.len() > 128 * 1024 { streams.remove(id); }
+            changed
+        } else {
+            streams.remove(id);
+            let changed = accumulate_live_metrics(execution, text);
+            append_preview(execution, text, bytes);
+            changed
+        }
+    };
+    observe(CommittedEvent::Output {
+        run: &state.run_id,
+        execution,
+        repository: repo,
+        text,
+    });
     metrics_changed
 }
 
@@ -235,6 +245,7 @@ impl Store {
         &self,
         state: &mut Snapshot,
         kinds: Vec<EventKind>,
+        mut observe: impl FnMut(CommittedEvent<'_>),
     ) -> Result<bool, String> {
         if kinds.is_empty() {
             return Ok(false);
@@ -272,9 +283,9 @@ impl Store {
         // derived projection/file-change/metrics work never holds STORE_WRITE_LOCK.
         let mut metrics_changed = false;
         for (execution_id, text) in texts {
-            if apply_output(state, &execution_id, &text, offsets[&execution_id]) {
-                metrics_changed = true;
-            }
+            metrics_changed |= apply_output(
+                self, state, &execution_id, &text, offsets[&execution_id], &mut observe,
+            );
         }
         // Live output folds usage into the running attempt's metrics, so the
         // session totals must reflect it before the terminal event arrives.
@@ -288,6 +299,29 @@ impl Store {
 
     pub fn forget_log_cursor(&self, id: &str) {
         self.execution_offsets.borrow_mut().remove(id);
+        self.metric_streams.borrow_mut().remove(id);
+    }
+
+    pub(crate) fn terminal_metrics(&self, run: &str, exec: &Execution, expected: usize, tail: &str) -> Result<ExecutionMetrics, String> {
+        let stored = self.log_bytes(run, &exec.id)?;
+        let mut stream = MetricStream::default();
+        if stored != expected {
+            if exec.output.len() != expected || stored != 0 {
+                return Err(format!("Completion log for {} has {stored} bytes; expected {expected}; refusing incomplete terminal evidence", exec.id));
+            }
+            stream.push(&exec.output);
+        } else if let Some(cached) = self.metric_streams.borrow().get(&exec.id).filter(|s| s.bytes == expected && !exec.output.is_empty()) {
+            stream = cached.clone();
+        } else {
+            while stream.bytes < expected {
+                let page = self.execution_log_page(run, &exec.id, stream.bytes, 256 * 1024)?;
+                if page.total_bytes != expected || page.content.is_empty() {
+                    return Err("Completion log changed; refusing incomplete terminal evidence".into());
+                }
+                stream.push(&page.content);
+            }
+        }
+        Ok(stream.finish(tail, exec.started_at, crate::model::now()))
     }
 
     pub fn execution_log_page(

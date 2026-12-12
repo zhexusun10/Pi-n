@@ -9,7 +9,7 @@ import { RunIndicators } from "./runIndicators";
 const noActivity: RuntimeActivity[] = [];
 const failedPollDelay = (attempt: number) => Math.min(8_000, 750 * 2 ** Math.min(attempt - 1, 4));
 const newShard = () => ({
-  revision: 0, sequence: -1, phase: "", writer: false, activity: noActivity,
+  revision: 0, sequence: -1, summarySequence: -1, phase: "", writer: false, activity: noActivity,
   suspended: false, version: null as string | null, pending: null as { version?: string } | null,
   ticket: null as symbol | null, retryAt: 0, failedPolls: 0,
 });
@@ -60,6 +60,12 @@ export class RunSnapshotStore {
     return shard;
   }
   status(id: string): Readonly<Shard> { return this.shard(id); }
+  // The sidebar watermark avoids loading untouched history on reconnect. It
+  // never acknowledges a poll, supplies a delta base or fences a first open.
+  knownSequence(id: string) {
+    const shard = this.shard(id);
+    return shard.sequence >= 0 ? shard.sequence : shard.summarySequence;
+  }
   capture = () => this.clock;
   latest = (id: string) => this.projections.get(id)?.snapshot ?? (this.viewedDurable?.runId === id ? this.viewedDurable : undefined);
   isDeleted = (id: string) => this.deleted.has(id);
@@ -141,6 +147,7 @@ export class RunSnapshotStore {
       if (shard.revision > since) continue;
       accepted.push(summary);
       shard.phase = summary.phase;
+      shard.summarySequence = summary.lastSequence ?? -1;
       shard.writer = Boolean(summary.hasActiveExecutions);
       shard.suspended = false;
       shard.ticket = null;

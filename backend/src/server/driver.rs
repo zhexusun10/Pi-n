@@ -1,5 +1,9 @@
 //! Dispatch jobs, commit worker output and drive publication.
 use super::*;
+use crate::runtime::DispatchMode;
+
+#[cfg(test)]
+mod tests;
 
 // Worker logs flow through one bounded-batch event writer rather than each
 // worker acquiring Runtime's mutex on every output chunk. A flush barrier
@@ -9,39 +13,61 @@ pub(super) enum OutputMessage {
     Flush(std::sync::mpsc::Sender<Result<(), String>>),
 }
 
-pub(super) fn persist_outputs(service: Arc<Service>, rx: std::sync::mpsc::Receiver<OutputMessage>) {
-    let mut failure: Option<String> = None;
+impl crate::byte_channel::Size for OutputMessage {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Text { text, .. } => text.capacity(),
+            Self::Flush(_) => 0,
+        }
+    }
+}
+
+type WriterFailure = Arc<std::sync::OnceLock<String>>;
+
+pub(super) fn output_channel() -> (crate::byte_channel::Sender<OutputMessage>, crate::byte_channel::Receiver<OutputMessage>) {
+    crate::byte_channel::channel(256, 8 * 1024 * 1024)
+}
+
+pub(super) fn persist_outputs(
+    service: Arc<Service>, rx: crate::byte_channel::Receiver<OutputMessage>, failure: WriterFailure,
+) {
     while let Ok(first) = rx.recv() {
         let mut events = Vec::with_capacity(64);
         let mut barrier = None;
+        let mut bytes = 0;
         let mut next = Some(first);
         loop {
             match next.take() {
                 Some(OutputMessage::Text { execution_id, text }) => {
+                    bytes += text.len();
                     events.push(EventKind::Output { execution_id, text });
                 }
                 Some(OutputMessage::Flush(reply)) => barrier = Some(reply),
                 None => break,
             }
-            if barrier.is_some() || events.len() == 64 {
+            if barrier.is_some() || events.len() == 64 || bytes >= 1024 * 1024 {
                 break;
             }
             next = rx.try_recv().ok();
         }
-        if failure.is_none() && !events.is_empty() {
-            failure = service
-                .runtime
-                .lock()
-                .map_err(|e| e.to_string())
-                .and_then(|mut runtime| runtime.emit_outputs(events))
-                .err();
-            if let Some(error) = &failure {
-                eprintln!("Cannot persist Pi output: {error}");
+        if failure.get().is_none() && !events.is_empty() {
+            // Publish the fault before releasing the same lock used for admission.
+            match service.runtime.lock() {
+                Ok(mut runtime) => {
+                    if let Err(error) = runtime.emit_outputs(events) {
+                        let _ = failure.set(format!("Cannot persist Pi output: {error}"));
+                    }
+                }
+                Err(error) => { let _ = failure.set(format!("Output writer unavailable: {error}")); }
             }
+            if failure.get().is_some() { wake_driver(&service); }
         }
         if let Some(reply) = barrier {
-            let _ = reply.send(failure.clone().map_or(Ok(()), Err));
+            let _ = reply.send(failure.get().cloned().map_or(Ok(()), Err));
         }
+    }
+    if crate::runtime::trace_enabled() {
+        eprintln!("[Pi^n] [Writer] output_queue_peak_bytes={}", rx.peak_bytes());
     }
 }
 
@@ -50,13 +76,17 @@ enum DriverCompletion {
     Publication(Result<(), String>),
 }
 
+/// A Planner edit can release slots even if all live workers are long-running.
+pub(super) fn wake_driver(service: &Service) {
+    if let Ok(mut generation) = service.drive_signal.0.lock() {
+        *generation += 1;
+        service.drive_signal.1.notify_one();
+    }
+}
+
 pub(super) fn drive(service: Arc<Service>) {
     if service.driving.swap(true, Ordering::SeqCst) {
-        // Wake the active driver even if its current workers are long-running.
-        if let Ok(mut generation) = service.drive_signal.0.lock() {
-            *generation += 1;
-            service.drive_signal.1.notify_one();
-        }
+        wake_driver(&service);
         return;
     }
     let run_id = service
@@ -66,10 +96,19 @@ pub(super) fn drive(service: Arc<Service>) {
         .unwrap_or_default();
     let drive_service = service.clone();
     if let Err(error) = thread::Builder::new().name("pi-n-drive".into()).spawn(move || {
-        let (output_tx, output_rx) = std::sync::mpsc::sync_channel(256);
+        let (output_tx, output_rx) = output_channel();
         let writer_service = service.clone();
+        let failure = WriterFailure::default();
+        let writer_failure = failure.clone();
         let writer = match thread::Builder::new().name("pi-n-output".into())
-            .spawn(move || persist_outputs(writer_service, output_rx)) {
+            .spawn(move || {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    persist_outputs(writer_service.clone(), output_rx, writer_failure.clone())
+                })).is_err() {
+                    let _ = writer_failure.set("Output writer panicked".into());
+                    wake_driver(&writer_service);
+                }
+            }) {
             Ok(writer) => writer,
             Err(error) => {
                 eprintln!("Cannot start output writer: {error}");
@@ -85,28 +124,51 @@ pub(super) fn drive(service: Arc<Service>) {
             let mut in_flight = 0usize;
             let mut publication_in_flight = false;
             let mut halt = None;
+            let mut writer_stopped = false;
             loop {
                 let observed = *service.drive_signal.0.lock().map_err(|e| e.to_string())?;
                 // Pending verdicts are durable. The scheduler applies them
                 // after affected workers drain, including after a restart.
-                let (jobs, root, parents) = {
+                let mut baselines = crate::file_changes::DeferredBaselines::new();
+                let mut stop = Vec::new();
+                let waiting = std::time::Instant::now();
+                let (jobs, root, parents, acquired) = {
                     let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
-                    // Only nodes that a pending feedback verdict could invalidate
-                    // must drain. Independent branches may fill available slots.
-                    // Existing writers may finish during planning. New dispatch
-                    // and private batch delivery wait for the Planner turn to settle.
+                    let acquired = std::time::Instant::now();
+                    if let Some(error) = failure.get().filter(|_| !writer_stopped) {
+                        writer_stopped = true;
+                        halt = Some(error.clone());
+                        // Stop only this driver's attempts, not a concurrent Planner
+                        // or a sibling Run. Still drain completion and Flush replies.
+                        stop.extend(runtime.state.executions.iter().filter(|e| e.status == "running")
+                            .map(|e| crate::process_control::execution_owner(&run_id, &e.node, &e.id)));
+                    }
                     let mut jobs = Vec::new();
-                    if halt.is_none() && !service.planning.load(Ordering::SeqCst) {
-                        halt = runtime.collect_jobs(true, &[], &mut jobs).err();
+                    if halt.is_none() {
+                        if !service.planning.load(Ordering::SeqCst) {
+                            halt = runtime.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, Some(&mut baselines)).err();
+                        } else if let Some(gate) = runtime.planner_batch_gate.upgrade() {
+                            // Reads can overlap admission. Edits hold the write lock
+                            // through preview publication and need Runtime themselves.
+                            if let Ok(_guard) = gate.try_read() {
+                                halt = runtime.collect_dispatch(DispatchMode::CurrentPrivateBatch, &[], &mut jobs, Some(&mut baselines)).err();
+                            }
+                        }
                     }
                     let parents: Vec<_> = jobs
                         .iter()
                         .map(|job| runtime.parents(&job.execution.node))
                         .collect();
-                    (jobs, runtime.root.clone(), parents)
+                    (jobs, runtime.root.clone(), parents, acquired)
                 };
-                if halt.is_none() && !publication_in_flight && in_flight == 0 && !service.planning.load(Ordering::SeqCst) {
-                    // PublicationStarted is durable before any user files change.
+                if crate::runtime::trace_enabled() {
+                    eprintln!("[Pi^n] [Dispatch] run={run_id} lock_wait_us={} lock_hold_us={} jobs={}",
+                        acquired.duration_since(waiting).as_micros(), acquired.elapsed().as_micros(), jobs.len());
+                }
+                for owner in stop { let _ = crate::process_control::stop_owner(&owner); }
+                if halt.is_none() && !publication_in_flight && in_flight == 0 {
+                    // A durable PublicationStarted must drain even if the Planner
+                    // is still running or is now waiting to commit its revision.
                     let publication = (|| -> Result<Option<_>, String> {
                         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
                         if runtime.state.phase == "publishing" {
@@ -142,10 +204,7 @@ pub(super) fn drive(service: Arc<Service>) {
                                 publication_driver::publish_batch(&service, &root, &run_id, config, query, publication)
                             )).unwrap_or_else(|_| Err("Publication worker panicked".into()));
                             let _ = completed_tx.send(DriverCompletion::Publication(result));
-                            if let Ok(mut generation) = service.drive_signal.0.lock() {
-                                *generation += 1;
-                                service.drive_signal.1.notify_one();
-                            }
+                            wake_driver(&service);
                         });
                         match spawned {
                             Ok(_) => {
@@ -163,9 +222,7 @@ pub(super) fn drive(service: Arc<Service>) {
                         thread::sleep(std::time::Duration::from_millis(50));
                         continue;
                     }
-                    // A briefly rejected Planner turn can flip `service.planning`
-                    // between the spawn check above and this exit check. Never
-                    // leave a durable `publishing` phase without a worker.
+                    // Never leave a durable `publishing` phase without a worker.
                     if !publication_in_flight
                         && service
                             .runtime
@@ -235,6 +292,8 @@ pub(super) fn drive(service: Arc<Service>) {
                     let root = root.clone();
                     let completed_tx = completed_tx.clone();
                     let output_tx = output_tx.clone();
+                    let baseline = baselines.remove(&execution.id);
+                    let writer_health = failure.clone();
                     let batch_materializer = batch_materializer.clone();
                     eprintln!(
                         "[Pi^n] [Execution] Started node '{}' (id: {}, attempt: {})",
@@ -252,6 +311,11 @@ pub(super) fn drive(service: Arc<Service>) {
                             // from different Runs or attempt to reconcile their writes.
                             crate::process_control::with_owner(&node_owner, || {
                                 crate::process_control::check_current_owner_stop()?;
+                                if let Some(error) = writer_health.get() { return Err(error.clone()); }
+                                if let Some(baseline) = baseline {
+                                    baseline.capture(&job.run_id, &job.execution, &job.config.repository, Some(&root));
+                                    crate::process_control::check_current_owner_stop()?;
+                                }
                                 if job.materialize_source {
                                     materialize_job_source_in_batch(
                                         &service,
@@ -276,10 +340,11 @@ pub(super) fn drive(service: Arc<Service>) {
                                     &root,
                                     &parents,
                                     |text| {
-                                        let _ = output_tx.send(OutputMessage::Text {
-                                            execution_id: job.execution.id.clone(),
-                                            text,
-                                        });
+                                        if writer_health.get().is_none() {
+                                            let _ = output_tx.send(OutputMessage::Text {
+                                                execution_id: job.execution.id.clone(), text,
+                                            });
+                                        }
                                     },
                                     |head| {
                                         crate::process_control::check_current_owner_stop()?;
@@ -321,15 +386,17 @@ pub(super) fn drive(service: Arc<Service>) {
                         } else {
                             result
                         };
+                        // An optional file-evidence probe must not strand a reserved
+                        // worker by unwinding past the completion send.
+                        let _ = std::panic::catch_unwind(|| {
+                            crate::file_changes::prepare_terminal_snapshot(&job.run_id, &job.execution);
+                        });
                         // Finish in the driver: the review's Finished event and
                         // its pending feedback barrier must be observed together
                         // before the next scheduler pass.
                         let _ = completed_tx
                             .send(DriverCompletion::Node(Box::new(job.execution), result));
-                        if let Ok(mut generation) = service.drive_signal.0.lock() {
-                            *generation += 1;
-                            service.drive_signal.1.notify_one();
-                        }
+                        wake_driver(&service);
                     });
                     match spawned {
                         Ok(_) => in_flight += 1,
@@ -459,7 +526,7 @@ pub(super) fn drive(service: Arc<Service>) {
                             && !runtime.active()))
             })
             .unwrap_or(false);
-        if resume {
+        if resume && failure.get().is_none() {
             drive(service.clone());
         } else {
             ambient_hooks::internal::settled(&service, &run_id, false);

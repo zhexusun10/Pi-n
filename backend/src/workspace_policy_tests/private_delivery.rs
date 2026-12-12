@@ -19,6 +19,143 @@ fn recorded_multilayer_private_scope_keeps_intervening_dependencies() {
 
 #[cfg(feature = "fixture")]
 #[test]
+fn planner_keeps_published_parent_visible_after_private_handoff_and_removal() {
+    let (_temp, source, mut runtime) = adaptive(
+        false,
+        graph(
+            &["a", "b", "c", "d", "aa", "bb", "cc", "dd"],
+            &[("a", "aa"), ("b", "bb"), ("c", "cc"), ("d", "dd")],
+        ),
+        true,
+        4,
+    );
+    for mut job in runtime.jobs().unwrap() {
+        prepare_private(&mut runtime, &mut job);
+        finish_private(&mut runtime, &job, &format!("{}.txt", job.execution.node), "done");
+    }
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    let first_head = runtime.state.nodes["a"].head.clone();
+    let mut next = runtime.jobs().unwrap();
+    assert_eq!(next.len(), 4);
+    let mut child = next.remove(next.iter().position(|job| job.execution.node == "aa").unwrap());
+    prepare_private(&mut runtime, &mut child);
+    finish_private(&mut runtime, &child, "aa.txt", "done");
+    assert_ne!(runtime.state.nodes["a"].head, first_head, "the child advanced the live slot");
+    let statuses = runtime.planner_node_statuses(&runtime.state.graph);
+    assert_eq!(statuses["a"], "completed");
+    assert_eq!(statuses["aa"], "awaiting_integration");
+    assert!(source.join("a.txt").is_file());
+    assert!(!source.join("aa.txt").exists());
+
+    // The unpublished child is removed; its head will never be delivered.
+    let mut revised = runtime.state.graph.clone();
+    revised.nodes.retain(|node| node.id != "aa");
+    revised.edges.retain(|edge| edge.to != "aa");
+    runtime.revise_graph(revised, PlanningSummary::default()).unwrap();
+    for mut job in next {
+        prepare_private(&mut runtime, &mut job);
+        finish_private(&mut runtime, &job, &format!("{}.txt", job.execution.node), "done");
+    }
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    assert!(runtime.jobs().unwrap().is_empty());
+    let reopened = runtime.open_run(&runtime.state.run_id).unwrap();
+    assert_eq!(reopened.state.phase, "completed");
+    assert_eq!(reopened.planner_node_statuses(&reopened.state.graph)["a"], "completed");
+    assert!(!source.join("aa.txt").exists());
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn live_planner_refills_only_its_private_batch_and_respects_draft_deletions() {
+    let (_temp, source, mut runtime) = adaptive(
+        false,
+        graph(
+            &["root", "spare", "a", "b", "c", "d", "e", "child"],
+            &[("root", "a"), ("root", "b"), ("root", "c"), ("root", "d"), ("root", "e"), ("a", "child")],
+        ),
+        true,
+        4,
+    );
+    for job in runtime.jobs().unwrap() {
+        finish_shared(&mut runtime, &job, "done");
+    }
+    let poll = |runtime: &mut Runtime| {
+        let mut jobs = Vec::new();
+        runtime.collect_jobs(DispatchMode::CurrentPrivateBatch, &[], &mut jobs).unwrap();
+        jobs
+    };
+    let mut first = runtime.jobs().unwrap();
+    assert_eq!(first.len(), 4);
+    for job in &mut first {
+        prepare_private(&mut runtime, job);
+    }
+    runtime.emit(EventKind::PlannerWorkspaceSelected {
+        planning: PlanningSummary { status: Some("running".into()), ..Default::default() },
+    }).unwrap();
+    let mut draft = runtime.state.graph.clone();
+    draft.nodes.last_mut().unwrap().task = "changed child".into();
+    runtime.emit(EventKind::PlannerPreviewProgress { graph: draft.clone() }).unwrap();
+    finish_private(&mut runtime, &first[0], "a.txt", "done");
+    let mut next = poll(&mut runtime);
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].execution.node, "e");
+    assert_eq!(runtime.state.preview_graph.as_ref(), Some(&draft));
+    prepare_private(&mut runtime, &mut next[0]);
+
+    let mut deleted = draft.clone();
+    deleted.nodes.retain(|node| node.id != "e");
+    runtime.emit(EventKind::PlannerPreviewProgress { graph: deleted }).unwrap();
+    for job in first[1..].iter().chain(&next) {
+        finish_private(&mut runtime, job, &format!("{}.txt", job.execution.node), "done");
+    }
+    assert!(poll(&mut runtime).is_empty());
+    assert!(runtime.state.publication.is_none());
+    assert_eq!(runtime.state.phase, "running");
+    assert!(!source.join("e.txt").exists());
+
+    // A first publication also pins completed source work, even if that
+    // node was unrelated to the current batch and previously removable.
+    let mut deleted = draft.clone();
+    deleted.nodes.retain(|node| node.id != "spare");
+    runtime.validate_published_nodes(&deleted).unwrap();
+    runtime.emit(EventKind::PlannerPreviewProgress { graph: deleted }).unwrap();
+    assert!(poll(&mut runtime).is_empty());
+    assert!(runtime.state.publication.is_none());
+
+    // Undo the provisional deletion. The whole batch can now publish once,
+    // but the changed child must still wait for the Planner to commit.
+    runtime.emit(EventKind::PlannerPreviewProgress { graph: draft.clone() }).unwrap();
+    assert!(poll(&mut runtime).is_empty());
+    assert_eq!(runtime.state.publication.as_ref().unwrap().heads.len(), 5);
+    deliver_batch(&mut runtime);
+    assert!(poll(&mut runtime).is_empty());
+    assert!(source.join("e.txt").is_file());
+    assert_eq!(runtime.planner_node_statuses(&draft)["e"], "completed");
+    assert_eq!(runtime.state.nodes["child"].status, "waiting");
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn live_planner_does_not_settle_a_failed_private_batch() {
+    let (_temp, _source, mut runtime) = adaptive(false, graph(&["a", "b", "c", "d"], &[]), true, 4);
+    let jobs = runtime.jobs().unwrap();
+    assert_eq!(jobs.len(), 4);
+    for job in jobs {
+        runtime.finish(&job.execution, Err("worker failed".into())).unwrap();
+    }
+    let mut ready = Vec::new();
+    runtime.collect_jobs(DispatchMode::CurrentPrivateBatch, &[], &mut ready).unwrap();
+    assert!(ready.is_empty());
+    assert_eq!(runtime.state.phase, "running");
+    assert!(runtime.state.publication.is_none());
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.phase, "needs_attention");
+}
+
+#[cfg(feature = "fixture")]
+#[test]
 fn private_parent_handoff_requires_the_current_physical_owner() {
     for reassigned in [false, true] {
         let (_temp, _source, mut runtime) =
@@ -743,8 +880,11 @@ fn retained_planner_edits_after_completion_reopen_the_batch_handoff() {
         runtime.state.phase, "running",
         "changed private files need a new handoff even without a graph edit"
     );
+    let node = &selected.node;
+    assert_eq!(runtime.planner_node_statuses(&runtime.state.graph)[node], "awaiting_integration");
     assert!(runtime.jobs().unwrap().is_empty());
     deliver_batch(&mut runtime);
+    assert_eq!(runtime.planner_node_statuses(&runtime.state.graph)[node], "completed");
     assert_eq!(
         fs::read_to_string(source.join("planner-patch.txt")).unwrap(),
         "retained Planner work"

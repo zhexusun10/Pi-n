@@ -4,7 +4,7 @@ use crate::model::RecalledMessage;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-pub(super) fn models(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
+pub(super) fn models(body: &Value, service: &Arc<Service>) -> ApiResult<Value> {
     let run: String = argument(body, "runId")?;
     let node: Option<String> = argument(body, "node")?;
     let role: String = argument(body, "role")?;
@@ -12,9 +12,9 @@ pub(super) fn models(body: &Value, service: &Arc<Service>) -> Result<Value, Stri
         return Err("Invalid model role".into());
     }
     let patch: RoleModelConfig = argument(body, "settings")?;
-    let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if runtime.state.run_id != run {
-        return Err("Run changed while selecting a model".into());
+        return Err(ApiError::conflict("Run changed while selecting a model"));
     }
     let mut config = runtime
         .state
@@ -24,7 +24,7 @@ pub(super) fn models(body: &Value, service: &Arc<Service>) -> Result<Value, Stri
         if role != "nodeAgent" {
             return Err("Node model must use nodeAgent role".into());
         }
-        let state = runtime.state.nodes.get(node).ok_or("Node not found")?;
+        let state = runtime.state.nodes.get(node).ok_or_else(|| ApiError::missing("Node not found"))?;
         if state.model_override {
             state
                 .model_config
@@ -72,13 +72,13 @@ pub(super) fn models(body: &Value, service: &Arc<Service>) -> Result<Value, Stri
     }
     // Keep the workbench on the same graph and execution projection as its reads.
     if body["detail"] == "metadata" {
-        crate::snapshot_view::snapshot_metadata(&runtime.state)
+        crate::snapshot_view::snapshot_metadata(&runtime.state).map_err(ApiError::internal)
     } else {
-        serde_json::to_value(&runtime.state).map_err(|e| e.to_string())
+        serde_json::to_value(&runtime.state).map_err(ApiError::internal)
     }
 }
 
-pub(super) fn rename(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
+pub(super) fn rename(body: &Value, service: &Arc<Service>) -> ApiResult<Value> {
     let run: String = argument(body, "runId")?;
     if body
         .get("node")
@@ -92,29 +92,29 @@ pub(super) fn rename(body: &Value, service: &Arc<Service>) -> Result<Value, Stri
     if title.is_empty() {
         return Err("Conversation name cannot be empty".into());
     }
-    let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if runtime.state.run_id != run {
-        return Err("Run changed while renaming conversation".into());
+        return Err(ApiError::conflict("Run changed while renaming conversation"));
     }
     if runtime.state.title.as_deref() != Some(title) {
         runtime.emit(EventKind::ConversationRenamed {
             title: title.to_string(),
-        })?;
+        }).map_err(ApiError::internal)?;
     }
     if body.get("detail").and_then(Value::as_str) == Some("metadata") {
-        crate::snapshot_view::snapshot_metadata(&runtime.state)
+        crate::snapshot_view::snapshot_metadata(&runtime.state).map_err(ApiError::internal)
     } else {
-        serde_json::to_value(&runtime.state).map_err(|e| e.to_string())
+        serde_json::to_value(&runtime.state).map_err(ApiError::internal)
     }
 }
 
 // Resolve the target from the Run, never from a client-provided execution ID.
-fn target(body: &Value, service: &Arc<Service>) -> Result<String, String> {
+fn target(body: &Value, service: &Arc<Service>) -> ApiResult<String> {
     let run: String = argument(body, "runId")?;
     let node: Option<String> = argument(body, "node")?;
-    let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+    let runtime = service.runtime.lock()?;
     if runtime.state.run_id != run {
-        return Err("Run changed while sending a Pi command".into());
+        return Err(ApiError::conflict("Run changed while sending a Pi command"));
     }
     if let Some(node) = node {
         runtime
@@ -127,11 +127,11 @@ fn target(body: &Value, service: &Arc<Service>) -> Result<String, String> {
             .map(|execution| execution.id.clone())
             .ok_or_else(|| "Pi session is not active; start or continue this node first".into())
     } else {
-        rpc::planner_id(&run)
+        rpc::planner_id(&run).map_err(ApiError::conflict)
     }
 }
 
-pub(super) fn command(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
+pub(super) fn command(body: &Value, service: &Arc<Service>) -> ApiResult<Value> {
     let operation: String = argument(body, "operation")?;
     if matches!(operation.as_str(), "withdraw" | "send_queued") {
         return queue_action(body, service, operation == "send_queued");
@@ -161,7 +161,7 @@ pub(super) fn command(body: &Value, service: &Arc<Service>) -> Result<Value, Str
             let text: String = argument(body, "text")?;
             let catalog = rpc::request(&target, &instance, json!({"type":"get_commands"}))?;
             let command = rpc::command_request(&text, &catalog)?;
-            rpc::execute_owned(&target, &instance, &command_id, command)
+            rpc::execute_owned(&target, &instance, &command_id, command).map_err(ApiError::invalid)
         }
         _ => Err("Unknown composer operation".into()),
     }
@@ -171,7 +171,7 @@ fn withdrawal_reply(
     body: &Value,
     state: &Snapshot,
     messages: &[RecalledMessage],
-) -> Result<Value, String> {
+) -> ApiResult<Value> {
     let snapshot = if body["detail"] == "metadata" {
         crate::snapshot_view::snapshot_metadata(state)?
     } else {
@@ -180,7 +180,7 @@ fn withdrawal_reply(
     Ok(json!({"messages":messages, "snapshot":snapshot}))
 }
 
-fn queue_action(body: &Value, service: &Arc<Service>, send_now: bool) -> Result<Value, String> {
+fn queue_action(body: &Value, service: &Arc<Service>, send_now: bool) -> ApiResult<Value> {
     let run: String = argument(body, "runId")?;
     let node: Option<String> = argument(body, "node")?;
     let selected: Option<String> = argument(body, "queuedMessageId")?;
@@ -203,8 +203,7 @@ fn queue_action(body: &Value, service: &Arc<Service>, send_now: bool) -> Result<
     let lock = {
         let mut locks = LOCKS
             .get_or_init(Default::default)
-            .lock()
-            .map_err(|e| e.to_string())?;
+            .lock()?;
         locks.retain(|_, lock| lock.strong_count() > 0);
         let lock = locks
             .get(&run)
@@ -213,11 +212,11 @@ fn queue_action(body: &Value, service: &Arc<Service>, send_now: bool) -> Result<
         locks.insert(run.clone(), Arc::downgrade(&lock));
         lock
     };
-    let _guard = lock.lock().map_err(|e| e.to_string())?;
+    let _guard = lock.lock()?;
     {
-        let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+        let runtime = service.runtime.lock()?;
         if runtime.state.run_id != run {
-            return Err("Run changed while withdrawing messages".into());
+            return Err(ApiError::conflict("Run changed while withdrawing messages"));
         }
         for event in &runtime.state.events {
             if let EventKind::QueueWithdrawalRecorded {
@@ -228,7 +227,7 @@ fn queue_action(body: &Value, service: &Arc<Service>, send_now: bool) -> Result<
             {
                 if id == &request_id {
                     if send_now || owner != &node {
-                        return Err("Withdrawal request ID belongs to another conversation".into());
+                        return Err(ApiError::conflict("Withdrawal request ID belongs to another conversation"));
                     }
                     return withdrawal_reply(body, &runtime.state, messages);
                 }
@@ -240,9 +239,9 @@ fn queue_action(body: &Value, service: &Arc<Service>, send_now: bool) -> Result<
     let target = target(body, service)?;
     let instance = rpc::session(&target)?;
     let (events, pending) = {
-        let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+        let runtime = service.runtime.lock()?;
         if runtime.state.run_id != run {
-            return Err("Run changed while withdrawing messages".into());
+            return Err(ApiError::conflict("Run changed while withdrawing messages"));
         }
         let command = if let Some(id) = selected.as_deref() {
             if !runtime.state.events.iter().any(|event| match &event.kind {
@@ -259,7 +258,7 @@ fn queue_action(body: &Value, service: &Arc<Service>, send_now: bool) -> Result<
                 }
                 _ => false,
             }) {
-                return Err("This message is no longer queued".into());
+                return Err(ApiError::conflict("This message is no longer queued"));
             }
             let action = if send_now { "send" } else { "withdraw" };
             json!({"type":"prompt", "streamingBehavior":"pi-n-queue-action", "message":format!("{action} {id}")})
@@ -270,9 +269,9 @@ fn queue_action(body: &Value, service: &Arc<Service>, send_now: bool) -> Result<
         (runtime.state.events.clone(), pending)
     };
     let result = pending.wait()?;
-    let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if runtime.state.run_id != run {
-        return Err("Run changed while handling a queued message".into());
+        return Err(ApiError::conflict("Run changed while handling a queued message"));
     }
     if send_now {
         if result["disposition"] != "started" {
@@ -370,6 +369,10 @@ fn record_withdrawal(
                             continue;
                         }
                         sequences.insert(event.sequence);
+                        kinds.push(EventKind::NodeSteerStatus {
+                            execution_id: target.into(), request_id: id.into(),
+                            status: crate::model::DeliveryStatus::Withdrawn, error: None,
+                        });
                         messages.push(RecalledMessage {
                             text: instruction.clone(),
                             images: images.clone(),
@@ -663,12 +666,12 @@ mod tests {
         let mut wrong_node = body.clone();
         wrong_node["node"] = json!("other");
         assert!(command(&wrong_node, &service)
-            .unwrap_err()
+            .unwrap_err().message
             .contains("another conversation"));
         let mut wrong_run = body.clone();
         wrong_run["runId"] = json!("other-run");
         assert!(command(&wrong_run, &service)
-            .unwrap_err()
+            .unwrap_err().message
             .contains("Run changed"));
         assert_eq!(
             service

@@ -74,6 +74,40 @@ test("a long leading error does not clip the later activities in a collapsed sum
   } finally { await context.close(); }
 });
 
+test("card header icons paint in place when a summary finishes expanding or the footer takes over", async () => {
+  const { page, context } = await fixture(900);
+  try {
+    await page.getByRole("separator").first().press("Enter");
+    await page.locator(".graph-pane").waitFor({ state: "detached" });
+    // Scale the card in layout, not just the screenshot. At 125% the centered
+    // column and the icons' insets both land between physical pixels.
+    await page.addStyleTag({ content: ".card-reveal { zoom: 1.25 }" });
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 400));
+    const summary = page.getByTestId("activity-summary-trigger").first();
+    const toggle = () => summary.evaluate(button => button.click());
+    const chevron = page.locator(".tool-expand-chevron").first();
+    for (const footer of [false, true]) {
+      await toggle();
+      await page.clock.runFor(192);
+      const body = page.getByTestId("activity-summary-cards").first();
+      assert.ok(await body.evaluate(el => el.parentElement.parentElement.style.height !== ""), "sample before the local reveal finishes");
+      // Follow vertical travel but keep the crop's horizontal origin fixed.
+      const { x, y } = await chevron.boundingBox();
+      const capture = top => page.screenshot({ clip: { x: Math.floor(x) - 2, y: Math.floor(top) - 2, width: 48, height: 22 } });
+      const during = await capture(y);
+      if (footer) await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+      await page.clock.runFor(400);
+      const settled = await capture((await chevron.boundingBox()).y);
+      assert.ok(during.equals(settled), `chevron and tool icon shifted on ${footer ? "footer takeover" : "summary completion"}`);
+      if (!footer) {
+        await toggle();
+        await page.clock.runFor(400);
+      }
+    }
+  } finally { await context.close(); }
+});
+
 test("card interiors and reply text stay aligned at desktop display scaling", async () => {
   const { page, context } = await fixture(535, 1.5);
   try {
@@ -83,7 +117,7 @@ test("card interiors and reply text stay aligned at desktop display scaling", as
     await page.clock.install();
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 160));
     const measure = () => page.evaluate(() => {
-      const rects = [...document.querySelectorAll(".tool-expand-chevron, .tool-badge, .chat-message-assistant .markdown-content p")].map(element => {
+      const rects = [...document.querySelectorAll(".tool-expand-chevron, .tool-icon, .tool-badge, .chat-message-assistant .markdown-content p")].map(element => {
         const range = document.createRange();
         range.selectNodeContents(element);
         const { left, top, right, bottom } = element instanceof SVGElement ? element.getBoundingClientRect() : range.getBoundingClientRect();
@@ -115,7 +149,7 @@ test("card interiors and reply text stay aligned at desktop display scaling", as
       if (frame.finalFrame) before = await capture(frame.rects);
     }
     assert.ok(before, "capture the final track frame before the normal transcript mounts");
-    assert.equal(frame.rects.length, 10, "four tool icons and labels, two replies");
+    assert.equal(frame.rects.length, 14, "four chevrons, tool icons and labels, two replies");
     await page.clock.runFor(180);
     const settled = await measure();
     assert.equal(settled.finalFrame, false);

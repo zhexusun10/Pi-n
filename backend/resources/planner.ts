@@ -263,7 +263,7 @@ export default function piNPlanner(pi: ExtensionAPI) {
   // results are already published. Graph structure cannot express it, so the
   // server passes it beside the graph and the edit is rejected where the
   // Planner can still react instead of failing the commit afterwards.
-  const unremovableNodes: string[] = JSON.parse(process.env.PI_N_UNREMOVABLE_NODES || '[]');
+  const initialUnremovableNodes: string[] = JSON.parse(process.env.PI_N_UNREMOVABLE_NODES || '[]');
   async function callBackendRpc(endpoint: "read_graph" | "edit_graph", payload: unknown, signal?: AbortSignal): Promise<{ ok: boolean; status: number; body?: JsonRecord; error?: string }> {
     const controller = new AbortController();
     let timedOut = false;
@@ -441,7 +441,7 @@ export default function piNPlanner(pi: ExtensionAPI) {
           const snapshot = value[field];
           if (isRecord(snapshot)) {
             try { unlinkSync(path); } catch { }
-            return snapshot;
+            return value;
           }
         }
       } catch { }
@@ -521,7 +521,8 @@ export default function piNPlanner(pi: ExtensionAPI) {
           if (node_id !== undefined && !node) {
             throw new Error(`Node ${JSON.stringify(node_id)} does not exist in the current planning candidate.`);
           }
-          const statuses = await plannerToolSnapshot(id, "nodeStatuses", signal);
+          const snapshot = await plannerToolSnapshot(id, "nodeStatuses", signal);
+          const statuses = snapshot?.nodeStatuses as JsonRecord | undefined;
           if (signal?.aborted) throw new Error("Operation aborted");
           const statusOf = (id: string) => {
             const status = statuses?.[id];
@@ -606,7 +607,10 @@ export default function piNPlanner(pi: ExtensionAPI) {
         if (signal?.aborted) throw new Error("Operation aborted");
       };
       throwIfAborted();
-      const revision = await plannerToolSnapshot(id, "revisionContext", signal);
+      const snapshot = await plannerToolSnapshot(id, "revisionContext", signal);
+      const revision = snapshot?.revisionContext;
+      // A private batch can become protected after this turn has launched.
+      const unremovableNodes = snapshot?.unremovableNodes ?? initialUnremovableNodes;
       throwIfAborted();
       const previousGraph = readCandidate();
       const graph = structuredClone(previousGraph);

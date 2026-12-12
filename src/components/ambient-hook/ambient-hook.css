@@ -1,0 +1,126 @@
+.prompt-box-icon-btn.ambient-hook-trigger {
+  display: inline-grid;
+  grid-template-columns: 32px 0fr;
+  width: auto;
+  padding: 0;
+  gap: 0;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.ambient-hook-trigger svg { justify-self: center; }
+.ambient-hook-trigger span { overflow: hidden; white-space: nowrap; }
+.prompt-box-icon-btn.ambient-hook-trigger[aria-expanded="true"] {
+  grid-template-columns: 32px 1fr;
+  padding-right: 11px;
+  background: var(--composer-accent-subtle);
+  color: var(--composer-accent);
+  box-shadow: inset 0 0 0 1px var(--composer-accent-border);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .prompt-box-icon-btn.ambient-hook-trigger {
+    transition: grid-template-columns 180ms ease, padding-right 180ms ease, background-color 150ms ease, color 150ms ease;
+  }
+}
+
+.modal-backdrop.ambient-hook-backdrop { z-index: 1500; }
+.modal.ambient-hook-dialog { width: 568px; }
+.ambient-hook-dialog > header > div { flex: 1; min-width: 0; }
+.ambient-hook-dialog h2, .ambient-hook-dialog p { margin: 0; }
+.ambient-hook-dialog p { font-size: 12px; line-height: 1.55; color: var(--text-secondary); }
+.ambient-hook-dialog header p { display: flex; align-items: center; gap: 5px; margin-top: 3px; }
+.ambient-hook-dialog header p span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ambient-hook-dialog svg, .ambient-artifacts svg { flex-shrink: 0; }
+.ambient-hook-mark {
+  display: grid;
+  place-items: center;
+  height: 38px;
+  width: 38px;
+  border-radius: var(--radius-compact);
+  background: var(--brand-subtle);
+  color: var(--brand-default);
+}
+.ambient-hook-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.ambient-hook-fields > div { display: flex; align-items: center; justify-content: space-between; min-height: 18px; }
+.ambient-hook-fields > div button { padding: 0; color: var(--brand-default); font-size: 12px; }
+.ambient-hook-fields label, .ambient-hook-fields legend { display: block; padding: 0; font-weight: 600; }
+.ambient-hook-fields > label, .ambient-hook-fields > fieldset { margin-top: 16px; }
+.ambient-hook-fields textarea {
+  display: block;
+  width: 100%;
+  margin-top: 7px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-compact);
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  font-weight: 400;
+  line-height: 1.6;
+  color: var(--text-primary);
+  resize: vertical;
+}
+.ambient-hook-fields textarea:focus-visible {
+  outline: none;
+  border-color: var(--brand-default);
+  box-shadow: 0 0 0 3px var(--brand-ring);
+  background: var(--bg-canvas);
+}
+.ambient-hook-targets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ambient-hook-targets label {
+  position: relative;
+  padding: 7px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: 99px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ambient-hook-targets input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ambient-hook-targets label:hover { background: var(--bg-surface-hover); }
+.ambient-hook-targets label:has(:checked) { background: var(--brand-subtle); color: var(--brand-active); border-color: var(--brand-default); }
+.ambient-hook-targets label:has(:focus-visible) { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.ambient-hook-review { overflow-wrap: anywhere; }
+.ambient-hook-review dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px 18px; line-height: 1.6; }
+.ambient-hook-review dt { color: var(--text-secondary); }
+.ambient-hook-review dd { margin: 0; white-space: pre-wrap; }
+.ambient-hook-review p { display: flex; align-items: center; gap: 10px; }
+.ambient-hook-review summary { cursor: pointer; font-size: 12px; margin-top: 14px; }
+.ambient-hook-review pre, .ambient-hook-review p {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  padding: 10px 12px;
+  border-radius: var(--radius-compact);
+  font: 12px/1.6 var(--font-mono);
+}
+.ambient-hook-review pre { white-space: pre-wrap; max-height: 28vh; overflow-y: auto; user-select: text; }
+.ambient-hook-dialog [role="alert"] { color: var(--status-danger-strong); margin-top: 12px; overflow-wrap: anywhere; }
+.ambient-hook-dialog footer { padding-top: 16px; border-top: 1px solid var(--border-subtle); }
+.ambient-hook-dialog footer p { flex: 1 1 180px; margin-right: auto; }
+
+.ambient-artifacts {
+  align-self: center;
+  width: min(90%, 560px);
+  border-radius: var(--radius-surface);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--card-shadow);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13px;
+  overflow: hidden;
+}
+.ambient-artifacts-toggle { width: 100%; padding: 12px 16px 12px 14px; justify-content: flex-start; font-weight: 600; }
+.ambient-artifacts-toggle:focus-visible { outline-offset: -3px; }
+.ambient-artifacts-toggle svg:first-child { color: var(--brand-default); }
+.ambient-artifacts-toggle svg:last-child { margin-left: auto; color: var(--text-secondary); }
+.ambient-artifacts-toggle[aria-expanded="false"] svg:last-child { transform: rotate(-90deg); }
+.ambient-artifacts-toggle span { font-size: 12px; color: var(--text-secondary); font-weight: 400; }
+.ambient-artifacts .icon-button { width: 28px; height: 28px; border-radius: 8px; flex: none; }
+.ambient-artifact-list { max-height: min(36vh, 340px); overflow-y: auto; }
+.ambient-artifact-list > div { border-top: 1px solid var(--border-subtle); padding-bottom: 6px; }
+.ambient-artifact-folder, .ambient-artifact-file { display: flex; gap: 9px; align-items: center; padding: 3px 10px 3px 15px; }
+.ambient-artifact-folder { padding-block: 8px; background: var(--bg-surface); color: var(--text-secondary); }
+.ambient-artifact-file { padding-left: 30px; }
+.ambient-artifact-file > svg { color: var(--text-secondary); }
+.ambient-artifact-list code { flex: 1; overflow-wrap: anywhere; font: 12px/1.5 var(--font-mono); user-select: text; }
+.ambient-artifact-list p { padding: 6px 15px; margin: 0; font-size: 12px; color: var(--text-secondary); }
+.ambient-artifact-list [role="alert"] { color: var(--status-danger-strong); }

@@ -1,0 +1,68 @@
+{
+  "inputs": {
+    "benchmark/ambient-hook/sidecar.py": "5e335f23c8a46028908cf0a6405f24c5f6787d79df4c80c41b9b58704f768e35",
+    "benchmark/ambient-hook/run.py": "4aff4159c9bedfeebe8c1bb8eb957f5239e6d5a672842427b0a65c481ecf84af",
+    "benchmark/ambient-hook/cases.py": "61ae519ab8358a22d422cee04d65ee6c75d5eb37526d45f0e6be99d4dd7948f3",
+    "benchmark/ambient-hook/observe.py": "6c044f622b8008bc66dca172b24e5141f42b110a51ae53e2e7f93ccf9c91b7c5",
+    "benchmark/ambient-hook/program.py": "f0a77915832810b4783524bc375d982bc5245359fbecc235d447368bfa8dc3d5",
+    "benchmark/ambient-hook/render.mjs": "67dbb6b8c7163f4f45c003aee192d93280e2da462632e76576971e4edd8ef7f9",
+    "src/services/ambientHook.ts": "2b33d6b9f188036c6eb35463220110c32077620314ee17cc3278d0365bce3f42",
+    "src/services/ambientHookMessage.ts": "fba9b8fa56cbb23c206a591c681689b73884529056fbab305986eb1a189c3455",
+    "src/services/ambientHook.zh.txt": "bdba5ef98c12a474c5f0220f335c04009e58981818cccbeb43e7469eaad5c651",
+    "benchmark/ambient-hook/sol/lab.py": "e8d7d26d9b5926472629a2bb5d604deafb26aae0d36dc62cf5a95188263bc90f",
+    "benchmark/ambient-hook/sol/api_profile.py": "3e3586a6291ebb883c07c5b06d4998d525b9a5c01cf67c7372360ffb3b3bcd10",
+    "benchmark/ambient-hook/sol/effort.js": "245cea919b645498ac322e7e22ceccd98a44fd69850e1bcaadc99e4d093bb5b3",
+    "benchmark/ambient-hook/sol/entry.mjs": "7ed05ac869b8fd7c60b9ee9f0369097063c68016b1cf6541dcbc9ac16e94aecc",
+    "benchmark/ambient-hook/sol/readme_cases.py": "22556f240f0a4d68debe9f03a14e20027ad8921ab99ac1803ce06bb5e193bd1e",
+    "benchmark/ambient-hook/sol/readme.py": "0cf70dda9d9a1c1db329511c412080608d4b2a3590ba8f15a5711fec9ac51826",
+    "benchmark/ambient-hook/sol/PROTOCOL.md": "9cd8d78e91ca7f235856386b31e339b6eb58e5a6c436288356ed07f7403096e2"
+  },
+  "binary": "ac5631af7e3c97260625dfe6890f02e673fb89d8a63d32c4e59980454d0dde3d",
+  "profile": {
+    "model": "openai/gpt-6.2-sol",
+    "thinkingLevel": "high"
+  },
+  "workers": 2,
+  "jobs": [
+    [
+      "dialog",
+      "mail",
+      1
+    ],
+    [
+      "slash",
+      "mail",
+      1
+    ],
+    [
+      "slash",
+      "deprecated",
+      1
+    ],
+    [
+      "dialog",
+      "deprecated",
+      1
+    ],
+    [
+      "dialog",
+      "issue",
+      1
+    ],
+    [
+      "slash",
+      "issue",
+      1
+    ],
+    [
+      "dialog",
+      "review",
+      1
+    ],
+    [
+      "slash",
+      "review",
+      1
+    ]
+  ]
+}

@@ -7,7 +7,7 @@
 use super::*;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::atomic::AtomicU16;
+use std::sync::{atomic::AtomicU16, RwLock};
 
 static BOUND_SERVER_PORT: AtomicU16 = AtomicU16::new(0);
 
@@ -49,13 +49,14 @@ struct ActivePlannerRpc {
     background_review: bool,
     on_graph_preview: Option<GraphPreviewCallback>,
     handled_edit: Arc<AtomicBool>,
-    mutation_lock: Mutex<()>,
+    mutation_lock: Arc<RwLock<()>>,
 }
 
 static PLANNER_RPC_SESSIONS: OnceLock<Mutex<HashMap<String, Arc<ActivePlannerRpc>>>> =
     OnceLock::new();
 
 pub(super) struct PlannerRpcGuard {
+    pub(super) mutation_lock: Arc<RwLock<()>>,
     token: String,
     url: String,
     handled_edit: Arc<AtomicBool>,
@@ -98,6 +99,7 @@ pub(super) fn register_planner_rpc(
     // 256 bits of CSPRNG entropy scoped strictly to this Planner turn.
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let handled_edit = Arc::new(AtomicBool::new(false));
+    let mutation_lock = Arc::new(RwLock::new(()));
     let session = Arc::new(ActivePlannerRpc {
         service,
         owner_run_id,
@@ -107,7 +109,7 @@ pub(super) fn register_planner_rpc(
         background_review,
         on_graph_preview,
         handled_edit: handled_edit.clone(),
-        mutation_lock: Mutex::new(()),
+        mutation_lock: mutation_lock.clone(),
     });
     PLANNER_RPC_SESSIONS
         .get_or_init(Default::default)
@@ -115,6 +117,7 @@ pub(super) fn register_planner_rpc(
         .map_err(|error| error.to_string())?
         .insert(token.clone(), session);
     Ok(PlannerRpcGuard {
+        mutation_lock,
         token,
         url: format!("http://127.0.0.1:{port}/internal/planner"),
         handled_edit,
@@ -239,7 +242,7 @@ fn execute_read_graph(
     check_planning_cancelled(&session.owner_run_id).map_err(|error| (409, error))?;
     let _guard = session
         .mutation_lock
-        .lock()
+        .read()
         .map_err(|error| (500, error.to_string()))?;
     let graph = read_candidate_graph(&session.graph_path).map_err(|error| (500, error))?;
     let selected_node = if let Some(node_id) = request.node_id {
@@ -329,7 +332,7 @@ fn execute_edit_graph(
     }
     let _guard = session
         .mutation_lock
-        .lock()
+        .write()
         .map_err(|error| (500, error.to_string()))?;
     let previous_graph =
         read_candidate_graph(&session.graph_path).map_err(|error| (500, error))?;
@@ -348,7 +351,7 @@ fn execute_edit_graph(
         }
         (
             Some(runtime.planner_revision_context()),
-            runtime.published_node_ids(),
+            runtime.planner_unremovable_nodes(),
         )
     } else {
         (None, Vec::new())
@@ -414,6 +417,8 @@ fn execute_edit_graph(
                 Ok(())
             };
             if let Err(error) = emitted {
+                // Never publish against a stale preview after accepting a draft.
+                runtime.planner_batch_gate = Default::default();
                 eprintln!("[Pi^n] [Planner] Cannot persist the draft graph preview: {error}");
             }
         }
@@ -647,6 +652,20 @@ mod tests {
         assert_eq!(detail, serde_json::json!({ "ok": true, "status": "awaiting_integration", "task": "B" }));
         assert_eq!(service.runtime.lock().unwrap().state.nodes["b"].status, "completed");
 
+        // The same RPC session sees a newly pinned publication immediately.
+        // Its files are not available yet, but removing an input is no longer safe.
+        service.runtime.lock().unwrap().emit(EventKind::PublicationStarted {
+            repository: source.to_string_lossy().into_owned(),
+            heads: vec!["head-b".into()],
+        }).unwrap();
+        let pinned = execute_edit_graph(&session, compiler::GraphPatch {
+            nodes: vec![compiler::NodeEdit { id: "b".into(), task: None, delete: true }],
+            edges: vec![],
+        }).unwrap();
+        assert_eq!(pinned["diagnostics"][0]["code"], "E210");
+        let read_b = || execute_read_graph(&session, ReadGraphRequest { node_id: Some("b".into()) }).unwrap();
+        assert_eq!(read_b()["status"], "awaiting_integration");
+
         // 1. Live unremovable constraint rejects deleting published node `a`.
         let rejected = execute_edit_graph(
             &session,
@@ -733,6 +752,11 @@ mod tests {
         .unwrap();
         assert_eq!(detail, serde_json::json!({ "ok": true, "status": "waiting", "task": "A v2" }));
         assert_eq!(service.runtime.lock().unwrap().state.nodes["a"].status, "completed");
+
+        // Restore the draft to observe the same result after delivery.
+        write_candidate_graph_atomic(&graph_path, &initial_graph).unwrap();
+        service.runtime.lock().unwrap().emit(EventKind::PublicationCompleted { head: "merged".into() }).unwrap();
+        assert_eq!(read_b()["status"], "completed");
 
         // 4. Token is revoked immediately on guard drop.
         let token = guard.token().to_string();

@@ -45,6 +45,8 @@ struct Version {
 }
 
 enum Seen {
+    // A deleted manifest cancels even a turn still crossing from events.sqlite.
+    Missing,
     // The previous sidecar left work for this registration. A missing file on
     // the very first scan must cancel it even if connection.json is also gone.
     Pending,
@@ -58,10 +60,12 @@ fn missing_status(dir: &Path) -> bool {
     RECEIVER_FILES.iter().any(|file| !dir.join(file).is_file())
 }
 
-// This describes the configured prompt, not a promise that a handler will
-// wake a Run or use this route. Do not publish conversation IDs in receipts.
+// Show the fallback even if only a program can supply the message. This is
+// not a promise to wake a Run. Legacy script-only hooks have no wake route.
 fn default_target(def: &Definition, current: Option<&str>) -> Option<&'static str> {
-    def.dynamic_prompt.as_ref()?;
+    if def.dynamic_prompt.is_none() && def.handler().is_none() {
+        return None;
+    }
     Some(match def.target_run_id.as_deref() {
         Some(id) if Some(id) == current => "current",
         Some(_) => "existing",
@@ -120,6 +124,7 @@ fn activate(
     validate_binding(definition, &active.repository, service, models.as_ref())?;
     let url = format!("http://127.0.0.1:{port}/ambient/{}/events", hook.id);
     let _edit = listeners::edit_guard()?;
+    listeners::stop(directory)?;
     // A managed listener can post immediately after spawn. Publish its validated
     // definition first so that its initial event already has an active target.
     db.execute(
@@ -127,15 +132,20 @@ fn activate(
         params![version.json, hook.id],
     )
     .map_err(|e| e.to_string())?;
-    listeners::apply(
+    let subscription = matches!(definition.source, Source::Internal {}).then(|| {
+        (
+            active.repository.as_str(),
+            version.json.as_str(),
+            internal::needs_log(definition),
+        )
+    });
+    changes::subscription(root, &hook.id, subscription);
+    listeners::start_group(
         root,
         directory,
-        &active.repository,
-        &definition.source,
-        definition
-            .compact
-            .as_ref()
-            .map_or(&[], |p| p.listeners.as_slice()),
+        Arc::downgrade(service),
+        &hook.id,
+        active,
         &url,
         &hook.token,
     )?;
@@ -182,14 +192,9 @@ fn publish_status(
     )
 }
 
-fn deactivate(
-    db: &Connection,
-    root: &Path,
-    hook: &FileHook,
-    dir: &Path,
-    deleted: bool,
-) -> Result<(), String> {
+fn deactivate(db: &Connection, hook: &FileHook, dir: &Path, deleted: bool) -> Result<(), String> {
     let _edit = listeners::edit_guard()?;
+    listeners::stop(dir)?;
     let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
     tx.execute(
         "UPDATE file_hooks SET active_definition=NULL WHERE id=?1",
@@ -200,16 +205,7 @@ fn deactivate(
         tx.execute("DELETE FROM internal_pending WHERE hook=?1", [&hook.id])
             .map_err(|e| e.to_string())?;
     }
-    tx.commit().map_err(|e| e.to_string())?;
-    listeners::apply(
-        root,
-        dir,
-        &hook.repository,
-        &Source::External {},
-        &[],
-        "",
-        "",
-    )
+    tx.commit().map_err(|e| e.to_string())
 }
 
 fn sync_one(
@@ -240,7 +236,7 @@ fn sync_one(
             .compact
             .iter()
             .flat_map(|plan| plan.listeners.iter())
-            .filter_map(compact::Program::script)
+            .filter_map(|listener| listener.program().script())
             .collect();
         if let Source::Managed { script, .. } = &definition.source {
             listener_scripts.push(script.as_str());
@@ -322,9 +318,11 @@ fn sync_one(
     let previous = hook.seen.as_ref();
     let (failed_version, error) = match candidate {
         Ok(None) => {
-            if hook.seen.is_some() || RECEIVER_FILES.iter().any(|f| dir.join(f).is_file()) {
-                deactivate(db, root, hook, &dir, true)?;
-                hook.seen = None;
+            if !matches!(hook.seen, None | Some(Seen::Missing))
+                || RECEIVER_FILES.iter().any(|f| dir.join(f).is_file())
+            {
+                deactivate(db, hook, &dir, true)?;
+                changes::subscription(root, &hook.id, None);
                 for file in RECEIVER_FILES {
                     if let Some(path) =
                         crate::path_safety::real_child_path(root, &dir.join(file), true)?
@@ -333,6 +331,7 @@ fn sync_one(
                     }
                 }
             }
+            hook.seen = Some(Seen::Missing);
             return Ok(());
         }
         Ok(Some((active, version, missing))) => {
@@ -382,7 +381,8 @@ fn sync_one(
             (None, error)
         }
     };
-    deactivate(db, root, hook, &dir, false)?;
+    deactivate(db, hook, &dir, false)?;
+    changes::subscription(root, &hook.id, None);
     // Never leave the old Active cache behind if publishing the error fails.
     hook.seen = Some(Seen::Failed(failed_version, error.clone(), Instant::now()));
     write_invalid(root, &dir, &error)?;
@@ -476,6 +476,10 @@ pub(in crate::server) fn watch(
     port: u16,
     stop: Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let outbox = crate::store::Store::open_outbox(&root.join("events.sqlite"))?;
+    // Before accepting input, resolve only provisional turns left by a crash.
+    // Live scheduling still owns the normal settlement barrier.
+    internal::recover(&outbox, root)?;
     let mut db = if root.join("ambient-hooks.sqlite").is_file() {
         let db = initialize_database(root)?;
         db.execute(
@@ -553,7 +557,12 @@ pub(in crate::server) fn watch(
                 // On startup reconcile files before consuming the durable backlog.
                 // Afterwards, enqueue signals and busy retries don't touch any files.
                 if work.drain {
-                    schedule.drain = match internal::drain(db, &service, &root) {
+                    let retained = |id: &str| {
+                        // Only an observed deletion cancels delivery. A registration
+                        // not yet reconciled must not lose an admitted turn.
+                        registry.hooks.get(id).is_none_or(|h| !matches!(h.seen, Some(Seen::Missing)))
+                    };
+                    schedule.drain = match internal::drain(db, &service, &root, &outbox, retained) {
                         Ok(false) => None,
                         Ok(true) => Some(Instant::now() + Duration::from_millis(250)),
                         Err(e) => {
@@ -579,7 +588,18 @@ mod tests {
             let def = compact::parse(body.to_string().as_bytes(), Some(&id)).unwrap();
             default_target(&def, Some(&id))
         };
-        assert_eq!(classify(json!({"on":"x", "handler":"a.js"})), None);
+        assert_eq!(
+            classify(json!({"on":"x", "handler":"a.js"})),
+            Some("new-direct")
+        );
+        assert_eq!(
+            classify(json!({"on":"x", "handler":"a.js", "target":"current"})),
+            Some("current")
+        );
+        assert_eq!(
+            classify(json!({"name":"legacy","wakeEvent":"x","triggerScript":"a.js"})),
+            None
+        );
         assert_eq!(
             classify(json!({"on":"x", "handler":"a.js", "prompt":"go"})),
             Some("new-direct")

@@ -20,8 +20,10 @@ mod execution;
 mod feedback;
 mod messaging;
 mod planning;
+mod plan;
 mod publication;
 mod result;
+mod scheduler;
 mod slots;
 mod workspaces;
 mod worker;
@@ -32,6 +34,13 @@ pub(crate) use result::perform_result;
 mod feedback_continuation;
 #[path = "workspace_policy.rs"]
 mod workspace_policy;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DispatchMode {
+    Normal,
+    DeferPublication,
+    CurrentPrivateBatch,
+}
 
 /// Confirmation is tied to the completed result the user actually reviewed.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -106,6 +115,11 @@ pub struct Job {
     /// paused preparation, or a startup failure before Pi created its session).
     /// Send the initial task, but retain the selected workspace and session slot.
     pub initial_recovery: bool,
+}
+
+pub(crate) fn trace_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("PI_N_RUNTIME_TRACE").is_some_and(|v| v == "1"))
 }
 
 /// Test builds alone support actuator selection.
@@ -292,10 +306,24 @@ pub struct RuntimeProjection {
     pub state: Snapshot,
 }
 
+/// A host can reserve identities across a selection commit. Standalone runtimes
+/// need neither a service registry nor an HTTP server.
+pub(crate) trait RunBinding: Send {
+    fn rebind_after(
+        &mut self,
+        root: &Path,
+        next: &str,
+        commit: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(), String>;
+}
+
 pub struct Runtime {
     pub store: Store,
     projection: RuntimeProjection,
-    run_binding: Option<crate::server::RunBinding>,
+    run_binding: Option<Box<dyn RunBinding>>,
+    /// Only the active foreground Planner owns this gate. Never persist an
+    /// admission permit or hold it while workers execute or publish files.
+    pub(crate) planner_batch_gate: std::sync::Weak<std::sync::RwLock<()>>,
     // Changes whenever the in-memory snapshot changes. The epoch prevents a
     // client from reusing a version after a backend restart.
     epoch: Uuid,
@@ -374,34 +402,14 @@ impl Runtime {
             browser_base: None,
             file_changes_revision: 0,
             run_binding: None,
+            planner_batch_gate: Default::default(),
             root: root.into(),
             _lock: lock,
         };
         // The durable file-change sidecar is large on build-heavy Runs and is
         // only read on demand (`get_file_changes`); `persist_run` re-reads and
         // merges it, so opening a Run does not need to parse it up front.
-        let interrupted: Vec<_> = runtime
-            .state
-            .executions
-            .iter()
-            .filter(|execution| execution.status == "running")
-            .cloned()
-            .collect();
-        for execution in interrupted {
-            runtime.emit(EventKind::Failed { node: execution.node, execution_id: Some(execution.id), output_bytes: 0, metrics: None, error: "Application stopped during this execution. Its result is not trusted; inspect and rerun with a fresh Execution Instance.".into() })?;
-        }
-        // A crash can record a failure before the normal finish path has
-        // synchronized its retry selection. Repair that projection on open.
-        runtime.sync_failed_node_models(None)?;
-        runtime.recover_publication()?;
-        if runtime.state.approved
-            && !matches!(
-                runtime.state.phase.as_str(),
-                "completed" | "needs_attention" | "publication_failed" | "paused"
-            )
-        {
-            runtime.emit(EventKind::Paused { paused: true })?;
-        }
+        runtime.recover_interrupted_run()?;
         Ok(runtime)
     }
 
@@ -419,7 +427,7 @@ impl Runtime {
     /// recovery/read runtimes never register themselves as service owners.
     pub(crate) fn replace_state(&mut self, next: Snapshot) -> Result<(), String> {
         if let Some(binding) = &mut self.run_binding {
-            binding.rebind(&self.root, &next.run_id)?;
+            binding.rebind_after(&self.root, &next.run_id, &|| Ok(()))?;
         }
         self.projection.state = next;
         Ok(())
@@ -433,8 +441,8 @@ impl Runtime {
         Ok(&mut self.projection.state)
     }
 
-    pub(crate) fn bind(&mut self, binding: crate::server::RunBinding) {
-        self.run_binding = Some(binding);
+    pub(crate) fn bind(&mut self, binding: impl RunBinding + 'static) {
+        self.run_binding = Some(Box::new(binding));
     }
 
     pub(crate) fn into_snapshot(self) -> Snapshot { self.projection.state }
@@ -475,36 +483,11 @@ impl Runtime {
             browser_base: None,
             file_changes_revision: 0,
             run_binding: None,
+            planner_batch_gate: Default::default(),
             root,
             _lock: lock,
         };
-        // Lazy sidecar hydration, as in the primary runtime above.
-        let interrupted: Vec<_> = runtime
-            .state
-            .executions
-            .iter()
-            .filter(|execution| execution.status == "running")
-            .cloned()
-            .collect();
-        for execution in interrupted {
-            runtime.emit(EventKind::Failed {
-                node: execution.node,
-                execution_id: Some(execution.id),
-                error: "Application stopped during this execution. Inspect and rerun.".into(),
-                output_bytes: 0,
-                metrics: None,
-            })?;
-        }
-        runtime.sync_failed_node_models(None)?;
-        runtime.recover_publication()?;
-        if runtime.state.approved
-            && !matches!(
-                runtime.state.phase.as_str(),
-                "completed" | "needs_attention" | "publication_failed" | "paused"
-            )
-        {
-            runtime.emit(EventKind::Paused { paused: true })?;
-        }
+        runtime.recover_interrupted_run()?;
         Ok(runtime)
     }
 
@@ -621,7 +604,7 @@ impl Runtime {
             self.browser_base = Some((format!("{}:{}", self.epoch, revision), value));
         }
         self.revision = self.revision.wrapping_add(1);
-        crate::server::notify_snapshot_changed(&self.state.run_id, &self.snapshot_version());
+        crate::committed::notify_snapshot_changed(&self.state.run_id, &self.snapshot_version());
     }
 
     fn execution_bytes(&self, execution_id: &str) -> usize {
@@ -634,19 +617,9 @@ impl Runtime {
             .unwrap_or(0)
     }
 
-    /// Persist the per-Run file-change summary after durable terminal
-    /// events, so reopening a conversation never replays its logs for counts.
-    fn persist_file_changes_if(&self, terminal: bool) {
-        if !terminal {
-            return;
-        }
-        if let Err(error) = crate::file_changes::persist_run(&self.root, &self.state.run_id) {
-            eprintln!("[Pi^n] Cannot persist file-change summary: {error}");
-        }
-    }
-
     pub fn emit(&mut self, mut kind: EventKind) -> Result<(), String> {
         kind.validate_current_format()?;
+        if matches!(kind, EventKind::Output { .. }) { return self.emit_outputs(vec![kind]); }
         if let EventKind::Prepared { execution_id, .. } = &kind {
             if !self.shared_source_workspace()
                 && self
@@ -740,85 +713,18 @@ impl Runtime {
                     .max(execution.output_bytes)
                     .max(execution.output.len());
                 if metrics.is_none() {
-                    // Restart recovery has metadata but no live buffer. Parse
-                    // its committed logs once here, not during snapshot load.
-                    let recovered;
-                    let text = if execution.output.len() != *output_bytes {
-                        recovered = self
-                            .store
-                            .execution_log_page(&self.state.run_id, id, 0, usize::MAX)?
-                            .content;
-                        &recovered
-                    } else {
-                        &execution.output
-                    };
-                    *metrics = Some(parse_execution_metrics(text, execution.started_at, now()));
+                    *metrics = Some(self.store.terminal_metrics(&self.state.run_id, execution, *output_bytes, "")?);
                 }
             }
         }
-        // Snapshot watchers must refresh when a streamed record actually moves
-        // the live metrics projection (usage, context, model or tool counters),
-        // so session token details do not wait for the bounded watchdog poll.
-        let output_target = match &kind {
-            EventKind::Output { execution_id, .. } => {
-                Some((execution_id.clone(), self.execution_bytes(execution_id)))
-            }
-            _ => None,
-        };
-        let terminal_target = match &kind {
-            EventKind::Finished { execution_id, .. }
-            | EventKind::Failed {
-                execution_id: Some(execution_id),
-                ..
-            }
-            | EventKind::MergerFinished { execution_id, .. }
-            | EventKind::MergerFailed { execution_id, .. } => Some(execution_id.clone()),
-            _ => None,
-        };
-        let persist_changes = matches!(
-            &kind,
-            EventKind::Finished { .. }
-                | EventKind::Failed {
-                    execution_id: Some(_),
-                    ..
-                }
-                | EventKind::MergerFinished { .. }
-                | EventKind::MergerFailed { .. }
-                | EventKind::PublicationCompleted { .. }
-        );
-        let metrics_changed = self
-            .store
-            .append_reporting_metrics(&mut self.projection.state, kind)?;
-        self.persist_file_changes_if(persist_changes);
-        if let Some((execution_id, before_bytes)) = output_target {
-            let after_bytes = self.execution_bytes(&execution_id);
-            if (before_bytes == 0 && after_bytes > 0) || metrics_changed {
-                self.touch_browser();
-            } else {
-                self.revision = self.revision.wrapping_add(1);
-            }
-            crate::server::notify_output_available(
-                &self.state.run_id,
-                &execution_id,
-                after_bytes,
-                false,
-            );
-        } else {
-            self.touch();
-            if let Some(execution_id) = terminal_target {
-                let after_bytes = self.execution_bytes(&execution_id);
-                crate::server::notify_output_available(
-                    &self.state.run_id,
-                    &execution_id,
-                    after_bytes,
-                    true,
-                );
-            }
-        }
-        Ok(())
+        self.append_committed(vec![kind], None)
     }
 
     pub fn emit_outputs(&mut self, events: Vec<EventKind>) -> Result<(), String> {
+        self.commit_batch(events, None)
+    }
+
+    fn commit_batch(&mut self, events: Vec<EventKind>, baselines: Option<&mut crate::file_changes::DeferredBaselines>) -> Result<(), String> {
         if events.is_empty() {
             return Ok(());
         }
@@ -837,6 +743,11 @@ impl Runtime {
                 batch_plan_type,
             )?;
         }
+        self.append_committed(events, baselines)
+    }
+
+    fn append_committed(&mut self, events: Vec<EventKind>, baselines: Option<&mut crate::file_changes::DeferredBaselines>) -> Result<(), String> {
+        let events = self.state.with_delivery_evidence(events);
         let mut has_non_output = false;
         let mut targets: std::collections::BTreeMap<String, (usize, bool)> =
             std::collections::BTreeMap::new();
@@ -867,23 +778,25 @@ impl Runtime {
                 }
             }
         }
-        let persist_changes = events.iter().any(|kind| {
-            matches!(
-                kind,
-                EventKind::Finished { .. }
-                    | EventKind::Failed {
-                        execution_id: Some(_),
-                        ..
-                    }
-                    | EventKind::MergerFinished { .. }
-                    | EventKind::MergerFailed { .. }
-                    | EventKind::PublicationCompleted { .. }
-            )
-        });
-        let metrics_changed = self
-            .store
-            .append_batch_reporting_metrics(&mut self.projection.state, events)?;
-        self.persist_file_changes_if(persist_changes);
+        let prior = self.state.events.len();
+        let metrics_changed = self.store.commit_events(
+            &mut self.projection.state,
+            events,
+            crate::committed::observer(baselines),
+        )?;
+        if has_non_output {
+            let events = &self.state.events[prior..];
+            if trace_enabled() {
+                for event in events {
+                    self.state.trace_delivery(event);
+                }
+            }
+            crate::committed::publish(crate::committed::CommittedEvent::Batch {
+                run: &self.state.run_id,
+                root: &self.root,
+                events,
+            });
+        }
         let mut crossed_zero = false;
         let mut notifications = Vec::with_capacity(targets.len());
         for (execution_id, (before_bytes, settled)) in targets {
@@ -901,34 +814,31 @@ impl Runtime {
             self.revision = self.revision.wrapping_add(1);
         }
         for (execution_id, after_bytes, settled) in notifications {
-            crate::server::notify_output_available(
-                &self.state.run_id,
-                &execution_id,
-                after_bytes,
-                settled,
-            );
+            crate::committed::RuntimeNotice::Output(
+                &self.state.run_id, &execution_id, after_bytes, settled,
+            ).publish();
         }
         Ok(())
     }
 
     pub(crate) fn result_writer_active(&self) -> bool {
-        self.state.phase == "launching_result"
-            || self.state.result_execution.as_ref().is_some_and(|e| e.status == "running")
+        Self::result_active(&self.state)
+    }
+
+    fn result_active(state: &Snapshot) -> bool {
+        state.phase == "launching_result"
+            || state.result_execution.as_ref().is_some_and(|e| e.status == "running")
     }
 
     pub fn active(&self) -> bool {
-        matches!(self.state.phase.as_str(), "publishing" | "merging")
-            || self.result_writer_active()
-            || self
-                .state
-                .nodes
-                .values()
-                .any(|node| node.status == "running")
-            || self
-                .state
-                .mergers
-                .iter()
-                .any(|merger| merger.status == "running")
+        Self::active_state(&self.state)
+    }
+
+    pub(crate) fn active_state(state: &Snapshot) -> bool {
+        matches!(state.phase.as_str(), "publishing" | "merging")
+            || Self::result_active(state)
+            || state.nodes.values().any(|node| node.status == "running")
+            || state.mergers.iter().any(|merger| merger.status == "running")
     }
 
     /// Resolved source binding of the current Run, when it has one.
@@ -1035,7 +945,7 @@ impl Runtime {
         Ok(self.state.clone())
     }
 
-    fn is_run_active(state: &Snapshot) -> bool {
+    pub(crate) fn is_run_active(state: &Snapshot) -> bool {
         matches!(
             state.phase.as_str(),
             "planning" | "publishing" | "merging" | "launching_result"
@@ -1160,25 +1070,29 @@ impl Runtime {
                 config.engine = "pi".into();
             }
         }
-        let interrupted: Vec<_> = state
-            .executions
-            .iter()
-            .filter(|execution| execution.status == "running")
-            .cloned()
-            .collect();
         let select = || self.store.select_run(Some(run_id));
         if let Some(binding) = &mut self.run_binding {
-            binding.rebind_after(&self.root, &state.run_id, select)?;
+            binding.rebind_after(&self.root, &state.run_id, &select)?;
         } else {
             select()?;
         }
         self.projection.state = state;
         self.touch();
-        for execution in interrupted {
+        self.recover_interrupted_run()?;
+        Ok(self.state.clone())
+    }
+
+    /// Only live ownership transitions recover writers. Read-only history loads
+    /// must never manufacture failures or change scheduling state.
+    fn recover_interrupted_run(&mut self) -> Result<(), String> {
+        let interrupted: Vec<_> = self.state.executions.iter()
+            .filter(|e| e.status == "running").map(|e| (e.node.clone(), e.id.clone())).collect();
+        for (node, id) in interrupted {
             self.emit(EventKind::Failed {
-                node: execution.node,
-                execution_id: Some(execution.id),
-                error: "Application stopped during this execution. Its result is not trusted; inspect and rerun with a fresh Execution Instance.".into(),
+                node,
+                execution_id: Some(id),
+                error: ExecutionFailure::new(FailureKind::HostInterrupted,
+                    "Application stopped during this execution. Its result is not trusted; inspect and rerun with a fresh Execution Instance."),
                 output_bytes: 0,
                 metrics: None,
             })?;
@@ -1193,7 +1107,7 @@ impl Runtime {
         {
             self.emit(EventKind::Paused { paused: true })?;
         }
-        Ok(self.state.clone())
+        Ok(())
     }
 
     pub fn create(&mut self, graph: Graph, config: Config) -> Result<(), String> {

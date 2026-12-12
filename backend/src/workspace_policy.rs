@@ -425,7 +425,7 @@ impl Runtime {
     pub(super) fn prepare_execution_batch(
         &mut self,
         ready: &[Node],
-        allow_delivery: bool,
+        mode: DispatchMode,
     ) -> Result<Option<PathBuf>, String> {
         if matches!(self.state.phase.as_str(), "publishing" | "merging") {
             if ready.is_empty()
@@ -578,7 +578,7 @@ impl Runtime {
             .keys()
             .any(|node| self.unfinished_private_execution(node).is_some())
         {
-            if !active && allow_delivery && self.state.phase != "needs_attention" {
+            if !active && mode == DispatchMode::Normal && self.state.phase != "needs_attention" {
                 self.emit(EventKind::Settled)?;
             }
             return Ok(None);
@@ -608,14 +608,24 @@ impl Runtime {
         // replay an old durable handoff, but new delivery contains results only.
         if !heads.is_empty() {
             // Even source-native replenishment cannot publish over live writers.
-            if allow_delivery && !active {
+            if mode != DispatchMode::DeferPublication && !active {
+                let heads = heads.into_iter().collect::<Vec<_>>();
+                // A first publication also protects earlier direct-source work.
+                // Don't retroactively make an accepted draft deletion illegal.
+                if mode == DispatchMode::CurrentPrivateBatch
+                    && self.state.preview_graph.as_ref().is_some_and(|draft| {
+                        self.removes_delivery_inputs(draft, &heads)
+                    })
+                {
+                    return Ok(None);
+                }
                 self.emit_outputs(vec![
                     EventKind::BatchHandoffRequested {
                         recovery_execution_ids: vec![],
                     },
                     EventKind::PublicationStarted {
                         repository: repository.to_string_lossy().into_owned(),
-                        heads: heads.into_iter().collect(),
+                        heads,
                     },
                 ])?;
             }

@@ -83,6 +83,23 @@ impl Program {
     }
 }
 
+// stdout was historically discarded. Never turn an existing listener's logs
+// into actions just because they happen to look like events.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum Listener {
+    Pipe { stdout: Program },
+    Http(Program),
+}
+
+impl Listener {
+    pub fn program(&self) -> &Program {
+        match self {
+            Self::Pipe { stdout } | Self::Http(stdout) => stdout,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Message {
@@ -160,7 +177,7 @@ struct Manifest {
     name: Option<String>,
     project: Option<String>,
     on: Many<Selector>,
-    listen: Option<Many<Program>>,
+    listen: Option<Many<Listener>>,
     handler: Option<Program>,
     prompt: Option<Message>,
     target: Option<Target>,
@@ -170,7 +187,7 @@ struct Manifest {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Plan {
     selectors: Vec<Selector>,
-    pub listeners: Vec<Program>,
+    pub listeners: Vec<Listener>,
     pub handler: Option<Program>,
     current: Option<String>,
 }
@@ -235,7 +252,12 @@ pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, S
     if !plan.listeners.is_empty() && !plan.external() {
         return Err("listen needs an external event in on".into());
     }
-    for program in plan.listeners.iter().chain(plan.handler.iter()) {
+    for program in plan
+        .listeners
+        .iter()
+        .map(Listener::program)
+        .chain(plan.handler.iter())
+    {
         program.validate()?;
     }
     if manifest.prompt.is_none() && plan.handler.is_none() {
@@ -409,6 +431,34 @@ mod tests {
             json!({"on":"x","target":{"run":"current","mode":"compile"},"prompt":"x"}),
         ] {
             assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ambient_pipe_transport_is_explicit_and_preserves_existing_snapshots() {
+        let listen = json!(["scripts/legacy.js", {"program":"node","args":["old.js"]},
+            {"stdout":"scripts/events.py"}, {"stdout":{"program":"node","args":["events.js"]}}]);
+        let body = json!({"on":["pi:*","*"],"listen":listen,"handler":"scripts/process.py"});
+        let def = parse(body.to_string().as_bytes(), None).unwrap();
+        let plan = def.compact.unwrap();
+        assert_eq!(json!(plan.listeners), listen);
+        assert!(matches!(
+            plan.listeners.as_slice(),
+            [
+                Listener::Http(_),
+                Listener::Http(_),
+                Listener::Pipe { .. },
+                Listener::Pipe { .. }
+            ]
+        ));
+        for bad in [
+            json!({"stdout":""}),
+            json!({"stdout":{"program":" "}}),
+            json!({"stdout":"a.py","program":"b"}),
+            json!({"stdout":["a.py"]}),
+        ] {
+            let body = json!({"on":"*","listen":bad,"prompt":"ok"});
+            assert!(parse(body.to_string().as_bytes(), None).is_err(), "{bad}");
         }
     }
 

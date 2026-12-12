@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { RunNotFoundError, runtimeService } from "../services/runtime";
+import { ApiRequestError } from "../services/apiClient";
 import { startVisibilityPolling } from "../services/visibilityPolling";
 import { isRuntimeEventsConnected, RUNTIME_EVENTS_WATCHDOG_MS, subscribeRuntimeEventsStatus, subscribeSettledOutputs, subscribeSnapshotChanges } from "../services/runtimeEvents";
 import { mapWithConcurrency } from "../services/boundedRequests";
@@ -19,6 +20,9 @@ export function useSnapshotPolling(store: RunSnapshotStore, runIds: string[], vi
   working.current = new Set(workingRunIds);
   const wake = useRef<(id: string) => void>(() => {});
   const earlyPushes = useRef(new Map<string, string | undefined>());
+  // A navigation can replace both polling lanes while the index read is in
+  // flight. Keep the reconciliation obligation until a read actually finishes.
+  const reconnectPending = useRef(false);
 
   useEffect(() => {
     if (!enabled) return;
@@ -111,13 +115,59 @@ export function useSnapshotPolling(store: RunSnapshotStore, runIds: string[], vi
     };
     const unsubscribeSnapshot = subscribeSnapshotChanges(event => push(event.runId || viewedRunId, event.version));
     const unsubscribeOutput = subscribeSettledOutputs(event => { if (event.runId) push(event.runId); });
+    let checking = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const reconcile = async () => {
+      if (checking || abort.signal.aborted || document.hidden) return;
+      clearTimeout(retry);
+      reconnectPending.current = false;
+      // Include pending reads: an in-flight poll may have captured the old
+      // state before disconnect and must not acknowledge a missed change.
+      const idle = ids.filter(id => id && id !== viewedRunId && available(id) && !active(id) && store.knownSequence(id) >= 0);
+      if (!idle.length) return;
+      checking = true;
+      try {
+        const revisions = await runtimeService.conversationRevisions(idle, abort.signal);
+        if (abort.signal.aborted) return;
+        idle.forEach((id, i) => {
+          // Missing IDs need the usual authoritative lookup, not local deletion.
+          // Never consume a push or advance a cursor based on the index alone.
+          const sequence = revisions[i];
+          if (available(id) && (sequence === null || sequence > store.knownSequence(id))) store.push(id);
+        });
+      } catch (error) {
+        if (abort.signal.aborted) return;
+        if (error instanceof ApiRequestError && error.code === "UNKNOWN_COMMAND") {
+          // Compatibility with a backend predating the revision index.
+          for (const id of idle) if (available(id)) store.push(id);
+          return;
+        }
+        // A transient outage must not fan out into one failing request per Run.
+        reconnectPending.current = true;
+        retry = setTimeout(reconcile, RUNTIME_EVENTS_WATCHDOG_MS);
+        return;
+      } finally {
+        checking = false;
+      }
+      if (reconnectPending.current) void reconcile();
+    };
     const unsubscribeStatus = subscribeRuntimeEventsStatus(status => {
       if (status.connected && (status.reconnected || ids.some(active))) {
-        for (const id of ids) if (status.reconnected || active(id) || id === viewedRunId) store.push(id);
+        for (const id of ids) {
+          if (!available(id)) continue;
+          if (id === viewedRunId || active(id) || (status.reconnected && store.knownSequence(id) < 0)) store.push(id);
+        }
+        if (status.reconnected) {
+          reconnectPending.current = true;
+          void reconcile();
+        }
       }
       front.wake(); back.wake();
     });
+    if (reconnectPending.current) void reconcile();
     return () => {
+      if (checking) reconnectPending.current = true;
+      clearTimeout(retry);
       abort.abort(); front(); back();
       unsubscribeWake(); unsubscribeSnapshot(); unsubscribeOutput(); unsubscribeStatus();
       wake.current = () => {};

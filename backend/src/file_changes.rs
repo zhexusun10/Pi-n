@@ -2037,6 +2037,8 @@ pub fn parse_jsonl_file_changes(
     accumulator_summary(&acc)
 }
 
+mod committed;
+pub(crate) use committed::on_committed;
 mod bash_candidates;
 mod bash_removals;
 mod bash_verify;
@@ -2522,6 +2524,30 @@ pub(crate) fn record_publication_writer_end(run_id: &str) {
         guard.end_workspace_writer(&WorkspaceWriterKey::Publication {
             run: run_id.to_owned(),
         });
+    }
+}
+
+pub(crate) type DeferredBaselines = std::collections::BTreeMap<String, ExecutionBaseline>;
+
+pub(crate) struct ExecutionBaseline {
+    pub(crate) direct: bool,
+}
+
+impl ExecutionBaseline {
+    pub(crate) fn capture(self, run: &str, execution: &Execution, repository: &str, root: Option<&Path>) {
+        record_execution_start(run, execution, repository);
+        if self.direct {
+            // start rechecks exclusivity: another Run may have joined since Started.
+            record_direct_snapshot_start(run, execution, repository, root);
+        }
+    }
+}
+
+/// After Flush all tool evidence is visible. Keep writer ownership until the
+/// terminal transaction, but perform the expensive tree comparison off-lock.
+pub(crate) fn prepare_terminal_snapshot(run: &str, execution: &Execution) {
+    if execution.before.is_empty() {
+        direct_snapshot::settle(run, execution);
     }
 }
 

@@ -117,6 +117,18 @@ function PollingRetryFixture() {
   useSnapshotPolling(store, ids, "retry", "running");
   return <output>Polling retry</output>;
 }
-const cases: Record<string, React.ComponentType> = { transcript: TranscriptFixture, frame: FrameFixture, projection: ProjectionFixture, log: LogFixture, polling: PollingRetryFixture };
+function ReconnectFixture() {
+  const [ids] = useState(() => Array.from({ length: 200 }, (_, i) => `idle-${i}`));
+  const [store] = useState(() => {
+    const store = new RunSnapshotStore(emptySnapshot);
+    store.seedSummaries(ids.map((runId, i) => ({ runId, repository: "/repo", title: runId,
+      phase: "completed", lastSequence: i + 1 })), store.capture());
+    return store;
+  });
+  useEffect(() => store.onCommit(snapshot => { audit.lastRun = snapshot.runId; }), [store]);
+  useSnapshotPolling(store, ids, "", "");
+  return <output>Reconnect</output>;
+}
+const cases: Record<string, React.ComponentType> = { transcript: TranscriptFixture, frame: FrameFixture, projection: ProjectionFixture, log: LogFixture, polling: PollingRetryFixture, reconnect: ReconnectFixture };
 const Component = cases[queries.get("case") || "transcript"];
 createRoot(document.getElementById("root")!).render(<React.StrictMode><Component /></React.StrictMode>);

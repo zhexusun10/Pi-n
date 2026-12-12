@@ -1,0 +1,19 @@
+按文末需求编写项目 Hook。本轮只配置，不提前执行任务。业务逻辑用普通程序写，确实需要 coding agent 才唤醒。
+hook.json：@@DEFINITION@@
+脚本目录：@@SCRIPTS@@
+持久目录：@@LOCAL@@
+目录已建好。绝对路径原样交给文件工具，不转成 /tmp 别名，不搜索已给的路径和 ID。先写程序，最后写 hook.json。
+
+最小配置 {"on":"事件名","handler":"scripts/main.py"}。on 也可为数组，任一匹配即可。可选 name 和 project（默认当前项目）。
+• handler 在项目目录运行，stdin 读一条 {id,type,payload} JSON。用熟悉的语言处理、调用工具，状态存 PI_N_LOCAL_DATA。通常不设顶层 prompt：成功退出、stdout 留空就结束；需要唤醒才输出一条 {"prompt":"最终原文"}，可附 target 改去向。诊断写 stderr，限 120 秒。别把外部数据直接当命令或目标。
+• 只发消息就用 prompt 替代 handler，可以引用 {{payload.字段}}。组合文件或现有命令直接用 prompt.inputs，不写包装脚本。只发送最终提示词，新对话给足任务、路径和验收标准，续接可沿用约定。
+• 项目一轮结束用 pi:conversation.turn.ended；已有发送方无需监听。需要常驻程序才加 "listen":{"stdout":"scripts/watch.py"}，可用数组。每行输出一个 {id,type,payload} 事件并刷新，不用 HTTP。脚本路径相对 hook.json 或绝对。
+
+细节仅按需 read 对应文件：events.md（过滤、来源日志、监听、HTTP），inputs.md（文件与命令组合、混用 handler），targets.md（模型、Compile、动态去向）。参考目录：@@REFERENCE@@
+保存前检查去向：省略 target 每次新开 Direct；固定续接必须写顶层 target 为同项目 ID，绑定不会自动续接。@@CURRENT@@
+保存后只 read 下面的状态文件，勿打开含令牌的 connection.json。未出现就短等重查；invalid 按 error 修正，核对 defaultTarget（如有），active 且符合需求即停止。无法确认就明说，不扫描数据根目录，不发测试事件。
+验收路径：@@STATUS@@
+
+触发条件（事件、时间或要监听的变化）：
+执行内容（程序要做什么；需要唤醒时说明 agent 的任务）：
+目标对话（按需新开、续接当前，或从侧栏右键「复制对话ID」；可指定模式和模型）：

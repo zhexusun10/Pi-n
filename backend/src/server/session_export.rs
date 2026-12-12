@@ -58,10 +58,10 @@ pub(super) fn main_session_file(
 pub(super) fn export_main_session(
     run: String,
     service: &Arc<Service>,
-) -> Result<serde_json::Value, String> {
+) -> super::ApiResult<serde_json::Value> {
     let state = history(run.clone(), service)?;
     if state.run_id != run {
-        return Err("Run identity mismatch".into());
+        return Err(super::ApiError::conflict("Run identity mismatch"));
     }
     let Some((file, session)) = main_session_file(&service_data_root(service)?, &state)? else {
         return Ok(serde_json::Value::Null);

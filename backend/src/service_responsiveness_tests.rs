@@ -89,6 +89,90 @@ fn stored_execution_run(service: &Arc<Service>, run_id: &str, execution_id: &str
 }
 
 #[test]
+fn historical_queries_reconcile_ordered_revisions_without_opening_writers() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let service = primary(temp.path());
+    stored_run(&service, "first");
+    stored_execution_run(&service, "second", "work");
+    let path = temp.path().join("events.sqlite");
+    let runtime = service.runtime.lock().unwrap();
+    let mut state = runtime.store.load("second").unwrap();
+    runtime.store.append(&mut state, EventKind::Finished {
+        execution_id: "work".into(), head: "head".into(), output: String::new(),
+        output_bytes: 14, metrics: None,
+    }).unwrap();
+    runtime.store.append(&mut state, EventKind::Settled).unwrap();
+    let latest = state.events.last().unwrap().sequence;
+    let first = runtime.store.run_event_revision("first").unwrap().unwrap();
+    let summary = crate::store::conversation_summaries(&path).unwrap().conversations;
+    assert_eq!(summary.iter().find(|s| s.run_id == "second").unwrap().last_sequence, latest);
+    crate::store::forget_catalog(&path);
+    // Keep the unrelated primary locked throughout. Repeated IDs and absent
+    // rows must not shift any other Run's revision in the batch response.
+    let versions = || dispatch(&service, "conversation_revisions", json!({
+        "runIds": ["second", "unknown", "first", "second"]
+    })).unwrap();
+    assert_eq!(versions(), json!([latest, null, first, latest]));
+    let poll = |version: serde_json::Value| run_queries::cold_snapshot(&service, true,
+        &json!({"runId":"second", "version":version, "detail":"metadata", "delta":true}));
+    let initial = poll(json!(null)).unwrap().unwrap();
+    assert_eq!(initial["snapshot"]["runId"], "second");
+    assert_eq!(initial["snapshot"]["phase"], "completed");
+    let reader = crate::store::Store::open_reader(&path).unwrap();
+    let projection = || run_queries::projection(&service, &reader, "second");
+    let cached = projection().unwrap();
+    assert!(Arc::ptr_eq(&cached, &projection().unwrap()));
+    let full = run_queries::cold_snapshot(&service, false, &json!({"runId":"second"}))
+        .unwrap().unwrap();
+    assert_eq!(full["runId"], "second");
+    assert!(poll(initial["version"].clone()).unwrap().unwrap()["snapshot"].is_null());
+    runtime.store.append(&mut state, EventKind::ConversationRenamed { title: "renamed".into() }).unwrap();
+    let next = state.events.last().unwrap().sequence;
+    assert_eq!(versions(), json!([next, null, first, next]));
+    let changed = poll(initial["version"].clone()).unwrap().unwrap();
+    assert_eq!(changed["snapshot"]["title"], "renamed");
+    let refreshed = projection().unwrap();
+    assert!(!Arc::ptr_eq(&cached, &refreshed));
+    assert_ne!(initial["version"], changed["version"]);
+    runtime.store.delete_run("second").unwrap();
+    assert_eq!(versions(), json!([null, null, first, null]));
+    assert_eq!(poll(changed["version"].clone()).unwrap_err().code, ErrorCode::RunNotFound);
+    assert_eq!(projection().unwrap_err().code, ErrorCode::RunNotFound);
+    invalidate_service_cache(temp.path(), Some("second"));
+    assert_eq!(Arc::strong_count(&refreshed), 1);
+    assert!(indexed(temp.path(), "second").unwrap().is_none());
+}
+
+#[test]
+fn historical_queries_navigation_prefetch_and_transcripts_leave_no_live_service() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let service = primary(temp.path());
+    stored_execution_run(&service, "history", "work");
+    let read = |command| {
+        let body = json!({"runId":"history", "executionId":"work", "detail":"metadata"});
+        let scoped = api_service(&service, command, &body).unwrap();
+        dispatch(&scoped, command, body).unwrap()
+    };
+    let before = history("history".into(), &service).unwrap();
+    assert_eq!(read("snapshot")["runId"], "history");
+    assert_eq!(read("get_execution_output")["content"], "history output");
+    assert_eq!(read("get_file_changes")["runId"], "history");
+    assert!(indexed(temp.path(), "history").unwrap().is_none());
+    assert_eq!(history("history".into(), &service).unwrap().events.len(), before.events.len());
+    // A real poll must still send interrupted writers through recovery, and
+    // must not replace the delta/version path of a live owner.
+    let body = json!({"runId":"history", "detail":"metadata"});
+    assert!(run_queries::cold_snapshot(&service, true, &body).unwrap().is_none());
+    let owner = api_service(&service, "snapshot_if_changed", &body).unwrap();
+    assert_eq!(snapshot(&owner).unwrap().executions[0].status, "failed");
+    assert!(run_queries::cold_snapshot(&service, true, &body).unwrap().is_none());
+    assert!(Arc::ptr_eq(&owner, &api_service(&service, "snapshot", &body).unwrap()));
+    invalidate_service_cache(temp.path(), None);
+}
+
+#[test]
 fn transcript_reads_fall_back_to_durable_metadata_while_a_run_is_busy() {
     let temp = tempfile::tempdir().unwrap();
     let service = primary(temp.path());
@@ -284,8 +368,8 @@ fn hot_run_lookup_and_deletion_checks_do_not_wait_for_an_unrelated_primary() {
         let result = result.expect("a hot Run lookup must not wait for the primary Run lock");
         if deleted {
             assert_eq!(
-                result.err().as_deref(),
-                Some("Run not found"),
+                result.err().map(|error| error.code),
+                Some(ErrorCode::RunNotFound),
                 "a cached owner cannot resurrect a deleted Run"
             );
         } else {
@@ -497,7 +581,7 @@ fn run_lookup_scoped_snapshots_fence_a_switch_after_routing() {
     assert_eq!(poll["busy"], true);
     assert_eq!(poll["version"], "A:previous");
     assert!(poll["snapshot"].is_null() && poll["delta"].is_null());
-    assert_eq!(dispatch(&routed, "snapshot", serde_json::json!({"runId":"A"})).unwrap_err(), SERVICE_LOOKUP_BUSY);
+    assert_eq!(dispatch(&routed, "snapshot", serde_json::json!({"runId":"A"})).unwrap_err().code, ErrorCode::RunLookupBusy);
     assert_eq!(dispatch(&routed, "snapshot", body).unwrap()["runId"], "A");
     assert_eq!(dispatch(&primary, "snapshot", serde_json::json!({})).unwrap()["runId"], "B");
 }
@@ -510,7 +594,7 @@ fn run_lookup_classifies_workspace_wide_contention_as_retryable() {
     let gate = construction_gate(&primary).unwrap();
     let clear = gate.write().unwrap();
     let error = service_for_run(&primary, "cold", false).err().unwrap();
-    let (status, body) = api_transport::classify(error, "lookup-request");
+    let (status, body) = api_transport::error_response(error, "lookup-request");
     assert_eq!(status, 503);
     assert_eq!(body["errorInfo"]["code"], "RUN_LOOKUP_BUSY");
     assert_eq!(body["errorInfo"]["retryable"], true);

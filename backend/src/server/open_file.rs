@@ -1,4 +1,4 @@
-use super::{argument, Service};
+use super::{argument, ApiError, ApiResult, Service};
 use crate::model::Snapshot;
 use std::{
     collections::BTreeSet,
@@ -64,7 +64,7 @@ pub(super) fn open_file_roots(
     context: &OpenFileContext,
     execution_ids: Option<&[String]>,
     nodes: &[String],
-) -> Result<Vec<PathBuf>, String> {
+) -> ApiResult<Vec<PathBuf>> {
     let mut roots = Vec::new();
     let mut seen = BTreeSet::new();
     let mut push = |path: &Path| {
@@ -91,7 +91,7 @@ pub(super) fn open_file_roots(
             }
         }
         if !found {
-            return Err("当前 Run 中找不到所选执行。".into());
+            return Err(ApiError::missing("当前 Run 中找不到所选执行。"));
         }
         push(&context.repository);
         return Ok(roots);
@@ -131,7 +131,7 @@ pub(super) fn open_file_roots(
 
 /// `real_child_path` rejects traversal, absolute child paths and symlinked
 /// descendants while tolerating trusted-root aliases.
-pub(super) fn resolve_open_file_target(roots: &[PathBuf], path: &str) -> Result<PathBuf, String> {
+pub(super) fn resolve_open_file_target(roots: &[PathBuf], path: &str) -> ApiResult<PathBuf> {
     let relative = Path::new(path);
     if relative.as_os_str().is_empty() {
         return Err("必须提供文件路径。".into());
@@ -143,7 +143,7 @@ pub(super) fn resolve_open_file_target(roots: &[PathBuf], path: &str) -> Result<
             return Ok(target);
         }
     }
-    Err("文件已不在当前 Run 的工作区或仓库中。".into())
+    Err(ApiError::missing("文件已不在当前 Run 的工作区或仓库中。"))
 }
 
 fn open_path_with_system(path: &Path) -> Result<(), String> {
@@ -191,7 +191,7 @@ fn open_path_with_system(path: &Path) -> Result<(), String> {
 pub(super) fn open_workspace_file(
     body: &serde_json::Value,
     service: &Arc<Service>,
-) -> Result<serde_json::Value, String> {
+) -> ApiResult<serde_json::Value> {
     let requested_run_id = body
         .get("runId")
         .and_then(serde_json::Value::as_str)
@@ -220,15 +220,15 @@ pub(super) fn open_workspace_file(
         .unwrap_or_default();
 
     let context = {
-        let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        let runtime = service.runtime.lock()?;
         if !requested_run_id.is_empty() && runtime.state.run_id != requested_run_id {
-            return Err("Run does not match service".into());
+            return Err(ApiError::conflict("Run does not match service"));
         }
         open_file_context(&runtime.state)
     };
     let roots = open_file_roots(&context, scope.as_deref(), &nodes)?;
     let target = resolve_open_file_target(&roots, &path)?;
-    open_path_with_system(&target)?;
+    open_path_with_system(&target).map_err(ApiError::internal)?;
     let display = crate::native::host_path(&target);
     Ok(serde_json::json!({ "path": display.to_string_lossy() }))
 }

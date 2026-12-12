@@ -9,12 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Starting a conversation or removing a project preserves unrelated home drafts. A rejected first message no longer overwrites text entered in another window.
+- Pausing a node keeps message receipts visible. If execution ends before the agent confirms reading a queued message, the receipt shows **Delivery unknown**.
+- The API rejects malformed message attachments, request IDs and Planner revision targets before dispatch to prevent unintended retries or new conversations.
+
+- Pausing a Run while the Planner waits for active nodes now keeps it paused when the revision ends. A later Planner Stop also preserves a Run-wide Stop.
+- Approval now applies only to the draft you reviewed. Editing the graph or switching Runs while approval waits for the workspace prevents that request from starting a different plan.
+
+- Ambient Hooks now recover pending turn notifications and their triggering Hook history after a restart or a temporary Hook database failure, without re-queuing an already recorded turn.
+
+- Live messages now wait behind the initial prompt, and retries use a durable delivery receipt before sending to Pi. A transcript write failure stops new work in the affected run instead of letting more agents run without logs.
+
+- Long-running agents now keep a bounded live transcript preview while retaining the complete history in storage. Workspace baseline scans no longer block controls on the same run during normal dispatch.
+
+- Deleting a conversation or removing a project now clears the deleted conversations’ last-send timestamps along with their sidebar entries. Temporary conversation cards no longer save full prompts or overwrite cached titles from another window before the first message is accepted.
+
+- Search keeps the **Archived** badge while the sidebar loads. Opening a search result during startup now waits for the correct draft directory without interrupting sidebar initialization. Projects cleared during startup no longer reappear when folder discovery finishes.
+
+- Returning to the app now checks idle conversations in one batch instead of polling every historical Run. Opening settled history, paging transcripts and previewing changes no longer start a Run scheduler. Ambient Hook list and artifact queries use the same timeout and safe retry policy as other metadata reads.
+
+- **Continue** now recovers a verified private Graph snapshot if its local commit succeeded but import was interrupted, instead of failing the next launch with “Project view preparation is incomplete”.
+- Fixed Graph snapshot imports failing on Windows when the launcher disabled MSYS path conversion or a folder name contained apostrophes or brackets. Local Git transfers also preserve literal names such as `project%20copy` instead of treating `%20` as a space.
+
+- Graph mode now keeps independent workflows side by side, with separate paths for long dependencies and feedback. Branches no longer weave through an unrelated workflow when it widens or ends.
+
+- Card header icons no longer jump sideways when expanding an activity summary or switching to **Expand cards** during the animation at fractional display scaling.
+
+- Unsent text in Direct, Planner, node and Merger conversations now survives closing and reopening the desktop app or reloading the page. Each composer restores its own draft. Files and images are not saved across restarts.
+- Acknowledged Planner steers and `/ambient hook` commands no longer return as drafts after switching conversations. Starting a Hook from Compile preserves unrelated home drafts, and late acknowledgements no longer erase newer text saved in another window.
+
 - Holding a sidebar conversation before dragging it no longer triggers multi-select. Use **Select conversations** in the conversation header to select multiple conversations.
 
 - With a project selected, home extension commands and the first message now use the same live Pi process and session. Changing models keeps plugin memory and connections intact. Direct and Compile have separate drafts. `/codex-fast` (also `/codex fast` with the extension installed) now toggles the selected session without changing global settings.
 - Browsing `/` alone no longer makes an ordinary send depend on a cached process. Refresh picks up changed commands without restarting unchanged extensions. Home commands can no longer spoil the first turn by triggering inference or changing Pi's model behind the composer, and Compile retains its configured Bash timeout.
 
-- Ambient Hook drafts now point to a separate `hook-status.json` for activation checks. It shows the status, any error and the default destination of a configured prompt without exposing the conversation ID or sender's token. Existing senders can still use `connection.json`.
+- Ambient Hook drafts now point to a separate `hook-status.json` for activation checks. It shows the status, any error and the default destination even when a handler generates the message, without exposing the conversation ID or sender's token. It does not predict whether a program will wake an agent or override the destination. Existing senders can still use `connection.json`.
 
 - On Windows, a managed ambient Hook can now start a Node listener referenced relative to `hook.json`, including in directories with spaces or Unicode names. Previously the Hook could report `active` while the listener repeatedly exited before reading any events.
 
@@ -34,8 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Create [Ambient Hooks](docs/user-guide.md#ambient-hooks) in Chinese or English with `/ambient hook` or `/ambienthook`. The editable draft gives exact file paths and links to available model profiles instead of including the entire catalog. Saving `hook.json` activates the Hook. Older `wakeEvent` definitions still load.
-- The Chinese and English Hook drafts now show how to combine existing file and command inputs without wrapper scripts, select log fields without loading whole sessions and check the intended destination before finishing. Continuing the draft conversation requires an explicit `"target":"current"`; omitting the target still starts a fresh Direct conversation.
+- Create [Ambient Hooks](docs/user-guide.md#ambient-hooks) **(Experimental)** from the radio icon beside the terminal in the composer. It expands into an **Ambient Hook** pill only while the dialog is open. Choose a trigger, action and target, then preview the request before sending it to Direct. A compact card centered below the reply lists the generated `hook.json` and scripts with copyable paths. It updates automatically until the authoring turn ends. `/ambient hook` and `/ambienthook` still open an editable text draft. Chinese and English drafts now focus on ordinary programs and put details about logs, file/command inputs and destinations in local `reference/` pages. From Compile, `"target":"current"` continues the selected Compile, not the new Direct writing the Hook. Saving `hook.json` activates the Hook. Older `wakeEvent` definitions still load.
+- Supervised listeners can now opt into `"listen":{"stdout":"scripts/watch.py"}` and print one JSON event per line without implementing HTTP or handling tokens. Events share filtering and deduplication with HTTP. Existing listeners still ignore stdout. Python script paths use UTF-8 for event input and output on Windows.
 - A Hook can combine `pi:conversation.turn.ended`, authenticated local HTTP events and multiple supervised listeners. New definitions use just `name`, `project`, `on`, `listen`, `handler`, `prompt` and `target`. Start with `on` and either a prompt or a local handler. Each Hook gets persistent `localData/`; local programs can inspect the source Direct or Planner log up to the event's byte boundary.
 - Handlers can finish without calling a model, skip an event or choose the message and destination at runtime. Send only the final prompt to a new Direct or Compile conversation or continue an existing one. Templates can combine files and command output. Large command outputs (20 KiB), file inputs and messages (50 KiB) get previews with paths to the full text.
 
@@ -45,7 +74,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Compile Planner now stays in the source workspace. For the Planner, `read_graph` reports `awaiting_integration` for finished work not yet written back and `completed` only when results are available in source. The graph UI and scheduling are unchanged. Removed `switch_workspace`; `source` is now an ordinary node ID.
+- CI now runs Windows recovery and macOS backend tests alongside native acceptance checks, reports desktop packaging failures earlier, and shares one Rust audit tool build across both lockfiles.
+
+- Browser and desktop requests now use the same command definitions for retries, timeouts and conversation refreshes. Localized errors no longer change HTTP error codes or trigger a second Planner submission. Image requests and planning streams also report structured failures.
+
+- Desktop migration and backend startup now use the same runtime lock checks. Desktop image previews and updater keys reject malformed Base64 padding consistently with attachments.
+
+- Compile Planner now stays in the source workspace. The current private batch can finish and write back during a Planner turn, so `read_graph` can show results moving from `awaiting_integration` to `completed` in the same turn. Already delivered results stay `completed` when downstream nodes reuse a workspace. The next batch waits for the turn to end. Removed `switch_workspace`; `source` is now an ordinary node ID. Interrupted private Planner turns retain their history but require a new message instead of **Continue**.
 
 - Ambient Hooks now share a filesystem watch across the Hook tree. Moving or replacing a Hook directory refreshes its registration, and changing a managed script without changing its size or timestamp reloads the listener. External scripts share watches by parent directory. Internal events wake the delivery queue directly; periodic checks still catch missed notifications.
 - Internal-only Hooks reject unknown payload fields and invalid turn filters. Missing required scripts prevent activation. A missing legacy pre-script with a `dynamicPrompt` reports `degraded` and still allows the agent to handle the failure; a failed `handler` stops delivery.

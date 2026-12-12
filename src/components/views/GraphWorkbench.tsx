@@ -1,5 +1,5 @@
 import { planningErrorForDisplay } from "../../services/planningRecovery";
-import { t } from "../../i18n";
+import { localizeError, t } from "../../i18n";
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -25,7 +25,7 @@ import type { ConversationExecution } from "../../services/conversationBranch";
 import { isNodeWorking, nodeDependenciesCompleted } from "../../lib/nodeWorking";
 import { resolveGraphPhase } from "../../lib/graphPhase";
 import { ComposerDrafts, type QueuedMessageAction, type QueuedMessageSelection, type RecalledMessage } from "../../services/composerDrafts";
-import { projectLiveSteerWithdrawals, projectWithdrawnSteers, inlineSteerKey, isPendingSteer, isUncommittedSteer, liveSteerConsumed, nodeInstructionText, numberSteers, steerFallbackPosition, steerRollbackKey, type InlineUserTurnWindow, type LiveSteerMarker } from "../../lib/pendingSteers";
+import { nodeSteerReceipts, projectLiveSteerWithdrawals, projectWithdrawnSteers, inlineSteerKey, isPendingSteer, isUncommittedSteer, liveSteerConsumed, nodeInstructionText, numberSteers, steerFallbackPosition, steerRollbackKey, type InlineUserTurnWindow, type LiveSteerMarker } from "../../lib/pendingSteers";
 import { useCollapseCards } from "../../services/displayPreferences";
 import { shouldDeferOlderExecutions } from "../../services/transcriptPaging";
 import {
@@ -370,17 +370,26 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
         id: `event-${event.sequence}`, role: "user", text: event.instruction ?? "", node: execution.node,
         executionId: execution.id, images: event.images, delivery: "steered", steerRequestId: event.request_id,
       })));
+  const receiptFor = useMemo(() => nodeSteerReceipts(state.events), [state.events]);
   const fallbackSteersFor = (exec: ConversationExecution, steers: ChatMessage[], markers: LiveSteerMarker[], expanded: boolean) => {
     if (exec.historyEndOffset !== undefined) return [];
     const running = exec.status === "running";
     if (!running && expanded && loadingExecutionIds.has(exec.id) && !inlineUserTurns[exec.id]) return [];
     const stopped = !running && stoppedIds.has(exec.id);
-    return steers.map(steer => ({
-      steer, position: steerFallbackPosition(steer, inlineUserTurns, running, expanded,
-        markers.find(item => item.key === inlineSteerKey(steer)), stopped),
-    }));
+    return steers.map(steer => {
+      // Pause only restores unread queue entries. Keep other receipts visible
+      // when no inline user turn exists, including after a reload.
+      const status = receiptFor(steer)?.status;
+      const hideOnStop = stopped && (!status || status === "queued" || status === "consumed");
+      return {
+        steer, position: steerFallbackPosition(steer, inlineUserTurns, running, expanded,
+          markers.find(item => item.key === inlineSteerKey(steer)), hideOnStop),
+      };
+    });
   };
   const queuedSteerTarget = (steer: ChatMessage) => {
+    const receipt = receiptFor(steer);
+    if (receipt && receipt.status !== "queued") return;
     const id = steer.steerRequestId;
     const execution = allExecutions.find(exec => exec.id === steer.executionId);
     if (!id || execution?.status !== "running") return;
@@ -394,6 +403,14 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
   const renderSteerBubble = (steer: ChatMessage) => {
     if (steer.steerRequestId) markUserTurnPresented(`msg-${steer.steerRequestId}`);
     const queued = queuedSteerTarget(steer);
+    const receipt = receiptFor(steer);
+    const running = allExecutions.some(exec => exec.id === steer.executionId && exec.status === "running");
+    const status = !running && (receipt?.status === "accepted" || receipt?.status === "queued")
+      ? "unknown" : receipt?.status;
+    const label = status === "failed" ? (receipt?.error ? t("提交失败：{0}", localizeError(receipt.error)) : t("提交失败"))
+      : status === "unknown" ? t("送达状态未知；请检查对话后再重试")
+      : status === "handled" ? t("已由扩展处理，未必进入对话")
+      : status === "accepted" ? t("Agent 已接收，等待处理") : undefined;
     return (
     <div key={steer.id} className="chat-message-row user planner-follow-up queued-steer-message">
       <EditableUserBubble
@@ -403,11 +420,10 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
         editing={editingMessage?.id === steer.id}
         draft={editPrefillText ?? ""}
         onDraftChange={onEditPrefillTextChange ?? (() => { })}
-        onEdit={onEditMessage && !completedMergerReadOnly && (selectedMerger || steer.delivery !== "node_messaged") &&
+        onEdit={onEditMessage && !label && !completedMergerReadOnly && (selectedMerger || steer.delivery !== "node_messaged") &&
           // A queued turn is not in Pi's tree yet. Pause returns unread text to
           // the composer; only consumed turns can use historical branching.
-          !([...state.executions, ...(state.mergers ?? [])].some(exec =>
-            exec.id === steer.executionId && exec.status === "running") && isUncommittedSteer(steer, inlineUserTurns))
+          !(running && isUncommittedSteer(steer, inlineUserTurns))
           ? () => { setEditingTaskNode(""); onEditMessage(steer) }
           : undefined}
         onQueueAction={queued && onWithdrawMessages ? action => actOnQueuedMessage(queued.node, queued.id, action) : undefined}
@@ -418,9 +434,10 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
         currentVersionIndex={steer.currentVersionIndex}
         onSwitchVersion={(idx) => onSwitchMessageVersion?.(steer, idx)}
       />
-      {(queued || isUncommittedSteer(steer, inlineUserTurns)) && <div className="planner-steer-state">
-        {t("已排队，等待当前步骤结束")} · {steerShortcutHint()}
-      </div>}
+      {label ? <div className="planner-steer-state">{label}</div> :
+        status !== "consumed" && (queued || isUncommittedSteer(steer, inlineUserTurns)) && <div className="planner-steer-state">
+          {t("已排队，等待当前步骤结束")} · {steerShortcutHint()}
+        </div>}
     </div>
   );
   };
@@ -600,8 +617,11 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     const running = new Set([...state.executions, ...(state.mergers ?? [])]
       .filter(execution => execution.status === "running" && (!targetNode || execution.node === targetNode))
       .map(execution => execution.id));
-    const unread = steers.filter(message => message.executionId !== undefined &&
-      running.has(message.executionId) && isUncommittedSteer(message, inlineUserTurns));
+    const unread = steers.filter(message => {
+      const receipt = receiptFor(message);
+      return (!receipt || receipt.status === "queued") && message.executionId !== undefined &&
+        running.has(message.executionId) && isUncommittedSteer(message, inlineUserTurns);
+    });
     if (unread.length === 0) return;
     const keys = unread.map(steerRollbackKey).filter((key): key is string => !!key);
     if (keys.length > 0) onRollbackSteers?.(keys);
@@ -615,7 +635,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     const restored = texts.join("\n\n");
     composerDrafts?.set(composerDraftKey, existing ? `${existing}\n\n${restored}` : restored);
     setComposerEpoch(epoch => epoch + 1);
-  }, [routeType, serialTurns, nodeTurns, inlineUserTurns, state.executions, state.mergers, composerDrafts, composerDraftKey, onRollbackSteers, editingMessage, onCancelEditMessage]);
+  }, [routeType, serialTurns, nodeTurns, inlineUserTurns, receiptFor, state.executions, state.mergers, composerDrafts, composerDraftKey, onRollbackSteers, editingMessage, onCancelEditMessage]);
   const serialWorkingAfterMessage = serialTurns.length > 0 && serialTurns[serialTurns.length - 1].executions.length === 0 &&
     !serialTurns[serialTurns.length - 1].userMessage.executionId;
   const serialDependenciesCompleted = !serialNode ||
@@ -809,11 +829,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(({
     if (accepted === false && marker) setLiveSteers(previous => previous.filter(item => item.key !== marker!.key));
     // Acceptance may arrive after this view unmounts. Clear only its own draft,
     // and never a newer draft entered after navigating back to this conversation.
-    if (accepted !== false && composerDrafts.get(composerDraftKey) === submittedDraft &&
-        composerDrafts.recall(composerDraftKey).images === submittedImages) {
-      composerDrafts.delete(composerDraftKey);
-      composerDrafts.setImages(composerDraftKey, []);
-    }
+    if (accepted !== false) composerDrafts.clearSubmitted(composerDraftKey, submittedDraft, submittedImages);
     return accepted !== false;
   }, [onSendMessage, followSubmittedMessage, composerDrafts, composerDraftKey,
     routeType, state.graph.nodes, state.executions, state.events, selectedNode?.id, selectedMerger, effectiveMessages, inlineUserTurns, liveSteers]);

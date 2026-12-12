@@ -4,6 +4,7 @@ import {
   loadLandingDraft,
   saveLandingDraft,
   clearLandingDraft,
+  takeLandingDraft,
   landingDraftKey,
   LANDING_GOAL_STORAGE_KEY,
 } from "../src/services/landingDraft";
@@ -70,6 +71,23 @@ test("clearLandingDraft cleans up the workspace draft", () => {
   assert.equal(loadLandingDraft(repo, store), "");
   assert.equal(store.getItem(LANDING_GOAL_STORAGE_KEY), null);
   assert.equal(store.getItem(LEGACY_LANDING_GOAL_STORAGE_KEY), null);
+});
+
+test("only a submitted draft can be restored, and a newer edit takes precedence", () => {
+  const store = new MemoryStorage();
+  saveLandingDraft("", "Inherited", store);
+  const restore = takeLandingDraft("/a", "Inherited", store);
+  assert.equal(loadLandingDraft("/b", store), "");
+  restore();
+  assert.equal(loadLandingDraft("/a", store), "Inherited");
+  assert.equal(loadLandingDraft("/b", store), "");
+  const lateRestore = takeLandingDraft("/a", "Inherited", store);
+  saveLandingDraft("/a", "New text", store);
+  lateRestore();
+  assert.equal(loadLandingDraft("/a", store), "New text");
+  saveLandingDraft("", "Unrelated", store);
+  clearLandingDraft("/a", store);
+  assert.equal(loadLandingDraft("", store), "Unrelated");
 });
 
 test("saving empty string clears draft", () => {

@@ -230,9 +230,9 @@ pub(super) fn is_valid_planning_id(id: &str) -> bool {
         && id != ".."
 }
 
-pub(super) fn get_planning(planning_id: String, service: &Arc<Service>) -> Result<PlanningSummary, String> {
+pub(super) fn get_planning(planning_id: String, service: &Arc<Service>) -> ApiResult<PlanningSummary> {
     if !is_valid_planning_id(&planning_id) {
-        return Err(format!("Invalid planning ID: {planning_id}"));
+        return Err(ApiError::invalid(format!("Invalid planning ID: {planning_id}")));
     }
     let root = service_data_root(service)?;
     let planning_dir = root.join("planning");
@@ -241,19 +241,19 @@ pub(super) fn get_planning(planning_id: String, service: &Arc<Service>) -> Resul
         &planning_dir.join(&planning_id).join("summary.json"),
         true,
     )?
-    .ok_or_else(|| format!("Planning summary not found: {planning_id}"))?;
-    let content = fs::read_to_string(&summary_path).map_err(|error| error.to_string())?;
+    .ok_or_else(|| ApiError::missing(format!("Planning summary not found: {planning_id}")))?;
+    let content = fs::read_to_string(&summary_path).map_err(ApiError::internal)?;
     let summary = read_planning_summary(content.as_bytes())?;
     if summary.planning_id != planning_id {
         return Err("Planner summary belongs to another attempt".into());
     }
     if let Some(run_id) = summary.run_id.as_deref() {
-        let reader = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
-        if reader.run_was_deleted(run_id)? {
-            return Err(format!("Planning summary not found: {planning_id}"));
+        let reader = crate::store::Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+        if reader.run_was_deleted(run_id).map_err(ApiError::internal)? {
+            return Err(ApiError::missing(format!("Planning summary not found: {planning_id}")));
         }
         if summary.status.as_deref() == Some("running") {
-            if let Some(committed) = reader.terminal_planning_summary(run_id, &planning_id)? {
+            if let Some(committed) = reader.terminal_planning_summary(run_id, &planning_id).map_err(ApiError::internal)? {
                 return Ok(committed);
             }
         }
@@ -272,7 +272,7 @@ pub(super) fn get_planning_output(
     before: Option<u64>,
     limit: Option<u64>,
     service: &Arc<Service>,
-) -> Result<serde_json::Value, String> {
+) -> ApiResult<serde_json::Value> {
     get_planning_output_with_options(
         planning_id,
         role,
@@ -319,7 +319,7 @@ pub(super) fn get_planning_output_with_options(
     requested_projection: Option<crate::compact_transcript::TranscriptProjection>,
     ranges_body: Option<&serde_json::Value>,
     service: &Arc<Service>,
-) -> Result<serde_json::Value, String> {
+) -> ApiResult<serde_json::Value> {
     if !is_valid_planning_id(&planning_id) {
         return Err("Invalid planning ID".into());
     }
@@ -330,9 +330,9 @@ pub(super) fn get_planning_output_with_options(
     let root = service_data_root(service)?.join("planning");
     let root = root
         .canonicalize()
-        .map_err(|_| "Planning output not found")?;
+        .map_err(|_| ApiError::missing("Planning output not found"))?;
     let directory = crate::path_safety::real_child_path(&root, &root.join(&planning_id), false)?
-        .ok_or("Planning output not found")?;
+        .ok_or_else(|| ApiError::missing("Planning output not found"))?;
     let running = summary.status.as_deref() == Some("running");
     let settled = !running;
     let projection = match requested_projection {
@@ -357,12 +357,12 @@ pub(super) fn get_planning_output_with_options(
                 summary_only: summary_only.then_some(true),
                 projection: projection.map(|p| p.as_str().to_string()),
             })
-            .map_err(|e| e.to_string())?,
+            .map_err(ApiError::internal)?,
         );
     }
-    let file_path = file_path.ok_or("Planning output not found")?;
-    let mut file = fs::File::open(file_path).map_err(|e| e.to_string())?;
-    let total_bytes = file.metadata().map_err(|e| e.to_string())?.len();
+    let file_path = file_path.ok_or_else(|| ApiError::missing("Planning output not found"))?;
+    let mut file = fs::File::open(file_path).map_err(ApiError::internal)?;
+    let total_bytes = file.metadata().map_err(ApiError::internal)?.len();
 
     if let Some(body) = ranges_body {
         if let Some(ranges) = transcript::parse_hydrate_ranges(body, total_bytes as usize)? {
@@ -373,12 +373,12 @@ pub(super) fn get_planning_output_with_options(
                 min_start = min_start.min(range_start);
                 max_end = max_end.max(range_end);
                 file.seek(SeekFrom::Start(range_start as u64))
-                    .map_err(|e| e.to_string())?;
+                    .map_err(ApiError::internal)?;
                 let mut raw_bytes = Vec::new();
                 (&mut file)
                     .take((range_end - range_start) as u64)
                     .read_to_end(&mut raw_bytes)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(ApiError::internal)?;
                 let leading = raw_bytes
                     .iter()
                     .take_while(|byte| (**byte & 0xc0) == 0x80)
@@ -390,7 +390,7 @@ pub(super) fn get_planning_output_with_options(
                     Err(error) if error.error_len().is_none() => error.valid_up_to(),
                     Err(_) => return Err("Invalid planning output UTF-8 offset".into()),
                 };
-                let slice = std::str::from_utf8(&valid[..length]).map_err(|e| e.to_string())?;
+                let slice = std::str::from_utf8(&valid[..length]).map_err(ApiError::internal)?;
                 content.push_str(&crate::compact_transcript::hydrate_raw_slice(
                     slice,
                     aligned_start,
@@ -411,7 +411,7 @@ pub(super) fn get_planning_output_with_options(
                 summary_only: None,
                 projection: Some("hydrated".into()),
             })
-            .map_err(|e| e.to_string());
+            .map_err(ApiError::internal);
         }
     }
 
@@ -436,7 +436,7 @@ pub(super) fn get_planning_output_with_options(
                 total_bytes, complete: total_bytes == 0, running,
                 summary_only: summary_only.then_some(true),
                 projection: projection.map(|p| p.as_str().to_string()),
-            }).map_err(|e| e.to_string());
+            }).map_err(ApiError::internal);
         }
         if let Some(proj) = projection {
             let compact_limit = (limit as usize).clamp(4, 2 * 1024 * 1024);
@@ -449,12 +449,12 @@ pub(super) fn get_planning_output_with_options(
                     settled,
                     |cursor, raw_limit| {
                         let s = cursor.saturating_sub(raw_limit) as u64;
-                        file.seek(SeekFrom::Start(s)).map_err(|e| e.to_string())?;
+                        file.seek(SeekFrom::Start(s)).map_err(ApiError::internal)?;
                         let mut raw_bytes = Vec::new();
                         (&mut file)
                             .take((cursor as u64).saturating_sub(s))
                             .read_to_end(&mut raw_bytes)
-                            .map_err(|e| e.to_string())?;
+                            .map_err(ApiError::internal)?;
                         let leading = raw_bytes
                             .iter()
                             .take_while(|byte| (**byte & 0xc0) == 0x80)
@@ -488,7 +488,7 @@ pub(super) fn get_planning_output_with_options(
                 summary_only: summary_only.then_some(true),
                 projection: Some(proj.as_str().to_string()),
             })
-            .map_err(|e| e.to_string());
+            .map_err(ApiError::internal);
         }
         let candidate = end.saturating_sub(limit);
         // Include the line containing the candidate when it is cheap to do so.
@@ -496,12 +496,12 @@ pub(super) fn get_planning_output_with_options(
         // message split at the window boundary.
         let window_start = candidate.saturating_sub(256 * 1024);
         file.seek(SeekFrom::Start(window_start))
-            .map_err(|e| e.to_string())?;
+            .map_err(ApiError::internal)?;
         let mut window = Vec::new();
         (&mut file)
             .take(candidate.saturating_sub(window_start))
             .read_to_end(&mut window)
-            .map_err(|e| e.to_string())?;
+            .map_err(ApiError::internal)?;
         let valid_start = window
             .iter()
             .rposition(|byte| *byte == b'\n')
@@ -509,12 +509,12 @@ pub(super) fn get_planning_output_with_options(
             .unwrap_or(0);
         let start = window_start + valid_start as u64;
         file.seek(SeekFrom::Start(start))
-            .map_err(|e| e.to_string())?;
+            .map_err(ApiError::internal)?;
         let mut bytes = Vec::new();
         (&mut file)
             .take(end.saturating_sub(start))
             .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
+            .map_err(ApiError::internal)?;
         // A single JSONL record can exceed the look-behind budget. In that
         // case start may be in a Unicode code point; move to its next boundary
         // without scanning or loading the entire file.
@@ -529,7 +529,7 @@ pub(super) fn get_planning_output_with_options(
             Err(error) if error.error_len().is_none() => error.valid_up_to(),
             Err(_) => return Err("Invalid planning output UTF-8 offset".into()),
         };
-        let content = std::str::from_utf8(&bytes[..length]).map_err(|e| e.to_string())?;
+        let content = std::str::from_utf8(&bytes[..length]).map_err(ApiError::internal)?;
         let next_offset = start + length as u64;
         // The planner writer appends to this file concurrently. A size sampled
         // before the reads may already be stale; re-sample so totalBytes covers
@@ -540,22 +540,22 @@ pub(super) fn get_planning_output_with_options(
             total_bytes, complete: next_offset >= total_bytes, running,
             summary_only: None,
             projection: None,
-        }).map_err(|e| e.to_string());
+        }).map_err(ApiError::internal);
     }
     file.seek(SeekFrom::Start(offset))
-        .map_err(|e| e.to_string())?;
+        .map_err(ApiError::internal)?;
     let mut bytes = Vec::new();
     let forward_limit = if projection.is_some() { 4 * 1024 * 1024 } else { limit };
     (&mut file)
         .take(forward_limit)
         .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+        .map_err(ApiError::internal)?;
     let length = match std::str::from_utf8(&bytes) {
         Ok(_) => bytes.len(),
         Err(error) if error.error_len().is_none() => error.valid_up_to(),
         Err(_) => return Err("Invalid planning output UTF-8 offset".into()),
     };
-    let content = std::str::from_utf8(&bytes[..length]).map_err(|e| e.to_string())?;
+    let content = std::str::from_utf8(&bytes[..length]).map_err(ApiError::internal)?;
     if let Some(proj) = projection {
         let raw_next = offset + length as u64;
         let current_total = total_bytes
@@ -578,12 +578,12 @@ pub(super) fn get_planning_output_with_options(
                 let step = crate::compact_transcript::COMPACT_RAW_CHUNK_BYTES
                     .min((current_total - skip_cursor) as usize);
                 file.seek(SeekFrom::Start(skip_cursor))
-                    .map_err(|e| e.to_string())?;
+                    .map_err(ApiError::internal)?;
                 let mut read_len = 0usize;
                 while read_len < step {
                     let n = file
                         .read(&mut buf[read_len..step])
-                        .map_err(|e| e.to_string())?;
+                        .map_err(ApiError::internal)?;
                     if n == 0 {
                         break;
                     }
@@ -633,7 +633,7 @@ pub(super) fn get_planning_output_with_options(
             summary_only: summary_only.then_some(true),
             projection: Some(proj.as_str().to_string()),
         })
-        .map_err(|e| e.to_string());
+        .map_err(ApiError::internal);
     }
     let next_offset = offset + length as u64;
     // Same concurrent-append hazard as the tail path: the size was sampled
@@ -649,7 +649,7 @@ pub(super) fn get_planning_output_with_options(
         total_bytes, complete: next_offset >= total_bytes, running,
         summary_only: None,
         projection: None,
-    }).map_err(|e| e.to_string())
+    }).map_err(ApiError::internal)
 }
 
 pub(super) fn list_plannings(

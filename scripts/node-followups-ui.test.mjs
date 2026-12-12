@@ -52,23 +52,37 @@ test("node follow-ups keep records expanded and completed nodes continue instead
     }
     await route.fulfill({ json: { result } });
   });
-  const page = await context.newPage();
-  page.setDefaultTimeout(10_000);
-  page.on("pageerror", error => errors.push(String(error)));
-  const headers = page.locator(".session-label-toggle[aria-expanded]");
-  const expansion = () => headers.evaluateAll(items => items.map(item => item.getAttribute("aria-expanded")));
-  const openNode = async () => {
+  const plannerDraft = "  规划草稿\n第二行  ";
+  const openWindow = async () => {
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    page.on("pageerror", error => errors.push(String(error)));
+    await page.goto(ui.origin);
+    return page;
+  };
+  const openNode = async (page, firstVisit = false) => {
+    const composer = page.locator(".pane-bottom-chat textarea");
     await page.locator('[data-run-id="record-run"]').click();
+    if (firstVisit) await composer.fill(plannerDraft);
+    else assert.equal(await composer.inputValue(), plannerDraft, "the Planner keeps its own draft");
     await page.locator('[data-node-id="task"]').click();
     await page.getByText("Agent response 1", { exact: true }).waitFor();
+    return composer;
   };
   try {
-    await page.goto(ui.origin, { waitUntil: "networkidle" });
-    await openNode();
+    const firstWindow = await openWindow();
+    const firstInput = await openNode(firstWindow, true);
+    assert.equal(await firstInput.inputValue(), "");
+    await firstInput.fill("First follow-up");
+    await firstWindow.close();
+
+    const page = await openWindow();
+    const composer = await openNode(page);
+    const headers = page.locator(".session-label-toggle[aria-expanded]");
+    const expansion = () => headers.evaluateAll(items => items.map(item => item.getAttribute("aria-expanded")));
     assert.equal(await headers.count(), 0, "a single execution stays open without a toggle header");
-    const composer = page.locator(".pane-bottom-chat textarea");
     assert.equal(await composer.getAttribute("placeholder"), "Type...", "an idle composer invites typing");
-    await composer.fill("First follow-up");
+    assert.equal(await composer.inputValue(), "First follow-up", "the unsent node draft survives closing the window");
     await composer.press("Enter");
     await waitFor(() => controls.length === 1);
     await headers.first().waitFor();
@@ -100,7 +114,8 @@ test("node follow-ups keep records expanded and completed nodes continue instead
     assert.deepEqual(await expansion(), ["false", "true", "false"], "multiple records can still be collapsed explicitly");
 
     await page.reload({ waitUntil: "networkidle" });
-    await openNode();
+    await openNode(page);
+    assert.equal(await composer.inputValue(), "", "accepted node messages do not return as drafts");
     await page.getByText("Agent response 3", { exact: true }).waitFor();
     assert.deepEqual(await expansion(), ["true", "true", "true"], "cold history also defaults all execution records to expanded");
     assert.deepEqual(controls.map(body => body.instruction), ["First follow-up", "Second follow-up"]);
@@ -390,7 +405,9 @@ test("pausing a node returns an unread steer to the composer and removes its car
     graph: { originalGoal: "Pause steer goal", nodes: [{ id: "task", task: "Pause steer task" }], edges: [] },
     nodes: { task: { status: "running", revision: 1, head: "", instruction: "", error: null, pendingMessages: [] } },
     executions: [live], plan: null,
-    events: [{ type: "started", sequence: 1, timestamp: 1, execution: live, message_sequences: [] }],
+    events: [{ type: "started", sequence: 1, timestamp: 1, execution: live, message_sequences: [] },
+      { type: "steered", sequence: 2, timestamp: 2, node: "task", execution_id: live.id, request_id: "prior", instruction: "Previous steer" },
+      { type: "node_steer_status", sequence: 3, timestamp: 3, execution_id: live.id, request_id: "prior", status: "accepted" }],
     base: "", feedbackCounts: {} };
   const empty = { ...current, runId: "", config: null, approved: false, phase: "draft", graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {}, executions: [] };
   const actions = [], errors = [];
@@ -422,7 +439,8 @@ test("pausing a node returns an unread steer to the composer and removes its car
           const sequence = current.events.length + 1;
           current = { ...current, events: [...current.events, { type: "steered", sequence, timestamp: sequence + 2, node: "task", execution_id: body.executionId, instruction: body.instruction }] };
         } else if (body.action === "stop") {
-          current = { ...current, paused: true, phase: "paused",
+          current = { ...current, paused: true, phase: "paused", events: [...current.events,
+            { type: "execution_stop_requested", sequence: current.events.length + 1, timestamp: 7, execution_ids: [live.id] }],
             nodes: { task: { ...current.nodes.task, status: "paused" } },
             executions: current.executions.map(item => item.id === "live-exec" ? { ...item, status: "paused", completedAt: 5 } : item) };
         }
@@ -460,6 +478,9 @@ test("pausing a node returns an unread steer to the composer and removes its car
     await page.waitForFunction(() => document.querySelector(".pane-bottom-chat textarea")?.value === "Unread steer instruction");
     assert.equal(await page.locator('.chat-message-row.user', { hasText: "Unread steer instruction" }).count(), 0,
       "the unread steer card is removed");
+    const prior = page.locator('.chat-message-row.user', { hasText: "Previous steer" });
+    assert.match(await prior.textContent({ timeout: 2000 }), /Delivery unknown/,
+      "an accepted steer without consumption evidence stays visible after the execution stops");
     assert.deepEqual(actions, [{ action: "steer", node: "task" }, { action: "stop", node: "task" }]);
     assert.deepEqual(errors, []);
   } finally { gate.resolve(); await context.close(); }
@@ -616,6 +637,9 @@ test("late node sends and edits cannot overwrite another workspace or its compos
     await page.getByRole("alert").filter({ hasText: "Intervention rejected" }).waitFor();
     assert.equal(await composer.inputValue(), "Retryable follow-up");
     assert.ok(!(await page.locator(".chat-messages-stream").innerText()).includes("Retryable follow-up"));
+    await page.reload();
+    await page.locator('[data-run-id="a"]').click();
+    assert.equal(await composer.inputValue(), "Retryable follow-up", "a rejected send remains a draft after reload");
     await composer.press("Enter");
     await waitFor(() => controls === 2);
     // Switching workspaces lands on home; the Beta conversation is opened explicitly.

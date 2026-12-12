@@ -1,0 +1,173 @@
+//! Adapt the server entry points to a single normalized Planner request.
+use super::*;
+
+pub(super) struct TurnRequest {
+    pub goal: String,
+    pub config: Config,
+    pub mode: &'static str,
+    pub images: Option<Vec<ImageAttachment>>,
+    pub revision_run_id: Option<String>,
+    pub background_review: bool,
+    pub continue_planning_id: Option<String>,
+}
+
+pub(super) struct Callbacks<'a> {
+    pub started: &'a mut dyn FnMut(&str),
+    pub route: &'a mut dyn FnMut(&Route),
+    pub line: &'a mut dyn FnMut(&str),
+    pub preview: Option<GraphPreviewCallback>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::server) fn plan_goal_internal(
+    goal: String,
+    config: Config,
+    mode: Option<&str>,
+    images: Option<Vec<ImageAttachment>>,
+    revision_run_id: Option<String>,
+    service: &Arc<Service>,
+    on_route: impl FnMut(&Route),
+    on_planner_line: impl FnMut(&str),
+) -> PlanningResult {
+    plan_goal_internal_with_started(
+        goal,
+        config,
+        mode,
+        images,
+        revision_run_id,
+        service,
+        false,
+        |_| {},
+        on_route,
+        on_planner_line,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::server) fn plan_goal_internal_with_started(
+    goal: String,
+    config: Config,
+    mode: Option<&str>,
+    images: Option<Vec<ImageAttachment>>,
+    revision_run_id: Option<String>,
+    service: &Arc<Service>,
+    background_review: bool,
+    on_started: impl FnMut(&str),
+    on_route: impl FnMut(&Route),
+    on_planner_line: impl FnMut(&str),
+) -> PlanningResult {
+    plan_goal_internal_with_options(
+        goal,
+        config,
+        mode,
+        images,
+        revision_run_id,
+        service,
+        background_review,
+        None,
+        on_started,
+        on_route,
+        on_planner_line,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::server) fn plan_goal_internal_with_options(
+    goal: String,
+    config: Config,
+    mode: Option<&str>,
+    images: Option<Vec<ImageAttachment>>,
+    revision_run_id: Option<String>,
+    service: &Arc<Service>,
+    background_review: bool,
+    continue_planning_id: Option<&str>,
+    on_started: impl FnMut(&str),
+    on_route: impl FnMut(&Route),
+    on_planner_line: impl FnMut(&str),
+) -> PlanningResult {
+    plan_goal_internal_with_preview(
+        goal,
+        config,
+        mode,
+        images,
+        revision_run_id,
+        service,
+        background_review,
+        continue_planning_id,
+        None,
+        on_started,
+        on_route,
+        on_planner_line,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::server) fn plan_goal_internal_with_preview(
+    goal: String,
+    config: Config,
+    mode: Option<&str>,
+    images: Option<Vec<ImageAttachment>>,
+    revision_run_id: Option<String>,
+    service: &Arc<Service>,
+    background_review: bool,
+    continue_planning_id: Option<&str>,
+    on_graph_preview: Option<GraphPreviewCallback>,
+    mut on_started: impl FnMut(&str),
+    mut on_route: impl FnMut(&Route),
+    mut on_planner_line: impl FnMut(&str),
+) -> PlanningResult {
+    if goal.trim().is_empty() {
+        return Err(("Enter a goal".into(), None));
+    }
+    let resolved_mode =
+        resolve_plan_mode(mode).map_err(|error| (ApiError::invalid(error), None))?;
+    let mut config = config;
+    config.max_feedback = config.max_feedback.min(MAX_FEEDBACK);
+    config.max_parallel = config.max_parallel.min(MAX_GRAPH_NODE_WORKERS);
+    #[cfg(feature = "fixture")]
+    if config.engine != "pi" {
+        return Err((
+            "Automatic planning requires the Execution Instance Engine".into(),
+            None,
+        ));
+    }
+    let request = TurnRequest {
+        goal,
+        config,
+        mode: resolved_mode,
+        images,
+        revision_run_id,
+        background_review,
+        continue_planning_id: continue_planning_id.map(str::to_owned),
+    };
+    run(
+        service,
+        request,
+        Callbacks {
+            started: &mut on_started,
+            route: &mut on_route,
+            line: &mut on_planner_line,
+            preview: on_graph_preview,
+        },
+    )
+}
+
+pub(in crate::server) fn plan_goal(
+    goal: String,
+    config: Config,
+    mode: Option<String>,
+    images: Option<Vec<ImageAttachment>>,
+    service: &Arc<Service>,
+) -> ApiResult<Snapshot> {
+    plan_goal_internal(
+        goal,
+        config,
+        mode.as_deref(),
+        images,
+        None,
+        service,
+        |_| {},
+        |_| {},
+    )
+    .map_err(|(error, _)| error)
+}

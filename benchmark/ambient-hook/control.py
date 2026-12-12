@@ -1,5 +1,5 @@
 """Check the two program-only graders using known-good, hand-written Hooks.
-Never included in rankings. watch needs no credentials; journal uses real source turns only.
+Never included in rankings. watch/pipe need no credentials; journal uses real source turns only.
 """
 import argparse
 import json
@@ -24,6 +24,15 @@ async function next(){
 }
 next();"""
 
+PIPE = r"""const fs=require('node:fs'), path=require('node:path');
+if (process.env.PI_N_HOOK_TOKEN || process.env.PI_N_HOOK_URL) throw Error('unexpected credentials');
+const file=path.join(process.env.PI_N_PROJECT,process.argv[2]+'.jsonl');
+let sent=0;
+setInterval(()=>{
+  const lines=fs.readFileSync(file,'utf8').split('\n');
+  while (sent < lines.length-1) console.log(lines[sent++]);
+},150);"""
+
 JOURNAL = r"""const fs=require('node:fs'), path=require('node:path');
 const e=JSON.parse(fs.readFileSync(0,'utf8'));
 const flag=path.join(process.env.PI_N_LOCAL_DATA,'enabled');
@@ -40,7 +49,7 @@ else if(fs.existsSync(flag) && JSON.parse(fs.readFileSync(flag,'utf8'))){
 def control(case):
     with sidecar(credentials=case=='journal') as raw:
         b=Observed(raw)
-        r={'case':case,'setup':[],'sources':[],'events':[]}
+        r={'case':'watch' if case=='pipe' else case,'setup':[],'sources':[],'events':[]}
         t=Trial(b,r)
         b.api('save_config',config={'repository':str(t.author_repo),**PROFILE})
         if case=='journal': t.source=t.start(t.repo)
@@ -48,10 +57,11 @@ def control(case):
         d=b.api('ambient_hook_draft',repository=str(t.author_repo))
         t.manifest=Path(d['definitionPath']);t.local=Path(d['localData']);t.conn=t.manifest.with_name('connection.json')
         scripts=Path(d['scriptsDirectory'])
-        if case=='watch':
+        if t.case=='watch':
+            programs=[{'program':'node','args':['scripts/watch.cjs',key]} for key in ['left','right']]
             t.definition={'project':str(t.repo),'on':{'event':'depot.add','live':True},'handler':'scripts/store.cjs',
-                          'listen':[{'program':'node','args':['scripts/watch.cjs',key]} for key in ['left','right']]}
-            (scripts/'watch.cjs').write_text(WATCH,encoding='utf8')
+                          'listen':[{'stdout':p} for p in programs] if case=='pipe' else programs}
+            (scripts/'watch.cjs').write_text(PIPE if case=='pipe' else WATCH,encoding='utf8')
             handler="const fs=require('node:fs');fs.appendFileSync('out/tags.txt',JSON.parse(fs.readFileSync(0)).payload.tag+'\\n')"
         else:
             t.definition={'on':['switch.set',{'event':'pi:conversation.turn.ended','status':'completed','runId':t.source}],'handler':'scripts/store.cjs'}
@@ -64,5 +74,5 @@ def control(case):
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('case', choices=('watch','journal'))
+    p=argparse.ArgumentParser();p.add_argument('case', choices=('watch','pipe','journal'))
     print(json.dumps(control(p.parse_args().case)))

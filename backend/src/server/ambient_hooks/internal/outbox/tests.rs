@@ -1,0 +1,263 @@
+use super::*;
+
+fn forward(store: &Store, db: &Connection, limit: usize) -> Result<bool, String> {
+    super::forward(store, db, limit, |_| true)
+}
+
+fn setup(root: &Path) -> (Store, Connection, Arc<changes::Inbox>) {
+    let mut store = Store::open(&root.join("events.sqlite")).unwrap();
+    store.producer = Some(Box::new(Turns(root.into())));
+    let db = initialize_database(root).unwrap();
+    let inbox = changes::Inbox::register(root);
+    for id in ["a", "b"] {
+        let encoded = json!({"repository":"project", "definition":{
+            "name":id, "wakeEvent":EVENT, "source":{"type":"internal"}, "dynamicPrompt":"Review"
+        }})
+        .to_string();
+        db.execute("INSERT INTO file_hooks VALUES(?1,?2)", params![id, encoded])
+            .unwrap();
+        changes::subscription(root, id, Some(("project", &encoded, false)));
+    }
+    (store, db, inbox)
+}
+
+fn created(nodes: Vec<Node>) -> EventKind {
+    EventKind::Created {
+        graph: Graph {
+            original_goal: "test".into(),
+            nodes,
+            edges: vec![],
+        },
+        config: serde_json::from_value(json!({"repository":"project","model":"test/model"}))
+            .unwrap(),
+        planning_id: None,
+        planning: None,
+    }
+}
+
+fn pending(db: &Connection) -> Vec<(String, String)> {
+    db.prepare("SELECT event,hook FROM internal_pending ORDER BY event,hook")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn ambient_outbox_rolls_back_with_mixed_batch_and_recovers_before_settlement() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (mut store, db, inbox) = setup(root);
+    let path = root.join("events.sqlite");
+    let source = Connection::open(&path).unwrap();
+    let mut state = Snapshot {
+        run_id: "run".into(),
+        ..Default::default()
+    };
+    source
+        .execute_batch(
+            "CREATE TRIGGER reject_turn BEFORE INSERT ON event_outbox
+        WHEN NEW.topic='ambient.turn' BEGIN SELECT RAISE(ABORT,'reject turn'); END;",
+        )
+        .unwrap();
+    let batch = || {
+        vec![
+            EventKind::Output {
+                execution_id: "exec".into(),
+                text: "text".into(),
+            },
+            created(vec![]),
+            EventKind::ConversationRenamed {
+                title: "title".into(),
+            },
+        ]
+    };
+    dispatch("run", vec!["a".into()], || {
+        assert!(store
+            .append_batch(&mut state, batch())
+            .unwrap_err()
+            .contains("reject turn"));
+        assert!(state.events.is_empty());
+        assert!(!store.contains_run("run").unwrap());
+        assert_eq!(store.log_bytes("run", "exec").unwrap(), 0);
+        assert!(store.unsealed(CAUSE).unwrap().is_empty());
+        source.execute_batch("DROP TRIGGER reject_turn").unwrap();
+        // The failed attempt did not consume the dispatch context.
+        store.append_batch(&mut state, batch()).unwrap();
+    });
+    assert_eq!(store.unsealed(CAUSE).unwrap(), [("run".into(), 1)]);
+    assert_eq!(store.unsealed(TURN).unwrap(), [("run".into(), 1)]);
+    assert!(store.deliveries(TURN, 1).unwrap().is_empty());
+    drop((source, store, inbox)); // Crash before the driver/planner notified settlement.
+    let store = Store::open_outbox(&path).unwrap();
+    recover(&store, root).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_pending BEFORE INSERT ON internal_pending
+        BEGIN SELECT RAISE(ABORT,'receiver unavailable'); END;",
+    )
+    .unwrap();
+    assert!(forward(&store, &db, 32)
+        .unwrap_err()
+        .contains("receiver unavailable"));
+    assert!(pending(&db).is_empty());
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM internal_turns", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(store.deliveries(TURN, 1).unwrap().len(), 1);
+    db.execute_batch("DROP TRIGGER reject_pending").unwrap();
+    forward(&store, &db, 32).unwrap();
+    assert_eq!(pending(&db), [("turn:run:1".into(), "b".into())]);
+    let path: String = db
+        .query_row("SELECT path FROM internal_pending", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(Origin::from_queue(&path).unwrap().lineage, ["a", "b"]);
+    assert!(store.unsealed(CAUSE).unwrap().is_empty());
+    assert!(store.deliveries(TURN, 1).unwrap().is_empty());
+}
+
+#[test]
+fn ambient_outbox_ack_retry_does_not_requeue_or_consume_the_next_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (store, db, _inbox) = setup(root);
+    let mut state = Snapshot {
+        run_id: "run".into(),
+        ..Default::default()
+    };
+    dispatch("run", vec!["a".into()], || {
+        store.append(&mut state, created(vec![])).unwrap()
+    });
+    seal(&store, root, &state, false).unwrap();
+    dispatch("run", vec!["b".into()], || {
+        store
+            .append(
+                &mut state,
+                EventKind::PlannerTurnAborted {
+                    planning: Default::default(),
+                },
+            )
+            .unwrap();
+    });
+    seal(&store, root, &state, true).unwrap();
+    store.append(&mut state, EventKind::Settled).unwrap();
+    seal(&store, root, &state, false).unwrap();
+    let source = Connection::open(root.join("events.sqlite")).unwrap();
+    source
+        .execute_batch(
+            "CREATE TRIGGER reject_ack BEFORE DELETE ON event_outbox
+        BEGIN SELECT RAISE(ABORT,'ack failed'); END;",
+        )
+        .unwrap();
+    assert!(forward(&store, &db, 32).unwrap_err().contains("ack failed"));
+    assert_eq!(pending(&db), [("turn:run:1".into(), "b".into())]);
+    // Even if the first delivery has already drained, its receiver cursor survives.
+    db.execute("DELETE FROM internal_pending", []).unwrap();
+    source.execute_batch("DROP TRIGGER reject_ack").unwrap();
+    assert!(forward(&store, &db, 1).unwrap());
+    assert!(pending(&db).is_empty());
+    assert_eq!(store.unsealed(CAUSE).unwrap(), [("run".into(), 2)]);
+    assert!(!forward(&store, &db, 32).unwrap());
+    assert_eq!(
+        pending(&db),
+        [
+            ("turn:run:2".into(), "a".into()),
+            ("turn:run:3".into(), "a".into()),
+            ("turn:run:3".into(), "b".into()),
+        ]
+    );
+    let status: String = db.query_row("SELECT json_extract(body,'$.payload.status') FROM internal_pending WHERE event='turn:run:2'", [], |r| r.get(0)).unwrap();
+    assert_eq!(status, "stopped");
+}
+
+#[test]
+fn ambient_outbox_service_waits_for_teardown_and_freezes_the_log_before_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let db = initialize_database(&root).unwrap();
+    let inbox = changes::Inbox::register(&root);
+    let run = Uuid::new_v4().to_string();
+    let mut runtime = Runtime::open_lazy(&root).unwrap();
+    runtime.unbound_state_mut().unwrap().run_id = run.clone();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(true),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: root.join("unused"),
+    });
+    register_primary(&service).unwrap();
+    let encoded = json!({"repository":"project", "definition":{
+        "name":"inspect", "wakeEvent":EVENT, "source":{"type":"internal"}, "triggerScript":"scripts/log.cjs"
+    }}).to_string();
+    for id in ["inspect", "removed"] {
+        changes::subscription(&root, id, Some(("project", &encoded, true)));
+    }
+    let log = root
+        .join("planner-sessions")
+        .join(&run)
+        .join(format!("pi_{run}.jsonl"));
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "turn\n").unwrap();
+    // Neither committing nor sealing should need the receiver's write lock.
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    service
+        .runtime
+        .lock()
+        .unwrap()
+        .emit(created(vec![]))
+        .unwrap();
+    settled(&service, &run, false);
+    let store = Store::open_outbox(&root.join("events.sqlite")).unwrap();
+    assert!(store.deliveries(TURN, 1).unwrap().is_empty());
+    service.driving.store(false, Ordering::Release);
+    settled(&service, &run, false);
+    assert!(inbox.take(std::time::Duration::ZERO).drain);
+    fs::write(&log, "turn\nnext\n").unwrap();
+    settled(&service, &run, false);
+    db.execute_batch("ROLLBACK").unwrap();
+    super::forward(&store, &db, 32, |id| id != "removed").unwrap();
+    assert_eq!(pending(&db), [(format!("turn:{run}:1"), "inspect".into())]);
+    let path: String = db
+        .query_row("SELECT path FROM internal_pending", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        Origin::from_queue(&path).unwrap().source_log,
+        Some((crate::native::host_path(&log), 5))
+    );
+}
+
+#[test]
+fn ambient_outbox_approval_is_not_a_turn_and_deleted_runs_never_replay() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (store, db, _inbox) = setup(root);
+    let mut state = Snapshot {
+        run_id: "run".into(),
+        ..Default::default()
+    };
+    dispatch("run", vec!["a".into()], || {
+        store
+            .append(
+                &mut state,
+                created(vec![Node {
+                    id: "task".into(),
+                    task: "work".into(),
+                }]),
+            )
+            .unwrap();
+    });
+    recover(&store, root).unwrap();
+    assert!(store.deliveries(TURN, 1).unwrap().is_empty());
+    assert_eq!(store.unsealed(CAUSE).unwrap().len(), 1);
+    store.append(&mut state, EventKind::Settled).unwrap();
+    seal(&store, root, &state, false).unwrap();
+    assert_eq!(store.deliveries(TURN, 1).unwrap().len(), 1);
+    store.delete_run("run").unwrap();
+    forward(&store, &db, 32).unwrap();
+    assert!(pending(&db).is_empty());
+    assert!(store.unsealed(CAUSE).unwrap().is_empty());
+}

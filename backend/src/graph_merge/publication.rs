@@ -18,7 +18,7 @@ use std::{
 /// The guard clears it on success, interruption or any early error. Timing
 /// diagnostics do not participate in delivery decisions or durable replay.
 struct PublicationProgress {
-    run: Option<(String, crate::server::RuntimeActivityGuard)>,
+    run: Option<(String, crate::activity::ActivityGuard)>,
     pass: usize,
 }
 
@@ -26,7 +26,7 @@ impl PublicationProgress {
     fn new() -> Self {
         let run = crate::process_control::current_run_id().map(|run| {
             let activity =
-                crate::server::RuntimeActivityGuard::begin(&run, "publication", "publication", "");
+                crate::activity::ActivityGuard::begin(&run, "publication", "publication", "");
             (run, activity)
         });
         Self { run, pass: 1 }

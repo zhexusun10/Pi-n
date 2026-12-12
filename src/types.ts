@@ -222,6 +222,7 @@ export interface GitBranchStatus {
 
 export interface ConversationSummary {
   updatedAt?: number;
+  lastSequence?: number;
   runId: string;
   repository: string;
   title: string;

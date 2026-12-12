@@ -33,7 +33,9 @@ function Fixture() {
   const state = { ...emptySnapshot, runId: "resume-run", config,
     phase: finalizing ? "running" : completed ? "completed" : "needs_attention", approved: true, canResume: !finalizing && !completed,
     planType: graph ? "graph" : "serial", graph: { originalGoal: "Original task", nodes: [{ id: "task", task: "Original task" }], edges: [] },
-    ...(planner ? { planning: { planningId: "failed-planner", runId: "resume-run", planType: "graph", status: "failed", error: "failed" } } : {}),
+    ...(planner ? { planning: { planningId: "failed-planner", runId: "resume-run", planType: "graph", status: "failed", error: "failed",
+      repository: "/mock", worktree: params.get("private") === "path" ? "/private" : "/mock",
+      workspaceExecutionId: params.get("private") === "id" ? "exec" : undefined } } : {}),
     nodes: { task: { status, canResume: !finalizing && !completed, revision: 0, instruction: "", error: status === "failed" ? "failure" : undefined } },
     executions: [{ id: "exec", node: "task", status, revision: 0, attempt: 1, output: "", startedAt: 1,
       completedAt: finalizing ? null : 2, sessionId: "session", worktree: "/mock", before: "", after: "" }] } as Snapshot;

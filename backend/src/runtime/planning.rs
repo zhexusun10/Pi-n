@@ -385,6 +385,19 @@ impl Runtime {
             .filter(|merger| merger.status == "running")
             .filter_map(|merger| merger.node.strip_prefix("merge:"))
             .collect();
+        // A downstream handoff advances the live slot head of every ancestor.
+        // Delivery, however, uses each producer's own latest surviving attempt.
+        let superseded: BTreeSet<_> = self.state.superseded_execution_ids.iter().collect();
+        let mut latest = BTreeMap::new();
+        for execution in &self.state.executions {
+            if execution.status == "completed" && !superseded.contains(&execution.id) {
+                latest.insert(execution.node.as_str(), execution);
+            }
+        }
+        let published: BTreeSet<_> = self.state.published_heads.iter().collect();
+        let entry_result = self.state.result_execution.as_ref()
+            .filter(|entry| entry.status == "completed")
+            .and_then(|entry| entry.result.as_ref());
         candidate
             .nodes
             .iter()
@@ -392,11 +405,19 @@ impl Runtime {
                 let status = match self.state.nodes.get(&node.id) {
                     None => "waiting",
                     Some(state) if invalidated.contains(&node.id) => state.invalidated_status(),
-                    // Direct writers finish with an empty head. For private work
-                    // require delivery of this head, not an earlier attempt.
                     Some(state) if state.status == "completed" => {
-                        if state.head.as_ref().is_some_and(|head| {
-                            head.is_empty() || self.state.published_heads.contains(head)
+                        // A later business entry is an independent writer: it
+                        // replaces the node result without rewriting its attempt.
+                        let entry = entry_result.filter(|entry| {
+                            state.result.as_ref().is_some_and(|result| result.generation == entry.generation)
+                        });
+                        let head = entry.map(|result| &result.code_ref)
+                            .or_else(|| latest.get(node.id.as_str()).and_then(|attempt| attempt.after.as_ref()))
+                            .or(state.head.as_ref()); // Legacy snapshot without attempt evidence.
+                        if head.is_some_and(|head| {
+                            head.is_empty() // Direct source writer.
+                                || published.contains(head)
+                                || (entry.is_some() && self.state.published_head.as_ref() == Some(head))
                         }) {
                             "completed"
                         } else {
@@ -492,16 +513,30 @@ impl Runtime {
     /// while a rework is pending (`dirty`). Completed nodes in a newer private
     /// batch whose heads have not been delivered yet remain removable.
     pub(crate) fn published_node_ids(&self) -> Vec<String> {
-        if self.state.published_head.is_none() {
+        self.delivery_protected_nodes(&[])
+    }
+
+    /// Publication pins its inputs before writing source. A concurrent draft
+    /// must not accept a deletion which will be illegal as soon as it commits.
+    pub(crate) fn planner_unremovable_nodes(&self) -> Vec<String> {
+        let pinned = self.state.publication.as_ref()
+            .filter(|_| matches!(self.state.phase.as_str(), "publishing" | "merging"))
+            .map_or(&[][..], |publication| publication.heads.as_slice());
+        self.delivery_protected_nodes(pinned)
+    }
+
+    fn delivery_protected_nodes(&self, pinned: &[String]) -> Vec<String> {
+        if self.state.published_head.is_none() && pinned.is_empty() {
             return Vec::new();
         }
+        let delivered = |head: &String| self.state.published_heads.contains(head) || pinned.contains(head);
         let mut published = BTreeSet::new();
         let mut delivered_attempts = BTreeSet::new();
         for execution in &self.state.executions {
             if execution
                 .after
                 .as_ref()
-                .is_some_and(|head| !head.is_empty() && self.state.published_heads.contains(head))
+                .is_some_and(|head| !head.is_empty() && delivered(head))
             {
                 published.insert(execution.node.clone());
                 published.extend(execution.workspace_lineage.iter().cloned());
@@ -531,21 +566,24 @@ impl Runtime {
             .filter(|(id, node)| {
                 published.contains(id.as_str())
                     || (node.status == "completed"
-                        && node.head.as_ref().is_some_and(|head| {
-                            head.is_empty() || self.state.published_heads.contains(head)
-                        }))
+                        && node.head.as_ref().is_some_and(|head| head.is_empty() || delivered(head)))
             })
             .map(|(id, _)| id.clone())
             .collect()
     }
 
+    pub(super) fn removes_delivery_inputs(&self, graph: &Graph, pinned: &[String]) -> bool {
+        let protected = self.delivery_protected_nodes(pinned);
+        if protected.is_empty() {
+            return false;
+        }
+        let names: BTreeSet<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
+        protected.iter().any(|id| !names.contains(id.as_str()))
+    }
+
     pub(crate) fn validate_published_nodes(&self, graph: &Graph) -> Result<(), String> {
-        let published = self.published_node_ids();
-        if !published.is_empty() {
-            let names: BTreeSet<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
-            if published.iter().any(|id| !names.contains(id.as_str())) {
-                return Err("Cannot remove already published nodes from this run".into());
-            }
+        if self.removes_delivery_inputs(graph, &[]) {
+            return Err("Cannot remove already published nodes from this run".into());
         }
         Ok(())
     }
@@ -556,6 +594,21 @@ impl Runtime {
             return Ok(Vec::new());
         }
         Ok(Self::revision_invalidated_between(&self.state.graph, graph).into_iter().collect())
+    }
+
+    /// Use the same writer set when draining a revision and when committing it.
+    pub(crate) fn revision_writers_active(&self, affected: &BTreeSet<String>) -> bool {
+        self.state
+            .executions
+            .iter()
+            .any(|execution| execution.status == "running" && affected.contains(&execution.node))
+            || self.state.mergers.iter().any(|merger| {
+                merger.status == "running"
+                    && merger
+                        .node
+                        .strip_prefix("merge:")
+                        .is_none_or(|node| affected.contains(node))
+            })
     }
 
     /// Apply a planner revision without discarding unrelated work. The caller
@@ -585,19 +638,7 @@ impl Runtime {
             .map_err(|errors| serde_json::to_string(&errors).unwrap_or_default())?;
         self.validate_published_nodes(&graph)?;
         let affected = self.revision_affected(&graph);
-        if self
-            .state
-            .executions
-            .iter()
-            .any(|execution| execution.status == "running" && affected.contains(&execution.node))
-            || self.state.mergers.iter().any(|merger| {
-                merger.status == "running"
-                    && merger
-                        .node
-                        .strip_prefix("merge:")
-                        .is_none_or(|node| affected.contains(node))
-            })
-        {
+        if self.revision_writers_active(&affected) {
             return Err("Wait for affected running nodes or mergers before revising the graph".into());
         }
         // New consumers of changed nodes must also be invalidated; all others

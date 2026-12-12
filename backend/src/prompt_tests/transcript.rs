@@ -59,9 +59,9 @@ fn buffered_output_flushes_before_finish_and_replays() {
             })
             .unwrap();
     }
-    let (tx, rx) = std::sync::mpsc::sync_channel(256);
+    let (tx, rx) = driver::output_channel();
     let writer_service = service.clone();
-    let writer = thread::spawn(move || persist_outputs(writer_service, rx));
+    let writer = thread::spawn(move || persist_outputs(writer_service, rx, Default::default()));
     let producers: Vec<_> = (0..8)
         .map(|_| {
             let tx = tx.clone();

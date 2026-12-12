@@ -258,8 +258,8 @@ fn workspace_size_limit_applies_only_to_compile_with_isolated_parallel_nodes() {
         oversized,
     )
     .unwrap_err();
-    assert!(draft_err.contains("15GB"));
-    assert!(draft_err.contains("并行节点独立工作区"));
+    assert!(draft_err.message.contains("15GB"));
+    assert!(draft_err.message.contains("并行节点独立工作区"));
 
     // Missing bindings still report an explicit error.
     fs::remove_dir_all(&source).unwrap();
@@ -356,7 +356,7 @@ fn workspace_deletion_rejects_active_runs_without_partially_removing_other_conve
     active.planning.store(true, Ordering::SeqCst);
     assert!(
         delete_workspace(source.to_string_lossy().into_owned(), &primary)
-            .unwrap_err()
+            .unwrap_err().message
             .contains("active")
     );
     {

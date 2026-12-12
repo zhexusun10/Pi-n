@@ -1,0 +1,113 @@
+//! Classify unstructured provider/legacy failures once, at the event boundary.
+//! The durable kind, not localized display text, drives replay and recovery.
+use super::{is_credential_error, is_interrupted_error, is_transport_error};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    UserPaused,
+    UserStopped,
+    HostInterrupted,
+    ProcessInterrupted,
+    Authentication,
+    Transport,
+    SessionStart,
+    WorkspaceConflict,
+    Persistence,
+    Protocol,
+    Unknown,
+}
+
+impl FailureKind {
+    pub(crate) fn classify(message: &str) -> Self {
+        if message.starts_with("Cannot persist Pi output:") || message.starts_with("Output writer ")
+        {
+            Self::Persistence
+        } else if message.starts_with("Application stopped during this execution") {
+            Self::HostInterrupted
+        } else if message.starts_with("Cannot resume node session")
+            || message.starts_with("Cannot open node session")
+        {
+            Self::SessionStart
+        } else if message.contains("Workspace composition blocked")
+            || message.contains("Workspace composition failed")
+            || message.contains("Merger:")
+        {
+            Self::WorkspaceConflict
+        } else if is_interrupted_error(message) {
+            Self::ProcessInterrupted
+        } else if is_credential_error(message) {
+            Self::Authentication
+        } else if is_transport_error(message) {
+            Self::Transport
+        } else {
+            Self::Unknown
+        }
+    }
+
+    pub(crate) fn interrupted(self) -> bool {
+        matches!(
+            self,
+            Self::UserPaused | Self::UserStopped | Self::HostInterrupted | Self::ProcessInterrupted
+        )
+    }
+
+    pub(crate) fn resumable(self) -> bool {
+        self.interrupted() || matches!(self, Self::Authentication | Self::Transport)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExecutionFailure {
+    error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure_kind: Option<FailureKind>,
+}
+
+impl ExecutionFailure {
+    pub(crate) fn new(kind: FailureKind, message: impl Into<String>) -> Self {
+        Self {
+            failure_kind: Some(kind),
+            error: message.into(),
+        }
+    }
+    pub fn kind(&self) -> FailureKind {
+        self.failure_kind
+            .unwrap_or_else(|| FailureKind::classify(&self.error))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.error
+    }
+}
+
+impl From<String> for ExecutionFailure {
+    fn from(message: String) -> Self {
+        Self::new(FailureKind::classify(&message), message)
+    }
+}
+impl From<&str> for ExecutionFailure {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::EventKind;
+    #[test]
+    fn runtime_pipeline_failure_kind_survives_localization_and_reads_old_events() {
+        let mut value = serde_json::json!({"type":"failed","node":"x","execution_id":"a","error":"unauthorized"});
+        let decode = |v| match serde_json::from_value(v).unwrap() {
+            EventKind::Failed { error, .. } => error.kind(),
+            _ => unreachable!(),
+        };
+        assert_eq!(decode(value.clone()), FailureKind::Authentication);
+        value["failure_kind"] = "user_paused".into();
+        let event: EventKind = serde_json::from_value(value).unwrap();
+        let payload = serde_json::to_value(&event).unwrap();
+        assert_eq!(payload["error"], "unauthorized");
+        assert_eq!(decode(payload), FailureKind::UserPaused);
+    }
+}

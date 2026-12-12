@@ -13,11 +13,13 @@ import { ThinkingCard } from "../../ThinkingCard";
 import { ActivitySummaryRow, type CardsTransitionPhase } from "../../ActivitySummaryRow";
 import { ExecutionTimeTookText, formatSessionStartTime } from "../../ExecutionTimeTook";
 import { SessionTokenUsage } from "../../SessionTokenUsage";
+import { AmbientHookArtifacts } from "../../ambient-hook/AmbientHookArtifacts";
 import { ExecutionTranscript, ExecutionTranscriptPlaceholder } from "../../ExecutionTranscript";
 import { PlanningActivity } from "../../PlanningActivity";
 import { PlannerTranscript } from "../../PlannerTranscript";
 import { AnimatedUserTurn } from "../../AnimatedUserTurn";
 import { markUserTurnPresented } from "../../../services/messageAnimations";
+import { canContinuePlanner } from "../../../services/planningRecovery";
 import type { ComposerDrafts, RecalledMessage } from "../../../services/composerDrafts";
 import type { ConversationExecution } from "../../../services/conversationBranch";
 import { inlineSteerKey, nodeInstructionText, type InlineSteerAttachment, type LiveSteerMarker } from "../../../lib/pendingSteers";
@@ -419,6 +421,8 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
               );
             })}
 
+            <AmbientHookArtifacts key={currentRunKey} turns={serialTurns}
+              repository={state.config?.repository || config.repository} working={isMainViewWorking} />
             <WorkspaceDetailsPanel
               key={`${currentRunKey}:serial`}
               open={detailsPanelOpen}
@@ -722,8 +726,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
         onSendQueued={sendQueuedMessage}
         onContinue={isSerialExecution && serialNode && canContinueNode(serialNodeState) ? () => continueNode(serialNode.id)
           : routeType === "graph" && canRetryPublication ? retryPublication
-            : routeType === "graph" && !isMainViewWorking && (failedPlanning ?? state.planning)?.status === "failed" &&
-            (failedPlanning ?? state.planning)?.planType === "graph" && (failedPlanning ?? state.planning)?.runId === state.runId
+            : routeType === "graph" && !isMainViewWorking && canContinuePlanner(failedPlanning ?? state.planning, state.runId)
             ? onContinuePlanner : undefined}
         disabled={mainComposerDisabled}
       />

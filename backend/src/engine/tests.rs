@@ -566,7 +566,7 @@ fn finish_turn_parks_a_settled_serial_shell() {
     let child = command.spawn().unwrap();
     let tree =
         process_control::with_owner("linger-run", || process_control::track(&child).unwrap());
-    let (_line_tx, receiver) = mpsc::channel::<(bool, String)>();
+    let (_line_tx, receiver) = host::pipe();
     let (_input_tx, input_receiver) = mpsc::channel::<Result<(), std::io::Error>>();
     let (rpc_tx, rpc_rx) = mpsc::channel::<String>();
     let channels = SessionChannels {
@@ -651,12 +651,8 @@ fn finish_turn_parks_a_settled_serial_shell() {
     .unwrap();
     assert_eq!(result, "done");
     assert!(output.contains("pi_n_session_parked"));
-    assert_eq!(
-        lingering_pool().len(),
-        1,
-        "a settled Serial shell must be parked"
-    );
     let key = serial_linger_key(&request).expect("a parked Serial shell has a session key");
+    assert!(lingering_pool().has_live(&key), "a settled Serial shell must be parked");
     let claimed =
         claim_matching_serial(&request).expect("the same selection must reuse the parked shell");
     request.extra_args = vec!["--thinking", "high"];
@@ -666,7 +662,7 @@ fn finish_turn_parks_a_settled_serial_shell() {
         "thinking-only changes must be detected by selection comparison"
     );
     request.extra_args = vec!["--thinking", "medium"];
-    lingering_pool().park(key, "linger-run".into(), claimed);
+    lingering_pool().park(key.clone(), "linger-run".into(), claimed);
     let mut replacement = config.clone();
     replacement.model = "replacement/model".into();
     let changed = PiRequest {
@@ -679,7 +675,7 @@ fn finish_turn_parks_a_settled_serial_shell() {
         "when in-place RPC switch fails, a changed model must fall back to cold launch"
     );
     stop_lingering_for_run("linger-run");
-    assert_eq!(lingering_pool().len(), 0);
+    assert!(!lingering_pool().has_live(&key));
 }
 
 #[cfg(not(feature = "fixture"))]
@@ -708,7 +704,7 @@ fn parked_serial_switches_model_and_thinking_in_place_via_rpc() {
     let pid = child.id();
     let tree = process_control::with_owner(&run_id, || process_control::track(&child).unwrap());
 
-    let (out_tx, out_rx) = mpsc::channel::<(bool, String)>();
+    let (out_tx, out_rx) = host::pipe();
     let (_in_tx, in_rx) = mpsc::channel::<Result<(), std::io::Error>>();
     let (rpc_tx, rpc_rx) = mpsc::channel::<String>();
     let seen_commands = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
@@ -1117,12 +1113,20 @@ fn stale_resource_generation_rotates_parked_serial_agent_while_preserving_backgr
     // background child sharing stdout/stderr, then blocks on stdin EOF like
     // a parked Pi RPC host.
     let mut command = if cfg!(windows) {
-        let mut command = std::process::Command::new("cmd");
-        let script = format!(
-                "start /B cmd /C \"for /L %i in (1,1,60) do (echo tick & echo tick >> \\\"{}\\\" & ping 127.0.0.1 -n 2 > NUL)\" & findstr ^",
-                marker.display()
-            );
-        command.args(["/C", &script]);
+        // Avoid cmd's nested quote rules and the one-second ping granularity:
+        // this probe must observe several writes in the 200 ms handoff window.
+        let mut command = std::process::Command::new("node");
+        command.args(["-e", r#"
+            const { spawn } = require('node:child_process');
+            const child = spawn(process.execPath, ['-e', `
+                setInterval(() => {
+                    process.stdout.write('tick\\n');
+                    require('node:fs').appendFileSync('serial-service.log', 'tick');
+                }, 25);
+            `], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+            child.unref();
+            process.stdin.resume();
+        "#]);
         command
     } else {
         let mut command = std::process::Command::new("sh");

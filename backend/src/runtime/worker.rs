@@ -74,19 +74,10 @@ fn perform_with_merger_inner(
 ) -> Result<(String, String), String> {
     let repository = resolve_repository(root, &job.config)?;
     let path = Path::new(&job.execution.worktree);
-    // The scheduler explicitly selects the source path for Serial/direct turns.
-    // A private Graph slot that aliases the source must fail closed, not gain
-    // source-direct semantics merely by resolving to the same physical path.
-    let source_tree = path == repository;
-    if source_tree && !job.source_direct && job.agent_kind != engine::AgentKind::Serial {
-        return Err("Private Graph job cannot execute in the source directory".into());
-    }
-    if !source_tree && crate::path_identity::same_path(path, &repository) {
-        return Err(
-            "Graph workspace resolves to the source directory; an isolated workspace is required"
-                .into(),
-        );
-    }
+    use super::plan::{ExecutionPlan, InputPlan, WorkspacePlan};
+    let ExecutionPlan { session, input, workspace, environment: environments } =
+        job.execution_plan(root, &repository)?;
+    let source_tree = matches!(workspace, WorkspacePlan::Source);
     #[cfg(not(feature = "fixture"))]
     if !source_tree
         && job
@@ -101,7 +92,7 @@ fn perform_with_merger_inner(
     // Validate before any checkout, copying or native-environment preparation.
     // An interrupted writer's dirty files belong to that execution, not to an
     // expendable workspace slot. Never stash, clean or reset them on recovery.
-    let preserved_head = if let Some(previous) = &job.preserved_workspace {
+    let preserved_head = if let WorkspacePlan::Retain(previous) = workspace {
         if !reused
             || !crate::path_identity::same_path(
                 Path::new(&previous.worktree),
@@ -111,7 +102,7 @@ fn perform_with_merger_inner(
             // A failed preparation may have retained its files before the
             // conversation fork was written. Rebuilding that own-history fork
             // is independent of ownership of the prepared workspace.
-            || (previous.session_id != job.execution.session_id && job.session_fork.is_none())
+            || (previous.session_id != job.execution.session_id && session.fork().is_none())
             || job.history_edit
             || job
                 .feedback_workspace
@@ -173,11 +164,8 @@ fn perform_with_merger_inner(
         && crate::workspace_view::is_bound(path)
     {
         let current = workspace::git(path, &["rev-parse", "HEAD"])?;
-        let early_exclusions = if let (Some(policy), Some(input)) =
-            (&job.config.environment, &job.environment_input)
-        {
-            crate::environment::Environments::new(root, &job.run_id, policy)?
-                .exclusions_at(path, &input.launch_ref)?
+        let early_exclusions = if let (Some(store), Some(input)) = (&environments, &job.environment_input) {
+            store.exclusions_at(path, &input.launch_ref)?
         } else {
             Vec::new()
         };
@@ -199,23 +187,17 @@ fn perform_with_merger_inner(
         }
     }
     if job.history_edit {
-        if let (Some(policy), Some(input), Some(previous)) = (
-            &job.config.environment,
-            &selected_environment,
-            &job.previous_environment_launch,
+        if let (Some(store), Some(input), Some(previous)) = (
+            &environments, &selected_environment, &job.previous_environment_launch,
         ) {
-            let store = crate::environment::Environments::new(root, &job.run_id, policy)?;
             store.preflight_project_runtime_evidence(&repository, &job.execution.before, input)?;
             store.preflight_history_result(path, input, previous)?;
         }
     }
     if preserve_failed_environment {
-        if let (Some(policy), Some(input), Some(previous)) = (
-            &job.config.environment,
-            &selected_environment,
-            &job.resume_execution_id,
+        if let (Some(store), Some(input), Some(previous)) = (
+            &environments, &selected_environment, session.origin(),
         ) {
-            let store = crate::environment::Environments::new(root, &job.run_id, policy)?;
             let previous_input = input.clone();
             selected_environment = Some(store.discover(
                 path,
@@ -230,18 +212,9 @@ fn perform_with_merger_inner(
         .as_ref()
         .map(|e| e.exclusions())
         .unwrap_or_default();
-    if let Some(policy) = &job.config.environment {
-        if let Some(input) = &selected_environment {
-            exclusions = crate::environment::Environments::new(root, &job.run_id, policy)?
-                .exclusions_at(path, &input.launch_ref)?;
-        }
+    if let (Some(store), Some(input)) = (&environments, &selected_environment) {
+        exclusions = store.exclusions_at(path, &input.launch_ref)?;
     }
-    let environments = job
-        .config
-        .environment
-        .as_ref()
-        .map(|config| crate::environment::Environments::new(root, &job.run_id, config))
-        .transpose()?;
     if let Some(store) = &environments {
         for source in &job.environment_sources {
             store.validate_result(source)?;
@@ -341,7 +314,7 @@ fn perform_with_merger_inner(
                 }
                 adopted_feedback_head = Some(feedback_head.clone());
             }
-            if let Some(target) = &job.session_fork {
+            if let Some(target) = session.fork() {
                 if let Some(head) = target.after.as_ref().filter(|head| !head.is_empty()) {
                     workspace::verify_prepared_ancestor(source_path, head)?;
                 }
@@ -356,7 +329,7 @@ fn perform_with_merger_inner(
     // through the server worker's lazy materialization. Reuse the existing
     // snapshot or create it once. Production workers already did this under
     // the per-source lock and passed the commit in through the Job.
-    let materialized_base = if job.materialize_source && !source_tree && !job.source_direct {
+    let materialized_base = if job.materialize_source && !source_tree {
         Some(collect_source_snapshot(
             &repository,
             &exclusions,
@@ -413,7 +386,7 @@ fn perform_with_merger_inner(
     // longer exist. Empty heads come from source-direct edits. In both cases the
     // parent's content is already part of the prepared source snapshot, so it
     // must not be resolved or merged as a commit.
-    if !job.source_direct && !source_tree {
+    if !source_tree {
         let standard_git = workspace::is_standard_git(&repository);
         input_heads.retain(|head| {
             if head.is_empty() {
@@ -427,8 +400,7 @@ fn perform_with_merger_inner(
                 .is_ok()
         });
     }
-    if !job.source_direct
-        && !source_tree
+    if !source_tree
         && !expected_source_head.is_empty()
         && execution_before != expected_source_head
         && !(job.history_edit && environments.is_some())
@@ -440,16 +412,13 @@ fn perform_with_merger_inner(
             input_heads.push(expected_source_head.to_string());
         }
     }
-    let inherited_head = if job.source_direct || source_tree {
+    let inherited_head = if !matches!(workspace, WorkspacePlan::Inherit) {
         None
     } else {
         workspace::git(path, &["rev-parse", "HEAD"]).ok()
     };
-    let can_inherit = !job.source_direct
-        && !source_tree
+    let can_inherit = matches!(workspace, WorkspacePlan::Inherit)
         && !incomplete_preparation
-        && job.inherit_workspace
-        && !job.history_edit
         && !expected_source_head.is_empty()
         && inherited_head.as_deref().is_some_and(|head| {
             (!job.parent_heads.is_empty() && job.parent_heads.iter().any(|parent| parent == head)
@@ -468,18 +437,25 @@ fn perform_with_merger_inner(
         // A head that still tracks a managed scope (an older Merger could commit
         // it) must be recomposed from the clean base instead of inherited.
         && workspace::has_tracked_scoped(path, &exclusions).is_ok_and(|tracked| !tracked);
-    let before = if let Some(head) = preserved_head {
-        head
-    } else if let Some(adopted) = &adopted_feedback_head {
-        // Continue from the failed attempt's residue instead of recomposing
-        // the pinned base, which would discard that attempt's recorded work.
-        adopted.clone()
+    let before = if let Some(head) = preserved_head.as_ref().or(adopted_feedback_head.as_ref()) {
+        // A failed import can leave a host snapshot ahead of its ready marker.
+        // Only try to finish that snapshot, never seal ordinary in-progress
+        // commits. Recovery verifies the binding, ancestry, view and tree;
+        // native launch still requires a valid marker.
+        if crate::workspace_view::is_bound(path)
+            && crate::workspace_view::validate_ready(path, &repository).is_err()
+            && workspace::git(path, &["show", "-s", "--format=%B", head])?
+                .starts_with("snapshot\n\nworkspace-view:")
+        {
+            workspace::recover_snapshot_readiness(path, &repository, head, &exclusions)?;
+        }
+        head.clone()
     } else if can_inherit {
         inherited_head.unwrap_or_else(|| execution_before.to_string())
-    } else if job.source_direct || source_tree {
+    } else if source_tree {
         String::new()
     } else {
-        crate::server::set_prepare_phase(&job.run_id, &job.execution.id, "compose");
+        crate::activity::set_prepare_phase(&job.run_id, &job.execution.id, "compose");
         workspace::prepare_with_merger_expected_for_run_scoped(
             &repository,
             path,
@@ -493,7 +469,7 @@ fn perform_with_merger_inner(
                 // Conflict preparation re-materializes the composed view and can
                 // take far longer than the merge itself; report it distinctly so
                 // the browser does not keep showing a routine preparation label.
-                crate::server::set_prepare_phase(&job.run_id, &job.execution.id, "conflict");
+                crate::activity::set_prepare_phase(&job.run_id, &job.execution.id, "conflict");
                 crate::graph_merge::resolve_with_merger_for_node_revision(
                     path,
                     &job.task,
@@ -513,7 +489,7 @@ fn perform_with_merger_inner(
     };
     if !reused && !crate::workspace_view::is_bound(path) {
         if let Some(source) = &job.copy_from_workspace {
-            crate::server::set_prepare_phase(&job.run_id, &job.execution.id, "copy");
+            crate::activity::set_prepare_phase(&job.run_id, &job.execution.id, "copy");
             workspace::copy_ordinary_files(Path::new(source), path, &exclusions, root)?;
         }
     }
@@ -535,7 +511,7 @@ fn perform_with_merger_inner(
         None
     };
     on_prepared(before.clone())?;
-    if let Some(source) = &job.session_fork {
+    if let Some(source) = session.fork() {
         let source_dir = root.join("sessions").join(&source.id);
         // Synthetic fixture agents have no Pi JSONL. Real executions always
         // fail closed when the target's persisted history cannot be migrated.
@@ -573,9 +549,9 @@ fn perform_with_merger_inner(
         &prompt,
         job.feedback_source,
         job.agent_kind,
-        job.resume_execution_id.as_deref(),
-        job.continuation,
-        job.initial_recovery,
+        session.origin(),
+        input == InputPlan::Continue,
+        input == InputPlan::RecoverInitial,
         job.images.as_deref(),
         root,
         &mut on_output,
@@ -591,13 +567,14 @@ fn perform_with_merger_inner(
             &execution_view,
             job.agent_kind,
             output,
-            job.resume_execution_id.as_deref(),
+            session.origin(),
             root,
             &mut on_output,
         )?
     } else {
         output
     };
+    let settlement_started = std::time::Instant::now();
     let mut completion = completion::NodeCompletion::new(
         &job.run_id,
         &job.execution.id,
@@ -619,9 +596,7 @@ fn perform_with_merger_inner(
                 path,
                 input,
                 &root.join("sessions").join(
-                    job.resume_execution_id
-                        .as_deref()
-                        .unwrap_or(&job.execution.id),
+                    session.origin().unwrap_or(&job.execution.id),
                 ),
             )?;
             exclusions.extend(store.exclusions(&discovered.launch_ref)?);
@@ -634,7 +609,7 @@ fn perform_with_merger_inner(
         if let Some(config) = &job.config.environment {
             config.check_tracked(path)?;
         }
-        if job.source_direct || source_tree {
+        if source_tree {
             // Source execution never creates Git snapshots.
             Ok(String::new())
         } else if environments.is_some() {
@@ -677,6 +652,10 @@ fn perform_with_merger_inner(
     })?;
     if let Some(record) = workspace::commit_summary_record(path, &before, &head) {
         on_output(record);
+    }
+    if trace_enabled() {
+        eprintln!("[Pi^n] [Worker] execution={} worker_settlement_ms={}",
+            job.execution.id, settlement_started.elapsed().as_millis());
     }
     Ok((head, output))
 }

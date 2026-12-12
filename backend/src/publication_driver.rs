@@ -23,6 +23,10 @@ pub(super) fn merger_query(state: &Snapshot) -> String {
             _ => None,
         })
         .collect();
+    let node_statuses: std::collections::BTreeMap<_, _> = state.events.iter().filter_map(|event| match &event.kind {
+        EventKind::NodeSteerStatus { execution_id, request_id, status, .. } => Some(((execution_id, request_id), *status)),
+        _ => None,
+    }).collect();
     let requests: Vec<String> = state
         .events
         .iter()
@@ -31,8 +35,11 @@ pub(super) fn merger_query(state: &Snapshot) -> String {
             EventKind::Steered {
                 execution_id,
                 instruction,
+                request_id,
                 ..
             } if !state.superseded_execution_ids.contains(execution_id)
+                && !request_id.as_ref().is_some_and(|id| matches!(node_statuses.get(&(execution_id, id)),
+                    Some(DeliveryStatus::Failed | DeliveryStatus::Handled)))
                 && !instruction.trim().is_empty() =>
             {
                 Some(instruction.clone())

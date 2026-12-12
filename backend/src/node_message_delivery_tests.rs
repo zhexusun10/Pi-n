@@ -312,6 +312,18 @@ sys.stdin.read()
     ready_rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
+    // A rollback must release the RPC lease without writing anything. The fake
+    // Pi process above asserts the first live command is the later valid send.
+    let db = rusqlite::Connection::open(temp.path().join("runtime/events.sqlite")).unwrap();
+    db.execute_batch("CREATE TRIGGER abort_steer BEFORE INSERT ON events WHEN NEW.kind = 'steered'
+        BEGIN SELECT RAISE(ABORT, 'receipt rollback'); END;").unwrap();
+    let failure = control(
+        "steer".into(), Some("task".into()), Some("must not reach Pi".into()),
+        Some(run_id.clone()), Some(execution_id.clone()), None, &service,
+    ).unwrap_err();
+    assert!(failure.contains("receipt rollback"), "{failure}");
+    db.execute_batch("DROP TRIGGER abort_steer").unwrap();
+    drop(db);
     for (index, text) in ["stale browser message", "same", "same"]
         .into_iter()
         .enumerate()

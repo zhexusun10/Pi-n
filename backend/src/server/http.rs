@@ -339,7 +339,15 @@ pub(super) fn handle_http_request_with_options(
 
         const MAX_JSON_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 
-        if command == "plan_goal_stream" {
+        let endpoint = match commands::lookup(command) {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                let (status, body) = api_transport::error_response(error, &request_id);
+                respond_api_json(request, status, &body, req_origin.as_deref(), &request_id, false);
+                return;
+            }
+        };
+        if matches!(endpoint.handler, commands::Handler::PlanStream) {
             let (_, body_res) =
                 read_json_request_body(request.as_reader(), MAX_JSON_REQUEST_BYTES);
 
@@ -351,6 +359,7 @@ pub(super) fn handle_http_request_with_options(
                 images: Option<Vec<crate::model::ImageAttachment>>,
                 revision_run_id: Option<String>,
                 continue_planning_id: Option<String>,
+                extension_draft_id: Option<String>,
             }
             let StreamPlanRequest {
                 receipt_body,
@@ -360,15 +369,17 @@ pub(super) fn handle_http_request_with_options(
                 images,
                 revision_run_id,
                 continue_planning_id,
+                extension_draft_id,
             } = match body_res.and_then(|body| {
                 let goal: String = argument(&body, "goal")?;
                 let config: Config = argument(&body, "config")?;
-                let plan_mode: Option<String> = argument(&body, "mode").ok();
-                let images: Option<Vec<crate::model::ImageAttachment>> =
-                    argument(&body, "images").ok();
-                let revision_run_id: Option<String> = argument(&body, "revisionRunId").ok();
-                let continue_planning_id: Option<String> =
-                    argument(&body, "continuePlanningId").ok();
+                // Missing or null is optional. A malformed revision target must
+                // fail before dispatch, since None would start a new Run.
+                let plan_mode = argument(&body, "mode")?;
+                let images = argument(&body, "images")?;
+                let revision_run_id = argument(&body, "revisionRunId")?;
+                let continue_planning_id = argument(&body, "continuePlanningId")?;
+                let extension_draft_id = argument(&body, "extensionDraftId")?;
                 Ok(StreamPlanRequest {
                     receipt_body: body,
                     goal,
@@ -377,11 +388,12 @@ pub(super) fn handle_http_request_with_options(
                     images,
                     revision_run_id,
                     continue_planning_id,
+                    extension_draft_id,
                 })
             }) {
                 Ok(parsed) => parsed,
                 Err(err) => {
-                    let (status, body) = api_transport::classify(err, &request_id);
+                    let (status, body) = api_transport::error_response(ApiError::invalid(err), &request_id);
                     respond_api_json(
                         request,
                         status,
@@ -395,7 +407,7 @@ pub(super) fn handle_http_request_with_options(
             };
 
             if let Err(err) = validate_planning_preflight(&config, plan_mode.as_deref()) {
-                let (status, body) = api_transport::classify(err, &request_id);
+                let (status, body) = api_transport::error_response(ApiError::invalid(err), &request_id);
                 respond_api_json(
                     request,
                     status,
@@ -422,15 +434,13 @@ pub(super) fn handle_http_request_with_options(
                 })
                 .is_ok();
             if !acquired {
-                let (_, body) = api_transport::error(
-                    crate::api_contract::ErrorCode::CapacityExceeded,
-                    "Too many concurrent planning streams",
-                    true,
+                let (status, body) = api_transport::error_response(
+                    ApiError::new(ErrorCode::CapacityExceeded, "Too many concurrent planning streams"),
                     &request_id,
                 );
                 respond_api_json(
                     request,
-                    503,
+                    status,
                     &body,
                     req_origin.as_deref(),
                     &request_id,
@@ -460,23 +470,23 @@ pub(super) fn handle_http_request_with_options(
             let (tx, rx) = std::sync::mpsc::sync_channel(512);
             #[cfg(not(feature = "fixture"))]
             let mut home = None;
-            let service_clone = match (revision_run_id.as_deref(), receipt_body["extensionDraftId"].as_str()) {
+            let service_clone = match (revision_run_id.as_deref(), extension_draft_id.as_deref()) {
                 (Some(run_id), _) => service_for_run(service, run_id, false),
                 #[cfg(not(feature = "fixture"))]
                 (None, Some(draft)) => {
-                    crate::engine::home::reserve(draft, &config, plan_mode.as_deref()).and_then(|reservation| {
+                    crate::engine::home::reserve(draft, &config, plan_mode.as_deref()).map_err(ApiError::invalid).and_then(|reservation| {
                         let owner = service_for_run(service, reservation.run_id(), true)?;
                         home = Some(reservation);
                         Ok(owner)
                     })
                 }
-                (None, _) => service_for_run(service, &Uuid::new_v4().to_string(), true),
+                (None, _) => endpoint.service(service, &receipt_body),
             };
             let service_clone = match service_clone {
                 Ok(service) => service,
                 Err(error) => {
-                    let busy = error == SERVICE_LOOKUP_BUSY;
-                    let (status, body) = api_transport::classify(error, &request_id);
+                    let busy = error.code == ErrorCode::RunLookupBusy;
+                    let (status, body) = api_transport::error_response(error, &request_id);
                     if let Some(receipt) = stream_receipt {
                         if busy {
                             receipt.not_dispatched();
@@ -566,7 +576,7 @@ pub(super) fn handle_http_request_with_options(
                             );
                         }
                         Err(error) => {
-                            let (status, body) = api_transport::classify(error, &request_id);
+                            let (status, body) = api_transport::error_response(ApiError::internal(error), &request_id);
                             if let Some(receipt) = stream_receipt {
                                 receipt.finish(status, &body);
                             }
@@ -574,7 +584,7 @@ pub(super) fn handle_http_request_with_options(
                         }
                     },
                     Err((err, summary)) => {
-                        let (status, mut body) = api_transport::classify(err, &request_id);
+                        let (status, mut body) = api_transport::error_response(err, &request_id);
                         if let Some(summary) = summary {
                             body["planningId"] = serde_json::json!(summary.planning_id);
                             body["summary"] = serde_json::json!(summary);
@@ -616,26 +626,16 @@ pub(super) fn handle_http_request_with_options(
             read_json_request_body(request.as_reader(), MAX_JSON_REQUEST_BYTES);
         // Raster previews keep the JSON-only POST/Host/Origin boundary. A model
         // <img src="/api/..."> cannot trigger a filesystem read via a GET.
-        if command == "get_workspace_image" || command == "get_attachment_image" {
-            let result = parsed.and_then(|body| {
-                let scoped = api_service(service, command, &body)?;
-                if command == "get_attachment_image" {
-                    workspace_images::get_attachment_image(&scoped, &body)
-                } else {
-                    workspace_images::get_workspace_image(&scoped, &body)
+        let parsed = parsed.map_err(ApiError::invalid);
+        if let commands::Handler::Image(read) = endpoint.handler {
+            let result = parsed.and_then(|body| read(&endpoint.service(service, &body)?, &body));
+            let (bytes, mime) = match result {
+                Ok(image) => image,
+                Err(error) => {
+                    let (status, body) = api_transport::error_response(error, &request_id);
+                    respond_api_json(request, status, &body, req_origin.as_deref(), &request_id, false);
+                    return;
                 }
-            });
-            let (bytes, mime, status) = match result {
-                Ok((bytes, mime)) => (bytes, mime, 200),
-                Err(error) if error == SERVICE_LOOKUP_BUSY => {
-                    let (status, body) = api_transport::classify(error, &request_id);
-                    (body.to_string().into_bytes(), "application/json", status)
-                }
-                Err(error) => (
-                    serde_json::json!({"error": error}).to_string().into_bytes(),
-                    "application/json",
-                    400,
-                ),
             };
             let mut headers = vec![
                 ("Content-Type", mime),
@@ -648,18 +648,13 @@ pub(super) fn handle_http_request_with_options(
             if let Some(ref origin) = req_origin {
                 headers.push(("Access-Control-Allow-Origin", origin.as_str()));
             }
-            respond_closed(request, status, &headers, &bytes);
+            respond_closed(request, 200, &headers, &bytes);
             return;
         }
         let mut receipt = None;
         let mut replay = None;
         let result = parsed.and_then(|body| {
-            // Withdrawals already have a durable, requestId-scoped receipt which
-            // also restores large image drafts after a backend restart.
-            let durable_withdrawal = command == "composer_command" && body["operation"] == "withdraw"
-                && body.get("requestId").and_then(serde_json::Value::as_str)
-                    .is_some_and(|id| Uuid::parse_str(id).is_ok());
-            if !crate::api_contract::is_read(command, &body) && !durable_withdrawal {
+            if endpoint.needs_receipt(&body) {
                 if let Some(token) = &operation_id {
                     match api_transport::begin(token, command, &body, port, &request_id) {
                         api_transport::Begin::New(guard) => receipt = Some(guard),
@@ -670,23 +665,26 @@ pub(super) fn handle_http_request_with_options(
                     }
                 }
             }
-            let scoped = api_service(service, command, &body).inspect_err(|error| {
-                if error == SERVICE_LOOKUP_BUSY {
+            if let Some(snapshot) = endpoint.cold_read(service, &body)? {
+                return Ok(snapshot);
+            }
+            let scoped = endpoint.service(service, &body).inspect_err(|error| {
+                if error.code == ErrorCode::RunLookupBusy {
                     if let Some(guard) = receipt.take() {
                         guard.not_dispatched();
                     }
                 }
             })?;
-            dispatch(&scoped, command, body)
+            endpoint.dispatch(&scoped, body)
         });
         let replayed = replay.is_some();
         let (status, body) = replay.unwrap_or_else(|| match result {
             Ok(value) => (200, serde_json::json!({"result": value})),
             Err(error) => {
                 let input = std::str::from_utf8(&raw_input).unwrap_or_default();
-                match busy_snapshot_poll(command, input, &error) {
+                match busy_snapshot_poll(endpoint.is_poll(), input, error.code) {
                     Some(result) => (200, serde_json::json!({"result": result})),
-                    None => api_transport::classify(error, &request_id),
+                    None => api_transport::error_response(error, &request_id),
                 }
             }
         });

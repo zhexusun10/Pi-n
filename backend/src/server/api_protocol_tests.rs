@@ -76,6 +76,35 @@ fn browser_terminal_http_runs_in_workspace_replays_output_and_checks_origin() {
 }
 
 #[test]
+fn api_contract_dispatch_preserves_typed_errors_and_operation_policy() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = service(temp.path());
+    for (command, body, expected) in [
+        ("unknown", json!({}), ErrorCode::UnknownCommand),
+        ("history", json!({"runId":"missing"}), ErrorCode::RunNotFound),
+        ("snapshot", json!({"detail":"metadata", "runId":"missing"}), ErrorCode::RunNotFound),
+        ("terminal_read", json!({"sessionId":"missing"}), ErrorCode::NotFound),
+        ("launch_result", json!({"args":[]}), ErrorCode::Conflict),
+        ("control", json!({"action":"steer_planner", "runId":"", "instruction":"continue"}), ErrorCode::PlannerInactive),
+        ("control", json!({"action":"steer_planner", "runId":"", "instruction":"continue", "requestId":42}), ErrorCode::InvalidRequest),
+        ("control", json!({"action":"steer_planner", "runId":"", "instruction":"continue", "images":[false]}), ErrorCode::InvalidRequest),
+        ("edit_planner", json!({"runId":"", "oldText":"a", "instruction":"b", "versionIndex":-1}), ErrorCode::InvalidRequest),
+        ("list_plannings", json!({"repository":["/repo"]}), ErrorCode::InvalidRequest),
+        ("composer_rename", json!({"runId":"changed", "title":"test"}), ErrorCode::Conflict),
+        ("composer_rename", json!({"runId":"changed", "title":true}), ErrorCode::InvalidRequest),
+    ] {
+        assert_eq!(dispatch(&service, command, body).unwrap_err().code, expected, "{command}");
+    }
+    let cmd = commands::lookup("composer_command").unwrap();
+    assert!(!cmd.needs_receipt(&json!({"operation":"poll"})));
+    assert!(cmd.needs_receipt(&json!({"operation":["poll"]})));
+    assert!(cmd.needs_receipt(&json!({"operation":"withdraw"})));
+    assert!(!cmd.needs_receipt(&json!({"operation":"withdraw", "requestId":Uuid::new_v4().to_string()})));
+    assert!(cmd.needs_receipt(&json!({"operation":"send_queued", "requestId":Uuid::new_v4().to_string()})));
+    assert!(!crate::api_contract::is_read("unknown", &json!({})));
+}
+
+#[test]
 fn browser_poll_uses_deltas_for_matching_versions_and_full_projection_after_a_missed_base() {
     let temp = tempfile::tempdir().unwrap();
     let service = service(temp.path());
@@ -154,7 +183,7 @@ fn http_receipts_prevent_repeated_writes_before_service_creation_and_expose_mach
     let worker_service = service.clone();
     let root = temp.path().to_path_buf();
     let worker = thread::spawn(move || {
-        for _ in 0..12 {
+        for _ in 0..13 {
             handle_http_request(
                 server.recv().unwrap(),
                 &worker_service,
@@ -204,6 +233,14 @@ fn http_receipts_prevent_repeated_writes_before_service_creation_and_expose_mach
     assert_eq!(conflict["errorInfo"]["code"], "IDEMPOTENCY_CONFLICT");
     let (_, receipt) = post("operation_status", json!({"operationId":token}), None);
     assert_eq!(receipt["result"]["state"], "completed");
+    // A malformed target must never turn a revision into a fresh conversation.
+    let (headers, invalid) = post("plan_goal_stream", json!({
+        "goal":"revise", "config":{"repository":".", "model":"fake/model"},
+        "mode":"serial", "revisionRunId":[run]
+    }), None);
+    assert!(headers.starts_with("HTTP/1.1 400"), "{invalid}");
+    assert_eq!(invalid["errorInfo"]["code"], "INVALID_REQUEST");
+    assert!(invalid["errorInfo"]["message"].as_str().unwrap().contains("revisionRunId"));
     let (headers, missing) = post("snapshot", json!({"runId":Uuid::new_v4()}), None);
     assert!(headers.starts_with("HTTP/1.1 404 Not Found"));
     assert_eq!(missing["errorInfo"]["code"], "RUN_NOT_FOUND");
@@ -267,6 +304,50 @@ fn http_receipts_prevent_repeated_writes_before_service_creation_and_expose_mach
 }
 
 #[test]
+fn ambient_hook_artifacts_list_only_the_writers_registered_files() {
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let service = service(data.path());
+    let draft = ambient_hooks::draft(&json!({"repository":project.path()}), &service).unwrap();
+    let manifest = PathBuf::from(draft["definitionPath"].as_str().unwrap());
+    let dir = manifest.parent().unwrap();
+    let id = dir.file_name().unwrap().to_str().unwrap();
+    let list = |repo: &std::path::Path| {
+        ambient_hooks::artifacts::list(
+            &json!({"repository":repo, "hookIds":[id, "../other", Uuid::new_v4().to_string()]}),
+            &service,
+        )
+        .unwrap()
+    };
+    assert_eq!(list(project.path())[0]["files"], json!([]));
+    let nested = dir.join("scripts").join("lib");
+    fs::create_dir(&nested).unwrap();
+    let helper = nested.join("检查 CI.py");
+    let listener = dir.join("scripts").join("watch.cjs");
+    for file in [
+        &helper,
+        &listener,
+        &dir.join("localData/state"),
+        &dir.join("connection.json"),
+        &dir.join("hook-status.json"),
+        &other.path().join("private.py"),
+    ] {
+        fs::write(file, "private").unwrap();
+    }
+    let link = nested.join("outside");
+    crate::path_safety::directory_link(other.path(), &link);
+    assert_eq!(list(project.path())[0]["files"], json!([helper, listener]));
+    fs::write(&manifest, "{}").unwrap();
+    assert_eq!(
+        list(project.path()),
+        json!([{"directory":dir, "files":[manifest, helper, listener], "truncated":false}])
+    );
+    assert_eq!(list(other.path()), json!([]));
+    crate::path_safety::remove_directory_link(&link);
+}
+
+#[test]
 fn ambient_hook_draft_shows_only_the_selected_projects_existing_main_log() {
     let data = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
@@ -289,7 +370,7 @@ fn ambient_hook_draft_shows_only_the_selected_projects_existing_main_log() {
         rt.state.run_id.clone()
     };
     let draft = |repo: &std::path::Path| {
-        ambient_hooks::draft(&json!({"repository":repo,"sourceRunId":id}), &service).unwrap()
+        ambient_hooks::draft(&json!({"repository":repo,"sourceRunId":id,"language":"zh-CN"}), &service).unwrap()
     };
     assert!(draft(project.path()).get("sourceLogPath").is_none());
     let dir = data.path().join("planner-sessions").join(&id);
@@ -303,9 +384,19 @@ fn ambient_hook_draft_shows_only_the_selected_projects_existing_main_log() {
     );
     assert!(!result.to_string().contains("not included in draft"));
     assert_eq!(result["currentRunId"], id);
+    assert_eq!(result["currentMode"], "compile");
+    let events = |draft: &serde_json::Value| {
+        let dir = PathBuf::from(draft["referenceDirectory"].as_str().unwrap());
+        fs::read_to_string(dir.join("events.md")).unwrap()
+    };
+    let guide = events(&result);
+    assert!(guide.contains("事件与监听") && guide.contains(result["sourceLogPath"].as_str().unwrap()));
+    assert!(!guide.contains("not included in draft"));
     let unbound = draft(other.path());
     assert!(unbound.get("sourceLogPath").is_none());
     assert!(unbound.get("currentRunId").is_none());
+    assert!(unbound.get("currentMode").is_none());
+    assert!(!events(&unbound).contains(result["sourceLogPath"].as_str().unwrap()));
 }
 
 #[test]
@@ -376,7 +467,10 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
         let (status, body) = post("/api/ambient_hook_draft", "", &json!({"repository":path}));
         assert_eq!(status, 200, "{body}");
         let result = body["result"].as_object().unwrap();
-        assert_eq!(result.len(), 5);
+        assert_eq!(result.len(), 6);
+        let reference = PathBuf::from(result["referenceDirectory"].as_str().unwrap());
+        assert!(fs::read_to_string(reference.join("events.md")).unwrap().contains("Events and listeners"));
+        assert!(reference.join("inputs.md").is_file() && reference.join("targets.md").is_file());
         assert_eq!(
             result["dataRoot"],
             json!(crate::native::host_path(data.path()))
@@ -590,11 +684,11 @@ fs.appendFileSync('script-only.calls',id+'\n'); process.exitCode = payload.exitC
     ))]
     {
         let granted =
-            ambient_hooks::run_script_directories(data.path(), &id, repo.to_str().unwrap())
+            crate::hook_resources::run_script_directories(data.path(), &id, repo.to_str().unwrap())
                 .unwrap();
         assert_eq!(granted, vec![dir.join("scripts").canonicalize().unwrap()]);
         assert!(crate::native::validate_read_only_data_directory(data.path(), &granted[0]).is_ok());
-        assert!(ambient_hooks::run_script_directories(
+        assert!(crate::hook_resources::run_script_directories(
             data.path(),
             &id,
             other.path().to_str().unwrap()
@@ -658,6 +752,8 @@ else console.log(JSON.stringify({match:event.payload.stats.count > 3,details:{no
     fs::write(scripts.join("listen.cjs"), r#"
 const {PI_N_HOOK_URL:url, PI_N_HOOK_TOKEN:token, PI_N_LOCAL_DATA:dir}=process.env;
 const id=process.argv[2] || 'a';
+// Existing producers can log event-shaped JSON without causing a delivery.
+console.log(JSON.stringify({id:'unintended',type:'watch.log',payload:{}}));
 require('fs').writeFileSync(require('path').join(dir,'producer-'+id),id);
 fetch(url,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
   body:JSON.stringify({id,type:'watch.'+id,payload:{}})});
@@ -670,24 +766,45 @@ fs.appendFileSync(path.join(process.env.PI_N_LOCAL_DATA,id+'.txt'),type+'\n');
 if (id==='go') console.log(JSON.stringify({target:'current',prompt:'literal {{event.id}}'}));
 if (id==='big') console.log(JSON.stringify({target:'current',prompt:'查'.repeat(22000)+'final'}));
 if (id==='skip') console.log(JSON.stringify({wake:false}));"#).unwrap();
+    // The pipe transport is opt-in. It has no bearer credentials, must not
+    // accept reserved events, and shares its idempotency keys with HTTP.
+    assert_eq!(mixed["currentMode"], "direct");
+    fs::write(scripts.join("pipe.cjs"), r#"
+if (process.env.PI_N_HOOK_URL || process.env.PI_N_HOOK_TOKEN) throw Error('unexpected HTTP credentials');
+const emit = (id,type) => console.log(JSON.stringify({id,type,payload:{}}));
+console.log('malformed');
+console.log('x'.repeat(70000));
+emit('fake','pi:conversation.turn.ended'); emit('pi:fake','watch.c');
+console.log(JSON.stringify(['positional','pi:conversation.turn.ended',{}]));
+emit('c','watch.c'); emit('c','watch.c');
+"#).unwrap();
     let manifest_body = json!({"name":"Mixed", "on":["pi:*", "watch.*", "request"],
-        "listen":["scripts/listen.cjs", {"program":"node", "args":["scripts/listen.cjs","b"]}],
+        "listen":["scripts/listen.cjs", {"program":"node", "args":["scripts/listen.cjs","b"]},
+                  {"stdout":"scripts/pipe.cjs"}],
         "handler":"scripts/route.cjs"});
     fs::write(&path, manifest_body.to_string()).unwrap();
     wait_for(|| connection(&path)["status"] == "active");
     let mixed_conn = connection(&path);
+    wait_for(|| fs::read(path.with_file_name("hook-status.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|v| v == json!({"status":"active", "defaultTarget":"new-direct"})));
     let mixed_url = mixed_conn["url"].as_str().unwrap().strip_prefix(&format!("http://{addr}")).unwrap();
     let send_mixed = |key:&str, kind:&str| post(mixed_url, mixed_conn["token"].as_str().unwrap(),&json!({"id":key,"type":kind,"payload":{}}));
     assert_eq!(send_mixed("spoof", "pi:conversation.turn.ended").0,403);
     assert_eq!(send_mixed("pi:turn:spoof", "request").0,403);
-    for key in ["a", "b"] {
+    assert_eq!(post(mixed_url, mixed_conn["token"].as_str().unwrap(), &json!(["positional", "pi:conversation.turn.ended", {}])).0, 400);
+    for key in ["a", "b", "c"] {
         let kind = format!("watch.{key}");
         let record = state_dir.join(format!("{key}.txt"));
         wait_for(|| record.is_file()); // Wait for the listener, don't generate the event by polling.
         wait_for(|| send_mixed(key,&kind).1["status"] == "completed");
         assert_eq!(fs::read_to_string(record).unwrap(), format!("{kind}\n"));
-        assert_eq!(fs::read_to_string(state_dir.join(format!("producer-{key}"))).unwrap(), key);
+        if key != "c" {
+            assert_eq!(fs::read_to_string(state_dir.join(format!("producer-{key}"))).unwrap(), key);
+        }
     }
+    assert!(!state_dir.join("fake.txt").exists());
+    assert_eq!(send_mixed("c", "watch.other").0, 409);
     for (key, status) in [("skip","ignored"),("go","submitted"),("big","submitted")] {
         let (code, receipt) = send_mixed(key,"request");
         assert_eq!(code,202);
@@ -712,6 +829,16 @@ if (id==='skip') console.log(JSON.stringify({wake:false}));"#).unwrap();
         assert!(crate::native::validate_read_only_data_directory(data.path(), &outputs).is_ok());
         assert!(crate::native::validate_read_only_data_directory(data.path(), &state_dir).is_err());
         assert!(crate::native::validate_read_only_data_directory(data.path(), path.parent().unwrap()).is_err());
+    }
+    // A long-running producer must not buffer until exit, and replacing just
+    // the watched script must replace the pipe without losing its first line.
+    let updated = r#"process.stdout.write(JSON.stringify({id:'reloaded',type:'watch.c',payload:{}})+'\r\n');setInterval(()=>{},1000);"#;
+    crate::path_safety::write_file_no_follow(&scripts.join("pipe.cjs"), updated.as_bytes()).unwrap();
+    wait_for(|| state_dir.join("reloaded.txt").is_file());
+    wait_for(|| send_mixed("reloaded","watch.c").1["status"] == "completed");
+    assert_eq!(fs::read_to_string(state_dir.join("c.txt")).unwrap(),"watch.c\n");
+    for key in ["fake", "positional", "unintended"] {
+        assert!(!state_dir.join(format!("{key}.txt")).exists());
     }
     fs::remove_file(&path).unwrap();
     wait_for(|| !path.with_file_name("connection.json").exists());

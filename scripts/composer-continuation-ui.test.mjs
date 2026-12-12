@@ -38,6 +38,11 @@ test("empty composer continues without submitting a message; drafts and stop ret
     await page.getByText("Toggle working").click();
     await page.getByText("Toggle disabled").click();
     assert.equal(await page.getByRole("button", { name: "继续当前 Agent（不会追加消息）" }).isDisabled(), true);
+    for (const evidence of ["id", "path"]) {
+      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__node-continuation?mode=planner&private=${evidence}`);
+      await page.locator(".pane-bottom-chat textarea").waitFor();
+      assert.equal(await continueButton.count(), 0, "a legacy private Planner turn cannot resume in source");
+    }
     for (const mode of ["graph", "serial", "planner"]) {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__node-continuation?mode=${mode}`);
       await page.locator(".pane-bottom-chat textarea").evaluate(input => {

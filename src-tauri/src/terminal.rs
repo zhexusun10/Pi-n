@@ -1,7 +1,5 @@
 //! Tauri adapter for the shared native PTY implementation.
-#[path = "../../backend/src/terminal.rs"]
-mod pty;
-pub use pty::*;
+pub use pi_n_host::terminal::*;
 
 #[derive(Clone)]
 pub struct TauriTerminalEventSink {

@@ -168,6 +168,63 @@ test("visual layer ordering follows dependency medians", () => {
     [["p1", "p2"], ["q2", "q1"]], "feedback edges do not disturb dependency ordering");
 });
 
+test("independent flows keep their own columns through interleaved fan-outs, joins and uneven depths", () => {
+  const batches = [["a", "b"], ["b1", "a1", "b2", "a2", "b3"], ["b4", "a3"], ["b5"]];
+  const edges = [
+    ...["a1", "a2"].flatMap(id => [{ from: "a", to: id }, { from: id, to: "a3" }]),
+    ...["b1", "b2", "b3"].flatMap(id => [{ from: "b", to: id }, { from: id, to: "b4" }]),
+    { from: "b4", to: "b5" },
+  ].map(edge => ({ ...edge, feedback: false }));
+  const state: Snapshot = {
+    ...emptySnapshot,
+    graph: { originalGoal: "parallel", nodes: batches.flat().map(id => ({ id, task: id })), edges },
+    plan: { executionBatches: batches, rootNodes: ["a", "b"], terminals: ["a3", "b5"], warnings: [] },
+  };
+  const before = structuredClone(state.plan);
+  const { nodes } = projectGraph(state, "");
+  const x = (id: string) => nodes.find(node => node.id === id)!.position.x;
+  const left = nodes.filter(node => node.id.startsWith("a"));
+  const right = nodes.filter(node => node.id.startsWith("b"));
+  assert.ok(Math.max(...left.map(node => node.position.x + node.width!)) < Math.min(...right.map(node => node.position.x)));
+  assert.equal(x("a"), (x("a1") + x("a2")) / 2);
+  assert.equal(x("a3"), x("a"));
+  assert.equal(x("b4"), x("b"));
+  assert.equal(x("b5"), x("b"), "the longer flow does not jump to the canvas center");
+  assert.deepEqual(orderGraphLayers(batches, edges), [["a", "b"], ["a1", "a2", "b1", "b2", "b3"], ["a3", "b4"], ["b5"]]);
+  assert.deepEqual(state.plan, before, "visual ordering does not change execution batches");
+});
+
+test("long dependencies and feedback stay in separate lanes between neighboring flows", () => {
+  const flows = ["a", "b", "c"];
+  const nodes = flows.flatMap(flow => ["left", "right", "mid", "end"].map(name => ({ id: flow + name, task: name })));
+  const edges = flows.flatMap(flow => {
+    const near = flow + (flow === "a" ? "right" : "left");
+    const far = flow + (flow === "a" ? "left" : "right");
+    return [
+      { from: far, to: flow + "mid", feedback: false },
+      { from: flow + "mid", to: flow + "end", feedback: false },
+      { from: near, to: flow + "end", feedback: false },
+      { from: flow + "end", to: near, feedback: true },
+    ];
+  });
+  const projected = projectGraph({ ...emptySnapshot, graph: { originalGoal: "lanes", nodes, edges } }, "");
+  const card = (id: string) => projected.nodes.find(node => node.id === id)!;
+  const lanes = (flow: string) => projected.edges.filter(edge => edge.source.startsWith(flow) && edge.data?.routeX !== undefined)
+    .map(edge => edge.data!.routeX as number);
+  for (const flow of flows) {
+    assert.equal(new Set(lanes(flow)).size, 2, "feedback does not overlap the long dependency");
+    const feedback = projected.edges.find(edge => edge.source === flow + "end")!;
+    const side = flow === "a" ? "right" : "left";
+    assert.equal(feedback.sourceHandle, `${side}-source`);
+    assert.equal(feedback.targetHandle, `${side}-target`);
+  }
+  assert.ok(card("aright").position.x + card("aright").width! < Math.min(...lanes("a")));
+  assert.ok(Math.max(...lanes("a")) < Math.min(...lanes("b")));
+  assert.ok(Math.max(...lanes("b")) < card("bleft").position.x);
+  assert.ok(card("bright").position.x + card("bright").width! < Math.min(...lanes("c")));
+  assert.ok(Math.max(...lanes("c")) < card("cleft").position.x);
+});
+
 test("dependency layers follow the DAG", () => {
   assert.deepEqual(computeExecutionLayers(graph), [["a"], ["b"], ["c"]]);
 });
@@ -565,6 +622,24 @@ test("Merger rows preserve task columns and keep multiple fan-in helpers between
   const left = byName.get('merger:join')!, right = byName.get('merger:other')!;
   assert.equal(left.position.y, right.position.y);
   assert.ok(left.position.x + left.width! < right.position.x);
+});
+
+test("a flow only detours around a Merger row when the card blocks its path", () => {
+  const state = publicationMergerState();
+  state.graph.nodes.push(...["c", "d", "e", "f"].map(id => ({ id, task: id })));
+  state.graph.edges.push({ from: "c", to: "d", feedback: false }, { from: "e", to: "f", feedback: false });
+  state.plan!.executionBatches = [["a", "c", "e"], ["b", "d", "f"]];
+  state.batchHandoff = { recoveryExecutionIds: [] };
+  state.publication = { repository: "/source", heads: ["ha", "he"], status: "merging", head: null, error: null, startedAt: 1, completedAt: null };
+  const middleLink = () => projectGraph(state, "").edges.find(edge => edge.source === "c" && edge.target === "d")!;
+  assert.equal(middleLink().data?.routeX, undefined, "the publication is in the left flow");
+  state.nodes.e = { ...state.nodes.a, head: "he" };
+  const shared = projectGraph(state, "");
+  const publication = shared.nodes.find(node => node.id === "merger:publication")!;
+  const center = shared.nodes.find(node => node.id === "c")!;
+  assert.equal(publication.position.x, center.position.x, "the outer flows now share a publication over the middle flow");
+  const lane = middleLink().data?.routeX as number;
+  assert.ok(lane < publication.position.x || lane > publication.position.x + publication.width!);
 });
 
 test('batch Merger centers on its producers rather than a wider unrelated layer', () => {

@@ -1,5 +1,8 @@
 //! Node and Planner controls, steer delivery and conversation edits.
 use super::*;
+mod merger;
+mod receipts;
+mod steering;
 
 /// The identity marker lives in Pi's session and event stream, not its model
 /// context. An extension that removes it makes delivery unknown, never guessed
@@ -8,7 +11,11 @@ pub(super) fn planner_steer_marker(request_id: &str) -> String {
     format!("\n\n<pi-n-steer-id>{request_id}</pi-n-steer-id>")
 }
 
-pub(super) fn planner_steer_status(state: &Snapshot, planning_id: &str, request_id: &str) -> Option<String> {
+pub(super) fn planner_steer_status(
+    state: &Snapshot,
+    planning_id: &str,
+    request_id: &str,
+) -> Option<String> {
     let mut status = None;
     for event in &state.events {
         match &event.kind {
@@ -60,7 +67,12 @@ pub(super) fn expire_planner_steer_confirmation(
 /// durable evidence. Repeated text and extension input transformations never
 /// manufacture a consumption acknowledgement.
 #[cfg(all(test, feature = "fixture"))]
-pub(super) fn observe_planner_steer_line(service: &Arc<Service>, owner: &str, planning_id: &str, line: &str) {
+pub(super) fn observe_planner_steer_line(
+    service: &Arc<Service>,
+    owner: &str,
+    planning_id: &str,
+    line: &str,
+) {
     if line.contains("\"assistantMessageEvent\"") {
         return;
     }
@@ -78,23 +90,10 @@ pub(super) fn observe_planner_steer_value(
 ) {
     let (request_id, next, error) = match value["type"].as_str() {
         Some("response") if value["command"] == "prompt" => {
-            let Some(id) = value["id"].as_str() else {
+            let Some((id, status, error)) = DeliveryStatus::response(value) else {
                 return;
             };
-            let status = if value["success"] != true {
-                "failed"
-            } else {
-                match value["data"]["disposition"].as_str() {
-                    Some("queued") => "queued",
-                    Some("handled") => "handled",
-                    _ => "accepted",
-                }
-            };
-            (
-                id.to_string(),
-                status,
-                value["error"].as_str().map(str::to_owned),
-            )
+            (id.to_owned(), status.as_str(), error)
         }
         Some("message_start") if value["message"]["role"] == "user" => {
             let texts: Vec<&str> = match &value["message"]["content"] {
@@ -167,57 +166,16 @@ pub(super) fn control(
         None,
         service,
     )
+    .map_err(Into::into)
 }
 
-fn node_steer_recorded(
-    state: &Snapshot,
-    request_id: Option<&str>,
-    node: Option<&str>,
-    execution_id: Option<&str>,
-    instruction: Option<&str>,
-    images: &Option<Vec<crate::model::ImageAttachment>>,
-) -> Result<bool, String> {
-    let Some(id) = request_id else {
-        return Ok(false);
-    };
-    let Some(existing) = state.events.iter().find_map(|event| match &event.kind {
-        EventKind::Steered {
-            request_id: Some(request_id),
-            execution_id,
-            node,
-            instruction,
-            images,
-        } if request_id == id => Some((Some(execution_id), node, instruction, images)),
-        EventKind::NodeMessaged {
-            request_id: Some(request_id),
-            node,
-            instruction,
-            images,
-            queued: true,
-        }
-        | EventKind::Invalidated {
-            request_id: Some(request_id),
-            target: node,
-            instruction,
-            images,
-            human: true,
-            ..
-        } if request_id == id => Some((None, node, instruction, images)),
-        _ => None,
-    }) else {
-        return Ok(false);
-    };
-    let normalized_images = images.as_ref().filter(|items| !items.is_empty());
-    if node != Some(existing.1.as_str())
-        || instruction.map(str::trim) != Some(existing.2.as_str())
-        || execution_id
-            .is_some_and(|execution_id| existing.0.is_some_and(|bound| execution_id != bound))
-        || serde_json::to_value(existing.3.as_ref().filter(|items| !items.is_empty())).ok()
-            != serde_json::to_value(normalized_images).ok()
-    {
-        return Err("Steer request ID was already used for another message".into());
-    }
-    Ok(true)
+struct ControlRequest {
+    node: Option<String>,
+    instruction: Option<String>,
+    run_id: Option<String>,
+    execution_id: Option<String>,
+    images: Option<Vec<ImageAttachment>>,
+    request_id: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -230,773 +188,71 @@ pub(super) fn control_with_request_id(
     images: Option<Vec<crate::model::ImageAttachment>>,
     request_id: Option<String>,
     service: &Arc<Service>,
-) -> Result<Snapshot, String> {
+) -> ApiResult<Snapshot> {
     // A viewed historical Run is not necessarily the backend's active Run.
     // Never apply controls (especially stop) to a different conversation.
     if let Some(expected) = &run_id {
-        let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+        let runtime = service.runtime.lock()?;
         if runtime.state.run_id != *expected {
-            return Err("Run changed; reload this conversation before controlling it".into());
+            return Err(ApiError::conflict(
+                "Run changed; reload this conversation before controlling it",
+            ));
         }
     }
-    if matches!(
-        action.as_str(),
-        "interrupt_steer" | "interrupt_steer_planner"
-    ) {
-        if instruction
-            .as_deref()
-            .is_none_or(|text| text.trim().is_empty())
-        {
-            return Err("Enter a message before interrupting".into());
-        }
-        let run = run_id.as_deref().ok_or("Missing Run identity")?;
-        let planner = action == "interrupt_steer_planner";
-        if request_id.as_deref().is_some_and(|id| {
-            Uuid::parse_str(id)
-                .map(|uuid| uuid.to_string() != id)
-                .unwrap_or(true)
-        }) {
-            return Err("Invalid steer request ID".into());
-        }
-        let (target, already_submitted) = {
-            let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-            if runtime.state.run_id != run {
-                return Err("Run changed; reload this conversation before controlling it".into());
-            }
-            let submitted = request_id.as_ref().is_some_and(|id| {
-                runtime.state.events.iter().any(|event| match &event.kind {
-                    EventKind::PlannerSteerSubmitted { request_id, .. } if planner => {
-                        request_id == id
-                    }
-                    EventKind::Steered {
-                        request_id: Some(request_id),
-                        ..
-                    } if !planner => request_id == id,
-                    _ => false,
-                })
-            });
-            let target = if submitted {
-                String::new()
-            } else if planner {
-                crate::engine::composer::planner_id(run)?
-            } else {
-                runtime
-                    .state
-                    .executions
-                    .iter()
-                    .chain(&runtime.state.mergers)
-                    .find(|execution| {
-                        Some(&execution.id) == execution_id.as_ref()
-                            && Some(&execution.node) == node.as_ref()
-                            && execution.status == "running"
-                    })
-                    .map(|execution| execution.id.clone())
-                    .ok_or("Node execution is no longer running")?
-            };
-            (target, submitted)
-        };
-        let send = || {
-            control_with_request_id(
-                if planner { "steer_planner" } else { "steer" }.into(),
-                node,
-                instruction,
-                run_id,
-                execution_id,
-                images,
-                request_id,
-                service,
-            )
-        };
-        return if already_submitted {
-            send()
-        } else {
-            crate::engine::composer::interrupt_then(&target, send)
-        };
-    }
-    if action == "steer_planner" {
-        let planner_run = run_id.as_deref().ok_or("Missing Run identity")?;
-        let instruction = instruction.ok_or("Enter a planning message")?;
-        if instruction.trim().is_empty() {
-            return Err("Enter a planning message".into());
-        }
-        // An omitted list and an explicitly empty one are the same request;
-        // normalizing keeps a retry with the same identity idempotent.
-        let images = images.filter(|items| !items.is_empty());
-        // Retries with the same identity never enqueue a second command, even
-        // if the turn has already ended or the first HTTP response was lost.
-        if let Some(id) = request_id.as_deref() {
-            if Uuid::parse_str(id)
-                .map(|uuid| uuid.to_string() != id)
-                .unwrap_or(true)
-            {
-                return Err("Invalid Planner steer request ID".into());
-            }
-        }
-        {
-            let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-            if runtime.state.run_id != planner_run {
-                return Err("Run changed while steering Planner".into());
-            }
-            if let Some(id) = request_id.as_deref() {
-                if let Some(existing) =
-                    runtime
-                        .state
-                        .events
-                        .iter()
-                        .find_map(|event| match &event.kind {
-                            EventKind::PlannerSteerSubmitted {
-                                request_id,
-                                instruction,
-                                images,
-                                ..
-                            } if request_id == id => Some((instruction, images)),
-                            _ => None,
-                        })
-                {
-                    if existing.0 != instruction.trim()
-                        || serde_json::to_value(existing.1).ok()
-                            != serde_json::to_value(&images).ok()
-                    {
-                        return Err(
-                            "Planner steer request ID was already used for another message".into(),
-                        );
-                    }
-                    return Ok(runtime.state.clone());
-                }
-            }
-        }
-        if !service.planning.load(Ordering::SeqCst) {
-            return Err("Planner is no longer accepting messages".into());
-        }
-        // A reconnected browser can steer while the replacement Planner is
-        // still starting. Wait only for that short registration window; the
-        // message is not a new planning request and must not be rejected just
-        // because the Pi RPC entry is not visible yet.
-        let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(8);
-        let active_run_id = loop {
-            let lookup = crate::engine::planner_revision_run_id_for_run(planner_run);
-            match lookup {
-                Ok(id) => break id,
-                Err(_)
-                    if service.planning.load(Ordering::SeqCst)
-                        && std::time::Instant::now() < wait_until =>
-                {
-                    thread::sleep(std::time::Duration::from_millis(100));
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-        if runtime.state.run_id != planner_run
-            || active_run_id
-                .as_ref()
-                .is_some_and(|id| id != &runtime.state.run_id)
-        {
-            return Err("Run changed while steering Planner".into());
-        }
-        // Another HTTP retry may have passed the first check while waiting for
-        // Planner registration. Recheck under the same lock used to enqueue.
-        if let Some(id) = request_id.as_deref() {
-            if let Some(existing) =
-                runtime
-                    .state
-                    .events
-                    .iter()
-                    .find_map(|event| match &event.kind {
-                        EventKind::PlannerSteerSubmitted {
-                            request_id,
-                            instruction,
-                            images,
-                            ..
-                        } if request_id == id => Some((instruction, images)),
-                        _ => None,
-                    })
-            {
-                if existing.0 != instruction.trim()
-                    || serde_json::to_value(existing.1).ok() != serde_json::to_value(&images).ok()
-                {
-                    return Err(
-                        "Planner steer request ID was already used for another message".into(),
-                    );
-                }
-                return Ok(runtime.state.clone());
-            }
-        }
-        let include_rework_note =
-            planner_rework_note_pending(&runtime.state, active_run_id.as_deref());
-        let trimmed_instruction = instruction.trim();
-        let planner_instruction = if !trimmed_instruction.starts_with('/')
-            && images.as_deref().is_some_and(|imgs| !imgs.is_empty())
-        {
-            if Uuid::parse_str(planner_run).is_ok() {
-                runtime.store.remember_cleanup_targets(
-                    planner_run,
-                    &std::collections::BTreeSet::from([crate::cleanup::Target::data(
-                        crate::attachment_inputs::BUCKET,
-                        planner_run,
-                    )]),
-                )?;
-            }
-            let stored_images = crate::attachment_inputs::store_run_images(
-                &runtime.root,
-                planner_run,
-                images.as_deref().unwrap_or_default(),
-            )?;
-            crate::attachment_inputs::prepend_mentions(&stored_images, trimmed_instruction)
-        } else {
-            trimmed_instruction.to_string()
-        };
-        let inject_rework_note = include_rework_note && !trimmed_instruction.starts_with('/');
-        let message = if inject_rework_note {
-            planner_followup_prompt_text(&planner_instruction, &runtime.state, true)
-        } else {
-            planner_instruction
-        };
-        if inject_rework_note {
-            runtime.emit(EventKind::PlannerReworkNoteInjected)?;
-        }
-        if let (Some(id), Some(run)) = (request_id, run_id.as_deref()) {
-            let planning_id = runtime
-                .state
-                .planning
-                .as_ref()
-                .filter(|planning| planning.status.as_deref() == Some("running"))
-                .map(|planning| planning.planning_id.clone())
-                .ok_or("Planner is no longer accepting messages")?;
-            // The Run mutex serializes durable acceptance and pipe ordering for
-            // concurrent submitters. No RPC acknowledgement is awaited here.
-            runtime.emit(EventKind::PlannerSteerSubmitted {
-                planning_id: planning_id.clone(),
-                request_id: id.clone(),
-                instruction: instruction.trim().to_string(),
-                images: images.clone(),
-            })?;
-            // Do not alter slash-command parsing; handled commands have an RPC
-            // disposition but no user message whose consumption can be marked.
-            let transport = if message.starts_with('/') {
-                message
-            } else {
-                format!("{message}{}", planner_steer_marker(&id))
-            };
-            if let Err(error) =
-                crate::engine::steer_planner_for_run_with_id(run, &transport, images, &id)
-            {
-                runtime.emit(EventKind::PlannerSteerStatus {
-                    planning_id,
-                    request_id: id,
-                    status: "failed".into(),
-                    error: Some(error),
-                })?;
-            } else {
-                let service = Arc::downgrade(service);
-                let owner = runtime.state.run_id.clone();
-                thread::spawn(move || {
-                    thread::sleep(std::time::Duration::from_secs(10));
-                    if let Some(service) = service.upgrade() {
-                        expire_planner_steer_confirmation(&service, &owner, &planning_id, &id);
-                    }
-                });
-            }
-            return Ok(runtime.state.clone());
-        }
-        let snapshot = runtime.state.clone();
-        drop(runtime);
-        crate::engine::steer_planner_for_run_nowait(planner_run, &message, images)?;
-        return Ok(snapshot);
-    }
-    if action == "message_node" {
-        let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-        if run_id.as_deref() != Some(runtime.state.run_id.as_str()) {
-            return Err("Run changed while messaging node".into());
-        }
-        runtime.message_completed_node(
-            node.as_deref().unwrap_or_default(),
-            instruction.as_deref().unwrap_or_default(),
-            images,
-        )?;
-        return Ok(runtime.state.clone());
-    }
-    // Decide queue-vs-live delivery under the same Run mutex as dispatch.
-    // A stale browser may still send `intervene` after its queued turn started;
-    // transparently steer that writer instead of rejecting or overwriting it.
-    let (action, execution_id) = if action == "intervene" {
-        let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-        // Preserve the existing selected-Run API when no identity was supplied,
-        // but recheck an explicit identity atomically with queue acceptance.
-        if run_id
-            .as_deref()
-            .is_some_and(|id| id != runtime.state.run_id)
-        {
-            return Err("Run changed while messaging node".into());
-        }
-        if request_id.as_deref().is_some_and(|id| {
-            Uuid::parse_str(id)
-                .map(|uuid| uuid.to_string() != id)
-                .unwrap_or(true)
-        }) {
-            return Err("Invalid steer request ID".into());
-        }
-        // Replay passive acceptance or a live Steer before consulting the
-        // node's new state: a lost response cannot dispatch the same turn twice.
-        if node_steer_recorded(
-            &runtime.state,
-            request_id.as_deref(),
-            node.as_deref(),
-            execution_id.as_deref(),
-            instruction.as_deref(),
-            &images,
-        )? {
-            return Ok(runtime.state.clone());
-        }
-        if let Some(running) = runtime.state.executions.iter().rev().find(|execution| {
-            execution.node == node.as_deref().unwrap_or_default() && execution.status == "running"
-        }) {
-            ("steer".to_string(), Some(running.id.clone()))
-        } else {
-            if runtime.queue_waiting_node_message(
-                node.as_deref().unwrap_or_default(),
-                instruction.as_deref().unwrap_or_default(),
-                images.clone(),
-                request_id.clone(),
-            )? {
-                // No drive/unpause: this input belongs to the next normal
-                // dispatch, including while a Planner revision holds the Run.
-                return Ok(runtime.state.clone());
-            }
-            if service.planning.load(Ordering::SeqCst) {
-                return Err("Wait for planning to finish".into());
-            }
-            runtime.intervene_with_request_id(
-                node.as_deref().unwrap_or_default(),
-                instruction.as_deref().unwrap_or_default(),
-                images,
-                request_id,
-            )?;
-            let snapshot = runtime.state.clone();
-            drop(runtime);
-            drive(service.clone());
-            return Ok(snapshot);
-        }
-    } else {
-        (action, execution_id)
+    let request = ControlRequest {
+        node,
+        instruction,
+        run_id,
+        execution_id,
+        images,
+        request_id,
     };
-    if action == "steer" {
-        let node = node.ok_or("Select a node to steer")?;
-        let instruction = instruction.ok_or("Enter a steering message")?;
-        if instruction.trim().is_empty() {
-            return Err("Enter a steering message".into());
+    match action.as_str() {
+        "interrupt_steer" | "interrupt_steer_planner" => {
+            request.interrupt(service, action == "interrupt_steer_planner")
         }
-        let execution_id = execution_id.ok_or("Missing execution identity")?;
-        let request_id = request_id.unwrap_or_else(|| Uuid::new_v4().to_string());
-        if Uuid::parse_str(&request_id)
-            .map(|id| id.to_string() != request_id)
-            .unwrap_or(true)
-        {
-            return Err("Invalid steer request ID".into());
-        }
-        let images = images.filter(|items| !items.is_empty());
-        let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-        if run_id.as_deref() != Some(runtime.state.run_id.as_str()) {
-            return Err("Run changed while steering".into());
-        }
-        if node_steer_recorded(
-            &runtime.state,
-            Some(&request_id),
-            Some(&node),
-            Some(&execution_id),
-            Some(&instruction),
-            &images,
-        )? {
-            return Ok(runtime.state.clone());
-        }
-        {
-            // Merger executions are steerable while their native process is
-            // alive, exactly like node executions.
-            let running = runtime
-                .state
-                .executions
-                .iter()
-                .chain(&runtime.state.mergers)
-                .find(|e| e.id == execution_id && e.node == node && e.status == "running");
-            if run_id.as_deref() != Some(runtime.state.run_id.as_str()) || running.is_none() {
-                return Err(
-                    "Node execution is no longer running; send a new instruction instead".into(),
-                );
-            }
-        }
-        // Keep durable acceptance and pipe order atomic with queue withdrawal.
-        crate::engine::steer_node_with_id(
-            &execution_id,
-            instruction.trim(),
-            images.clone(),
-            &request_id,
-        )?;
-        runtime.emit(EventKind::Steered {
-            execution_id,
+        "steer_planner" => request.steer_planner(service),
+        "message_node" => request.message_node(service),
+        "intervene" => request.intervene(service),
+        "steer" => request.steer_node(service),
+        "continue_merger" => request.continue_merger(service),
+        "stop_planner" | "stop" | "cancel" | "stop_merger" => request.stop(service, &action),
+        _ => request.transition(service, &action),
+    }
+}
+
+impl ControlRequest {
+    fn stop(self, service: &Arc<Service>, action: &str) -> ApiResult<Snapshot> {
+        let Self {
             node,
-            instruction: instruction.trim().into(),
-            request_id: Some(request_id),
-            images,
-        })?;
-        return Ok(runtime.state.clone());
-    }
-    if action == "continue_merger" {
-        let instruction = instruction.ok_or("Enter a message for the merger")?;
-        if instruction.trim().is_empty() {
-            return Err("Enter a message for the merger".into());
-        }
-        if service.planning.load(Ordering::SeqCst) {
-            return Err("Wait for planning to finish".into());
-        }
-        let execution_id = execution_id.ok_or("Missing merger execution identity")?;
-        let (previous, config, exclusions, session_dir, target_worktree, source_direct) = {
-            let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-            if service.planning.load(Ordering::SeqCst) {
-                return Err("Wait for planning to finish".into());
-            }
-            if runtime.result_writer_active() {
-                return Err("Wait for the published result to finish before messaging the merger".into());
-            }
-            if run_id.as_deref() != Some(runtime.state.run_id.as_str()) {
-                return Err("Run changed while messaging the merger".into());
-            }
-            let target_node = node.as_deref().unwrap_or("merger");
-            let previous = runtime
-                .state
-                .mergers
-                .iter()
-                .find(|m| {
-                    m.id == execution_id && (m.node == target_node || target_node == "merger")
-                })
-                .cloned()
-                .ok_or("Merger execution not found in this Run")?;
-            if previous.status == "running" {
-                return Err("Steer the running merger instead".into());
-            }
-            if previous.node != "merger" && previous.status != "failed" {
-                return Err(
-                    "Only failed node mergers can be re-run with a follow-up message".into(),
-                );
-            }
-            if runtime
-                .state
-                .mergers
-                .iter()
-                .rev()
-                .find(|m| m.node == previous.node)
-                .is_some_and(|latest| latest.id != previous.id)
-            {
-                return Err("A newer merger attempt already exists for this node".into());
-            }
-            if let Some(target_name) = previous.node.strip_prefix("merge:") {
-                let Some(target) = runtime.state.nodes.get(target_name) else {
-                    return Err("Target node no longer exists in this graph".into());
-                };
-                if !matches!(target.status.as_str(), "failed" | "blocked") {
-                    return Err(
-                        "Target node no longer needs merge repair; its merge is already resolved or running"
-                            .into(),
-                    );
-                }
-            }
-            // The publication writer/materializer owns the source directory
-            // while its phase is active; never start a second writer there.
-            if previous.node == "merger"
-                && matches!(runtime.state.phase.as_str(), "publishing" | "merging")
-            {
-                return Err("Wait for publication to finish before messaging the merger".into());
-            }
-            let config = runtime.state.effective_config().ok_or("Missing config")?;
-            let source_direct = previous.node == "merger"
-                && runtime
-                    .state
-                    .publication
-                    .as_ref()
-                    .is_some_and(|publication| publication.status == "completed");
-            // A completed intermediate batch-handoff Merger (or one superseded by
-            // a later revision that cleared `publication`) must not re-open its
-            // stale private publication checkout.
-            if previous.node == "merger"
-                && previous.status == "completed"
-                && !source_direct
-                && runtime.state.phase != "publication_failed"
-            {
-                return Err(
-                    "This publication merger has already settled and can no longer be continued"
-                        .into(),
-                );
-            }
-            let target_worktree = if source_direct {
-                config.repository.clone()
-            } else {
-                previous.worktree.clone()
-            };
-            if !std::path::Path::new(&target_worktree).is_dir() {
-                return Err("Merger workspace is no longer available".into());
-            }
-            if runtime.path_is_running(std::path::Path::new(&target_worktree)) {
-                return Err("This workspace is currently in use; wait for it to finish".into());
-            }
-            // Retain Pi history; a delivered publication returns to source,
-            // whereas failed repair stays private. The new native execution
-            // identity keeps the continued conversation steerable.
-            let session_dir = if runtime
-                .root
-                .join("mergers")
-                .join(&previous.session_id)
-                .is_dir()
-            {
-                runtime.root.join("mergers").join(&previous.session_id)
-            } else {
-                runtime.root.join("mergers").join(&previous.id)
-            };
-            let exclusions = runtime.exclusions()?;
-            (
-                previous,
-                config,
-                exclusions,
-                session_dir,
-                target_worktree,
-                source_direct,
-            )
-        };
-        let id = Uuid::new_v4().to_string();
-        // A successful publication may reclaim the temporary snapshot at any
-        // moment, so a plain folder whose snapshot vanished resolves to no
-        // `before` commit instead of failing the continuation request.
-        let before = if source_direct {
-            String::new()
-        } else {
-            merger_continuation_before(std::path::Path::new(&target_worktree))?
-        };
-        let mut execution = Execution {
-            id: id.clone(),
-            node: previous.node.clone(),
-            revision: previous.revision,
-            attempt: previous.attempt + 1,
-            session_id: previous.session_id.clone(),
-            worktree: target_worktree.clone(),
-            before,
-            workspace_lineage: previous.workspace_lineage.clone(),
-            after: None,
-            input: None,
-            result: None,
-            status: "running".into(),
-            output: String::new(),
-            output_bytes: 0,
-            pid: None,
-            started_at: now(),
-            completed_at: None,
-            metrics: None,
-        };
-        let run_id = run_id.ok_or("Missing run identity")?;
-        let (merger_owner, reservation) = {
-            let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-            if service.planning.load(Ordering::SeqCst) {
-                return Err("Wait for planning to finish".into());
-            }
-            if runtime.result_writer_active() {
-                return Err("Wait for the published result to finish before messaging the merger".into());
-            }
-            if runtime.state.run_id != run_id {
-                return Err("Run changed while messaging the merger".into());
-            }
-            if runtime
-                .state
-                .mergers
-                .iter()
-                .rev()
-                .find(|m| m.node == previous.node)
-                .is_some_and(|latest| latest.id != previous.id)
-            {
-                return Err("A newer merger attempt already exists for this node".into());
-            }
-            // Re-check under the Run lock: publication may have started and a
-            // scheduled execution may have claimed the workspace meanwhile.
-            if previous.node == "merger"
-                && matches!(runtime.state.phase.as_str(), "publishing" | "merging")
-            {
-                return Err("Wait for publication to finish before messaging the merger".into());
-            }
-            let now_source_direct = previous.node == "merger"
-                && runtime
-                    .state
-                    .publication
-                    .as_ref()
-                    .is_some_and(|publication| publication.status == "completed");
-            if now_source_direct != source_direct {
-                return Err("Publication state changed while messaging the merger".into());
-            }
-            if previous.node == "merger"
-                && previous.status == "completed"
-                && !now_source_direct
-                && runtime.state.phase != "publication_failed"
-            {
-                return Err(
-                    "This publication merger has already settled and can no longer be continued"
-                        .into(),
-                );
-            }
-            if runtime.path_is_running(std::path::Path::new(&target_worktree)) {
-                return Err("This workspace is currently in use; wait for it to finish".into());
-            }
-            // Pin the target generation, not the original Merger's revision:
-            // a successful repair must not revive a subsequently revised node.
-            if let Some(target_name) = previous.node.strip_prefix("merge:") {
-                let Some(target) = runtime.state.nodes.get(target_name) else {
-                    return Err("Target node no longer exists in this graph".into());
-                };
-                if !matches!(target.status.as_str(), "failed" | "blocked") {
-                    return Err(
-                        "Target node no longer needs merge repair; its merge is already resolved or running"
-                            .into(),
-                    );
-                }
-                execution.revision = target.revision;
-            }
-            reserve_merger_continuation(&mut runtime, &execution)?
-        };
-        // Reservation precedes delivery, but every failure after reservation
-        // needs a terminal event, including errors before a worker is spawned.
-        let prepared = (|| -> Result<Snapshot, String> {
-            let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-            if runtime.state.run_id != run_id {
-                return Err("Run changed while messaging the merger".into());
-            }
-            runtime.emit(EventKind::Steered {
-                execution_id: id.clone(),
-                node: previous.node.clone(),
-                instruction: instruction.trim().into(),
-                request_id: None,
-                images: images.clone(),
-            })?;
-            Ok(runtime.state.clone())
-        })();
-        let snapshot = match prepared {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                if let Ok(mut runtime) = service.runtime.lock() {
-                    if runtime.state.run_id == run_id {
-                        let _ = runtime.emit(EventKind::MergerFailed {
-                            execution_id: id,
-                            error: error.clone(),
-                            output_bytes: 0,
-                            metrics: None,
-                        });
-                    }
-                }
-                return Err(error);
-            }
-        };
-        let worker_service = service.clone();
-        let worker_execution = execution.clone();
-        let worker_previous = previous.clone();
-        let worker_config = config.clone();
-        let worker_instruction = instruction.trim().to_string();
-        let worker_images = images.clone();
-        let spawned = thread::Builder::new()
-            .name("pi-n-merger".into())
-            .spawn(move || {
-                let _reservation = reservation;
-                crate::process_control::with_owner(&merger_owner, || {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        crate::graph_merge::continue_merger_for_node_scoped(
-                            &worker_previous,
-                            &worker_execution,
-                            &worker_instruction,
-                            worker_images.as_deref(),
-                            &worker_config,
-                            &session_dir,
-                            Some(&run_id),
-                            &exclusions,
-                            |event| {
-                                let mut runtime =
-                                    worker_service.runtime.lock().map_err(|e| e.to_string())?;
-                                if runtime.state.run_id != run_id {
-                                    return Err("Run changed during merger continuation".into());
-                                }
-                                runtime.emit(event)
-                            },
-                        )
-                    }))
-                    .unwrap_or_else(|_| Err("Merger continuation worker panicked".into()));
-                    if let Err(error) = result {
-                        eprintln!("[Pi^n] [Merger] Continuation worker failed: {error}");
-                        // An early filesystem error or panic may return before the model
-                        // turn recorded its terminal event; never leave a running
-                        // merger behind without a native process.
-                        if let Ok(mut runtime) = worker_service.runtime.lock() {
-                            if runtime.state.run_id == run_id
-                                && runtime
-                                    .state
-                                    .mergers
-                                    .iter()
-                                    .any(|m| m.id == worker_execution.id && m.status == "running")
-                            {
-                                let _ = runtime.emit(EventKind::MergerFailed {
-                                    execution_id: worker_execution.id.clone(),
-                                    error,
-                                    output_bytes: 0,
-                                    metrics: None,
-                                });
-                            }
-                        }
-                    }
-                });
-                // Wake the scheduler: the workspace reservation is released.
-                drive(worker_service.clone());
-            });
-        if let Err(error) = spawned {
-            let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-            runtime.emit(EventKind::MergerFailed {
-                execution_id: id,
-                error: format!("Cannot start merger worker: {error}"),
-                output_bytes: 0,
-                metrics: None,
-            })?;
-            return Err(format!("Cannot start merger worker: {error}"));
-        }
-        return Ok(snapshot);
-    }
-    if action == "stop_planner" {
-        // The Planner conversation's Stop owns only its in-flight turn. Node
-        // agents, mergers and the Run's pause state stay untouched.
-        let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
-        let active_id = runtime.state.run_id.clone();
-        if run_id.as_deref().is_some_and(|id| id != active_id) {
-            return Err("Run changed; reload this conversation before controlling it".into());
-        }
-        let snapshot = runtime.state.clone();
-        drop(runtime);
-        if !active_id.is_empty() {
-            let mut cancelled = CANCELLED_PLANNING
-                .get_or_init(Default::default)
-                .lock()
-                .map_err(|e| e.to_string())?;
-            // The flag is cleared under this lock when the turn settles. Check
-            // it here so a Stop that loses the completion race cannot cancel
-            // the next Planner turn for the same Run. The late-registration
-            // stop flag stays covered until the finishing turn removes both.
-            if service.planning.load(Ordering::SeqCst) {
-                cancelled.insert(active_id.clone(), true);
-                crate::engine::stop_planning(&active_id)?;
-            }
-        }
-        return Ok(snapshot);
-    }
-    if matches!(action.as_str(), "stop" | "cancel" | "stop_merger") {
-        let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+            run_id,
+            execution_id,
+            ..
+        } = self;
+        let mut runtime = service.runtime.lock()?;
         let active_id = runtime.state.run_id.clone();
         if run_id.as_ref().is_some_and(|id| id != &active_id) {
-            return Err("Run changed before stopping execution".into());
+            return Err(ApiError::conflict("Run changed before stopping execution"));
+        }
+        if action == "stop_planner" {
+            // A conversation Stop leaves workers and the Run's pause state alone.
+            cancel_planning(service, &active_id, StopScope::Planner)?;
+            return Ok(runtime.state.clone());
         }
         if action == "stop_merger" {
-            let id = execution_id.as_deref().ok_or("Missing merger execution identity")?;
-            if run_id.is_none() || !runtime.state.mergers.iter().any(|m| {
-                m.id == id && Some(&m.node) == node.as_ref() && m.status == "running"
-            }) {
-                return Err("Merger execution is no longer running in this Run".into());
+            let id = execution_id
+                .as_deref()
+                .ok_or("Missing merger execution identity")?;
+            if run_id.is_none()
+                || !runtime
+                    .state
+                    .mergers
+                    .iter()
+                    .any(|m| m.id == id && Some(&m.node) == node.as_ref() && m.status == "running")
+            {
+                return Err(ApiError::conflict(
+                    "Merger execution is no longer running in this Run",
+                ));
             }
             crate::process_control::stop_merger(id)?;
             return Ok(runtime.state.clone());
@@ -1006,7 +262,9 @@ pub(super) fn control_with_request_id(
             if !runtime.state.executions.iter().any(|e| {
                 e.id == id && Some(e.node.as_str()) == target_node && e.status == "running"
             }) {
-                return Err("Node execution is no longer running in this Run".into());
+                return Err(ApiError::conflict(
+                    "Node execution is no longer running in this Run",
+                ));
             }
         }
         if let Some(name) = target_node {
@@ -1015,14 +273,7 @@ pub(super) fn control_with_request_id(
             return Ok(runtime.state.clone());
         }
 
-        // 全局 stop/cancel（未指定 node 时，才打断 Planner 并暂停整个图）
-        if service.planning.load(Ordering::SeqCst) && !active_id.is_empty() {
-            CANCELLED_PLANNING
-                .get_or_init(Default::default)
-                .lock()
-                .map_err(|e| e.to_string())?
-                .insert(active_id.clone(), false);
-        }
+        cancel_planning(service, &active_id, StopScope::Run)?;
         if runtime.state.approved {
             let _ = runtime.pause(true);
         }
@@ -1031,133 +282,97 @@ pub(super) fn control_with_request_id(
         // Do not let Resume dispatch a fresh attempt before the run-wide stop
         // takes its process snapshot. Termination does not wait for workers.
         crate::engine::terminate_run(&active_id);
-        return Ok(runtime.state.clone());
+        Ok(runtime.state.clone())
     }
-    if !matches!(
-        action.as_str(),
-        "pause" | "resume" | "resume_after_intervention"
-    ) && service.planning.load(Ordering::SeqCst)
-    {
-        return Err("Wait for planning to finish".into());
-    }
-    if matches!(action.as_str(), "resolve" | "retry_publication")
-        && service.driving.load(Ordering::SeqCst)
-    {
-        return Err(
-            "Wait for active executions to finish before resolving or retrying publication".into(),
-        );
-    }
-    let approval_lock = if action == "approve" {
-        let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+
+    fn transition(self, service: &Arc<Service>, action: &str) -> ApiResult<Snapshot> {
+        let Self { node, run_id, .. } = self;
+        check_transition(service, action)?;
+        if action == "approve" {
+            return approve_manually(service, run_id.as_deref());
+        }
+        let mut runtime = service.runtime.lock()?;
         if run_id
             .as_deref()
             .is_some_and(|expected| runtime.state.run_id != expected)
         {
-            return Err("Run changed; reload this conversation before controlling it".into());
+            return Err(ApiError::conflict(
+                "Run changed; reload this conversation before controlling it",
+            ));
         }
-        if runtime.state.phase == "awaiting_approval" {
-            let repository = runtime
-                .state
-                .config
-                .as_ref()
-                .ok_or("Missing config")?
-                .repository
-                .clone();
-            crate::workspace::validate_binding(std::path::Path::new(&repository))?;
-            Some((
-                runtime.state.run_id.clone(),
-                source_lock(std::path::Path::new(&repository))?,
-            ))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let _approval_guard = approval_lock
-        .as_ref()
-        .map(|(_, lock)| lock.lock().map_err(|e| e.to_string()))
-        .transpose()?;
-    let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
-    if run_id
-        .as_deref()
-        .is_some_and(|expected| runtime.state.run_id != expected)
-        || approval_lock
-            .as_ref()
-            .is_some_and(|(expected, _)| runtime.state.run_id != *expected)
-    {
-        return Err("Run changed; reload this conversation before controlling it".into());
-    }
-    if !matches!(
-        action.as_str(),
-        "pause" | "resume" | "resume_after_intervention"
-    ) && service.planning.load(Ordering::SeqCst)
-    {
-        return Err("Wait for planning to finish".into());
-    }
-    if matches!(action.as_str(), "resolve" | "retry_publication")
-        && service.driving.load(Ordering::SeqCst)
-    {
-        return Err(
-            "Wait for active executions to finish before resolving or retrying publication".into(),
-        );
-    }
-    match action.as_str() {
-        "retry_publication" => runtime.retry_publication()?,
-        "approve" => {
-            let _activity =
-                ActivityGuard::begin(&runtime.state.run_id, "approve", "source_capture", "");
-            runtime.approve()?;
-        }
-        "pause" => {
-            runtime.pause(true)?;
-            // UI Pause interrupts current nodes, not the Planner or other Runs.
-            stop_node_executions(&mut runtime, None)?;
-        }
-        "resume" => runtime.pause(false)?,
-        "resume_node" => runtime.resume_node(
-            node.as_deref()
-                .filter(|name| !name.trim().is_empty())
-                .ok_or("Select a node to continue")?,
-        )?,
-        "resume_after_intervention" => runtime.resume_after_intervention()?,
-        "reject" => {
-            if runtime.state.phase != "awaiting_approval" {
-                return Err("Only an unapproved plan can be rejected".into());
+        check_transition(service, action)?;
+        match action {
+            "retry_publication" => runtime.retry_publication()?,
+            "pause" => {
+                runtime.pause(true)?;
+                // UI Pause interrupts current nodes, not the Planner or other Runs.
+                stop_node_executions(&mut runtime, None)?;
             }
-            runtime.emit(EventKind::Rejected)?;
+            "resume" => runtime.pause(false)?,
+            "resume_node" => runtime.resume_node(
+                node.as_deref()
+                    .filter(|name| !name.trim().is_empty())
+                    .ok_or("Select a node to continue")?,
+            )?,
+            "resume_after_intervention" => runtime.resume_after_intervention()?,
+            "reject" => {
+                if runtime.state.phase != "awaiting_approval" {
+                    return Err("Only an unapproved plan can be rejected".into());
+                }
+                runtime.emit(EventKind::Rejected)?;
+            }
+            "resolve" => runtime.resolved(node.as_deref().unwrap_or_default())?,
+            _ => return Err("Unknown action".into()),
         }
-        "resolve" => runtime.resolved(node.as_deref().unwrap_or_default())?,
-        _ => return Err("Unknown action".into()),
+        let snapshot = runtime.state.clone();
+        drop(runtime);
+        if matches!(
+            action,
+            "resume"
+                | "resume_node"
+                | "resume_after_intervention"
+                | "resolve"
+                | "retry_publication"
+        ) {
+            drive(service.clone());
+        }
+        Ok(snapshot)
     }
-    let snapshot = runtime.state.clone();
-    drop(runtime);
-    if matches!(
-        action.as_str(),
-        "approve"
-            | "resume"
-            | "resume_node"
-            | "resume_after_intervention"
-            | "resolve"
-            | "retry_publication"
-    ) {
-        drive(service.clone());
+}
+
+fn check_transition(service: &Service, action: &str) -> ApiResult<()> {
+    if !matches!(action, "pause" | "resume" | "resume_after_intervention")
+        && service.planning.load(Ordering::SeqCst)
+    {
+        return Err(ApiError::conflict("Wait for planning to finish"));
     }
-    Ok(snapshot)
+    if matches!(action, "resolve" | "retry_publication") && service.driving.load(Ordering::SeqCst) {
+        return Err(ApiError::conflict(
+            "Wait for active executions to finish before resolving or retrying publication",
+        ));
+    }
+    Ok(())
 }
 
 /// Reserve cancellation before exposing MergerStarted. The guard moves into
 /// the worker, so Stop also covers delivery, thread creation and model launch.
 pub(super) fn reserve_merger_continuation(
-    runtime: &mut Runtime, execution: &Execution,
+    runtime: &mut Runtime,
+    execution: &Execution,
 ) -> Result<(String, crate::process_control::OperationControl), String> {
     let owner = format!("{}:merger:{}", runtime.state.run_id, execution.id);
-    let reservation = crate::process_control::OperationControl::reserve_merger(&owner, &execution.id)?;
-    runtime.emit(EventKind::MergerStarted { execution: execution.clone() })?;
+    let reservation =
+        crate::process_control::OperationControl::reserve_merger(&owner, &execution.id)?;
+    runtime.emit(EventKind::MergerStarted {
+        execution: execution.clone(),
+    })?;
     Ok((owner, reservation))
 }
 
-pub(super) fn stop_node_executions(runtime: &mut Runtime, node: Option<&str>) -> Result<(), String> {
+pub(super) fn stop_node_executions(
+    runtime: &mut Runtime,
+    node: Option<&str>,
+) -> Result<(), String> {
     for (node, execution_id) in runtime.request_execution_stop(node)? {
         crate::process_control::stop_owner(&crate::process_control::execution_owner(
             &runtime.state.run_id,
@@ -1175,13 +390,17 @@ pub(super) fn edit_planner(
     selected_version: Option<usize>,
     message_timestamp: Option<u64>,
     service: &Arc<Service>,
-) -> Result<Snapshot, String> {
+) -> ApiResult<Snapshot> {
     if service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current Planner turn to finish before editing history".into());
+        return Err(ApiError::conflict(
+            "Wait for the current Planner turn to finish before editing history",
+        ));
     }
-    let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current Planner turn to finish before editing history".into());
+        return Err(ApiError::conflict(
+            "Wait for the current Planner turn to finish before editing history",
+        ));
     }
     let state = &runtime.state;
     if state.run_id != run_id || state.plan_type.as_deref() != Some("graph") {
@@ -1191,7 +410,9 @@ pub(super) fn edit_planner(
         state.phase.as_str(),
         "publishing" | "merging" | "publication_failed"
     ) {
-        return Err("Wait for publication before editing the Planner".into());
+        return Err(ApiError::conflict(
+            "Wait for publication before editing the Planner",
+        ));
     }
     if instruction.trim().is_empty() || old_text.trim().is_empty() {
         return Err("Enter a Planner message".into());
@@ -1228,7 +449,7 @@ pub(super) fn edit_planner(
             .map(|entry| entry.path()),
         // An attempt that never launched Pi has no conversation to branch.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(ApiError::internal(error)),
     };
     let branch = match session_file {
         Some(file) => {
@@ -1278,13 +499,13 @@ pub(super) fn edit_planner(
         from_message_timestamp: branch.as_ref().and_then(|branch| branch.selected_timestamp),
         from_occurrence: branch.as_ref().map(|branch| branch.selected_occurrence),
     }) {
-        return Err(match branch {
+        return Err(ApiError::internal(match branch {
             Some(branch) => match branch.rollback() {
                 Ok(()) => error,
                 Err(rollback) => format!("{error}; {rollback}"),
             },
             None => error,
-        });
+        }));
     }
     Ok(runtime.state.clone())
 }
@@ -1300,16 +521,16 @@ pub(super) fn edit_node(
     selected_version: Option<usize>,
     user_turn_offset: Option<usize>,
     service: &Arc<Service>,
-) -> Result<Snapshot, String> {
+) -> ApiResult<Snapshot> {
     if service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for planning to finish".into());
+        return Err(ApiError::conflict("Wait for planning to finish"));
     }
-    let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for planning to finish".into());
+        return Err(ApiError::conflict("Wait for planning to finish"));
     }
     if runtime.state.run_id != run_id {
-        return Err("Run changed while editing a message".into());
+        return Err(ApiError::conflict("Run changed while editing a message"));
     }
     runtime.edit_node_message_at(
         &node,
@@ -1446,9 +667,8 @@ mod tests {
         let lock = source_lock(&repo).unwrap();
         let guard = lock.lock().unwrap();
         let svc = service.clone();
-        let worker = thread::spawn(move || {
-            control("approve".into(), None, None, None, None, None, &svc)
-        });
+        let worker =
+            thread::spawn(move || control("approve".into(), None, None, None, None, None, &svc));
         thread::sleep(std::time::Duration::from_millis(40));
         service.runtime.lock().unwrap().load_run(&run_b).unwrap();
         drop(guard);

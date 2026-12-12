@@ -1,4 +1,4 @@
-use super::{argument, open_file_context, open_file_roots, OpenFileContext, Service};
+use super::{argument, open_file_context, open_file_roots, ApiError, ApiResult, OpenFileContext, Service};
 use crate::{
     file_changes::file_diff::{
         commit_file_diff, compute_git_file_diff, compute_head_file_diff, has_working_tree_git,
@@ -736,7 +736,7 @@ fn resolve_file_diff(
 pub(super) fn get_file_diff(
     body: &serde_json::Value,
     service: &Arc<Service>,
-) -> Result<serde_json::Value, String> {
+) -> ApiResult<serde_json::Value> {
     let requested_run_id = body
         .get("runId")
         .and_then(serde_json::Value::as_str)
@@ -777,8 +777,12 @@ pub(super) fn get_file_diff(
         .unwrap_or_default();
 
     let context = {
-        let (active_context, root) = {
-            let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        let (active_context, root) = if let Some(root) =
+            super::run_queries::historical_root(service, &requested_run_id)?
+        {
+            (None, root)
+        } else {
+            let runtime = service.runtime.lock()?;
             if requested_run_id.is_empty() || runtime.state.run_id == requested_run_id {
                 (
                     Some(build_diff_context(&runtime.state, runtime.root.clone())),
@@ -791,8 +795,8 @@ pub(super) fn get_file_diff(
         match active_context {
             Some(context) => context,
             None => {
-                let store = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
-                let state = store.load(&requested_run_id)?;
+                let store = crate::store::Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+                let state = super::run_queries::projection(service, &store, &requested_run_id)?;
                 build_diff_context(&state, root)
             }
         }
@@ -819,7 +823,7 @@ pub(super) fn get_file_diff(
         lines: parsed.lines,
     };
 
-    serde_json::to_value(result).map_err(|error| error.to_string())
+    serde_json::to_value(result).map_err(ApiError::internal)
 }
 
 #[cfg(test)]

@@ -20,41 +20,27 @@ pub(super) struct ExecutionOutputRead {
 pub(super) fn capture_execution_output(
     body: &serde_json::Value,
     service: &Arc<Service>,
-) -> Result<ExecutionOutputRead, String> {
+) -> ApiResult<ExecutionOutputRead> {
     let run_id: String = argument(body, "runId")?;
     let execution_id: String = argument(body, "executionId")?;
-    match service.runtime.try_lock() {
-        Ok(runtime) => {
-            if runtime.state.run_id == run_id {
-                return execution_output_read_from_state(
-                    runtime.root.clone(),
-                    run_id,
-                    execution_id,
-                    &runtime.state,
-                );
-            }
-            // `api_service` may route a non-blocking transcript read to
-            // `primary` when `primary.runtime` was momentarily contended by an
-            // unrelated Run; if the lock became free before dispatch, fall back
-            // to the durable SQLite reader instead of failing with a mismatch.
-            let root = runtime.root.clone();
-            drop(runtime);
-            let store = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
-            let state = store.load(&run_id)?;
-            execution_output_read_from_state(root, run_id, execution_id, &state)
+    let root = match service.runtime.try_lock() {
+        Ok(runtime) if runtime.state.run_id == run_id => {
+            return execution_output_read_from_state(
+                runtime.root.clone(),
+                run_id,
+                execution_id,
+                &runtime.state,
+            );
         }
-        Err(std::sync::TryLockError::WouldBlock) => {
-            // Transcript pages are immutable/read-only SQLite reads. A worker
-            // may hold the projection mutex while preparing or committing an
-            // event; replay the small metadata projection from the read
-            // connection instead of making the browser wait for that worker.
-            let root = service_data_root(service)?;
-            let store = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
-            let state = store.load(&run_id)?;
-            execution_output_read_from_state(root, run_id, execution_id, &state)
-        }
-        Err(error) => Err(error.to_string()),
-    }
+        Ok(runtime) => runtime.root.clone(),
+        Err(std::sync::TryLockError::WouldBlock) => service_data_root(service)?,
+        Err(error) => return Err(ApiError::internal(error)),
+    };
+    // Cold history and contended writers can both authorize the page from
+    // durable state without holding the projection mutex during SQLite I/O.
+    let store = crate::store::Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+    let state = run_queries::projection(service, &store, &run_id)?;
+    execution_output_read_from_state(root, run_id, execution_id, &state)
 }
 
 fn execution_output_read_from_state(
@@ -62,16 +48,16 @@ fn execution_output_read_from_state(
     run_id: String,
     execution_id: String,
     state: &Snapshot,
-) -> Result<ExecutionOutputRead, String> {
+) -> ApiResult<ExecutionOutputRead> {
     if state.run_id != run_id {
-        return Err("Run does not match service".into());
+        return Err(ApiError::conflict("Run does not match service"));
     }
     let execution = state
         .executions
         .iter()
         .chain(&state.mergers)
         .find(|execution| execution.id == execution_id)
-        .ok_or("Execution not found in run")?;
+        .ok_or_else(|| ApiError::missing("Execution not found in run"))?;
     Ok(ExecutionOutputRead {
         root,
         run_id,
@@ -93,9 +79,9 @@ fn execution_output_read_from_state(
 pub(super) fn get_execution_output(
     body: &serde_json::Value,
     service: &Arc<Service>,
-) -> Result<serde_json::Value, String> {
+) -> ApiResult<serde_json::Value> {
     let read = capture_execution_output(body, service)?;
-    read_execution_output(body, service, read)
+    read_execution_output(body, service, read).map_err(Into::into)
 }
 
 const MAX_HYDRATE_RANGES: usize = 64;

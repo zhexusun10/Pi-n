@@ -18,6 +18,7 @@ import {
 } from "../../services/originalImagePreview";
 import { notifyTranscriptContentGrowth, notifyTranscriptFinalOutput, transcriptScrollParent } from "../../services/transcriptScroll";
 import { copyTextToClipboard } from "../../services/externalLink";
+import { ambientHookSummaryEnd } from "../../services/ambientHookMessage";
 import { createUuid } from "../../lib/uuid";
 import {
   MAX_COMPOSER_ATTACHMENTS,
@@ -194,7 +195,11 @@ export function EditableUserBubble({
   const previewingEdit = editing && submitting;
   const showEditor = editing && !submitting;
   const readText = previewingEdit ? draft.trim() || t("请查看附图。") : cleanText;
-  const previewEnd = useMemo(() => computeUserBubblePreviewEnd(readText), [readText]);
+  const { previewEnd, hookSummaryEnd } = useMemo(() => {
+    const limit = computeUserBubblePreviewEnd(readText);
+    const hookSummaryEnd = ambientHookSummaryEnd(readText);
+    return { previewEnd: Math.min(hookSummaryEnd ?? limit, limit), hookSummaryEnd };
+  }, [readText]);
   const isCollapsible = previewEnd < readText.length;
 
   useEffect(() => {
@@ -205,7 +210,8 @@ export function EditableUserBubble({
     ? readText.length
     : (visibleChars ?? previewEnd);
   const isTruncated = effectiveLimit < readText.length;
-  const displayedText = isTruncated ? `${readText.slice(0, effectiveLimit)}…` : readText;
+  const showingHookSummary = isTruncated && hookSummaryEnd === effectiveLimit;
+  const displayedText = isTruncated ? readText.slice(0, effectiveLimit) + (showingHookSummary ? "" : "…") : readText;
 
   const staticPreviewImages = useMemo<PreviewImageItem[]>(() =>
     allImages.map((img, idx) => ({
@@ -736,7 +742,7 @@ export function EditableUserBubble({
                           }}
                         >
                           <ChevronDown size={13} aria-hidden="true" />
-                          {cleanText.length <= USER_BUBBLE_FULL_EXPAND_LIMIT
+                          {showingHookSummary ? t("查看完整提示词") : cleanText.length <= USER_BUBBLE_FULL_EXPAND_LIMIT
                             ? t("展开全部（共 {0} 字符）", cleanText.length.toLocaleString())
                             : t("继续展开（已显示 {0} / {1} 字符）", effectiveLimit.toLocaleString(), cleanText.length.toLocaleString())}
                         </button>

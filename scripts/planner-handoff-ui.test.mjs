@@ -548,6 +548,63 @@ test("a steer whose durable window starts at that turn stays visible after the r
   } finally { onPlanStream = undefined; await context.close(); }
 });
 
+for (const status of ["queued", "failed"]) test(`a ${status} Planner steer acknowledged after navigation updates only its own draft`, async () => {
+  const config = { repository: "/mock/detach", model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3 };
+  const runId = "detached", planningId = "plan";
+  const empty = { runId: "", config: null, phase: "draft", graph: { originalGoal: "", nodes: [], edges: [] },
+    nodes: {}, plan: null, executions: [], events: [], approved: false, paused: false, base: "", feedbackCounts: {} };
+  const snapshot = { ...empty, runId, config, phase: "planning", planType: "graph", planningId,
+    graph: { ...empty.graph, originalGoal: "Existing Compile" },
+    planning: { planningId, runId, repository: config.repository, status: "running", roles: {}, createdAt: 1, planType: "graph" },
+    events: [{ type: "created", sequence: 1, timestamp: 1, planning_id: planningId }] };
+  const gate = Promise.withResolvers();
+  const { context, page, errors } = await newPage(async route => {
+    const command = new URL(route.request().url()).pathname.slice(5), body = route.request().postDataJSON();
+    if (command === "control") {
+      assert.equal(body.action, "steer_planner");
+      await gate.promise;
+      snapshot.events.push(
+        { type: "planner_steer_submitted", sequence: 2, timestamp: 2, planning_id: planningId, request_id: body.requestId, instruction: body.instruction },
+        { type: "planner_steer_status", sequence: 3, timestamp: 3, planning_id: planningId, request_id: body.requestId, status });
+    }
+    const results = {
+      bootstrap: { config, snapshot: empty, runs: [runId], conversations: fixtureSummaries([snapshot]), dataPath: "/mock" },
+      snapshot, history: snapshot, control: snapshot, snapshot_if_changed: { version: "fixed", snapshot: null },
+      get_planning_output: { planningId, role: "planner", content: "", startOffset: 0, nextOffset: 0, totalBytes: 0, complete: true, running: true },
+      get_file_changes: fixtureFileChanges(body), repository_status: { repository: config.repository, valid: true },
+      list_plannings: [], provider_auth: { providers: [], models: [], warning: null },
+    };
+    await route.fulfill({ json: { result: results[command] ?? {} } });
+  });
+  try {
+    await page.goto(origin);
+    const card = page.locator('[data-run-id="detached"]');
+    const input = page.locator(".pane-bottom-chat textarea");
+    await card.click();
+    const instruction = "Sent before leaving";
+    await input.fill(instruction);
+    const sent = page.waitForRequest(req => req.url().endsWith("/api/control"));
+    await input.press("Enter");
+    await sent;
+    await page.getByRole("button", { name: "New conversation", exact: true }).click();
+    await page.locator(".landing-screen textarea").fill("Keep this draft");
+    // Return before the response, so a different composer instance owns the same draft.
+    await card.click();
+    await expect(input).toHaveValue(instruction);
+    const reply = page.waitForResponse(res => res.url().endsWith("/api/control"));
+    gate.resolve();
+    await (await reply).finished();
+    const expected = status === "queued" ? "" : instruction;
+    await expect(input).toHaveValue(expected);
+    await page.reload();
+    await expect(page.locator(".landing-screen textarea")).toHaveValue("Keep this draft");
+    await card.click();
+    await expect(input).toHaveValue(expected);
+    if (status === "queued") await expect(page.locator(".chat-bubble-user", { hasText: instruction })).toHaveCount(1);
+    assert.deepEqual(errors, []);
+  } finally { gate.resolve(); await context.close(); }
+});
+
 test("Planner shows generated tools immediately and moves a queued steer only when Pi consumes it", { timeout: 45_000 }, async () => {
   const config = { repository: "/mock/steer-live", model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3, autoApprove: true };
   const initial = { runId: "steer-live-run", config, planType: "graph", phase: "awaiting_approval", approved: false, planningId: "old-plan",

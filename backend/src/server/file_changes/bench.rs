@@ -31,7 +31,7 @@ fn read_changes(body: &serde_json::Value, service: &Arc<Service>) -> serde_json:
         match get_file_changes(body, service) {
             Ok(value) => return value,
             Err(error) => {
-                assert_eq!(error, "File-change cache is busy; retry the read");
+                assert_eq!(error.message, "File-change cache is busy; retry the read");
                 assert!(Instant::now() < deadline, "file-change cache stayed busy");
                 std::thread::sleep(Duration::from_millis(1));
             }

@@ -634,6 +634,7 @@ fn prepare_user_branch(
                 && (normalized.starts_with("Current graph node status:\n")
                     || normalized.starts_with("User query:\n")
                     || normalized.starts_with("You are now at ")
+                    || normalized.starts_with(crate::planner_protocol::PLANNER_REWORK_NOTE)
                     || normalized.starts_with(
                         "Modifying a completed node's task re-runs that node in a fresh session",
                     ))
@@ -1309,6 +1310,21 @@ mod tests {
                 .unwrap();
         assert_eq!(marker["parentId"], Value::Null);
         branch.rollback().unwrap();
+    }
+
+    #[test]
+    fn planner_rework_notes_do_not_break_history_edits() {
+        for note in [crate::planner_protocol::PLANNER_REWORK_NOTE, "Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents."] {
+            let dir = tempfile::tempdir().unwrap();
+            let id = Uuid::new_v4().to_string();
+            let path = dir.path().join(format!("test_{id}.jsonl"));
+            fs::write(&path, [
+                json!({"type":"session", "id":id, "cwd":dir.path()}),
+                json!({"type":"message", "id":"turn", "parentId":null,
+                    "message":{"role":"user", "content":format!("{note}\n\nrevise"), "timestamp":1}}),
+            ].iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
+            branch_before_planner_user(dir.path(), &id, dir.path(), "revise", None).unwrap().rollback().unwrap();
+        }
     }
 
     #[test]

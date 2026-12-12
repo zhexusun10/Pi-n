@@ -149,6 +149,7 @@ pub(super) fn reclaim_agent_preserving_services(
     run_id: &str,
 ) {
     channels.parked.store(true, Ordering::Release);
+    drop(channels.receiver); // Release any pipe reader blocked on the byte budget.
     drop(channels.rpc_sender.take());
     let wait_deadline = Instant::now() + Duration::from_secs(2);
     let exited = loop {
@@ -261,7 +262,7 @@ pub(crate) fn park_test_shell(run_id: &str, session_id: &str) -> process_control
     let (child, tree) = process_control::with_owner(run_id, || {
         process_control::spawn_tracked(&mut command, Some(session_id)).unwrap()
     });
-    let (_line_tx, receiver) = mpsc::channel::<(bool, String)>();
+    let (_line_tx, receiver) = super::host::pipe();
     let (_input_tx, input_receiver) = mpsc::channel::<Result<(), std::io::Error>>();
     let (rpc_tx, _rpc_rx) = mpsc::channel::<String>();
     let channels = SessionChannels {
@@ -699,6 +700,12 @@ pub(super) fn claim_matching_serial(request: &PiRequest<'_>) -> Option<ParkedSer
     let key = serial_linger_key(request)?;
     let mut host = lingering_pool().claim(&key)?;
     let expected_generation = current_resource_generation();
+    // The interrupted-input hook is installed at process creation, not per prompt.
+    if super::host::requires_fresh_binding(request) {
+        let run_id = host.run_id.clone();
+        host.evict_preserving_services(&run_id);
+        return None;
+    }
     if host.resource_generation != expected_generation {
         eprintln!(
             "[Pi^n] Parked Serial resource generation stale ({} != {}); rotating agent while preserving background services",

@@ -2,13 +2,13 @@ use super::*;
 
 // Other tests deliberately hold the process-wide display cache. Like the UI,
 // retry only its explicit contention response, not validation or routing errors.
-fn read_changes(mut query: impl FnMut() -> Result<serde_json::Value, String>) -> serde_json::Value {
+fn read_changes(mut query: impl FnMut() -> ApiResult<serde_json::Value>) -> serde_json::Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         match query() {
             Ok(value) => return value,
             Err(error) => {
-                assert_eq!(error, "File-change cache is busy; retry the read");
+                assert_eq!(error.message, "File-change cache is busy; retry the read");
                 assert!(
                     std::time::Instant::now() < deadline,
                     "file-change cache stayed busy"
@@ -590,13 +590,13 @@ fn open_workspace_file_rejects_missing_files_and_unknown_executions_without_laun
         &service,
     )
     .unwrap_err();
-    assert!(missing.contains("文件已不在"));
+    assert!(missing.message.contains("文件已不在"));
     let unknown = open_workspace_file(
         &serde_json::json!({ "runId": run, "path": "missing.rs", "executionIds": ["unknown"] }),
         &service,
     )
     .unwrap_err();
-    assert!(unknown.contains("找不到所选执行"));
+    assert!(unknown.message.contains("找不到所选执行"));
     assert!(open_workspace_file(
         &serde_json::json!({ "runId": run, "path": "missing.rs", "executionId": "a", "executionIds": ["a"] }),
         &service,

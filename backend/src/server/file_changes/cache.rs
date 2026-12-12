@@ -1,3 +1,4 @@
+use crate::api_contract::ApiResult;
 use crate::{
     file_changes::{
         rank_summary_files, refresh_live_content_versions, FileChangeItem, FileChangeSummary,
@@ -100,8 +101,8 @@ fn slot(scope: &Scope) -> Slot {
 pub(super) fn get_or_build(
     scope: &Scope,
     version: impl FnOnce() -> Version,
-    build: impl FnOnce(&Version) -> Result<Projection, String>,
-) -> Result<Arc<Projection>, String> {
+    build: impl FnOnce(&Version) -> ApiResult<Projection>,
+) -> ApiResult<Arc<Projection>> {
     get_or_build_at(scope, Instant::now, version, build)
 }
 
@@ -109,10 +110,10 @@ fn get_or_build_at(
     scope: &Scope,
     now: impl Fn() -> Instant,
     version: impl FnOnce() -> Version,
-    build: impl FnOnce(&Version) -> Result<Projection, String>,
-) -> Result<Arc<Projection>, String> {
+    build: impl FnOnce(&Version) -> ApiResult<Projection>,
+) -> ApiResult<Arc<Projection>> {
     let slot = slot(scope);
-    let mut saved = slot.lock().map_err(|e| e.to_string())?;
+    let mut saved = slot.lock()?;
     let version = version();
     if let Some(entry) = saved.as_ref().filter(|entry| {
         entry.version == version && now().saturating_duration_since(entry.projected_at) < FRESH_FOR

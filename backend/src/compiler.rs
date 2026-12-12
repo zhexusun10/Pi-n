@@ -204,9 +204,9 @@ fn is_portable_node_id(name: &str) -> bool {
         && !is_windows_reserved_name(name)
 }
 
-/// Runtime-state constraint surfaced at the Planner tool boundary: once a
-/// run has published, a node whose result was delivered may be reworked (a
-/// task change invalidates and re-runs it) but never removed. Graph structure
+/// Runtime-state constraint surfaced at the Planner tool boundary: nodes
+/// being published or already delivered may be reworked (a task change
+/// invalidates and re-runs them) but not removed. Graph structure
 /// alone cannot express this, so the caller supplies the run's unremovable
 /// node IDs and a missing one is reported as an actionable diagnostic
 /// instead of failing the whole commit inside Runtime.
@@ -217,7 +217,7 @@ pub fn unremovable_node_diagnostics(graph: &Graph, unremovable: &[String]) -> Ve
         .map(|name| Diagnostic {
             code: "E210".into(),
             message: format!(
-                "Cannot remove node '{name}': its workspace state is already published in this run.",
+                "Cannot remove node '{name}': its workspace state is being published or is already published in this run.",
             ),
             dependency_path: None,
         })

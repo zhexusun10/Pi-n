@@ -1,7 +1,7 @@
 //! Replay ordered run events into the authoritative snapshot.
 
 use super::{
-    append_live_output, feedback_key, is_credential_error, is_interrupted_error, is_transport_error,
+    append_live_output, feedback_key, FailureKind,
     BatchHandoff, Event, EventKind, NodeState, PendingNodeMessage, Publication, ResultExecution,
     Snapshot,
 };
@@ -41,6 +41,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
         }
         EventKind::PlannerReworkNoteInjected
         | EventKind::PlannerSteerSubmitted { .. }
+        | EventKind::NodeSteerStatus { .. }
         | EventKind::PlannerSteerStatus { .. } => {}
         EventKind::PlannerWorkspaceRedirected { .. } => {}
         EventKind::PlannerWorkspaceSnapshotted {
@@ -361,11 +362,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                     && continuation_nodes.contains(name)
                     && (*resume_failed
                         || node.model_config.is_some()
-                        || node.error.as_deref().is_some_and(|error| {
-                            is_interrupted_error(error)
-                                || is_credential_error(error)
-                                || is_transport_error(error)
-                        }));
+                        || node.failure().is_some_and(FailureKind::resumable));
                 // A failed multi-source repair has a queued user continuation
                 // that duplicates the node instruction. Claim it so the retry
                 // keeps the feedback batch input and cannot re-batch the text.
@@ -394,6 +391,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                 }
                 .into();
                 node.error = None;
+                node.failure_kind = None;
                 node.baseline_head = None;
                 node.continuation = continuation;
                 node.source_direct_recovery = continuation && source_direct_nodes.contains(name);
@@ -426,10 +424,13 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             if source_direct && state.isolated_workspaces == Some(false) {
                 state.phase = "followup".into();
             }
-            // Live work owns the displayed topology; provisional draft edits
-            // must never pass for a running graph.
-            state.preview_graph = None;
+            // Refilling a private batch does not end the active Planner draft.
+            // The committed graph remains authoritative for dispatch.
+            if state.planning.as_ref().and_then(|turn| turn.status.as_deref()) != Some("running") {
+                state.preview_graph = None;
+            }
             node.edit_execution_id = None;
+            node.failure_kind = None;
             node.continuation = false;
             if let Some(continuation) = &mut node.feedback_continuation {
                 continuation.dispatched = true;
@@ -765,7 +766,8 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             if !superseded {
                 let node = state.nodes.get_mut(node).unwrap();
                 node.status = "failed".into();
-                node.error = Some(error.clone());
+                node.failure_kind = Some(error.kind());
+                node.error = Some(error.as_str().into());
                 node.baseline_head = None;
             }
             if let Some(execution) = state
@@ -787,6 +789,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
         EventKind::Blocked { node, error } => {
             let node = state.nodes.get_mut(node).unwrap();
             node.status = "blocked".into();
+            if node.error.as_ref() != Some(error) { node.failure_kind = None; }
             node.error = Some(error.clone());
         }
         EventKind::WorkspaceResolved {

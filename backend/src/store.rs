@@ -1,3 +1,4 @@
+use crate::committed::{publish, CommittedEvent};
 use crate::model::{now, Event, EventKind, Snapshot};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
@@ -11,6 +12,7 @@ mod append;
 mod cleanup;
 mod conversations;
 mod logs;
+pub(crate) mod outbox;
 #[cfg(test)]
 pub(crate) use conversations::forget_catalog;
 pub use conversations::{conversation_summaries, ConversationCatalog, ConversationSummary};
@@ -82,6 +84,7 @@ fn event_kind_name(kind: &EventKind) -> &'static str {
         EventKind::Prepared { .. } => "prepared",
         EventKind::NodeInputBound { .. } => "node_input_bound",
         EventKind::Steered { .. } => "steered",
+        EventKind::NodeSteerStatus { .. } => "node_steer_status",
         EventKind::SteersWithdrawn { .. } => "steers_withdrawn",
         EventKind::QueueWithdrawalRecorded { .. } => "queue_withdrawal_recorded",
         EventKind::NodeMessaged { .. } => "node_messaged",
@@ -119,6 +122,7 @@ fn event_execution_id(kind: &EventKind) -> Option<&str> {
         | EventKind::ExecutionResultRecorded { execution_id, .. }
         | EventKind::PlannerWorkspaceSnapshotted { execution_id, .. }
         | EventKind::Steered { execution_id, .. }
+        | EventKind::NodeSteerStatus { execution_id, .. }
         | EventKind::SteersWithdrawn { execution_id, .. }
         | EventKind::Output { execution_id, .. }
         | EventKind::Finished { execution_id, .. }
@@ -227,10 +231,12 @@ pub(crate) struct RunMetadataRow {
 
 pub struct Store {
     connection: Connection,
+    pub(crate) producer: Option<Box<dyn outbox::Producer>>,
     // Output batches count toward projection checkpoint cadence without ever
     // creating rows in the business event log.
     appended_since_checkpoint: Cell<usize>,
     execution_offsets: RefCell<HashMap<String, usize>>,
+    metric_streams: RefCell<HashMap<String, crate::model::MetricStream>>,
 }
 
 impl Store {
@@ -255,6 +261,11 @@ impl Store {
             CREATE INDEX IF NOT EXISTS idx_exec_logs_run ON execution_logs(run_id);
             CREATE TABLE IF NOT EXISTS events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL, planning_id TEXT, nested_planning_id TEXT, kind TEXT NOT NULL, execution_id TEXT);
             CREATE INDEX IF NOT EXISTS events_run ON events(run_id, sequence);
+            CREATE TABLE IF NOT EXISTS event_outbox (
+                run_id TEXT NOT NULL, topic TEXT NOT NULL, sequence INTEGER NOT NULL,
+                payload TEXT NOT NULL, seal TEXT, PRIMARY KEY(run_id,topic,sequence)
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS outbox_topic ON event_outbox(topic,sequence);
             CREATE TABLE IF NOT EXISTS checkpoints (run_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS run_metadata (run_id TEXT PRIMARY KEY, last_sequence INTEGER NOT NULL, repository TEXT NOT NULL, plan_type TEXT, phase TEXT NOT NULL, undelivered_result INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS workspace_selection (id INTEGER PRIMARY KEY CHECK(id=1), run_id TEXT);
@@ -275,8 +286,10 @@ impl Store {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             connection,
+            producer: None,
             appended_since_checkpoint: Cell::new(0),
             execution_offsets: RefCell::new(HashMap::new()),
+            metric_streams: Default::default(),
         })
     }
 
@@ -295,8 +308,10 @@ impl Store {
         validate_database(&connection)?;
         Ok(Self {
             connection,
+            producer: None,
             appended_since_checkpoint: Cell::new(0),
             execution_offsets: RefCell::new(HashMap::new()),
+            metric_streams: Default::default(),
         })
     }
 
@@ -784,16 +799,22 @@ impl Store {
     }
 
     /// Indexed history stamp used to authorize and version read-side caches.
-    pub(crate) fn run_event_revision(&self, run_id: &str) -> Result<i64, String> {
+    pub(crate) fn run_event_revision(&self, run_id: &str) -> Result<Option<i64>, String> {
         self.connection.query_row(
-            "SELECT sequence FROM events WHERE run_id=?1 ORDER BY sequence DESC LIMIT 1",
+            "SELECT sequence FROM events WHERE run_id=?1
+             AND NOT EXISTS (SELECT 1 FROM deleted_runs WHERE run_id=?1)
+             ORDER BY sequence DESC LIMIT 1",
             [run_id],
             |row| row.get(0),
-        ).optional().map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("Run does not exist: {run_id}"))
+        ).optional().map_err(|error| error.to_string())
     }
 
     pub fn load(&self, run_id: &str) -> Result<Snapshot, String> {
+        self.load_optional(run_id)?.ok_or_else(|| "Run not found".to_owned())
+    }
+
+    /// Distinguish absence on the same WAL snapshot from a failed read.
+    pub(crate) fn load_optional(&self, run_id: &str) -> Result<Option<Snapshot>, String> {
         let (mut state, log_totals) = {
             // Keep `contains_run`, checkpoint lookup, event replay, and log
             // totals on one WAL read snapshot so concurrent writers or deletes
@@ -802,8 +823,8 @@ impl Store {
                 .connection
                 .unchecked_transaction()
                 .map_err(|error| error.to_string())?;
-            if !self.contains_run(run_id)? {
-                return Err(format!("Run does not exist: {run_id}"));
+            if !self.contains_run(run_id)? || self.run_was_deleted(run_id)? {
+                return Ok(None);
             }
             let (sequence, mut state) = self.load_valid_checkpoint(run_id).unwrap_or_else(|| {
                 (
@@ -860,7 +881,7 @@ impl Store {
             execution.output = String::new();
         }
         state.run_metrics = Some(state.compute_run_metrics());
-        Ok(state)
+        Ok(Some(state))
     }
 
     pub fn delete_run(&self, run_id: &str) -> Result<(), String> {
@@ -935,6 +956,8 @@ impl Store {
                     .map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM run_metadata WHERE run_id=?1", [run_id])
                     .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM event_outbox WHERE run_id=?1", [run_id])
+                    .map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM events WHERE run_id=?1", [run_id])
                     .map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM execution_logs WHERE run_id=?1", [run_id])
@@ -944,9 +967,10 @@ impl Store {
             tx.commit().map_err(|e| e.to_string())?;
         }
         for run_id in deleted {
-            crate::file_changes::invalidate_run(run_id);
+            publish(CommittedEvent::Deleted(run_id));
         }
         self.execution_offsets.borrow_mut().clear();
+        self.metric_streams.borrow_mut().clear();
         if reclaim_pages {
             self.reclaim_deleted_pages();
         }
@@ -1006,6 +1030,8 @@ impl Store {
                 .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM run_metadata", [])
                 .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM event_outbox", [])
+                .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM events", [])
                 .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM execution_logs", [])
@@ -1014,9 +1040,10 @@ impl Store {
             cleared
         };
         for run_id in cleared {
-            crate::file_changes::invalidate_run(&run_id);
+            publish(CommittedEvent::Deleted(&run_id));
         }
         self.execution_offsets.borrow_mut().clear();
+        self.metric_streams.borrow_mut().clear();
         if reclaim_pages {
             self.reclaim_deleted_pages();
         }

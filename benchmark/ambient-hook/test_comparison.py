@@ -79,6 +79,36 @@ class Paired(unittest.TestCase):
             self.assertEqual(meta['harness'],other['harness'])
             self.assertEqual(meta['candidates']['A2'],other['candidates']['A2'])
 
+    def test_code_first_trials_keep_the_comparison_separate_from_development_checks(self):
+        texts={'A2':'checked','P':'program','P2':'practical','S':'shipping','S2':'explicit'}
+        initial=('fixed','route','threshold','compose','journal','watch')
+        builds={}
+        for phase,arms,cells in [('program',('A2','P'),initial),('practical',('P2',),initial),
+                                ('shipping',('S',),('watch','threshold','route','compose')),
+                                ('explicit',('S2',),('watch','threshold','route','large'))]:
+            with self.subTest(phase=phase):
+                rows,meta=load(HERE/(phase+'.jsonl'))
+                builds[phase]=meta['binary']
+                self.assertEqual(meta['profile'],PROFILE)
+                self.assertEqual(meta['workers'],4)
+                self.assertEqual(meta['harness'],{k:sha(HERE/k) for k in meta['harness']})
+                self.assertEqual(meta['candidates'],{a:sha(HERE/(texts[a]+'.zh.txt')) for a in arms})
+                self.assertEqual(meta['jobs'],[list(job) for job in schedule(cells,arms,1)])
+                self.assertCountEqual(meta['jobs'],[[r['arm'],r['case'],r['rep']] for r in rows])
+                for r in rows:
+                    self.assertTrue(r['trace']['profileOK'])
+                    self.assertIn('pipes',r['trace'])
+                    if r['pass']:
+                        self.assertFalse(r['trace']['credentialShown'])
+                        self.assertEqual(len(r['wake']),sum(s=='submitted' for _,s in r['events']))
+                        self.assertEqual(r['author'],r['trace']['authorUsage'])
+                if len(arms)==2:
+                    self.assertEqual(compare(rows,meta)['winner'],'A2')
+                else:
+                    with self.assertRaises(ValueError): compare(rows,meta)
+        self.assertEqual(builds['program'],builds['practical'])
+        self.assertEqual(builds['shipping'],builds['explicit'])
+
     def test_sensitive_values_are_not_trace_labels(self):
         p=Path('project/hook.json')
         for tool,argument,expected in [('read',{'path':'secret/connection.json'},'read:status'),

@@ -2,7 +2,7 @@
 
 mod cache;
 
-use super::{argument, Service};
+use super::{argument, ApiError, ApiResult, Service};
 use crate::{
     file_changes as changes,
     model::{Execution, Snapshot},
@@ -16,7 +16,7 @@ const MAX_FILE_CHANGES_PAGE_LIMIT: usize = 500;
 pub(super) fn get_file_changes(
     body: &serde_json::Value,
     service: &Arc<Service>,
-) -> Result<serde_json::Value, String> {
+) -> ApiResult<serde_json::Value> {
     let requested_run = body
         .get("runId")
         .and_then(serde_json::Value::as_str)
@@ -47,34 +47,28 @@ pub(super) fn get_file_changes(
         ids.dedup();
     }
 
-    let (scope, live_version) = with_runtime(service, |runtime| {
-        let active = requested_run.is_empty() || runtime.state.run_id == requested_run;
-        let run = if active {
-            runtime.state.run_id.clone()
-        } else {
-            requested_run.to_owned()
-        };
-        let live_version = active.then(|| RunRevision::Live(runtime.file_changes_version()));
-        Ok((
-            Scope {
-                root: runtime.root.clone(),
-                run,
-                executions,
-            },
-            live_version,
-        ))
-    })?;
+    let (root, run, live_version) = match super::run_queries::historical_root(service, requested_run)? {
+        Some(root) => (root, requested_run.to_owned(), None),
+        None => with_runtime(service, |runtime| {
+            let run = if requested_run.is_empty() {
+                &runtime.state.run_id
+            } else {
+                requested_run
+            };
+            let version = (run == runtime.state.run_id)
+                .then(|| RunRevision::Live(runtime.file_changes_version()));
+            Ok((runtime.root.clone(), run.to_owned(), version))
+        })?,
+    };
+    let scope = Scope { root, run, executions };
     let reader = live_version
         .is_none()
         .then(|| Store::open_reader(&scope.root.join("events.sqlite")))
-        .transpose()?;
+        .transpose().map_err(ApiError::internal)?;
     let version = match live_version {
         Some(version) => version,
         None => RunRevision::Historical(
-            reader
-                .as_ref()
-                .expect("history reader")
-                .run_event_revision(&scope.run)?,
+            super::run_queries::revision(reader.as_ref().expect("history reader"), &scope.run)?,
         ),
     };
     let projection = cache::get_or_build(
@@ -85,13 +79,13 @@ pub(super) fn get_file_changes(
         },
         |_| {
             let (state, fence) = if let Some(reader) = &reader {
-                let state = reader.load(&scope.run)?;
+                let state = super::run_queries::projection(service, reader, &scope.run)?;
                 let fence = changes::capture_warm_fence(&state, scope.executions.as_deref())?;
                 (summary_state(&state), fence)
             } else {
                 with_runtime(service, |runtime| {
                     if runtime.state.run_id != scope.run {
-                        return Err("Run changed while reading file changes".into());
+                        return Err(ApiError::conflict("Run changed while reading file changes"));
                     }
                     let state = summary_state(&runtime.state);
                     let fence = changes::capture_warm_fence(&state, scope.executions.as_deref())?;
@@ -100,7 +94,7 @@ pub(super) fn get_file_changes(
             };
             let reader = match &reader {
                 Some(reader) => reader,
-                None => &Store::open_reader(&scope.root.join("events.sqlite"))?,
+                None => &Store::open_reader(&scope.root.join("events.sqlite")).map_err(ApiError::internal)?,
             };
             Ok(build_projection(&scope, state, &fence, reader))
         },
@@ -119,9 +113,9 @@ pub(super) fn get_file_changes(
 
 fn with_runtime<T>(
     service: &Service,
-    f: impl FnOnce(&crate::runtime::Runtime) -> Result<T, String>,
-) -> Result<T, String> {
-    let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    f: impl FnOnce(&crate::runtime::Runtime) -> ApiResult<T>,
+) -> ApiResult<T> {
+    let runtime = service.runtime.lock()?;
     #[cfg(test)]
     let acquired = std::time::Instant::now();
     let result = f(&runtime);

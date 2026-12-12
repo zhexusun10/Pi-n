@@ -1,6 +1,7 @@
 //! Browser terminals use the same PTY core as desktop IPC. Cursor-based reads
 //! replay startup/final output and survive a dropped HTTP response without
 //! opening one long-lived HTTP connection per terminal.
+use super::{ApiError, ApiResult, ErrorCode};
 use crate::terminal::{TerminalEventSink, TerminalExitEvent, TerminalManager, TerminalOutputEvent};
 use serde_json::{json, Value};
 use std::{
@@ -86,7 +87,7 @@ impl Drop for CreateReservation<'_> {
 }
 
 impl WebTerminals {
-    fn create(&self, body: &Value) -> Result<Value, String> {
+    fn create(&self, body: &Value) -> ApiResult<Value> {
         let workspace: String = super::argument(body, "workspacePath")?;
         let cols: Option<u16> =
             serde_json::from_value(body["cols"].clone()).map_err(|e| e.to_string())?;
@@ -97,12 +98,12 @@ impl WebTerminals {
         // PTY/shell so other terminals' reads, writes and resizes never stall
         // behind process startup.
         {
-            let mut table = self.sessions.lock().map_err(|e| e.to_string())?;
+            let mut table = self.sessions.lock()?;
             if table.shutting_down {
                 return Err("Backend is shutting down".into());
             }
             if table.entries.len() + table.pending_creates >= MAX_SESSIONS {
-                return Err("Too many open terminals; close an existing terminal first".into());
+                return Err(ApiError::new(ErrorCode::CapacityExceeded, "Too many open terminals; close an existing terminal first"));
             }
             table.pending_creates += 1;
         }
@@ -119,7 +120,7 @@ impl WebTerminals {
         {
             let mut table = self.sessions.lock().map_err(|e| {
                 self.pty.kill_session(&info.session_id);
-                e.to_string()
+                ApiError::internal(e)
             })?;
             table.pending_creates = table.pending_creates.saturating_sub(1);
             reservation.active = false;
@@ -136,20 +137,20 @@ impl WebTerminals {
                 },
             );
         }
-        serde_json::to_value(info).map_err(|e| e.to_string())
+        serde_json::to_value(info).map_err(ApiError::internal)
     }
 
-    fn sink(&self, id: &str) -> Result<Arc<BufferedSink>, String> {
-        let mut table = self.sessions.lock().map_err(|e| e.to_string())?;
+    fn sink(&self, id: &str) -> ApiResult<Arc<BufferedSink>> {
+        let mut table = self.sessions.lock()?;
         let session = table
             .entries
             .get_mut(id)
-            .ok_or("Terminal session not found")?;
+            .ok_or_else(|| ApiError::missing("Terminal session not found"))?;
         session.touched = Instant::now();
         Ok(Arc::clone(&session.sink))
     }
 
-    fn read(&self, body: &Value) -> Result<Value, String> {
+    fn read(&self, body: &Value) -> ApiResult<Value> {
         let id: String = super::argument(body, "sessionId")?;
         let cursor = body
             .get("cursor")
@@ -157,7 +158,7 @@ impl WebTerminals {
             .transpose()?
             .unwrap_or(0);
         let sink = self.sink(&id)?;
-        let output = sink.0.lock().map_err(|e| e.to_string())?;
+        let output = sink.0.lock()?;
         if cursor > output.cursor {
             return Err("Terminal cursor is beyond the available output".into());
         }
@@ -252,33 +253,31 @@ fn manager() -> &'static WebTerminals {
     })
 }
 
-pub(super) fn dispatch(command: &str, body: &Value) -> Result<Value, String> {
-    let manager = manager();
-    match command {
-        "terminal_create" => manager.create(body),
-        "terminal_read" => manager.read(body),
-        "terminal_kill" => {
-            manager.kill(&super::argument::<String>(body, "sessionId")?);
-            Ok(Value::Null)
-        }
-        "terminal_write" | "terminal_resize" => {
-            let id: String = super::argument(body, "sessionId")?;
-            manager.sink(&id)?;
-            if command == "terminal_write" {
-                manager
-                    .pty
-                    .write_session(&id, &super::argument::<String>(body, "data")?)?;
-            } else {
-                manager.pty.resize_session(
-                    &id,
-                    super::argument(body, "cols")?,
-                    super::argument(body, "rows")?,
-                )?;
-            }
-            Ok(Value::Null)
-        }
-        _ => Err("Unknown command".into()),
-    }
+pub(super) fn create(body: &Value) -> ApiResult<Value> {
+    manager().create(body)
+}
+
+pub(super) fn read(body: &Value) -> ApiResult<Value> {
+    manager().read(body)
+}
+
+pub(super) fn kill(body: &Value) -> ApiResult<Value> {
+    manager().kill(&super::argument::<String>(body, "sessionId")?);
+    Ok(Value::Null)
+}
+
+pub(super) fn write(body: &Value) -> ApiResult<Value> {
+    let id: String = super::argument(body, "sessionId")?;
+    manager().sink(&id)?;
+    manager().pty.write_session(&id, &super::argument::<String>(body, "data")?)?;
+    Ok(Value::Null)
+}
+
+pub(super) fn resize(body: &Value) -> ApiResult<Value> {
+    let id: String = super::argument(body, "sessionId")?;
+    manager().sink(&id)?;
+    manager().pty.resize_session(&id, super::argument(body, "cols")?, super::argument(body, "rows")?)?;
+    Ok(Value::Null)
 }
 
 pub(super) fn shutdown() {
@@ -381,7 +380,7 @@ mod tests {
             let err = manager
                 .create(&json!({ "workspacePath": not_a_dir.to_string_lossy() }))
                 .unwrap_err();
-            assert!(!err.contains("Too many open terminals"), "{err}");
+            assert!(!err.message.contains("Too many open terminals"), "{err}");
         }
         assert_eq!(manager.sessions.lock().unwrap().pending_creates, 0);
         // An in-flight reservation counts toward MAX_SESSIONS until released.
@@ -389,7 +388,7 @@ mod tests {
         let err = manager
             .create(&json!({ "workspacePath": temp.path().to_string_lossy() }))
             .unwrap_err();
-        assert!(err.contains("Too many open terminals"), "{err}");
+        assert!(err.message.contains("Too many open terminals"), "{err}");
         manager.sessions.lock().unwrap().pending_creates = 0;
     }
 }

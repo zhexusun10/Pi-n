@@ -3,7 +3,7 @@
 //! (`<data_root>/attachment-inputs/`) and exposed read-only to sandboxed
 //! executions — they are never written into the user's project directory or
 //! any private Run worktree.
-use super::{argument, decode_base64, resolve_repo_path, same_repository_binding, Service};
+use super::{argument, decode_base64, resolve_repo_path, same_repository_binding, ApiError, ApiResult, Service};
 use crate::{attachment_inputs, cleanup::Target, runtime::Runtime};
 use std::{path::PathBuf, sync::Arc};
 use uuid::Uuid;
@@ -21,7 +21,7 @@ fn validate_target(
     repository: &PathBuf,
     run_id: Option<&str>,
     node: Option<&str>,
-) -> Result<(), String> {
+) -> ApiResult<()> {
     let Some(id) = run_id else {
         if node.is_some() {
             return Err("A Run ID is required for node attachments".into());
@@ -32,11 +32,11 @@ fn validate_target(
         return Ok(());
     };
     if id != runtime.state.run_id {
-        return Err("Run changed while preparing an attachment".into());
+        return Err(ApiError::conflict("Run changed while preparing an attachment"));
     }
     let config = runtime.state.config.as_ref().ok_or("Missing Run config")?;
     if !same_repository_binding(&config.repository, &repository.to_string_lossy()) {
-        return Err("Attachment repository does not match the selected Run".into());
+        return Err(ApiError::conflict("Attachment repository does not match the selected Run"));
     }
     match node {
         Some(name) if name == "merger" || name.starts_with("merge:") => {
@@ -46,12 +46,12 @@ fn validate_target(
                 .iter()
                 .any(|execution| execution.node == name)
             {
-                return Err("Merger workspace not found in this Run".into());
+                return Err(ApiError::missing("Merger workspace not found in this Run"));
             }
         }
         Some(name) => {
             if !runtime.state.nodes.contains_key(name) {
-                return Err("Attachment node not found in this Run".into());
+                return Err(ApiError::missing("Attachment node not found in this Run"));
             }
             // A node without any attempt has no conversation to address yet.
             if !runtime.state.executions.iter().any(|execution| {
@@ -61,7 +61,7 @@ fn validate_target(
                         .superseded_execution_ids
                         .contains(&execution.id)
             }) {
-                return Err("Node workspace is not ready for attachments".into());
+                return Err(ApiError::conflict("Node workspace is not ready for attachments"));
             }
         }
         None => {}
@@ -72,7 +72,7 @@ fn validate_target(
 pub(super) fn write_workspace_attachment(
     service: &Arc<Service>,
     body: serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> ApiResult<serde_json::Value> {
     let repository = resolve_repo_path(service, argument(&body, "repository")?);
     let run_id: Option<String> = argument(&body, "runId")?;
     let node: Option<String> = argument(&body, "node")?;
@@ -104,7 +104,7 @@ pub(super) fn write_workspace_attachment(
         .unwrap_or_else(Uuid::new_v4)
         .to_string();
     let root = {
-        let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        let runtime = service.runtime.lock()?;
         validate_target(&runtime, &repository, run_id.as_deref(), node.as_deref())?;
         if let Some(run) = run_id.as_deref() {
             runtime.store.remember_cleanup_targets(
@@ -112,7 +112,7 @@ pub(super) fn write_workspace_attachment(
                 &[Target::data(attachment_inputs::BUCKET, run)]
                     .into_iter()
                     .collect(),
-            )?;
+            ).map_err(ApiError::internal)?;
         }
         runtime.root.clone()
     };
@@ -128,13 +128,13 @@ pub(super) fn write_workspace_attachment(
 pub(super) fn delete_workspace_attachment(
     service: &Arc<Service>,
     body: serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> ApiResult<serde_json::Value> {
     let repository = resolve_repo_path(service, argument(&body, "repository")?);
     let run_id: Option<String> = argument(&body, "runId")?;
     let node: Option<String> = argument(&body, "node")?;
     let target: String = argument(&body, "filename")?;
     let root = {
-        let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        let runtime = service.runtime.lock()?;
         if let Some(id) = run_id.as_deref() {
             validate_target(&runtime, &repository, Some(id), node.as_deref())?;
         } else if node.is_some() {

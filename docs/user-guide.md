@@ -115,7 +115,7 @@ Hover over an unread queued message to use **↑** (interrupt and send just that
 
 After a node reads a steer, you can edit it, even after reload; this branches the conversation without creating a new task goal. Earlier replies and tool records stay visible, and earlier steers remain editable even when repeated. Pause the node to return an unread text steer to the composer. If loaded history cannot prove consumption, the steer stays in place rather than being resent.
 
-Switching conversations does not stop Runs. Unsent text survives switches only in browser memory, not reload; unsent attachments are not retained. Selecting or removing an attachment does not change project files. Sending uses a unique path without overwriting existing files. For a completed node, the attachment is staged for its follow-up without changing the completed snapshot. If the workspace is unavailable or the backend lacks safe upload support, the draft and attachment remain for retry.
+Switching conversations does not stop Runs. Direct, Planner, node and Merger composers save unsent text locally in your browser or desktop app, separately for each conversation and data directory. Text survives a reload or restart when local storage is available. Files and images do not survive a reload or restart. Selecting or removing an attachment does not change project files. Sending uses a unique path without overwriting existing files. For a completed node, the attachment is staged for its follow-up without changing the completed snapshot. If the workspace is unavailable or the backend lacks safe upload support, the draft and attachment remain for retry.
 
 Replies can display web images and local raster screenshots inline—supporting workspace-relative paths (including `.tmp/` and `../`), `/tmp` (or the Windows temp directory), home-relative `~/...` paths, and local absolute paths (optionally via `file://`). Local previews support PNG, JPEG, GIF, WebP and BMP up to 20 MiB and read the current file on disk, not a saved historical image. Missing, deleted, non-regular, or unsupported files show an image-unavailable label; `.git`/`.pi-n` paths, SVG, and remote `file://` hosts are never previewed. When three or more consecutive images appear in a reply, Pi^n groups them into an interactive **image stack** that you can flip by dragging, scrolling, or clicking side cards, and open in a full-screen lightbox.
 
@@ -123,7 +123,7 @@ Replies can display web images and local raster screenshots inline—supporting 
 
 The Planner edits its candidate graph with `edit_graph`, combining related node and edge changes in one batch. Only the final graph is validated; a rejected batch changes nothing, while earlier successful calls remain. With `read_graph`, it sees the candidate's edges and node statuses, including earlier successful edits but not rejected ones. It can pass `node_id` to read one node's full task and status. Inspecting the candidate does not change it or the graph already approved for execution.
 
-The Planner always works in your source project, including during private execution. In `read_graph`, `completed` means the result is available in your project. A node that finished in a private workspace is shown to the Planner as `awaiting_integration` until its result is written back, even if no nodes are running. This can happen when a peer is paused or write-back failed. The graph UI still shows execution status, and edits can cause nodes in either state to rerun. If an interrupted Planner turn from an older version used a private workspace, send a new Planner message to continue in source rather than retrying that turn.
+The Planner always works in your source project, including during private execution. In `read_graph`, `completed` means the result is available in your project. A node that finished in a private workspace is shown to the Planner as `awaiting_integration` until its result is written back. The current private batch can finish and write back during a Planner turn. A later `read_graph` in that same turn can see `completed`, and the Planner can inspect the files in source. The next batch waits for the turn to end. A paused or failed peer, a failed write-back, or draft changes that invalidate the batch can still hold delivery. The graph UI still shows execution status, and edits can cause nodes in either state to rerun. If an interrupted Planner turn from an older version used a private workspace, send a new Planner message to continue in source rather than retrying that turn.
 
 Feedback is optional and **off by default**. Enable **Settings → Compile mode settings → Enable Feedback** to let subsequent Planner turns or manual node additions create feedback routes; the feedback budget becomes editable when enabled. Turning it off removes the Planner's feedback option and prevents adding feedback routes through graph editing, including Graph JSON. Existing sessions keep their feedback edges visible because those routes, execution and queued feedback are preserved, not cancelled. Sessions without Feedback omit the edge-type legend; old sessions with retained routes keep their edges and legend.
 
@@ -166,9 +166,13 @@ In Compile mode, Continue resumes paused or queued work first; after it settles,
 
 ## Ambient Hooks
 
-Select a project and type `/ambient hook` (or `/ambienthook`). You can include the request on the same line, for example: `/ambient hook When a project turn fails, append its conversation ID to a local file. Do not wake an agent.` The command opens an editable draft. **Review it before sending.** Sending continues an existing Direct conversation or starts Direct for authoring. The conversation that writes the Hook and the one it may wake are separate choices.
+Select a project and click the **Ambient Hook** radio icon in the home or main conversation toolbar. Describe the **Trigger** and **Action**, then choose where Pi should respond (or **Script only** to run locally without waking an agent). Choose **Preview draft** to check the destination and optionally view the full prompt. **Send to Direct** continues an existing Direct conversation or starts a new Direct for authoring. The conversation that writes the Hook and the one it may wake are separate choices.
 
-The draft supplies the exact `hook.json` path, a `scripts/` directory and a persistent `localData/` directory unique to this Hook. Prepare scripts first and save `hook.json` last. The running Pi^n backend watches the file. After saving, read **`hook-status.json`** at the path in the draft. It shows `status` and any `error` without sender credentials. For a configured `prompt`, check `defaultTarget` too: `new-direct`, `new-compile`, `current` (the draft conversation) or `existing` (another ID). This is the default, not a prediction of a handler's decision. If the file has not appeared yet, wait briefly and recheck. `active` means enabled, not that a delivery has succeeded. For `invalid`, fix the error and save again. Do not open the sender's `connection.json` in the agent or send a test event just to check activation. Removing `hook.json` disables the Hook and stops its listeners; it does not delete saved state.
+The **Ambient Hook artifacts** card at the bottom of the authoring conversation lists `hook.json` and the files created under `scripts/`. Copy the directory or an individual file’s full path. The list updates automatically while Pi works and once more when the turn ends. A file appearing here does not by itself confirm activation.
+
+For an editable text draft, type `/ambient hook` (or `/ambienthook`). You can include the request on the same line, for example: `/ambient hook When a project turn fails, append its conversation ID to a local file. Do not wake an agent.` **Review the draft before sending.**
+
+The draft supplies the exact `hook.json` path, a `scripts/` directory and a persistent `localData/` directory unique to this Hook. Localized notes in `reference/` are optional: `events.md` covers filters, logs and producers, `inputs.md` covers existing file and command inputs, and `targets.md` covers conversations and models. They are not sent to the recipient. Prepare scripts first and save `hook.json` last. The running Pi^n backend watches the file. After saving, read **`hook-status.json`** at the path in the draft. It shows `status` and any `error` without sender credentials. Check `defaultTarget` even if a `handler` supplies the entire message: `new-direct`, `new-compile`, `current` (the draft conversation) or `existing` (another ID). This is where a wake would go **unless the handler overrides it**. Seeing `new-direct` on a program-only Hook does not mean it will call a model. If the file has not appeared yet, wait briefly and recheck. `active` means enabled, not that a delivery has succeeded. For `invalid`, fix the error and save again. Do not open the sender's `connection.json` in the agent or send a test event just to check activation. Removing `hook.json` disables the Hook and stops its listeners; it does not delete saved state.
 
 ### Choose when an ambient Hook runs
 
@@ -196,7 +200,7 @@ Patterns are case-sensitive. `*` matches any substring, including dots and empty
 ```json
 {
   "on": [{"event": "pi:conversation.turn.ended", "status": "failed"}, "ci.*", "inbox.ready"],
-  "listen": ["scripts/watch-inbox.cjs", "scripts/poll-ci.py"],
+  "listen": [{"stdout":"scripts/watch-inbox.cjs"}, {"stdout":"scripts/poll-ci.py"}],
   "handler": "scripts/route.cjs"
 }
 ```
@@ -223,9 +227,32 @@ fs.appendFileSync(path.join(process.env.PI_N_LOCAL_DATA, 'failed.txt'), payload.
 
 This handler exits successfully without writing stdout. With no `prompt` it does not create or resume a Run or call a model. `PI_N_LOCAL_DATA` survives edits and restarts. Use it for cursors, deduplication keys or a small database. Distinct events can run concurrently; use atomic updates or transactions for shared state.
 
-- `handler` runs in the project and receives `{id,type,payload}` as JSON on stdin. `listen` runs in the Hook directory and posts events over HTTP. Listeners are long-running; the backend restarts exited listeners. Keep them in the foreground.
+- `handler` runs in the project and receives `{id,type,payload}` as JSON on stdin. Use ordinary code for conditions and actions. For a program that sometimes needs help, **omit the top-level `prompt`** and emit `{"prompt":"the actual task"}` only when needed. This makes an early return with no stdout safe. If you also set a static `prompt`, silence means **send that prompt**, not skip it.
+- `listen` runs in the Hook directory. Listeners are long-running; the backend restarts exited listeners. Keep them in the foreground.
 - Both accept an absolute or Hook-relative script path, or `{"program":"node","args":["path/to/worker.cjs"]}`. Script paths select an interpreter by extension (Node, Python, sh, Bash, PowerShell) or run an executable directly. Program objects use literal arguments, no implicit shell, and their process working directory. `PI_N_PROJECT` and `PI_N_HOOK_DIR` identify both directories.
-- For the selected conversation the draft includes the existing main JSONL path when available. Read, grep or watch this file for content changes. For an actual built-in event, the handler and input commands can read the source Direct or Planner JSONL at `PI_N_SOURCE_LOG`. Read **at most the first `PI_N_SOURCE_LOG_BYTES` bytes** to exclude later appends. Both variables are absent without a source log. A listener watching a specific file should use that file's path, not assume it is the source of every event. To extract a final answer, filter JSONL entries by `type: "message"`, `message.role: "assistant"` and `message.stopReason: "stop"`. Select `text` from `message.content` blocks of type `text`. Avoid loading whole sessions into a prompt.
+- `reference/events.md` includes the selected conversation's main JSONL path when available. Read, grep or watch this file for content changes. For an actual built-in event, the handler and input commands can read the source Direct or Planner JSONL at `PI_N_SOURCE_LOG`. Read **at most the first `PI_N_SOURCE_LOG_BYTES` bytes** to exclude later appends. Both variables are absent without a source log. A listener watching a specific file should use that file's path, not assume it is the source of every event. To extract a final answer, filter JSONL entries by `type: "message"`, `message.role: "assistant"` and `message.stopReason: "stop"`. Select `text` from `message.content` blocks of type `text`. Avoid loading whole sessions into a prompt.
+
+### Produce events from an ordinary program
+
+For a supervised listener, use `{"stdout":"scripts/tick.py"}` as the value of `listen`. No HTTP client, URL or token is needed. The following example emits one event per minute and handles it with a program in the project context:
+
+```json
+{"on":"clock.minute","listen":{"stdout":"scripts/tick.py"},"handler":"scripts/check.py"}
+```
+
+```python
+# scripts/tick.py
+import json, time
+
+while True:
+    minute = int(time.time() // 60)
+    print(json.dumps({"id": f"clock:{minute}", "type": "clock.minute", "payload": {}}), flush=True)
+    time.sleep(60)
+```
+
+Use one complete UTF-8 JSON object per line, up to 64 KiB before the newline. Flush each line; put diagnostics on stderr. Malformed, oversized, unterminated or reserved `pi:` events are rejected. The receiver shares filtering and deduplication with HTTP and pauses the pipe when workers are full. There is no per-line acknowledgment. Use HTTP if you need to check receipts or recover after interruption.
+
+A command such as `{"stdout":{"program":"node","args":["scripts/watch.cjs","inbox"]}}` works too. Combine multiple entries in an array. Plain script paths and unwrapped command objects keep their existing HTTP behavior: printing JSON in their logs will **not** trigger an event.
 
 ### Decide whether and where to wake an agent
 
@@ -237,11 +264,12 @@ The handler has 120 seconds. Reserve stdout for **one JSON object or nothing**; 
 | `{"wake":false}` | Skip the wake and all prompt inputs, even if `prompt` exists. |
 | `{"data":{"count":3}}` | Supply `{{data.count}}` to the configured template. |
 | `{"prompt":"Review reports/latest.log"}` | Send this literal text instead of rendering the template. |
-| `{"target":"current","prompt":"Check the latest report against our earlier criteria."}` | Replace the entire target for this event and send the literal message. |
+| `{"target":"current","prompt":"Check the latest report against our earlier criteria."}` | Continue the bound conversation for this event. |
+| `{"target":{"mode":"direct"},"prompt":"Review the new report."}` | Start a new Direct even if the default is a continuation. A returned `target` replaces the entire configured destination, including model overrides. |
 
-`target` defaults to a fresh Direct conversation. An ID copied from the sidebar continues a conversation in the owning project, in its original mode. To continue the conversation selected when creating the draft, set **`"target":"current"`** in `hook.json`. Having a bound ID does **not** select it automatically. The binding stays fixed even if you later switch conversations. It also works as an internal `runId` filter. Without a binding, use an explicit ID. To continue a newly started authoring Direct, the author can read its actual ID from `PI_N_ACTIVE_RUN_ID`. Active conversations receive a steer. Hook conversations appear in **Hook** below pinned conversations.
+`target` defaults to a fresh Direct conversation. An ID copied from the sidebar continues a conversation in the owning project, in its original mode. To continue the conversation selected when creating the draft, set **`"target":"current"`** in `hook.json`. Having a bound ID does **not** select it automatically. The binding stays fixed even if you later switch conversations. If you opened the draft from Compile, `current` refers to that Compile, **not** the new Direct writing the Hook. It also works as an internal `runId` filter. Without a binding, use an explicit ID. To continue a newly started authoring Direct, the author can read its actual ID from `PI_N_ACTIVE_RUN_ID`. Active conversations receive a steer. Hook conversations appear in **Hook** below pinned conversations.
 
-For multiple agents use `"target":{"mode":"compile"}`. A settings object supports `mode` (`direct`/`compile`) for new conversations **or** `run` for continuations, optional `model` (`provider/id`) and `thinking` for execution, and a nested `planner` object with `model` and `thinking` for Compile. Omitted settings inherit app defaults or the target's configuration. When available, the draft points to `models.jsonl`, a snapshot of available IDs and thinking levels, not credentials. Consult it only for explicit overrides; the runtime validates selections before use.
+For multiple agents use `"target":{"mode":"compile"}`. A settings object supports `mode` (`direct`/`compile`) for new conversations **or** `run` for continuations, optional `model` (`provider/id`) and `thinking` for execution, and a nested `planner` object with `model` and `thinking` for Compile. Omitted settings inherit app defaults or the target's configuration. When available, `reference/targets.md` points to `models.jsonl`, a snapshot of available IDs and thinking levels, not credentials. Consult it only for explicit overrides; the runtime validates selections before use.
 
 ### Compose an ambient Hook message from files and commands
 
@@ -269,7 +297,7 @@ Command output over **20 KiB** retains a tail preview. File inputs and final mes
 
 ### Send external events and check receipts
 
-A managed listener uses `PI_N_HOOK_URL` and `PI_N_HOOK_TOKEN`. Only an independent local sender needs to read `url` and `token` from `connection.json` at send time. These credentials are absent for internal-only Hooks. Keep `connection.json` out of tool results and model context. Send a loopback `POST` with `Content-Type: application/json`, `Authorization: Bearer <token>`, no browser `Origin`, and up to 64 KiB of JSON:
+An HTTP-mode managed listener uses `PI_N_HOOK_URL` and `PI_N_HOOK_TOKEN`. A stdout listener does not receive those variables. Only an independent local sender needs to read `url` and `token` from `connection.json` at send time. These credentials are absent for internal-only Hooks. Keep `connection.json` out of tool results and model context. Send a loopback `POST` with `Content-Type: application/json`, `Authorization: Bearer <token>`, no browser `Origin`, and up to 64 KiB of JSON:
 
 ```json
 {"id":"ci:build-417","type":"build.finished","payload":{"branch":"main","status":"failed"}}

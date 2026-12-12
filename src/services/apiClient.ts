@@ -1,12 +1,12 @@
 import { t } from '../i18n';
 import { createUuid } from '../lib/uuid';
 import { DesktopBackendError, fetchApi, getApiTransportGeneration, isCurrentApiResponse, isTauriDesktop } from './apiBase';
-import { READ_COMMANDS, READ_OPERATIONS, type ApiErrorInfo, type OperationStatus } from './apiContract.generated';
+import { COMMAND_POLICIES, type ApiCommand, type ApiErrorInfo, type OperationStatus, type RequestPolicy } from './apiContract.generated';
 import { enableRuntimeEvents } from './runtimeEvents';
 import { withRequestTimeout } from './requestTimeout';
 
 export class ApiRequestError extends Error {
-  readonly code: string;
+  readonly code: ApiErrorInfo['code'];
   readonly retryable: boolean;
   readonly requestId: string;
   readonly info: ApiErrorInfo;
@@ -25,9 +25,20 @@ export class ApiRequestError extends Error {
   }
 }
 
+// The empty key is the command default. Only literal string operations can
+// override it, matching serde_json::Value::as_str (never coerce arrays).
+const policies = new Map(Object.entries(COMMAND_POLICIES).map(([command, entries]) =>
+  [command, new Map<string, RequestPolicy>(Object.entries(entries))] as const));
+const unknownPolicy: RequestPolicy = { read: false, bounded: false, mutatesSnapshot: false };
+
+export function requestPolicy(command: string, body: Record<string, unknown> = {}): RequestPolicy {
+  const entries = policies.get(command);
+  const operation = typeof body.operation === 'string' ? body.operation : '';
+  return entries?.get(operation) ?? entries?.get('') ?? unknownPolicy;
+}
+
 export function isReadRequest(command: string, body: Record<string, unknown> = {}): boolean {
-  return (READ_COMMANDS as readonly string[]).includes(command) ||
-    ((READ_OPERATIONS as Record<string, readonly string[]>)[command]?.includes(String(body.operation)) ?? false);
+  return requestPolicy(command, body).read;
 }
 
 let backendInstance: { value: string; generation: number } | null = null;
@@ -55,7 +66,7 @@ export function observeApiResponse(response: Response): void {
   if (response.headers.get('x-pi-n-events') === '1') enableRuntimeEvents();
 }
 
-export function requestHeaders(command: string, body: Record<string, unknown>, options: Pick<ApiRequestOptions<unknown>, 'operationId' | 'operationKey'> = {}) {
+export function requestHeaders(command: ApiCommand, body: Record<string, unknown>, options: Pick<ApiRequestOptions<unknown>, 'operationId' | 'operationKey'> = {}) {
   const requestId = createUuid();
   const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Pi-N-Request-Id': requestId };
   let operationId = options.operationId ?? (options.operationKey ? operationKeys.get(options.operationKey) : undefined);
@@ -75,20 +86,25 @@ export function requestHeaders(command: string, body: Record<string, unknown>, o
   return { headers, requestId, operationId };
 }
 
-export function responseError(body: unknown, status: number, requestId: string, operationId?: string): ApiRequestError {
+export function responseError(body: unknown, httpStatus: number | undefined, requestId: string, operationId?: string): ApiRequestError {
   const envelope = body && typeof body === 'object' ? body as Record<string, unknown> : {};
   const raw = envelope.errorInfo as Partial<ApiErrorInfo> | undefined;
+  // SSE has already sent 200 when a Planner turn fails; use the frame's status.
+  const status = httpStatus ?? (typeof raw?.status === 'number' ? raw.status : 400);
   const message = typeof raw?.message === 'string' ? raw.message :
     typeof envelope.error === 'string' ? envelope.error : t('后端请求失败 ({0})', status);
-  // Legacy responses are accepted for independent mocked clients and older servers.
-  const code = typeof raw?.code === 'string' ? raw.code : message === 'Run not found' ? 'RUN_NOT_FOUND' : 'INVALID_REQUEST';
+  // Only pre-errorInfo backends use these two exact legacy sentinels. Never
+  // reinterpret a structured diagnostic, even if its code is absent.
+  const code = typeof raw?.code === 'string' ? raw.code :
+    !raw && message === 'Run not found' ? 'RUN_NOT_FOUND' :
+    !raw && message === 'Unknown command' ? 'UNKNOWN_COMMAND' : 'INVALID_REQUEST';
   const displayMessage = code === 'OPERATION_IN_PROGRESS' ? t('操作仍在处理中，请稍后刷新查看结果。') :
     code === 'OPERATION_OUTCOME_UNKNOWN' ? t('操作结果尚未确认，请刷新检查后再重试。') :
     code === 'IDEMPOTENCY_CONFLICT' ? t('请求与先前提交的操作不一致，请刷新后再试。') :
     code === 'RUN_LOOKUP_BUSY' ? t('会话暂时繁忙，请稍后重试。') :
     code === 'CAPACITY_EXCEEDED' ? t('后端正在处理过多操作，请稍后重试。') : message;
-  return new ApiRequestError({ code, message, retryable: raw?.retryable === true,
-    requestId: typeof raw?.requestId === 'string' ? raw.requestId : requestId } as ApiErrorInfo, status, operationId, displayMessage);
+  return new ApiRequestError({ code, status, message, retryable: raw?.retryable === true,
+    requestId: typeof raw?.requestId === 'string' ? raw.requestId : requestId }, status, operationId, displayMessage);
 }
 
 function waitForLookup(delay: number, signal?: AbortSignal): Promise<void> {
@@ -112,8 +128,8 @@ export async function retryLookupRead<T>(send: () => Promise<T>, signal?: AbortS
   }
 }
 
-export async function jsonRequest<T>(command: string, body: Record<string, unknown> = {}, options: ApiRequestOptions<T> = {}): Promise<T> {
-  const read = isReadRequest(command, body);
+export async function jsonRequest<T>(command: ApiCommand, body: Record<string, unknown> = {}, options: ApiRequestOptions<T> = {}): Promise<T> {
+  const { read, bounded } = requestPolicy(command, body);
   const { headers, requestId, operationId } = requestHeaders(command, body, options);
   const send = async (signal?: AbortSignal): Promise<T> => {
     let response: Response;
@@ -153,7 +169,7 @@ export async function jsonRequest<T>(command: string, body: Record<string, unkno
   };
   const work = read ? (signal?: AbortSignal) => retryLookupRead(() => send(signal), signal) : send;
   try {
-    const timeoutMs = options.timeoutMs === undefined ? (read ? 15_000 : null) : options.timeoutMs;
+    const timeoutMs = options.timeoutMs === undefined ? (bounded ? 15_000 : null) : options.timeoutMs;
     return timeoutMs === null ? await work(options.signal) : await withRequestTimeout(work, timeoutMs,
       options.timeoutMessage ?? (read ? t('后端响应超时，请稍后重试。') : t('操作请求超时，请刷新确认结果后再重试。')), options.signal);
   } catch (error) {

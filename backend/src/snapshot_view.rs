@@ -648,7 +648,7 @@ pub fn snapshot_metadata(state: &Snapshot) -> Result<Value, String> {
                 execution_id: Some(id),
                 error,
                 ..
-            } if crate::model::is_interrupted_error(error) => Some(id.as_str()),
+            } if error.kind().interrupted() => Some(id.as_str()),
             _ => None,
         })
         .chain(state.execution_stop_requests.iter().map(String::as_str))

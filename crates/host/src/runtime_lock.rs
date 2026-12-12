@@ -1,5 +1,8 @@
-//! Cross-platform exclusive runtime locks interoperable with `backend/src/runtime_lock.rs`.
-use std::{fs, path::Path};
+//! Shared by backend startup and desktop migration. Both must lock exactly
+//! the same byte of the same file, including during format migrations.
+use std::{fs, path::Path, sync::Arc};
+
+pub use acquire_runtime as acquire;
 
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
@@ -14,8 +17,16 @@ use std::{
 
 pub struct RuntimeLock {
     _marker: fs::File,
+    _parent: Option<Arc<RuntimeLock>>,
     #[cfg(windows)]
     key: String,
+}
+
+impl RuntimeLock {
+    pub fn retain_parent(mut self, parent: Arc<RuntimeLock>) -> Self {
+        self._parent = Some(parent);
+        self
+    }
 }
 
 #[cfg(windows)]
@@ -105,13 +116,15 @@ fn acquire_lock_file(
         if result != 0 {
             return Err(busy_message.into());
         }
-        Ok(RuntimeLock { _marker: marker })
+        Ok(RuntimeLock {
+            _marker: marker,
+            _parent: None,
+        })
     }
 
     #[cfg(windows)]
     {
-        // Use handle-bound `LockFileEx` matching `backend/src/runtime_lock.rs`
-        // so desktop migration locks interoperate with the backend on Windows.
+        // Handle-bound LockFileEx permits dropping a shared lease on any thread.
         let canonical = scope_dir
             .canonicalize()
             .unwrap_or_else(|_| scope_dir.to_path_buf());
@@ -143,6 +156,7 @@ fn acquire_lock_file(
         }
         Ok(RuntimeLock {
             _marker: marker,
+            _parent: None,
             key,
         })
     }
@@ -150,7 +164,10 @@ fn acquire_lock_file(
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (scope_dir, busy_message);
-        Ok(RuntimeLock { _marker: marker })
+        Ok(RuntimeLock {
+            _marker: marker,
+            _parent: None,
+        })
     }
 }
 
@@ -225,6 +242,22 @@ mod tests {
         drop(first);
         let second = acquire_runtime(temp.path()).unwrap();
         drop(second);
+    }
+
+    #[test]
+    fn runtime_lock_retains_parent_across_formats_and_keeps_migration_guard_separate() {
+        let parent = tempfile::tempdir().unwrap();
+        let child = tempfile::tempdir().unwrap();
+        let lease = acquire(child.path())
+            .unwrap()
+            .retain_parent(Arc::new(acquire(parent.path()).unwrap()));
+        let guard = acquire_migration_guard(parent.path()).unwrap();
+        assert!(acquire_migration_guard(parent.path()).is_err());
+        assert!(acquire_runtime(parent.path()).is_err());
+        drop(lease);
+        assert!(acquire_runtime(parent.path()).is_ok());
+        assert!(acquire_runtime(child.path()).is_ok());
+        drop(guard);
     }
 
     #[cfg(unix)]

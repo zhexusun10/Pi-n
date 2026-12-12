@@ -3,7 +3,7 @@ import test from 'node:test';
 import { emptySnapshot } from '../src/types.ts';
 import { RunSnapshotStore } from '../src/services/runSnapshotStore.ts';
 import { applySnapshotDelta, validateSnapshot } from '../src/services/snapshotDelta.ts';
-import { ApiRequestError, isReadRequest, jsonRequest } from '../src/services/apiClient.ts';
+import { ApiRequestError, isReadRequest, jsonRequest, requestPolicy, responseError } from '../src/services/apiClient.ts';
 import { invalidateBackendBaseUrl, resetApiBaseForTest } from '../src/services/apiBase.ts';
 import { runtimeService } from '../src/services/runtime.ts';
 import { piExtensions } from '../src/services/piExtensions.ts';
@@ -161,6 +161,10 @@ test('JSON clients reject malformed success envelopes and preserve explicit null
 
 test('read policy distinguishes stateful commands and provider/extension operations', () => {
   assert.equal(isReadRequest('snapshot'), true);
+  assert.equal(isReadRequest('conversation_revisions'), true);
+  assert.equal(isReadRequest('ambient_hook_runs'), true);
+  assert.equal(isReadRequest('ambient_hook_artifacts'), true);
+  assert.equal(isReadRequest('ambient_hook_draft'), false);
   assert.equal(isReadRequest('provider_auth', { operation: 'catalog' }), true);
   assert.equal(isReadRequest('provider_auth', { operation: 'logout' }), false);
   assert.equal(isReadRequest('provider_auth', { operation: 'set_model_visibility' }), false);
@@ -168,6 +172,31 @@ test('read policy distinguishes stateful commands and provider/extension operati
   for (const command of ['control', 'save_graph', 'load_run', 'plan_goal_stream', 'open_workspace_file', 'unknown']) {
     assert.equal(isReadRequest(command), false);
   }
+});
+
+test('generated policies share read safety, timeouts and history invalidation without operation coercion', () => {
+  assert.deepEqual(requestPolicy('save_config'), { read: false, bounded: true, mutatesSnapshot: true });
+  assert.deepEqual(requestPolicy('control'), { read: false, bounded: false, mutatesSnapshot: true });
+  assert.deepEqual(requestPolicy('ambient_hook_draft'), { read: false, bounded: true, mutatesSnapshot: false });
+  for (const operation of ['withdraw', 'send_queued']) {
+    assert.equal(requestPolicy('composer_command', { operation }).mutatesSnapshot, true);
+  }
+  assert.deepEqual(requestPolicy('composer_command', { operation: 'poll' }),
+    { read: true, bounded: true, mutatesSnapshot: false });
+  for (const operation of ['execute', 'constructor', '__proto__', ['poll'], null]) {
+    assert.deepEqual(requestPolicy('composer_command', { operation }),
+      { read: false, bounded: false, mutatesSnapshot: false });
+  }
+  assert.equal(isReadRequest('__proto__', { operation: 'catalog' }), false);
+});
+
+test('SSE errors retain the server status and never infer deletion from structured prose', () => {
+  const frame = { errorInfo: { code: 'PLANNER_INACTIVE', status: 409, message: 'Run not found' } };
+  const error = responseError(frame, undefined, 'stream');
+  assert.equal(error.status, 409);
+  assert.equal(error.code, 'PLANNER_INACTIVE');
+  assert.equal(responseError(frame, 503, 'http').status, 503);
+  assert.equal(responseError({ errorInfo: { message: 'Run not found' } }, 400, 'http').code, 'INVALID_REQUEST');
 });
 
 test('mutations reuse a stable operation identity and expose uncertain outcomes for lookup', async () => {
@@ -346,6 +375,24 @@ test('an interrupted stream from the old backend cannot tear down its replacemen
     await jsonRequest('control', { action: 'pause' });
     assert.ok(operationId?.startsWith(newInstance + ':'));
   } finally { globalThis.fetch = original; host.__TAURI_INTERNALS__ = oldTauri; resetApiBaseForTest(); }
+});
+
+test('read policy bounds Hook and reconnect metadata requests without issuing write receipts', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const original = globalThis.fetch;
+  const requests: RequestInit[] = [];
+  globalThis.fetch = async (_url, init) => { requests.push(init!); return new Promise<Response>(() => {}); };
+  try {
+    const pending = [runtimeService.ambientHookRuns('/repo'), runtimeService.conversationRevisions(['run'])];
+    const rejected = pending.map(request => assert.rejects(request, RequestTimeoutError));
+    context.mock.timers.tick(15_000);
+    await Promise.all(rejected);
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+      assert.equal(request.signal?.aborted, true);
+      assert.equal(new Headers(request.headers).has('X-Pi-N-Operation'), false);
+    }
+  } finally { globalThis.fetch = original; }
 });
 
 test('extension catalog waits are bounded while credential writes remain interactive', async context => {

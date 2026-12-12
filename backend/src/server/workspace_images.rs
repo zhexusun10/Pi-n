@@ -1,7 +1,7 @@
 //! Read-only image previews for conversation workspaces and local filesystem paths.
 //! All files are validated as regular files (<= 20 MiB) and verified by content
 //! header/structure rather than trusting model-supplied extensions.
-use super::{argument, open_file_context, open_file_roots, resolve_open_file_target, Service};
+use super::{argument, open_file_context, open_file_roots, resolve_open_file_target, ApiError, ApiResult, Service};
 use std::{
     fs,
     io::Read,
@@ -468,14 +468,14 @@ fn detect_raster_attachment_mime(bytes: &[u8]) -> Option<&'static str> {
 pub(super) fn get_attachment_image(
     service: &Arc<Service>,
     body: &serde_json::Value,
-) -> Result<(Vec<u8>, &'static str), String> {
+) -> ApiResult<(Vec<u8>, &'static str)> {
     let path: String = argument(body, "path")?;
     let run_id: Option<String> = argument(body, "runId")?;
     let root = {
-        let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        let runtime = service.runtime.lock()?;
         if let Some(id) = run_id.as_deref().filter(|id| !id.is_empty()) {
             if runtime.state.run_id != id {
-                return Err("Run does not match service".into());
+                return Err(ApiError::conflict("Run does not match service"));
             }
         }
         runtime.root.clone()
@@ -505,7 +505,7 @@ pub(super) fn get_attachment_image(
 pub(super) fn get_workspace_image(
     service: &Arc<Service>,
     body: &serde_json::Value,
-) -> Result<(Vec<u8>, &'static str), String> {
+) -> ApiResult<(Vec<u8>, &'static str)> {
     let run_id: String = argument(body, "runId")?;
     if run_id.is_empty() {
         return Err("A Run ID is required for workspace images".into());
@@ -513,16 +513,16 @@ pub(super) fn get_workspace_image(
     let path: String = argument(body, "path")?;
     let execution_id: Option<String> = argument(body, "executionId")?;
     let context = {
-        let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        let runtime = service.runtime.lock()?;
         if runtime.state.run_id != run_id {
-            return Err("Run does not match service".into());
+            return Err(ApiError::conflict("Run does not match service"));
         }
         open_file_context(&runtime.state)
     };
     let scope = execution_id.map(|id| vec![id]);
     let roots = open_file_roots(&context, scope.as_deref(), &["planner".into()])?;
     let temp_roots = system_temp_image_roots();
-    read_image(&roots, &temp_roots, &path)
+    Ok(read_image(&roots, &temp_roots, &path)?)
 }
 
 #[cfg(test)]

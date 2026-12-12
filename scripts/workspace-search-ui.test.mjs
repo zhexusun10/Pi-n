@@ -140,7 +140,7 @@ after(async () => {
   await server?.close();
 });
 
-async function openSearchHarness({ failureGate } = {}) {
+async function openSearchHarness({ failureGate, bootstrapGate, dataPath = bootstrap.dataPath } = {}) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
     locale: "en-US",
@@ -237,8 +237,9 @@ async function openSearchHarness({ failureGate } = {}) {
     if (command === "snapshot" && body?.runId && runsById[body.runId]) {
       return route.fulfill({ json: { result: runsById[body.runId] } });
     }
+    if (command === "bootstrap" && bootstrapGate) await bootstrapGate;
     const defaults = {
-      bootstrap,
+      bootstrap: { ...bootstrap, dataPath },
       history: runTwo,
       snapshot: runTwo,
       load_run: runTwo,
@@ -274,6 +275,65 @@ async function openSearchHarness({ failureGate } = {}) {
   return { context, page, searchRequests, errors };
 }
 
+test("opening a search result during startup waits for the validated draft directory and full index", async () => {
+  const gate = Promise.withResolvers();
+  const { context, page, errors } = await openSearchHarness({ bootstrapGate: gate.promise, dataPath: "/new" });
+  try {
+    await page.keyboard.press("Control+g");
+    await page.locator(".workspace-search-input").fill("layout");
+    await page.getByRole("option", { name: /Fix sidebar layout/ }).click();
+    await page.locator(".workspace-search-modal").waitFor({ state: "detached" });
+    gate.resolve();
+    await page.locator('[data-run-id="run-search-1"]').waitFor();
+    await page.locator('[data-run-id="run-search-2"].chosen').waitFor();
+    const composer = page.locator(".pane-bottom-chat textarea");
+    await composer.fill("saved under the validated path");
+    assert.equal(await page.evaluate(() => localStorage.pi_n_data_path), "/new");
+    assert.equal(await page.evaluate(() => localStorage.getItem("pi-n-format-1:/mock:pi_n_composer_drafts:run-search-2")), null);
+    await page.reload();
+    await page.locator('[data-run-id="run-search-2"]').click();
+    assert.equal(await composer.inputValue(), "saved under the validated path");
+    assert.deepEqual(errors, []);
+  } finally { gate.resolve(); await context.close(); }
+});
+
+test("a new conversation cancels a pending startup search selection but not bootstrap", async () => {
+  const gate = Promise.withResolvers();
+  const { context, page, errors } = await openSearchHarness({ bootstrapGate: gate.promise, dataPath: "/new" });
+  try {
+    await page.keyboard.press("Control+g");
+    await page.locator(".workspace-search-input").fill("layout");
+    await page.getByRole("option", { name: /Fix sidebar layout/ }).click();
+    await page.getByRole("button", { name: "New conversation", exact: true }).click();
+    gate.resolve();
+    await page.locator('[data-run-id="run-search-1"]').waitFor();
+    await page.locator('[data-run-id="run-search-2"]').waitFor();
+    assert.equal(await page.evaluate(() => localStorage.pi_n_data_path), "/new");
+    assert.equal(await page.locator(".run-item.chosen").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { gate.resolve(); await context.close(); }
+});
+
+test("search retains the Archived badge while the authoritative sidebar index is loading", async () => {
+  const { promise: bootstrapGate, resolve: releaseBootstrap } = Promise.withResolvers();
+  const { context, page, errors } = await openSearchHarness({ bootstrapGate });
+  try {
+    await page.keyboard.press("Control+g");
+    await page.locator(".workspace-search-input").fill("archived");
+    const result = page.getByRole("option", { name: /Archived legacy migration/ });
+    await result.waitFor();
+    assert.equal(await result.locator(".workspace-search-item-tag").count(), 1);
+    assert.equal(await page.locator(".runs-list [data-run-id]").count(), 0, "preferences must not create unverified cards");
+    releaseBootstrap();
+    await page.locator('[data-run-id="run-search-1"]').waitFor();
+    assert.equal(await result.locator(".workspace-search-item-tag").textContent(), "Archived");
+    assert.deepEqual(errors, []);
+  } finally {
+    releaseBootstrap();
+    await context.close();
+  }
+});
+
 test("Cmd+G / Ctrl+G toggles minimalist search, flushes Enter during debounce, and opens matched conversation", { timeout: 30_000 }, async () => {
   const { context, page, searchRequests, errors } = await openSearchHarness();
   const modal = page.locator(".workspace-search-modal");
@@ -296,13 +356,15 @@ test("Cmd+G / Ctrl+G toggles minimalist search, flushes Enter during debounce, a
     await page.keyboard.press("Escape");
     await modal.waitFor({ state: "detached" });
 
-    // The search shortcut is revealed beside Archive when hovering the Conversation row.
+    // Archive, Select and Search form one compact group in the Conversation header.
     const searchButton = page.getByRole("button", { name: "Search workspace conversations (⌘G / Ctrl+G)" });
+    const selectButton = page.getByRole("button", { name: "Select conversations", exact: true });
     const archiveButton = page.getByRole("button", { name: "View archived conversations" });
-    const searchBox = await searchButton.boundingBox();
-    const archiveBox = await archiveButton.boundingBox();
-    const gap = searchBox.x - (archiveBox.x + archiveBox.width);
-    assert.ok(gap >= 0 && gap <= 4);
+    const [archiveBox, selectBox, searchBox] = await Promise.all([archiveButton, selectButton, searchButton].map(button => button.boundingBox()));
+    for (const [left, right] of [[archiveBox, selectBox], [selectBox, searchBox]]) {
+      const gap = right.x - (left.x + left.width);
+      assert.ok(gap >= 0 && gap <= 4, `expected adjacent action buttons, got ${gap}px`);
+    }
     const openFromSidebar = async () => {
       await page.locator(".runs-label .sidebar-section-title").hover();
       await searchButton.click();

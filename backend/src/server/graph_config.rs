@@ -34,7 +34,7 @@ pub(super) fn save_graph(
     config: Config,
     run_id: Option<String>,
     service: &Arc<Service>,
-) -> Result<Snapshot, String> {
+) -> ApiResult<Snapshot> {
     save_graph_with_size_check(
         graph,
         config,
@@ -50,14 +50,14 @@ pub(super) fn save_graph_with_size_check(
     run_id: Option<String>,
     service: &Arc<Service>,
     check_size: impl FnOnce(&std::path::Path) -> Result<(), String>,
-) -> Result<Snapshot, String> {
+) -> ApiResult<Snapshot> {
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current operation to finish".into());
+        return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
     let enabling_isolation = if let Some(expected) = run_id.as_deref() {
-        let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        let runtime = service.runtime.lock()?;
         if runtime.state.run_id != expected {
-            return Err("Run changed while editing the graph".into());
+            return Err(ApiError::conflict("Run changed while editing the graph"));
         }
         config.isolate_parallel_nodes
             && runtime
@@ -77,15 +77,15 @@ pub(super) fn save_graph_with_size_check(
         )?;
     }
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current operation to finish".into());
+        return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
-    let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current operation to finish".into());
+        return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
     if let Some(expected) = run_id {
         if runtime.state.run_id != expected {
-            return Err("Run changed while editing the graph".into());
+            return Err(ApiError::conflict("Run changed while editing the graph"));
         }
         runtime.edit_draft_graph(graph, config)?;
     } else {
@@ -102,13 +102,13 @@ pub(super) fn update_unstarted_node_task(
     old_task: String,
     task: String,
     service: &Arc<Service>,
-) -> Result<Snapshot, String> {
-    let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+) -> ApiResult<Snapshot> {
+    let mut runtime = service.runtime.lock()?;
     if service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the Planner to finish before editing the node task".into());
+        return Err(ApiError::conflict("Wait for the Planner to finish before editing the node task"));
     }
     if runtime.state.run_id != run_id {
-        return Err("Run changed while editing the node task".into());
+        return Err(ApiError::conflict("Run changed while editing the node task"));
     }
     runtime.update_unstarted_node_task(&node, &old_task, &task)?;
     Ok(runtime.state.clone())
@@ -118,28 +118,28 @@ pub(super) fn add_manual_node(
     run_id: String,
     request: crate::runtime::ManualNodeRequest,
     service: &Arc<Service>,
-) -> Result<Snapshot, String> {
+) -> ApiResult<Snapshot> {
     // Match the source-lock -> Run-lock ordering used by Planner revisions.
     // The source snapshot is captured atomically with the graph event.
     let repository = {
-        let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        let runtime = service.runtime.lock()?;
         if runtime.state.run_id != run_id {
-            return Err("Run changed while adding the node".into());
+            return Err(ApiError::conflict("Run changed while adding the node"));
         }
         runtime.source_repository()?.ok_or("Missing config")?
     };
     let lock = source_lock(&repository)?;
-    let _source_guard = lock.lock().map_err(|error| error.to_string())?;
+    let _source_guard = lock.lock()?;
     // Planner claims its flag before acquiring this mutex to read the graph.
     // Checking it under the mutex either rejects an active turn or commits
     // before a newly starting Planner can capture its revision base.
-    let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the Planner to finish before adding a node".into());
+        return Err(ApiError::conflict("Wait for the Planner to finish before adding a node"));
     }
     if runtime.state.run_id != run_id || runtime.source_repository()?.as_ref() != Some(&repository)
     {
-        return Err("Run changed while adding the node".into());
+        return Err(ApiError::conflict("Run changed while adding the node"));
     }
     runtime.add_manual_node(request)?;
     let snapshot = runtime.state.clone();
@@ -151,7 +151,7 @@ pub(super) fn add_manual_node(
 }
 
 #[cfg(test)]
-pub(super) fn save_config(config: Config, service: &Arc<Service>) -> Result<Bootstrap, String> {
+pub(super) fn save_config(config: Config, service: &Arc<Service>) -> ApiResult<Bootstrap> {
     save_config_projection(config, None, service, false)
 }
 
@@ -163,28 +163,6 @@ pub(super) fn saved_auto_approve(runtime: &Runtime) -> Option<bool> {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
         .map(|config| config.auto_approve)
-}
-
-/// Reconcile a saved opt-in after taking the source lock. A competing save,
-/// Planner turn or manual action may have won since the caller observed the draft.
-/// Return the actual approved snapshot so the caller can drive it after unlocking.
-pub(super) fn approve_saved_draft(
-    service: &Arc<Service>, run_id: &str, repository: &std::path::Path, planning_id: Option<&str>,
-) -> Result<Option<Snapshot>, String> {
-    let lock = source_lock(repository)?;
-    let _source = lock.lock().map_err(|e| e.to_string())?;
-    let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-    if runtime.state.run_id != run_id || service.planning.load(Ordering::SeqCst)
-        || runtime.state.approved || runtime.state.phase != "awaiting_approval"
-        || runtime.state.plan_type.as_deref() != Some("graph")
-        || planning_id.is_some_and(|id| runtime.state.planning_id.as_deref() != Some(id))
-        || saved_auto_approve(&runtime) != Some(true)
-    {
-        return Ok(None);
-    }
-    crate::workspace::validate_binding(repository)?;
-    runtime.approve()?;
-    Ok(Some(runtime.state.clone()))
 }
 
 /// A save inside a conversation owns only that Run's model selection. Keep the
@@ -209,22 +187,22 @@ pub(super) fn save_config_projection(
     run_id: Option<String>,
     service: &Arc<Service>,
     metadata: bool,
-) -> Result<Bootstrap, String> {
+) -> ApiResult<Bootstrap> {
     config.environment = None; // Native admission is Runtime-owned, never a UI default.
     config.validate_model_settings()?;
     config.max_feedback = normalize_max_feedback(config.max_feedback);
     config.max_parallel = normalize_max_parallel(config.max_parallel);
-    let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if let Some(run_id) = &run_id {
         if runtime.state.run_id != *run_id {
-            return Err("Run changed while saving settings".into());
+            return Err(ApiError::conflict("Run changed while saving settings"));
         }
         // A Planner turn publishes its Run identity before it commits the Run's
         // configuration. The repository binding is validated at commit, so a
         // settings save may still proceed while that Run is planning.
         if let Some(current) = runtime.state.config.as_ref() {
             if !same_repository_binding(&current.repository, &config.repository) {
-                return Err("Settings repository does not match the selected Run".into());
+                return Err(ApiError::conflict("Settings repository does not match the selected Run"));
             }
         }
     }
@@ -232,44 +210,25 @@ pub(super) fn save_config_projection(
         .as_ref()
         .map(|_| conversation_save_defaults(&runtime, &config))
         .unwrap_or_else(|| config.clone());
-    runtime.save_default_config(&defaults)?;
+    runtime.save_default_config(&defaults).map_err(ApiError::internal)?;
     if run_id.is_some() {
         runtime.update_node_models(&config)?;
     }
-    // Auto Approve is a live boolean, not a creation-time snapshot: while it is
-    // on, a Graph waiting for approval starts instead of staying pending. A Run
-    // that already has Auto Approve on cannot normally be waiting (its Planner
-    // and review turns approve as they commit), so this is idempotent for the
-    // ordinary case and also retries after a transient approval failure.
-    let approve_repository = if run_id.is_some()
+    // A live turn will reconcile the saved toggle after releasing its slot.
+    let draft = if run_id.is_some()
         && config.auto_approve
         && !service.planning.load(Ordering::SeqCst)
-        && !runtime.state.approved
-        && runtime.state.plan_type.as_deref() == Some("graph")
-        && runtime.state.phase == "awaiting_approval"
     {
-        runtime
-            .state
-            .config
-            .as_ref()
-            .map(|current| current.repository.clone())
+        PendingDraft::capture(&runtime.state)
     } else {
         None
     };
     drop(runtime);
-    // Approval is a best-effort side effect of the save, like the other
-    // post-commit enrichments here: the settings are already durable, so a
-    // failed approval must not turn the save into an error or leave the client
-    // with a setting it was told did not persist. The returned snapshot is the
-    // source of truth, so a Run that could not be approved still shows as
-    // waiting and can be approved manually, which surfaces the real reason.
-    //
-    // Approval records a source snapshot, and the manual Approve path serializes
-    // that against every other source capture with the per-repository lock. Take
-    // it before re-acquiring the Run lock rather than inverting the lock order.
-    let approval = match (run_id.as_deref(), approve_repository) {
-        (Some(id), Some(repository)) => approve_saved_draft(service, id, std::path::Path::new(&repository), None),
-        _ => Ok(None),
+    // Settings are durable. Approval is best effort and the returned snapshot
+    // still shows a waiting draft if its source capture fails.
+    let approval = match draft {
+        Some(draft) => draft.approve_if_enabled(service),
+        None => Ok(None),
     };
     match approval {
         Ok(Some(_)) => drive(service.clone()),
@@ -286,5 +245,5 @@ pub(super) fn save_config_projection(
         crate::engine::warm_planning_engines(config);
     }
     // Saving settings must not depend on a global sidebar read after commit.
-    bootstrap_projection(service, metadata, false, false)
+    bootstrap_projection(service, metadata, false, false).map_err(ApiError::internal)
 }

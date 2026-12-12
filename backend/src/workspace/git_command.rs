@@ -231,24 +231,19 @@ fn git_cli_path_handles_windows_extended_paths() {
 pub(crate) fn git_file_url(path: &Path) -> Result<String, String> {
     let value = path.to_str().ok_or("Invalid Git repository path")?;
     #[cfg(windows)]
-    {
-        // canonicalize() returns \\?\C:\... on Windows. Git for Windows does
-        // not understand that device prefix in a file URL (file:////?/C:/...).
-        // Convert only at the Git URL boundary, leaving OS paths untouched.
-        if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
-            return Ok(format!("file://{}", unc.replace('\\', "/")));
+    let local = git_cli_path(value).replace('\\', "/");
+    #[cfg(windows)]
+    let value = {
+        if !Path::new(&local).is_absolute() {
+            return Err(format!("Unsupported Windows Git repository path: {value}"));
         }
-        let local = value.strip_prefix(r"\\?\").unwrap_or(value);
-        if local.as_bytes().get(1) == Some(&b':') && local.as_bytes()[0].is_ascii_alphabetic() {
-            return Ok(format!("file:///{}", local.replace('\\', "/")));
-        }
-        if let Some(unc) = local.strip_prefix(r"\\") {
-            return Ok(format!("file://{}", unc.replace('\\', "/")));
-        }
-        Err(format!("Unsupported Windows Git repository path: {value}"))
-    }
-    #[cfg(not(windows))]
-    Ok(format!("file://{value}"))
+        // Git for Windows accepts file://C:/... and passes C:/... directly to
+        // upload-pack. With file:///C:/..., MSYS can leave a leading slash
+        // even with conversion enabled (e.g. for apostrophes or brackets).
+        local.strip_prefix("//").unwrap_or(&local)
+    };
+    // Git decodes file URLs once. Literal names like a%2Fb must stay one component.
+    Ok(format!("file://{}", value.replace('%', "%25")))
 }
 
 #[cfg(all(test, windows))]
@@ -256,12 +251,13 @@ pub(crate) fn git_file_url(path: &Path) -> Result<String, String> {
 fn git_file_url_handles_windows_extended_paths() {
     assert_eq!(
         git_file_url(Path::new(r"\\?\C:\Users\Test User\source")).unwrap(),
-        "file:///C:/Users/Test User/source"
+        "file://C:/Users/Test User/source"
     );
     assert_eq!(
-        git_file_url(Path::new(r"\\?\UNC\server\share\repo")).unwrap(),
-        "file://server/share/repo"
+        git_file_url(Path::new(r"\\?\UNC\server\share\repo%20")).unwrap(),
+        "file://server/share/repo%2520"
     );
+    assert!(git_file_url(Path::new(r"C:relative")).is_err());
 }
 
 fn git_failure_cause(output: &std::process::Output) -> Option<&'static str> {
@@ -313,6 +309,11 @@ pub(super) fn configure_host_git(command: &mut Command) {
         use std::os::windows::process::CommandExt;
         // CREATE_NO_WINDOW
         command.creation_flags(0x0800_0000);
+        // Configured remotes can still use file:///C:/... and need MSYS path
+        // conversion. Ignore launcher overrides only for host Git, not agents.
+        command
+            .env_remove("MSYS2_ARG_CONV_EXCL")
+            .env_remove("MSYS_NO_PATHCONV");
         // Internal evidence/pack paths can exceed MAX_PATH even for a short
         // project. This is a host-plumbing option, never a project config edit.
         command.args(["-c", "core.longpaths=true"]);
@@ -322,6 +323,43 @@ pub(super) fn configure_host_git(command: &mut Command) {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn host_git_restores_msys_path_conversion() {
+    let mut command = Command::new("git");
+    command
+        .env("MSYS2_ARG_CONV_EXCL", "*")
+        .env("MSYS_NO_PATHCONV", "1");
+    configure_host_git(&mut command);
+    for key in ["MSYS2_ARG_CONV_EXCL", "MSYS_NO_PATHCONV"] {
+        assert!(command.get_envs().any(|(k, v)| k == key && v.is_none()));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn git_file_url_fetches_literal_snapshot_paths() {
+    let node = tempfile::Builder::new()
+        .prefix("node [测试] O'Brien %20%2F ")
+        .tempdir()
+        .unwrap();
+    let host = tempfile::tempdir().unwrap();
+    git(node.path(), &["init", "-q", "-b", "pi-n-node"]).unwrap();
+    git(node.path(), &["commit", "--allow-empty", "-qm", "snapshot"]).unwrap();
+    git(host.path(), &["init", "-q"]).unwrap();
+    let url = git_file_url(&node.path().join(".git").canonicalize().unwrap()).unwrap();
+
+    git(
+        host.path(),
+        &["fetch", &url, "+refs/heads/pi-n-node:refs/pi-n/imported"],
+    )
+    .unwrap();
+    assert_eq!(
+        git(host.path(), &["rev-parse", "refs/pi-n/imported"]).unwrap(),
+        git(node.path(), &["rev-parse", "HEAD"]).unwrap()
+    );
 }
 
 pub fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {

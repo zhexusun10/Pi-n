@@ -5,10 +5,8 @@ pub(super) const PLANNER_PROMPT: &str = include_str!("../../resources/prompts/pl
 pub(super) const PLANNER_REVIEW_RULE: &str =
     "Once all nodes you assigned have completed, the harness will resume your session.";
 pub(super) const POST_TASK_REVIEW_PROMPT: &str = "All nodes are completed. Consider your next move.";
-/// Rework semantics shared by Planner follow-ups and post-task reviews.
-/// Both consume the same durable one-shot marker.
-/// Runtime enforces the same rule in `revision_affected` regardless.
-pub(super) const PLANNER_REWORK_NOTE: &str = "Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.";
+
+const LEGACY_REWORK_NOTE: &str = "Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.";
 
 pub(super) fn planner_system_prompt(prompt: &str, post_task_review: bool) -> Result<String, String> {
     if !post_task_review {
@@ -39,8 +37,10 @@ pub(super) fn post_task_review_task(include_rework_note: bool) -> String {
 }
 
 fn is_post_task_review_task(task: &str) -> bool {
-    // A resumed session can contain both variants, including older turns.
-    task == POST_TASK_REVIEW_PROMPT || task == post_task_review_task(true)
+    // A resumed session can contain a synthetic review from an earlier version.
+    task == POST_TASK_REVIEW_PROMPT || task.strip_prefix(POST_TASK_REVIEW_PROMPT)
+        .and_then(|tail| tail.strip_prefix("\n\n"))
+        .is_some_and(|note| note == PLANNER_REWORK_NOTE || note == LEGACY_REWORK_NOTE)
 }
 
 // Keep the synthetic turn in Pi's own session, not in the UI transcript.
@@ -473,15 +473,16 @@ pub(super) fn write_planner_revision_context(
     graph_path: &std::path::Path,
     tool_call_id: &str,
 ) -> Result<PathBuf, String> {
-    let context = {
+    let (context, protected) = {
         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
         if runtime.state.run_id != owner {
             return Err("Run changed during Planner edit".into());
         }
-        runtime.planner_revision_context()
+        (runtime.planner_revision_context(), runtime.planner_unremovable_nodes())
     };
     write_planner_tool_snapshot(graph_path, tool_call_id, serde_json::json!({
         "toolCallId": tool_call_id,
+        "unremovableNodes": protected,
         "revisionContext": context,
     }))
 }
@@ -531,8 +532,8 @@ fn write_planner_tool_snapshot(
 /// extension writes that file only after an edit validated, so an accepted
 /// tool end publishes the whole draft topology; storing it durably lets a
 /// reload keep building the same preview while the committed graph stays
-/// authoritative for execution. Preview persistence never fails the turn: the
-/// commit reads the same file and reports a real read/parse failure there.
+/// authoritative for execution. A missing preview defers batch delivery until
+/// commit, which reads the same file and reports a real read/parse failure.
 pub(super) fn project_planner_graph_preview(
     service: &Arc<Service>,
     owner: &str,
@@ -544,13 +545,6 @@ pub(super) fn project_planner_graph_preview(
         .and_then(|bytes| {
             serde_json::from_slice::<Graph>(&bytes).map_err(|error| error.to_string())
         });
-    let graph = match candidate {
-        Ok(graph) => graph,
-        Err(error) => {
-            eprintln!("[Pi^n] [Planner] Cannot read the draft graph for preview: {error}");
-            return;
-        }
-    };
     let mut runtime = match service.runtime.lock() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -562,6 +556,14 @@ pub(super) fn project_planner_graph_preview(
     if runtime.state.run_id != owner {
         return;
     }
+    let graph = match candidate {
+        Ok(graph) => graph,
+        Err(error) => {
+            runtime.planner_batch_gate = Default::default();
+            eprintln!("[Pi^n] [Planner] Cannot read the draft graph for preview: {error}");
+            return;
+        }
+    };
     let emitted = if background_review {
         if runtime.state.review_graph.as_ref() == Some(&graph) {
             return;
@@ -574,6 +576,7 @@ pub(super) fn project_planner_graph_preview(
         runtime.emit(EventKind::PlannerPreviewProgress { graph })
     };
     if let Err(error) = emitted {
+        runtime.planner_batch_gate = Default::default();
         eprintln!("[Pi^n] [Planner] Cannot persist the draft graph preview: {error}");
     }
 }

@@ -48,17 +48,18 @@ export function plannerContentText(content: unknown): string {
 export function stripPlannerContext(text: string): string {
   const value = text.replace(steerMarker, "").replace(/^User query:\s*\r?\n\r?\n?/, "");
   const lines = value.split(/\r?\n/);
-  const reworkPrefix = "Modifying a completed node's task re-runs that node in a fresh session";
+  const isReworkNote = (line?: string) => line?.startsWith("Modifying the task of a node marked completed or awaiting_integration re-runs that node in a fresh session") ||
+    line?.startsWith("Modifying a completed node's task re-runs that node in a fresh session");
   const hasWorkspace = lines[0]?.startsWith("You are now at ");
   if (hasWorkspace && lines[0].includes("'s workspace.") && lines[1] === "") {
     let index = 2;
-    if (lines[index]?.startsWith(reworkPrefix)) {
+    if (isReworkNote(lines[index])) {
       index++;
       if (lines[index] === "") index++;
     }
     return lines.slice(index).join("\n");
   }
-  if (lines[0]?.startsWith(reworkPrefix) && lines[1] === "") {
+  if (isReworkNote(lines[0]) && lines[1] === "") {
     return lines.slice(2).join("\n");
   }
 
@@ -72,13 +73,13 @@ export function stripPlannerContext(text: string): string {
 
   let index = statusStart + 1;
   // Historical prompts put the rework/published notice before the status list.
-  while (lines[index]?.startsWith(reworkPrefix) || lines[index]?.startsWith("Already published in this run:")) index++;
+  while (isReworkNote(lines[index]) || lines[index]?.startsWith("Already published in this run:")) index++;
   while (index < lines.length && /^- .+:\s*\S/.test(lines[index])) index++;
   // The blank line ends the list. Only the optional one-shot rework note
   // follows it; a `- label: text` line from here on is the user's instruction.
   if (lines[index] === "") {
     index++;
-    if (lines[index]?.startsWith(reworkPrefix)) {
+    if (isReworkNote(lines[index])) {
       index++;
       if (lines[index] === "") index++;
     }

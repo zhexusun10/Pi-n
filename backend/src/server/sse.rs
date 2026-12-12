@@ -200,6 +200,13 @@ pub(crate) fn notify_output_available(
 }
 
 pub(super) fn subscribe_runtime_events() -> SseStreamReceiver {
+    use crate::committed::RuntimeNotice;
+    crate::committed::subscribe(|notice| match notice {
+        RuntimeNotice::Snapshot(run, version) => notify_snapshot_changed(run, version),
+        RuntimeNotice::Output(run, id, bytes, settled) => {
+            notify_output_available(run, id, bytes, settled)
+        }
+    });
     let _ = sse_signal_sender();
     let id = NEXT_SSE_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);

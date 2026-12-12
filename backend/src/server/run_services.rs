@@ -1,5 +1,5 @@
 //! Run identity, service lookup and lifetime.
-use super::{transcript, Service};
+use super::{transcript, ApiError, ApiResult, ErrorCode, Service};
 use crate::{runtime::Runtime, runtime_lock::RuntimeLock, store::Store};
 use std::{
     collections::HashMap,
@@ -18,6 +18,7 @@ struct LookupContext {
     root: PathBuf,
     lease: Weak<RuntimeLock>,
     construction: Arc<RwLock<()>>,
+    history: Arc<super::run_queries::HistoryCache>,
 }
 type Contexts = HashMap<usize, (Weak<Service>, LookupContext)>;
 static CONTEXTS: OnceLock<Mutex<Contexts>> = OnceLock::new();
@@ -32,6 +33,10 @@ fn known_context(service: &Arc<Service>) -> Option<LookupContext> {
 
 pub(super) fn known_service_root(service: &Arc<Service>) -> Option<PathBuf> {
     known_context(service).map(|context| context.root)
+}
+
+pub(super) fn history_cache(service: &Arc<Service>) -> Option<Arc<super::run_queries::HistoryCache>> {
+    known_context(service).map(|context| context.history)
 }
 
 fn lookup_lock(root: &Path, id: &str) -> Result<Arc<Mutex<()>>, String> {
@@ -52,21 +57,17 @@ fn lookup_lock(root: &Path, id: &str) -> Result<Arc<Mutex<()>>, String> {
 
 /// Kept in the Runtime, so identity transitions publish to the index while
 /// still holding the projection lock, before the new ID can become durable.
-pub(crate) struct RunBinding {
+struct RunBinding {
     owner: Weak<Service>,
     id: String,
 }
 
-impl RunBinding {
-    pub(crate) fn rebind(&mut self, root: &Path, next: &str) -> Result<(), String> {
-        self.rebind_after(root, next, || Ok(()))
-    }
-
-    pub(crate) fn rebind_after(
+impl crate::runtime::RunBinding for RunBinding {
+    fn rebind_after(
         &mut self,
         root: &Path,
         next: &str,
-        commit: impl FnOnce() -> Result<(), String>,
+        commit: &dyn Fn() -> Result<(), String>,
     ) -> Result<(), String> {
         if self.id == next {
             return commit();
@@ -87,7 +88,9 @@ impl RunBinding {
         commit()?;
         self.publish(root, next)
     }
+}
 
+impl RunBinding {
     // Caller owns the target reservation (or is only releasing an identity).
     fn publish(&mut self, root: &Path, next: &str) -> Result<(), String> {
         let mut registry = RUN_SERVICES
@@ -127,6 +130,9 @@ fn attach(
     };
     binding.publish(&context.root, &runtime.state.run_id)?;
     runtime.bind(binding);
+    runtime.store.producer = Some(Box::new(super::ambient_hooks::internal::Turns(
+        context.root.clone(),
+    )));
     let mut contexts = CONTEXTS
         .get_or_init(Default::default)
         .lock()
@@ -153,6 +159,7 @@ fn lookup_context(primary: &Arc<Service>) -> Result<LookupContext, String> {
         root: runtime.root.clone(),
         lease: runtime.weak_lease(),
         construction: Default::default(),
+        history: Default::default(),
     };
     let lock = lookup_lock(&context.root, &runtime.state.run_id)?;
     let _guard = lock.lock().map_err(|e| e.to_string())?;
@@ -170,10 +177,10 @@ pub(super) fn construction_gate(service: &Arc<Service>) -> Result<Arc<RwLock<()>
     Ok(lookup_context(service)?.construction)
 }
 
-fn lookup_contention<T>(error: TryLockError<T>) -> String {
+fn lookup_contention<T>(error: TryLockError<T>) -> ApiError {
     match error {
-        TryLockError::WouldBlock => SERVICE_LOOKUP_BUSY.to_owned(),
-        TryLockError::Poisoned(error) => error.to_string(),
+        TryLockError::WouldBlock => ApiError::lookup_busy(),
+        TryLockError::Poisoned(error) => error.into(),
     }
 }
 
@@ -196,18 +203,26 @@ pub(super) fn invalidate_service_cache(root: &Path, id: Option<&str>) {
     if let Ok(mut cache) = HOT_SERVICES.get_or_init(Default::default).lock() {
         cache.retain(|(path, key, _)| path != root || id.is_some_and(|id| key != id));
     }
+    // A primary and its children share the same history slot. Release the
+    // registry lock before dropping a potentially large retired projection.
+    let history = CONTEXTS.get().and_then(|contexts| {
+        let contexts = contexts.lock().ok()?;
+        contexts.values().find_map(|(owner, context)| {
+            (owner.strong_count() > 0 && context.root == root).then(|| context.history.clone())
+        })
+    });
+    if let Some(history) = history {
+        history.invalidate(id);
+    }
     transcript::invalidate_steer_offset_cache(id);
 }
 
-pub(super) const SERVICE_LOOKUP_BUSY: &str =
-    "Run lookup is busy; retry after the current workspace operation";
-
 pub(super) fn busy_snapshot_poll(
-    command: &str,
+    polling: bool,
     input: &str,
-    error: &str,
+    code: ErrorCode,
 ) -> Option<serde_json::Value> {
-    if command != "snapshot_if_changed" || error != SERVICE_LOOKUP_BUSY {
+    if !polling || code != ErrorCode::RunLookupBusy {
         return None;
     }
     let version = serde_json::from_str::<serde_json::Value>(input)
@@ -221,7 +236,7 @@ pub(super) fn busy_snapshot_poll(
     Some(serde_json::json!({"version": version, "snapshot": null, "activity": [], "busy": true}))
 }
 
-fn indexed(root: &Path, id: &str) -> Result<Option<Arc<Service>>, String> {
+pub(super) fn indexed(root: &Path, id: &str) -> Result<Option<Arc<Service>>, String> {
     let registry = RUN_SERVICES
         .get_or_init(Default::default)
         .lock()
@@ -235,13 +250,13 @@ fn indexed(root: &Path, id: &str) -> Result<Option<Arc<Service>>, String> {
 pub(super) fn hot_child_service(
     primary: &Arc<Service>,
     run_id: &str,
-) -> Result<Option<Arc<Service>>, String> {
+) -> ApiResult<Option<Arc<Service>>> {
     let Some(root) = known_service_root(primary) else {
         return Ok(None);
     };
-    if let Some(child) = indexed(&root, run_id)?.filter(|child| !Arc::ptr_eq(child, primary)) {
-        if !Store::open_reader(&root.join("events.sqlite"))?.contains_run(run_id)? {
-            return Err("Run not found".into());
+    if let Some(child) = indexed(&root, run_id).map_err(ApiError::internal)?.filter(|child| !Arc::ptr_eq(child, primary)) {
+        if !Store::open_reader(&root.join("events.sqlite")).and_then(|reader| reader.contains_run(run_id)).map_err(ApiError::internal)? {
+            return Err(ApiError::run_not_found());
         }
         return Ok(Some(cache_service(&root, run_id, child)));
     }
@@ -252,35 +267,28 @@ pub(super) fn service_for_run(
     primary: &Arc<Service>,
     run_id: &str,
     create: bool,
-) -> Result<Arc<Service>, String> {
-    let context = lookup_context(primary)?;
+) -> ApiResult<Arc<Service>> {
+    let context = lookup_context(primary).map_err(ApiError::internal)?;
     let root = &context.root;
     if run_id.is_empty() {
-        return if primary
-            .runtime
-            .lock()
-            .map_err(|e| e.to_string())?
-            .state
-            .run_id
-            .is_empty()
-        {
+        return if primary.runtime.lock()?.state.run_id.is_empty() {
             Ok(primary.clone())
         } else {
-            Err("Run not found".into())
+            Err(ApiError::run_not_found())
         };
     }
-    let reader = Store::open_reader(&root.join("events.sqlite"))?;
-    let existing_owner = || -> Result<Option<Arc<Service>>, String> {
-        let Some(service) = indexed(root, run_id)? else {
+    let reader = Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+    let exists = || reader.contains_run(run_id).map_err(ApiError::internal);
+    let deleted = || reader.run_was_deleted(run_id).map_err(ApiError::internal);
+    let existing_owner = || -> ApiResult<Option<Arc<Service>>> {
+        let Some(service) = indexed(root, run_id).map_err(ApiError::internal)? else {
             return Ok(None);
         };
         let is_primary = Arc::ptr_eq(&service, primary);
         // A primary/provisional owner may not have written its first event
         // yet. Never use a cached projection to resurrect a deleted Run.
-        if !reader.contains_run(run_id)?
-            && ((!create && !is_primary) || reader.run_was_deleted(run_id)?)
-        {
-            return Err("Run not found".into());
+        if !exists()? && ((!create && !is_primary) || deleted()?) {
+            return Err(ApiError::run_not_found());
         }
         Ok(Some(if is_primary {
             service
@@ -291,19 +299,19 @@ pub(super) fn service_for_run(
     if let Some(owner) = existing_owner()? {
         return Ok(owner);
     }
-    let lookup = lookup_lock(root, run_id)?;
-    let _guard = lookup.lock().map_err(|e| e.to_string())?;
+    let lookup = lookup_lock(root, run_id).map_err(ApiError::internal)?;
+    let _guard = lookup.lock()?;
     if let Some(owner) = existing_owner()? {
         return Ok(owner);
     }
     let _construction = context.construction.try_read().map_err(lookup_contention)?;
-    let exists = reader.contains_run(run_id)?;
-    if !exists && (!create || reader.run_was_deleted(run_id)?) {
-        return Err("Run not found".into());
+    let exists = exists()?;
+    if !exists && (!create || deleted()?) {
+        return Err(ApiError::run_not_found());
     }
-    let lease = context.lease.upgrade().ok_or("Workspace is closed")?;
-    let mut runtime =
-        Runtime::open_run_with_lease(root.clone(), lease, if exists { run_id } else { "" })?;
+    let lease = context.lease.upgrade().ok_or_else(|| ApiError::conflict("Workspace is closed"))?;
+    let mut runtime = Runtime::open_run_with_lease(root.clone(), lease, if exists { run_id } else { "" })
+        .map_err(ApiError::internal)?;
     if !exists {
         runtime.unbound_state_mut()?.run_id = run_id.to_owned();
     }
@@ -314,10 +322,6 @@ pub(super) fn service_for_run(
         planning: AtomicBool::new(false),
         extension: primary.extension.clone(),
     });
-    attach(
-        &child,
-        &mut *child.runtime.lock().map_err(|e| e.to_string())?,
-        &context,
-    )?;
+    attach(&child, &mut *child.runtime.lock()?, &context).map_err(ApiError::internal)?;
     Ok(cache_service(root, run_id, child))
 }

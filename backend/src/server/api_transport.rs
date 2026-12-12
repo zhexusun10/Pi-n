@@ -1,7 +1,7 @@
 //! HTTP receipts are ephemeral transport evidence, not durable Run state.
 //! Tokens include this backend's epoch: a restart can never re-execute an old token.
 use crate::api_contract::{
-    ApiErrorInfo, ErrorCode, OperationResponse, OperationState, OperationStatus,
+    ApiError, ApiErrorInfo, ErrorCode, OperationResponse, OperationState, OperationStatus,
 };
 use serde_json::{json, Value};
 use sha1_checked::{Digest, Sha1};
@@ -27,57 +27,22 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-pub(super) fn error(
-    code: ErrorCode,
-    message: impl Into<String>,
-    retryable: bool,
-    request_id: &str,
-) -> (u16, Value) {
-    let status = match code {
-        ErrorCode::RunNotFound | ErrorCode::NotFound => 404,
-        ErrorCode::Conflict
-        | ErrorCode::OperationInProgress
-        | ErrorCode::OperationOutcomeUnknown
-        | ErrorCode::IdempotencyConflict => 409,
-        ErrorCode::InternalError => 500,
-        ErrorCode::RunLookupBusy => 503,
-        ErrorCode::CapacityExceeded => 429,
-        ErrorCode::UnknownCommand | ErrorCode::InvalidRequest => 400,
-    };
+pub(super) fn error_response(error: ApiError, request_id: &str) -> (u16, Value) {
     let info = ApiErrorInfo {
-        code,
-        message: message.into(),
-        retryable,
+        code: error.code,
+        status: Some(error.code.status()),
+        message: error.message,
+        retryable: error.code.retryable(),
         request_id: request_id.into(),
     };
-    (status, json!({"error":info.message,"errorInfo":info}))
+    (
+        info.code.status(),
+        json!({"error":info.message,"errorInfo":info}),
+    )
 }
-pub(super) fn classify(message: String, request_id: &str) -> (u16, Value) {
-    if message == super::SERVICE_LOOKUP_BUSY {
-        return error(ErrorCode::RunLookupBusy, message, true, request_id);
-    }
-    let code = if message == "Run not found" {
-        ErrorCode::RunNotFound
-    } else if message == "Unknown command" {
-        ErrorCode::UnknownCommand
-    } else if message.contains("not found") || message.contains("Not found") {
-        ErrorCode::NotFound
-    } else if message.contains("already")
-        || message.contains("Wait for")
-        || message.contains("stale")
-        || message.contains("does not match")
-        || message.contains("Another operation")
-    {
-        ErrorCode::Conflict
-    } else if message.contains("poisoned")
-        || message.contains("database is")
-        || message.contains("disk I/O")
-    {
-        ErrorCode::InternalError
-    } else {
-        ErrorCode::InvalidRequest
-    };
-    error(code, message, false, request_id)
+
+fn error(code: ErrorCode, message: &str, request_id: &str) -> (u16, Value) {
+    error_response(ApiError::new(code, message), request_id)
 }
 
 struct Receipt {
@@ -168,7 +133,7 @@ pub(super) fn begin(
     let Some(created) = token_time(token).filter(|time| {
         *time <= now.saturating_add(60_000) && now.saturating_sub(*time) < RETENTION_MS
     }) else {
-        let (status, body) = error(ErrorCode::OperationOutcomeUnknown, "Operation belongs to a restarted backend or has expired; inspect current state before retrying", false, request_id);
+        let (status, body) = error(ErrorCode::OperationOutcomeUnknown, "Operation belongs to a restarted backend or has expired; inspect current state before retrying", request_id);
         return Begin::Reply(status, body);
     };
     let mut hash = Sha1::new();
@@ -181,7 +146,6 @@ pub(super) fn begin(
         let (status, body) = error(
             ErrorCode::InvalidRequest,
             "Invalid operation fingerprint",
-            false,
             request_id,
         );
         return Begin::Reply(status, body);
@@ -238,7 +202,6 @@ impl Receipts {
                 error(
                     ErrorCode::IdempotencyConflict,
                     "Operation ID was already used for a different request",
-                    false,
                     request_id,
                 )
             } else {
@@ -251,13 +214,11 @@ impl Receipts {
                     ReceiptState::Pending => error(
                         ErrorCode::OperationInProgress,
                         "Operation is still running; query operation_status",
-                        true,
                         request_id,
                     ),
                     _ => error(
                         ErrorCode::OperationOutcomeUnknown,
                         "Operation result is unavailable; inspect current state before retrying",
-                        false,
                         request_id,
                     ),
                 }
@@ -268,7 +229,7 @@ impl Receipts {
             error(
             ErrorCode::OperationOutcomeUnknown,
             "Operation receipt was retired under capacity pressure; inspect current state before retrying",
-            false, request_id,
+            request_id,
         )
         };
         if self.retired_through.is_some_and(|cutoff| created <= cutoff) {
@@ -284,7 +245,6 @@ impl Receipts {
             let (status, body) = error(
                 ErrorCode::CapacityExceeded,
                 "Too many operations; retry later",
-                true,
                 request_id,
             );
             return Err((status, body));
@@ -384,6 +344,56 @@ pub(super) fn operation_status(token: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn api_contract_error_codes_are_independent_of_display_text() {
+        use crate::model::{ExecutionFailure, FailureKind};
+        let diagnostic = "already stale: Wait for database is poisoned, not found";
+        for (failure, status, code, retryable) in [
+            (ApiError::invalid(diagnostic), 400, "INVALID_REQUEST", false),
+            (
+                ApiError::invalid(ApiError::lookup_busy().message),
+                400,
+                "INVALID_REQUEST",
+                false,
+            ),
+            (
+                ApiError::invalid("Run not found"),
+                400,
+                "INVALID_REQUEST",
+                false,
+            ),
+            (ApiError::missing("记录不存在"), 404, "NOT_FOUND", false),
+            (
+                ApiError::new(ErrorCode::RunLookupBusy, "正在加载"),
+                503,
+                "RUN_LOOKUP_BUSY",
+                true,
+            ),
+            (
+                ExecutionFailure::new(FailureKind::WorkspaceConflict, "版本已变化").into(),
+                409,
+                "CONFLICT",
+                false,
+            ),
+            (
+                ExecutionFailure::new(FailureKind::Persistence, "无法保存").into(),
+                500,
+                "INTERNAL_ERROR",
+                false,
+            ),
+        ] {
+            let message = failure.message.clone();
+            let (http, body) = error_response(failure, "correlation");
+            assert_eq!(http, status);
+            assert_eq!(body["error"], message);
+            assert_eq!(
+                body["errorInfo"],
+                json!({"code":code,"status":status,"message":message,
+                "retryable":retryable,"requestId":"correlation"})
+            );
+        }
+    }
+
     #[test]
     fn receipt_capacity_reclaims_completed_operations_without_replaying_retired_tokens() {
         let mut receipts = Receipts::default();
@@ -492,13 +502,19 @@ mod tests {
         let token = token();
         let body = json!({"action":"pause"});
         let attempt = || begin(&token, "control", &body, 1421, "request");
-        let Begin::New(first) = attempt() else { panic!() };
+        let Begin::New(first) = attempt() else {
+            panic!()
+        };
         first.not_dispatched();
-        let Begin::New(retry) = attempt() else { panic!() };
-        assert!(matches!(attempt(), Begin::Reply(409, ref info) if info["errorInfo"]["code"] == "OPERATION_IN_PROGRESS"));
+        let Begin::New(retry) = attempt() else {
+            panic!()
+        };
+        assert!(
+            matches!(attempt(), Begin::Reply(409, ref info) if info["errorInfo"]["code"] == "OPERATION_IN_PROGRESS")
+        );
         // The same error *from dispatch* has a final receipt. A status or
         // error-code match alone must never authorize replay of a mutation.
-        let (status, busy) = classify(super::super::SERVICE_LOOKUP_BUSY.into(), "request");
+        let (status, busy) = error_response(ApiError::lookup_busy(), "request");
         retry.finish(status, &busy);
         assert!(matches!(attempt(), Begin::Reply(503, info) if info == busy));
         assert_eq!(operation_status(&token)["state"], "completed");

@@ -1,6 +1,17 @@
 //! Runtime execution operations.
 use super::*;
 
+/// Frozen inputs for one admission pass. Per-node choices still observe slots
+/// reserved by the preceding Started transactions in this batch.
+struct DispatchBatch {
+    ready: Vec<Node>,
+    dependencies: BTreeMap<String, Vec<String>>,
+    undelivered_feedback_turns: BTreeSet<String>,
+    resolved_repository: PathBuf,
+    shared_source: bool,
+    batch_workspaces: bool,
+}
+
 impl Runtime {
     pub fn jobs(&mut self) -> Result<Vec<Job>, String> {
         self.jobs_with_publication(true)
@@ -20,8 +31,8 @@ impl Runtime {
             .collect()
     }
 
-    /// During a live Planner revision, schedule ready nodes but defer publishing
-    /// or settling until the new graph has been committed (or planning failed).
+    /// Synchronous callers can defer publication and settlement independently
+    /// of the driver's narrower live-Planner dispatch policy.
     pub fn jobs_with_publication(&mut self, allow_publication: bool) -> Result<Vec<Job>, String> {
         self.jobs_with_pending_feedback(allow_publication, &[])
     }
@@ -32,7 +43,12 @@ impl Runtime {
         pending_sources: &[&str],
     ) -> Result<Vec<Job>, String> {
         let mut jobs = Vec::new();
-        if let Err(error) = self.collect_jobs(allow_publication, pending_sources, &mut jobs) {
+        let mode = if allow_publication && pending_sources.is_empty() {
+            DispatchMode::Normal
+        } else {
+            DispatchMode::DeferPublication
+        };
+        if let Err(error) = self.collect_jobs(mode, pending_sources, &mut jobs) {
             if jobs.is_empty() {
                 return Err(error);
             }
@@ -47,11 +63,29 @@ impl Runtime {
     /// A later admission error must never drop reservations that already exist.
     pub(crate) fn collect_jobs(
         &mut self,
-        allow_publication: bool,
+        mode: DispatchMode,
         pending_sources: &[&str],
         jobs: &mut Vec<Job>,
     ) -> Result<(), String> {
+        self.collect_dispatch(mode, pending_sources, jobs, None)
+    }
+
+    pub(crate) fn collect_dispatch(
+        &mut self,
+        mode: DispatchMode,
+        pending_sources: &[&str],
+        jobs: &mut Vec<Job>,
+        baselines: Option<&mut crate::file_changes::DeferredBaselines>,
+    ) -> Result<(), String> {
+        let current_batch_only = mode == DispatchMode::CurrentPrivateBatch;
         let publishing = matches!(self.state.phase.as_str(), "publishing" | "merging");
+        if current_batch_only
+            && (self.state.private_batch.is_empty()
+                || self.state.phase != "running"
+                || self.state.stop_requested)
+        {
+            return Ok(());
+        }
         if !self.state.approved
             || self.result_writer_active()
             || self.state.paused
@@ -66,6 +100,18 @@ impl Runtime {
         if !publishing {
             self.drain_feedback()?;
             self.restore_private_batch()?;
+        }
+        if current_batch_only {
+            // Restoring a no-op batch may have removed it. Never cross into
+            // another layer or publish work a provisional edit would discard.
+            if self.state.private_batch.is_empty()
+                || self.state.preview_graph.as_ref().is_some_and(|draft| {
+                    let affected = self.revision_affected(draft);
+                    self.state.private_batch.iter().any(|id| affected.contains(id))
+                })
+            {
+                return Ok(());
+            }
         }
         let batch_workspaces = self.batch_workspaces();
         // Workspace preparation gates private handoff/switching, but shared
@@ -84,25 +130,7 @@ impl Runtime {
         if !self.is_serial() && !batch_workspaces {
             crate::native::require_graph_execution()?;
         }
-        // Only Graph nodes share this Run's worker slots. There is no cap on
-        // concurrent Runs, Planners, or sessions belonging to different Runs.
-        // Serial has exactly one node and is not subject to a Graph worker cap.
-        let running = self
-            .state
-            .nodes
-            .values()
-            .filter(|state| state.status == "running")
-            .count();
-        let available = if self.is_serial() {
-            1usize.saturating_sub(running)
-        } else {
-            let limit = if config.max_parallel == 0 {
-                DEFAULT_MAX_PARALLEL
-            } else {
-                config.max_parallel.min(MAX_GRAPH_NODE_WORKERS)
-            };
-            limit.saturating_sub(running)
-        };
+        let decision_start = std::time::Instant::now();
         let mut busy_feedback = self.busy_feedback_nodes(pending_sources);
         // A completed review may still be waiting for its affected running
         // branch to drain. Its consumers must not start on the stale verdict.
@@ -116,77 +144,19 @@ impl Runtime {
         ) {
             busy_feedback.extend(downstream(&self.state.graph, source));
         }
-        // Build dispatch-local indexes once; never cache readiness across graph
-        // revisions, feedback invalidation or completed worker returns.
-        let mut dependencies: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for edge in self.state.graph.edges.iter().filter(|edge| !edge.feedback) {
-            dependencies
-                .entry(edge.to.clone())
-                .or_default()
-                .push(edge.from.clone());
+        let scheduler::Decision { parents: dependencies, blocked, mut ready, slots: available } =
+            scheduler::decide(&self.state, &busy_feedback, config.max_parallel, self.is_serial());
+        if trace_enabled() {
+            eprintln!("[Pi^n] [Scheduler] decision_us={} ready={} slots={available}",
+                decision_start.elapsed().as_micros(), ready.len());
         }
-        loop {
-            let blocked: Vec<_> = self
-                .state
-                .graph
-                .nodes
-                .iter()
-                .filter(|node| {
-                    !busy_feedback.contains(&node.id)
-                        && matches!(
-                            self.state.nodes[&node.id].status.as_str(),
-                            "waiting" | "dirty"
-                        )
-                        && dependencies.get(&node.id).is_some_and(|parents| {
-                            parents.iter().any(|parent| {
-                                matches!(
-                                    self.state.nodes[parent].status.as_str(),
-                                    "failed" | "blocked"
-                                )
-                            })
-                        })
-                })
-                .map(|node| node.id.clone())
-                .collect();
-            if blocked.is_empty() {
-                break;
-            }
-            for node in blocked {
-                self.emit(EventKind::Blocked {
-                    node,
-                    error: "Required upstream branch failed or is blocked".into(),
-                })?;
-            }
-        }
-        let running_nodes: BTreeSet<_> = self
-            .state
-            .executions
-            .iter()
-            .filter(|execution| execution.status == "running")
-            .map(|execution| execution.node.as_str())
-            .collect();
-        let mut ready: Vec<_> = self
-            .state
-            .graph
-            .nodes
-            .iter()
-            .filter(|node| {
-                !busy_feedback.contains(&node.id)
-                    && matches!(
-                        self.state.nodes[&node.id].status.as_str(),
-                        "waiting" | "dirty"
-                    )
-                    && !running_nodes.contains(node.id.as_str())
-                    && dependencies.get(&node.id).is_none_or(|parents| {
-                        parents
-                            .iter()
-                            .all(|parent| self.state.nodes[parent].status == "completed")
-                    })
-            })
-            .cloned()
-            .collect();
+        self.emit_outputs(blocked.into_iter().map(|node| EventKind::Blocked {
+            node, error: "Required upstream branch failed or is blocked".into(),
+        }).collect())?;
         if publishing {
             ready.retain(|node| self.private_continuation_during_publication(&node.id));
+        } else if current_batch_only {
+            ready.retain(|node| self.state.private_batch.contains(&node.id));
         }
         // Unfinished private members retry before delivery or new dispatch.
         // Select retries before the slot cap so newly ready nodes cannot
@@ -199,14 +169,6 @@ impl Runtime {
         }
         // Shared mode keeps dependency-driven refill. Private mode binds a
         // whole visible topology batch before applying the worker cap.
-        if let Some(plan) = &self.state.plan {
-            ready.sort_by_key(|node| {
-                plan.execution_batches
-                    .iter()
-                    .position(|layer| layer.contains(&node.id))
-                    .unwrap_or(usize::MAX)
-            });
-        }
         if !publishing && batch_workspaces {
             if !self.state.private_batch.is_empty() {
                 ready.retain(|node| {
@@ -249,9 +211,7 @@ impl Runtime {
         };
         let resolved_repository = match resolved_repository {
             Some(repository) => repository,
-            None => match self
-                .prepare_execution_batch(&ready, allow_publication && pending_sources.is_empty())?
-            {
+            None => match self.prepare_execution_batch(&ready, mode)? {
                 Some(repository) => repository,
                 None => return Ok(()),
             },
@@ -262,6 +222,26 @@ impl Runtime {
             // Retain private E/L evidence in the Run, but never bind it to source.
             config.environment = None;
         }
+        let batch = DispatchBatch {
+            ready, dependencies, undelivered_feedback_turns, resolved_repository,
+            shared_source, batch_workspaces,
+        };
+        self.bind_dispatch_batch(batch, &config, jobs, baselines)?;
+        if mode == DispatchMode::Normal && !publishing && pending_sources.is_empty()
+            && self.state.pending_feedback.is_empty() && jobs.is_empty() && !self.active()
+            && !matches!(self.state.phase.as_str(), "completed" | "needs_attention")
+        {
+            self.settle_idle_dispatch(&config, batch_workspaces)?;
+        }
+        Ok(())
+    }
+
+    fn bind_dispatch_batch(
+        &mut self, batch: DispatchBatch, config: &Config, jobs: &mut Vec<Job>,
+        mut baselines: Option<&mut crate::file_changes::DeferredBaselines>,
+    ) -> Result<(), String> {
+        let DispatchBatch { ready, dependencies, undelivered_feedback_turns,
+            resolved_repository, shared_source, batch_workspaces } = batch;
         let source_direct_run = shared_source
             || (!batch_workspaces
                 && (self.state.phase == "followup"
@@ -551,7 +531,7 @@ impl Runtime {
                             error,
                             ..
                         } if id == &previous.id
-                            && error.starts_with("Application stopped during this execution")
+                            && error.kind() == FailureKind::HostInterrupted
                     )
                 })
             });
@@ -574,7 +554,7 @@ impl Runtime {
                         || self.state.events.iter().any(|event| {
                             matches!(&event.kind,
                         EventKind::Failed { execution_id: Some(id), error, .. }
-                            if id == &previous.id && is_interrupted_error(error))
+                            if id == &previous.id && error.kind().interrupted())
                         });
                     !interrupted
                         && session_missing(previous)
@@ -1446,7 +1426,7 @@ impl Runtime {
                 // of this node belong to a dead conversation lineage.
                 fresh_restart: session_fork.is_none() && resume_execution_id.is_none(),
             });
-            self.emit_outputs(started)?;
+            self.commit_batch(started, baselines.as_deref_mut())?;
             if config
                 .environment
                 .as_ref()
@@ -1525,101 +1505,21 @@ impl Runtime {
                 initial_recovery,
             });
         }
-        if allow_publication
-            && !publishing
-            && pending_sources.is_empty()
-            && self.state.pending_feedback.is_empty()
-            && jobs.is_empty()
-            && !self.active()
-            && !matches!(self.state.phase.as_str(), "completed" | "needs_attention")
-        {
-            // A source-direct follow-up settles the Run instead of publishing:
-            // the user's directory already holds the result.
-            if self.state.phase != "followup"
-                && !self.is_serial()
-                && !batch_workspaces
-                && self
-                    .state
-                    .nodes
-                    .values()
-                    .all(|node| node.status == "completed")
-            {
-                let terminal_names: Vec<String> = if let Some(plan) = &self.state.plan {
-                    if !plan.terminals.is_empty() {
-                        plan.terminals.clone()
-                    } else {
-                        self.state
-                            .graph
-                            .nodes
-                            .iter()
-                            .map(|node| node.id.clone())
-                            .collect()
-                    }
-                } else {
-                    let dependencies: Vec<_> = self
-                        .state
-                        .graph
-                        .edges
-                        .iter()
-                        .filter(|edge| !edge.feedback)
-                        .collect();
-                    let terms: Vec<_> = self
-                        .state
-                        .graph
-                        .nodes
-                        .iter()
-                        .filter(|node| !dependencies.iter().any(|edge| edge.from == node.id))
-                        .map(|node| node.id.clone())
-                        .collect();
-                    if terms.is_empty() {
-                        self.state
-                            .graph
-                            .nodes
-                            .iter()
-                            .map(|node| node.id.clone())
-                            .collect()
-                    } else {
-                        terms
-                    }
-                };
-                let heads = terminal_names
-                    .iter()
-                    .map(|name| {
-                        self.state.nodes[name]
-                            .head
-                            .clone()
-                            .ok_or("Completed node has no snapshot")
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                // Terminal results that a completed publication already merged
-                // do not need another publication pass: a resumed Run, a stopped
-                // post-task review or a later Planner revision replays this
-                // settle decision for unchanged work, while the published
-                // snapshot's Git objects may already be reclaimed. Delivered
-                // heads are dropped from the request, so new work still
-                // publishes and an all-delivered graph settles instead of
-                // failing a redundant merge forever.
-                let heads: Vec<_> = heads.into_iter().filter(|head| !head.is_empty()).collect();
-                let heads = if self.state.published_head.is_some() {
-                    Self::undelivered_heads(&self.state.published_heads, &heads)
-                } else {
-                    heads
-                };
-                if heads.is_empty() {
-                    self.emit(EventKind::Settled)?;
-                } else {
-                    let repository = resolve_repository(&self.root, &config)?;
-                    let repository = crate::path_identity::actual_path(&repository)
-                        .or_else(|_| repository.canonicalize().map_err(|e| e.to_string()))?
-                        .to_string_lossy()
-                        .into();
-                    self.emit(EventKind::PublicationStarted { repository, heads })?;
-                }
-            } else {
-                self.emit(EventKind::Settled)?;
+        Ok(())
+    }
+
+    fn settle_idle_dispatch(&mut self, config: &Config, batch_workspaces: bool) -> Result<(), String> {
+        match scheduler::idle(&self.state, self.is_serial() || batch_workspaces)? {
+            scheduler::Idle::Settle => self.emit(EventKind::Settled),
+            scheduler::Idle::Publish(heads) => {
+                let repository = resolve_repository(&self.root, config)?;
+                let repository = crate::path_identity::actual_path(&repository)
+                    .or_else(|_| repository.canonicalize().map_err(|e| e.to_string()))?
+                    .to_string_lossy()
+                    .into();
+                self.emit(EventKind::PublicationStarted { repository, heads })
             }
         }
-        Ok(())
     }
 
     #[cfg(not(feature = "fixture"))]
@@ -1823,7 +1723,7 @@ impl Runtime {
                         self.emit(EventKind::Failed {
                             node: execution.node.clone(),
                             execution_id: Some(execution.id.clone()),
-                            error,
+                            error: ExecutionFailure::new(FailureKind::Protocol, error),
                             output_bytes: 0,
                             metrics: None,
                         })?;
@@ -1845,32 +1745,9 @@ impl Runtime {
                 let previous_bytes = live.output_bytes.max(live.output.len());
                 let output_offset = previous_bytes + prefix.len();
                 let output_bytes = previous_bytes + tail.len();
-                // A restored projection retains byte counts, not its live log
-                // prefix. Read that prefix only on recovery, as for failures;
-                // partial metrics must never become a durable successful result.
-                let recovered;
-                let transcript = if live.output.len() != previous_bytes {
-                    recovered = self
-                        .store
-                        .execution_log_page(&self.state.run_id, &execution.id, 0, usize::MAX)?
-                        .content;
-                    if recovered.len() != previous_bytes {
-                        return Err(format!(
-                            "Completion log for {} has {} bytes; expected {previous_bytes}; refusing incomplete terminal evidence",
-                            execution.id, recovered.len(),
-                        ));
-                    }
-                    &recovered
-                } else {
-                    &live.output
-                };
-                // The tail starts on a new line, so parse both borrowed parts
-                // without copying the full transcript or mutating live state.
-                let metrics = Some(parse_execution_metric_lines(
-                    transcript.lines().chain(tail.lines()),
-                    live.started_at,
-                    now(),
-                ));
+                let metrics = Some(self.store.terminal_metrics(
+                    &self.state.run_id, live, previous_bytes, &tail,
+                )?);
                 let mut terminal = vec![EventKind::Output {
                     execution_id: execution.id.clone(),
                     text: tail,
@@ -1977,17 +1854,21 @@ impl Runtime {
                     "[Pi^n] [Execution] Node '{}' failed: {error}",
                     execution.node
                 );
+                let kind = if self.state.execution_stop_requests.contains(&execution.id) {
+                    FailureKind::UserPaused
+                } else if self.state.stop_requested {
+                    FailureKind::UserStopped
+                } else {
+                    FailureKind::classify(&error)
+                };
                 self.emit(EventKind::Failed {
                     node: execution.node.clone(),
                     execution_id: Some(execution.id.clone()),
-                    error: error.clone(),
+                    error: ExecutionFailure::new(kind, error.clone()),
                     output_bytes: 0,
                     metrics: None,
                 })?;
-                if error.contains("Workspace composition blocked")
-                    || error.contains("Workspace composition failed")
-                    || error.contains("Merger:")
-                {
+                if kind == FailureKind::WorkspaceConflict {
                     self.emit(EventKind::Blocked {
                         node: execution.node.clone(),
                         error,

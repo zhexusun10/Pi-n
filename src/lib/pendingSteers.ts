@@ -1,5 +1,18 @@
 import type { ChatMessage, FileAttachment, ImageAttachment, Snapshot, GraphEvent } from "../types";
 
+/** The latest durable receipt wins even when the transcript is not mounted.
+ * Never infer consumption from identical text or from a different execution. */
+export function nodeSteerReceipts(events: readonly GraphEvent[]) {
+  const receipts = new Map<string, GraphEvent>();
+  for (const event of events) {
+    if (event.type === "node_steer_status" && event.execution_id && event.request_id) {
+      receipts.set(`${event.execution_id}\u0000${event.request_id}`, event);
+    }
+  }
+  return (message: ChatMessage) => message.executionId && message.steerRequestId
+    ? receipts.get(`${message.executionId}\u0000${message.steerRequestId}`) : undefined;
+}
+
 /** Remove only runtime-confirmed withdrawals, including their optimistic twins.
  * Submission ordinals count all accepted events; transcript ordinals count only
  * retained turns. Renumber after matching so a withdrawn duplicate can be resent. */

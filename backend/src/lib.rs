@@ -1,8 +1,13 @@
+mod activity;
 pub mod api_contract;
 mod attachment_inputs;
+mod byte_channel;
 pub mod cleanup;
 #[cfg(test)]
 mod cleanup_tests;
+use pi_n_host::codec;
+mod hook_resources;
+mod committed;
 pub mod compact_transcript;
 pub mod compiler;
 pub mod engine;
@@ -26,19 +31,20 @@ mod native_runtime_storage;
 mod path_identity;
 mod path_safety;
 pub mod pi_extensions;
+mod planner_protocol;
 pub mod process_control;
 #[cfg(test)]
 mod python_test_support;
 pub mod provider_auth;
 pub mod runtime;
-pub mod runtime_lock;
+pub use pi_n_host::runtime_lock;
 pub mod sandbox;
 pub mod server;
 pub mod session_branch;
 pub mod snapshot_view;
 mod startup;
 pub mod store;
-pub mod terminal;
+pub use pi_n_host::terminal;
 pub mod workspace;
 #[cfg(test)]
 mod workspace_cleanliness_tests;

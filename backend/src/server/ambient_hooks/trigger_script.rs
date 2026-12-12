@@ -67,6 +67,11 @@ pub(super) fn command(path: &Path) -> Command {
         _ => return Command::new(path),
     };
     let mut command = Command::new(interpreter);
+    // A redirected Python stdin can default to the Windows system code page.
+    // The event and any JSON reply on our pipes are always UTF-8.
+    if extension == "py" {
+        command.env("PYTHONIOENCODING", "utf-8");
+    }
     if extension == "ps1" {
         command.args(["-NoProfile", "-NonInteractive", "-File"]);
     }
@@ -266,6 +271,14 @@ impl Context<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambient_pipe_python_scripts_use_utf8_for_redirected_io() {
+        let python = command(Path::new("scripts/receive.py"));
+        assert!(python.get_envs().any(|(key, value)| {
+            key == "PYTHONIOENCODING" && value.is_some_and(|encoding| encoding == "utf-8")
+        }));
+    }
 
     #[test]
     fn project_hook_trigger_script_bounds_output_and_reports_timeout() {

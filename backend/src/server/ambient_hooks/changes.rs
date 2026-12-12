@@ -30,6 +30,9 @@ impl Batch {
 pub(super) struct Inbox {
     batch: Mutex<Batch>,
     ready: Condvar,
+    // Freeze validated subscriptions with their source event, even if the
+    // receiver DB is down. The drain still checks the live definition.
+    subscriptions: Mutex<HashMap<String, (String, Arc<str>, bool)>>,
 }
 
 // The primary and the per-Run services all use the same data root. Never keep a
@@ -37,6 +40,35 @@ pub(super) struct Inbox {
 fn inboxes() -> &'static Mutex<HashMap<PathBuf, Weak<Inbox>>> {
     static INBOXES: OnceLock<Mutex<HashMap<PathBuf, Weak<Inbox>>>> = OnceLock::new();
     INBOXES.get_or_init(Default::default)
+}
+
+pub(super) fn subscription(root: &Path, id: &str, active: Option<(&str, &str, bool)>) {
+    let inbox = inboxes().lock().unwrap().get(root).and_then(Weak::upgrade);
+    if let Some(inbox) = inbox {
+        let mut entries = inbox.subscriptions.lock().unwrap();
+        if let Some((repo, encoded, local)) = active {
+            entries.insert(id.into(), (repo.into(), encoded.into(), local));
+        } else {
+            entries.remove(id);
+        }
+    }
+}
+
+pub(super) fn subscriptions(root: &Path, repo: &str) -> (Vec<(String, String)>, bool) {
+    let Some(inbox) = inboxes().lock().unwrap().get(root).and_then(Weak::upgrade) else {
+        return Default::default();
+    };
+    // Path identity can touch the filesystem. Never hold the registry lock there.
+    let entries = inbox.subscriptions.lock().unwrap().clone();
+    let mut subscriptions = Vec::new();
+    let mut needs_log = false;
+    for (id, (project, encoded, local)) in entries {
+        if same_repository_binding(repo, &project) {
+            subscriptions.push((id, encoded.to_string()));
+            needs_log |= local;
+        }
+    }
+    (subscriptions, needs_log)
 }
 
 fn signal(root: &Path, update: impl FnOnce(&mut Batch)) {

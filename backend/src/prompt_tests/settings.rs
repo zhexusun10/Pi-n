@@ -247,7 +247,7 @@ fn saving_node_model_settings_targets_failed_and_unstarted_nodes_only_in_the_req
     let mut mismatched = body;
     mismatched["config"]["repository"] = serde_json::json!(temp.path().join("other"));
     assert!(dispatch(&selected, "save_config", mismatched)
-        .unwrap_err()
+        .unwrap_err().message
         .contains("repository"));
     assert_eq!(fs::read(root.join("config.json")).unwrap(), saved);
 }
@@ -589,7 +589,7 @@ fn independent_role_settings_persist_and_invalid_levels_do_not_replace_saved_con
         .thinking_level = Some("invalid".into());
     assert!(save_config(invalid, &service)
         .err()
-        .unwrap()
+        .unwrap().message
         .contains("planner thinking level"));
     assert_eq!(fs::read(temp.path().join("config.json")).unwrap(), saved);
 

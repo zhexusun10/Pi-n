@@ -3,6 +3,9 @@
 use super::*;
 use std::cell::RefCell;
 
+mod outbox;
+pub(in crate::server) use outbox::{recover, Turns};
+
 pub(super) const EVENT: &str = "conversation.turn.ended";
 pub(super) const PAYLOAD_FIELDS: &[&str] = &["runId", "status"];
 
@@ -59,70 +62,29 @@ pub(super) fn dispatch<T>(run: &str, path: Vec<String>, send: impl FnOnce() -> T
     send()
 }
 
-pub(crate) fn input_committed(root: Option<&Path>, run: &str, kind: &EventKind) {
-    if !matches!(
+fn evidence(kind: &EventKind) -> bool {
+    matches!(
         kind,
-        EventKind::PlanningStarted { .. }
-            | EventKind::Created { .. }
-            | EventKind::NodeMessaged { .. }
-            | EventKind::Invalidated { human: true, .. }
-            | EventKind::Steered { .. }
-            | EventKind::PlannerSteerSubmitted { .. }
-            // An existing Compile turn can commit directly as a revision (or
-            // abort) without a new PlanningStarted. Keep its wake lineage too.
-            | EventKind::GraphRevised { .. }
+        EventKind::Settled
+            | EventKind::PublicationCompleted { .. }
+            | EventKind::PublicationFailed { .. }
+            | EventKind::Finished { .. }
+            | EventKind::Failed { .. }
+            | EventKind::PlanningFailed { .. }
             | EventKind::PlannerTurnAborted { .. }
-    ) {
-        return;
-    }
-    DISPATCH.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let Some((owner, path)) = slot.as_ref() else {
-            return;
-        };
-        if owner != run {
-            return;
-        }
-        let Some(root) = root else {
-            return;
-        };
-        let bind = || -> Result<(), String> {
-            database(root)?
-                .execute(
-                    "INSERT OR IGNORE INTO internal_causes(run,path) VALUES(?1,?2)",
-                    params![run, json!(path).to_string()],
-                )
-                .map_err(|e| e.to_string())?;
-            Ok(())
-        };
-        match bind() {
-            Ok(()) => *slot = None,
-            Err(e) => eprintln!("Cannot bind Hook input: {e}"),
-        }
-    });
+            | EventKind::StopRequested
+            | EventKind::ExecutionStopRequested { .. }
+            | EventKind::Created { .. }
+            | EventKind::GraphRevised { .. }
+            | EventKind::PlannerReviewFinished { .. }
+            | EventKind::ResultExecutionFinished { .. }
+            | EventKind::ResultExecutionFailed { .. }
+    )
 }
 
 fn terminal(state: &Snapshot, planner_stop: bool) -> Option<(i64, &'static str)> {
     // Ignore renames, accounting and teardown when identifying the very same turn.
-    let event = state.events.iter().rev().find(|e| {
-        matches!(
-            e.kind,
-            EventKind::Settled
-                | EventKind::PublicationCompleted { .. }
-                | EventKind::PublicationFailed { .. }
-                | EventKind::Finished { .. }
-                | EventKind::Failed { .. }
-                | EventKind::PlanningFailed { .. }
-                | EventKind::PlannerTurnAborted { .. }
-                | EventKind::StopRequested
-                | EventKind::ExecutionStopRequested { .. }
-                | EventKind::Created { .. }
-                | EventKind::GraphRevised { .. }
-                | EventKind::PlannerReviewFinished { .. }
-                | EventKind::ResultExecutionFinished { .. }
-                | EventKind::ResultExecutionFailed { .. }
-        )
-    })?;
+    let event = state.events.iter().rev().find(|e| evidence(&e.kind))?;
     let stopped_direct = state.plan_type.as_deref() == Some("serial")
         && state
             .executions
@@ -163,37 +125,50 @@ pub(in crate::server) fn settled(service: &Arc<Service>, owner: &str, planner_st
             || service.planning.load(Ordering::Acquire)
             || service.driving.load(Ordering::Acquire)
             || rt.active()
-            || !rt.root.join("ambient-hooks.sqlite").is_file()
         {
             return Ok(());
         }
-        let Some((seq, status)) = terminal(&rt.state, planner_stop) else {
-            return Ok(());
-        };
-        let Some(config) = &rt.state.config else {
-            return Ok(());
-        };
-        enqueue(&rt.root, &config.repository, &rt.state, seq, status)
+        outbox::seal(&rt.store, &rt.root, &rt.state, planner_stop)
     };
     if let Err(e) = record() {
         eprintln!("Cannot record settled Hook event: {e}");
     }
 }
 
+pub(super) fn needs_log(definition: &Definition) -> bool {
+    definition.handler().is_some()
+        || definition.script_path().is_some()
+        || definition
+            .condition
+            .as_ref()
+            .is_some_and(wake::Condition::needs_log)
+        || definition
+            .inputs
+            .values()
+            .any(|i| matches!(i, inputs::Input::Command { .. }))
+}
+
 fn enqueue(
-    root: &Path,
-    repo: &str,
-    state: &Snapshot,
+    db: &Connection,
+    run: &str,
     seq: i64,
-    status: &str,
-) -> Result<(), String> {
-    let run = &state.run_id;
-    let mut db = database(root)?;
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+    seal: &outbox::Seal,
+    subscriptions: Vec<(String, String)>,
+    mut ancestors: BTreeSet<String>,
+) -> Result<bool, String> {
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
-    if tx.execute("INSERT INTO internal_turns(run,seq) VALUES(?1,?2) ON CONFLICT(run) DO UPDATE SET seq=excluded.seq WHERE seq<excluded.seq", params![run,seq]).map_err(|e| e.to_string())? == 0 { return Ok(()); }
-    let mut ancestors = BTreeSet::<String>::new();
+    let advanced = tx
+        .execute(
+            "INSERT INTO internal_turns(run,seq) VALUES(?1,?2)
+         ON CONFLICT(run) DO UPDATE SET seq=excluded.seq WHERE seq<excluded.seq",
+            params![run, seq],
+        )
+        .map_err(|e| e.to_string())?;
+    if advanced == 0 {
+        return Ok(false);
+    }
+    // Also consume unspent causes written by a previous backend version.
     {
         let mut stmt = tx
             .prepare("SELECT path FROM internal_causes WHERE run=?1")
@@ -210,18 +185,12 @@ fn enqueue(
     }
     tx.execute("DELETE FROM internal_causes WHERE run=?1", [run])
         .map_err(|e| e.to_string())?;
-    // Only sample under the Run lock if a matching Hook has a local process.
-    let source_log = std::cell::LazyCell::new(|| {
-        let file = log_path(root, state)?;
-        let bytes = fs::metadata(&file).ok()?.len();
-        Some((file, bytes))
-    });
     let event = HookEvent {
         id: format!("turn:{run}:{seq}"),
         kind: EVENT.into(),
         payload: Map::from_iter([
             ("runId".into(), json!(run)),
-            ("status".into(), json!(status)),
+            ("status".into(), json!(seal.status)),
         ]),
     };
     let namespaced = std::cell::LazyCell::new(|| HookEvent {
@@ -230,67 +199,53 @@ fn enqueue(
         payload: event.payload.clone(),
     });
     let mut queued = false;
-    {
-        let mut subs = tx.prepare("SELECT id,active_definition FROM file_hooks WHERE json_extract(active_definition,'$.definition.source.type')='internal'").map_err(|e| e.to_string())?;
-        for sub in subs
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| e.to_string())?
+    for (id, encoded) in subscriptions {
+        let active: ActiveHook = serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
+        let event = if active.definition.compact.is_some() {
+            &*namespaced
+        } else {
+            &event
+        };
+        if ancestors.contains(&id)
+            || !same_repository_binding(&seal.repository, &active.repository)
+            || !active.definition.matches_event(event)
         {
-            let (id, encoded) = sub.map_err(|e| e.to_string())?;
-            let active: ActiveHook = serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
-            let event = if active.definition.compact.is_some() {
-                &*namespaced
+            continue;
+        }
+        let mut lineage: Vec<_> = ancestors.iter().cloned().collect();
+        lineage.push(id.clone());
+        let origin = Origin {
+            lineage,
+            source_log: if needs_log(&active.definition) {
+                seal.source_log.clone()
             } else {
-                &event
-            };
-            if ancestors.contains(&id)
-                || !same_repository_binding(repo, &active.repository)
-                || !active.definition.matches_event(event)
-            {
-                continue;
-            }
-            let mut lineage: Vec<_> = ancestors.iter().cloned().collect();
-            lineage.push(id.clone());
-            let needs_log = active.definition.handler().is_some()
-                || active.definition.script_path().is_some()
-                || active
-                    .definition
-                    .condition
-                    .as_ref()
-                    .is_some_and(wake::Condition::needs_log)
-                || active
-                    .definition
-                    .inputs
-                    .values()
-                    .any(|i| matches!(i, inputs::Input::Command { .. }));
-            let origin = Origin {
-                lineage,
-                source_log: if needs_log {
-                    (*source_log).clone()
-                } else {
-                    None
-                },
-            };
-            let path = serde_json::to_string(&origin).map_err(|e| e.to_string())?;
-            queued |= tx.execute(
+                None
+            },
+        };
+        let path = serde_json::to_string(&origin).map_err(|e| e.to_string())?;
+        queued |= tx.execute(
                 "INSERT OR IGNORE INTO internal_pending(hook,event,definition,body,path) VALUES(?1,?2,?3,?4,?5)",
                 params![id, event.id, encoded, json!(event).to_string(), path],
             ).map_err(|e| e.to_string())? != 0;
-        }
     }
     tx.commit().map_err(|e| e.to_string())?;
-    if queued {
-        changes::pending(root);
-    }
-    Ok(())
+    Ok(queued)
 }
 
 /// Returns true if another pass is needed even without a new enqueue notification.
-pub(super) fn drain(db: &Connection, service: &Arc<Service>, root: &Path) -> Result<bool, String> {
+pub(super) fn drain(
+    db: &Connection,
+    service: &Arc<Service>,
+    root: &Path,
+    store: &crate::store::Store,
+    retained: impl Fn(&str) -> bool,
+) -> Result<bool, String> {
     // NULL means not yet verified, or temporarily unavailable. Skip it before
     // LIMIT so even a large offline backlog cannot starve a ready Hook. A missing
     // manifest is explicitly cancelled by the file synchronizer instead.
     const BATCH: usize = 32;
+    // A failed handoff must not prevent previously admitted work from running.
+    let backlog = outbox::forward(store, db, BATCH, retained);
     let rows = {
         let mut q = db
             .prepare_cached(
@@ -355,12 +310,38 @@ pub(super) fn drain(db: &Connection, service: &Arc<Service>, root: &Path) -> Res
             .execute(params![id, event])
             .map_err(|e| e.to_string())?;
     }
-    Ok(more)
+    backlog.map(|pending| pending || more)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Receiver-only tests exercise legacy stored definitions and causes.
+    fn enqueue(
+        root: &Path,
+        repo: &str,
+        state: &Snapshot,
+        seq: i64,
+        status: &str,
+    ) -> Result<(), String> {
+        let db = database(root)?;
+        let subscriptions = db.prepare("SELECT id,active_definition FROM file_hooks WHERE json_extract(active_definition,'$.definition.source.type')='internal'").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+            .collect::<Result<Vec<_>, _>>().unwrap();
+        let seal = outbox::Seal::capture(root, repo, state, status, true);
+        if super::enqueue(
+            &db,
+            &state.run_id,
+            seq,
+            &seal,
+            subscriptions,
+            BTreeSet::new(),
+        )? {
+            changes::pending(root);
+        }
+        Ok(())
+    }
 
     #[test]
     fn ambient_internal_definition_requires_a_known_event() {
@@ -418,8 +399,15 @@ mod tests {
     fn ambient_internal_compile_revisions_bind_their_cause_once() {
         let root = tempfile::tempdir().unwrap();
         let db = initialize_database(root.path()).unwrap();
-        let state = Snapshot {
+        let mut store = crate::store::Store::open(&root.path().join("events.sqlite")).unwrap();
+        store.producer = Some(Box::new(Turns(root.path().into())));
+        let _inbox = changes::Inbox::register(root.path());
+        let mut state = Snapshot {
             run_id: "compile".into(),
+            config: Some(
+                serde_json::from_value(json!({"repository":"project","model":"test/model"}))
+                    .unwrap(),
+            ),
             ..Default::default()
         };
         let active = json!({"repository":"project", "definition":{"name":"Review", "wakeEvent":EVENT,
@@ -429,6 +417,11 @@ mod tests {
             [active.to_string()],
         )
         .unwrap();
+        changes::subscription(
+            root.path(),
+            "review",
+            Some(("project", &active.to_string(), false)),
+        );
         let count = || {
             db.query_row("SELECT COUNT(*) FROM internal_pending", [], |r| {
                 r.get::<_, i64>(0)
@@ -455,14 +448,18 @@ mod tests {
                 "failed",
             ),
         ] {
-            dispatch(&state.run_id, vec!["review".into()], || {
-                input_committed(Some(root.path()), &state.run_id, &kind);
+            dispatch("compile", vec!["review".into()], || {
+                store.append(&mut state, kind).unwrap();
             });
-            enqueue(root.path(), "project", &state, seq, status).unwrap();
+            assert_eq!(terminal(&state, false), Some((seq, status)));
+            outbox::seal(&store, root.path(), &state, false).unwrap();
+            outbox::forward(&store, &db, 32, |_| true).unwrap();
             assert_eq!(count(), 0);
         }
         // A later unrelated human turn still reaches the same Hook.
-        enqueue(root.path(), "project", &state, 3, "completed").unwrap();
+        store.append(&mut state, EventKind::Settled).unwrap();
+        outbox::seal(&store, root.path(), &state, false).unwrap();
+        outbox::forward(&store, &db, 32, |_| true).unwrap();
         assert_eq!(count(), 1);
     }
 
@@ -699,23 +696,11 @@ console.log(JSON.stringify({match:event.payload.status==='completed',summary:ent
                 .unwrap()
         };
         let bind = |path: Vec<String>| {
-            dispatch("target", path, || {
-                input_committed(
-                    Some(root.path()),
-                    "target",
-                    &EventKind::Invalidated {
-                        nodes: vec!["task".into()],
-                        target: "task".into(),
-                        instruction: "Review".into(),
-                        human: true,
-                        request_id: None,
-                        images: None,
-                        workspace: None,
-                        shared_workspace: false,
-                        source_direct: true,
-                    },
-                )
-            })
+            db.execute(
+                "INSERT INTO internal_causes VALUES('target',?1)",
+                [json!(path).to_string()],
+            )
+            .unwrap();
         };
         let target = Snapshot {
             run_id: "target".into(),

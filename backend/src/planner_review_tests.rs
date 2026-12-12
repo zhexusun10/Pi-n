@@ -966,8 +966,11 @@ fn post_task_review_interruption_discards_candidate_and_never_retries_model() {
 
 #[test]
 fn transcript_projection_hides_the_synthetic_review_turn_everywhere() {
-    for include_rework_note in [true, false] {
-        let task = post_task_review_task(include_rework_note);
+    for task in [
+        post_task_review_task(false),
+        post_task_review_task(true),
+        post_task_review_task(true).replace("the task of a node marked completed or awaiting_integration", "a completed node's task"),
+    ] {
         for event_type in ["message_start", "message_end"] {
             let user_message = serde_json::json!({
                 "type": event_type,

@@ -20,6 +20,7 @@ import { parseSlashCommand } from "../../services/composerCommands";
 import { ExtensionCommandUI } from "./ExtensionCommandUI";
 import { ComposerNotice } from "./ComposerNotice";
 import { ComposerModelSelector } from "./ComposerModelSelector";
+import { AmbientHookButton } from "../ambient-hook/AmbientHookButton";
 import { ImagePreviewModal } from "../modals/ImagePreviewModal";
 
 const LazyScopedModelsModal = lazy(() =>
@@ -461,7 +462,12 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         try {
           const result = await commands.execute(trimmed, { hasAttachment });
           promptCommand = result === "prompt";
-          if (isCurrent() && result === "handled") setCommandText("");
+          if (result === "handled") {
+            if (isCurrent()) setCommandText("");
+            else if (runId && slash.name === "ambienthook") {
+              submitDrafts.clearSubmitted(submitKey, currentText, restoredImages);
+            }
+          }
         } catch (error) {
           if (isCurrent()) setCommandError(error instanceof Error ? error.message : String(error));
         } finally {
@@ -1043,6 +1049,9 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
                 )}
               </button>
             )}
+            {(!node || conversationModel) && <AmbientHookButton key={key} repository={repository} runId={runId}
+              direct={!!runId && planMode === "serial"}
+              disabled={disabled || isBusy || isPreparing || isSubmitting || isVerifyingModel} />}
           </div>
 
           {/* Right Action Button: Model Selector + Mode Selector + Send/Interrupt Button */}

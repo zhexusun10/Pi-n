@@ -440,38 +440,69 @@ pub fn parse_execution_metrics(
     started_at: u64,
     completed_at: u64,
 ) -> ExecutionMetrics {
-    parse_execution_metric_lines(output.lines(), started_at, completed_at)
+    let mut stream = MetricStream::default();
+    for line in output.lines() { stream.line(line); }
+    stream.finish("", started_at, completed_at)
 }
 
-/// Parse complete log lines, including an uncommitted newline-separated tail,
-/// without concatenating or cloning the already-retained transcript.
-pub(crate) fn parse_execution_metric_lines<'a>(
-    lines: impl Iterator<Item = &'a str>,
-    started_at: u64,
-    completed_at: u64,
-) -> ExecutionMetrics {
-    let mut metrics = ExecutionMetrics::default();
-    // Pi may omit the initial model/thinking change. Assistant messages carry
-    // the selected model, and later observations must win in stream order.
-    let mut observed_thinking = None;
+/// Post-commit fold over a contiguous UTF-8 log prefix. The cursor is never
+/// checkpointed: after a restart the store rebuilds it from bounded pages.
+#[derive(Clone, Default)]
+pub(crate) struct MetricStream {
+    pub(crate) bytes: usize,
+    pub(crate) partial: String,
+    metrics: ExecutionMetrics,
+    observed: Option<String>,
+}
 
-    for line in lines {
-        if !line_advances_live_metrics(line) {
-            continue;
+impl MetricStream {
+    fn line(&mut self, line: &str) -> bool {
+        if !line_advances_live_metrics(line) { return false; }
+        let Ok(value) = serde_json::from_str(line.trim()) else { return false };
+        fold_execution_metric_event(&mut self.metrics, Some(&mut self.observed), &value);
+        true
+    }
+
+    pub(crate) fn push(&mut self, mut text: &str) -> bool {
+        self.bytes += text.len();
+        let mut changed = false;
+        if !self.partial.is_empty() {
+            let Some((end, remaining)) = text.split_once('\n') else {
+                self.partial.push_str(text);
+                return false;
+            };
+            let mut line = std::mem::take(&mut self.partial);
+            line.push_str(end);
+            changed |= self.line(&line);
+            text = remaining;
         }
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) {
-            fold_execution_metric_event(&mut metrics, Some(&mut observed_thinking), &value);
+        while let Some((line, remaining)) = text.split_once('\n') {
+            changed |= self.line(line);
+            text = remaining;
         }
+        self.partial.push_str(text);
+        changed
     }
 
-    if metrics.thinking_level.is_none() {
-        metrics.thinking_level = observed_thinking;
-    }
-    if metrics.duration_seconds == 0.0 && completed_at >= started_at && started_at > 0 {
-        metrics.duration_seconds = (completed_at - started_at) as f64 / 1000.0;
+    pub(crate) fn live(&self, execution: &mut Execution) -> bool {
+        let mut metrics = self.metrics.clone();
+        if metrics.thinking_level.is_none() { metrics.thinking_level = self.observed.clone(); }
+        merge_recorded_model(&mut metrics, execution.metrics.as_ref());
+        if execution.metrics.as_ref() == Some(&metrics) { return false; }
+        execution.metrics = Some(metrics);
+        true
     }
 
-    metrics
+    pub(crate) fn finish(mut self, tail: &str, start: u64, end: u64) -> ExecutionMetrics {
+        self.push(tail);
+        let last = std::mem::take(&mut self.partial);
+        self.line(&last);
+        if self.metrics.thinking_level.is_none() { self.metrics.thinking_level = self.observed; }
+        if self.metrics.duration_seconds == 0.0 && start > 0 {
+            self.metrics.duration_seconds = end.saturating_sub(start) as f64 / 1000.0;
+        }
+        self.metrics
+    }
 }
 
 /// Recover a legacy checkpoint from a bounded log tail. Prefer Pi's projection;
@@ -708,11 +739,9 @@ fn line_advances_live_metrics(line: &str) -> bool {
 /// Fold one streamed chunk into the running attempt's metrics.
 ///
 /// Pi reports usage on `message_end`; folding those records as they arrive
-/// lets session details show live totals. The terminal event reparses the whole
-/// log and replaces these values, so this projection never becomes
-/// authoritative. Engine output is line-delimited, so a partial record simply
-/// fails to parse and is ignored.
-fn accumulate_live_metrics(execution: &mut Execution, text: &str) -> bool {
+/// lets session details show live totals. Used for detached projections or
+/// after a missing cursor; terminal metrics always require a complete prefix.
+pub(crate) fn accumulate_live_metrics(execution: &mut Execution, text: &str) -> bool {
     let mut before: Option<Option<ExecutionMetrics>> = None;
     for line in text.lines() {
         if !line_advances_live_metrics(line) {
@@ -736,22 +765,50 @@ fn accumulate_live_metrics(execution: &mut Execution, text: &str) -> bool {
 }
 
 pub fn append_live_output(execution: &mut Execution, text: &str) -> bool {
+    let metrics_changed = accumulate_live_metrics(execution, text);
     execution.output.push_str(text);
     execution.output_bytes = execution.output.len();
-    let metrics_changed = accumulate_live_metrics(execution, text);
-    if execution.pid.is_none() && execution.output.contains('\n') {
-        // The lifecycle record may span multiple output messages or follow
-        // earlier status lines; bound the scan to the leading lines.
-        for line in execution.output.lines().take(16) {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
-                if value["type"] == "pi_n_process_started"
-                    || value["type"] == "pi_n_session_resumed"
-                {
-                    execution.pid = value["pid"].as_u64();
-                    break;
-                }
-            }
-        }
-    }
+    if execution.pid.is_none() { execution.pid = leading_pid(&execution.output); }
     metrics_changed
+}
+
+pub(crate) fn append_preview(execution: &mut Execution, text: &str, bytes: usize) {
+    // Only a durable store may discard bytes. Trim in large steps so the hot
+    // path does not shift a 256 KiB buffer for every small provider delta.
+    const LIMIT: usize = 256 * 1024;
+    let start = bytes.saturating_sub(text.len());
+    if execution.pid.is_none() && start == execution.output.len() && bytes > LIMIT && start < LIMIT {
+        let room = text.floor_char_boundary(LIMIT - start);
+        execution.output.push_str(&text[..room]);
+        execution.pid = leading_pid(&execution.output);
+        execution.output.truncate(start);
+    }
+    if execution.output.len() + text.len() > LIMIT {
+        let keep = LIMIT / 2;
+        if text.len() >= keep {
+            execution.output = text[text.ceil_char_boundary(text.len() - keep)..].to_owned();
+        } else {
+            let cut = execution.output.ceil_char_boundary(execution.output.len() + text.len() - keep);
+            execution.output.drain(..cut);
+            execution.output.push_str(text);
+        }
+    } else {
+        execution.output.push_str(text);
+    }
+    execution.output_bytes = bytes;
+    if execution.pid.is_none() && bytes == execution.output.len() {
+        execution.pid = leading_pid(&execution.output);
+    }
+}
+
+fn leading_pid(output: &str) -> Option<u64> {
+    if !output.contains('\n') { return None; }
+    output.lines().take(16).find_map(|line| {
+        if !line.contains("pi_n_process_started") && !line.contains("pi_n_session_resumed") { return None; }
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        match value["type"].as_str()? {
+            "pi_n_process_started" | "pi_n_session_resumed" => value["pid"].as_u64(),
+            _ => None,
+        }
+    })
 }

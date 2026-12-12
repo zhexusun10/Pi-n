@@ -1,4 +1,5 @@
-//! Commit logs and business events before changing projections or cache cursors.
+//! Commit logs, business events and any observer messages before changing
+//! projections or cache cursors.
 use super::*;
 
 struct PendingChange {
@@ -12,11 +13,20 @@ impl Store {
         state: &mut Snapshot,
         kinds: Vec<EventKind>,
     ) -> Result<bool, String> {
+        self.commit_events(state, kinds, publish)
+    }
+
+    pub(crate) fn commit_events(
+        &self,
+        state: &mut Snapshot,
+        kinds: Vec<EventKind>,
+        mut observe: impl FnMut(CommittedEvent<'_>),
+    ) -> Result<bool, String> {
         if kinds
             .iter()
             .all(|kind| matches!(kind, EventKind::Output { .. }))
         {
-            return self.append_logs(state, kinds);
+            return self.append_logs(state, kinds, observe);
         }
         // Inline imports could replace already committed logs. All output must
         // pass through the append-only output channel, including mixed batches.
@@ -36,6 +46,10 @@ impl Store {
                 _ => {}
             }
         }
+        let messages = match &self.producer {
+            Some(producer) => producer.prepare(state, &kinds)?,
+            None => Vec::new(),
+        };
         let count = kinds.len();
         let mut changes = Vec::with_capacity(count);
         let mut offsets = HashMap::new();
@@ -84,123 +98,45 @@ impl Store {
                     output_bytes: 0,
                 });
             }
+            for message in &messages {
+                let source = changes
+                    .get(message.index)
+                    .filter(|change| change.event.sequence > 0)
+                    .ok_or("Outbox message has no durable source event")?;
+                message.insert(&tx, &state.run_id, source.event.sequence)?;
+            }
             tx.commit().map_err(|e| e.to_string())?;
         }
         // No projection or cache mutation precedes the durable commit, and
         // derived projection/file-change/metrics work never holds STORE_WRITE_LOCK.
+        if let Some(producer) = &self.producer {
+            for message in messages {
+                producer.committed(message.topic);
+            }
+        }
         self.execution_offsets.borrow_mut().extend(offsets);
         let mut terminal = false;
         let mut metrics_changed = false;
-        let mut has_business_event = false;
+        let root = self
+            .connection
+            .path()
+            .and_then(|path| Path::new(path).parent());
         for PendingChange {
             event,
             output_bytes,
         } in changes
         {
             if let EventKind::Output { execution_id, text } = &event.kind {
-                if logs::apply_output(state, execution_id, text, output_bytes) {
-                    metrics_changed = true;
-                }
+                metrics_changed |=
+                    logs::apply_output(self, state, execution_id, text, output_bytes, &mut observe);
                 continue;
             }
-            has_business_event = true;
             crate::model::apply_without_metrics(state, &event);
-            let repository = state.config.as_ref().map_or("", |config| config.repository.as_str());
-            let data_root = self.connection.path().and_then(|path| Path::new(path).parent());
-            crate::server::ambient_hooks::internal::input_committed(data_root, &state.run_id, &event.kind);
-            match &event.kind {
-                EventKind::PlanningStarted {
-                    config, planning, ..
-                } => {
-                    let root = planning
-                        .worktree
-                        .as_deref()
-                        .filter(|path| !path.is_empty())
-                        .or_else(|| planning.repository.as_deref().filter(|path| !path.is_empty()))
-                        .unwrap_or(config.repository.as_str());
-                    crate::file_changes::record_planning_writer_start(
-                        &state.run_id,
-                        &planning.planning_id,
-                        root,
-                        data_root,
-                    );
-                }
-                EventKind::PlannerReviewStarted { planning }
-                | EventKind::PlannerWorkspaceSelected { planning } => {
-                    let root = planning
-                        .worktree
-                        .as_deref()
-                        .filter(|path| !path.is_empty())
-                        .or_else(|| planning.repository.as_deref().filter(|path| !path.is_empty()))
-                        .unwrap_or(repository);
-                    crate::file_changes::record_planning_writer_start(
-                        &state.run_id,
-                        &planning.planning_id,
-                        root,
-                        data_root,
-                    );
-                }
-                EventKind::PlanningFailed { planning }
-                | EventKind::PlannerTurnAborted { planning }
-                | EventKind::PlannerReviewFinished { planning, .. } => {
-                    crate::file_changes::record_planning_writer_end(
-                        &state.run_id,
-                        &planning.planning_id,
-                    );
-                }
-                EventKind::Created { .. } | EventKind::GraphRevised { .. } => {
-                    crate::file_changes::clear_planning_writers(&state.run_id);
-                }
-                EventKind::PublicationStarted {
-                    repository: target, ..
-                } => {
-                    let root = if target.is_empty() {
-                        repository
-                    } else {
-                        target.as_str()
-                    };
-                    crate::file_changes::record_publication_writer_start(
-                        &state.run_id,
-                        root,
-                        data_root,
-                    );
-                }
-                EventKind::PublicationCompleted { .. } | EventKind::PublicationFailed { .. } => {
-                    crate::file_changes::record_publication_writer_end(&state.run_id);
-                }
-                EventKind::MergerStarted { execution } => {
-                    crate::file_changes::record_execution_writer_start(
-                        &state.run_id,
-                        execution,
-                        repository,
-                        data_root,
-                    );
-                }
-                EventKind::Started { execution, .. } => {
-                    let exclusive = crate::file_changes::record_execution_writer_start(
-                        &state.run_id,
-                        execution,
-                        repository,
-                        data_root,
-                    );
-                    crate::file_changes::record_execution_start(&state.run_id, execution, repository);
-                    // Shared Graph workers and concurrent runs on the same physical
-                    // workspace have per-tool evidence. A workspace-wide comparison
-                    // would assign concurrent edits to every overlapping execution.
-                    if exclusive
-                        && (state.isolated_workspaces != Some(false)
-                            || state.plan_type.as_deref() == Some("serial"))
-                    {
-                        crate::file_changes::record_direct_snapshot_start(
-                            &state.run_id,
-                            execution,
-                            repository,
-                            data_root,
-                        );
-                    }
-                }
-                _ => {}
-            }
+            observe(CommittedEvent::Projected {
+                state,
+                event: &event,
+                root,
+            });
             if matches!(
                 event.kind,
                 EventKind::Finished { .. }
@@ -210,24 +146,101 @@ impl Store {
             ) {
                 terminal = true;
                 if let Some(id) = event_execution_id(&event.kind) {
-                    if let Some(exec) = state.executions.iter().chain(&state.mergers).find(|e| e.id == id) {
-                        crate::file_changes::settle_execution(&state.run_id, exec, repository);
-                    } else {
-                        crate::file_changes::record_execution_writer_end(&state.run_id, id);
-                    }
                     self.forget_log_cursor(id);
                 }
             }
         }
-        if has_business_event || metrics_changed {
-            state.run_metrics = Some(state.compute_run_metrics());
-        }
+        // Output-only batches returned above.
+        state.run_metrics = Some(state.compute_run_metrics());
         if terminal {
             self.appended_since_checkpoint.set(0);
-            self.save_checkpoint(state, has_business_event);
+            self.save_checkpoint(state, true);
         } else {
-            self.note_appended(state, count, has_business_event);
+            self.note_appended(state, count, true);
         }
         Ok(metrics_changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committed_observer_sees_each_mixed_projection_only_after_the_whole_transaction() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("events.sqlite");
+        let store = Store::open(&path).unwrap();
+        let reader = Store::open_reader(&path).unwrap();
+        let mut state = Snapshot {
+            run_id: "run".into(),
+            nodes: [("task".into(), Default::default())].into_iter().collect(),
+            ..Default::default()
+        };
+        let batch = || {
+            vec![
+                EventKind::Started {
+                    execution: serde_json::from_value(serde_json::json!({
+                        "id":"exec", "node":"task", "revision":1, "attempt":1, "sessionId":"s",
+                        "startedAt":1, "worktree":"", "before":"", "status":"running"
+                    }))
+                    .unwrap(),
+                    message_sequences: None,
+                    fresh_restart: false,
+                },
+                EventKind::Output {
+                    execution_id: "exec".into(),
+                    text: "abc".into(),
+                },
+                EventKind::Finished {
+                    execution_id: "exec".into(),
+                    head: String::new(),
+                    output: String::new(),
+                    output_bytes: 3,
+                    metrics: None,
+                },
+            ]
+        };
+        store
+            .connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_finish BEFORE INSERT ON events
+            WHEN NEW.kind='finished' BEGIN SELECT RAISE(ABORT,'reject finish'); END;",
+            )
+            .unwrap();
+        assert!(store
+            .commit_events(&mut state, batch(), |_| panic!("rolled back"))
+            .is_err());
+        assert!(state.executions.is_empty());
+        assert_eq!(reader.log_bytes("run", "exec").unwrap(), 0);
+        store
+            .connection
+            .execute_batch("DROP TRIGGER reject_finish")
+            .unwrap();
+        let mut observed = Vec::new();
+        store
+            .commit_events(&mut state, batch(), |change| {
+                // Even the first callback sees the final durable sequence on another
+                // connection, but its borrowed execution has not yet been settled.
+                assert_eq!(reader.run_event_revision("run").unwrap(), Some(2));
+                assert_eq!(reader.log_bytes("run", "exec").unwrap(), 3);
+                let (step, exec) = match change {
+                    CommittedEvent::Projected { state, event, .. } => {
+                        (event_kind_name(&event.kind), &state.executions[0])
+                    }
+                    CommittedEvent::Output { execution, .. } => ("output", execution),
+                    _ => unreachable!(),
+                };
+                observed.push((step, exec.status.clone(), exec.output_bytes));
+            })
+            .unwrap();
+        assert_eq!(
+            observed,
+            [
+                ("started", "running".into(), 0),
+                ("output", "running".into(), 3),
+                ("finished", "completed".into(), 3),
+            ]
+        );
     }
 }

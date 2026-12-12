@@ -3,16 +3,16 @@ use super::*;
 #[test]
 fn busy_background_poll_is_retryable_instead_of_a_client_error() {
     let result = busy_snapshot_poll(
-        "snapshot_if_changed",
+        true,
         r#"{"version":"run:7","runId":"run"}"#,
-        SERVICE_LOOKUP_BUSY,
+        ErrorCode::RunLookupBusy,
     )
     .unwrap();
     assert_eq!(result["version"], "run:7");
     assert_eq!(result["busy"], true);
     assert!(result["snapshot"].is_null());
-    assert!(busy_snapshot_poll("history", "{}", SERVICE_LOOKUP_BUSY).is_none());
-    assert!(busy_snapshot_poll("snapshot_if_changed", "{}", "other").is_none());
+    assert!(busy_snapshot_poll(false, "{}", ErrorCode::RunLookupBusy).is_none());
+    assert!(busy_snapshot_poll(true, "{}", ErrorCode::Conflict).is_none());
 }
 
 #[test]

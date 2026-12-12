@@ -1,0 +1,235 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useConversationTranscriptCache } from "../../hooks/useConversationTranscriptCache";
+import { steerRollbackKey } from "../../lib/pendingSteers";
+import { resetPresentedCardIds } from "../../services/cardAnimations";
+import { ComposerDrafts, RunComposerDrafts } from "../../services/composerDrafts";
+import { clearLandingDraft, landingDraftKey, loadLandingDraft, saveLandingDraft, takeLandingDraft } from "../../services/landingDraft";
+import { initialPlannerStream } from "../../services/plannerStream";
+import { runtimeService } from "../../services/runtime";
+import { workspaceKey } from "../../services/workspaceConversations";
+import { emptySnapshot, type ChatMessage, type PlanningSummary, type Snapshot } from "../../types";
+import { parseMessageAttachmentsAndText } from "../../utils/attachmentUtils";
+import type { PlannerSession } from "../planner/usePlannerSession";
+import type { RunOperations } from "./useRunOperations";
+
+/** Owns transient turns, editor state and drafts across navigation. */
+export function useConversationSession(state: Snapshot, operations: RunOperations, planner: PlannerSession,
+  dataPath: string, runLabels: Record<string, string>) {
+  const { index, config, snapshots, runNavigation, setError } = operations;
+  const { goal, setGoal, setSelected, recoveredPlanning, plannerStream, setPlannerStream, setRouteType, setPlanMode } = planner;
+  const setState = snapshots.updateView;
+  const workbenchIdentityRef = useRef({ runId: "", key: "initial" });
+  const landingComposerDraftsRef = useRef(new ComposerDrafts());
+  const runDrafts = useMemo(() => new RunComposerDrafts(dataPath), [dataPath]);
+  const [landingGoal, setLandingGoal] = useState<string>(() => loadLandingDraft(config.repository));
+
+  useEffect(() => {
+    setLandingGoal(loadLandingDraft(config.repository));
+    if (config.repository) {
+      const targetKey = landingDraftKey(config.repository);
+      const unboundKey = landingDraftKey(undefined);
+      const landingDrafts = landingComposerDraftsRef.current;
+      if (landingDrafts.attachments(targetKey).length === 0) {
+        landingDrafts.moveAttachments(unboundKey, targetKey);
+      }
+    }
+  }, [config.repository]);
+
+  const handleLandingGoalChange = useCallback((val: string) => {
+    setLandingGoal(val);
+    if (val.trim()) saveLandingDraft(config.repository, val);
+    else takeLandingDraft(config.repository, landingGoal);
+  }, [config.repository, landingGoal]);
+  const [sessionEntries, setSessionEntries] = useState<ChatMessage[]>([]);
+  // Keep optimistic turns scoped to their Run while navigating away. Planner
+  // steer turns may not have reached the durable JSONL when the user goes home.
+  const messagesByRunRef = useRef(new Map<string, ChatMessage[]>());
+  const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
+  const [editPrefillText, setEditPrefillText] = useState<string>("");
+  // Steer cards the user rolled back by pausing. Their text returned to the
+  // composer, so the durable `Steered` event must not render the card again.
+  const [rolledBackSteers, setRolledBackSteers] = useState<Record<string, string[]>>({});
+  const handleRollbackSteers = useCallback((keys: string[]) => {
+    if (keys.length === 0) return;
+    const rolledBack = new Set(keys);
+    // Drop the optimistic card; the durable `Steered` event is filtered by the
+    // same key inside the workbench.
+    setSessionEntries(prev => {
+      const next = prev.filter(message => {
+        const key = steerRollbackKey(message);
+        return !key || !rolledBack.has(key);
+      });
+      return next.length === prev.length ? prev : next;
+    });
+    setRolledBackSteers(prev => {
+      const runId = state.runId;
+      const merged = new Set([...(prev[runId] ?? []), ...keys]);
+      return { ...prev, [runId]: [...merged] };
+    });
+  }, [state.runId]);
+  const rolledBackSteerKeys = useMemo(
+    () => new Set(rolledBackSteers[state.runId] ?? []),
+    [rolledBackSteers, state.runId]);
+  // Planner steer requests whose send was rejected and whose text went back to
+  // the composer. Their durable submission must not rebuild the card as a
+  // second copy of that draft. Request IDs are unique, so this stays
+  // conversation-independent while the page lives.
+  const [revertedPlannerSteers, setRevertedPlannerSteers] = useState<ReadonlySet<string>>(() => new Set());
+
+  const resetSessionMessages = useCallback(() => {
+    resetPresentedCardIds();
+    setSessionEntries([]);
+    setEditingMessage(null);
+    setEditPrefillText("");
+  }, []);
+  const effectiveMessages = useMemo<ChatMessage[]>(() => {
+    if (sessionEntries.length > 0) return sessionEntries;
+    const initialGoal = state.graph.originalGoal || goal || state.planning?.goal || recoveredPlanning?.goal || (state.runId ? runLabels[state.runId] : "");
+    if (initialGoal) {
+      return [
+        {
+          id: "msg-initial-goal",
+          parentId: null,
+          role: "user",
+          text: initialGoal,
+        },
+      ];
+    }
+    return [];
+  }, [sessionEntries, state.graph.originalGoal, goal, state.planning?.goal, recoveredPlanning?.goal, state.runId, runLabels]);
+
+  // 开始编辑消息
+  const handleStartEditMessage = useCallback((msg: ChatMessage) => {
+    setEditingMessage(msg);
+    // 剥离可能存在的 [@node] 格式前缀与附件块以便用户编辑纯指令
+    const parsed = parseMessageAttachmentsAndText(msg.text, msg.files, msg.images);
+    const cleanText = parsed.cleanText.replace(/^\[@[^\]]+\]\s*/, "");
+    setEditPrefillText(cleanText);
+  }, []);
+
+  const handleCancelEditMessage = useCallback(() => {
+    setEditingMessage(null);
+    setEditPrefillText("");
+  }, []);
+  useConversationTranscriptCache(planner.transcriptRunId);
+
+  const replaceProvisionalRunId = (oldId: string, newId: string, label: string, repository: string) => {
+    if (snapshots.isDeleted(newId)) return;
+    snapshots.indicators.transferLocalWork(oldId, newId);
+    index.replaceProvisional(oldId, newId, label, repository);
+    runDrafts.promote(oldId, newId);
+    // The accepted backend identity still belongs to the mounted Conversation.
+    if (workbenchIdentityRef.current.runId === oldId) {
+      workbenchIdentityRef.current = { ...workbenchIdentityRef.current, runId: newId };
+    }
+    setState((prev) => (prev.runId === oldId ? { ...prev, runId: newId } : prev));
+    setPlannerStream((prev) => (prev.runId === oldId ? { ...prev, runId: newId } : prev));
+    const cached = messagesByRunRef.current.get(oldId);
+    if (cached) {
+      messagesByRunRef.current.set(newId, cached.map(msg => ({ ...msg, runId: newId })));
+      messagesByRunRef.current.delete(oldId);
+    }
+    setSessionEntries((prev) => {
+      // Detached SSE events cannot retag the newly opened conversation's turns.
+      if (!prev.some(msg => msg.runId === oldId)) return prev;
+      const updated = prev.map(msg => msg.runId === oldId ? { ...msg, runId: newId } : msg);
+      messagesByRunRef.current.set(newId, updated);
+      return updated;
+    });
+  };
+
+  const removeProvisionalRunId = (provisionalId: string, failureSummary?: PlanningSummary) => {
+    index.remove(new Set([provisionalId]));
+    runDrafts.remove(provisionalId);
+    // A failed foreground attempt keeps its conversation mounted so the error
+    // stays visible; only a detached (user-navigated-away) attempt resets home.
+    setState((prev) => (prev.runId === provisionalId
+      ? (failureSummary
+        ? {
+          ...prev,
+          runId: "",
+          planningId: "",
+          planType: failureSummary.planType === "graph" || failureSummary.planType === "serial" ? failureSummary.planType : prev.planType,
+          planning: failureSummary,
+          phase: "planning_failed",
+        }
+        : { ...emptySnapshot })
+      : prev));
+    setPlannerStream(prev => prev.runId === provisionalId ? initialPlannerStream : prev);
+    setSessionEntries(prev => prev.filter(msg => msg.runId !== provisionalId));
+    messagesByRunRef.current.delete(provisionalId);
+  };
+
+  const detachForeground = (repository: string) => {
+    const runId = plannerStream.runId || state.runId;
+    if (runId && !snapshots.isDeleted(runId) && sessionEntries.length) messagesByRunRef.current.set(runId, sessionEntries);
+    operations.leave();
+    return planner.detach(repository);
+  };
+
+  const showHome = (repository: string) => {
+    resetSessionMessages();
+    setState(emptySnapshot);
+    setPlannerStream(initialPlannerStream);
+    setRouteType("undecided");
+    setPlanMode("serial");
+    setLandingGoal(loadLandingDraft(repository));
+    setGoal("");
+    setSelected("");
+    setError("");
+  };
+
+  const restoreConversationEntries = (id: string) => {
+    setSessionEntries(messagesByRunRef.current.get(id) ?? []);
+    setEditingMessage(null);
+    setEditPrefillText("");
+  };
+
+  // Called only after backend acknowledgement or an authoritative not-found
+  // read. A stale workspace hint is not evidence that a Run was deleted.
+  const forgetRuns = (ids: ReadonlySet<string>, owner?: string) => {
+    for (const id of ids) {
+      runNavigation.cancel(id);
+      snapshots.remove(id);
+      messagesByRunRef.current.delete(id);
+      runDrafts.remove(id);
+    }
+    setRolledBackSteers(previous => {
+      if (!Object.keys(previous).some(id => ids.has(id))) return previous;
+      return Object.fromEntries(Object.entries(previous).filter(([id]) => !ids.has(id)));
+    });
+    index.remove(ids, owner);
+  };
+
+  const clearWorkspaceDraft = (repository: string) => {
+    const key = landingDraftKey(repository);
+    const drafts = landingComposerDraftsRef.current;
+    clearLandingDraft(repository);
+    drafts.clearAttachments(key);
+    for (const mode of ["serial", "graph"]) {
+      const draftKey = ComposerDrafts.extensionKey(key, mode);
+      const instance = drafts.extensionDraftIds.get(draftKey);
+      drafts.extensionDraftIds.delete(draftKey);
+      if (instance) void runtimeService.extensionCommand({ operation: "release", repository, instance }).catch(() => {});
+    }
+  };
+
+  // Change the view identity only when the target snapshot is accepted, not
+  // when navigation begins. Otherwise the old Conversation remounts and flashes
+  // while its replacement's metadata is still in flight.
+  if (workbenchIdentityRef.current.runId !== state.runId) {
+    workbenchIdentityRef.current = { runId: state.runId, key: state.runId ? `workbench:${state.runId}` : "initial" };
+  }
+
+  const composerDrafts = runDrafts.forRun(state.runId, workspaceKey(config.repository));
+  return {
+    landingGoal, setLandingGoal, handleLandingGoalChange, landingComposerDraftsRef, composerDrafts,
+    sessionEntries, setSessionEntries, effectiveMessages, messagesByRunRef, workbenchKey: workbenchIdentityRef.current.key,
+    editingMessage, setEditingMessage, editPrefillText, setEditPrefillText, handleStartEditMessage, handleCancelEditMessage,
+    handleRollbackSteers, rolledBackSteerKeys, revertedPlannerSteers, setRevertedPlannerSteers,
+    detachForeground, showHome, restoreConversationEntries, resetSessionMessages, replaceProvisionalRunId,
+    removeProvisionalRunId, forgetRuns, clearWorkspaceDraft,
+  };
+}
+
+export type ConversationSession = ReturnType<typeof useConversationSession>;

@@ -37,8 +37,18 @@ test('private Graph paths stay separate from the source Planner across recovery'
   const initialTools = [write(`draft\n${sourcePath}`), edit('draft', 'worker'), read('worker'), bash('worker')];
   const ids = ['worker', 'peer', 'backup', 'spare'];
   const modelId = 'workspace-paths/probe';
-  let backend, ready, spawnError, providerError, held;
-  let recovering = false, diagnostics = '', calls = 0;
+  let backend, ready, spawnError, providerError, held, releaseWorker;
+  let recovering = false, diagnostics = '', calls = 0, observedDelivery = false;
+  function answer(response, model, next) {
+    const id = `path-probe-${++calls}`;
+    const delta = next ? { role: 'assistant', tool_calls: [{ index: 0, id, type: 'function',
+      function: { name: next.name, arguments: JSON.stringify(next.args) } }] }
+      : { role: 'assistant', content: 'Path probe finished.' };
+    const chunk = (value, finish_reason) => ({ id, object: 'chat.completion.chunk', created: 1,
+      model, choices: [{ index: 0, delta: value, finish_reason }] });
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end(`data: ${JSON.stringify(chunk(delta, null))}\n\ndata: ${JSON.stringify(chunk({}, next ? 'tool_calls' : 'stop'))}\n\ndata: [DONE]\n\n`);
+  }
   const provider = createServer(async (request, response) => {
     try {
       assert.equal(request.url, '/v1/chat/completions');
@@ -52,7 +62,31 @@ test('private Graph paths stay separate from the source Planner across recovery'
       const results = messages.slice(lastUser + 1).filter(message => message.role === 'tool');
       const turn = results.length;
       let steps;
-      if (input?.includes('PATH_PLANNER_SOURCE')) {
+      if (input?.includes('PATH_PLANNER_POLL')) {
+        if (!turn) return answer(response, model, tool('read_graph', {}));
+        const text = toolText(results.at(-1));
+        if (text === 'integrated') {
+          observedDelivery = true;
+          return answer(response, model);
+        }
+        const { nodes } = JSON.parse(text);
+        const peer = nodes.find(node => node.id === 'peer');
+        if (turn === 1) {
+          assert.equal(peer.status, 'awaiting_integration');
+          assert.equal(nodes.find(node => node.id === 'worker').status, 'running');
+          releaseWorker();
+        }
+        if (peer.status === 'completed') {
+          assert.ok(nodes.every(node => node.status === 'completed'));
+          return answer(response, model, read('integrated'));
+        }
+        assert.equal(peer.status, 'awaiting_integration');
+        assert.ok(turn < 100, 'Private batch did not publish during this Planner turn');
+        await delay(400);
+        return answer(response, model, tool('read_graph', {}));
+      } else if (input?.includes('Resolve merge conflicts')) {
+        steps = [tool('write', { path: filename, content: 'integrated' })];
+      } else if (input?.includes('PATH_PLANNER_SOURCE')) {
         assert.ok(!tools.some(tool => tool.function.name === 'switch_workspace'));
         if (turn === 1) {
           const { nodes } = JSON.parse(toolText(results[0]));
@@ -75,20 +109,12 @@ test('private Graph paths stay separate from the source Planner across recovery'
           `${label ?? 'Planner'} ${steps[turn - 1].name} must use the selected workspace`);
       }
       if (label === 'worker' && turn === steps.length) {
-        // Let Pi persist the last tool exchange, but keep the turn open so
-        // the Run cannot publish the deliberately different marker files.
+        // Hold publication until the Planner has inspected the private results.
         held = recovering ? 'recovered' : 'initial';
+        releaseWorker = () => answer(response, model);
         return;
       }
-      const next = steps[turn];
-      const id = `path-probe-${++calls}`;
-      const delta = next ? { role: 'assistant', tool_calls: [{ index: 0, id, type: 'function',
-        function: { name: next.name, arguments: JSON.stringify(next.args) } }] }
-        : { role: 'assistant', content: 'Path probe finished.' };
-      const chunk = (value, finish_reason) => ({ id, object: 'chat.completion.chunk', created: 1,
-        model, choices: [{ index: 0, delta: value, finish_reason }] });
-      response.writeHead(200, { 'content-type': 'text/event-stream' });
-      response.end(`data: ${JSON.stringify(chunk(delta, null))}\n\ndata: ${JSON.stringify(chunk({}, next ? 'tool_calls' : 'stop'))}\n\ndata: [DONE]\n\n`);
+      answer(response, model, steps[turn]);
     } catch (error) {
       providerError ??= error;
       response.writeHead(400); response.end(String(error));
@@ -220,17 +246,20 @@ test('private Graph paths stay separate from the source Planner across recovery'
     };
     await assertMarkers('worker');
 
-    // Completed peers remain private while the last worker is running.
-    const revision = await post('plan_goal_stream', { goal: 'PATH_PLANNER_SOURCE', mode: 'graph', revisionRunId: runId,
-      config: { ...config, repository: created.config.repository } });
-    let planned;
-    for (const frame of (await revision.text()).split(/\r?\n\r?\n/)) {
-      const event = /^event: (.+)$/m.exec(frame)?.[1]?.trim();
-      if (event !== 'complete' && event !== 'error') continue;
-      const payload = JSON.parse(/^data: (.+)$/m.exec(frame)[1]);
-      if (event === 'error') throw new Error(payload.error);
-      planned = payload.snapshot;
+    async function revise(goal) {
+      const revision = await post('plan_goal_stream', { goal, mode: 'graph', revisionRunId: runId,
+        config: { ...config, repository: created.config.repository } });
+      for (const frame of (await revision.text()).split(/\r?\n\r?\n/)) {
+        const event = /^event: (.+)$/m.exec(frame)?.[1]?.trim();
+        if (event !== 'complete' && event !== 'error') continue;
+        const payload = JSON.parse(/^data: (.+)$/m.exec(frame)[1]);
+        if (event === 'error') throw new Error(payload.error);
+        return payload.snapshot;
+      }
+      assert.fail('Missing Planner completion');
     }
+    // Completed peers remain private while the last worker is running.
+    const planned = await revise('PATH_PLANNER_SOURCE');
     assert.equal(await realpath(planned.planning.worktree), await realpath(source));
     assert.equal(planned.planning.workspaceExecutionId, undefined);
     await assertMarkers('worker');
@@ -260,6 +289,11 @@ test('private Graph paths stay separate from the source Planner across recovery'
     assert.equal(resumed.sessionId, slots.worker.sessionId);
     assert.equal(await realpath(resumed.worktree), await realpath(slots.worker.worktree));
     await assertMarkers('resumed');
+    // One real Planner turn polls through conflict resolution and reads the
+    // installed file via Pi's source tool before returning to the user.
+    await revise('PATH_PLANNER_POLL');
+    assert.equal(observedDelivery, true);
+    assert.equal(await readFile(sourcePath, 'utf8'), 'integrated');
   } catch (error) {
     const failure = providerError ?? error;
     throw new Error(`Graph workspace acceptance failed\n${failure.stack ?? failure}\n${diagnostics}`, { cause: failure });

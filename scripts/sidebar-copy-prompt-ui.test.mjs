@@ -1067,6 +1067,34 @@ test("a slow copy cannot overwrite a newer prompt selection", { timeout: 30_000 
   } finally { releaseSlow(); await context.close(); }
 });
 
+test("a rejected first message preserves home drafts edited in another window", async () => {
+  let reject;
+  const gate = new Promise(resolve => { reject = resolve; });
+  const { context, page } = await openApp(async (route, command) => {
+    if (command !== "plan_goal_stream") return false;
+    await gate;
+    await route.fulfill({ status: 400, json: { error: "First message rejected" } });
+    return true;
+  });
+  const key = "pi_n_landing_goal_drafts";
+  const drafts = () => page.evaluate(key => JSON.parse(localStorage.getItem(key) || "{}"), key);
+  const editElsewhere = text => page.evaluate(({ key, repository, text }) => {
+    localStorage.setItem(key, JSON.stringify({ [repository]: text, __unbound__: "Another project" }));
+  }, { key, repository, text });
+  try {
+    const composer = page.locator(".landing-screen textarea");
+    await composer.fill("Old message");
+    await editElsewhere("Newer draft");
+    await composer.press("Enter");
+    await page.locator('.run-item[data-run-id^="pending-"]').waitFor();
+    assert.deepEqual(await drafts(), { [repository]: "Newer draft", __unbound__: "Another project" });
+    await editElsewhere("Latest draft");
+    reject();
+    await page.getByText("First message rejected", { exact: false }).first().waitFor();
+    assert.deepEqual(await drafts(), { [repository]: "Latest draft", __unbound__: "Another project" });
+  } finally { reject(); await context.close(); }
+});
+
 test("a provisional conversation keeps its prompt when the durable ID arrives", { timeout: 30_000 }, async () => {
   let releasePlanning, requested = false;
   const gate = new Promise(resolve => { releasePlanning = resolve; });
@@ -2201,6 +2229,201 @@ test("ambienthook runs appear below pinned conversations exactly once", async ()
   } finally { await context.close(); }
 });
 
+function hookDraft(currentMode, root = "/data") {
+  const separator = root.includes("\\") ? "\\" : "/";
+  const dir = [root, "ambient-hooks", "owner", "hook-123"].join(separator);
+  const path = name => dir + separator + name;
+  return {
+    dataRoot: root, definitionPath: path("hook.json"), statusPath: path("hook-status.json"),
+    scriptsDirectory: path("scripts"), localData: path("localData"), referenceDirectory: path("reference"),
+    currentRunId: currentMode ? "b" : undefined, currentMode,
+  };
+}
+
+const hookBootstrap = { config, snapshot: empty, dataPath: "/data", supportsAmbientHooks: true,
+  runs: ["a", "b"], conversations: ["a", "b"].map(runId => ({ runId, repository, title: runId, phase: "completed", planType: "serial" })) };
+
+test("ambienthook toolbar previews one draft, starts Direct and lists only generated artifacts", async () => {
+  const directory = "/data/ambient-hooks/owner/hook-123";
+  const files = [`${directory}/hook.json`];
+  let finishTurn;
+  const writing = new Promise(resolve => { finishTurn = resolve; });
+  const { context, page, calls } = await openApp(async (route, command, body) => {
+    let result;
+    if (command === "bootstrap") result = hookBootstrap;
+    else if (command === "ambient_hook_runs") result = [];
+    else if (command === "ambient_hook_draft") result = hookDraft();
+    else if (command === "ambient_hook_artifacts") result = [{ directory, files, truncated: false }];
+    else if (command === "plan_goal_stream") {
+      await writing;
+      const complete = { snapshot: snapshot("author", body.goal) };
+      await route.fulfill({ contentType: "text/event-stream", body:
+        `event: run_started\ndata: {"runId":"author"}\n\nevent: complete\ndata: ${JSON.stringify(complete)}\n\n` });
+      return true;
+    } else return false;
+    await route.fulfill({ json: { result } });
+    return true;
+  });
+  try {
+    const input = page.locator(".landing-screen textarea");
+    await input.fill("Keep my unrelated draft");
+    const button = name => page.getByRole("button", { name, exact: true });
+    const hook = button("New Ambient Hook");
+    const label = hook.locator("span");
+    await hook.hover();
+    await expect(label).toBeHidden();
+    const icon = await hook.boundingBox();
+    assert.equal(icon.width, icon.height);
+    await hook.click();
+    await expect(page.getByLabel("Trigger", { exact: true })).toBeFocused();
+    await expect(label).toBeVisible();
+    assert.ok((await hook.boundingBox()).width > icon.width);
+    await page.keyboard.press("Escape");
+    await expect(hook).toBeFocused();
+    await expect(label).toBeHidden();
+    assert.equal((await hook.boundingBox()).width, icon.width);
+    assert.ok(!calls.some(c => c.command === "ambient_hook_draft"));
+    await button("New Ambient Hook").click();
+    await expect(button("Preview draft")).toBeDisabled();
+    await button("Use an example").click();
+    await expect(page.getByLabel("Trigger", { exact: true })).toHaveValue(/gh/);
+    await page.getByRole("radio", { name: "Script only" }).check();
+    await button("Preview draft").click();
+    await expect(page.getByRole("dialog")).toContainText(`${directory}/hook.json`);
+    await button("Back to edit").click();
+    await page.getByLabel("Action", { exact: true }).fill("Append @@TARGET@@ and $1 to a file");
+    await button("Preview draft").click();
+    await page.getByText("View full prompt", { exact: true }).click();
+    const prompt = await page.getByRole("dialog").locator("pre").innerText();
+    assert.match(prompt, /Append @@TARGET@@ and \$1 to a file/);
+    assert.match(prompt, /Do not wake an agent/);
+    assert.equal(calls.filter(c => c.command === "ambient_hook_draft").length, 1);
+    assert.ok(!calls.some(c => ["plan_goal_stream", "ambient_hook_artifacts"].includes(c.command)));
+    await expect(input).toHaveValue("Keep my unrelated draft");
+    await button("Send to Direct").click();
+    const card = page.getByRole("region", { name: "Ambient Hook artifacts" });
+    await expect(card).toContainText("1 file");
+    const column = await page.locator(".chat-messages-stream").boundingBox();
+    const artifacts = await card.boundingBox();
+    assert.ok(artifacts.width < column.width);
+    const center = box => box.x + box.width / 2;
+    assert.ok(Math.abs(center(artifacts) - center(column)) < 1, "the narrower card stays centered in the transcript");
+    assert.equal(calls.find(c => c.command === "plan_goal_stream").body.mode, "serial");
+    assert.equal(calls.find(c => c.command === "plan_goal_stream").body.goal, prompt);
+    const bubble = page.locator(".chat-bubble-user").first();
+    await expect(bubble).toContainText("Append @@TARGET@@ and $1 to a file");
+    assert.ok(!(await bubble.innerText()).includes(directory));
+    await bubble.getByRole("button", { name: "View full prompt" }).click();
+    await expect(bubble).toContainText(`${directory}/hook.json`);
+    assert.deepEqual(calls.find(c => c.command === "ambient_hook_artifacts").body.hookIds, ["hook-123"]);
+    assert.doesNotMatch(await card.innerText(), /scripts|connection\.json|hook-status|reference/);
+    files.push(`${directory}/scripts/tools/collect stats.py`);
+    finishTurn();
+    await expect(card).toContainText("2 files");
+    await expect(card.getByRole("button", { name: "Refresh" })).toHaveCount(0);
+    await button("Copy path: scripts/tools/collect stats.py").click();
+    assert.deepEqual(await page.evaluate(() => window.copiedTexts), [files[1]]);
+    await page.locator('.run-item[data-run-id="a"]').click();
+    await expect(card).toHaveCount(0);
+    await button("New conversation").click();
+    await expect(input).toHaveValue("Keep my unrelated draft");
+  } finally { finishTurn(); await context.close(); }
+});
+
+test("ambienthook Chinese Direct keeps its message draft and restores Windows artifacts from a follow-up", async () => {
+  const directory = String.raw`D:\用户 数据\ambient-hooks\owner\hook-123`;
+  const definitionPath = `${directory}\\hook.json`;
+  const existing = { ...snapshot("b", "Existing Direct"), approved: true,
+    graph: { originalGoal: "Existing Direct", nodes: [{ id: "task", task: "Existing Direct" }], edges: [] },
+    nodes: { task: { status: "completed", revision: 1, head: "h1", instruction: "", error: null } } };
+  const { context, page, calls } = await openApp(async (route, command, body) => {
+    let result;
+    if (command === "bootstrap") result = hookBootstrap;
+    else if (command === "ambient_hook_runs") result = [];
+    else if (command === "ambient_hook_draft") result = hookDraft("direct", String.raw`D:\用户 数据`);
+    else if (command === "ambient_hook_artifacts") result = [{ directory, files: [definitionPath, `${directory}\\scripts\\检查.py`] }];
+    else if (["history", "load_run", "snapshot", "control"].includes(command) && body.runId === "b") {
+      if (body.action === "intervene") existing.events = [{ type: "invalidated", human: true, sequence: 3,
+        target: "task", request_id: body.requestId, instruction: body.instruction }];
+      result = existing;
+    } else return false;
+    await route.fulfill({ json: { result } });
+    return true;
+  }, "zh-CN");
+  try {
+    const openWriter = () => page.locator('.run-item[data-run-id="b"]').click();
+    await openWriter();
+    const input = page.locator(".pane-bottom-chat textarea").first();
+    await input.fill("保留消息");
+    await page.getByRole("button", { name: "新建 Ambient Hook" }).click();
+    await page.getByLabel("触发条件").fill("收到 CI 结果");
+    await page.getByLabel("执行内容").fill("只总结失败的测试");
+    await page.getByRole("radio", { name: "续接当前 Direct" }).check();
+    await page.getByRole("button", { name: "预览草稿" }).click();
+    await page.getByRole("button", { name: "发送给 Direct" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    assert.equal(calls.find(c => c.command === "ambient_hook_draft").body.sourceRunId, "b");
+    assert.match(existing.events[0].instruction, /目标对话：续接当前 Direct/);
+    assert.ok(!calls.some(c => c.command === "plan_goal_stream"));
+    await expect(input).toHaveValue("保留消息");
+    await page.reload();
+    await openWriter();
+    const card = page.getByRole("region", { name: "Ambient Hook 产物" });
+    await expect(card).toContainText(directory);
+    await expect(card).toContainText("scripts\\检查.py");
+    await card.getByRole("button", { name: "复制路径：hook.json" }).click();
+    assert.deepEqual(await page.evaluate(() => window.copiedTexts), [definitionPath]);
+  } finally { await context.close(); }
+});
+
+test("ambienthook from Compile keeps its binding while a new Direct writes the Hook", async () => {
+  const existing = { ...snapshot("b", "Existing Compile"), planType: "graph", phase: "awaiting_approval",
+    graph: { originalGoal: "Existing Compile", nodes: [{ id: "a", task: "Task A" }], edges: [] },
+    nodes: { a: { status: "waiting", revision: 0 } } };
+  const { context, page, calls } = await openApp(async (route, command, body) => {
+    if (command === "plan_goal_stream") {
+      const complete = { snapshot: snapshot("author", body.goal) };
+      await route.fulfill({ contentType: "text/event-stream", body:
+        `event: run_started\ndata: {"runId":"author"}\n\nevent: complete\ndata: ${JSON.stringify(complete)}\n\n` });
+    } else if (command === "bootstrap") {
+      await route.fulfill({ json: { result: hookBootstrap } });
+    } else if (command === "ambient_hook_runs") {
+      await route.fulfill({ json: { result: [] } });
+    } else if (command === "ambient_hook_artifacts") {
+      await route.fulfill({ json: { result: [{ directory: "/data/ambient-hooks/owner/hook-123", files: [hookDraft().definitionPath] }] } });
+    } else if (command === "ambient_hook_draft") {
+      await route.fulfill({ json: { result: hookDraft("compile") } });
+    } else if (["history", "load_run", "snapshot"].includes(command) && body.runId === "b") {
+      await route.fulfill({ json: { result: existing } });
+    } else return false;
+    return true;
+  });
+  try {
+    const home = page.locator(".landing-screen textarea");
+    await home.fill("Unrelated home draft");
+    await page.locator('.run-item[data-run-id="b"]').click();
+    const input = page.locator(".pane-bottom-chat textarea").first();
+    await input.fill("/ambient hook Resume the selected Compile.");
+    await input.press("Escape");
+    await input.press("Enter");
+    await expect(input).toHaveValue(/selected Compile \(b\), not the writing Direct/);
+    assert.equal(calls.find(call => call.command === "ambient_hook_draft").body.sourceRunId, "b");
+    const draft = await input.inputValue();
+    const request = page.waitForRequest(req => req.url().endsWith("/api/plan_goal_stream"));
+    await input.press("Enter");
+    const body = (await request).postDataJSON();
+    assert.equal(body.mode, "serial");
+    assert.ok(!body.revisionRunId);
+    assert.equal(body.goal, draft.split("\n").slice(1).join("\n"));
+    assert.ok(body.goal.includes('"target":"current"') && body.goal.includes('PI_N_ACTIVE_RUN_ID'));
+    await expect(page.getByRole("region", { name: "Ambient Hook artifacts" })).toContainText("hook.json");
+    await page.reload();
+    await expect(home).toHaveValue("Unrelated home draft");
+    await page.locator('.run-item[data-run-id="b"]').click();
+    await expect(input).toHaveValue("");
+  } finally { await context.close(); }
+});
+
 test("ambienthook authored in an existing Direct conversation stays in that conversation", async () => {
   const existing = { ...snapshot("b", "Existing Direct conversation"), approved: true,
     graph: { originalGoal: "Existing Direct conversation", nodes: [{ id: "task", task: "Existing task" }], edges: [] },
@@ -2208,14 +2431,7 @@ test("ambienthook authored in an existing Direct conversation stays in that conv
   const { context, page, calls } = await openApp(async (route, command, body) => {
     let result;
     if (["history", "load_run", "snapshot", "control"].includes(command) && body.runId === "b") result = existing;
-    else if (command === "ambient_hook_draft") result = {
-      dataRoot: "/data",
-      definitionPath: "/data/ambient-hooks/owner/hook-123/hook.json",
-      statusPath: "/data/ambient-hooks/owner/hook-123/hook-status.json",
-      scriptsDirectory: "/data/ambient-hooks/owner/hook-123/scripts",
-      localData: "/data/ambient-hooks/owner/hook-123/localData",
-      currentRunId: "b",
-    };
+    else if (command === "ambient_hook_draft") result = hookDraft("direct");
     else return false;
     await route.fulfill({ json: { result } });
     return true;

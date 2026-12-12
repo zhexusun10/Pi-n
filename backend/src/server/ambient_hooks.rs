@@ -1,14 +1,17 @@
 //! Project-owned event definitions. Only the receiver turns event data into Pi input.
 use super::*;
+pub(super) mod artifacts;
 mod changes;
 mod compact;
 mod files;
+mod guide;
 mod inputs;
 pub(crate) mod internal;
 mod listeners;
 mod models;
 mod output;
 mod prompt;
+mod stream;
 mod trigger_script;
 mod wake;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -319,15 +322,7 @@ fn initialize_database(root: &Path) -> Result<Connection, String> {
     Ok(db)
 }
 
-fn hook_directory(root: &Path, project: &str, id: &str) -> Result<PathBuf, String> {
-    let id = Uuid::parse_str(id).map_err(|e| e.to_string())?;
-    let key = git2::Oid::hash_object(git2::ObjectType::Blob, project.as_bytes())
-        .map_err(|e| e.to_string())?;
-    Ok(root
-        .join("ambient-hooks")
-        .join(key.to_string())
-        .join(id.to_string()))
-}
+use crate::hook_resources::hook_directory;
 
 fn prepare_directory(root: &Path, directory: &Path) -> Result<(), String> {
     for name in ["scripts", "localData"] {
@@ -379,7 +374,7 @@ fn target_mode(repository: &str, state: &Snapshot) -> Result<Mode, String> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct ActiveHook {
     repository: String,
     definition: Definition,
@@ -478,6 +473,9 @@ pub(super) fn draft(body: &Value, service: &Arc<Service>) -> Result<Value, Strin
     // different Run's log if the sidebar changed while the draft was opening.
     if let Some(state) = selected {
         destination["currentRunId"] = json!(state.run_id);
+        if let Ok(mode) = target_mode(&repository, &state) {
+            destination["currentMode"] = json!(mode);
+        }
         if let Some(path) = log_path(&root, &state) {
             destination["sourceLogPath"] = json!(path);
         }
@@ -489,6 +487,8 @@ pub(super) fn draft(body: &Value, service: &Arc<Service>) -> Result<Value, Strin
             destination["modelCatalogPath"] = json!(path);
         }
     }
+    let reference = guide::write(&root, &directory, body["language"] == "zh-CN", &destination)?;
+    destination["referenceDirectory"] = json!(reference);
     Ok(destination)
 }
 
@@ -935,10 +935,8 @@ fn deliver(
                     }
                     // A Planner may have finished since the first check. Start the revision
                     // only for explicit pre-acceptance failures, as the composer does.
-                    Err(error)
-                        if error.contains("no longer accepting messages")
-                            || error.contains("No active Planner") => {}
-                    Err(error) => return Err(error),
+                    Err(error) if error.code == ErrorCode::PlannerInactive => {}
+                    Err(error) => return Err(error.into()),
                 }
             }
             Mode::Compile => {}
@@ -968,7 +966,7 @@ fn deliver(
         |_| {},
     )
     .map(|_| ())
-    .map_err(|(error, _)| error)
+    .map_err(|(error, _)| error.into())
 }
 
 type HttpFailure = (u16, String);
@@ -1185,6 +1183,45 @@ fn receive(
     Ok((202, result))
 }
 
+const EXTERNAL_LIMIT: usize = 64 * 1024;
+
+// Both HTTP and managed stdout carry external data. Neither may claim a Pi
+// event, a reserved receipt ID, or a source session, even on a mixed Hook.
+fn receive_external(
+    db: Connection,
+    service: &Arc<Service>,
+    id: &str,
+    active: ActiveHook,
+    directory: &Path,
+    body: Value,
+) -> Result<(u16, Value), HttpFailure> {
+    if !active.definition.accepts_external() {
+        return Err((403, "Internal event source".into()));
+    }
+    // Serde also accepts positional arrays for named structs. Require the
+    // object shape before checking the reserved namespace by field name.
+    if !body.is_object() {
+        return Err((400, "Expected a Hook event object".into()));
+    }
+    if active.definition.compact.is_some()
+        && ["type", "id"]
+            .iter()
+            .any(|key| body[*key].as_str().is_some_and(|s| s.starts_with("pi:")))
+    {
+        return Err((403, "Reserved internal Hook event".into()));
+    }
+    receive(
+        db,
+        service,
+        id.into(),
+        active.repository,
+        active.definition,
+        directory,
+        body,
+        internal::Origin::default(),
+    )
+}
+
 pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<Service>) {
     let result =
         (|| -> Result<(u16, Value), HttpFailure> {
@@ -1239,27 +1276,10 @@ pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<
             if !active.definition.accepts_external() {
                 return Err((403, "Internal event source".into()));
             }
-            let (_, body) = read_json_request_body(request.as_reader(), 64 * 1024);
+            let (_, body) = read_json_request_body(request.as_reader(), EXTERNAL_LIMIT);
             let body = body.map_err(|e| (400, e))?;
-            if active.definition.compact.is_some()
-                && (body["type"]
-                    .as_str()
-                    .is_some_and(|kind| kind.starts_with("pi:"))
-                    || body["id"].as_str().is_some_and(|id| id.starts_with("pi:")))
-            {
-                return Err((403, "Reserved internal Hook event".into()));
-            }
             let directory = hook_directory(&root, &project, id).map_err(internal)?;
-            receive(
-                db,
-                service,
-                id.into(),
-                active.repository,
-                active.definition,
-                &directory,
-                body,
-                internal::Origin::default(),
-            )
+            receive_external(db, service, id, active, &directory, body)
         })();
     let (status, body) = result.unwrap_or_else(|(code, error)| (code, json!({"error":error})));
     respond_closed(
@@ -1322,38 +1342,3 @@ pub(super) fn restore(root: &Path, port: u16) -> Result<(), String> {
 
 pub(super) use files::watch;
 pub(super) use listeners::shutdown;
-
-#[cfg(all(
-    not(feature = "fixture"),
-    any(target_os = "linux", target_os = "macos")
-))]
-pub(crate) fn run_script_directories(
-    root: &Path,
-    run_id: &str,
-    repository: &str,
-) -> Result<Vec<PathBuf>, String> {
-    let path = root.join("ambient-hooks.sqlite");
-    let Some(path) = crate::path_safety::real_child_path(root, &path, true)? else {
-        return Ok(Vec::new());
-    };
-    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| e.to_string())?;
-    let project = crate::path_identity::path_key(Path::new(repository));
-    let mut query = db.prepare("SELECT DISTINCT h.id,h.project FROM deliveries d JOIN hooks h ON h.id=d.hook JOIN hook_runs r ON r.run_id=d.run_id WHERE d.run_id=?1 AND r.project=?2").map_err(|e| e.to_string())?;
-    let ids = query
-        .query_map(params![run_id, project], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(|e| e.to_string())?;
-    let mut dirs = Vec::new();
-    for id in ids {
-        let (id, storage_project) = id.map_err(|e| e.to_string())?;
-        let dir = hook_directory(root, &storage_project, &id)?;
-        for name in ["scripts", "outputs"] {
-            if let Some(real) = crate::path_safety::real_child_path(root, &dir.join(name), false)? {
-                dirs.push(real);
-            }
-        }
-    }
-    Ok(dirs)
-}

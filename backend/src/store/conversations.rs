@@ -11,16 +11,26 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSummary {
     pub run_id: String,
     pub repository: String,
     pub title: String,
+    #[ts(type = "number")]
     pub updated_at: u64,
+    #[ts(type = "number")]
+    pub last_sequence: i64,
     pub plan_type: Option<String>,
     pub phase: String,
     pub has_active_executions: bool,
+    pub planner_running: bool,
+}
+
+impl ConversationSummary {
+    pub(crate) fn has_live_writers(&self) -> bool {
+        self.planner_running || self.phase == "planning" || self.has_active_executions
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -31,6 +41,21 @@ pub(crate) struct ConversationPreview {
 }
 
 impl super::Store {
+    /// One indexed seek per requested Run, in a single WAL snapshot. Do not
+    /// replay events or open a writer just to reconcile a missed SSE interval.
+    pub(crate) fn conversation_revisions(&self, ids: &[String]) -> Result<Vec<Option<i64>>, String> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT (SELECT sequence FROM events WHERE run_id = candidate.value
+                     AND NOT EXISTS (SELECT 1 FROM deleted_runs WHERE run_id = candidate.value)
+                     ORDER BY sequence DESC LIMIT 1)
+             FROM json_each(?1) AS candidate ORDER BY candidate.key",
+        ).map_err(|e| e.to_string())?;
+        let rows = query
+            .query_map([serde_json::to_string(ids).map_err(|e| e.to_string())?], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
     pub(crate) fn conversation_preview(
         &self,
         run_id: &str,
@@ -82,6 +107,28 @@ struct CachedRunEntry {
     event_count: i64,
     outcome: CachedRunOutcome,
     state: Option<Snapshot>,
+    // Reduced replay payload size is an eviction weight, not a heap measurement.
+    replay_bytes: usize,
+}
+
+const RECENT_STATES: usize = 16;
+const MAX_STATES: usize = 32;
+const MAX_REPLAY_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+struct ProjectionBudget { count: usize, bytes: usize }
+
+impl ProjectionBudget {
+    fn admit(&mut self, rank: usize, entry: &CachedRunEntry) -> bool {
+        let live = matches!(&entry.outcome, CachedRunOutcome::Summary(Some(s)) if s.has_live_writers());
+        if entry.state.is_none() || (!live && rank >= RECENT_STATES)
+            || self.count >= MAX_STATES || entry.replay_bytes > MAX_REPLAY_BYTES - self.bytes {
+            return false;
+        }
+        self.count += 1;
+        self.bytes += entry.replay_bytes;
+        true
+    }
 }
 
 struct Catalog {
@@ -199,11 +246,18 @@ fn refresh_summaries(catalog: &mut Catalog, version: i64) -> Result<(), String> 
 
     let active_ids: HashSet<&str> = ordered_runs.iter().map(|(id, _, _)| id.as_str()).collect();
     let mut updated_entries: Vec<(String, CachedRunEntry)> = Vec::new();
+    let mut budget = ProjectionBudget::default();
+    let mut retire = Vec::new();
     for (rank, (id, max_sequence, event_count)) in ordered_runs.iter().enumerate() {
         let cached = catalog.runs.get(id);
-        if cached.is_some_and(|cached| {
-            cached.max_sequence == *max_sequence && cached.event_count == *event_count
+        if let Some(hit) = cached.filter(|entry| {
+            entry.max_sequence == *max_sequence && entry.event_count == *event_count
         }) {
+            // A hit may have aged out since the previous refresh. Do not
+            // actually evict anything until the read transaction succeeds.
+            if hit.state.is_some() && !budget.admit(rank, hit) {
+                retire.push(id);
+            }
             continue;
         }
         let incremental_base = cached.and_then(|entry| {
@@ -211,30 +265,20 @@ fn refresh_summaries(catalog: &mut Catalog, version: i64) -> Result<(), String> 
                 .then(|| entry.state.as_ref().map(|s| (entry.max_sequence, s.clone())))
                 .flatten()
         });
-        let (outcome, next_state) = match incremental_base {
-            Some((after_seq, state)) => {
-                read_single_run_summary_from(&transaction, id, after_seq, state)?
-            }
-            None => read_single_run_summary(&transaction, id)?,
+        let (after, state, mut replay_bytes) = match incremental_base {
+            Some((after, state)) => (after, state, cached.map_or(0, |entry| entry.replay_bytes)),
+            None => (0, Snapshot { run_id: id.clone(), ..Default::default() }, 0),
         };
-        // Bound cached incremental Snapshots to recent/active Runs so historical
-        // sidebar entries do not accumulate unbounded Snapshot state in RAM.
-        let keep_state = rank < 16
-            || matches!(
-                &outcome,
-                CachedRunOutcome::Summary(Some(summary))
-                    if summary.has_active_executions
-                        || !matches!(summary.phase.as_str(), "completed" | "rejected")
-            );
-        updated_entries.push((
-            id.clone(),
-            CachedRunEntry {
-                max_sequence: *max_sequence,
-                event_count: *event_count,
-                outcome,
-                state: keep_state.then_some(next_state).flatten(),
-            },
-        ));
+        let (outcome, state) = read_single_run_summary_from(
+            &transaction, id, after, state, &mut replay_bytes,
+        )?;
+        let mut entry = CachedRunEntry {
+            max_sequence: *max_sequence, event_count: *event_count, outcome, state, replay_bytes,
+        };
+        if !budget.admit(rank, &entry) {
+            entry.state = None;
+        }
+        updated_entries.push((id.clone(), entry));
     }
 
     transaction.commit().map_err(|e| e.to_string())?;
@@ -242,6 +286,11 @@ fn refresh_summaries(catalog: &mut Catalog, version: i64) -> Result<(), String> 
     // Commit cache mutations only after the read transaction succeeds so errors
     // never promote a partial or stale cached view.
     catalog.runs.retain(|id, _| active_ids.contains(id.as_str()));
+    for id in retire {
+        if let Some(entry) = catalog.runs.get_mut(id) {
+            entry.state = None;
+        }
+    }
     for (id, entry) in updated_entries {
         catalog.runs.insert(id, entry);
     }
@@ -264,22 +313,12 @@ fn refresh_summaries(catalog: &mut Catalog, version: i64) -> Result<(), String> 
     Ok(())
 }
 
-fn read_single_run_summary(
-    transaction: &rusqlite::Transaction<'_>,
-    id: &str,
-) -> Result<(CachedRunOutcome, Option<Snapshot>), String> {
-    let state = Snapshot {
-        run_id: id.to_owned(),
-        ..Default::default()
-    };
-    read_single_run_summary_from(transaction, id, 0, state)
-}
-
 fn read_single_run_summary_from(
     transaction: &rusqlite::Transaction<'_>,
     id: &str,
     after_sequence: i64,
     mut state: Snapshot,
+    replay_bytes: &mut usize,
 ) -> Result<(CachedRunOutcome, Option<Snapshot>), String> {
     // Keep at most one Run's business projection; omit heavy current fields.
     let mut statement = transaction
@@ -295,12 +334,13 @@ fn read_single_run_summary_from(
     let mut rows = statement
         .query(params![id, after_sequence])
         .map_err(|e| e.to_string())?;
-    let mut updated_at = None;
+    let mut latest = None;
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         let sequence = row.get(0).map_err(|e| e.to_string())?;
         let timestamp = row.get(1).map_err(|e| e.to_string())?;
-        updated_at = Some(timestamp);
+        latest = Some((timestamp, sequence));
         let payload: Option<String> = row.get(2).map_err(|e| e.to_string())?;
+        *replay_bytes = replay_bytes.saturating_add(payload.as_ref().map_or(0, String::len));
         let kind = payload
             .as_deref()
             .and_then(|payload| serde_json::from_str(payload).ok());
@@ -326,7 +366,7 @@ fn read_single_run_summary_from(
         state.events.clear();
         state.run_metrics = None;
     }
-    let summary = updated_at.and_then(|time| build_summary(&state, time));
+    let summary = latest.and_then(|(time, sequence)| build_summary(&state, time, sequence));
     Ok((CachedRunOutcome::Summary(summary), Some(state)))
 }
 
@@ -345,25 +385,12 @@ pub(crate) fn truncate_summary_title(raw: &str) -> String {
     }
 }
 
-fn build_summary(state: &Snapshot, updated_at: u64) -> Option<ConversationSummary> {
+fn build_summary(state: &Snapshot, updated_at: u64, last_sequence: i64) -> Option<ConversationSummary> {
     let config = state.config.as_ref()?;
     if state.run_id.is_empty() || config.repository.is_empty() {
         return None;
     }
-    let has_active_executions = state
-        .executions
-        .iter()
-        .chain(&state.mergers)
-        .any(|item| item.status == "running")
-        || state
-            .nodes
-            .values()
-            // Invalidated results wait for dispatch; they do not own a writer.
-            .any(|item| item.status == "running")
-        || state
-            .result_execution
-            .as_ref()
-            .is_some_and(|item| item.status == "running");
+    let facts = state.activity_facts();
     let raw_title = state
         .title
         .as_deref()
@@ -376,9 +403,11 @@ fn build_summary(state: &Snapshot, updated_at: u64) -> Option<ConversationSummar
         repository: config.repository.clone(),
         title,
         updated_at,
+        last_sequence,
         plan_type: state.plan_type.clone(),
         phase: state.phase.clone(),
-        has_active_executions,
+        has_active_executions: facts.has_active_executions(),
+        planner_running: facts.planner_running,
     })
 }
 

@@ -279,7 +279,8 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
         return "menu";
       }
       const accepted = await context.authorHook(command.args, runId);
-      return accepted && isCurrent() ? "handled" : "menu";
+      // The authoring Direct can replace this composer before acceptance.
+      return accepted ? "handled" : "menu";
     }
     if (command.name === "scoped-models") {
       ensureNoAttachment();

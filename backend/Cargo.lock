@@ -455,7 +455,7 @@ dependencies = [
  "git2",
  "libc",
  "notify",
- "portable-pty",
+ "pi-n-host",
  "rusqlite",
  "serde",
  "serde_json",
@@ -464,6 +464,16 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "ts-rs",
+ "uuid",
+]
+
+[[package]]
+name = "pi-n-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "portable-pty",
+ "serde",
  "uuid",
 ]
 

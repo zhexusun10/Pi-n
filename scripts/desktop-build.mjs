@@ -636,7 +636,7 @@ export async function buildDesktopBundle({
   const updaterSigningEnabled = updaterSigning.signingEnabled;
   if (updaterSigning.pubkey) {
     // Ensure the compiled desktop binary embeds the exact validated public key via
-    // both `option_env!("PI_N_UPDATER_PUBKEY")` in `src-tauri/src/lib.rs` and
+    // both `option_env!("PI_N_UPDATER_PUBKEY")` in `src-tauri/src/updater/mod.rs` and
     // Tauri's `--config` override below.
     buildEnv.PI_N_UPDATER_PUBKEY = updaterSigning.pubkey;
   }

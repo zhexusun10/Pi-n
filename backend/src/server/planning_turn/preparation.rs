@@ -1,0 +1,270 @@
+//! Persist a recoverable attempt before publishing its identity or starting Pi.
+use super::*;
+
+pub(super) struct Turn {
+    pub input: Admitted,
+    pub directory: PathBuf,
+    pub running: PlanningSummary,
+    pub workspace_selected: bool,
+}
+
+pub(super) fn prepare(lifecycle: &Lifecycle, input: Admitted) -> ApiResult<Turn> {
+    lifecycle.check_cancelled()?;
+    let request = &input.request;
+    let owner = &lifecycle.owner;
+    let planning_id = Uuid::new_v4().to_string();
+    let directory = input.root.join("planning").join(&planning_id);
+    reserve_files(lifecycle, &input, &planning_id)?;
+    fs::create_dir_all(&directory).map_err(ApiError::internal)?;
+    // A crash after PlanningStarted must still leave a retryable draft.
+    if let Some(draft) = &input.continuation {
+        fs::write(
+            draft.session_dir.join(format!("graph-{planning_id}.json")),
+            &draft.graph,
+        )
+        .map_err(ApiError::internal)?;
+    }
+    let record = serde_json::json!({
+        "formatVersion": 1,
+        "goal": request.goal,
+        "config": request.config,
+        "mode": request.mode,
+        "revisionRunId": request.revision_run_id,
+        "runId": owner,
+        "backgroundReview": request.background_review,
+        "continuePlanningId": request.continue_planning_id,
+        "continuationInitial": input.kind == TurnKind::InitialRetry
+    });
+    fs::write(
+        directory.join("request.json"),
+        serde_json::to_vec(&record).map_err(ApiError::internal)?,
+    )
+    .map_err(ApiError::internal)?;
+    let mut running = PlanningSummary {
+        planning_id,
+        status: Some("running".into()),
+        created_at: Some(input.created_at),
+        repository: Some(request.config.repository.clone()),
+        plan_type: Some(request.mode.to_string()),
+        goal: Some(if request.background_review {
+            input
+                .original_graph
+                .as_ref()
+                .map(|graph| &graph.original_goal)
+                .unwrap_or(&request.goal)
+                .clone()
+        } else {
+            request.goal.clone()
+        }),
+        run_id: Some(owner.clone()),
+        ..Default::default()
+    };
+    if request.mode == "graph" {
+        running.worktree = Some(
+            crate::native::host_path(&input.repository)
+                .to_string_lossy()
+                .into_owned(),
+        );
+        running
+            .roles
+            .insert("planner".into(), PlanningRoleMetrics::default());
+    }
+    write_planning_summary(&directory, &running).map_err(ApiError::internal)?;
+    publish(lifecycle, &input, &running)?;
+    Ok(Turn {
+        input,
+        directory,
+        running,
+        workspace_selected: false,
+    })
+}
+
+// Persist provisional ownership before the first filesystem write so startup
+// can reclaim an attempt that never reached PlanningStarted.
+fn reserve_files(lifecycle: &Lifecycle, input: &Admitted, planning_id: &str) -> ApiResult<()> {
+    let owner = &lifecycle.owner;
+    let runtime = lifecycle.service.runtime.lock()?;
+    runtime.store.remember_cleanup_targets(
+        owner,
+        &BTreeSet::from([crate::cleanup::Target::data("planning", planning_id)]),
+    )?;
+    crate::attachment_inputs::adopt_for_run(
+        &input.root,
+        &runtime.store,
+        owner,
+        &[input.request.goal.as_str()],
+    )?;
+    if let Some(images) = input.request.images.as_deref() {
+        crate::attachment_inputs::adopt_images_for_run(&input.root, &runtime.store, owner, images)?;
+    }
+    Ok(())
+}
+
+fn publish(lifecycle: &Lifecycle, input: &Admitted, running: &PlanningSummary) -> ApiResult<()> {
+    let mut runtime = lifecycle.service.runtime.lock()?;
+    if input.kind == TurnKind::New {
+        runtime.replace_state(Snapshot {
+            run_id: lifecycle.owner.clone(),
+            ..Default::default()
+        })?;
+    } else if runtime.state.run_id != lifecycle.owner {
+        return Err(ApiError::conflict("Run changed during graph revision"));
+    }
+    if input.kind.initial() {
+        let goal = input
+            .original_graph
+            .as_ref()
+            .map(|graph| &graph.original_goal)
+            .filter(|goal| !goal.is_empty())
+            .unwrap_or(&input.request.goal);
+        runtime.emit(EventKind::PlanningStarted {
+            goal: goal.clone(),
+            config: input.request.config.clone(),
+            planning: running.clone(),
+            plan_type: Some(input.request.mode.into()),
+        })?;
+        if input.kind == TurnKind::New {
+            runtime.store.select_run(Some(&lifecycle.owner))?;
+        }
+    }
+    if input.kind == TurnKind::Review {
+        if runtime.state.phase != "completed"
+            || runtime.state.stop_requested
+            || !runtime
+                .state
+                .nodes
+                .values()
+                .all(|node| node.status == "completed")
+        {
+            return Err(ApiError::conflict(
+                "Run is no longer ready for post-task review",
+            ));
+        }
+        runtime.emit(EventKind::PlannerReviewStarted {
+            planning: running.clone(),
+        })?;
+    }
+    Ok(())
+}
+
+pub(super) struct PlannerSession {
+    pub directory: PathBuf,
+    pub id: String,
+    pub graph_path: PathBuf,
+}
+
+impl Turn {
+    pub fn select_workspace(&mut self, lifecycle: &Lifecycle) -> ApiResult<()> {
+        lifecycle.check_cancelled()?;
+        fs::write(
+            self.directory.join("planner-workspace"),
+            self.input.request.config.repository.as_bytes(),
+        )
+        .map_err(ApiError::internal)?;
+        let mut runtime = lifecycle.service.runtime.lock()?;
+        if runtime.state.run_id != lifecycle.owner {
+            return Err(ApiError::conflict("Run changed during workspace selection"));
+        }
+        runtime.emit(EventKind::PlannerWorkspaceSelected {
+            planning: self.running.clone(),
+        })?;
+        self.workspace_selected = true;
+        Ok(())
+    }
+
+    pub fn task(&self, lifecycle: &Lifecycle) -> ApiResult<String> {
+        let request = &self.input.request;
+        if request.continue_planning_id.is_some() {
+            return Ok("__pi_n_continue_interrupted__".into());
+        }
+        let owner = &lifecycle.owner;
+        let mut goal = request.goal.clone();
+        if let Some(images) = request
+            .images
+            .as_deref()
+            .filter(|images| !images.is_empty() && !request.background_review)
+        {
+            if Uuid::parse_str(owner).is_ok() {
+                lifecycle
+                    .service
+                    .runtime
+                    .lock()?
+                    .store
+                    .remember_cleanup_targets(
+                        owner,
+                        &BTreeSet::from([crate::cleanup::Target::data(
+                            crate::attachment_inputs::BUCKET,
+                            owner,
+                        )]),
+                    )?;
+            }
+            let stored =
+                crate::attachment_inputs::store_run_images(&self.input.root, owner, images)?;
+            goal = crate::attachment_inputs::prepend_mentions(&stored, &goal);
+        }
+        let mut runtime = lifecycle.service.runtime.lock()?;
+        let include_rework_note =
+            planner_rework_note_pending(&runtime.state, request.revision_run_id.as_deref());
+        let task = if request.background_review {
+            post_task_review_task(include_rework_note)
+        } else if include_rework_note {
+            planner_followup_prompt_text(&goal, &runtime.state, true)
+        } else {
+            goal
+        };
+        // Reviews and follow-ups share the one-shot marker.
+        if include_rework_note {
+            runtime.emit(EventKind::PlannerReworkNoteInjected)?;
+        }
+        Ok(task)
+    }
+
+    pub fn session(&self, lifecycle: &Lifecycle) -> ApiResult<PlannerSession> {
+        let repository = &self.input.repository;
+        let (directory, id) = if let Some(draft) = &self.input.continuation {
+            (draft.session_dir.clone(), draft.session_id.clone())
+        } else {
+            let runtime = lifecycle.service.runtime.lock()?;
+            planner_session_directory_for_workspace(
+                &self.input.root,
+                &self.directory,
+                repository,
+                repository,
+                Some(&runtime.state),
+            )?
+        };
+        // Pi accepts a header-only file without a resume warning.
+        // An existing review conversation must retain its original
+        // user turn; manual graphs may have no Planner session yet.
+        let has_session = directory.is_dir()
+            && fs::read_dir(&directory)
+                .map_err(ApiError::internal)?
+                .filter_map(Result::ok)
+                .any(|entry| {
+                    entry.path().extension().is_some_and(|ext| ext == "jsonl")
+                        && entry.file_type().is_ok_and(|kind| kind.is_file())
+                });
+        if self.input.request.background_review && has_session {
+            validate_planner_continuation_history(&directory, &id)
+                .map_err(|error| format!("Cannot review Planner session: {error}"))?;
+        }
+        rebind_planner_session(&directory, &id, repository)?;
+        fs::create_dir_all(&directory).map_err(ApiError::internal)?;
+        let graph_path = directory.join(format!("graph-{}.json", self.running.planning_id));
+        // A continuation's draft was already copied before publishing the turn.
+        if self.input.continuation.is_none() {
+            let graph = self.input.original_graph.as_ref();
+            let empty = Graph {
+                original_goal: self.input.request.goal.clone(),
+                ..Graph::default()
+            };
+            let bytes = serde_json::to_vec(graph.unwrap_or(&empty)).map_err(ApiError::internal)?;
+            fs::write(&graph_path, bytes).map_err(ApiError::internal)?;
+        }
+        Ok(PlannerSession {
+            directory,
+            id,
+            graph_path,
+        })
+    }
+}

@@ -120,7 +120,7 @@ fn planning_history_and_snapshot_accept_resolved_aliases_without_crossing_bindin
             "planningId": summary.planning_id, "repository": other,
         })
     )
-    .unwrap_err()
+    .unwrap_err().message
     .contains("repository mismatch"));
     let directory = temp.path().join("data/planning/alias-history");
     let persisted: PlanningSummary =

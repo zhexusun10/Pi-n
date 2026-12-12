@@ -1,4 +1,4 @@
-use super::notify_snapshot_changed;
+use crate::committed::notify_snapshot_changed;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Mutex, OnceLock},

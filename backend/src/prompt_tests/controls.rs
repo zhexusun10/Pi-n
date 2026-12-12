@@ -568,9 +568,10 @@ fn planner_conversation_stop_does_not_pause_running_nodes_and_restart_offers_con
         runtime: Mutex::new(runtime),
         driving: AtomicBool::new(false),
         drive_signal: (Mutex::new(0), std::sync::Condvar::new()),
-        planning: AtomicBool::new(true),
+        planning: AtomicBool::new(false),
         extension: temp.path().join("unused.ts"),
     });
+    let turn = planning_turn::Lifecycle::acquire(&service, true).unwrap();
     let stopped = control(
         "stop_planner".into(),
         None,
@@ -596,7 +597,9 @@ fn planner_conversation_stop_does_not_pause_running_nodes_and_restart_offers_con
         service.planning.load(Ordering::SeqCst),
         "the owning Planner turn observes cancellation and clears its own flag"
     );
-    crate::process_control::clear_owner_stop(&crate::process_control::planning_owner(&run_id));
+    assert!(planner_conversation_stopped(&run_id).unwrap());
+    drop(turn);
+    assert!(!service.planning.load(Ordering::SeqCst));
     drop(service);
 
     // Restart interrupts the still-running node attempts. The Run remains a
@@ -615,11 +618,6 @@ fn planner_conversation_stop_does_not_pause_running_nodes_and_restart_offers_con
         .nodes
         .values()
         .all(|node| node.status == "failed"));
-    CANCELLED_PLANNING
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .remove(&run_id);
 }
 
 #[cfg(feature = "fixture")]

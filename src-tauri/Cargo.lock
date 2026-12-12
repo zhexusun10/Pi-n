@@ -2896,7 +2896,7 @@ version = "2.3.0"
 dependencies = [
  "cc",
  "libc",
- "portable-pty",
+ "pi-n-host",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2913,6 +2913,16 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pi-n-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "portable-pty",
+ "serde",
+ "uuid",
 ]
 
 [[package]]

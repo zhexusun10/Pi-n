@@ -1068,7 +1068,7 @@ try {
   await edge({ from: "right", to: "left", delete: true });
   await node({ id: "left", delete: true });
   await node({ id: "right", delete: true });
-  // Runtime-state constraint is read when the extension loads: a node whose
+  // Without a live snapshot, use the launch-time constraint: a node whose
   // result this run already published cannot be deleted, but its task can be
   // reworked. The rejection must reach the Planner as an actionable tool
   // diagnostic instead of failing the whole commit inside Runtime.
@@ -1739,6 +1739,14 @@ fn main() {
     }));
   }
   writeFileSync(process.env.PI_N_GRAPH_PATH, JSON.stringify(committed));
+  // The file-based handoff must honor new protections added after launch.
+  writeFileSync(contextPath, JSON.stringify({
+    toolCallId: "test", unremovableNodes: ["unrelated"],
+    revisionContext: { graph: committed, completedNodes: ["unrelated"], approved: true },
+  }));
+  const pinned = await node({ id: "unrelated", delete: true });
+  assert.deepEqual(pinned.details.diagnosticCodes, ["E210"]);
+  assert.deepEqual(JSON.parse(readFileSync(process.env.PI_N_GRAPH_PATH, "utf8")), committed);
   revisionContext();
   const removeFeedback = graphResult(await edge({ from: "review", to: "build", feedback: true, delete: true }));
   const rerunWarning = [

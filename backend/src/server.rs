@@ -1,4 +1,5 @@
 use crate::{
+    api_contract::{ApiError, ApiResult, ErrorCode},
     compiler,
     engine::{run_pi, PiModelConfig, PiRequest, PiRole},
     model::*,
@@ -20,11 +21,11 @@ use std::{
 
 use uuid::Uuid;
 
-mod activity;
 pub(crate) mod ambient_hooks;
 #[cfg(test)]
 mod api_protocol_tests;
 mod api_transport;
+pub(crate) mod commands;
 mod composer;
 mod controls;
 mod driver;
@@ -37,6 +38,7 @@ mod planning_metrics;
 mod planning_preflight;
 mod planning_turn;
 mod run_cleanup;
+mod run_queries;
 mod file_changes;
 mod file_diff;
 mod open_file;
@@ -56,11 +58,12 @@ mod workspace_images;
 use crate::path_identity::same_repository_binding;
 #[cfg(all(test, windows))]
 use crate::path_identity::windows_repository_key;
-use activity::*;
+use crate::activity::*;
 use controls::*;
 use driver::*;
 use graph_config::*;
 use http::*;
+use crate::planner_protocol::PLANNER_REWORK_NOTE;
 use planner_context::*;
 use planner_rpc::*;
 use planning_history::*;
@@ -70,15 +73,12 @@ use planning_turn::*;
 use run_cleanup::*;
 pub use planning_metrics::parse_planning_role_metrics;
 pub use planning_preflight::validate_planning_preflight;
-pub(crate) use activity::{set_prepare_phase, ActivityGuard as RuntimeActivityGuard};
 use file_changes::*;
 use file_diff::*;
 use open_file::*;
 use project_discovery::*;
 use run_services::*;
-pub(crate) use run_services::RunBinding;
 use sse::*;
-pub(crate) use sse::{notify_output_available, notify_snapshot_changed};
 use transcript::*;
 use workspace_attachments::{delete_workspace_attachment, write_workspace_attachment};
 
@@ -92,80 +92,6 @@ pub struct Service {
 
 static SOURCE_LOCKS: OnceLock<Mutex<std::collections::HashMap<PathBuf, Weak<Mutex<()>>>>> =
     OnceLock::new();
-/// Run IDs with a pending Planner cancellation. The value distinguishes the
-/// Planner conversation's Stop (`true`) from a run-wide Stop/cancel (`false`),
-/// so only the former may undo the turn's internal scheduling-only pause.
-static CANCELLED_PLANNING: OnceLock<Mutex<std::collections::HashMap<String, bool>>> =
-    OnceLock::new();
-
-struct PlanningCancellationGuard {
-    owner: String,
-    service: Arc<Service>,
-    finished: bool,
-}
-impl PlanningCancellationGuard {
-    fn new(owner: String, service: Arc<Service>) -> Self {
-        Self {
-            owner,
-            service,
-            finished: false,
-        }
-    }
-    fn clear_owner_stop(&self) {
-        crate::process_control::clear_owner_stop(&crate::process_control::planning_owner(
-            &self.owner,
-        ));
-    }
-    fn finish(&mut self) {
-        if self.finished {
-            return;
-        }
-        self.finished = true;
-        if let Ok(mut cancelled) = CANCELLED_PLANNING.get_or_init(Default::default).lock() {
-            self.service.planning.store(false, Ordering::SeqCst);
-            cancelled.remove(&self.owner);
-            // Keep the cancellation lock while retiring the late-registration
-            // stop flag. A Stop request serializes on the same lock, so it can
-            // never poison a subsequent Planner turn for this Run.
-            self.clear_owner_stop();
-            self.owner.clear();
-        } else {
-            self.service.planning.store(false, Ordering::SeqCst);
-            self.clear_owner_stop();
-        }
-    }
-}
-impl Drop for PlanningCancellationGuard {
-    fn drop(&mut self) {
-        // Always reset `service.planning = false` even on unwind panic so the
-        // Run never gets permanently wedged in `planning == true`.
-        self.finish();
-    }
-}
-fn check_planning_cancelled(run_id: &str) -> Result<(), String> {
-    if !run_id.is_empty()
-        && CANCELLED_PLANNING
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|e| e.to_string())?
-            .contains_key(run_id)
-    {
-        return Err("Planning was stopped for this Run".into());
-    }
-    Ok(())
-}
-fn planner_conversation_stopped(run_id: &str) -> Result<bool, String> {
-    if run_id.is_empty() {
-        return Ok(false);
-    }
-    Ok(CANCELLED_PLANNING
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|e| e.to_string())?
-        .get(run_id)
-        .copied()
-        .unwrap_or(false))
-}
 
 fn source_lock(repository: &std::path::Path) -> Result<Arc<Mutex<()>>, String> {
     let key = std::path::PathBuf::from(crate::path_identity::path_key(repository));
@@ -749,48 +675,49 @@ fn service_data_root(service: &Arc<Service>) -> Result<PathBuf, String> {
 fn durable_snapshot_metadata(
     run_id: &str,
     service: &Arc<Service>,
-) -> Result<serde_json::Value, String> {
-    let root = service_data_root(service)?;
-    let store = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
-    let state = store.load(run_id)?;
-    snapshot_metadata(&state)
+) -> ApiResult<serde_json::Value> {
+    let root = service_data_root(service).map_err(ApiError::internal)?;
+    let store = crate::store::Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+    let state = run_queries::projection(service, &store, run_id)?;
+    snapshot_metadata(&state).map_err(ApiError::internal)
 }
 
 #[cfg(test)]
 fn snapshot(service: &Arc<Service>) -> Result<Snapshot, String> {
-    scoped_snapshot(service, None)
+    scoped_snapshot(service, None).map_err(Into::into)
 }
 
-fn scoped_snapshot(service: &Arc<Service>, requested: Option<&str>) -> Result<Snapshot, String> {
-    let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+fn scoped_snapshot(service: &Arc<Service>, requested: Option<&str>) -> ApiResult<Snapshot> {
+    let runtime = service.runtime.lock()?;
     if requested.is_some_and(|id| runtime.state.run_id != id) {
-        return Err(SERVICE_LOOKUP_BUSY.into());
+        return Err(ApiError::lookup_busy());
     }
     Ok(runtime.state.clone())
 }
 
-fn history(run_id: String, service: &Arc<Service>) -> Result<Snapshot, String> {
+fn history(run_id: String, service: &Arc<Service>) -> ApiResult<Snapshot> {
     // Historical replay is a read-only SQLite operation. Do not keep the
     // Run's projection mutex across it: a long event log or checkpoint replay
     // used to block settings, snapshot polling and other foreground requests
     // until the 15-second browser deadline expired.
-    let root = service_data_root(service)?;
-    let store = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
-    store.load(&run_id)
+    let root = service_data_root(service).map_err(ApiError::internal)?;
+    let store = crate::store::Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+    run_queries::load(&store, &run_id)
 }
 
-fn load_run(run_id: String, service: &Arc<Service>) -> Result<Snapshot, String> {
+fn load_run(run_id: String, service: &Arc<Service>) -> ApiResult<Snapshot> {
+    let busy = || ApiError::conflict("Wait for the current operation to finish before switching runs");
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current operation to finish before switching runs".into());
+        return Err(busy());
     }
     let (snapshot, root, fence) = {
-        let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+        let mut runtime = service.runtime.lock()?;
         if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-            return Err("Wait for the current operation to finish before switching runs".into());
+            return Err(busy());
         }
         #[cfg(not(feature = "fixture"))]
         crate::engine::invalidate_warm_node();
-        let snapshot = runtime.load_run(&run_id)?;
+        let snapshot = runtime.load_run(&run_id).map_err(ApiError::internal)?;
         #[cfg(not(feature = "fixture"))]
         runtime.warm_completed_serial_node();
         let fence = crate::file_changes::capture_warm_fence(&snapshot, None).ok();
@@ -805,63 +732,10 @@ fn load_run(run_id: String, service: &Arc<Service>) -> Result<Snapshot, String> 
 }
 
 pub(crate) fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    const TABLE: [i8; 256] = {
-        let mut t = [-1i8; 256];
-        let mut i = 0usize;
-        while i < 26 {
-            t[(b'A' + i as u8) as usize] = i as i8;
-            i += 1;
-        }
-        let mut i = 0usize;
-        while i < 26 {
-            t[(b'a' + i as u8) as usize] = (26 + i) as i8;
-            i += 1;
-        }
-        let mut i = 0usize;
-        while i < 10 {
-            t[(b'0' + i as u8) as usize] = (52 + i) as i8;
-            i += 1;
-        }
-        t[b'+' as usize] = 62;
-        t[b'/' as usize] = 63;
-        t
-    };
-    let clean: Vec<u8> = input
-        .bytes()
-        .filter(|&b| !b.is_ascii_whitespace())
-        .collect();
-    let padding = clean.iter().rev().take_while(|&&byte| byte == b'=').count();
-    let data_len = clean.len() - padding;
-    // Preserve whitespace and valid unpadded input, but padding, when present,
-    // must complete exactly one final four-character group.
-    if padding > 2
-        || data_len % 4 == 1
-        || (padding > 0 && (!clean.len().is_multiple_of(4) || data_len % 4 + padding != 4))
-    {
-        return None;
-    }
-    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0u32;
-    for &b in &clean[..data_len] {
-        let val = TABLE[b as usize];
-        if val < 0 {
-            return None;
-        }
-        buf = (buf << 6) | (val as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-        }
-    }
-    if bits > 0 && buf & ((1 << bits) - 1) != 0 {
-        return None; // Unused bits in the final base64 digit must be zero.
-    }
-    Some(out)
+    crate::codec::decode_base64(input, false, usize::MAX).ok()
 }
 
-pub(crate) type PlanningResult = Result<Snapshot, (String, Option<Box<PlanningSummary>>)>;
+pub(crate) type PlanningResult = Result<Snapshot, (ApiError, Option<Box<PlanningSummary>>)>;
 
 /// Reclaim a Run's temporary source snapshot once nothing needs it. Takes the
 /// per-source lock and re-checks under it: a concurrent dispatch may have
@@ -945,7 +819,7 @@ fn argument<T: serde::de::DeserializeOwned>(
 fn get_merger_prompt(
     body: &serde_json::Value,
     service: &Arc<Service>,
-) -> Result<serde_json::Value, String> {
+) -> ApiResult<serde_json::Value> {
     const MAX_MERGER_PROMPT_BYTES: u64 = 2 * 1024 * 1024;
 
     let run_id: String = argument(body, "runId")?;
@@ -959,16 +833,16 @@ fn get_merger_prompt(
         return Err("Invalid merger execution ID".into());
     }
     let (mergers_root, fallback_prompt) = {
-        let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+        let runtime = service.runtime.lock()?;
         if runtime.state.run_id != run_id {
-            return Err("Run does not match service".into());
+            return Err(ApiError::conflict("Run does not match service"));
         }
         let merger = runtime
             .state
             .mergers
             .iter()
             .find(|m| m.id == execution_id)
-            .ok_or_else(|| "Merger execution not found in run".to_string())?;
+            .ok_or_else(|| ApiError::missing("Merger execution not found in run"))?;
         let target_node_name = merger.node.strip_prefix("merge:").unwrap_or(&merger.node);
         let target_task = if merger.node == "merger" {
             publication_driver::merger_query_at_start(&runtime.state, &merger.id)
@@ -1002,17 +876,17 @@ fn get_merger_prompt(
             }
             match options.open(&real_path) {
                 Ok(file) => {
-                    let metadata = file.metadata().map_err(|e| e.to_string())?;
+                    let metadata = file.metadata().map_err(ApiError::internal)?;
                     if metadata.is_file() {
                         use std::io::Read;
                         let mut buf = Vec::new();
                         file.take(MAX_MERGER_PROMPT_BYTES + 1)
                             .read_to_end(&mut buf)
-                            .map_err(|e| e.to_string())?;
+                            .map_err(ApiError::internal)?;
                         if buf.len() as u64 > MAX_MERGER_PROMPT_BYTES {
                             return Err("Merger system prompt exceeds maximum allowed size".into());
                         }
-                        let content = String::from_utf8(buf).map_err(|e| e.to_string())?;
+                        let content = String::from_utf8(buf).map_err(ApiError::internal)?;
                         return Ok(serde_json::json!({
                             "runId": run_id,
                             "executionId": execution_id,
@@ -1021,7 +895,7 @@ fn get_merger_prompt(
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(ApiError::internal(e)),
             }
         }
     }
@@ -1032,518 +906,8 @@ fn get_merger_prompt(
     }))
 }
 
-pub fn dispatch(
-    service: &Arc<Service>,
-    command: &str,
-    body: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    use serde_json::to_value;
-    if matches!(command, "terminal_create" | "terminal_read" | "terminal_write" | "terminal_resize" | "terminal_kill") {
-        return terminal::dispatch(command, &body);
-    }
-    if command == "operation_status" {
-        return Ok(api_transport::operation_status(&argument::<String>(
-            &body,
-            "operationId",
-        )?));
-    }
-    let compact = body
-        .get("compact")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let metadata = body.get("detail").and_then(serde_json::Value::as_str) == Some("metadata");
-    if command == "snapshot_if_changed" {
-        use crate::api_contract::{SnapshotPollRequest, SnapshotPollResponse};
-        let poll: SnapshotPollRequest =
-            serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
-        let activity = poll.run_id.as_deref().map(run_activity).unwrap_or_default();
-        let requested = poll.version.as_deref().unwrap_or_default();
-        // Routing owns the Service, not its current identity. Fence the ID
-        // under the same mutex as the snapshot, delta base and version.
-        let runtime = match service.runtime.try_lock() {
-            Ok(guard) if poll.run_id.as_ref().is_none_or(|id| *id == guard.state.run_id) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(error)) => return Err(error.to_string()),
-            _ => None,
-        };
-        let Some(runtime) = runtime else {
-            return to_value(SnapshotPollResponse {
-                version: requested.into(),
-                snapshot: None,
-                delta: None,
-                activity,
-                busy: Some(true),
-            })
-            .map_err(|e| e.to_string());
-        };
-        let version = runtime.snapshot_version();
-        if poll.version.as_deref() == Some(version.as_str()) {
-            return to_value(SnapshotPollResponse {
-                version,
-                snapshot: None,
-                delta: None,
-                activity,
-                busy: None,
-            })
-            .map_err(|e| e.to_string());
-        }
-        let base = (poll.delta && metadata)
-            .then(|| runtime.browser_delta_base(requested))
-            .flatten();
-        let captured = if metadata {
-            runtime.browser_metadata()?
-        } else {
-            Arc::new(serde_json::to_value(&runtime.state).map_err(|e| e.to_string())?)
-        };
-        drop(runtime);
-        let delta = base
-            .as_ref()
-            .and_then(|base| snapshot_delta::between(requested, &version, base, &captured));
-        let snapshot = if delta.is_some() {
-            None
-        } else {
-            let mut value = Arc::unwrap_or_clone(captured);
-            if compact {
-                if let Some(events) = value
-                    .get_mut("events")
-                    .and_then(serde_json::Value::as_array_mut)
-                {
-                    events.retain(|event| event["type"] != "output");
-                }
-            }
-            Some(value)
-        };
-        return to_value(SnapshotPollResponse {
-            version,
-            snapshot,
-            delta,
-            activity,
-            busy: None,
-        })
-        .map_err(|e| e.to_string());
-    }
-    if command == "snapshot" && metadata {
-        let run_id = body.get("runId").and_then(serde_json::Value::as_str);
-        let captured = match service.runtime.try_lock() {
-            Ok(runtime) => {
-                if let Some(id) = run_id.filter(|id| runtime.state.run_id != *id) {
-                    drop(runtime);
-                    return durable_snapshot_metadata(id, service);
-                }
-                runtime.browser_metadata()?
-            }
-            Err(std::sync::TryLockError::WouldBlock) => {
-                if let Some(id) = run_id {
-                    return durable_snapshot_metadata(id, service);
-                }
-                service
-                    .runtime
-                    .lock()
-                    .map_err(|error| error.to_string())?
-                    .browser_metadata()?
-            }
-            Err(error) => return Err(error.to_string()),
-        };
-        return Ok(Arc::unwrap_or_clone(captured));
-    }
-    if command == "history" && body.get("view").and_then(serde_json::Value::as_str) == Some("pi-session") {
-        return session_export::export_main_session(argument(&body, "runId")?, service);
-    }
-    if command == "history" && metadata {
-        let run_id: String = argument(&body, "runId")?;
-        if body.get("view").and_then(serde_json::Value::as_str) == Some("sidebar") {
-            let root = service_data_root(service)?;
-            let store = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
-            return to_value(store.conversation_preview(&run_id)?).map_err(|error| error.to_string());
-        }
-        return snapshot_metadata(&history(run_id, service)?);
-    }
-    // Project strongly typed snapshots before converting them to JSON. These
-    // commands return a Snapshot; other commands keep their usual response.
-    if metadata {
-        let state = match command {
-            "load_run" => Some(load_run(argument(&body, "runId")?, service)?),
-            "save_graph" => Some(save_graph(
-                argument(&body, "graph")?,
-                argument(&body, "config")?,
-                argument(&body, "runId")?,
-                service,
-            )?),
-            "update_unstarted_node_task" => Some(update_unstarted_node_task(
-                argument(&body, "runId")?,
-                argument(&body, "node")?,
-                argument(&body, "oldTask")?,
-                argument(&body, "task")?,
-                service,
-            )?),
-            "add_manual_node" => Some(add_manual_node(
-                argument(&body, "runId")?,
-                argument(&body, "request")?,
-                service,
-            )?),
-            "plan_goal" => Some(plan_goal(
-                argument(&body, "goal")?,
-                argument(&body, "config")?,
-                argument(&body, "mode").ok(),
-                argument(&body, "images").ok(),
-                service,
-            )?),
-            "control" => Some(control_with_request_id(
-                argument(&body, "action")?,
-                argument(&body, "node")?,
-                argument(&body, "instruction")?,
-                argument(&body, "runId")?,
-                argument(&body, "executionId")?,
-                argument(&body, "images").ok(),
-                argument(&body, "requestId").ok(),
-                service,
-            )?),
-            "edit_planner" => Some(edit_planner(
-                argument(&body, "runId")?,
-                argument(&body, "oldText")?,
-                argument(&body, "instruction")?,
-                argument(&body, "versionIndex").ok(),
-                argument(&body, "messageTimestamp")?,
-                service,
-            )?),
-            "edit_node" => Some(edit_node(
-                argument(&body, "node")?,
-                argument(&body, "executionId")?,
-                argument(&body, "oldText")?,
-                argument(&body, "instruction")?,
-                argument(&body, "runId")?,
-                argument(&body, "images").ok(),
-                argument(&body, "versionIndex").ok(),
-                body.get("userTurnOffset")
-                    .filter(|value| !value.is_null())
-                    .map(|_| argument(&body, "userTurnOffset"))
-                    .transpose()?,
-                service,
-            )?),
-            "reset_workspace" => Some(reset_workspace(service)?),
-            _ => None,
-        };
-        if let Some(state) = state {
-            return snapshot_metadata(&state);
-        }
-    }
-    let result = match command {
-        "pi_extensions" => {
-            let changed = matches!(
-                body["operation"].as_str(),
-                Some("set_enabled" | "configure_web_search")
-            );
-            let result = crate::pi_extensions::request(body)?;
-            if changed {
-                crate::engine::invalidate_runtime_resources();
-                #[cfg(not(feature = "fixture"))]
-                warm_selected_engines(service);
-            }
-            to_value(result)
-        }
-        "extension_command" => {
-            let repository: Option<String> = argument(&body, "repository")?;
-            if matches!(body["operation"].as_str(), Some("catalog" | "execute")) {
-                if let Some(repository) = repository.as_deref().filter(|value| !value.is_empty()) {
-                    crate::workspace::validate_binding(std::path::Path::new(repository))?;
-                }
-            }
-            #[cfg(not(feature = "fixture"))]
-            if crate::engine::home::handles(&body) {
-                return crate::engine::home::dispatch(&body);
-            }
-            to_value(crate::provider_auth::request(serde_json::json!({
-                "version": 1, "operation": "extension_command", "command": body,
-            }))?)
-        }
-        "provider_auth" => {
-            let operation = body["operation"].as_str().map(str::to_owned);
-            let result = crate::provider_auth::request(body)?;
-            if operation.as_deref() == Some("logout")
-                || (operation.as_deref() == Some("poll") && result["status"] == "complete")
-            {
-                crate::engine::invalidate_runtime_resources();
-                #[cfg(not(feature = "fixture"))]
-                if operation.as_deref() == Some("poll") {
-                    warm_selected_engines(service);
-                }
-            }
-            to_value(result)
-        }
-        "environment_capabilities" => to_value(crate::environment::capabilities()),
-        "host_preflight" => to_value(crate::native::host_preflight()),
-        "cancel_result" => {
-            let run: String = argument(&body, "runId")?;
-            Uuid::parse_str(&run).map_err(|_| "Invalid result Run ID")?;
-            crate::process_control::cancel_result(&run)?;
-            to_value(serde_json::json!({"requested": true}))
-        }
-        "launch_result" => {
-            // Publication can be durable before the driver thread has finished its
-            // final cleanup. Give that short teardown window to close before starting
-            // a result execution; otherwise drive() below can observe the old driver
-            // and fail to start a new one.
-            if service.driving.load(Ordering::SeqCst) && !service.planning.load(Ordering::SeqCst) {
-                let settled = service
-                    .runtime
-                    .lock()
-                    .map(|runtime| runtime.state.phase == "completed" && !runtime.active())
-                    .unwrap_or(false);
-                if settled {
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                    while service.driving.load(Ordering::SeqCst)
-                        && std::time::Instant::now() < deadline
-                    {
-                        thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                }
-            }
-            if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-                return Err(
-                    "Wait for the Run driver/Planner before launching its published result".into(),
-                );
-            }
-            let args: Vec<String> = argument(&body, "args")?;
-            let entry: Option<String> = body
-                .get("entryId")
-                .map(|_| argument(&body, "entryId"))
-                .transpose()?;
-            let (job, control) = {
-                let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-                if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-                    return Err("Wait for the Run driver/Planner before launching its published result".into());
-                }
-                runtime.start_result_entry(&args, entry.as_deref())?
-            };
-            let outcome = crate::runtime::perform_result(&job, &control, |input| {
-                service
-                    .runtime
-                    .lock()
-                    .map_err(|e| e.to_string())?
-                    .emit(EventKind::ResultExecutionPrepared { input })
-            });
-            let output = service
-                .runtime
-                .lock()
-                .map_err(|e| e.to_string())?
-                .finish_result(&job, &control, outcome)?;
-            drive(service.clone());
-            to_value(serde_json::json!({"output": output}))
-        }
-        "result_descriptor" => {
-            let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-            to_value(runtime.result_descriptor()?)
-        }
-        "bootstrap" => to_value(bootstrap(service, metadata)?),
-        "snapshot" => to_value(scoped_snapshot(service, body.get("runId").and_then(serde_json::Value::as_str))?),
-        "history" => to_value(history(argument(&body, "runId")?, service)?),
-        "load_run" => to_value(load_run(argument(&body, "runId")?, service)?),
-        "compile_graph" => to_value(
-            compile_graph(argument(&body, "graph")?)
-                .map_err(|errors| serde_json::to_string(&errors).unwrap())?,
-        ),
-        "save_graph" => to_value(save_graph(
-            argument(&body, "graph")?,
-            argument(&body, "config")?,
-            argument(&body, "runId")?,
-            service,
-        )?),
-        "update_unstarted_node_task" => to_value(update_unstarted_node_task(
-            argument(&body, "runId")?,
-            argument(&body, "node")?,
-            argument(&body, "oldTask")?,
-            argument(&body, "task")?,
-            service,
-        )?),
-        "add_manual_node" => to_value(add_manual_node(
-            argument(&body, "runId")?,
-            argument(&body, "request")?,
-            service,
-        )?),
-        "composer_models" => to_value(composer::models(&body, service)?),
-        "ambient_hook_draft" => Ok(ambient_hooks::draft(&body, service)?),
-        "ambient_hook_runs" => Ok(ambient_hooks::runs(&body, service)?),
-        "composer_rename" => to_value(composer::rename(&body, service)?),
-        "composer_command" => to_value(composer::command(&body, service)?),
-        "save_config" => to_value(save_config_projection(
-            argument(&body, "config")?,
-            argument(&body, "runId")?,
-            service,
-            metadata,
-        )?),
-        "plan_goal" => to_value(plan_goal(
-            argument(&body, "goal")?,
-            argument(&body, "config")?,
-            argument(&body, "mode").ok(),
-            argument(&body, "images").ok(),
-            service,
-        )?),
-        "get_execution_output" => return get_execution_output(&body, service),
-        "get_file_changes" => to_value(get_file_changes(&body, service)?),
-        "get_file_diff" => to_value(get_file_diff(&body, service)?),
-        "open_workspace_file" => to_value(open_workspace_file(&body, service)?),
-        "get_merger_prompt" => to_value(get_merger_prompt(&body, service)?),
-        "get_planning_snapshot" => {
-            let id: String = argument(&body, "planningId")?;
-            let repository: String = argument(&body, "repository")?;
-            let (in_memory, root) = {
-                let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-                if runtime.state.planning_id.as_ref() == Some(&id) {
-                    (Some(snapshot_metadata(&runtime.state)?), runtime.root.clone())
-                } else {
-                    (None, runtime.root.clone())
-                }
-            };
-            let state = match in_memory {
-                Some(state) => state,
-                None => {
-                    let reader = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
-                    let run_id = reader
-                        .run_for_planning_id(&id)?
-                        .ok_or("Planning run not found")?;
-                    let run = reader.load(&run_id)?;
-                    if run.planning_id.as_ref() != Some(&id) {
-                        return Err("Planning run not found".into());
-                    }
-                    snapshot_metadata(&run)?
-                }
-            };
-            if !state["config"]["repository"]
-                .as_str()
-                .is_some_and(|saved| same_repository_binding(saved, &repository))
-            {
-                return Err("Planning repository mismatch".into());
-            }
-            return Ok(state);
-        }
-        "get_planning_output" => to_value(get_planning_output_with_options(
-            argument(&body, "planningId")?,
-            argument(&body, "role")?,
-            body.get("offset")
-                .map(|_| argument(&body, "offset"))
-                .transpose()?
-                .unwrap_or(0),
-            body.get("tail")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
-            body.get("before")
-                .map(|_| argument(&body, "before"))
-                .transpose()?,
-            body.get("limit")
-                .map(|_| argument(&body, "limit"))
-                .transpose()?,
-            transcript::parse_requested_projection(&body, true),
-            Some(&body),
-            service,
-        )?),
-        "get_planning" => to_value(get_planning(argument(&body, "planningId")?, service)?),
-        "list_plannings" => to_value(list_plannings(service, argument(&body, "repository").ok())?),
-        "search_conversations" => to_value(search::search_conversations(&body, service)?),
-        "control" => to_value(control_with_request_id(
-            argument(&body, "action")?,
-            argument(&body, "node")?,
-            argument(&body, "instruction")?,
-            argument(&body, "runId")?,
-            argument(&body, "executionId")?,
-            argument(&body, "images").ok(),
-            argument(&body, "requestId").ok(),
-            service,
-        )?),
-        "edit_planner" => to_value(edit_planner(
-            argument(&body, "runId")?,
-            argument(&body, "oldText")?,
-            argument(&body, "instruction")?,
-            argument(&body, "versionIndex").ok(),
-            argument(&body, "messageTimestamp")?,
-            service,
-        )?),
-        "edit_node" => to_value(edit_node(
-            argument(&body, "node")?,
-            argument(&body, "executionId")?,
-            argument(&body, "oldText")?,
-            argument(&body, "instruction")?,
-            argument(&body, "runId")?,
-            argument(&body, "images").ok(),
-            argument(&body, "versionIndex").ok(),
-            body.get("userTurnOffset")
-                .filter(|value| !value.is_null())
-                .map(|_| argument(&body, "userTurnOffset"))
-                .transpose()?,
-            service,
-        )?),
-        "sync_workspace_branch" => to_value(branch_status::sync(
-            argument(&body, "repository")?,
-            argument(&body, "branch")?,
-            argument(&body, "upstream")?,
-            argument(&body, "operation")?,
-        )?),
-        "repository_status" => {
-            let repository: String = argument(&body, "repository")?;
-            let mut status = repository_status(repository.clone())?;
-            if body.get("includeBranch").and_then(serde_json::Value::as_bool) == Some(true)
-                && status["valid"] == true
-            {
-                status["branchStatus"] = to_value(branch_status::read(std::path::Path::new(&repository)))
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(status)
-        }
-        "detect_repository" => to_value(detect_repository(argument(&body, "path")?)?),
-        "pick_repository" => to_value(crate::workspace::pick_repository()?),
-        "list_files" => to_value(list_files(service, argument(&body, "repository").ok())?),
-        // Versioned command names deliberately have no legacy fallback: older
-        // backends must reject before touching a project basename.
-        "write_workspace_attachment" => to_value(write_workspace_attachment(service, body)?),
-        "delete_workspace_attachment" => to_value(delete_workspace_attachment(service, body)?),
-        "list_skills" => to_value(list_skills(service, argument(&body, "repository").ok())?),
-        "reset_workspace" => to_value(reset_workspace(service)?),
-        "clear_history" => to_value(clear_history(service)?),
-        "delete_run" => to_value(delete_run(argument(&body, "runId")?, service)?),
-        "delete_workspace" => to_value(delete_workspace(argument(&body, "repository")?, service)?),
-        "get_cleanup_status" => to_value(
-            service
-                .runtime
-                .lock()
-                .map_err(|error| error.to_string())?
-                .store
-                .pending_cleanups()?,
-        ),
-        "get_resident_processes" => to_value(resident::get_resident_processes()),
-        "release_resident_processes" => to_value(resident::release_resident_processes(&body)?),
-        _ => return Err("Unknown command".into()),
-    };
-    let mut value = result.map_err(|error| error.to_string())?;
-    // UI transcripts already live on executions/mergers. Avoid sending every
-    // raw Output frame a second time on each poll; the durable event store and
-    // default API responses retain the complete history for replay/export.
-    if compact {
-        let snapshot = if command == "bootstrap" {
-            value.get_mut("snapshot")
-        } else if matches!(
-            command,
-            "snapshot"
-                | "history"
-                | "load_run"
-                | "save_graph"
-                | "add_manual_node"
-                | "update_unstarted_node_task"
-                | "plan_goal"
-                | "control"
-                | "reset_workspace"
-        ) {
-            Some(&mut value)
-        } else {
-            None
-        };
-        if let Some(events) = snapshot
-            .and_then(|snapshot| snapshot.get_mut("events"))
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            events.retain(|event| {
-                event.get("type").and_then(serde_json::Value::as_str) != Some("output")
-            });
-        }
-    }
-    Ok(value)
+pub fn dispatch(service: &Arc<Service>, command: &str, body: serde_json::Value) -> ApiResult<serde_json::Value> {
+    commands::lookup(command)?.dispatch(service, body)
 }
 
 fn repository_status(repository: String) -> Result<serde_json::Value, String> {
@@ -1563,17 +927,9 @@ fn repository_status(repository: String) -> Result<serde_json::Value, String> {
     }))
 }
 
-fn active_planning_service(primary: &Arc<Service>) -> Result<Arc<Service>, String> {
-    let root = primary
-        .runtime
-        .lock()
-        .map_err(|e| e.to_string())?
-        .root
-        .clone();
-    let registry = RUN_SERVICES
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|e| e.to_string())?;
+fn active_planning_service(primary: &Arc<Service>) -> ApiResult<Arc<Service>> {
+    let root = primary.runtime.lock()?.root.clone();
+    let registry = RUN_SERVICES.get_or_init(Default::default).lock()?;
     let mut planners = registry
         .get(&root)
         .into_iter()
@@ -1585,16 +941,17 @@ fn active_planning_service(primary: &Arc<Service>) -> Result<Arc<Service>, Strin
     } else {
         planners.next()
     };
-    let first = first.ok_or("No active Planner for this conversation")?;
+    let first = first.ok_or_else(ApiError::planner_inactive)?;
     if planners.next().is_some() {
-        return Err("Multiple Planners are running; provide a Run ID".into());
+        return Err(ApiError::conflict("Multiple Planners are running; provide a Run ID"));
     }
     Ok(first)
 }
 
-fn latest_service(primary: &Arc<Service>) -> Result<Arc<Service>, String> {
-    let root = service_data_root(primary)?;
-    let latest = crate::store::Store::open_reader(&root.join("events.sqlite"))?.selected_run()?;
+fn latest_service(primary: &Arc<Service>) -> ApiResult<Arc<Service>> {
+    let root = service_data_root(primary).map_err(ApiError::internal)?;
+    let latest = crate::store::Store::open_reader(&root.join("events.sqlite"))
+        .and_then(|reader| reader.selected_run()).map_err(ApiError::internal)?;
     if let Some(id) = latest {
         service_for_run(primary, &id, false)
     } else {
@@ -1602,103 +959,9 @@ fn latest_service(primary: &Arc<Service>) -> Result<Arc<Service>, String> {
     }
 }
 
-fn api_service(
-    primary: &Arc<Service>,
-    command: &str,
-    body: &serde_json::Value,
-) -> Result<Arc<Service>, String> {
-    if ((command == "snapshot"
-        && body.get("detail").and_then(serde_json::Value::as_str) == Some("metadata"))
-        || command == "get_execution_output")
-        && body.get("runId").and_then(serde_json::Value::as_str).is_some()
-    {
-        let run_id = body
-            .get("runId")
-            .and_then(serde_json::Value::as_str)
-            .unwrap();
-        if let Some(cached) = hot_child_service(primary, run_id)? {
-            return Ok(cached);
-        }
-        // Settings, Run navigation, and transcript reads have durable SQLite
-        // fallbacks. If the primary Runtime is in a long operation, avoid
-        // queueing behind its projection mutex.
-        if matches!(
-            primary.runtime.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        ) {
-            return Ok(primary.clone());
-        }
-    }
-    match command {
-        "snapshot"
-        | "snapshot_if_changed"
-        | "load_run"
-        | "control"
-        | "edit_node"
-        | "edit_planner"
-        | "save_graph"
-        | "add_manual_node"
-        | "update_unstarted_node_task"
-        | "save_config"
-        | "composer_models"
-        | "composer_rename"
-        | "composer_command"
-        | "delete_run"
-        | "get_execution_output"
-        | "get_file_changes"
-        | "get_file_diff"
-        | "open_workspace_file"
-        | "get_workspace_image"
-        | "get_attachment_image"
-        | "get_merger_prompt"
-        | "write_workspace_attachment"
-        | "delete_workspace_attachment"
-        | "result_descriptor"
-        | "launch_result" => {
-            if let Some(run_id) = body.get("runId").and_then(serde_json::Value::as_str) {
-                // An empty runId means "the active Run" to the file-change and
-                // file-open handlers; keep that meaning instead of failing a
-                // Run lookup.
-                if run_id.is_empty()
-                    && matches!(
-                        command,
-                        "get_file_changes"
-                            | "get_file_diff"
-                            | "open_workspace_file"
-                            | "get_attachment_image"
-                    )
-                {
-                    Ok(primary.clone())
-                } else {
-                    service_for_run(primary, run_id, false)
-                }
-            } else if command == "save_graph" {
-                service_for_run(primary, &Uuid::new_v4().to_string(), true)
-            } else if command == "control"
-                && matches!(
-                    body.get("action").and_then(serde_json::Value::as_str),
-                    Some(
-                        "stop"
-                            | "cancel"
-                            | "stop_planner"
-                            | "steer_planner"
-                            | "interrupt_steer_planner"
-                    )
-                )
-            {
-                active_planning_service(primary)
-            } else if matches!(
-                command,
-                "snapshot" | "snapshot_if_changed" | "control" | "load_run"
-            ) {
-                latest_service(primary)
-            } else {
-                Ok(primary.clone())
-            }
-        }
-        "plan_goal" => service_for_run(primary, &Uuid::new_v4().to_string(), true),
-        _ => Ok(primary.clone()),
-    }
+#[cfg(test)]
+fn api_service(primary: &Arc<Service>, command: &str, body: &serde_json::Value) -> ApiResult<Arc<Service>> {
+    commands::lookup(command)?.service(primary, body)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

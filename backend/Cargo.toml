@@ -50,7 +50,7 @@ sha1-checked = { version = "0.10.0", default-features = false, features = ["std"
 libc = "0.2"
 tiny_http = "0.12"
 notify = "9"
-portable-pty = "0.9"
+pi-n-host = { path = "../crates/host" }
 signal-hook = "0.3"
 ts-rs = { version = "11", features = ["serde-json-impl"] }
 # Stage immutable attachments before publishing without overwriting a winner.

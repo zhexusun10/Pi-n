@@ -551,6 +551,15 @@ fn sidebar_catalog_reopens_replaced_database_file_and_handles_log_only_commits()
             )
             .unwrap();
     }
+    // Windows locks open SQLite files against replacement. Release just the
+    // handle, keeping the cached identity and projection so the test still
+    // requires the catalog to notice and reopen the replacement database.
+    #[cfg(windows)]
+    {
+        let catalogs = CATALOGS.get().unwrap().lock().unwrap();
+        let mut cached = catalogs.get(&db_path).unwrap().1.lock().unwrap();
+        cached.connection = Connection::open_in_memory().unwrap();
+    }
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(directory.path().join(format!("events.sqlite{suffix}")));
     }

@@ -1,6 +1,8 @@
 import type { ImageAttachment } from "../types";
 import { createUuid } from "../lib/uuid";
 import { unregisterImageBlobUrl } from "./originalImagePreview";
+import { runStorageKey } from "./appStorage";
+import { loadDraftTexts, updateDraftTexts } from "./draftStorage";
 
 export interface RecalledMessage { text: string; images?: ImageAttachment[] }
 export type QueuedMessageAction = "send" | "withdraw";
@@ -33,7 +35,51 @@ function revokePreview(attachment: ComposerDraftAttachment | null | undefined) {
 /** Run-owned drafts outlive individual composers. Typing stays uncontrolled;
  * only recalls/attachment changes notify subscribers. Failed recalls retain
  * their request identity so retrying cannot clear a newer queue. */
-export class ComposerDrafts extends Map<string, string> {
+export class ComposerDrafts {
+  private readonly texts = new Map<string, string>();
+  private storageKey?: string;
+
+  bindStorage(storageKey?: string) {
+    this.storageKey = storageKey;
+    if (!storageKey) return;
+    // The user can type before run_started assigns the provisional Run its durable ID.
+    if (this.texts.size) {
+      updateDraftTexts(storageKey, drafts => {
+        for (const [key, text] of this.texts) drafts[key] = text;
+      });
+    }
+    for (const [key, text] of Object.entries(loadDraftTexts(storageKey))) {
+      if (!this.texts.has(key)) this.texts.set(key, text);
+    }
+  }
+
+  get(key: string) { return this.texts.get(key); }
+  set(key: string, text: string) {
+    // Re-mounting a recalled draft can echo its current text via onChange.
+    if (this.texts.get(key) === text) return;
+    this.texts.set(key, text);
+    // Save at mutation time, including recalls and rollbacks. Desktop shutdown
+    // need not deliver an unload event or run React effect cleanups.
+    if (this.storageKey) updateDraftTexts(this.storageKey, drafts => { drafts[key] = text; });
+  }
+  delete(key: string) {
+    const previous = this.texts.get(key);
+    if (!this.texts.delete(key)) return;
+    // A different window may have edited this composer since we last saw it.
+    if (this.storageKey) updateDraftTexts(this.storageKey, drafts => {
+      if (drafts[key] !== previous) return false;
+      delete drafts[key];
+    });
+  }
+
+  clearSubmitted(key: string, text: string | undefined, images: ImageAttachment[]) {
+    const current = this.recall(key);
+    if (this.get(key) !== text || current.images !== images) return;
+    this.delete(key);
+    // A new instance may already be displaying the draft after navigation.
+    this.update(key, { images: [], revision: current.revision + 1 });
+  }
+
   // Direct trusts project resources; a Planner must never adopt its process.
   readonly extensionDraftIds = new Map<string, string>();
   static extensionKey(key: string, mode?: string) {
@@ -166,5 +212,45 @@ export class ComposerDrafts extends Map<string, string> {
     });
     this.update(key, { pending: true, pendingAction: action });
     return request.promise;
+  }
+}
+
+/** One text record per durable Run. Home and provisional composers stay unbound. */
+export class RunComposerDrafts {
+  private readonly runs = new Map<string, ComposerDrafts>();
+  private readonly dataPath: string;
+
+  constructor(dataPath: string) {
+    this.dataPath = dataPath;
+  }
+
+  private storageKey(runId: string) {
+    return runStorageKey(`pi_n_composer_drafts:${runId}`, this.dataPath);
+  }
+
+  forRun(runId: string, workspace: string) {
+    const key = runId || JSON.stringify([workspace, "unbound"]);
+    let drafts = this.runs.get(key);
+    if (!drafts) {
+      drafts = new ComposerDrafts();
+      if (runId && !runId.startsWith("pending-")) drafts.bindStorage(this.storageKey(runId));
+      this.runs.set(key, drafts);
+    }
+    return drafts;
+  }
+
+  promote(provisionalId: string, runId: string) {
+    const drafts = this.runs.get(provisionalId);
+    if (!drafts) return;
+    drafts.bindStorage(this.storageKey(runId));
+    this.runs.set(runId, drafts);
+    this.runs.delete(provisionalId);
+  }
+
+  remove(runId: string) {
+    // Disarm late recall completions, and also remove drafts never opened this session.
+    this.runs.get(runId)?.bindStorage(undefined);
+    this.runs.delete(runId);
+    try { localStorage.removeItem(this.storageKey(runId)); } catch { }
   }
 }

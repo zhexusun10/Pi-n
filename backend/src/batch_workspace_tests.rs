@@ -1251,6 +1251,145 @@ fn driver_retries_private_node_before_its_independent_sibling_finishes() {
 }
 
 #[test]
+fn planner_reads_the_delivered_private_batch_before_its_turn_ends() {
+    let (temp, repo, service) = setup(false, true, false);
+    fs::write(temp.path().join("hold-b"), "hold").unwrap();
+    let script = temp.path().join("poll-planner.mjs");
+    fs::write(&script, r#"
+import fs from 'node:fs';
+for await (const _ of process.stdin) {}
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const deadline = Date.now() + 60000;
+async function read() {
+  if (process.env.PI_N_PLANNER_RPC_URL) {
+    const response = await fetch(`${process.env.PI_N_PLANNER_RPC_URL}/read_graph`, {
+      method:'POST', headers:{Authorization:`Bearer ${process.env.PI_N_PLANNER_RPC_TOKEN}`}, body:'{}',
+    });
+    const graph = await response.json();
+    return Object.fromEntries(graph.nodes.map(n => [n.id, n.status]));
+  }
+  const path = `${process.env.PI_N_GRAPH_PATH}.impact-f9e6e6ef197c2b25.json`;
+  console.log(JSON.stringify({type:'tool_execution_start',toolName:'read_graph',toolCallId:'test'}));
+  while (!fs.existsSync(path) && Date.now() < deadline) await sleep(10);
+  const {nodeStatuses} = JSON.parse(fs.readFileSync(path, 'utf8'));
+  fs.unlinkSync(path);
+  console.log(JSON.stringify({type:'tool_execution_end',toolName:'read_graph',toolCallId:'test'}));
+  return nodeStatuses;
+}
+const before = await read();
+if (before.a !== 'awaiting_integration' || before.b !== 'running' || fs.existsSync('a.txt')) throw Error(JSON.stringify(before));
+fs.writeFileSync('planner.txt', 'source edit');
+fs.writeFileSync(new URL('./release-b', import.meta.url), 'release');
+for (;;) {
+  const statuses = await read();
+  if (statuses.join !== 'waiting') throw Error('a new layer started during the draft');
+  if (statuses.a === 'completed' && statuses.b === 'completed') break;
+  if (Date.now() >= deadline) throw Error(`delivery stalled: ${JSON.stringify(statuses)}`);
+  await sleep(100);
+}
+if (fs.readFileSync('a.txt','utf8') !== 'a' || fs.readFileSync('b.txt','utf8') !== 'b') throw Error('premature completed');
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'verified'}]}}));
+"#).unwrap();
+    drive(service.clone());
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let (run, mut config) = loop {
+        let runtime = service.runtime.lock().unwrap();
+        if temp.path().join("active-b").exists() && runtime.state.nodes["a"].status == "completed" {
+            break (runtime.state.run_id.clone(), runtime.state.config.clone().unwrap());
+        }
+        assert!(Instant::now() < deadline && service.driving.load(Ordering::SeqCst));
+        drop(runtime);
+        thread::sleep(Duration::from_millis(20));
+    };
+    config.pi_args = vec![script.to_string_lossy().into_owned()];
+    let result = plan_goal_internal("poll".into(), config, Some("graph"), None, Some(run), &service, |_| {}, |_| {});
+    fs::write(temp.path().join("release-b"), "release").unwrap();
+    let settled = wait_for_idle(&service);
+    let during = result.unwrap();
+    assert!(during.published_head.is_some());
+    assert_eq!(during.nodes["join"].status, "waiting");
+    assert_eq!(settled.phase, "completed");
+    assert_eq!(settled.nodes["join"].status, "completed");
+    assert_eq!(settled.events.iter().filter(|event| matches!(event.kind, EventKind::PublicationCompleted { .. })).count(), 1);
+    assert_eq!(fs::read_to_string(repo.join("planner.txt")).unwrap(), "source edit");
+}
+
+#[test]
+fn planner_commit_waits_for_a_publication_merger_without_pausing_it() {
+    assert_planner_commit_during_merge(false);
+}
+
+#[test]
+fn planner_commit_preserves_a_failed_publication_for_retry() {
+    assert_planner_commit_during_merge(true);
+}
+
+fn assert_planner_commit_during_merge(fail: bool) {
+    let (temp, repo, service) = setup(false, true, true);
+    if fail {
+        fs::write(temp.path().join("fail-merger"), "fail").unwrap();
+    }
+    fs::remove_file(temp.path().join("fail-a")).unwrap();
+    for marker in ["hold-b", "conflict-bc"] {
+        fs::write(temp.path().join(marker), "enabled").unwrap();
+    }
+    let script = temp.path().join("finish-during-merge.mjs");
+    fs::write(&script, r#"
+import fs from 'node:fs';
+for await (const _ of process.stdin) {}
+fs.writeFileSync(new URL('./release-b',import.meta.url), 'release');
+const deadline = Date.now() + 60000;
+while (!fs.existsSync(new URL('./active-merger',import.meta.url))) {
+  if (Date.now() > deadline) throw Error('Merger did not start during planning');
+  await new Promise(resolve => setTimeout(resolve, 20));
+}
+const graph = JSON.parse(fs.readFileSync(process.env.PI_N_GRAPH_PATH, 'utf8'));
+graph.nodes.push({id:'extra', task:'extra'});
+fs.writeFileSync(process.env.PI_N_GRAPH_PATH, JSON.stringify(graph));
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'revised'}]}}));
+"#).unwrap();
+    drive(service.clone());
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !temp.path().join("active-b").exists() {
+        assert!(Instant::now() < deadline && service.driving.load(Ordering::SeqCst));
+        thread::sleep(Duration::from_millis(20));
+    }
+    let planning_service = service.clone();
+    let planner = thread::spawn(move || {
+        let runtime = planning_service.runtime.lock().unwrap();
+        let run = runtime.state.run_id.clone();
+        let mut config = runtime.state.config.clone().unwrap();
+        drop(runtime);
+        config.pi_args = vec![script.to_string_lossy().into_owned()];
+        plan_goal_internal("revise".into(), config, Some("graph"), None, Some(run), &planning_service, |_| {}, |_| {})
+    });
+    let waiting = loop {
+        let runtime = service.runtime.lock().unwrap();
+        if runtime.state.phase == "merging" && runtime.planner_batch_gate.upgrade().is_none() {
+            break service.planning.load(Ordering::SeqCst) && !runtime.state.paused;
+        }
+        if planner.is_finished() || Instant::now() >= deadline { break false; }
+        drop(runtime);
+        thread::sleep(Duration::from_millis(20));
+    };
+    fs::write(temp.path().join("release-merger"), "release").unwrap();
+    let result = planner.join().unwrap();
+    let settled = wait_for_idle(&service);
+    assert!(waiting, "Planner must drain publication before revising: {result:?}");
+    if fail {
+        assert!(result.unwrap_err().0.message.contains("retry publication"));
+        assert_eq!(settled.phase, "publication_failed");
+        assert_eq!(settled.publication.unwrap().status, "failed");
+        assert!(!settled.nodes.contains_key("extra"));
+        assert_eq!(fs::read_to_string(repo.join("base.txt")).unwrap(), "base");
+        return;
+    }
+    assert!(result.unwrap().nodes.contains_key("extra"));
+    assert_eq!(settled.phase, "completed");
+    assert_eq!(fs::read_to_string(repo.join("base.txt")).unwrap(), "merged siblings");
+}
+
+#[test]
 fn driver_publishes_the_whole_visible_private_batch_not_each_worker_group() {
     let (temp, repo, service) = setup(false, true, true);
     fs::remove_file(temp.path().join("fail-a")).unwrap();

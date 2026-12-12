@@ -35,7 +35,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 let input = ''; for await (const chunk of process.stdin) input += chunk;
   if (process.env.PI_N_MODE === 'planner') {
-  const rework = `Modifying a completed node's task re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.`;
+  const rework = `Modifying the task of a node marked completed or awaiting_integration re-runs that node in a fresh session and invalidates all its downstream dependents (they re-run their previous tasks with the updated dependencies' workspace states); unrelated branches keep their work.`;
   if (input.includes('Current graph node status:') || input.includes('You are now at '))
     throw Error('Planner follow-up must not inject workspace announcements or node status lists');
   const withRework = input === `${rework}\n\nadditional information`;
@@ -1583,7 +1583,7 @@ fn edit_node_is_rejected_while_planner_is_active_or_in_planning_phase() {
         &service,
     )
     .unwrap_err();
-    assert!(error.contains("planning"), "{error}");
+    assert!(error.message.contains("planning"), "{error}");
     service.planning.store(false, Ordering::SeqCst);
 
     let mut runtime = service.runtime.lock().unwrap();

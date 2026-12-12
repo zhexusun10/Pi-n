@@ -40,7 +40,7 @@ pub(super) fn project(state: &Snapshot) -> (bool, BTreeSet<String>) {
                 error,
                 ..
             } => {
-                failures.insert(id.as_str(), error.as_str());
+                failures.insert(id.as_str(), error.kind());
             }
             _ => {}
         }
@@ -48,10 +48,8 @@ pub(super) fn project(state: &Snapshot) -> (bool, BTreeSet<String>) {
     let preparation_only = |execution: &Execution| {
         execution.status == "failed"
             && execution.output_bytes == 0
-            && (failures.get(execution.id.as_str()).is_some_and(|error| {
-                error.starts_with("Cannot resume node session")
-                    || error.starts_with("Cannot open node session")
-            }) || !prepared.contains(execution.id.as_str()))
+            && (failures.get(execution.id.as_str()) == Some(&FailureKind::SessionStart)
+                || !prepared.contains(execution.id.as_str()))
     };
     let managed = state
         .config
@@ -92,7 +90,7 @@ pub(super) fn project(state: &Snapshot) -> (bool, BTreeSet<String>) {
             continue;
         };
         if node.error.as_ref() == Some(blocked_error)
-            && (failed_error == blocked_error || (managed && preparation_only(execution)))
+            && (failed_error.as_str() == blocked_error || (managed && preparation_only(execution)))
         {
             paired_failures.insert(blocked_node.as_str());
         }

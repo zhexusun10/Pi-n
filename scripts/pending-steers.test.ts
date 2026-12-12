@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { projectLiveSteerWithdrawals, projectWithdrawnSteers, inlineSteerKey, isPendingSteer, isUncommittedSteer, liveSteerConsumed, nodeInstructionText, numberSteers, steerFallbackPosition, steerRollbackKey, type InlineUserTurnWindow, type LiveSteerMarker } from "../src/lib/pendingSteers.ts";
+import { nodeSteerReceipts, projectLiveSteerWithdrawals, projectWithdrawnSteers, inlineSteerKey, isPendingSteer, isUncommittedSteer, liveSteerConsumed, nodeInstructionText, numberSteers, steerFallbackPosition, steerRollbackKey, type InlineUserTurnWindow, type LiveSteerMarker } from "../src/lib/pendingSteers.ts";
 import { matchRequestedUserTurn, stripPiImageDimensionHints } from "../src/services/plannerText.ts";
 import { parseTranscriptChunkLines } from "../src/services/transcriptParser.ts";
 import { ComposerDrafts } from "../src/services/composerDrafts.ts";
@@ -11,6 +11,19 @@ const steer = (id: string, text: string, executionId: string, extra: Partial<Cha
   id, parentId: null, role: "user", text, node: "task", executionId, delivery: "steered", ...extra,
 });
 const window = (texts: string[], complete = true): Record<string, InlineUserTurnWindow> => ({ "exec-1": { texts, complete } });
+
+test("node receipts correlate by execution and request, including late confirmations", () => {
+  const base = { type: "node_steer_status", timestamp: 1, execution_id: "exec-1", request_id: "one" };
+  const receipt = nodeSteerReceipts([
+    { ...base, sequence: 1, status: "unknown" },
+    { ...base, sequence: 2, status: "consumed" },
+    { ...base, sequence: 3, status: "failed", request_id: "two" },
+  ]);
+  assert.equal(receipt(steer("a", "same", "exec-1", { steerRequestId: "one" }))?.status, "consumed");
+  assert.equal(receipt(steer("b", "same", "exec-1", { steerRequestId: "two" }))?.status, "failed");
+  assert.equal(receipt(steer("c", "same", "exec-2", { steerRequestId: "one" })), undefined);
+  assert.equal(receipt(steer("legacy", "same", "exec-1")), undefined);
+});
 
 test("confirmed withdrawals remove only their exact optimistic duplicate and renumber resends", () => {
   const events = [1, 2, 3].map(sequence => ({ type: "steered", sequence, timestamp: sequence,

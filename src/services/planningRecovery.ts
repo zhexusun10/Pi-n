@@ -2,6 +2,14 @@ import type { PlanningSummary, Snapshot } from "../types";
 import { workspaceKey } from "./workspaceConversations";
 import { deduceRouteType } from "./executionRoute";
 
+// Legacy private turns may depend on unpublished files. They can only be
+// followed by a new source message, not retried as an empty continuation.
+export function canContinuePlanner(summary: PlanningSummary | null | undefined, runId: string): summary is PlanningSummary {
+  return !!runId && summary?.runId === runId && !!summary.planningId && summary.status === "failed" &&
+    summary.planType === "graph" && !summary.workspaceExecutionId &&
+    (!summary.worktree || !summary.repository || workspaceKey(summary.worktree) === workspaceKey(summary.repository));
+}
+
 export function isPlannerStop(error: string): boolean {
   return error === "Planning was stopped for this Run";
 }

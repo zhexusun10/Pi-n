@@ -56,7 +56,7 @@ function isInsideDirectory(candidatePath, parentDir) {
 
 /**
  * Resolve the configured updater public key AND record where it came from,
- * matching the exact precedence of `src-tauri/src/lib.rs`:
+ * matching the exact precedence of `src-tauri/src/updater/mod.rs`:
  *   explicit override -> `PI_N_UPDATER_PUBKEY` -> `TAURI_UPDATER_PUBKEY` -> `tauri.conf.json`.
  */
 export function resolveUpdaterPubkeySource({

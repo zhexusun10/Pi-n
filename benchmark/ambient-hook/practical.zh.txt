@@ -1,0 +1,23 @@
+按文末需求配置项目 Hook。这一轮只编写，不提前执行任务。业务逻辑用普通程序，只有确实需要 coding agent 时才唤醒。
+hook.json：@@DEFINITION@@
+脚本目录：@@SCRIPTS@@
+持久目录：@@LOCAL@@
+目录已建好。把绝对路径原样交给文件工具，不转成 /tmp 别名，不搜索已给的路径或 ID。先准备脚本，最后写 hook.json。
+
+hook.json 只需 on 加 handler 或 prompt。可选 name、project（默认当前项目）、listen、target。
+• on 是事件名或数组，任一匹配即可。* 匹配任意文本，"*" 只收外部，"pi:*" 只收内部，可混用。{"event":"事件名","字段":"值"} 的其余键精确匹配 payload 顶层。
+• 直接发消息用 prompt 字符串，可引用 {{event.id}}、{{event.type}}、{{payload.点分字段}}。只组合文件和现成命令就写 prompt 对象，不加 handler，不另写脚本：
+{"text":"{{inputs.a}}\n{{inputs.b}}","inputs":{"a":{"file":"路径"},"b":{"program":"程序","args":["参数"]}}}
+相对项目，UTF-8 文件，命令 stdin 收事件 JSON、取 stdout，每项按引用顺序只取一次，不二次展开。长输出给预览和可 grep 的全文路径。
+• 要判断、存状态或做动作，写普通脚本如 "handler":"scripts/main.cjs"，通常不设顶层 prompt。工作目录是项目，stdin 为 {id,type,payload} JSON，状态存 PI_N_LOCAL_DATA。成功退出、stdout 留空就结束（有静态 prompt 则发送它）。需要唤醒才输出 {"prompt":"最终原文"}，可附 target 整体替换去向。诊断写 stderr，限 120 秒，失败不唤醒。别把外部数据直接当命令或目标。
+• 项目一轮结束用 pi:conversation.turn.ended，payload 仅有来源 runId、status（completed/failed/stopped）。要看内容，程序只读 PI_N_SOURCE_LOG 前 PI_N_SOURCE_LOG_BYTES 字节（无日志时未设）。JSONL 最终回复取 type=message、message.role=assistant、message.stopReason=stop 的记录中 message.content 里 type=text 的 text。不要读整份日志猜格式。
+• 需要自己生产事件时用 "listen":{"stdout":"scripts/watch.py"}，可用数组。常驻程序在 Hook 目录运行，每行输出并刷新一条 {id,type,payload} JSON，无需 HTTP。id 和 type 为字符串，不能以 pi: 开头，同 ID 同内容由运行时去重。不同事件可并发。脚本路径相对 hook.json 或绝对；环境变量 PI_N_PROJECT、PI_N_HOOK_DIR 定位目录。
+
+只发送最终提示词。新对话写清任务、路径和验收标准；续接可沿用约定。省略 target 每次新开 Direct。固定续接必须显式写顶层 target 为同项目对话 ID，绑定不等于自动续接。@@CURRENT@@
+仅需对接 HTTP 或查指定会话日志路径（events.md）、混用 handler 和静态 prompt（inputs.md）、指定模型或 Compile（targets.md）时才 read 对应文件。参考目录：@@REFERENCE@@
+写完只 read 下方状态文件，不打开含令牌的 connection.json。未出现就短等重查；invalid 按 error 修正，核对 defaultTarget（如有），active 且符合需求即停止。无法确认就明说，不扫描数据根目录，不发测试事件。
+验收路径：@@STATUS@@
+
+触发条件（事件、时间或要监听的变化）：
+执行内容（程序要做什么；需要唤醒时说明 agent 的任务）：
+目标对话（按需新开、续接当前，或从侧栏右键「复制对话ID」；可指定模式和模型）：

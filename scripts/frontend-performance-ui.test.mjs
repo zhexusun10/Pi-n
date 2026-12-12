@@ -243,6 +243,56 @@ test("hidden log polling slows down, visible resumes at the byte cursor and comp
   } finally { await context.close(); }
 });
 
+test("SSE reconnect checks 200 settled Runs once and polls only missed changes", { timeout: 20_000 }, async () => {
+  const polls = [], batches = [];
+  const { context, page, errors } = await fixture("case=reconnect", async (route, command, body) => {
+    if (command === "conversation_revisions") {
+      batches.push(body.runIds);
+      if (batches.length === 2) return route.fulfill({ status: 503, json: { error: "Temporary outage" } });
+      const result = body.runIds.map(id => id === "idle-42" && batches.length >= 3 ? 201 : Number(id.slice(5)) + 1);
+      return route.fulfill({ json: { result } });
+    }
+    polls.push([command, body.runId]);
+    return route.fulfill({ json: { result: { version: "history:201", snapshot: {
+      runId: body.runId, graph: { originalGoal: "edited", nodes: [], edges: [] }, nodes: {}, executions: [],
+      phase: "completed", events: [{ type: "conversation_renamed", sequence: 201, timestamp: 1, title: "edited" }],
+    } } } });
+  });
+  try {
+    await page.evaluate(async () => {
+      const events = await import("/src/services/runtimeEvents.ts");
+      window.EventSource = class extends EventTarget {
+        constructor() { super(); queueMicrotask(() => this.onopen()); }
+        close() {}
+      };
+      events.enableRuntimeEvents();
+      let hidden = false;
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+      window.performanceAudit.reconnect = () => {
+        for (const value of [true, false]) {
+          hidden = value;
+          document.dispatchEvent(new Event("visibilitychange"));
+        }
+      };
+    });
+    const reconnect = async () => {
+      const complete = page.waitForResponse(response => response.url().endsWith("/conversation_revisions"));
+      await page.evaluate(() => window.performanceAudit.reconnect());
+      await (await complete).finished();
+      await page.waitForTimeout(150);
+    };
+    await reconnect();
+    assert.deepEqual(polls, []);
+    await reconnect();
+    assert.deepEqual(polls, [], "a failed batch must not fan out into 200 individual reads");
+    await page.waitForFunction(() => window.performanceAudit.lastRun === "idle-42");
+    await reconnect();
+    assert.deepEqual(batches.map(ids => new Set(ids).size), [200, 200, 200, 200]);
+    assert.deepEqual(polls, [["snapshot_if_changed", "idle-42"]]);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("bootstrap renders 24 authoritative summaries with no history or blank-title requests", { timeout: 30_000 }, async () => {
   const context = await browser.newContext({ locale: "en-US" });
   const config = { repository: "/perf", model: "", thinkingLevel: "medium", maxParallel: 0, maxFeedback: 3, autoApprove: false };

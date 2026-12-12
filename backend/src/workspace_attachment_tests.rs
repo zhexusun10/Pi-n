@@ -145,7 +145,7 @@ fn malformed_attachment_content_fails_before_any_files_are_created() {
     ] {
         for (run, node) in [(None, None), (Some(run_id.as_str()), Some("worker"))] {
             let err = dispatch(&service, UPLOAD, upload_body(&repo, run, node, bad)).unwrap_err();
-            assert!(err.contains("Invalid base64"), "unexpected error: {err}");
+            assert!(err.message.contains("Invalid base64"), "unexpected error: {err}");
         }
     }
     assert!(!root.join(attachment_inputs::BUCKET).exists());
@@ -181,7 +181,7 @@ fn raw_and_data_url_uploads_store_externally_and_support_idempotent_retries() {
         let mut mutated = body;
         mutated["content"] = "ZGlmZmVyZW50".into();
         assert!(dispatch(&service, UPLOAD, mutated)
-            .unwrap_err()
+            .unwrap_err().message
             .contains("contents changed"));
     }
 

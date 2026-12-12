@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { RunComposerDrafts } from "../src/services/composerDrafts.ts";
 import { readStorageJson, readStorageString, storageJsonKey, STORAGE_KEYS, writeStorageJson, writeStorageString } from "../src/services/appStorage.ts";
 
 test("Run caches require both the current format and the backend data directory", () => withStorage(values => {
@@ -21,6 +22,7 @@ function withStorage(work: (values: Map<string, string>) => void) {
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
   } });
   try { work(values); }
   finally {
@@ -28,6 +30,57 @@ function withStorage(work: (values: Map<string, string>) => void) {
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
 }
+
+test("composer drafts follow promotion to a durable Run and stay local to its data directory", () => withStorage(values => {
+  const runs = new RunComposerDrafts("/data/a");
+  const pending = runs.forRun("pending-1", "/repo");
+  pending.set("main", "typed before run_started");
+  pending.setImages("main", [{ type: "image", mimeType: "image/png", data: "session-only" }]);
+  assert.equal(values.size, 0);
+  runs.promote("pending-1", "run");
+  assert.equal(runs.forRun("run", "/repo"), pending);
+  assert.equal(new RunComposerDrafts("/data/a").forRun("run", "/repo").get("main"), "typed before run_started");
+  assert.equal(new RunComposerDrafts("/data/b").forRun("run", "/repo").get("main"), undefined);
+  assert.equal([...values.values()].some(value => value.includes("session-only")), false);
+  pending.set("main", "updated after promotion");
+  runs.forRun("other", "/repo").set("main", "unrelated");
+  const reopened = new RunComposerDrafts("/data/a");
+  assert.equal(reopened.forRun("run", "/repo").get("main"), "updated after promotion");
+  reopened.forRun("run", "/repo").delete("main");
+  const restored = new RunComposerDrafts("/data/a");
+  assert.equal(restored.forRun("run", "/repo").get("main"), undefined);
+  assert.equal(restored.forRun("other", "/repo").get("main"), "unrelated");
+}));
+
+test("a late acceptance cannot delete newer text in this window or another window", () => withStorage(() => {
+  const open = () => new RunComposerDrafts("/data").forRun("run", "/repo");
+  const sender = open();
+  sender.set("main", "submitted");
+  const images = sender.recall("main").images;
+  const other = open();
+  other.set("main", "new in another window");
+  other.set("node", "another composer");
+  sender.clearSubmitted("main", "submitted", images);
+  assert.equal(sender.get("main"), undefined);
+  assert.equal(open().get("main"), "new in another window");
+  assert.equal(open().get("node"), "another composer");
+  other.set("main", "new in this window");
+  other.clearSubmitted("main", "new in another window", other.recall("main").images);
+  assert.equal(other.get("main"), "new in this window");
+  assert.equal(open().get("main"), "new in this window");
+}));
+
+test("deleting a Run removes unopened drafts and late updates cannot recreate them", () => withStorage(values => {
+  const runs = new RunComposerDrafts("/data");
+  const active = runs.forRun("active", "/repo");
+  active.set("main", "first");
+  new RunComposerDrafts("/data").forRun("unopened", "/repo").set("node", "second");
+  runs.remove("unopened");
+  runs.remove("active");
+  active.set("main", "late recall");
+  assert.equal(values.size, 0);
+  assert.equal(runs.forRun("active", "/repo").get("main"), undefined);
+}));
 
 test("stored projects discard corrupt entries but preserve explicit empty lists and recoverable paths", () => withStorage(values => {
   const key = STORAGE_KEYS.projects;
@@ -107,4 +160,9 @@ test("unavailable browser storage does not break startup or writes", () => withS
   assert.equal(readStorageString(STORAGE_KEYS.projects), null);
   assert.equal(readStorageJson(STORAGE_KEYS.config), null);
   assert.doesNotThrow(() => writeStorageJson(STORAGE_KEYS.projects, []));
+  const runs = new RunComposerDrafts("/data");
+  const draft = runs.forRun("run", "/repo");
+  draft.set("main", "still editable");
+  assert.equal(draft.get("main"), "still editable");
+  runs.remove("run");
 }));

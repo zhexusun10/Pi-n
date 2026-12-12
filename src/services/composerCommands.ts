@@ -8,7 +8,8 @@ export const ComposerModels = createContext<{
   envOverrides: Record<string, string>;
   ready?: boolean;
   save: (scope: ComposerScope, settings: RoleModelConfig) => Promise<void>;
-  authorHook?: (prompt: string, sourceRunId?: string) => boolean | Promise<boolean>;
+  supportsAmbientHooks?: boolean;
+  authorHook?: (prompt: string, sourceRunId?: string, options?: { preserveLandingDraft: boolean }) => boolean | Promise<boolean>;
   rename?: (runId: string, title: string) => Promise<void>;
 } | null>(null);
 

@@ -17,6 +17,7 @@
 
 <p align="center">
   <a href="#quick-start"><strong>Download</strong></a> ·
+  <a href="#ambient-hook-experimental">Ambient Hook</a> ·
   <a href="#why-pin">Why Pi<sup>n</sup></a> ·
   <a href="#the-workbench">Workbench</a> ·
   <a href="#four-bundled-plugins">Bundled Plugins</a> ·
@@ -29,6 +30,31 @@
   <img src="assets/readme-home.png" width="100%" alt="Pi^n home screen on the default Tri-color grid canvas showing Build Anything With Pi^n, Direct and Compile mode switcher, multi-workspace sidebar with color-pinned conversations, and a prompt to fix an OAuth token refresh race">
   <br><sub>Native desktop workbench for macOS &amp; Windows (plus browser build for Linux). Start in <strong>Direct</strong> mode with one upgraded Pi agent, or switch to <strong>Compile</strong> to orchestrate parallel execution graphs.</sub>
 </p>
+
+---
+
+## Ambient Hook (Experimental)
+
+**Let events wake Pi, not you.**
+
+When everything starts with a prompt, you’re Pi’s event listener. You have to notice what changed, remember why it matters, and turn it into a request.
+
+With Ambient Hook, your coding agent can work as an **ambient agent**. It’s **event-driven**: scripts run in the background, listening for events from your tools. When something changes, Pi can decide what to do and whether it’s worth interrupting you.
+
+- **Someone requests your review on a PR.** Pi reads the diff and flags changes that could break existing behavior or leave edge cases untested.
+- **Someone opens an issue.** Pi turns the steps to reproduce into a minimal test and checks whether the bug still happens on the current version.
+- **A customer emails an error report.** Pi matches the error code to an open issue and brings new clues from the email into the conversation where you’re already investigating it.
+- **The word `deprecated` appears on a dependency’s changelog page.** Pi checks whether your project uses the affected API. If it does, Pi shows you the exact call sites. Otherwise, it stays quiet.
+
+Connect any event you can listen for, inside or outside Pi, to any action Pi or a script can take. For example, the end of a conversation turn can trigger a script to update your project journal. That edit can trigger another Hook.
+
+**Ambient Hook runs independently of your conversations.** Listening for and filtering events requires no model calls. Pi never injects Hook definitions or background logic into prompts. When Pi is needed, only the new or selected conversation receives the task. **Every other conversation uses zero extra tokens.**
+
+**Try it:** Select a project and click the **Ambient Hook** radio icon in the composer. Set the trigger, action and target, then preview the draft and send it to Direct. The artifacts card at the bottom of the authoring conversation lists the generated `hook.json` and scripts with copyable paths. You can also use `/ambient hook`. If you’re signed in to the GitHub CLI (`gh`), try this in a GitHub project:
+
+> `/ambient hook` Check this repo every five minutes with gh. Whenever someone requests my review on a new PR, open a conversation highlighting the changes most worth my attention and any missing tests. Don’t post comments on GitHub.
+
+We’re refining the UI and experimenting with how events reach Pi, what context it gets, and when it should speak up. [Explore Ambient Hook →](docs/user-guide.md#ambient-hooks)
 
 ---
 
@@ -104,7 +130,6 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 
 - **Real Shell, Right Where You Code** — Pop open an `xterm.js` PTY terminal in your project directory (or home directory before binding a workspace) straight from the composer. Resize, maximize, or minimize while keeping dev servers and test watchers running.
 - **Inline Model Picker & `/` Command Palette** — Switch models and thinking levels directly from the composer (or via `/model` and `/thinking`), curate global model pickers via `/scoped-models`, run `/compact`, `/session`, `/copy`, or `/name`, adjust shell timeouts via `/timeout`, inspect `/pi-trim`, manage `/mcp` servers, and trigger `/skill:...` inline.
-- **[Ambient Hooks](docs/user-guide.md#ambient-hooks)** — Type `/ambient hook` to describe a project automation. A single Hook can react to conversation turns, local HTTP events and multiple listeners. Keep state between events, finish in a script without calling a model, or send just the task to a new or existing conversation.
 - **Thoughtful Desktop Craft** — Pick from three home canvases (**Tri-color grid**, **Dot pattern**, **Animated paths**) and **Blue** (default) or **Black** accent themes, switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
 
 ---

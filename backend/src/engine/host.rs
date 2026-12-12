@@ -1,0 +1,201 @@
+//! One admission boundary for cold, prewarmed, promoted and resident Pi hosts.
+use super::*;
+use crate::byte_channel;
+
+type Frame = (bool, String);
+pub(super) type Pipe = byte_channel::Receiver<Frame>;
+
+pub(super) fn pipe() -> (byte_channel::Sender<Frame>, Pipe) {
+    byte_channel::channel(256, 4 * 1024 * 1024)
+}
+
+#[cfg(not(feature = "fixture"))]
+pub(super) fn requires_fresh_binding(request: &PiRequest<'_>) -> bool {
+    request.environment.iter().any(|(key, value)| {
+        matches!(*key, "PI_N_CONTINUE_INTERRUPTED" | "PI_N_FEEDBACK_SOURCE") && value == "true"
+    })
+}
+
+/// Once a launch strategy has bound a session there is only one execution and
+/// teardown path. ChildReaper owns even a resumed process until settlement.
+pub(super) struct AgentHost {
+    pub(super) child: ChildReaper,
+    pub(super) tree: process_control::ProcessTree,
+    pub(super) channels: SessionChannels,
+    pub(super) resource_generation: u64,
+    pub(super) source_role: bool,
+    pub(super) managed: bool,
+}
+
+pub(super) struct TurnBinding {
+    pub(super) guard: Option<NodeRpcGuard>,
+    pub(super) initial_id: String,
+    pub(super) resuming: bool,
+    pub(super) started: Instant,
+    pub(super) launch_started: Instant,
+    pub(super) stage: &'static str,
+    pub(super) timeout: Option<Duration>,
+}
+
+impl AgentHost {
+    pub(super) fn drive(
+        mut self,
+        request: &PiRequest<'_>,
+        mut turn: TurnBinding,
+        output: &mut impl FnMut(String),
+    ) -> Result<String, String> {
+        if crate::runtime::trace_enabled() {
+            eprintln!(
+                "[Pi^n] [Launch] role={} stage={} agent_launch_ms={}",
+                request.role.name(),
+                turn.stage,
+                turn.launch_started.elapsed().as_millis()
+            );
+        }
+        let outcome = run_turn(request, &mut self, &mut turn, output)?;
+        finish_turn(
+            request,
+            output,
+            turn.timeout,
+            turn.started,
+            self.child.into_inner(),
+            self.tree,
+            self.channels,
+            turn.guard,
+            outcome,
+            self.managed,
+            self.source_role,
+            self.resource_generation,
+        )
+    }
+}
+
+/// Never publish an input handle before its opening prompt is in the FIFO.
+/// Build large image payloads outside the global registry lock.
+pub(super) fn start(
+    request: &PiRequest<'_>,
+    identity: String,
+    rpc: NodeRpc,
+    initial_id: &str,
+) -> Result<NodeRpcGuard, String> {
+    let mut prompt = serde_json::json!({"id":initial_id,"type":"prompt","message":request.task});
+    if let Some(images) = request.images.filter(|items| !items.is_empty()) {
+        prompt["images"] = crate::model::ImageAttachment::rpc_payload(images);
+    }
+    let command = prompt.to_string();
+    let mut registry = NODE_RPC
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| e.to_string())?;
+    if registry.contains_key(&identity) {
+        return Err("Pi session already has an active RPC owner".into());
+    }
+    rpc.sender
+        .send(command)
+        .map_err(|_| "Pi RPC input closed before initial prompt")?;
+    registry.insert(identity.clone(), rpc);
+    Ok(NodeRpcGuard(identity))
+}
+
+/// Registration and shutdown share the registry -> pending lock order.
+pub(super) fn release_if_idle(
+    guard: &mut Option<NodeRpcGuard>,
+    channels: &SessionChannels,
+) -> bool {
+    let mut registry = NODE_RPC
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(pending) = &channels.rpc_pending {
+        let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        pending.retain(|_, entry| entry.expires_at.is_none_or(|deadline| now < deadline));
+        if !pending.is_empty() {
+            return false;
+        }
+    }
+    if let Some(guard) = guard.take() {
+        registry.remove(&guard.0);
+        guard.disarm();
+    }
+    true
+}
+
+/// The handoff window is restarted by command-only extensions and cancelled by
+/// a newly accepted turn. Pending requests are fenced separately by NODE_RPC.
+#[derive(Default)]
+pub(super) enum TurnState {
+    #[default]
+    Running,
+    Settling(Instant),
+}
+
+impl TurnState {
+    pub(super) fn settle(&mut self) {
+        *self = Self::Settling(Instant::now());
+    }
+    pub(super) fn settled(&self) -> bool {
+        matches!(self, Self::Settling(_))
+    }
+    pub(super) fn can_release(&self, waiting_for_stats: bool) -> bool {
+        let Self::Settling(at) = self else {
+            return false;
+        };
+        let handoff_ms = if waiting_for_stats { 1500 } else { 500 };
+        at.elapsed() > Duration::from_millis(handoff_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn runtime_pipeline_initial_prompt_precedes_mailbox_and_rollback_releases_lease() {
+        let config: Config =
+            serde_json::from_value(serde_json::json!({"repository":".", "model":"fake/model"}))
+                .unwrap();
+        let request = PiRequest {
+            role: PiRole::NodeAgent,
+            config: &config,
+            cwd: Path::new("."),
+            task: "initial",
+            session_dir: Path::new("."),
+            session_id: None,
+            tools: None,
+            environment: vec![],
+            extra_args: vec![],
+            extension: None,
+            system_prompt: None,
+            images: None,
+        };
+        let (sender, receiver) = mpsc::channel();
+        let pending = PendingRpcReplies::default();
+        let rpc = NodeRpc {
+            sender,
+            pending: pending.clone(),
+            instance: "owner".into(),
+            ui: Default::default(),
+            revision_run_id: None,
+            run_id: None,
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let guard = start(&request, id.clone(), rpc.clone(), "opening").unwrap();
+        assert!(start(&request, id.clone(), rpc, "duplicate").is_err());
+        let lease = mailbox::Reservation::node(&id, "unsent", None, "one").unwrap();
+        assert_eq!(pending.lock().unwrap().len(), 1);
+        drop(lease); // failed SQLite transaction
+        assert!(pending.lock().unwrap().is_empty());
+        mailbox::Reservation::node(&id, "sent", None, "two")
+            .unwrap()
+            .send()
+            .unwrap();
+        for expected in ["opening", "two"] {
+            let frame: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+            assert_eq!(frame["id"], expected);
+        }
+        let stale = mailbox::Reservation::node(&id, "stale", None, "three").unwrap();
+        drop(guard);
+        assert!(stale.send().is_err());
+        assert!(receiver.try_recv().is_err());
+    }
+}

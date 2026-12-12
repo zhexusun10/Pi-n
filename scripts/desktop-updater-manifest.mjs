@@ -162,7 +162,7 @@ export function validateMinisignPublicKey(pubkeyText, label = 'updater public ke
 
 /**
  * Resolve the effective updater public key using the same precedence as
- * `src-tauri/src/lib.rs`: `PI_N_UPDATER_PUBKEY` -> `TAURI_UPDATER_PUBKEY`
+ * `src-tauri/src/updater/mod.rs`: `PI_N_UPDATER_PUBKEY` -> `TAURI_UPDATER_PUBKEY`
  * -> `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
  */
 export function resolveConfiguredUpdaterPubkey({ tauriConfPath = null, env = process.env } = {}) {

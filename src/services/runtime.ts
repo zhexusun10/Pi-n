@@ -1,9 +1,9 @@
-import { t } from "../i18n";
+import { locale, t } from "../i18n";
 import { isManagedAttachmentPath } from "../utils/attachmentPath";
 import { DesktopBackendError, fetchApi, getTauriInvoke, isCurrentApiResponse, isTauriDesktop, probeDesktopBackendError, resolveBackendBaseUrl } from "./apiBase";
 import { invalidateTranscriptCaches } from "./transcriptCache";
-import { ApiRequestError, jsonRequest, observeApiResponse, requestHeaders, responseError, recoverOperationResponse, retryLookupRead } from "./apiClient";
-import type { SnapshotPollRequest, SnapshotPollResponse, ExecutionOutputPage, PlanningOutputPage, OperationStatus, ConversationSearchResponse } from "./apiContract.generated";
+import { ApiRequestError, requestPolicy, jsonRequest, observeApiResponse, requestHeaders, responseError, recoverOperationResponse, retryLookupRead } from "./apiClient";
+import type { ApiCommand, SnapshotPollRequest, SnapshotPollResponse, ExecutionOutputPage, PlanningOutputPage, OperationStatus, ConversationSearchResponse } from "./apiContract.generated";
 import { applySnapshotDelta, validateSnapshot } from "./snapshotDelta";
 import { RequestTimeoutError, withRequestTimeout } from "./requestTimeout";
 import type { Bootstrap, Config, GitBranchStatus, FileChangeSummary, Graph, HostPreflight, ManualNodeRequest, OpenWorkspaceFileRequest, Plan, PlanningSummary, WorkspaceDirectory, SkillItem, Snapshot } from "../types";
@@ -14,22 +14,6 @@ const filesRequests = new Map<string, number>();
 const skillsRequests = new Map<string, number>();
 // Share only requests in flight; settled history is never cached as authoritative state.
 const historyRequests = new Map<string, Promise<Snapshot>>();
-const snapshotMutations = new Set([
-  "save_graph", "add_manual_node", "update_unstarted_node_task", "save_config", "composer_models", "composer_rename", "plan_goal", "control", "edit_planner", "edit_node",
-  "load_run", "reset_workspace", "clear_history", "delete_run", "delete_workspace",
-]);
-
-// Bound metadata/default-settings waits, not model streams, approvals or other
-// long-running mutations. A client timeout never claims that a server-side
-// write was rolled back.
-const boundedCommands = new Set([
-  "bootstrap", "host_preflight", "history", "snapshot", "snapshot_if_changed", "save_config", "composer_models", "composer_rename",
-  "detect_repository", "repository_status", "get_planning", "list_plannings",
-  "get_planning_snapshot", "get_execution_output", "get_planning_output", "search_conversations", "get_file_changes", "get_file_diff",
-  "open_workspace_file",
-  "provider_auth", "pi_extensions", "list_skills", "list_files",
-  "get_merger_prompt", "get_resident_processes", "release_resident_processes", "operation_status",
-]);
 const metadataTimeoutMs = 15_000;
 
 /** Only an explicit backend response proves that a Run no longer exists. */
@@ -59,10 +43,6 @@ function normalizeSnapshotResult<T>(result: T): T {
   return result;
 }
 
-function request<T>(command: string, body: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
-  return requestBody<T>(command, body, signal, boundedCommands.has(command) ? metadataTimeoutMs : null);
-}
-
 async function refreshReplayedResult<T>(result: T, signal?: AbortSignal): Promise<T> {
   if (!result || typeof result !== "object") return result;
   const wrapped = "snapshot" in result;
@@ -81,9 +61,8 @@ async function refreshReplayedResult<T>(result: T, signal?: AbortSignal): Promis
   return (wrapped ? { ...result, snapshot: fresh } : fresh) as T;
 }
 
-async function requestBody<T>(command: string, body: Record<string, unknown>, signal?: AbortSignal, timeoutMs: number | null = null): Promise<T> {
-  const mutatesSnapshot = snapshotMutations.has(command) || (command === "composer_command" &&
-    (body.operation === "withdraw" || body.operation === "send_queued"));
+async function request<T>(command: ApiCommand, body: Record<string, unknown> = {}, signal?: AbortSignal, timeoutMs?: number | null): Promise<T> {
+  const { mutatesSnapshot } = requestPolicy(command, body);
   if (mutatesSnapshot) historyRequests.clear();
   try {
     return await jsonRequest<T>(command, { ...body, compact: true, detail: "metadata" }, {
@@ -111,9 +90,8 @@ function readImage(command: 'get_workspace_image' | 'get_attachment_image', body
       method: 'POST', headers, body: JSON.stringify(body), signal: deadline,
     }, { retrySafe: true });
     const mime = (response.headers.get('Content-Type') || '').split(';', 1)[0].trim();
-    if (response.status === 503 && mime === 'application/json') {
-      const error = responseError(await response.json().catch(() => null), response.status, requestId);
-      if (error.code === 'RUN_LOOKUP_BUSY') throw error;
+    if (!response.ok && mime === 'application/json') {
+      throw responseError(await response.json().catch(() => null), response.status, requestId);
     }
     if (!response.ok || !allowed.test(mime)) throw new Error(t('无法加载图片'));
     return response.blob();
@@ -123,10 +101,12 @@ function readImage(command: 'get_workspace_image' | 'get_attachment_image', body
 export const runtimeService = {
   ambientHookDraft: (repository: string, sourceRunId?: string) =>
     request<import("./ambientHook").HookDestination>("ambient_hook_draft", {
-      repository, sourceRunId, modelCatalog: true,
+      repository, sourceRunId, modelCatalog: true, language: locale,
     }),
   ambientHookRuns: (repository: string) =>
     request<{ runId: string; name: string }[]>("ambient_hook_runs", { repository }),
+  ambientHookArtifacts: (repository: string, hookIds: string[], signal: AbortSignal) =>
+    request<import("./ambientHook").HookArtifacts[]>("ambient_hook_artifacts", { repository, hookIds }, signal),
   bootstrap: async () => {
     let retries = 3;
     while (retries > 0) {
@@ -158,6 +138,14 @@ export const runtimeService = {
       "repository_status", { repository, ...(includeBranch && { includeBranch }) }, signal),
   syncWorkspaceBranch: (repository: string, branch: string, upstream: string, operation: "fetch" | "pull", signal: AbortSignal) =>
     request<GitBranchStatus | null>("sync_workspace_branch", { repository, branch, upstream, operation }, signal),
+  conversationRevisions: async (runIds: string[], signal?: AbortSignal) => {
+    const revisions = await request<(number | null)[]>("conversation_revisions", { runIds }, signal);
+    if (!Array.isArray(revisions) || revisions.length !== runIds.length ||
+        revisions.some(value => value !== null && (!Number.isSafeInteger(value) || value <= 0))) {
+      throw new Error("Invalid conversation revisions");
+    }
+    return revisions;
+  },
   snapshot: (signal?: AbortSignal) => request<Snapshot>("snapshot", {}, signal),
   snapshotForRun: async (runId: string, signal?: AbortSignal) => {
     const snapshot = await request<Snapshot>("snapshot", { runId }, signal);
@@ -221,10 +209,10 @@ export const runtimeService = {
   composerModels: (fields: Record<string, unknown>) => request<Snapshot>("composer_models", fields),
   composerRename: (fields: { runId: string; title: string }) => request<Snapshot>("composer_rename", fields),
   extensionCommand: <T = unknown>(fields: Record<string, unknown>) => withRequestTimeout(
-    signal => requestBody<T>("extension_command", fields, signal), fields.operation === 'catalog' ? 35_000 : metadataTimeoutMs,
+    signal => request<T>("extension_command", fields, signal, null), fields.operation === 'catalog' ? 35_000 : metadataTimeoutMs,
     t("Pi 指令请求超时，请确认执行结果后再重试。")),
   composerCommand: <T = unknown>(fields: Record<string, unknown>) => withRequestTimeout(
-    signal => requestBody<T>("composer_command", fields, signal), fields.operation === "execute" ? 310_000 : metadataTimeoutMs,
+    signal => request<T>("composer_command", fields, signal, null), fields.operation === "execute" ? 310_000 : metadataTimeoutMs,
     t("Pi 指令请求超时，请确认执行结果后再重试。")),
   saveConfig: (config: Config, runId?: string) => request<Bootstrap>("save_config", { config, ...(runId ? { runId } : {}) }),
   planGoal: (goal: string, config: Config, mode?: string) => request<Snapshot>("plan_goal", { goal, config, mode }),
@@ -353,10 +341,9 @@ export const runtimeService = {
           } else if (eventType === "error") {
             historyRequests.clear();
             onEvent({ type: "error", error: dataObj.error, planningId: dataObj.planningId, summary: dataObj.summary });
-            const err = responseError(dataObj, 400, requestId, operationId);
-            (err as any).planningId = dataObj.planningId;
-            (err as any).summary = dataObj.summary;
-            throw err;
+            throw Object.assign(responseError(dataObj, undefined, requestId, operationId), {
+              planningId: dataObj.planningId, summary: dataObj.summary,
+            });
           }
         }
       }
@@ -520,13 +507,7 @@ export const runtimeService = {
         return res.repository;
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (
-        msg.includes("folder picker is unavailable") ||
-        msg.includes("folder picker failed") ||
-        msg.includes("404") ||
-        msg.includes("Unknown command")
-      ) {
+      if (err instanceof ApiRequestError && (err.code === "UNKNOWN_COMMAND" || err.status === 404)) {
         console.warn("Native file picker failed or unsupported, fallback to prompt", err);
       } else {
         throw err;
@@ -616,10 +597,7 @@ export const runtimeService = {
         attachmentId: context?.attachmentId,
       });
     } catch (error) {
-      if (
-        (error instanceof ApiRequestError && error.code === "UNKNOWN_COMMAND") ||
-        (error instanceof Error && /Unknown command|404/i.test(error.message))
-      ) {
+      if (error instanceof ApiRequestError && error.code === "UNKNOWN_COMMAND") {
         throw new Error(t("后端不支持安全附件上传，请更新后端后重试。"));
       }
       throw error;

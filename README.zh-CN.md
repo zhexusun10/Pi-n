@@ -17,6 +17,7 @@
 
 <p align="center">
   <a href="#快速开始"><strong>立即下载</strong></a> ·
+  <a href="#ambient-hook-experimental">Ambient Hook</a> ·
   <a href="#为什么选择-pin">为什么选择 Pi<sup>n</sup></a> ·
   <a href="#工作台体验">工作台体验</a> ·
   <a href="#四款内置插件">四款内置插件</a> ·
@@ -29,6 +30,31 @@
   <img src="assets/readme-home-zh.png" width="100%" alt="Pi^n 首页：默认三色格子背景，展示 Build Anything With Pi^n、Direct 与 Compile 模式切换器、多工作区与彩色置顶对话侧边栏，以及修复 OAuth 令牌刷新竞态的示例指令">
   <br><sub>支持 macOS、Windows 原生桌面端（以及 Linux 浏览器发布包）。默认在 <strong>Direct</strong> 模式下使用增强版单 Pi Agent，或一键切换 <strong>Compile</strong> 驱动并行执行图。</sub>
 </p>
+
+---
+
+## Ambient Hook (Experimental)
+
+**让事件唤醒 Pi，而不是你。**
+
+当一切都得从输入框开始，你就成了 Pi 的事件监听器。你得先注意到变化，想起它和什么有关，再把它写成一条指令。
+
+Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作：**在后台监听，由事件驱动。** 通过监听脚本接入你日常使用的工具，Pi 就能根据发生的变化，判断该做什么、值不值得打扰你。
+
+- **有人请你审查一个 PR。** Pi 先读完 diff，指出哪处改动可能破坏现有行为、哪些边界情况还缺测试。
+- **仓库里多了一个 Issue。** Pi 根据复现步骤写一个最小测试，验证当前版本能否复现问题。
+- **客户发来一封报错邮件。** Pi 根据错误码找到相关 Issue，把邮件里新的复现线索带回正在排查问题的对话。
+- **依赖库的更新日志页面新增了一条 `deprecated` 提示。** Pi 检查项目是否调用了这个 API。只有确实受影响时，才提醒你并标出调用位置。
+
+无论在 Pi 内部还是外部，任何能监听到的事件，都可以触发 Pi 或脚本能完成的任何动作。一轮对话结束，可以触发外部脚本更新项目日志；日志的变化，又能成为另一个 Hook 的起点。
+
+**Ambient Hook 完全独立于对话运行。** 监听和过滤事件无需调用模型，Hook 本身的配置和运行逻辑也不会注入任何提示词。需要 Pi 介入时，只有新建或指定的对话会收到最终任务。**其他对话不多占一个 token。**
+
+**现在就试试**：选择项目，点击输入框工具栏的 **Ambient Hook** 信号图标，填写触发条件、执行内容和目标对话，预览后发送给 Direct。编写对话底部的产物卡会列出生成的 `hook.json` 和脚本，可直接复制路径。也可以继续用 `/ambient hook`，例如在已登录 GitHub CLI（`gh`）的 GitHub 项目中输入：
+
+> `/ambient hook` 每 5 分钟用 gh 检查一次这个仓库。每当有人邀请我审查新的 PR，就新开一个对话，列出最值得我看的改动和还缺的测试。不要在 GitHub 上发表评论。
+
+我们正在打磨 UI 交互，也在通过实验优化从事件触发到 Pi 响应的整个过程，包括给 Pi 哪些上下文、什么时候值得打扰你。[查看 Ambient Hook 使用指南 →](docs/user-guide.md#ambient-hooks)
 
 ---
 
@@ -104,7 +130,6 @@
 
 - **随时可用的停靠终端** — 从输入框一键打开当前项目目录（未绑定项目时默认主目录）的真实 Shell（`xterm.js` PTY），支持拖拽调高、最大化或最小化保活开发服务器与测试监听。
 - **输入框模型切换与斜杠指令（`/`）** — 直接在输入框切换模型与思维等级（也支持 `/model`、`/thinking`），通过 `/scoped-models` 精简模型选择器，使用 `/compact`、`/session`、`/copy`、`/name` 管理会话，以及 `/timeout`、`/pi-trim`、`/mcp` 与 `/skill:...`。
-- **[项目自动化 · Ambient Hooks](docs/user-guide.md#ambient-hooks)** — 输入 `/ambient hook` 描述需求。一个 Hook 可以同时响应对话轮次结束、本地 HTTP 事件和多个监听程序。脚本可跨次保存状态，独立完成任务时不调用模型；需要 Agent 时，只把任务发给新对话或指定的已有对话。
 - **细腻的桌面端打磨** — 提供三种首页画布（**三色格子**、**点阵**、**动态线条**）与 **蓝色（默认）/ 黑色** 重点色切换、中英文双语界面、后台完成通知（含可选提示音）、登录自启与签名校验的应用内更新。
 
 ---

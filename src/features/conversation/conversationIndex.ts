@@ -1,0 +1,230 @@
+import type { ConversationSummary, PinDotColor, PlanMode, Snapshot } from "../../types";
+import type { RunSnapshotStore } from "../../services/runSnapshotStore";
+import {
+  bindRunToWorkspace, pinRunInWorkspace, promoteRunInWorkspace, reconcileWorkspaceConversations,
+  removeWorkspaceRuns, reorderRunsInWorkspace, unpinRunInWorkspace, workspaceKey, type WorkspaceRuns,
+} from "../../services/workspaceConversations";
+import { truncateRunLabel } from "../../utils/attachmentPath";
+import { persistConversationChanges, readConversationCache, readConversationPreferences, type ConversationCache } from "./conversationPersistence";
+
+interface ConversationIndexState extends ConversationCache {
+  runUpdatedAt: Record<string, number>;
+  // A provisional card keeps its React key after the backend assigns an ID.
+  runCardKeys: Record<string, string>;
+}
+
+function withoutIds<T>(record: Record<string, T>, ids: ReadonlySet<string>) {
+  let next = record;
+  for (const id of ids) {
+    if (!Object.hasOwn(record, id)) continue;
+    if (next === record) next = { ...record };
+    delete next[id];
+  }
+  return next;
+}
+
+/** Sidebar metadata for one App instance. Durable run content and deletion
+ * fences belong to RunSnapshotStore. Each index action publishes one snapshot. */
+export class ConversationIndex {
+  private readonly listeners = new Set<() => void>();
+  private state: ConversationIndexState = {
+    workspaceRuns: {}, workspaceRunOrder: {}, runLastSentAt: {}, ...readConversationPreferences(),
+    runLabels: {}, runModes: {}, runUpdatedAt: {}, runCardKeys: {},
+  };
+
+  private readonly snapshots: RunSnapshotStore;
+  constructor(snapshots: RunSnapshotStore) {
+    this.snapshots = snapshots;
+  }
+
+  getSnapshot = () => this.state;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  private commit(patch: Partial<ConversationIndexState>, options: { stored?: ConversationCache; transient?: boolean } = {}) {
+    const keys = Object.keys(patch) as (keyof ConversationIndexState)[];
+    if (keys.every(key => patch[key] === this.state[key])) return;
+    const previous = this.state;
+    this.state = { ...previous, ...patch };
+    if (!options.transient) persistConversationChanges(options.stored ?? previous, this.state);
+    this.listeners.forEach(listener => listener());
+  }
+
+  restore(summaries: ConversationSummary[], unavailableIds: string[] | undefined, since: number) {
+    const notDeleted = (id: string) => !this.snapshots.isDeleted(id);
+    const unavailable = new Set(unavailableIds?.filter(notDeleted));
+    const cache = readConversationCache(unavailable.size > 0);
+    const archived = new Set(cache.archivedRuns);
+    const { runs, runOrder, acceptedSummaries, retainedUnavailable } = reconcileWorkspaceConversations(
+      summaries.filter(item => notDeleted(item.runId)), cache.workspaceRuns, unavailable,
+      new Set(Object.keys(cache.pinnedRuns).filter(id => !archived.has(id))),
+      cache.workspaceRunOrder, cache.runLastSentAt,
+    );
+    const known = (id: string) => acceptedSummaries.has(id) || unavailable.has(id);
+    const sentAt = withoutIds(cache.runLastSentAt, new Set(Object.keys(cache.runLastSentAt).filter(id => !known(id))));
+    const pinnedRuns = withoutIds(cache.pinnedRuns, new Set(Object.keys(cache.pinnedRuns).filter(id => !known(id) || archived.has(id))));
+    const archivedRuns = cache.archivedRuns.filter(known);
+    const runLabels: Record<string, string> = {};
+    const runModes: Record<string, PlanMode> = {};
+    const runUpdatedAt = { ...sentAt };
+    for (const id of retainedUnavailable) {
+      this.snapshots.suspend(id);
+      runLabels[id] = cache.runLabels[id] ?? "";
+      if (cache.runModes[id]) runModes[id] = cache.runModes[id];
+    }
+    for (const summary of acceptedSummaries.values()) {
+      const { runId, updatedAt, planType } = summary;
+      if (!runUpdatedAt[runId] && updatedAt) runUpdatedAt[runId] = updatedAt;
+      runLabels[runId] = truncateRunLabel(summary.title);
+      if (planType === "serial" || planType === "graph") runModes[runId] = planType;
+    }
+    this.snapshots.seedSummaries(acceptedSummaries.values(), since);
+    this.commit({
+      workspaceRuns: runs, workspaceRunOrder: runOrder, runLastSentAt: sentAt, pinnedRuns,
+      archivedRuns: archivedRuns.length === cache.archivedRuns.length ? cache.archivedRuns : archivedRuns,
+      runLabels, runModes, runUpdatedAt,
+    }, { stored: cache });
+  }
+
+  // Normal sends only maintain existing custom order. An explicit drag or
+  // pin starts custom order even if the card is already in the right slot.
+  private ordered(workspaceRuns: WorkspaceRuns, forceOwner?: string) {
+    let { workspaceRunOrder } = this.state;
+    if (!forceOwner && workspaceRuns === this.state.workspaceRuns) return { workspaceRuns, workspaceRunOrder };
+    for (const [key, ids] of Object.entries(workspaceRuns)) {
+      const previous = workspaceRunOrder[key];
+      if (key !== forceOwner && (!previous || ids === this.state.workspaceRuns[key])) continue;
+      const durable = ids.filter(id => !id.startsWith("pending-"));
+      if (previous?.length === durable.length && previous.every((id, i) => id === durable[i])) continue;
+      if (workspaceRunOrder === this.state.workspaceRunOrder) workspaceRunOrder = { ...workspaceRunOrder };
+      workspaceRunOrder[key] = durable;
+    }
+    return { workspaceRuns, workspaceRunOrder };
+  }
+
+  recordRunToWorkspace = (id: string, repository: string, label?: string, mode?: PlanMode) => {
+    if (!id || this.snapshots.isDeleted(id)) return;
+    const { workspaceRuns, pinnedRuns, runLabels, runModes } = this.state;
+    const runs = bindRunToWorkspace(workspaceRuns, id, repository, undefined, new Set(Object.keys(pinnedRuns)));
+    // A pending card has no durable identity. Rewriting the full cache here
+    // could roll back another window's updates even if we omit the pending ID.
+    const transient = id.startsWith("pending-");
+    this.commit({
+      ...(transient ? { workspaceRuns: runs } : this.ordered(runs)),
+      runLabels: label && !runLabels[id] ? { ...runLabels, [id]: label } : runLabels,
+      runModes: mode && !runModes[id] ? { ...runModes, [id]: mode } : runModes,
+    }, { transient });
+  };
+
+  // A reconnect can report many Hook conversations. Merge the whole response
+  // before persisting; the names are fallback labels, never title overrides.
+  recordHookRuns(repository: string, entries: { runId: string; name: string }[]) {
+    const ids = new Set<string>();
+    const pinned = new Set(Object.keys(this.state.pinnedRuns));
+    let { workspaceRuns, runLabels } = this.state;
+    for (const { runId, name } of entries) {
+      if (!runId || this.snapshots.isDeleted(runId)) continue;
+      ids.add(runId);
+      workspaceRuns = bindRunToWorkspace(workspaceRuns, runId, repository, undefined, pinned);
+      if (name && !runLabels[runId]) {
+        if (runLabels === this.state.runLabels) runLabels = { ...runLabels };
+        runLabels[runId] = name;
+      }
+    }
+    this.commit({ ...this.ordered(workspaceRuns), runLabels });
+    return ids;
+  }
+
+  replaceProvisional(oldId: string, id: string, label: string, repository: string) {
+    if (this.snapshots.isDeleted(id)) return;
+    const { workspaceRuns, pinnedRuns, runCardKeys, runLabels, runModes } = this.state;
+    const runs = bindRunToWorkspace(workspaceRuns, id, repository, oldId, new Set(Object.keys(pinnedRuns)));
+    if (runs === workspaceRuns && runCardKeys[id] === oldId && !runLabels[oldId]) return;
+    const { [oldId]: _, ...labels } = runLabels;
+    const { [oldId]: mode, ...modes } = runModes;
+    this.commit({
+      ...this.ordered(runs), runLabels: { ...labels, [id]: truncateRunLabel(label) },
+      runModes: mode ? { ...modes, [id]: mode } : runModes,
+      runCardKeys: runCardKeys[id] === oldId ? runCardKeys : { ...runCardKeys, [id]: oldId },
+    });
+  }
+
+  setLabel(id: string, label: string) {
+    if (!id || this.snapshots.isDeleted(id) || this.state.runLabels[id] === label) return;
+    this.commit({ runLabels: { ...this.state.runLabels, [id]: label } });
+  }
+
+  syncSnapshotLabel = (snapshot: Snapshot) => {
+    if (!snapshot.runId || snapshot.runId.startsWith("pending-")) return;
+    const label = snapshot.title?.trim() || snapshot.graph.originalGoal;
+    if (label) this.setLabel(snapshot.runId, truncateRunLabel(label));
+  };
+
+  rememberMode = (id: string, mode: PlanMode) => {
+    if (!id || this.snapshots.isDeleted(id) || this.state.runModes[id]) return;
+    this.commit({ runModes: { ...this.state.runModes, [id]: mode } });
+  };
+
+  noteRunMessage = (id: string, repository: string, promote = true) => {
+    if (!id || id.startsWith("pending-") || this.snapshots.isDeleted(id)) return;
+    const { workspaceRuns, pinnedRuns, runLastSentAt, runUpdatedAt } = this.state;
+    const now = Date.now();
+    const runs = promote ? promoteRunInWorkspace(workspaceRuns, id, repository, new Set(Object.keys(pinnedRuns))) : workspaceRuns;
+    this.commit({
+      ...this.ordered(runs), runLastSentAt: { ...runLastSentAt, [id]: now },
+      runUpdatedAt: new Date(runUpdatedAt[id]).toDateString() === new Date(now).toDateString()
+        ? runUpdatedAt : { ...runUpdatedAt, [id]: now },
+    });
+  };
+
+  private changePin(id: string, repository: string, color?: PinDotColor, archive = false) {
+    const { pinnedRuns, workspaceRuns } = this.state;
+    if (pinnedRuns[id] === color) return {};
+    const pinned = { ...pinnedRuns };
+    if (color) pinned[id] = color;
+    else delete pinned[id];
+    if (color && pinnedRuns[id]) return { pinnedRuns: pinned };
+    const update = color ? pinRunInWorkspace : unpinRunInWorkspace;
+    const runs = update(workspaceRuns, id, repository, new Set(Object.keys(pinned)));
+    const owner = archive ? undefined : Object.keys(runs).find(key => runs[key].includes(id));
+    return { ...this.ordered(runs, owner), pinnedRuns: pinned };
+  }
+
+  pin(id: string, repository: string, color?: PinDotColor) {
+    if (!id || id.startsWith("pending-") || this.snapshots.isDeleted(id)) return;
+    if (color && (this.state.archivedRuns.includes(id) || !this.state.workspaceRuns[workspaceKey(repository)]?.includes(id))) return;
+    this.commit(this.changePin(id, repository, color));
+  }
+
+  archive(id: string, repository: string) {
+    if (!id || id.startsWith("pending-") || this.snapshots.isDeleted(id) || this.state.archivedRuns.includes(id)) return;
+    this.commit({ ...this.changePin(id, repository, undefined, true), archivedRuns: [id, ...this.state.archivedRuns] });
+  }
+
+  unarchive = (id: string) => {
+    if (this.state.archivedRuns.includes(id)) this.commit({ archivedRuns: this.state.archivedRuns.filter(item => item !== id) });
+  };
+
+  reorder(repository: string, visible: string[], from: number, to: number) {
+    const { workspaceRuns, pinnedRuns } = this.state;
+    const runs = reorderRunsInWorkspace(workspaceRuns, repository, visible, from, to, new Set(Object.keys(pinnedRuns)));
+    if (runs !== workspaceRuns) this.commit(this.ordered(runs, workspaceKey(repository)));
+  }
+
+  // A workspace's local list can be stale. Drop that list, but only forget
+  // metadata across workspaces for IDs the backend actually deleted.
+  remove(ids: ReadonlySet<string>, owner?: string) {
+    const s = this.state;
+    const archivedRuns = s.archivedRuns.filter(id => !ids.has(id));
+    this.commit({
+      workspaceRuns: removeWorkspaceRuns(s.workspaceRuns, ids, owner),
+      workspaceRunOrder: removeWorkspaceRuns(s.workspaceRunOrder, ids, owner),
+      archivedRuns: archivedRuns.length === s.archivedRuns.length ? s.archivedRuns : archivedRuns,
+      pinnedRuns: withoutIds(s.pinnedRuns, ids), runLabels: withoutIds(s.runLabels, ids),
+      runModes: withoutIds(s.runModes, ids), runCardKeys: withoutIds(s.runCardKeys, ids),
+      runLastSentAt: withoutIds(s.runLastSentAt, ids), runUpdatedAt: withoutIds(s.runUpdatedAt, ids),
+    }, { transient: !owner && [...ids].every(id => id.startsWith("pending-")) });
+  }
+}

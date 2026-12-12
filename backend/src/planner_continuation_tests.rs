@@ -174,7 +174,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
         |_| {},
     );
     let error = result.unwrap_err().0;
-    assert!(error.contains("workspace policy"), "{error}");
+    assert!(error.message.contains("workspace policy"), "{error}");
     assert!(
         !started,
         "reject before recording or launching a replacement turn"
@@ -634,7 +634,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
         |_| {},
         |_| {},
     );
-    assert!(missing.unwrap_err().0.contains("retained Planner draft"));
+    assert!(missing.unwrap_err().0.message.contains("retained Planner draft"));
     assert_eq!(
         resumed.runtime.lock().unwrap().state.events.len(),
         before,
@@ -829,7 +829,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
         |_| {},
         |_| {},
     );
-    assert!(stale.unwrap_err().0.contains("graph changed"));
+    assert!(stale.unwrap_err().0.message.contains("graph changed"));
     assert_eq!(resumed.runtime.lock().unwrap().state.events.len(), count);
     let session_dir = root.join("planner-sessions").join(&run_id);
     let session = fs::read_to_string(session_dir.join(format!("test_{}.jsonl", run_id))).unwrap();

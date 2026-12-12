@@ -604,7 +604,7 @@ fn warm_workspace_index(root: &Path, repository: &str) -> Result<(), String> {
         let Some(run_data) = index.run_data(&summary.run_id)? else {
             continue;
         };
-        let check_disk = db_changed || summary.phase == "planning" || summary.has_active_executions;
+        let check_disk = db_changed || summary.has_live_writers();
         warm_run_logs(&mut index, &summary.run_id, &run_data, planning_root.as_deref(), check_disk, query_waiting);
     }
     Ok(())
@@ -691,8 +691,7 @@ fn search_workspace_root(
 
         let mut run_hits: Vec<ConversationSearchMatch> = Vec::new();
         let max_for_run = MAX_HITS_PER_CONVERSATION.min(limit.saturating_sub(matches.len()));
-        let check_planner_disk =
-            db_changed || summary.phase == "planning" || summary.has_active_executions;
+        let check_planner_disk = db_changed || summary.has_live_writers();
 
         if max_for_run == 0 {
             // We already reached `limit`; probe for at least 1 more match so

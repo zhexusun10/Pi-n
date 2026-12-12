@@ -107,9 +107,13 @@ export function readStorageString(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
+export function runStorageKey(key: string, dataPath: string): string {
+  return `pi-n-format-1:${dataPath}:${key}`;
+}
+
 export function storageJsonKey(key: string): string {
   if ([STORAGE_KEYS.workspaceRuns, STORAGE_KEYS.workspaceRunOrder, STORAGE_KEYS.runLastSentAt, STORAGE_KEYS.archivedRuns, STORAGE_KEYS.pinnedRuns, STORAGE_KEYS.runLabels, STORAGE_KEYS.runModes, STORAGE_KEYS.config].includes(key as any)) {
-    return `pi-n-format-1:${readStorageString(STORAGE_KEYS.dataPath) ?? ""}:${key}`;
+    return runStorageKey(key, readStorageString(STORAGE_KEYS.dataPath) ?? "");
   }
   return key;
 }

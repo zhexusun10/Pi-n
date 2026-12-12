@@ -1,13 +1,13 @@
 //! Delete Runs and workspaces and resume deferred cleanup.
 use super::*;
 
-pub(super) fn reset_workspace(service: &Arc<Service>) -> Result<Snapshot, String> {
+pub(super) fn reset_workspace(service: &Arc<Service>) -> ApiResult<Snapshot> {
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current operation to finish".into());
+        return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
-    let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current operation to finish".into());
+        return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
     #[cfg(not(feature = "fixture"))]
     crate::engine::invalidate_warm_node();
@@ -21,15 +21,15 @@ pub(super) fn reset_workspace(service: &Arc<Service>) -> Result<Snapshot, String
     Ok(result)
 }
 
-pub(super) fn clear_history(service: &Arc<Service>) -> Result<(), String> {
+pub(super) fn clear_history(service: &Arc<Service>) -> ApiResult<()> {
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current operation to finish".into());
+        return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
     let gate = construction_gate(service)?;
     let construction = gate.write().map_err(|e| e.to_string())?;
-    let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current operation to finish".into());
+        return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
     let root = runtime.root.clone();
     // Collect child services while holding the primary runtime lock (preserving
@@ -37,7 +37,7 @@ pub(super) fn clear_history(service: &Arc<Service>) -> Result<(), String> {
     // hold all child runtime locks simultaneously across the active check and
     // DB clear to eliminate TOCTOU races.
     let mut children: Vec<Arc<Service>> = if let Some(registry) = RUN_SERVICES.get() {
-        let registry = registry.lock().map_err(|e| e.to_string())?;
+        let registry = registry.lock()?;
         registry
             .get(&root)
             .into_iter()
@@ -53,15 +53,15 @@ pub(super) fn clear_history(service: &Arc<Service>) -> Result<(), String> {
     let mut child_guards = Vec::with_capacity(children.len());
     for child in &children {
         if child.driving.load(Ordering::SeqCst) || child.planning.load(Ordering::SeqCst) {
-            return Err("Cannot clear history while another Run is active".into());
+            return Err(ApiError::conflict("Cannot clear history while another Run is active"));
         }
-        let guard = child.runtime.lock().map_err(|e| e.to_string())?;
+        let guard = child.runtime.lock()?;
         if guard.active() {
-            return Err("Cannot clear history while another Run is active".into());
+            return Err(ApiError::conflict("Cannot clear history while another Run is active"));
         }
         child_guards.push(guard);
     }
-    let run_ids = runtime.store.runs()?;
+    let run_ids = runtime.store.runs().map_err(ApiError::internal)?;
     runtime.clear_history_deferred()?;
     for guard in &mut child_guards {
         guard.forget_deleted_runs(&run_ids)?;
@@ -80,13 +80,13 @@ pub(super) fn clear_history(service: &Arc<Service>) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn delete_run(run_id: String, service: &Arc<Service>) -> Result<(), String> {
+pub(super) fn delete_run(run_id: String, service: &Arc<Service>) -> ApiResult<()> {
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current operation to finish".into());
+        return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
-    let mut runtime = service.runtime.lock().map_err(|error| error.to_string())?;
+    let mut runtime = service.runtime.lock()?;
     if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
-        return Err("Wait for the current operation to finish".into());
+        return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
     let root = runtime.root.clone();
     runtime.delete_runs_deferred(std::slice::from_ref(&run_id))?;
@@ -105,13 +105,13 @@ pub(super) fn delete_run(run_id: String, service: &Arc<Service>) -> Result<(), S
 
 /// Remove a binding's conversations, never the source project or shared engine
 /// cache. Resolve ownership from the database, not the browser's run index.
-pub(super) fn delete_workspace(repository: String, service: &Arc<Service>) -> Result<Vec<String>, String> {
+pub(super) fn delete_workspace(repository: String, service: &Arc<Service>) -> ApiResult<Vec<String>> {
     if repository.trim().is_empty() || !std::path::Path::new(&repository).is_absolute() {
         return Err("An absolute workspace repository is required".into());
     }
     let (root, mut ids) = {
-        let runtime = service.runtime.lock().map_err(|e| e.to_string())?;
-        let ids = runtime.store.runs_for_repository(&repository)?;
+        let runtime = service.runtime.lock()?;
+        let ids = runtime.store.runs_for_repository(&repository).map_err(ApiError::internal)?;
         (runtime.root.clone(), ids)
     };
     ids.sort();
@@ -129,15 +129,16 @@ pub(super) fn delete_workspace(repository: String, service: &Arc<Service>) -> Re
         let runtime = target
             .runtime
             .try_lock()
-            .map_err(|_| "Workspace is busy; wait for its operations to finish")?;
+            .map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => ApiError::conflict("Workspace is busy; wait for its operations to finish"),
+                std::sync::TryLockError::Poisoned(error) => error.into(),
+            })?;
         if target.driving.load(Ordering::SeqCst)
             || target.planning.load(Ordering::SeqCst)
             || runtime.active()
             || runtime.state.phase == "planning"
         {
-            return Err(
-                "Cannot remove a workspace while one of its conversations is active".into(),
-            );
+            return Err(ApiError::conflict("Cannot remove a workspace while one of its conversations is active"));
         }
         if runtime.state.run_id != *id
             || !runtime
@@ -146,7 +147,7 @@ pub(super) fn delete_workspace(repository: String, service: &Arc<Service>) -> Re
                 .as_ref()
                 .is_some_and(|config| same_repository_binding(&config.repository, &repository))
         {
-            return Err("Workspace ownership changed; refresh before removing it".into());
+            return Err(ApiError::conflict("Workspace ownership changed; refresh before removing it"));
         }
         runtimes.push(runtime);
     }

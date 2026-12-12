@@ -159,7 +159,10 @@ export function CollapsibleCardBody({ expanded, children, collapseGap = 0, durat
     }
 
     outer.style.overflow = "hidden";
-    outer.style.contain = "layout style";
+    // Viewport-clamped summaries reveal whole cards. Layout containment rounds
+    // their origin separately at fractional DPI, shifting the icons a pixel
+    // when the animation finishes or the footer toggle takes over.
+    outer.style.contain = clampToViewport ? "style" : "layout style";
     outer.style.height = `${startHeight}px`;
     outer.style.opacity = `${startOpacity}`;
     if (collapseGap > 0) {

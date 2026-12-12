@@ -29,6 +29,8 @@ pub mod composer;
 #[cfg(not(feature = "fixture"))]
 pub(crate) mod home;
 mod context_stats;
+mod host;
+pub(crate) mod mailbox;
 mod file_evidence;
 pub(crate) mod feedback_input;
 mod output_buffer;
@@ -352,6 +354,7 @@ fn prepare_warm_node(
         // A warmed Serial session is not bound from the later launch command.
         // It must never inherit a surrounding feedback node's protocol flag.
         .env_remove("PI_N_FEEDBACK_SOURCE")
+        .env_remove("PI_N_CONTINUE_INTERRUPTED")
         .env("PI_N_MODE", "node")
         .env("PI_N_AGENT_KIND", "serial")
         .env("PI_N_EXECUTION_KIND", "source")
@@ -443,13 +446,6 @@ impl PendingRpcReply {
             expires_at: None,
         }
     }
-
-    fn tracked_until(deadline: Instant) -> Self {
-        Self {
-            tx: None,
-            expires_at: Some(deadline),
-        }
-    }
 }
 
 type PendingRpcReplies = Arc<Mutex<HashMap<String, PendingRpcReply>>>;
@@ -465,16 +461,26 @@ struct NodeRpc {
 }
 static NODE_RPC: OnceLock<Mutex<HashMap<String, NodeRpc>>> = OnceLock::new();
 
-pub fn planner_revision_run_id_for_run(run_id: &str) -> Result<Option<String>, String> {
+pub(crate) struct PlannerRegistration {
+    pub id: String,
+    pub revision_run_id: Option<String>,
+}
+
+/// An absent registration is a normal race with Planner shutdown, not an RPC failure.
+pub(crate) fn planner_registration(run_id: &str) -> Result<Option<PlannerRegistration>, String> {
     let rpc = NODE_RPC
         .get_or_init(Default::default)
         .lock()
         .map_err(|e| e.to_string())?;
-    rpc.iter()
+    Ok(rpc.iter()
         .find(|(id, planner)| {
             id.starts_with("planner:") && planner.run_id.as_deref() == Some(run_id)
         })
-        .map(|(_, planner)| planner.revision_run_id.clone())
+        .map(|(id, planner)| PlannerRegistration { id: id.clone(), revision_run_id: planner.revision_run_id.clone() }))
+}
+
+pub fn planner_revision_run_id_for_run(run_id: &str) -> Result<Option<String>, String> {
+    planner_registration(run_id)?.map(|planner| planner.revision_run_id)
         .ok_or("Planner is no longer accepting messages".into())
 }
 
@@ -495,15 +501,7 @@ pub fn steer_planner_for_run_nowait(
 }
 
 fn planner_for_run(run_id: &str) -> Result<String, String> {
-    let rpc = NODE_RPC
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|e| e.to_string())?;
-    rpc.iter()
-        .find(|(id, planner)| {
-            id.starts_with("planner:") && planner.run_id.as_deref() == Some(run_id)
-        })
-        .map(|(id, _)| id.clone())
+    planner_registration(run_id)?.map(|planner| planner.id)
         .ok_or("Planner is no longer accepting messages".into())
 }
 
@@ -567,55 +565,12 @@ fn send_steer(
     let id = request_id
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    // Insert into `rpc.pending` while still holding `NODE_RPC` so `run_turn`'s
-    // exit check (which uses the same `NODE_RPC -> rpc.pending` lock order) can
-    // never unregister the session in between lookup and pending registration.
-    let (rpc, pending) = {
-        let map = NODE_RPC
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|e| e.to_string())?;
-        let rpc = map
-            .get(execution_id)
-            .cloned()
-            .ok_or("Node execution is no longer accepting messages")?;
-        // Every asynchronous send keeps the handoff open until Pi responds (bounded
-        // by a 10s deadline pruned in run_turn without spawning a waiter thread).
-        let pending = if acknowledge {
-            let (tx, rx) = mpsc::channel();
-            rpc.pending
-                .lock()
-                .map_err(|e| e.to_string())?
-                .insert(id.clone(), PendingRpcReply::channel(tx));
-            Some(rx)
-        } else {
-            rpc.pending.lock().map_err(|e| e.to_string())?.insert(
-                id.clone(),
-                PendingRpcReply::tracked_until(Instant::now() + Duration::from_secs(10)),
-            );
-            None
-        };
-        (rpc, pending)
-    };
-    let mut command_val = serde_json::json!({"id": id, "type": "prompt", "message": instruction, "streamingBehavior": "steer"});
-    if let Some(imgs) = images {
-        if !imgs.is_empty() {
-            command_val["images"] = crate::model::ImageAttachment::rpc_payload(&imgs);
-        }
+    if acknowledge {
+        let (tx, rx) = mpsc::channel();
+        mailbox::Reservation::reserve(execution_id, instruction, images.as_deref(), &id, Some(tx))?.wait(rx)
+    } else {
+        mailbox::Reservation::reserve(execution_id, instruction, images.as_deref(), &id, None)?.send()
     }
-    let command = command_val.to_string();
-    if rpc.sender.send(command).is_err() {
-        rpc.pending.lock().map_err(|e| e.to_string())?.remove(&id);
-        return Err("Node RPC input closed".into());
-    }
-    let Some(rx) = pending else {
-        return Ok(());
-    };
-    let result = rx
-        .recv_timeout(Duration::from_secs(10))
-        .map_err(|_| "Node did not acknowledge the steer request".to_string());
-    rpc.pending.lock().map_err(|e| e.to_string())?.remove(&id);
-    result?.map(|_| ())
 }
 
 struct NodeRpcGuard(String);
@@ -1059,7 +1014,7 @@ fn run_pi_with_timeout(
                 run_id,
                 store.as_ref(),
             )?;
-            dirs.extend(crate::server::ambient_hooks::run_script_directories(
+            dirs.extend(crate::hook_resources::run_script_directories(
                 &data_root, run_id, &config.repository,
             )?);
             dirs
@@ -1386,7 +1341,7 @@ fn run_pi_with_timeout(
     let started = Instant::now();
     let launch_resource_generation = current_resource_generation();
     #[cfg(not(feature = "fixture"))]
-    if !resuming_existing_session {
+    if !resuming_existing_session && !host::requires_fresh_binding(&request) {
         if let Some(host) = home::claim(&request, &command)? {
             drop(gate);
             return run_resumed(host, &request, on_output, timeout, launch_started, true);
@@ -1394,6 +1349,7 @@ fn run_pi_with_timeout(
     }
     #[cfg(not(feature = "fixture"))]
     let warm_node = (request.role == PiRole::NodeAgent
+        && !host::requires_fresh_binding(&request)
         && request.extension.is_none()
         && request.tools.is_none()
         && request.system_prompt.is_none()
@@ -1570,32 +1526,12 @@ fn run_pi_with_timeout(
         } else {
             None
         };
-        NODE_RPC
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|e| e.to_string())?
-            .insert(
-                id.clone(),
-                NodeRpc {
-                    sender: tx.clone(),
-                    pending: pending.clone(),
-                    instance: uuid::Uuid::new_v4().to_string(),
-                    ui: rpc_ui.clone(),
-                    revision_run_id,
-                    run_id,
-                },
-            );
-        rpc_guard = Some(NodeRpcGuard(id));
+        rpc_guard = Some(host::start(&request, id, NodeRpc {
+            sender: tx.clone(), pending: pending.clone(),
+            instance: uuid::Uuid::new_v4().to_string(), ui: rpc_ui.clone(),
+            revision_run_id, run_id,
+        }, &initial_rpc_id)?);
         rpc_pending = Some(pending);
-        let mut initial_val =
-            serde_json::json!({"id": initial_rpc_id, "type": "prompt", "message": request.task});
-        if let Some(imgs) = request.images {
-            if !imgs.is_empty() {
-                initial_val["images"] = crate::model::ImageAttachment::rpc_payload(imgs);
-            }
-        }
-        let initial = initial_val.to_string();
-        tx.send(initial).map_err(|e| e.to_string())?;
         rpc_sender = Some(tx);
         thread::spawn(move || {
             for command in rx {
@@ -1637,43 +1573,16 @@ fn run_pi_with_timeout(
         let stderr = child.as_mut().stderr.take().ok_or("Pi stderr unavailable")?;
         process_output_channels(stdout, stderr, Arc::clone(&parked), keep_draining)
     };
-    let mut channels = SessionChannels {
-        receiver,
-        input_receiver,
-        rpc_sender,
-        rpc_pending,
-        rpc_ui,
-        parked,
+    let host = host::AgentHost {
+        child, tree: process_tree, managed, source_role,
+        resource_generation: launch_resource_generation,
+        channels: SessionChannels { receiver, input_receiver, rpc_sender, rpc_pending, rpc_ui, parked },
     };
-    let outcome = run_turn(
-        &request,
-        rpc_agent,
-        rpc_agent && !cfg!(feature = "fixture"),
-        resuming_existing_session,
-        &initial_rpc_id,
-        timeout,
-        started,
-        &process_tree,
-        child.as_mut(),
-        &mut channels,
-        &mut rpc_guard,
-        source_write_tracker(&request),
-        &mut on_output,
-    )?;
-    let result = finish_turn(
-        &request,
-        &mut on_output,
-        timeout,
-        started,
-        child.into_inner(),
-        process_tree,
-        channels,
-        rpc_guard,
-        outcome,
-        managed,
-        source_role,
-        launch_resource_generation,
-    );
+    let binding = host::TurnBinding {
+        guard: rpc_guard, initial_id: initial_rpc_id, resuming: resuming_existing_session,
+        timeout, started, launch_started, stage: prewarm_stage,
+    };
+    let result = host.drive(&request, binding, &mut on_output);
     if let (Some(session_id), Err(error)) = (request.session_id, &result) {
         if resuming_existing_session && error.contains("failed to resume the existing session") {
             remove_stray_blank_sessions(request.session_dir, session_id, &existing_sessions);
@@ -1687,8 +1596,8 @@ fn process_output_channels(
     stderr: impl Read + Send + 'static,
     parked: Arc<AtomicBool>,
     keep_draining: bool,
-) -> mpsc::Receiver<(bool, String)> {
-    let (sender, receiver) = mpsc::channel();
+) -> host::Pipe {
+    let (sender, receiver) = host::pipe();
     let error_sender = sender.clone();
     let stdout_parked = Arc::clone(&parked);
     thread::spawn(move || {
@@ -1732,8 +1641,8 @@ fn process_output_channels_with_forwarder(
     stderr: prewarm::StderrForwarder,
     parked: Arc<AtomicBool>,
     keep_draining: bool,
-) -> mpsc::Receiver<(bool, String)> {
-    let (sender, receiver) = mpsc::channel();
+) -> host::Pipe {
+    let (sender, receiver) = host::pipe();
     stderr.attach_live(sender.clone(), Arc::clone(&parked));
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -1754,7 +1663,7 @@ fn process_output_channels_with_forwarder(
 }
 
 struct SessionChannels {
-    receiver: mpsc::Receiver<(bool, String)>,
+    receiver: host::Pipe,
     input_receiver: mpsc::Receiver<Result<(), std::io::Error>>,
     rpc_sender: Option<mpsc::Sender<String>>,
     rpc_pending: Option<PendingRpcReplies>,
@@ -1790,25 +1699,28 @@ fn source_write_tracker(request: &PiRequest<'_>) -> Option<source_write_gate::So
         .iter()
         .find(|(key, _)| *key == "PI_N_ACTIVE_RUN_ID")
         .map(|(_, value)| value.as_str());
-    Some(source_write_gate::SourceWriteTracker::new(repository, run_id))
+    // A source Planner can now overlap its own Run's publication. Treat it
+    // as an independent writer rather than excluding it as the publisher.
+    let writer = if request.role == PiRole::Planner { None } else { run_id };
+    Some(source_write_gate::SourceWriteTracker::new(repository, writer))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_turn(
     request: &PiRequest<'_>,
-    rpc_agent: bool,
-    report_context: bool,
-    resuming_existing_session: bool,
-    initial_rpc_id: &str,
-    timeout: Option<Duration>,
-    started: Instant,
-    process_tree: &process_control::ProcessTree,
-    child: &mut std::process::Child,
-    channels: &mut SessionChannels,
-    rpc_guard: &mut Option<NodeRpcGuard>,
-    mut source_write_tracker: Option<source_write_gate::SourceWriteTracker>,
+    host: &mut host::AgentHost,
+    binding: &mut host::TurnBinding,
     on_output: &mut impl FnMut(String),
 ) -> Result<TurnOutcome, String> {
+    let channels = &mut host.channels;
+    let process_tree = &host.tree;
+    let child = host.child.as_mut();
+    let rpc_guard = &mut binding.guard;
+    let rpc_agent = rpc_guard.is_some();
+    let report_context = rpc_agent && !cfg!(feature = "fixture");
+    let initial_rpc_id = binding.initial_id.as_str();
+    let resuming_existing_session = binding.resuming;
+    let (started, timeout) = (binding.started, binding.timeout);
+    let mut source_write_tracker = source_write_tracker(request);
     let mut input_error = None;
     let mut final_text = String::new();
     let mut agent_error = None;
@@ -1817,7 +1729,8 @@ fn run_turn(
     let mut raw_stdout_lines = Vec::<String>::new();
     let mut exited_at = None;
     let mut timed_out = false;
-    let mut agent_ended = None::<Instant>;
+    let mut turn = host::TurnState::default();
+    let mut first_delta = None;
     let mut first_output_ms = None;
     let mut file_evidence = (rpc_agent && is_source_native_agent(request))
         .then(|| file_evidence::EvidenceBridge::new(request.cwd.to_owned()));
@@ -1837,36 +1750,10 @@ fn run_turn(
         }
         output_buffer.flush_due(&mut *on_output)?;
         // Planners and nodes need a brief steer handoff window after settling.
-        let handoff = Duration::from_millis(500);
-        if rpc_agent && agent_ended.is_some_and(|t| t.elapsed() > handoff) {
-            // Allow the final Pi projection to arrive, but never let an
-            // unsupported or stalled stats request hold a settled process.
-            let stats_done = !context_stats.waiting()
-                || agent_ended.is_some_and(|t| t.elapsed() > handoff + Duration::from_secs(1));
-            if stats_done {
-                // Atomically check `rpc_pending` and unregister `NODE_RPC` under
-                // the `NODE_RPC` lock so no steer can be accepted after we decide
-                // to exit `run_turn`.
-                let mut rpc_map = NODE_RPC
-                    .get_or_init(Default::default)
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let pending_empty = channels.rpc_pending.as_ref().is_none_or(|p| {
-                    p.lock().is_ok_and(|mut p| {
-                        let now = Instant::now();
-                        p.retain(|_, entry| entry.expires_at.is_none_or(|deadline| now < deadline));
-                        p.is_empty()
-                    })
-                });
-                if pending_empty {
-                    if let Some(guard) = rpc_guard.take() {
-                        rpc_map.remove(&guard.0);
-                        guard.disarm();
-                    }
-                    drop(rpc_map);
-                    break;
-                }
-            }
+        if rpc_agent && turn.can_release(context_stats.waiting())
+            && host::release_if_idle(rpc_guard, channels)
+        {
+            break;
         }
         // Check even while output is arriving: a noisy child can also hang.
         if timeout.is_some_and(|limit| started.elapsed() >= limit) {
@@ -1903,12 +1790,9 @@ fn run_turn(
                     }
                     let trimmed = line.trim();
                     if !trimmed.is_empty() {
-                        if stderr_lines.len() >= 512 {
-                            stderr_lines.drain(..256);
-                        }
-                        stderr_lines.push(trimmed.to_string());
+                        remember_diagnostic(&mut stderr_lines, trimmed);
                     }
-                    stderr_tail = line.clone();
+                    stderr_tail = diagnostic_suffix(&line).into();
                     output_buffer.flush(&mut *on_output)?;
                     on_output(format!("[stderr] {line}\n"));
                     continue;
@@ -1918,10 +1802,7 @@ fn run_turn(
                 if event.is_none() {
                     let trimmed = line.trim();
                     if !trimmed.is_empty() {
-                        if raw_stdout_lines.len() >= 512 {
-                            raw_stdout_lines.drain(..256);
-                        }
-                        raw_stdout_lines.push(trimmed.to_string());
+                        remember_diagnostic(&mut raw_stdout_lines, trimmed);
                     }
                 }
                 if let Some(current) = event.as_ref() {
@@ -1943,8 +1824,11 @@ fn run_turn(
                         tracker.observe_event(event);
                     }
                     match event["type"].as_str().unwrap_or_default() {
-                        "agent_start" | "turn_start" if rpc_agent => agent_ended = None,
-                        "agent_settled" if rpc_agent => agent_ended = Some(Instant::now()),
+                        "agent_start" | "turn_start" if rpc_agent => turn = host::TurnState::Running,
+                        "agent_settled" if rpc_agent => turn.settle(),
+                        "message_update" if first_delta.is_none() && matches!(
+                            event["assistantMessageEvent"]["type"].as_str(), Some("text_delta" | "thinking_delta")
+                        ) => first_delta = Some(binding.launch_started.elapsed().as_millis()),
                         "extension_ui_request" | "extension_error" if rpc_agent => {
                             if let Some(sender) = &channels.rpc_sender {
                                 if let Ok(mut ui) = channels.rpc_ui.lock() {
@@ -1976,7 +1860,7 @@ fn run_turn(
                                         .unwrap_or("Pi rejected the initial prompt")
                                         .to_string(),
                                 );
-                                agent_ended = Some(Instant::now());
+                                turn.settle();
                             }
                             if let (Some(id), Some(pending)) =
                                 (event["id"].as_str(), &channels.rpc_pending)
@@ -1998,12 +1882,12 @@ fn run_turn(
                                                 || event["command"].is_null())
                                             && event["data"]["disposition"] != "handled"
                                         {
-                                            agent_ended = None;
-                                        } else if agent_ended.is_some() {
+                                            turn = host::TurnState::Running;
+                                        } else if turn.settled() {
                                             // Command-only extensions (notably /mcp) may emit
                                             // only a notification. Give the browser a fresh
                                             // handoff window to drain it before unregistering RPC.
-                                            agent_ended = Some(Instant::now());
+                                            turn.settle();
                                         }
                                         if let Some(tx) = reply.tx {
                                             let _ = tx.send(result);
@@ -2155,12 +2039,15 @@ fn run_turn(
     // Includes timeout/EOF paths without a final message: never lose the last
     // buffered thinking/text suffix, even if the child did not settle.
     output_buffer.flush(&mut *on_output)?;
+    if crate::runtime::trace_enabled() {
+        eprintln!("[Pi^n] [Turn] role={} first_model_delta_ms={first_delta:?} pipe_peak_bytes={}", request.role.name(), channels.receiver.peak_bytes());
+    }
     Ok(TurnOutcome {
         final_text,
         agent_error,
         input_error,
         timed_out,
-        settled: agent_ended.is_some(),
+        settled: turn.settled(),
         stderr_tail,
         stderr_lines,
         raw_stdout_lines,
@@ -2170,6 +2057,15 @@ fn run_turn(
 
 const PROCESS_FAILURE_TAIL_BYTES: usize = 8 * 1024;
 const PROCESS_FAILURE_TAIL_LINES: usize = 64;
+
+fn diagnostic_suffix(line: &str) -> &str {
+    &line[line.ceil_char_boundary(line.len().saturating_sub(PROCESS_FAILURE_TAIL_BYTES))..]
+}
+
+fn remember_diagnostic(lines: &mut Vec<String>, line: &str) {
+    if lines.len() >= 2 * PROCESS_FAILURE_TAIL_LINES { lines.drain(..PROCESS_FAILURE_TAIL_LINES); }
+    lines.push(diagnostic_suffix(line).to_owned());
+}
 
 /// Runtime/version trailers are not the failure cause. Keep a bounded context
 /// block instead of reporting just the final line of an uncaught exception.
@@ -2239,7 +2135,8 @@ fn finish_turn(
         && process_control::check_current_owner_stop().is_ok()
         && matches!(child.try_wait(), Ok(None))
     {
-        let stale_resources = resource_generation != current_resource_generation();
+        let stale_resources = resource_generation != current_resource_generation()
+            || host::requires_fresh_binding(request);
         if let Some(key) = serial_linger_key(request).filter(|key| {
             if stale_resources {
                 return true;
@@ -2293,6 +2190,10 @@ fn finish_turn(
     // Reclaim the node agent: close its input and wait (bounded) for it to exit
     // so an extension/MCP ignoring stdin EOF cannot hang `finish_turn` forever.
     let _ = source_role;
+    // No more events can be consumed. Unblock a saturated pipe reader before
+    // waiting for EOF, including a retained Planner service's inherited pipe.
+    channels.parked.store(true, Ordering::Release);
+    drop(channels.receiver);
     drop(channels.rpc_sender.take());
     let wait_deadline = Instant::now() + Duration::from_secs(5);
     let status = loop {
@@ -2422,35 +2323,11 @@ fn begin_resumed_turn(
         .rpc_sender
         .clone()
         .ok_or("Resumed session has no RPC input")?;
-    NODE_RPC
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|error| error.to_string())?
-        .insert(
-            id.clone(),
-            NodeRpc {
-                sender: sender.clone(),
-                pending,
-                instance: uuid::Uuid::new_v4().to_string(),
-                ui: host.channels.rpc_ui.clone(),
-                revision_run_id: None,
-                run_id: planner_run,
-            },
-        );
-    // Construct the guard immediately so a failed `sender.send()` cannot leak
-    // the `NODE_RPC` entry.
-    let rpc_guard = NodeRpcGuard(id);
     let initial_rpc_id = uuid::Uuid::new_v4().to_string();
-    let mut initial_val =
-        serde_json::json!({"id": initial_rpc_id, "type": "prompt", "message": request.task});
-    if let Some(images) = request.images {
-        if !images.is_empty() {
-            initial_val["images"] = crate::model::ImageAttachment::rpc_payload(images);
-        }
-    }
-    sender
-        .send(initial_val.to_string())
-        .map_err(|error| error.to_string())?;
+    let rpc_guard = host::start(request, id, NodeRpc {
+        sender, pending, instance: uuid::Uuid::new_v4().to_string(),
+        ui: host.channels.rpc_ui.clone(), revision_run_id: None, run_id: planner_run,
+    }, &initial_rpc_id)?;
     Ok((rpc_guard, initial_rpc_id))
 }
 
@@ -2504,44 +2381,16 @@ fn run_resumed(
         event["prewarmStage"] = "home".into();
     }
     on_output(format!("{event}\n"));
-    let started = Instant::now();
-    let mut rpc_guard = Some(rpc_guard);
-    let outcome = match run_turn(
-        request,
-        true,
-        true,
-        !from_home,
-        &initial_rpc_id,
-        timeout,
-        started,
-        &host.tree,
-        &mut host.child,
-        &mut host.channels,
-        &mut rpc_guard,
-        source_write_tracker(request),
-        &mut on_output,
-    ) {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            drop(rpc_guard);
-            host.retire();
-            return Err(error);
-        }
+    let binding = host::TurnBinding {
+        guard: Some(rpc_guard), initial_id: initial_rpc_id, resuming: !from_home,
+        timeout, started: Instant::now(), launch_started,
+        stage: if from_home { "home" } else { "resident" },
     };
-    finish_turn(
-        request,
-        &mut on_output,
-        timeout,
-        started,
-        host.child,
-        host.tree,
-        host.channels,
-        rpc_guard,
-        outcome,
-        false,
-        true,
-        host.resource_generation,
-    )
+    host::AgentHost {
+        child: ChildReaper::new(host.child, host.tree.clone()), tree: host.tree,
+        channels: host.channels, managed: false, source_role: true,
+        resource_generation: host.resource_generation,
+    }.drive(request, binding, &mut on_output)
 }
 
 /// A malformed verdict is a protocol error, not a node failure: the runtime
