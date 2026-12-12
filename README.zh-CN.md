@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme-home-zh.png" width="100%" alt="Pi^n 首页：侧栏显示 main 分支、置顶对话和 Hook 分组。输入框中是修复 OAuth 刷新竞态的任务，当前选中 Direct，也可切换到 Compile。">
+  <img src="assets/readme-home-zh.png" width="100%" alt="Pi^n 首页：侧栏显示 main 分支、置顶对话和 Ambient 分组。输入框中是修复 OAuth 刷新竞态的任务，当前选中 Direct，也可切换到 Compile。">
   <br><sub>支持 macOS、Windows 原生桌面端（以及 Linux 浏览器发布包）。默认在 <strong>Direct</strong> 模式下使用增强版单 Pi Agent，或一键切换 <strong>Compile</strong> 驱动并行执行图。</sub>
 </p>
 

@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme-home.png" width="100%" alt="Pi^n home with the main branch, pinned conversations and a Hook in the sidebar. The composer shows an OAuth task in Direct mode with Compile available.">
+  <img src="assets/readme-home.png" width="100%" alt="Pi^n home with the main branch, pinned conversations and the Ambient group in the sidebar. The composer shows an OAuth task in Direct mode with Compile available.">
   <br><sub>Native desktop workbench for macOS &amp; Windows (plus browser build for Linux). Start in <strong>Direct</strong> mode with one upgraded Pi agent, or switch to <strong>Compile</strong> to orchestrate parallel execution graphs.</sub>
 </p>
 

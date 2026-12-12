@@ -1599,6 +1599,7 @@ try {
     await page.locator('.landing-screen').waitFor();
     await page.locator('.landing-page-grid').waitFor();
     await page.locator('.landing-screen .ambient-hook-trigger').waitFor();
+    await page.getByRole('heading', { name: 'Ambient', exact: true }).waitFor();
     await page.locator('[data-run-id="demo-hook"]').waitFor();
     await page.locator('.landing-screen [data-testid="composer-model-selector"]').filter({ hasText: demoModel.name }).waitFor();
     await page.locator('.landing-screen textarea').fill(landingGoal);

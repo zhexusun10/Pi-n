@@ -205,7 +205,7 @@ Choose where the task should go, then click **Create Hook**:
 | **Script only** | A local program handles events without waking an agent. Creating the Hook still uses a Direct. |
 | **Custom** | Provide a same-project conversation ID or describe routing and model choices. |
 
-Except for explicit continuation, an existing Direct writes the Hook itself. Home and Compile always start a new Direct to write it. Keep the Pi^n backend running for listeners and event delivery. To change a rule, return to the authoring conversation under **Hook** in the sidebar.
+Except for explicit continuation, an existing Direct writes the Hook itself. Home and Compile always start a new Direct to write it. Keep the Pi^n backend running for listeners and event delivery. To change a rule, return to the authoring conversation under **Ambient** in the sidebar.
 
 The **Ambient Hook artifacts** card at the bottom of the authoring conversation lists `hook.json` and the files created under `scripts/`. Copy the directory or an individual file’s full path. The list updates automatically while Pi works and once more when the turn ends. A file appearing here does not by itself confirm activation.
 

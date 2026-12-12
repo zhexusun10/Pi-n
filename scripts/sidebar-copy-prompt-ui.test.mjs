@@ -2222,11 +2222,11 @@ test("ambienthook runs appear below pinned conversations exactly once", async ()
     return false;
   });
   try {
-    await page.getByRole("heading", { name: "Hook", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Ambient", exact: true }).waitFor();
     await page.locator('.run-item[data-run-id="a"]').click({ button: "right" });
     await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).click();
     await page.getByRole("heading", { name: "Pinned", exact: true }).waitFor();
-    assert.deepEqual((await page.locator(".run-group-heading").allTextContents()).slice(0, 2), ["Pinned", "Hook"]);
+    assert.deepEqual((await page.locator(".run-group-heading").allTextContents()).slice(0, 2), ["Pinned", "Ambient"]);
     assert.deepEqual(await page.locator(".runs-list .run-item").evaluateAll(items => items.map(item => item.dataset.runId)), ["a", "new-hook", "b"]);
   } finally { await context.close(); }
 });
@@ -2343,7 +2343,7 @@ test("ambienthook toolbar starts Direct in one click and lists only generated ar
     await expect(card.getByRole("button", { name: "Refresh" })).toHaveCount(0);
     await button("Copy path: scripts/tools/collect stats.py").click();
     assert.deepEqual(await page.evaluate(() => window.copiedTexts), [files[1]]);
-    await expect(page.getByRole("heading", { name: "Hook", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ambient", exact: true })).toBeVisible();
     const writer = page.locator('.run-item[data-run-id="author"]');
     await expect(writer).toHaveCount(1);
     await expect(writer).not.toContainText("hook.json");
@@ -2401,9 +2401,9 @@ test("ambienthook Chinese Direct keeps its message draft and restores Windows ar
     assert.ok(existing.events[0].instruction.startsWith(`Ambient Hook · ${description}\n目标对话：新建 Direct`));
     assert.ok(!calls.some(c => c.command === "plan_goal_stream"));
     await expect(input).toHaveValue("保留消息");
-    await expect(page.getByRole("heading", { name: "Hook", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ambient", exact: true })).toBeVisible();
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Hook", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ambient", exact: true })).toBeVisible();
     await openWriter();
     const card = page.getByRole("region", { name: "Ambient Hook 产物" });
     await expect(card).toContainText(directory);

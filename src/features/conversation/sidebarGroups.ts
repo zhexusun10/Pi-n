@@ -17,13 +17,13 @@ export function groupSidebarRuns({ runs, archivedRunIds, showArchivedRuns, hookR
   pinnedRuns, runCardKeys, runUpdatedAt, today }: GroupOptions) {
   const yesterday = new Date(today);
   yesterday.setDate(yesterday.getDate() - 1);
-  const buckets: Record<string, string[]> = { '置顶': [], Hook: [], '今天': [], '昨天': [], '更早': [] };
+  const buckets: Record<string, string[]> = { '置顶': [], Ambient: [], '今天': [], '昨天': [], '更早': [] };
   for (const id of runs) {
     if (Boolean(archivedRunIds?.has(id)) !== showArchivedRuns) continue;
     const key = runCardKeys[id] ?? id;
     const updated = runUpdatedAt[id] ?? (key.startsWith('pending-') ? Number(key.slice(8)) : 0);
     const label = !showArchivedRuns && pinnedRuns[id] ? '置顶'
-      : !showArchivedRuns && hookRuns?.has(id) ? 'Hook'
+      : !showArchivedRuns && hookRuns?.has(id) ? 'Ambient'
       : updated >= today ? '今天' : updated >= yesterday.getTime() ? '昨天' : '更早';
     buckets[label].push(id);
   }
