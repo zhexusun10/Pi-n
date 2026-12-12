@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- Restored the full Ambient Hook introduction and examples in both READMEs after the Direct and Compile comparison.
-
 ## [2.4.0] - 2026-12-12
 
 ### Fixed
@@ -122,7 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The Ambient Hook dialog now shows how to respond to a review request by posting feedback directly on the pull request using GitHub CLI.
-- Both READMEs introduce the workbench first. After the Direct and Compile comparison, a shorter Ambient Hook example uses `oasdiff` locally and starts Compile only for breaking OpenAPI changes. The refreshed screenshots show the new sidebar, optional `pi-n-fast` extension and GPT-6.3 Astra. The token comparison keeps the recorded GPT-6 Luna session.
+- Both READMEs introduce the workbench first, followed by the full Ambient Hook guide and examples after the Direct and Compile comparison. The example in the dialog screenshot uses `oasdiff` locally and starts Compile only for breaking OpenAPI changes. The refreshed screenshots show the new sidebar, optional `pi-n-fast` extension and GPT-6.3 Astra. The token comparison keeps the recorded GPT-6 Luna session.
 - The **Supported providers** list now uses the same light gray background as other settings, and its header no longer changes color on hover.
 - Moved **Interface language** into **Desktop settings** and removed the separate **Language** sidebar entry.
 - Renamed **Storage and reset** to **Storage** in Settings to match the sidebar.
