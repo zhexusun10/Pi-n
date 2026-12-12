@@ -20,14 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: recursive
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22.19.0'
-          cache: npm
-      - run: |
-          npm ci --ignore-scripts
-          node scripts/patch-picomatch.mjs
+          submodules: ${{ matrix.scope == 'pi' && 'recursive' || 'false' }}
+      - uses: ./.github/actions/install-node-deps
       - name: Install the locked Pi baseline and reviewed dependency profile
         id: pi-setup
         if: matrix.scope == 'pi'
@@ -55,29 +49,35 @@ jobs:
           if-no-files-found: warn
 
   rust-audit:
-    name: Rust locked-dependency audit / ${{ matrix.scope }}
+    name: Rust locked-dependency audit
     runs-on: ubuntu-22.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - scope: backend
-            lockfile: backend/Cargo.lock
-          - scope: desktop
-            lockfile: src-tauri/Cargo.lock
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Install a pinned audit client
+        id: install
         run: cargo install cargo-audit --version 0.22.0 --locked
-      - name: Audit the locked dependencies against current RustSec advisories
-        shell: bash
-        run: cargo audit --file ${{ matrix.lockfile }} --json | tee rust-audit.json
-      - name: Retain Rust audit evidence
+      - name: Audit backend dependencies
+        run: cargo audit --file backend/Cargo.lock --json | tee backend/rust-audit.json
+      # Share the client build but still collect both results if one audit fails.
+      - name: Audit desktop dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo audit --file src-tauri/Cargo.lock --json | tee src-tauri/rust-audit.json
+      - name: Retain backend audit evidence
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: rust-audit-${{ matrix.scope }}
-          path: rust-audit.json
+          name: rust-audit-backend
+          path: backend/rust-audit.json
+          if-no-files-found: warn
+      - name: Retain desktop audit evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: rust-audit-desktop
+          path: src-tauri/rust-audit.json
           if-no-files-found: warn

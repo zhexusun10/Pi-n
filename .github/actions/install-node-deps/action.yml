@@ -1,0 +1,17 @@
+name: Install Node dependencies
+description: Set up Node, restore the npm cache for both installs and patch the root dependencies.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v5
+      with:
+        node-version: '22.19.0'
+        cache: npm
+        # pi:setup installs a second locked dependency tree later in the job.
+        cache-dependency-path: |
+          package-lock.json
+          engine/pi-dependencies/package-lock.json
+    - run: npm ci --ignore-scripts --prefer-offline
+      shell: bash
+    - run: node scripts/patch-picomatch.mjs
+      shell: bash

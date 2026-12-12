@@ -12,25 +12,19 @@ on:
 permissions:
   contents: read
 
-# A push that supersedes another push (or a PR update) would otherwise keep a
-# whole three-OS matrix queued behind code nobody is waiting for. Keep only the
-# newest run per ref; scheduled runs are never cancelled, they are the weekly
-# drift check.
+# Keep weekly probes and manual runs separate from the main push that
+# release.yml checks before publishing. New pushes still supersede old pushes.
 concurrency:
-  group: planner-source-${{ github.ref }}
+  group: planner-source-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   planner-source:
     name: Planner source / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # Linux runs the host-neutral fixture and frontend suites on every event.
-    # macOS adds the full fixture suite on PRs/scheduled/manual runs plus its
-    # native filesystem and browser acceptance; Windows uses focused native
-    # coverage instead of duplicating the host-neutral fixture suite. Pushes
-    # avoid repeating expensive cross-platform suites on every OS. Platform
-    # suites (native launchers, Seatbelt, Windows acceptance) remain on their
-    # own hosts. Rust builds dominate the rest, so each OS reuses one target cache.
+    # Linux covers frontend and fixture tests on every event. On Windows and
+    # macOS the jobs below already build the fixture test binary, so they run
+    # the corresponding Rust checks in parallel with production acceptance.
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -40,10 +34,6 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22.19.0'
-          cache: npm
       - uses: dtolnay/rust-toolchain@stable
       # Compiling the backend cold is the slowest part of every suite below.
       # The cache key follows Cargo.lock and the active toolchain, so a
@@ -73,10 +63,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           /usr/bin/sandbox-exec -p '(version 1)(allow default)' /bin/sh -c ': <>/dev/null'
-      - name: Install Pi^n and pinned Pi
-        run: |
-          npm ci --ignore-scripts
-          node scripts/patch-picomatch.mjs
+      - uses: ./.github/actions/install-node-deps
       - run: npm run pi:setup
       - name: Verify development scripts and test inventory
         if: runner.os == 'Linux'
@@ -87,9 +74,6 @@ jobs:
       - name: Type-check the frontend
         if: runner.os == 'Linux'
         run: npm run check
-      - name: Verify Rust-to-TypeScript API wire contract alignment
-        if: runner.os == 'Linux'
-        run: npm run api:check
       - name: Verify frontend state, i18n and transcript contracts
         if: runner.os == 'Linux'
         run: npm run test:frontend
@@ -97,8 +81,20 @@ jobs:
       # compiling Rust and running the full native environment acceptance.
       - name: Verify native launch bindings
         run: node --test scripts/environment-launch.test.mjs
+      - name: Verify the same unmodified Planner Bash on every host
+        run: npm run test:planner-bash
+      - name: Verify production native launchers and filesystem boundaries
+        timeout-minutes: 6
+        run: npm run test:native:scripts
+      - name: Verify Tauri v2 desktop shell and packaging contracts
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        timeout-minutes: 8
+        run: npm run test:desktop
+      - name: Verify Rust-to-TypeScript API wire contract alignment
+        if: runner.os == 'Linux'
+        run: npm run api:check
       - name: Verify snapshot inheritance, failed revisions and event replay
-        if: runner.os == 'Linux' || (runner.os == 'macOS' && github.event_name != 'push')
+        if: runner.os == 'Linux'
         run: npm run test:backend
       - name: Verify production HTTP paths and safe workspace cleanup
         run: npm run test:hardening
@@ -106,22 +102,10 @@ jobs:
       - name: Verify private Graph path mapping through Planner switching and recovery
         timeout-minutes: 6
         run: node --test scripts/graph-workspace-acceptance.test.mjs
-      - name: Verify the same unmodified Planner Bash on every host
-        run: npm run test:planner-bash
-      # `test:backend` already runs native::tests and native_runtime_storage::tests
-      # with fixture features; only linux_sandbox::tests is non-fixture-only.
-      - name: Verify production native launchers and filesystem boundaries
-        if: runner.os != 'Windows'
-        timeout-minutes: 6
-        run: npm run test:native:scripts
       - name: Verify Linux sandbox boundary unit tests
         if: runner.os == 'Linux'
         timeout-minutes: 4
         run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --lib linux_sandbox::tests
-      - name: Verify Windows native launcher scripts
-        if: runner.os == 'Windows'
-        timeout-minutes: 6
-        run: npm run test:native:scripts
       - name: Verify prewarm and shared native runtime acceptance
         timeout-minutes: 15
         run: npm run test:prewarm
@@ -160,37 +144,6 @@ jobs:
             ${{ runner.temp }}/dependency-sealing.json
           if-no-files-found: warn
           retention-days: 7
-      # Linux and non-push macOS cover root-qualified recovery through their
-      # fixture/environment suites. Keep expensive sequential Windows-native
-      # recovery cases on pushes; PRs retain focused ACL/path and native checks.
-      - name: Verify Windows root-qualified environment capture and recovery
-        if: runner.os == 'Windows' && github.event_name == 'push'
-        # The real-interpreter cases can exceed four minutes on hosted NTFS;
-        # retain the full sequential coverage with room for native tool I/O.
-        timeout-minutes: 10
-        run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib rooted_ -- --test-threads=1
-      # Linux and non-push macOS cover protocol, legacy and runtime-input cases
-      # in the full fixture suite. Windows adds focused runtime checks on pushes.
-      - name: Verify native runtime recovery evidence on Windows
-        if: runner.os == 'Windows' && github.event_name == 'push'
-        timeout-minutes: 3
-        run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib runtime_evidence -- --test-threads=1
-      - name: Verify native runtime codeRef byte preflight on Windows
-        if: runner.os == 'Windows' && github.event_name == 'push'
-        timeout-minutes: 3
-        run: |
-          node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib runtime_project_code_proof -- --test-threads=1
-          node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib streaming_git_blob -- --test-threads=1
-      # Linux and non-push macOS cover these in the full fixture suite; Windows
-      # runs this trusted-bootstrap case on pushes with native recovery coverage.
-      - name: Verify trusted Node bootstrap isolation on Windows
-        if: runner.os == 'Windows' && github.event_name == 'push'
-        timeout-minutes: 4
-        run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib trusted_node_probe_never_loads -- --test-threads=1
-      # These suites cover native environment, Graph-chain and publication
-      # behavior on Linux (and on macOS outside pushes). Windows keeps its
-      # platform-native acceptance rather than adding local-model runs to the
-      # 45-minute job.
       # `test:backend` and `environment-launch.test.mjs` already cover the Rust
       # and launch-binding units, so CI invokes `test:environment:acceptance`.
       - name: Verify managed E/L with real native Python, editable package and lifecycle
@@ -205,32 +158,21 @@ jobs:
         if: runner.os == 'Linux' || (runner.os == 'macOS' && github.event_name != 'push')
         timeout-minutes: 10
         run: npm run test:merger
-      # Linux runs the full host-neutral fixture suite; macOS also runs it on
-      # PR/scheduled/manual events. Windows keeps focused ACL/path checks and
-      # native acceptance instead of repeating that full suite.
-      # PR/scheduled Windows runs do not repeat the focused recovery cases that
-      # pushes run alongside the native acceptance tests.
-      - name: Verify Windows native ACLs, path identity and snapshot integrity
-        if: runner.os == 'Windows'
-        timeout-minutes: 8
-        run: npm run test:filesystem
       - name: Verify Windows native Planner and production Graph acceptance (local model responses)
         if: runner.os == 'Windows'
         timeout-minutes: 8
         run: npm run test:windows-native
-      - name: Verify Tauri v2 desktop shell and packaging contracts
-        if: runner.os == 'macOS' || runner.os == 'Windows'
-        timeout-minutes: 8
-        run: npm run test:desktop
 
   windows-terminal:
     name: Windows PTY lifecycle
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 30
+    env:
+      PI_N_ENV_TEST_PARENT: 'C:\g-env-tests'
     steps:
+      # These filters use the fixture agent and the checked-in launch binding.
+      # No Pi submodule or installed npm packages are needed.
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
       - uses: actions/setup-node@v5
         with:
           node-version: '22.19.0'
@@ -240,13 +182,43 @@ jobs:
           workspaces: backend
           save-if: ${{ github.event_name != 'pull_request' }}
       - name: Verify real ConPTY startup, input, resize, output drain and shutdown
+        timeout-minutes: 12
         run: >-
-          node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib terminal::tests:: -- --test-threads=1
+          node scripts/cargo.mjs test --manifest-path crates/host/Cargo.toml --lib terminal::tests:: -- --test-threads=1
+      - name: Verify Windows native ACLs, path identity and snapshot integrity
+        timeout-minutes: 8
+        run: npm run test:filesystem
+      # All filters reuse the ConPTY test binary. Real-interpreter recovery
+      # stays serial on NTFS and only runs on pushes to main.
+      - uses: actions/setup-python@v6
+        if: github.event_name == 'push'
+        with:
+          python-version: '3.12'
+      - name: Verify Windows root-qualified environment capture and recovery
+        if: github.event_name == 'push'
+        timeout-minutes: 10
+        run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib rooted_ -- --test-threads=1
+      - name: Verify native runtime recovery evidence on Windows
+        if: github.event_name == 'push'
+        timeout-minutes: 3
+        run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib runtime_evidence -- --test-threads=1
+      - name: Verify native runtime codeRef byte preflight on Windows
+        if: github.event_name == 'push'
+        timeout-minutes: 3
+        run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib runtime_project_code_proof -- --test-threads=1
+      - name: Verify streaming Git blobs on Windows
+        if: github.event_name == 'push'
+        timeout-minutes: 3
+        run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib streaming_git_blob -- --test-threads=1
+      - name: Verify trusted Node bootstrap isolation on Windows
+        if: github.event_name == 'push'
+        timeout-minutes: 4
+        run: node scripts/cargo.mjs test --manifest-path backend/Cargo.toml --no-default-features --features fixture --lib trusted_node_probe_never_loads -- --test-threads=1
 
   macos-filesystem:
     name: macOS filesystem / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -258,26 +230,17 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22.19.0'
-          cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend
           save-if: ${{ github.event_name != 'pull_request' }}
-      - run: |
-          npm ci --ignore-scripts
-          node scripts/patch-picomatch.mjs
+      - uses: ./.github/actions/install-node-deps
       - name: Verify native ACLs, aliases, POSIX links and snapshot integrity on the host volume
         timeout-minutes: 12
         run: npm run test:filesystem
-      # APFS case behavior is volume-specific, not architecture-specific. Both
-      # architectures retain host-volume coverage; run the costly sparse-image
-      # variant once on Apple Silicon.
+      # Exercise both volume behaviors on the same host and test binary.
       - name: Verify the same regressions on case-sensitive APFS
-        if: matrix.os == 'macos-15-intel'
         timeout-minutes: 8
         run: |
           set -euo pipefail
@@ -342,29 +305,31 @@ jobs:
           fi
           rm "$volume/tmp/CaseProbe"
           TMPDIR="$volume/tmp" npm run test:filesystem
-      # Native FFI/filesystem behavior runs on both architectures; the browser
-      # drives the same real UI/backend/Pi path once, without model credentials.
-      - name: Install pinned Pi for macOS browser acceptance
-        if: matrix.os == 'macos-15-intel'
-        run: npm run pi:setup
+      - run: npm run pi:setup
       - name: Install Playwright Chromium
-        if: matrix.os == 'macos-15-intel'
         run: node node_modules/@playwright/test/cli.js install chromium
       - name: Verify Graph task and Merger conversation identity
-        if: matrix.os == 'macos-15-intel'
         run: node --test --test-name-pattern="literal task IDs and colliding Merger cards|prototype-like and Unicode task IDs|Merger history stays separate" scripts/graph-planning-fit.test.mjs
       - name: Verify macOS browser Graph publication and persistent Serial follow-up
-        if: matrix.os == 'macos-15-intel'
         timeout-minutes: 10
         run: npm run test:macos-browser 2>&1 | tee "$RUNNER_TEMP/macos-browser.log"
       - name: Retain macOS browser failure diagnostics
-        if: failure() && matrix.os == 'macos-15-intel'
+        if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: macos-browser-${{ matrix.os }}
           path: ${{ runner.temp }}/macos-browser.log
           if-no-files-found: ignore
           retention-days: 7
+      # Reuse the fixture library built for both filesystem passes. Keep the
+      # browser checks ahead of the long suite so failures surface early.
+      - uses: actions/setup-python@v6
+        if: github.event_name != 'push'
+        with:
+          python-version: '3.12'
+      - name: Verify snapshot inheritance, failed revisions and event replay
+        if: github.event_name != 'push'
+        run: npm run test:backend
 
   windows-upgrade-cleanup:
     name: Windows upgrade cleanup

@@ -451,10 +451,16 @@ test('release workflow wires preflight signing checks, Windows Authenticode sign
   const workflow = readFileSync(join(root, '.github', 'workflows', 'release.yml'), 'utf8');
 
   // Preflight check runs before Pi setup / compilation so key mismatches fail fast.
-  const preflightIdx = workflow.indexOf('node scripts/desktop-signing.mjs check');
-  const piSetupIdx = workflow.indexOf('run: npm run pi:setup', workflow.indexOf('build-desktop:'));
+  const build = workflow.slice(workflow.indexOf('  build-release:'), workflow.indexOf('  create-release:'));
+  const preflightIdx = build.indexOf('node scripts/desktop-signing.mjs check');
+  const piSetupIdx = build.indexOf('run: npm run pi:setup');
   assert.ok(preflightIdx > 0, 'release workflow must run desktop-signing.mjs check');
-  assert.ok(piSetupIdx > preflightIdx, 'signing preflight must run before pi:setup in build-desktop');
+  assert.ok(piSetupIdx > preflightIdx, 'signing preflight must run before pi:setup');
+  const smokeIdx = build.indexOf('node scripts/smoke-release.mjs');
+  assert.ok(smokeIdx > piSetupIdx);
+  for (const marker of ['id: macos-signing', 'id: windows-signing']) {
+    assert.ok(build.indexOf(marker) > smokeIdx, 'import signing credentials only after archive verification');
+  }
 
   // Post-generation manifest verification gate in create-release.
   assert.match(workflow, /node scripts\/desktop-signing\.mjs verify-manifest/);

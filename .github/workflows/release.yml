@@ -9,39 +9,77 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    name: Check release tag and versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag_oid: ${{ steps.tag.outputs.oid }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.19.0'
+      - name: Check version and capture the tag object before starting native builds
+        id: tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { assertTagMatchesVersion, assertVersionsSynced } from './scripts/desktop-build.mjs';
+          import { normalizeVersion } from './scripts/desktop-updater-manifest.mjs';
+          assertTagMatchesVersion(process.env.RELEASE_TAG, assertVersionsSynced());
+          normalizeVersion(process.env.RELEASE_TAG);
+          NODE
+          git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG:refs/release-intent/current"
+          [[ "$(git rev-parse 'refs/release-intent/current^{commit}')" == "$(git rev-parse HEAD)" ]] || { echo 'Release tag moved before the build'; exit 1; }
+          echo "oid=$(git rev-parse refs/release-intent/current)" >> "$GITHUB_OUTPUT"
+          if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; then
+            echo 'Refusing to modify a published release'
+            exit 1
+          fi
+
   build-release:
-    name: Build and smoke-test release archive (${{ matrix.platform }}-${{ matrix.arch }})
+    name: Build and verify ${{ matrix.target }}
+    needs: preflight
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
+    # Reuse the frontend, backend and common Cargo dependencies within each
+    # target. Keep the archive smoke test ahead of importing signing material.
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
             platform: linux
+            target: linux-x64
             arch: x64
             artifact: pi-n-linux-x64.tar.gz
-          - os: macos-15-intel
+          - os: macos-26-intel
             platform: macos
+            target: macos-arm64
+            rust_target: aarch64-apple-darwin
             arch: arm64
             artifact: pi-n-macos-arm64.tar.gz
-            rust_target: aarch64-apple-darwin
-          - os: macos-15-intel
+          - os: macos-26-intel
             platform: macos
+            target: macos-x64
             arch: x64
             artifact: pi-n-macos-x64.tar.gz
           - os: windows-latest
             platform: windows
+            target: windows-x64
             arch: x64
             artifact: pi-n-windows-x64.zip
     steps:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22.19.0'
-          cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ matrix.platform == 'windows' && 'stable-x86_64-pc-windows-msvc' || 'stable' }}
@@ -51,69 +89,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y bubblewrap build-essential git
-      - name: Install Node dependencies
-        run: |
-          npm ci --ignore-scripts
-          node scripts/patch-picomatch.mjs
-      - name: Verify release launcher and manifest contracts
+      - uses: ./.github/actions/install-node-deps
+      - name: Verify release launcher, signing and updater manifest contracts
         run: npm run test:release
-      - name: Install and build Pi
-        run: npm run pi:setup
-      - name: Build frontend
-        run: npm run build
-      - name: Build release binary
-        run: cargo build --release --manifest-path backend/Cargo.toml --bin pi-n ${{ matrix.rust_target && format('--target {0}', matrix.rust_target) || '' }}
-      - name: Create relocatable distribution
-        run: node scripts/package-release.mjs ${{ matrix.platform }} ${{ matrix.arch }} ${{ matrix.artifact }} ${{ matrix.rust_target && format('--target {0}', matrix.rust_target) || '' }}
-      - name: Smoke-test extracted archive outside the checkout
-        run: node scripts/smoke-release.mjs ${{ matrix.artifact }} ${{ matrix.platform }} ${{ matrix.arch }}
-      - name: Generate checksum
-        run: node --input-type=module -e "import {createHash} from 'node:crypto'; import {readFileSync,writeFileSync} from 'node:fs'; const file='${{ matrix.artifact }}'; writeFileSync(file+'.sha256', createHash('sha256').update(readFileSync(file)).digest('hex')+'  '+file+'\n');"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: ${{ matrix.platform }}-${{ matrix.arch }}
-          path: |
-            ${{ matrix.artifact }}
-            ${{ matrix.artifact }}.sha256
-          if-no-files-found: error
-
-  build-desktop:
-    name: Build desktop installer (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-26-intel
-            platform: macos
-            target: macos-arm64
-            rust_target: aarch64-apple-darwin
-          - os: macos-26-intel
-            platform: macos
-            target: macos-x64
-          - os: windows-latest
-            platform: windows
-            target: windows-x64
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          submodules: recursive
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22.19.0'
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ matrix.platform == 'windows' && 'stable-x86_64-pc-windows-msvc' || 'stable' }}
-          targets: ${{ matrix.rust_target }}
-      - name: Install Node dependencies
-        run: |
-          npm ci --ignore-scripts
-          node scripts/patch-picomatch.mjs
-      - name: Verify desktop packaging, signing, and updater manifest contracts
-        run: node --test scripts/desktop-packaging.test.mjs scripts/desktop-updater-manifest.test.mjs scripts/desktop-signing.test.mjs
       - name: Preflight desktop signing configuration
+        if: matrix.platform != 'linux'
         shell: bash
         env:
           DESKTOP_TARGET: ${{ matrix.target }}
@@ -139,10 +119,21 @@ jobs:
           node scripts/desktop-signing.mjs check \
             --target "$DESKTOP_TARGET" \
             --tauri-conf src-tauri/tauri.conf.json
-      - name: Install Pi runtime dependencies
-        run: npm run pi:setup -- --no-build
-      - name: Verify Pi baseline contracts
-        run: node --test scripts/pi-baseline.test.mjs
+      - name: Install and build Pi
+        run: npm run pi:setup
+      - name: Verify desktop packaging and Pi baseline with the installed runtime
+        if: matrix.platform != 'linux'
+        run: node --test scripts/desktop-packaging.test.mjs scripts/pi-baseline.test.mjs
+      - name: Build frontend
+        run: npm run build
+      - name: Build release binary
+        run: node scripts/cargo.mjs build --release --locked --manifest-path backend/Cargo.toml --bin pi-n ${{ matrix.rust_target && format('--target {0}', matrix.rust_target) || '' }}
+      - name: Create relocatable distribution
+        run: node scripts/package-release.mjs ${{ matrix.platform }} ${{ matrix.arch }} ${{ matrix.artifact }} ${{ matrix.rust_target && format('--target {0}', matrix.rust_target) || '' }}
+      - name: Smoke-test extracted archive outside the checkout
+        run: node scripts/smoke-release.mjs ${{ matrix.artifact }} ${{ matrix.platform }} ${{ matrix.arch }}
+      - name: Generate archive checksum
+        run: node --input-type=module -e "import {writeSha256File} from './scripts/desktop-build.mjs'; writeSha256File(process.argv[1]);" ${{ matrix.artifact }}
       - name: Configure optional macOS signing and notarization credentials
         id: macos-signing
         if: matrix.platform == 'macos'
@@ -250,6 +241,7 @@ jobs:
         shell: bash
         run: sudo mdutil -a -i off || true
       - name: Stage runtime and build Tauri desktop installer
+        if: matrix.platform != 'linux'
         shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -270,6 +262,7 @@ jobs:
           node scripts/desktop-build.mjs \
             --target "$DESKTOP_TARGET" \
             --verify-tag "$RELEASE_TAG" \
+            --skip-build \
             --output-dir desktop-dist
       - name: Clean up temporary macOS signing material
         if: always() && matrix.platform == 'macos'
@@ -293,17 +286,35 @@ jobs:
               Remove-Item -Force $certPath -ErrorAction SilentlyContinue
             }
           }
+      # The archives and installers are already compressed.
       - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            ${{ matrix.artifact }}
+            ${{ matrix.artifact }}.sha256
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: matrix.platform != 'linux'
         with:
           name: desktop-${{ matrix.target }}
           path: desktop-dist/*
+          compression-level: 0
           if-no-files-found: error
 
   create-release:
     name: Create GitHub Release draft
     needs:
+      - preflight
       - build-release
-      - build-desktop
+    # Serialize writers for a tag without interrupting an asset upload.
+    concurrency:
+      group: release-draft-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG_OID: ${{ needs.preflight.outputs.tag_oid }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -318,10 +329,18 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+      - name: Verify the downloads linked from the release notes
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          for asset in pi-n-linux-x64.tar.gz pi-n-macos-{arm64,x64}.tar.gz pi-n-windows-x64.zip \
+                       "Pi-n_${version}_"{aarch64.dmg,x64.dmg,x64-setup.exe}; do
+            test -s "$asset" && test -s "$asset.sha256" || { echo "Missing release asset or checksum: $asset"; exit 1; }
+          done
+          sha256sum --check --strict *.sha256
       - name: Prepare release notes
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           VERSION="${RELEASE_TAG#v}"
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
@@ -354,8 +373,6 @@ jobs:
           EOF
       - name: Generate and verify Tauri updater manifest (latest.json) when signed artifacts exist
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
           PI_N_UPDATER_PUBKEY: ${{ vars.PI_N_UPDATER_PUBKEY }}
         run: |
           set -euo pipefail
@@ -384,10 +401,16 @@ jobs:
             --finalize-assets \
             --assets-dir release-assets
       - name: Create or refresh unpublished release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
+          # Compare the tag object too. Retagging the same commit can change
+          # the annotated tag's publication intent.
+          tag_ref=refs/release-intent/current
+          git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG:$tag_ref"
+          [[ "$(git rev-parse "$tag_ref")" == "$RELEASE_TAG_OID" && "$(git rev-parse "$tag_ref^{commit}")" == "$(git rev-parse HEAD)" ]] || { echo 'Release tag moved during the build'; exit 1; }
           prerelease=()
           case "$RELEASE_TAG" in *alpha*|*beta*|*rc*) prerelease=(--prerelease);; esac
           if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > is-draft.txt 2>/dev/null; then
@@ -406,14 +429,10 @@ jobs:
       - name: Publish if the stable tag explicitly opts in
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
-          # Checkout can peel the tag to the triggering commit; fetch the actual tag object.
           tag_ref=refs/release-intent/current
-          git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG:$tag_ref"
-          [[ "$(git rev-parse "$tag_ref^{commit}")" == "$(git rev-parse HEAD)" ]] || { echo 'Release tag moved during the build'; exit 1; }
           [[ "$(git cat-file -t "$tag_ref")" == tag ]] || exit 0
           [[ "$(git for-each-ref --format='%(contents:subject)' "$tag_ref")" == 'Publish-Release: true' ]] || exit 0
           test -s release-assets/latest.json || { echo 'Refusing to publish without a verified desktop updater manifest'; exit 1; }
@@ -425,7 +444,11 @@ jobs:
           for attempt in {1..30}; do
             result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$planner_run" --jq '.conclusion // empty')
             case "$result" in
-              success) gh release edit "$RELEASE_TAG" --draft=false --latest; exit 0 ;;
+              success)
+                remote_oid=$(git ls-remote --refs --exit-code origin "refs/tags/$RELEASE_TAG" | cut -f1)
+                [[ "$remote_oid" == "$RELEASE_TAG_OID" ]] || { echo 'Release tag moved while waiting for CI'; exit 1; }
+                gh release edit "$RELEASE_TAG" --draft=false --latest
+                exit 0 ;;
               '') sleep 10 ;;
               *) echo "Planner Source Contract run $planner_run concluded $result; keeping the release as a draft"; exit 1 ;;
             esac

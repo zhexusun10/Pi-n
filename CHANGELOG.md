@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Release builds now share the frontend and backend between CLI archives and desktop installers for each target. The workflow checks the tag before building and verifies all seven downloads and their checksums before updating the draft.
+
 - CI now runs Windows recovery and macOS backend tests alongside native acceptance checks, reports desktop packaging failures earlier, and shares one Rust audit tool build across both lockfiles.
 
 - Browser and desktop requests now use the same command definitions for retries, timeouts and conversation refreshes. Localized errors no longer change HTTP error codes or trigger a second Planner submission. Image requests and planning streams also report structured failures.

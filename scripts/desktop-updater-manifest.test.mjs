@@ -722,8 +722,13 @@ test('release workflow enforces least-privilege permissions, desktop + archive b
     }
   }
 
-  // Aggregated release job waits on both archive and desktop builds, generates latest.json with pubkey/completeness guardrails, and preserves published-release protection
-  assert.match(workflow, /needs:\s*\n\s*-\s*build-release\s*\n\s*-\s*build-desktop/);
+  // The single target matrix produces both archive and desktop artifacts.
+  assert.match(workflow, /build-release:\s*\n\s*name:.*\r?\n\s*needs: preflight/);
+  assert.match(workflow, /create-release:\s*\n\s*name:.*\r?\n\s*needs:\s*\n\s*- preflight\s*\n\s*- build-release/);
+  assert.match(workflow, /assertTagMatchesVersion\(process\.env\.RELEASE_TAG, assertVersionsSynced\(\)\)/);
+  assert.match(workflow, /build --release --locked --manifest-path backend\/Cargo.toml/);
+  assert.match(workflow, /node scripts\/desktop-build\.mjs[^\n]*(?:\r?\n\s+--[^\n]+)*\r?\n\s+--skip-build\b/);
+  assert.match(workflow, /sha256sum --check --strict \*\.sha256/);
   assert.match(workflow, /node scripts\/desktop-updater-manifest\.mjs/);
   assert.match(workflow, /--tauri-conf src-tauri\/tauri\.conf\.json/);
   assert.match(workflow, /--require-pubkey/);
@@ -733,6 +738,9 @@ test('release workflow enforces least-privilege permissions, desktop + archive b
   assert.match(workflow, /Refusing to modify a published release/);
   assert.match(workflow, /gh release create "\$RELEASE_TAG" --verify-tag --draft/);
   assert.match(workflow, /gh release upload "\$RELEASE_TAG" release-assets\/\* --clobber/);
+  assert.match(workflow, /Release tag moved during the build[\s\S]*gh release upload/);
+  assert.match(workflow, /Publish-Release: true[\s\S]*planner-source\.yml --branch main --event push[\s\S]*--commit "\$\(git rev-parse HEAD\)"/);
+  assert.match(workflow, /success\)[\s\S]*"\$remote_oid" == "\$RELEASE_TAG_OID"[\s\S]*--draft=false --latest/);
 });
 
 test('consolidateReleaseAssets merges per-file checksums into SHA256SUMS.txt and prunes redundant .sig files', t => {
