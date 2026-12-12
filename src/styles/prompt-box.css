@@ -244,6 +244,10 @@
   position: relative;
 }
 
+.prompt-box-left-actions .prompt-box-icon-btn > svg.lucide > * {
+  stroke-width: 1.5px;
+}
+
 .prompt-box-icon-btn {
   --prompt-icon-btn-size: 32px;
   width: var(--prompt-icon-btn-size);

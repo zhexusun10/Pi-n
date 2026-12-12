@@ -8,7 +8,7 @@
   padding: 0 calc(9px * var(--hook-reveal, 0)) 0 0;
   gap: 0;
   border-radius: 999px;
-  font-size: 7px;
+  font-size: 10px;
   font-weight: 500;
   transition: none;
 }

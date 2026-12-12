@@ -2280,12 +2280,14 @@ test("ambienthook toolbar starts Direct in one click and lists only generated ar
     const icon = await hook.boundingBox();
     assert.equal(icon.width, icon.height);
     const glyph = await hook.locator("svg").boundingBox();
+    assert.equal(glyph.width, 20);
+    await expect(hook.locator("svg path").first()).toHaveCSS("stroke-width", "1.5px");
     await input.hover();
     await expect(label).toBeHidden();
     await hook.hover();
     await expect(label).toBeVisible();
     await expect(hook).toHaveAttribute("aria-expanded", "false");
-    await expect(label).toHaveCSS("font-size", "7px");
+    await expect(label).toHaveCSS("font-size", "10px");
     assert.equal(await hook.getAttribute("title"), null);
     assert.deepEqual(await hook.locator("svg").boundingBox(), glyph);
     await input.hover();

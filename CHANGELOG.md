@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Balanced the size and weight of the attachment, terminal, and Ambient Hook icons in both composer layouts and enlarged the Ambient Hook label on hover.
+
 ## [2.4.0] - 2026-12-12
 
 ### Fixed

@@ -110,7 +110,8 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const isBusy = busyProp || recall.pending;
     const reduceMotion = useReducedMotion();
     const workspaceTerminal = useWorkspaceTerminalControl();
-    const leftActionIconSize = compact ? 15 : 18;
+    // Even sizes center in the 26/32px buttons. The shorter radio arcs need a larger box.
+    const leftActionIconSize = compact ? 16 : 18;
     const isPresent = useIsPresent();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const flowRef = useRef<HTMLDivElement | null>(null);
@@ -972,7 +973,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
               </button>
             )}
             {(!node || conversationModel) && <AmbientHookButton key={key} repository={repository} runId={runId}
-              iconSize={leftActionIconSize}
+              iconSize={leftActionIconSize + 2}
               command={hookCommand?.key === key && hookCommand.text === currentText ? hookCommand : undefined}
               onCommandClose={() => setHookCommand(active => active === hookCommand ? undefined : active)}
               onCommandAccepted={acknowledgeHook}
