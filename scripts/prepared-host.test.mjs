@@ -231,8 +231,8 @@ test('prepared queue identities survive async input rewriting without recalling 
     const cleared = await value.request({ type: 'clear_queue' });
     assert.equal(cleared.success, true, cleared.error);
     const owned = cleared.data.messages.filter(message => message.requestId);
-    assert.deepEqual(owned, [ids[2], ids[1]].map(requestId => ({ requestId, text: 'read first', images: [] })),
-      'identity follows the async submission, not text equality or completion order');
+    assert.deepEqual(owned, [ids[1], ids[2]].map(requestId => ({ requestId, text: 'read first', images: [] })),
+      'a delayed input hook must preserve submission order and identity even after rewriting to identical text');
     assert.deepEqual(cleared.data.messages.filter(message => !message.requestId), [{ text: extensionInput, images: [] }],
       'nested extension input must not inherit an ID or interpret literal marker-shaped content');
     assert.ok(!JSON.stringify(requestBody).includes('pi-n-node-steer-id'), 'private identity never enters model context');
@@ -260,6 +260,9 @@ test('prepared queue identities survive async input rewriting without recalling 
     assert.deepEqual(users.map(event => event.message.content[0].text), ['read first', 'next active turn'],
       'read turns stay; recalled turns never enter the transcript');
   } finally {
+    // Pi waits for hooks on SIGTERM. An early assertion must not leave the
+    // extension waiting forever and hide the failure behind a test timeout.
+    await Promise.allSettled([settleGate, inputGate].map(path => writeFile(path, 'release')));
     release();
     releaseNext();
     await value?.stop();
