@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -678,6 +678,29 @@ test('desktop-build helpers guard tags, signing secrets, notarization config, an
   });
 });
 
+test('release preflight checks the tag before Pi checkout or npm installation', t => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, 'scripts'));
+  mkdirSync(join(dir, 'src-tauri'));
+  for (const path of [
+    'scripts/release-version.mjs', 'scripts/desktop-updater-manifest.mjs', 'scripts/sha256-file.mjs',
+    'package.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml',
+  ]) {
+    copyFileSync(join(root, path), join(dir, path));
+  }
+  const version = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version;
+  const check = tag => spawnSync(process.execPath, ['scripts/release-version.mjs', tag], { cwd: dir, encoding: 'utf8' });
+  const valid = check(`v${version}`);
+  assert.equal(valid.status, 0, valid.stderr);
+  const mismatch = check(`v${version}-different`);
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stderr, /does not match synced desktop version/);
+  writeFileSync(join(dir, 'src-tauri/tauri.conf.json'), '{}');
+  const drift = check(`v${version}`);
+  assert.equal(drift.status, 1);
+  assert.match(drift.stderr, /Desktop version mismatch/);
+});
+
 test('release workflow enforces least-privilege permissions, desktop + archive builds, safe secret handling, and published-release protection', () => {
   const workflow = readFileSync(join(root, '.github', 'workflows', 'release.yml'), 'utf8');
 
@@ -725,7 +748,7 @@ test('release workflow enforces least-privilege permissions, desktop + archive b
   // The single target matrix produces both archive and desktop artifacts.
   assert.match(workflow, /build-release:\s*\n\s*name:.*\r?\n\s*needs: preflight/);
   assert.match(workflow, /create-release:\s*\n\s*name:.*\r?\n\s*needs:\s*\n\s*- preflight\s*\n\s*- build-release/);
-  assert.match(workflow, /assertTagMatchesVersion\(process\.env\.RELEASE_TAG, assertVersionsSynced\(\)\)/);
+  assert.match(workflow, /node scripts\/release-version\.mjs "\$RELEASE_TAG"/);
   assert.match(workflow, /build --release --locked --manifest-path backend\/Cargo.toml/);
   assert.match(workflow, /node scripts\/desktop-build\.mjs[^\n]*(?:\r?\n\s+--[^\n]+)*\r?\n\s+--skip-build\b/);
   assert.match(workflow, /sha256sum --check --strict \*\.sha256/);

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { closeSync, openSync, readSync } from 'node:fs';
+import { closeSync, openSync, readSync, writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
 
 export function sha256File(filePath) {
   const hash = createHash('sha256');
@@ -14,4 +15,11 @@ export function sha256File(filePath) {
   } finally {
     closeSync(fd);
   }
+}
+
+export function writeSha256File(filePath) {
+  const digest = sha256File(filePath);
+  const shaPath = `${filePath}.sha256`;
+  writeFileSync(shaPath, `${digest}  ${basename(filePath)}\n`);
+  return shaPath;
 }

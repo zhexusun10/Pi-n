@@ -20,11 +20,12 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { macosDesktopToolchainEnv, toolchainEnv } from './cargo.mjs';
 import { root } from './ensure-deps.mjs';
+import { assertTagMatchesVersion, assertVersionsSynced } from './release-version.mjs';
+import { writeSha256File } from './sha256-file.mjs';
 import { signMacosAppBundle } from './desktop-sign-macos.mjs';
 import {
   hostTargetMatches,
   resolveDesktopTarget,
-  sha256File,
   stageDesktopResources,
   verifyStagedRuntimeWithNode,
 } from './desktop-stage.mjs';
@@ -56,47 +57,8 @@ const WINDOWS_SECRET_ENV_VARS = [
   'WINDOWS_SIGN_COMMAND',
 ];
 
-export function readDesktopVersions(installationRoot = root) {
-  const pkgVersion = JSON.parse(readFileSync(join(installationRoot, 'package.json'), 'utf8')).version;
-  const tauriConf = JSON.parse(readFileSync(join(installationRoot, 'src-tauri', 'tauri.conf.json'), 'utf8'));
-  const cargoToml = readFileSync(join(installationRoot, 'src-tauri', 'Cargo.toml'), 'utf8');
-  const cargoMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
-  const cargoVersion = cargoMatch?.[1] ?? null;
-  return {
-    packageJson: pkgVersion,
-    tauriConf: tauriConf.version,
-    cargoToml: cargoVersion,
-  };
-}
-
-export function assertVersionsSynced(installationRoot = root) {
-  const versions = readDesktopVersions(installationRoot);
-  if (
-    !versions.packageJson ||
-    versions.packageJson !== versions.tauriConf ||
-    versions.packageJson !== versions.cargoToml
-  ) {
-    throw new Error(
-      `Desktop version mismatch: package.json=${versions.packageJson}, tauri.conf.json=${versions.tauriConf}, src-tauri/Cargo.toml=${versions.cargoToml}`,
-    );
-  }
-  return versions.packageJson;
-}
-
-export function assertTagMatchesVersion(tag, expectedVersion) {
-  const cleanedTag = String(tag ?? '').trim();
-  if (!cleanedTag) {
-    throw new Error('Release tag must not be empty.');
-  }
-  const normalizedTagVersion = cleanedTag.replace(/^v/i, '');
-  const normalizedExpected = String(expectedVersion ?? '').trim().replace(/^v/i, '');
-  if (!normalizedExpected || normalizedTagVersion !== normalizedExpected) {
-    throw new Error(
-      `Release tag "${cleanedTag}" (version ${normalizedTagVersion}) does not match synced desktop version "${normalizedExpected}". Update package.json, src-tauri/tauri.conf.json, and src-tauri/Cargo.toml before tagging.`,
-    );
-  }
-  return normalizedExpected;
-}
+export { assertTagMatchesVersion, assertVersionsSynced, readDesktopVersions } from './release-version.mjs';
+export { writeSha256File };
 
 export function hasUpdaterSigningKey(env = process.env) {
   const key = typeof env?.TAURI_SIGNING_PRIVATE_KEY === 'string' ? env.TAURI_SIGNING_PRIVATE_KEY.trim() : '';
@@ -281,13 +243,6 @@ export function desktopArtifactNames(target, version) {
     updaterName: installerName,
     signatureName: `${installerName}.sig`,
   };
-}
-
-export function writeSha256File(filePath) {
-  const digest = sha256File(filePath);
-  const shaPath = `${filePath}.sha256`;
-  writeFileSync(shaPath, `${digest}  ${basename(filePath)}\n`);
-  return shaPath;
 }
 
 function tauriCliEntry(installationRoot = root) {

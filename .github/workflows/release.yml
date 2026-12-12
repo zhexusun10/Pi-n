@@ -28,12 +28,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          node --input-type=module <<'NODE'
-          import { assertTagMatchesVersion, assertVersionsSynced } from './scripts/desktop-build.mjs';
-          import { normalizeVersion } from './scripts/desktop-updater-manifest.mjs';
-          assertTagMatchesVersion(process.env.RELEASE_TAG, assertVersionsSynced());
-          normalizeVersion(process.env.RELEASE_TAG);
-          NODE
+          node scripts/release-version.mjs "$RELEASE_TAG"
           git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG:refs/release-intent/current"
           [[ "$(git rev-parse 'refs/release-intent/current^{commit}')" == "$(git rev-parse HEAD)" ]] || { echo 'Release tag moved before the build'; exit 1; }
           echo "oid=$(git rev-parse refs/release-intent/current)" >> "$GITHUB_OUTPUT"
@@ -133,7 +128,7 @@ jobs:
       - name: Smoke-test extracted archive outside the checkout
         run: node scripts/smoke-release.mjs ${{ matrix.artifact }} ${{ matrix.platform }} ${{ matrix.arch }}
       - name: Generate archive checksum
-        run: node --input-type=module -e "import {writeSha256File} from './scripts/desktop-build.mjs'; writeSha256File(process.argv[1]);" ${{ matrix.artifact }}
+        run: node --input-type=module -e "import {writeSha256File} from './scripts/sha256-file.mjs'; writeSha256File(process.argv[1]);" ${{ matrix.artifact }}
       - name: Configure optional macOS signing and notarization credentials
         id: macos-signing
         if: matrix.platform == 'macos'
