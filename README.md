@@ -191,13 +191,34 @@ Coding goal
 
 ## Ambient Hook (Experimental)
 
-Local scripts watch for events and filter them without calling a model. In this example, `oasdiff` compares versions of an upstream OpenAPI spec. Compatible changes go straight to the log. Only breaking changes start a **Compile** to check the frontend and SDK in parallel, update affected calls and run contract tests.
+**Let events wake Pi, not you.**
+
+When everything starts with a prompt, you’re Pi’s event listener. You have to notice what changed, remember why it matters, and turn it into a request.
+
+With Ambient Hook, your coding agent can work as an **ambient agent**. It’s **event-driven**: scripts run in the background, listening for events from your tools. When something changes, Pi can decide what to do and whether it’s worth interrupting you.
+
+- **Someone requests your review on a PR.** Pi reads the diff and flags changes that could break existing behavior or leave edge cases untested.
+- **Someone opens an issue.** Pi turns the steps to reproduce into a minimal test and checks whether the bug still happens on the current version.
+- **A customer emails an error report.** Pi matches the error code to an open issue and brings new clues from the email into the conversation where you’re already investigating it.
+- **The word `deprecated` appears on a dependency’s changelog page.** Pi checks whether your project uses the affected API. If it does, Pi shows you the exact call sites. Otherwise, it stays quiet.
+
+Connect any event you can listen for, inside or outside Pi, to any action Pi or a script can take. For example, the end of a conversation turn can trigger a script to update your project journal. That edit can trigger another Hook.
+
+**Listening and filtering require no model calls.** The running Pi^n backend receives events, supervises listeners and deduplicates event IDs. A local program can finish the entire task. If it needs Pi, only the target conversation receives the final message. Pi^n doesn't automatically attach the Hook definition, scripts or logs.
+
+**Try it:** Select a project, then click the **Ambient Hook** radio icon or type `/ambient hook` or `/ambienthook` to open the same dialog. Describe **what to watch, what to do when it changes, and when to involve you**. Leave **Follow description** selected or choose **Script only** to keep all work local.
 
 <p align="center">
-  <img src="assets/readme-ambient-hook.png" width="650" alt="New Ambient Hook dialog with the OpenAPI example in Your idea and Follow description selected as the target.">
+  <img src="assets/readme-ambient-hook.png" width="650" alt="Ambient Hook with Follow description selected. A local oasdiff check logs compatible OpenAPI changes without calling a model. Only breaking changes start a Compile to update the frontend and SDK in parallel and run contract tests.">
 </p>
 
-Type `/ambient hook` in a project and describe what to watch, when to trigger the Hook and what to do next. [Read the guide →](docs/user-guide.md#ambient-hooks)
+If you choose **Continue this Direct** or **Continue this Compile**, clicking **Create Hook** opens a separate Direct to write the Hook. The original conversation receives only the task when needed. To change a rule later, find the authoring conversation under **Ambient** in the sidebar and tell Pi what to change.
+
+You can also put the request after the command. If you’re signed in to the GitHub CLI (`gh`), try this in a GitHub project:
+
+> `/ambient hook` Check this repo every five minutes with gh. Whenever someone requests my review on a new PR, open a conversation highlighting the changes most worth my attention and any missing tests. Don’t post comments on GitHub.
+
+Copy the paths to `hook.json` and its scripts from the artifacts card in the authoring conversation. Activation means the Hook is ready, not that the task has run. Check the target conversation or the agreed output file for the result. [Explore Ambient Hook →](docs/user-guide.md#ambient-hooks)
 
 ---
 
