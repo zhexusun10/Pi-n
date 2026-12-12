@@ -4,7 +4,7 @@ import { steerRollbackKey } from "../../lib/pendingSteers";
 import { resetPresentedCardIds } from "../../services/cardAnimations";
 import { ambientHookSummary } from "../../services/ambientHookMessage";
 import { ComposerDrafts, RunComposerDrafts } from "../../services/composerDrafts";
-import { clearLandingDraft, landingDraftKey, loadLandingDraft, saveLandingDraft, takeLandingDraft } from "../../services/landingDraft";
+import { clearLandingDraft, landingDraftKey, loadLandingDraft, openLandingDraft, saveLandingDraft, takeLandingDraft } from "../../services/landingDraft";
 import { initialPlannerStream } from "../../services/plannerStream";
 import { runtimeService } from "../../services/runtime";
 import { workspaceKey } from "../../services/workspaceConversations";
@@ -25,20 +25,12 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
   const [landingGoal, setLandingGoal] = useState<string>(() => loadLandingDraft(config.repository));
 
   useEffect(() => {
-    setLandingGoal(loadLandingDraft(config.repository));
-    if (config.repository) {
-      const targetKey = landingDraftKey(config.repository);
-      const unboundKey = landingDraftKey(undefined);
-      const landingDrafts = landingComposerDraftsRef.current;
-      if (landingDrafts.attachments(targetKey).length === 0) {
-        landingDrafts.moveAttachments(unboundKey, targetKey);
-      }
-    }
+    setLandingGoal(openLandingDraft(config.repository, landingComposerDraftsRef.current));
   }, [config.repository]);
 
   const handleLandingGoalChange = useCallback((val: string) => {
     setLandingGoal(val);
-    if (val.trim()) saveLandingDraft(config.repository, val);
+    if (val.trim()) saveLandingDraft(config.repository, val, undefined, landingGoal);
     else takeLandingDraft(config.repository, landingGoal);
   }, [config.repository, landingGoal]);
   const [sessionEntries, setSessionEntries] = useState<ChatMessage[]>([]);
@@ -175,7 +167,7 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
     setPlannerStream(initialPlannerStream);
     setRouteType("undecided");
     setPlanMode("serial");
-    setLandingGoal(loadLandingDraft(repository));
+    setLandingGoal(openLandingDraft(repository, landingComposerDraftsRef.current));
     setGoal("");
     setSelected("");
     setError("");

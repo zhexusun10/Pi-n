@@ -1064,7 +1064,7 @@ try {
     // -------------------------------------------------------------------------
     const extensionCatalog = {
       globalDirectory: '~/.pi/agent',
-      webSearch: { keenablePublic: true, hasDedicatedApi: false },
+      searchSettings: { providers: [], locked: null, publicAllowed: true, search: null, fetch: null },
       extensions: [
         {
           id: 'npm:pi-trim',
@@ -1101,6 +1101,16 @@ try {
           enabled: true,
           bundled: true,
           required: false,
+        },
+        {
+          id: 'pi-n:fast',
+          name: 'pi-n-fast',
+          source: 'pi-n:fast',
+          path: 'bundled/pi-n-fast',
+          enabled: false,
+          bundled: true,
+          required: false,
+          fastScope: 'session',
         },
         {
           id: '~/.pi/agent/extensions/pr-checklist.ts',
@@ -1400,8 +1410,12 @@ try {
               },
             ],
             repositoryInfo: repoInfo,
+            supportsAmbientHooks: true,
             dataPath,
           };
+          break;
+        case 'ambient_hook_runs':
+          result = [{ runId: 'demo-hook', name: zh ? '跟踪依赖更新' : 'Track dependency updates' }];
           break;
         case 'history':
         case 'snapshot':
@@ -1496,7 +1510,10 @@ try {
           };
           break;
         case 'repository_status':
-          result = { repository, valid: true, error: null };
+          result = {
+            repository, valid: true, error: null,
+            branchStatus: { branch: repoInfo.branch, commit: '8d1e40b', upstream: 'origin/main', ahead: 0, behind: 0, defaultBranch: 'main' },
+          };
           break;
         case 'detect_repository':
           result = repoInfo;
@@ -1585,6 +1602,8 @@ try {
     // -------------------------------------------------------------------------
     await page.locator('.landing-screen').waitFor();
     await page.locator('.landing-page-grid').waitFor();
+    await page.locator('.landing-screen .ambient-hook-trigger').waitFor();
+    await page.locator('[data-run-id="demo-hook"]').waitFor();
     await page.locator('.landing-screen [data-testid="composer-model-selector"]').filter({ hasText: 'GPT-6.2 Astra' }).waitFor();
     await page.locator('.landing-screen textarea').fill(landingGoal);
     await page.locator('.landing-screen textarea').blur();
@@ -1625,14 +1644,14 @@ try {
     await collapseCards.click(); // Show the detailed transcript behind Settings.
 
     // -------------------------------------------------------------------------
-    // Shot 2: Settings -> 4 Bundled Plugins
+    // Shot 2: Settings -> Enabled and optional extensions
     // -------------------------------------------------------------------------
     await page.locator('[data-run-id="demo-terminal"]').click();
     await page.locator('.tool-call-card').first().waitFor();
     await page.waitForTimeout(250);
     await page.locator('.sidebar-bottom-btn').click();
     await page.locator('.settings-modal').waitFor();
-    await page.locator('.extension-settings .extension-settings-row').first().waitFor();
+    await page.locator('.extension-settings').getByText('pi-n-fast', { exact: true }).waitFor();
     await page.waitForTimeout(400);
     await page.locator('.settings-nav-item').nth(2).click();
     await page.waitForTimeout(200);
@@ -1700,6 +1719,23 @@ try {
     await page.waitForTimeout(200);
     await page.screenshot({ path: `assets/readme-direct${zh ? '-zh' : ''}.png`, animations: 'disabled' });
 
+    // Focus on the dialog so the example and the delivery target stay readable in Markdown.
+    await page.locator('.pane-bottom-chat .ambient-hook-trigger').click();
+    const hook = page.locator('.ambient-hook-dialog');
+    await hook.getByRole('textbox').fill(zh
+      ? '关注当前分支的 CI。如果 OAuth 测试失败，在这里告诉我第一个失败的断言，并给出修复建议。测试通过时不用通知我。'
+      : 'Watch CI on this branch. If the OAuth tests fail, show me the first failing assertion here and suggest a fix. Stay quiet when the tests pass.');
+    await hook.getByRole('radio', { name: zh ? '续接当前 Direct' : 'Continue this Direct' }).check();
+    await page.mouse.move(10, 10);
+    assert.ok(await hook.locator('button[type="submit"]').isEnabled());
+    const { x, y, width, height } = await hook.boundingBox();
+    await page.screenshot({
+      path: `assets/readme-ambient-hook${zh ? '-zh' : ''}.png`, animations: 'disabled',
+      clip: { x: x - 30, y: y - 30, width: width + 60, height: height + 60 },
+    });
+    await page.keyboard.press('Escape');
+    await hook.waitFor({ state: 'hidden' });
+
     // -------------------------------------------------------------------------
     // Shot 5: Compile Mode (Active 7-Node, 4-Batch Parallel Execution Graph)
     // -------------------------------------------------------------------------
@@ -1733,7 +1769,7 @@ try {
     assert.equal(await page.getByText('Non-contiguous transcript append').count(), 0);
     assert.deepEqual(errors, []);
     await page.screenshot({ path: `assets/readme-graph${zh ? '-zh' : ''}.png`, animations: 'disabled' });
-    console.log(`Captured ${lang}: home, minimal, plugins, terminal, direct, graph`);
+    console.log(`Captured ${lang}: home, minimal, plugins, terminal, direct, ambient hook, graph`);
     await context.close();
   }
 } finally {

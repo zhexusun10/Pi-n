@@ -1,6 +1,7 @@
 //! A draft owns a real Pi RPC process, but no Run, files or inference rights.
 //! Its random browser handle is distinct from the server-chosen Pi session ID.
 use super::*;
+use crate::api_contract::{ApiError, ApiResult};
 use resident::{send_parked_rpc, switch_parked_serial_selection};
 use serde_json::json;
 use uuid::Uuid;
@@ -8,6 +9,7 @@ use uuid::Uuid;
 const EXPIRED: &str = "Extension draft not found. Run the extension command again.";
 const TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_DRAFTS: usize = 8;
+const DRAFT_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 
 type Slots = HashMap<String, Arc<Slot>>;
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
@@ -141,6 +143,7 @@ fn launch(
         tree,
         selection,
         resource_generation: current_resource_generation(),
+        allow_lru: false,
         run_id: slot.session.clone(),
         channels: SessionChannels {
             receiver,
@@ -465,23 +468,23 @@ pub(crate) fn reserve(
     id: &str,
     config: &Config,
     mode: Option<&str>,
-) -> Result<Reservation, String> {
-    let slot = slots().lock().unwrap().get(id).cloned().ok_or(EXPIRED)?;
+) -> ApiResult<Reservation> {
+    let slot = slots().lock()?.get(id).cloned().ok_or_else(|| ApiError::missing(EXPIRED))?;
     if !crate::path_identity::same_path(&slot.repository, Path::new(&config.repository))
         || (slot.role == PiRole::Planner) != (mode == Some("graph"))
         || (slot.role == PiRole::Planner && slot.write_tools != config.planner_write_tools)
     {
-        return Err(EXPIRED.into());
+        return Err(ApiError::missing(EXPIRED));
     }
-    let mut draft = slot.inner.lock().map_err(|e| e.to_string())?;
+    let mut draft = slot.inner.lock()?;
     if draft.phase == Phase::Retired {
-        return Err(EXPIRED.into());
+        return Err(ApiError::missing(EXPIRED));
     }
     if draft.phase != Phase::Home || draft.pending() {
-        return Err("Home session already in use".into());
+        return Err(ApiError::conflict("Home session already in use"));
     }
     if !draft.host.as_mut().is_some_and(fresh) {
-        return Err(EXPIRED.into());
+        return Err(ApiError::missing(EXPIRED));
     }
     draft.phase = Phase::Reserved;
     drop(draft);
@@ -567,7 +570,7 @@ pub(super) fn reap() {
         let ttl = if draft.pending() {
             Duration::from_secs(90)
         } else {
-            resident::DEFAULT_PARKED_AGENT_IDLE_TTL
+            DRAFT_IDLE_TTL
         };
         if draft.touched.elapsed() >= ttl
             || (draft.phase == Phase::Home && draft.host.as_mut().is_some_and(|host| !fresh(host)))

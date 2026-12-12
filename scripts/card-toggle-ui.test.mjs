@@ -160,6 +160,43 @@ test("card interiors and reply text stay aligned at desktop display scaling", as
   } finally { await context.close(); }
 });
 
+test("footer toggles preserve the painted spacing of a bottom rich-text reply at fractional DPI", async () => {
+  const { page, context } = await fixture(800, 1.25);
+  try {
+    // Emulated DPR alone leaves borders at whole CSS pixels. Reproduce the
+    // fractional card heights of a scaled desktop, including offscreen rows.
+    await page.addStyleTag({ content: ".tool-call-card { zoom: 1.125 }" });
+    await page.evaluate(() => {
+      const reply = id => ({ id, type: "text", role: "assistant", status: "success",
+        content: "## Results\n\nChecked **both** files and `index.ts`.\n\n- First `item`\n- Second `item`\n\nDone." });
+      const items = Array.from({ length: 31 }, (_, i) => [reply(`text_${i}`),
+        ...[1, 2, 3].map(n => ({ id: `tool_${i}_${n}`, type: "tool_call", toolName: "read",
+          args: { path: "README.md" }, result: "ok", status: "success" })),
+      ]).flat();
+      window.changesAudit.setPlannerItems([...items, reply("text_end")]);
+    });
+    const reply = page.locator('[data-transcript-id="text_end"] .markdown-content');
+    await reply.waitFor();
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 400));
+    const box = await reply.boundingBox();
+    // Exclude the round list markers: their edge antialiasing varies slightly
+    // with the raster tile even when every glyph is in exactly the same place.
+    const clip = { ...box, x: box.x + 22, width: box.width - 22 };
+    const before = await page.screenshot({ clip });
+    for (const action of ["expand", "collapse"]) {
+      await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+      for (const [phase, ms] of [["early", 48], ["late", 80], ["settled", 300]]) {
+        await page.clock.runFor(ms);
+        assert.equal(await page.locator(".activity-summary-body-track").count() > 0, phase !== "settled");
+        assert.deepEqual(await reply.boundingBox(), box, `${action}: the reply box must stay pinned`);
+        // A stationary box can still paint individual lines a pixel apart.
+        assert.ok(before.equals(await page.screenshot({ clip })), `${action}: reply ink changed (${phase})`);
+      }
+    }
+  } finally { await context.close(); }
+});
+
 test("summary label and icon paint in place during both footer toggles at fractional DPI", async () => {
   const { page, context } = await fixture(900, 1.25);
   try {

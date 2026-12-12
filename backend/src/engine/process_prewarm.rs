@@ -1,9 +1,9 @@
-//! Two independent, unbound source-role processes (Planner and Node). Run
-//! identity, resources, sessions and tools are installed only after a worker
-//! has been claimed.
+//! Direct always has a dedicated, project-neutral spare. Planner and source
+//! Graph nodes use separate project-scoped slots. All hosts are one-use: Run
+//! identity, resources, sessions and tools are installed only after a claim.
 use super::{
     prewarm::{Pool, ReadyProcess, Ticket},
-    Config, PiRole, PREWARM_SHUTTING_DOWN,
+    Config, PiRequest, PiRole, PREWARM_SHUTTING_DOWN,
 };
 use crate::{native, process_control};
 use serde_json::{json, Map, Value};
@@ -19,6 +19,7 @@ struct Key {
     repository: PathBuf,
 }
 
+static DIRECT: OnceLock<Pool<(), ReadyProcess>> = OnceLock::new();
 static PLANNER: OnceLock<Pool<Key, ReadyProcess>> = OnceLock::new();
 static NODE_SOURCE: OnceLock<Pool<Key, ReadyProcess>> = OnceLock::new();
 
@@ -43,7 +44,66 @@ fn key(config: &Config) -> Result<Key, String> {
     })
 }
 
-pub(super) fn request(config: &Config, role: PiRole, refill: bool) {
+fn prepare_host(
+    mut command: Command,
+    role: PiRole,
+    preparation: &str,
+    ticket: &Ticket,
+    timeout: Duration,
+) -> Result<ReadyProcess, String> {
+    command
+        .args(["--pi-n-prewarm", preparation])
+        .env("PI_N_MODE", mode(role))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    ReadyProcess::start_with(
+        &mut command,
+        ticket,
+        timeout,
+        json!({"type":"pi_n_prepare", "role":preparation}),
+    )
+}
+
+fn schedule_direct(pool: &Pool<(), ReadyProcess>, timeout: Duration) {
+    pool.request((), move |ticket| {
+        let process = prepare_host(
+            native::direct_prewarm_command()?,
+            PiRole::NodeAgent,
+            "direct",
+            &ticket,
+            timeout,
+        )?;
+        Ok(((), process))
+    });
+}
+
+pub(crate) fn warm_direct() {
+    if cfg!(test) {
+        return;
+    }
+    // Publish the slot before checking shutdown so a concurrent shutdown
+    // either sees and stops this pool or prevents the request below.
+    let pool = DIRECT.get_or_init(|| Pool::new("NodeAgent"));
+    if !PREWARM_SHUTTING_DOWN.load(Ordering::SeqCst) {
+        schedule_direct(pool, Duration::from_secs(30));
+    }
+}
+
+fn is_direct(request: &PiRequest<'_>) -> bool {
+    request.role == PiRole::NodeAgent && super::request_agent_kind(request) == Some("serial")
+}
+
+pub(super) fn request_for_turn(request: &PiRequest<'_>, refill: bool) {
+    if is_direct(request) {
+        warm_direct();
+    } else {
+        request_project(request.config, request.role, refill);
+    }
+}
+
+pub(super) fn request_project(config: &Config, role: PiRole, refill: bool) {
     if cfg!(test)
         || matches!(role, PiRole::Merger)
         || PREWARM_SHUTTING_DOWN.load(Ordering::SeqCst)
@@ -70,23 +130,20 @@ fn schedule(
     let key = key(config)?;
     let prepare_key = key.clone();
     let prepare = move |ticket: Ticket| {
-        let mut command = native::command(role, &prepare_key.repository, &prepare_key.repository)?;
-        command
-            .args(["--pi-n-prewarm", mode(role)])
-            .env("PI_N_MODE", mode(role))
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let process = ReadyProcess::start_with(
-            &mut command,
-            &ticket,
-            readiness_timeout,
-            json!({"type":"pi_n_prepare", "role":mode(role)}),
-        )?;
+        let command = native::command(role, &prepare_key.repository, &prepare_key.repository)?;
+        let process = prepare_host(command, role, mode(role), &ticket, readiness_timeout)?;
         Ok((prepare_key, process))
     };
-    let pool = slot(role).get_or_init(|| Pool::new(role.name()));
+    let pool = slot(role).get_or_init(|| {
+        Pool::new(if role == PiRole::NodeAgent {
+            "Graph node"
+        } else {
+            role.name()
+        })
+    });
+    if PREWARM_SHUTTING_DOWN.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     if refill {
         pool.refill(key, prepare);
     } else {
@@ -95,8 +152,13 @@ fn schedule(
     Ok(())
 }
 
-pub(super) fn claim(config: &Config, role: PiRole, cwd: &Path) -> Option<ReadyProcess> {
+pub(super) fn claim(request: &PiRequest<'_>) -> Option<ReadyProcess> {
+    claim_source(request.config, request.role, request.cwd, is_direct(request))
+}
+
+fn claim_source(config: &Config, role: PiRole, cwd: &Path, direct: bool) -> Option<ReadyProcess> {
     if matches!(role, PiRole::Merger)
+        || (direct && role != PiRole::NodeAgent)
         || PREWARM_SHUTTING_DOWN.load(Ordering::SeqCst)
         || process_control::current_owner().is_none()
         || process_control::check_current_owner_stop().is_err()
@@ -110,7 +172,11 @@ pub(super) fn claim(config: &Config, role: PiRole, cwd: &Path) -> Option<ReadyPr
     }
     // Check owner stop before taking so a stopped owner never kills a healthy
     // prewarmed worker and leaves its corpse in `Pool.ready`.
-    let candidate = slot(role).get()?.take_if(&key, |_| true)?;
+    let candidate = if direct {
+        DIRECT.get()?.take_if(&(), |_| true)?
+    } else {
+        slot(role).get()?.take_if(&key, |_| true)?
+    };
     if candidate.assign_to_current_owner().is_ok() {
         Some(candidate)
     } else {
@@ -167,7 +233,26 @@ pub(super) fn binding(role: PiRole, command: &Command) -> Result<Value, String> 
     Ok(json!({"type":"pi_n_bind", "role":mode(role), "cwd":cwd, "args":args, "environment":environment}))
 }
 
+/// Never age out Direct. The existing maintenance pass also repairs a failed
+/// start or unexpectedly exited spare without a separate timer or retry loop.
+pub(super) fn maintain() {
+    warm_direct();
+    expire_project_spares(Duration::from_secs(5 * 60));
+}
+
+fn expire_project_spares(ttl: Duration) {
+    for slot in [&PLANNER, &NODE_SOURCE] {
+        if let Some(pool) = slot.get() {
+            pool.reap_idle(ttl);
+        }
+    }
+}
+
 pub(super) fn invalidate() {
+    if let Some(pool) = DIRECT.get() {
+        pool.invalidate();
+        warm_direct();
+    }
     for slot in [&PLANNER, &NODE_SOURCE] {
         if let Some(pool) = slot.get() {
             pool.invalidate();
@@ -178,10 +263,16 @@ pub(super) fn shutdown() {
     // Set the shutdown flag before iterating slots so no concurrent `request()`
     // can initialize a fresh slot after this loop passes it.
     PREWARM_SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    if let Some(pool) = DIRECT.get() {
+        pool.shutdown();
+    }
     for slot in [&PLANNER, &NODE_SOURCE] {
         if let Some(pool) = slot.get() {
             pool.shutdown();
         }
+    }
+    if DIRECT.get().is_some_and(|pool| !pool.wait_idle(Duration::from_secs(5))) {
+        eprintln!("[Pi^n] Direct preparation shutdown timed out");
     }
     for slot in [&PLANNER, &NODE_SOURCE] {
         if let Some(pool) = slot.get() {
@@ -208,6 +299,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn direct_spare_survives_expiry_and_cannot_be_claimed_by_compile() {
+        let _guard = super::super::tests::lock_env();
+        invalidate();
+        let temp = tempfile::tempdir().unwrap();
+        let _cleanup = Cleanup;
+        let pool = DIRECT.get_or_init(|| Pool::new("NodeAgent"));
+        schedule_direct(pool, Duration::from_secs(90));
+        assert!(pool.wait_idle(Duration::from_secs(120)));
+        expire_project_spares(Duration::ZERO);
+        let repo = temp.path().join("project");
+        std::fs::create_dir(&repo).unwrap();
+        let config: Config = serde_json::from_value(json!({
+            "repository": repo, "model": "example/model", "maxParallel": 1,
+        })).unwrap();
+        let mut spare = process_control::with_owner("direct-spare-test", || {
+            assert!(claim_source(&config, PiRole::Planner, &repo, false).is_none());
+            assert!(claim_source(&config, PiRole::NodeAgent, &repo, false).is_none());
+            assert!(claim_source(&config, PiRole::NodeAgent, temp.path(), true).is_none());
+            claim_source(&config, PiRole::NodeAgent, &repo, true).unwrap()
+        });
+        assert!(pool.take_if(&(), |_| true).is_none());
+        // Even a malformed host request cannot bind the Direct spare as a Graph node.
+        let error = spare.exchange(json!({
+            "type": "pi_n_bind", "role": "node", "cwd": repo,
+            "environment": {"PI_N_AGENT_KIND":"node", "PI_N_ORIGINAL_ROOT":repo}
+        }), Duration::from_secs(10)).unwrap_err();
+        assert!(error.contains("Serial identity"), "{error}");
     }
 
     #[test]
@@ -253,11 +374,11 @@ mod tests {
                 ..config.clone()
             };
             let process = process_control::with_owner("prepared-test", || {
-                assert!(claim(&config, role, temp.path()).is_none());
-                claim(&other, role, &repository)
+                assert!(claim_source(&config, role, temp.path(), false).is_none());
+                claim_source(&other, role, &repository, false)
             })
             .unwrap_or_else(|| panic!("{} was not ready with a late-selected model", role.name()));
-            assert!(claim(&config, role, &repository).is_none());
+            assert!(claim_source(&config, role, &repository, false).is_none());
             let (mut child, _stdout, _stderr, _tree, _, _) = process.commit();
             drop(child.stdin.take());
             assert!(child.wait().unwrap().success());

@@ -139,6 +139,7 @@ test('Tauri v2 capability grants least-privilege backend_url, autostart, updater
   assert.deepEqual(capability.windows, ['main']);
   assert.deepEqual(capability.permissions, [
     'allow-backend-url',
+    'allow-keep-awake',
     'allow-git-bootstrap',
     'allow-open-external-url',
     'allow-desktop-folder-picker',
@@ -164,6 +165,11 @@ test('Tauri v2 capability grants least-privilege backend_url, autostart, updater
   );
   assert.match(permission, /identifier\s*=\s*"allow-backend-url"/);
   assert.match(permission, /commands\.allow\s*=\s*\["backend_url"\]/);
+
+  const keepAwakePermission = readFileSync(
+    join(root, 'src-tauri', 'permissions', 'allow-keep-awake.toml'), 'utf8',
+  );
+  assert.match(keepAwakePermission, /commands\.allow\s*=\s*\["keep_awake_status",\s*"set_keep_awake"\]/);
 
   const gitBootstrapPermission = readFileSync(
     join(root, 'src-tauri', 'permissions', 'allow-git-bootstrap.toml'),
@@ -641,6 +647,23 @@ test('stageLeanPiRuntime omits .git, devDependencies, dist/test/docs/apps, and w
   assert.throws(() => lstatSync(join(destPi, 'packages', 'coding-agent', 'docs')));
   assert.throws(() => lstatSync(join(destPi, 'node_modules', 'typescript')));
   assert.throws(() => lstatSync(join(destPi, 'node_modules', 'vitest')));
+  for (const name of ['openai', '@anthropic-ai/sdk']) {
+    const sdk = join(destPi, 'node_modules', name);
+    for (const file of ['src/client.ts', 'client.d.ts', 'client.js.map', 'README.md']) {
+      assert.throws(() => lstatSync(join(sdk, file)), { code: 'ENOENT' });
+    }
+    assert.ok(lstatSync(join(sdk, 'src', 'internal', 'qs', 'LICENSE.md')).isFile());
+  }
+  // Resolve both package entry points from the relocated tree, not this checkout.
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { createRequire } from 'node:module';
+    import assert from 'node:assert/strict';
+    const require = createRequire(import.meta.url);
+    for (const [name, client] of [['openai', 'OpenAI'], ['@anthropic-ai/sdk', 'Anthropic']]) {
+      assert.equal(typeof (await import(name))[client], 'function');
+      assert.equal(typeof require(name)[client], 'function');
+    }
+  `], { cwd: destPi, env: { ...process.env, NODE_PATH: '', NODE_OPTIONS: '' } });
   assert.throws(() => lstatSync(join(destPi, 'node_modules', '@earendil-works', 'pi-coding-agent', 'src')));
   assert.equal(
     lstatSync(join(destPi, 'node_modules', '@earendil-works', 'pi-coding-agent', 'package.json')).isFile(),

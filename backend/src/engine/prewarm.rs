@@ -40,8 +40,14 @@ struct Pending<K, W> {
     prepare: Prepare<K, W>,
 }
 
+struct Ready<K, W> {
+    key: K,
+    worker: W,
+    idle_since: Instant,
+}
+
 struct State<K, W> {
-    ready: Option<(K, W)>,
+    ready: Option<Ready<K, W>>,
     target: Option<K>,
     pending: Option<Pending<K, W>>,
     preparing: Option<(K, u64)>,
@@ -146,15 +152,20 @@ impl<K: Clone + Eq + Send + 'static, W: Worker> Pool<K, W> {
                 .preparing
                 .as_ref()
                 .is_some_and(|(active, epoch)| active == &key && *epoch == generation)
-            || state
-                .ready
-                .as_mut()
-                .is_some_and(|(ready, worker)| ready == &key && worker.alive())
         {
             return;
         }
-        if let Some((_, worker)) = state.ready.take() {
-            state.retired.push(worker);
+        if let Some(ready) = state.ready.as_mut() {
+            if ready.key == key && ready.worker.alive() {
+                // A previous turn finishing isn't new demand for a spare process.
+                if !refill {
+                    ready.idle_since = Instant::now();
+                }
+                return;
+            }
+        }
+        if let Some(ready) = state.ready.take() {
+            state.retired.push(ready.worker);
         }
         let generation = self.shared.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         state.pending = Some(Pending {
@@ -228,10 +239,14 @@ impl<K: Clone + Eq + Send + 'static, W: Worker> Pool<K, W> {
             let mut discard = None;
             if let Ok(mut state) = shared.state.lock() {
                 match result {
-                    Ok(ready) if !ticket.cancelled() && !state.stopped => {
-                        let ready_ms = ready.1.ready_ms();
-                        state.target = Some(ready.0.clone());
-                        state.ready = Some(ready);
+                    Ok((key, worker)) if !ticket.cancelled() && !state.stopped => {
+                        let ready_ms = worker.ready_ms();
+                        state.target = Some(key.clone());
+                        state.ready = Some(Ready {
+                            key,
+                            worker,
+                            idle_since: Instant::now(),
+                        });
                         eprintln!("[Pi^n] {} prewarm ready in {ready_ms}ms", shared.label);
                     }
                     Ok((_, worker)) => discard = Some(worker),
@@ -253,20 +268,37 @@ impl<K: Clone + Eq + Send + 'static, W: Worker> Pool<K, W> {
     /// An unfinished preparation is a miss, never a wait on initialization.
     pub fn take_if(&self, key: &K, accept: impl FnOnce(&W) -> bool) -> Option<W> {
         let mut state = self.shared.state.lock().ok()?;
-        let (ready, worker) = state.ready.as_mut()?;
-        if ready != key {
+        let ready = state.ready.as_mut()?;
+        if &ready.key != key {
             return None;
         }
-        if !worker.alive() {
-            let (_, dead) = state.ready.take()?;
+        if !ready.worker.alive() {
+            let dead = state.ready.take()?;
             drop(state);
-            dead.retire();
+            dead.worker.retire();
             return None;
         }
-        if !accept(worker) {
+        if !accept(&ready.worker) {
             return None;
         }
-        state.ready.take().map(|(_, worker)| worker)
+        state.ready.take().map(|ready| ready.worker)
+    }
+
+    /// Only detach an unclaimed, published worker. Claims and new requests can
+    /// proceed while the old process tree is being torn down.
+    pub(super) fn reap_idle(&self, ttl: Duration) {
+        let Ok(mut state) = self.shared.state.lock() else {
+            return;
+        };
+        if let Some(ready) = state
+            .ready
+            .take_if(|ready| ready.idle_since.elapsed() >= ttl)
+        {
+            // A late completion must not refill the expired slot on its own.
+            state.target = None;
+            drop(state);
+            ready.worker.retire();
+        }
     }
 
     pub fn invalidate(&self) {
@@ -287,8 +319,8 @@ impl<K: Clone + Eq + Send + 'static, W: Worker> Pool<K, W> {
             state.target = None;
             state.pending = None;
             let mut retired = std::mem::take(&mut state.retired);
-            if let Some((_, worker)) = state.ready.take() {
-                retired.push(worker);
+            if let Some(ready) = state.ready.take() {
+                retired.push(ready.worker);
             }
             retired
         };
@@ -683,6 +715,44 @@ mod tests {
         assert_eq!(worker.0, 1);
         worker.retire();
         assert_eq!(retired.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn idle_reaping_only_retires_unused_spares_until_fresh_demand() {
+        let pool = Pool::new("test");
+        let retired = Arc::new(AtomicUsize::new(0));
+        let prepare = |id| {
+            let counter = retired.clone();
+            move |_| Ok((1, FakeWorker(id, counter)))
+        };
+        let ttl = Duration::from_secs(300);
+        pool.request(1, prepare(1));
+        assert!(pool.wait_idle(Duration::from_secs(5)));
+        pool.reap_idle(ttl);
+        let claimed = pool.take_if(&1, |_| true).unwrap();
+        pool.refill(1, prepare(2));
+        assert!(pool.wait_idle(Duration::from_secs(5)));
+        pool.request(1, prepare(3)); // renew without replacing the worker
+        pool.reap_idle(ttl);
+        assert_eq!(retired.load(Ordering::SeqCst), 0);
+        let idle_since = || {
+            let state = pool.shared.state.lock().unwrap();
+            let spare = state.ready.as_ref().unwrap();
+            assert_eq!(spare.worker.0, 2);
+            spare.idle_since
+        };
+        let since = idle_since();
+        pool.refill(1, prepare(4)); // a finishing turn doesn't renew the spare
+        assert_eq!(idle_since(), since);
+        pool.reap_idle(Duration::ZERO);
+        assert_eq!(retired.load(Ordering::SeqCst), 1);
+        pool.refill(1, prepare(5));
+        assert!(pool.wait_idle(Duration::from_secs(5)));
+        assert!(pool.take_if(&1, |_| true).is_none());
+        pool.request(1, prepare(6));
+        assert!(pool.wait_idle(Duration::from_secs(5)));
+        assert_eq!(pool.take_if(&1, |_| true).unwrap().0, 6);
+        claimed.retire();
     }
 
     #[test]

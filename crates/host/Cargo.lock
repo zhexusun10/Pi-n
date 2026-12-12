@@ -168,6 +168,7 @@ dependencies = [
  "serde",
  "tempfile",
  "uuid",
+ "windows-sys",
 ]
 
 [[package]]

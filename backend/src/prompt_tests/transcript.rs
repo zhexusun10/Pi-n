@@ -267,8 +267,10 @@ fn metadata_and_output_pages_preserve_unicode_without_copying_logs_into_polls() 
         &service
     )
     .is_err());
-    assert_eq!(
-        service.runtime.lock().unwrap().state.executions[0].output,
-        text
-    );
+    // Reading the full stored log must not hydrate the bounded live preview.
+    let runtime = service.runtime.lock().unwrap();
+    let execution = &runtime.state.executions[0];
+    assert_eq!(execution.output_bytes, text.len());
+    assert!(!execution.output.is_empty() && execution.output.len() <= 256 * 1024);
+    assert!(text.ends_with(&execution.output));
 }

@@ -594,17 +594,14 @@ fn planner_captures_an_already_visited_superseded_workspace_without_reentering_i
         let (selected, prior, run, original_ref) = {
             let mut runtime = service.runtime.lock().unwrap();
             let root_job = runtime.jobs().unwrap().remove(0);
-            let root = complete(&mut runtime, root_job);
-            let head = root.after.clone().unwrap();
+            // Reuse the slot, not the completed root's transcript or metrics.
+            let mut prior = root_job.execution.clone();
+            let head = complete(&mut runtime, root_job).after.unwrap();
             // An older occupant failed before preparation; a later execution
             // successfully prepared and then retained this same physical slot.
-            let mut prior = root.clone();
             prior.id = Uuid::new_v4().to_string();
             prior.node = "right".into();
-            prior.status = "running".into();
             prior.before = head.clone();
-            prior.after = None;
-            prior.completed_at = None;
             runtime
                 .emit(EventKind::Started {
                     execution: prior.clone(),
@@ -624,7 +621,6 @@ fn planner_captures_an_already_visited_superseded_workspace_without_reentering_i
             let mut selected = prior.clone();
             selected.id = Uuid::new_v4().to_string();
             selected.node = "left".into();
-            selected.status = "running".into();
             runtime
                 .emit(EventKind::Started {
                     execution: selected.clone(),
@@ -927,13 +923,11 @@ fn planner_refuses_capture_when_a_newer_physical_owner_is_superseded() {
     let (_temp, _repo, service, _config) = setup(false);
     let mut runtime = service.runtime.lock().unwrap();
     let root_job = runtime.jobs().unwrap().remove(0);
+    let mut newer = root_job.execution.clone();
     let root = complete(&mut runtime, root_job);
-    let mut newer = root.clone();
     newer.id = Uuid::new_v4().to_string();
     newer.node = "left".into();
-    newer.status = "running".into();
-    newer.after = None;
-    newer.completed_at = None;
+    newer.before = root.before.clone();
     runtime
         .emit(EventKind::Started {
             execution: newer.clone(),

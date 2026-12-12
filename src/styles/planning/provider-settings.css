@@ -144,16 +144,10 @@
   margin: 0;
   border-radius: 13px;
   border: 1px solid var(--border-default);
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   font-size: 13px;
   font-weight: 550;
   color: var(--text-primary);
-  transition: background-color 0.14s ease, border-color 0.14s ease;
-}
-
-.providers-grid-title:hover {
-  background: var(--bg-surface);
-  border-color: var(--border-hover);
 }
 
 .providers-grid-title small {
@@ -177,7 +171,7 @@
 }
 
 .provider-card {
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   border: 1px solid var(--border-default);
   border-radius: 12px;
   padding: 12px 13px;

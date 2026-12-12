@@ -45,4 +45,4 @@ python -B benchmark/ambient-hook/ablation300/score.py
 python -B benchmark/ambient-hook/ablation300/test_ablation.py
 ```
 
-采样时 `score.py --check-inputs` 已通过。后续 UI 将显式选择“续接当前 Direct”改为另开 Direct 编写；本实验使用的是自然语言、未显式选择目标的表单，续接题仍要求回到实际编写者。**不把这里的结果当作分离编写者的新 UI 的模型测试。** 采样时的 [渲染器原文](ambientHook.at-sampling.ts.txt) 按登记表的原始哈希保留。当前代码可直接离线复算；若要严格复核旧源码哈希，请仅在独立检出中将该原文放回 `src/services/ambientHook.ts`，不要改写采样登记表。
+采样时 `score.py --check-inputs` 已通过。后续 UI 将显式选择“续接当前 Direct”改为另开 Direct 编写；本实验使用的是自然语言、未显式选择目标的表单，续接题仍要求回到实际编写者。**不把这里的结果当作分离编写者的新 UI 的模型测试。** 采样时的 [渲染器原文](ambientHook.at-sampling.ts.txt) 按登记表的原始哈希保留。当前代码可直接离线复算；若要严格复核旧源码哈希，请仅在独立检出中将该原文放回 `src/services/ambientHook.ts`，把[当时的 S2](../contract/s2.zh.txt) 放回 `src/services/ambientHook.zh.txt`，不要改写采样登记表。后续产品选择见[最终报告](../final/REPORT.md)。

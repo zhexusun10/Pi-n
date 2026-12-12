@@ -47,6 +47,8 @@ mod lingering;
 pub(crate) mod prewarm;
 #[cfg(not(feature = "fixture"))]
 mod process_prewarm;
+#[cfg(not(feature = "fixture"))]
+pub(crate) use process_prewarm::warm_direct;
 mod resident;
 #[cfg(not(feature = "fixture"))]
 use prewarm::{Pool, ReadyProcess, Ticket, Worker};
@@ -61,7 +63,7 @@ pub(crate) use resident::{park_test_shell, planner_service_count_for_run};
 #[cfg(not(feature = "fixture"))]
 use resident::{
     claim_matching_serial, lingering_pool, reclaim_agent_preserving_services,
-    retain_source_planner_services, serial_linger_key, serial_selection, ParkedSerial,
+    retain_source_services, serial_linger_key, serial_selection, ParkedSerial,
 };
 #[cfg(not(feature = "fixture"))]
 type NodeKey = (PathBuf, PathBuf, String, String, String, String);
@@ -104,9 +106,11 @@ pub fn begin_planning_prewarm() -> u64 {
     PLANNING_PREWARM_SELECTION.begin()
 }
 
-/// Prepare both source roles concurrently, without constructing a Run.
+/// Direct is independent of the selected project. Only the Planner and Graph
+/// runtime need project selection; source Graph spares are prepared on demand.
 #[cfg(not(feature = "fixture"))]
 pub fn warm_planning_engines(config: Config) {
+    warm_direct();
     let ticket = begin_planning_prewarm();
     if cfg!(test)
         || PREWARM_SHUTTING_DOWN.load(Ordering::SeqCst)
@@ -116,9 +120,7 @@ pub fn warm_planning_engines(config: Config) {
     }
     PLANNING_PREWARM_SELECTION.dispatch(ticket, || {
         crate::native::warm_graph_runtime(PathBuf::from(&config.repository));
-        for role in [PiRole::Planner, PiRole::NodeAgent] {
-            process_prewarm::request(&config, role, false);
-        }
+        process_prewarm::request_project(&config, PiRole::Planner, false);
     });
 }
 
@@ -137,9 +139,7 @@ fn sleep_unless_prewarm_stopping(duration: Duration) -> bool {
     }
 }
 
-/// Startup-only staggered variant: avoids spawning five heavy Node/Pi processes
-/// at the exact instant the HTTP server binds, keeping initial UI load and
-/// Vite/browser startup uncontended while still warming every role promptly.
+/// Stagger project-dependent preparation behind the always-on Direct spare.
 #[cfg(not(feature = "fixture"))]
 pub fn warm_planning_engines_staggered(
     config: Config,
@@ -156,18 +156,10 @@ pub fn warm_planning_engines_staggered(
     if !sleep_unless_prewarm_stopping(initial_delay) {
         return;
     }
-    for (index, role) in [PiRole::Planner, PiRole::NodeAgent]
-        .into_iter()
-        .enumerate()
-    {
-        if index > 0 && !sleep_unless_prewarm_stopping(step_delay) {
-            return;
-        }
-        if !PLANNING_PREWARM_SELECTION.dispatch(ticket, || {
-            process_prewarm::request(&config, role, false);
-        }) {
-            return;
-        }
+    if !PLANNING_PREWARM_SELECTION.dispatch(ticket, || {
+        process_prewarm::request_project(&config, PiRole::Planner, false);
+    }) {
+        return;
     }
     if !sleep_unless_prewarm_stopping(step_delay) {
         return;
@@ -1389,13 +1381,14 @@ fn run_pi_with_timeout(
     let source_role = false;
     #[cfg(not(feature = "fixture"))]
     let prepared = if warm_node.is_none() && source_role {
-        process_prewarm::claim(config, request.role, request.cwd)
+        process_prewarm::claim(&request)
     } else {
         None
     };
     #[cfg(not(feature = "fixture"))]
     if source_role {
-        process_prewarm::request(config, request.role, false);
+        // Start the replacement before binding the claimed worker or sending a prompt.
+        process_prewarm::request_for_turn(&request, false);
     }
     let launch_preparation_ms = launch_started.elapsed().as_millis();
     #[cfg(not(feature = "fixture"))]
@@ -1678,6 +1671,8 @@ struct TurnOutcome {
     input_error: Option<std::io::Error>,
     timed_out: bool,
     settled: bool,
+    #[cfg_attr(feature = "fixture", allow(dead_code))]
+    allow_lru: bool,
     stderr_tail: String,
     stderr_lines: Vec<String>,
     raw_stdout_lines: Vec<String>,
@@ -1730,6 +1725,7 @@ fn run_turn(
     let mut exited_at = None;
     let mut timed_out = false;
     let mut turn = host::TurnState::default();
+    let mut allow_lru = false;
     let mut first_delta = None;
     let mut first_output_ms = None;
     let mut file_evidence = (rpc_agent && is_source_native_agent(request))
@@ -1819,13 +1815,20 @@ fn run_turn(
                         context_stats.observe(current, channels.rpc_sender.as_ref());
                     }
                 }
-                if let Some(event) = event.as_ref() {
+                if let Some(event) = event.as_mut() {
                     if let Some(tracker) = source_write_tracker.as_mut() {
                         tracker.observe_event(event);
                     }
                     match event["type"].as_str().unwrap_or_default() {
                         "agent_start" | "turn_start" if rpc_agent => turn = host::TurnState::Running,
-                        "agent_settled" if rpc_agent => turn.settle(),
+                        "agent_settled" if rpc_agent => {
+                            // The last settled turn can veto eviction for an in-process service.
+                            // A missing hint is not permission to drop the agent.
+                            allow_lru = event.as_object_mut()
+                                .and_then(|fields| fields.remove("piNAllowLru"))
+                                == Some(Value::Bool(true));
+                            turn.settle();
+                        }
                         "message_update" if first_delta.is_none() && matches!(
                             event["assistantMessageEvent"]["type"].as_str(), Some("text_delta" | "thinking_delta")
                         ) => first_delta = Some(binding.launch_started.elapsed().as_millis()),
@@ -2048,6 +2051,7 @@ fn run_turn(
         input_error,
         timed_out,
         settled: turn.settled(),
+        allow_lru,
         stderr_tail,
         stderr_lines,
         raw_stdout_lines,
@@ -2154,7 +2158,7 @@ fn finish_turn(
                     "{}\n",
                     serde_json::json!({"type":"pi_n_process_exited", "pid":child.id(), "code":null, "success":true, "timedOut":false, "parked":false, "phase":phase, "elapsedMs":started.elapsed().as_millis(), "firstOutputMs":outcome.first_output_ms, "timestamp":crate::model::now()})
                 ));
-                process_prewarm::request(config, request.role, true);
+                process_prewarm::warm_direct();
                 reclaim_agent_preserving_services(child, process_tree, channels, &run_id);
                 return Ok(outcome.final_text);
             }
@@ -2171,7 +2175,7 @@ fn finish_turn(
                 serde_json::json!({"type":"pi_n_session_parked", "pid":child.id(), "sessionId":request.session_id, "cwd":request.cwd, "runId":run_id, "timestamp":crate::model::now()})
             ));
             // Keep the unbound prewarm slot warm for the next *different* session.
-            process_prewarm::request(config, request.role, true);
+            process_prewarm::warm_direct();
             lingering_pool().park(
                 key,
                 run_id.clone(),
@@ -2181,14 +2185,19 @@ fn finish_turn(
                     channels,
                     selection: serial_selection(request),
                     resource_generation,
+                    allow_lru: outcome.allow_lru,
                     run_id,
                 },
             );
             return Ok(outcome.final_text);
         }
     }
-    // Reclaim the node agent: close its input and wait (bounded) for it to exit
-    // so an extension/MCP ignoring stdin EOF cannot hang `finish_turn` forever.
+    // A source Planner has a per-turn RPC binding. A settled Direct agent can
+    // also exit on its own before parking. Neither should take a server with it.
+    let retain_services = source_role && !managed && settled_response && request.session_id.is_some()
+        && (request.role == PiRole::Planner
+            || (request.role == PiRole::NodeAgent && request_agent_kind(request) == Some("serial")));
+    // Close input and bound the wait for an extension/MCP ignoring stdin EOF.
     let _ = source_role;
     // No more events can be consumed. Unblock a saturated pipe reader before
     // waiting for EOF, including a retained Planner service's inherited pipe.
@@ -2201,7 +2210,10 @@ fn finish_turn(
             break status;
         }
         if Instant::now() >= wait_deadline {
-            process_tree.terminate();
+            // If EOF stalls, avoid killing the services handed off below.
+            if !retain_services {
+                process_tree.terminate();
+            }
             let _ = child.kill();
             break child.wait().map_err(|error| error.to_string())?;
         }
@@ -2215,7 +2227,7 @@ fn finish_turn(
     }
     #[cfg(not(feature = "fixture"))]
     if source_role {
-        process_prewarm::request(config, request.role, true);
+        process_prewarm::request_for_turn(request, true);
     }
     let input_broken_pipe_on_success = input_error.as_ref().is_some_and(|error| {
         error.kind() == std::io::ErrorKind::BrokenPipe
@@ -2280,8 +2292,8 @@ fn finish_turn(
         );
     }
     #[cfg(not(feature = "fixture"))]
-    if retain_source_planner_services(request, &process_tree, settled_response, source_role) {
-        eprintln!("[Pi^n] Retaining source Planner background processes");
+    if retain_services && retain_source_services(request, &process_tree) {
+        eprintln!("[Pi^n] Retaining source {phase} background processes");
     }
     Ok(outcome.final_text)
 }

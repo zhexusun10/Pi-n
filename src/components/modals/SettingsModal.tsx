@@ -10,7 +10,6 @@ import {
   Copy,
   GitBranch,
   SlidersHorizontal,
-  Languages,
   RefreshCw,
   Wallpaper,
   AlertTriangle,
@@ -65,7 +64,6 @@ type SettingsSectionId =
   | "harness-settings-title"
   | "execution-planning-settings-title"
   | "ui-settings-title"
-  | "language-settings-title"
   | "autostart-settings-title"
   | "update-settings-title"
   | "storage-settings-title";
@@ -405,7 +403,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     { id: "harness-settings-title", label: "Harness", icon: <SlidersHorizontal size={14} aria-hidden="true" />, group: "workspace" },
     { id: "execution-planning-settings-title", label: "Compile", icon: <GitBranch size={14} aria-hidden="true" />, group: "workspace" },
     { id: "ui-settings-title", label: t("外观"), icon: <Wallpaper size={14} aria-hidden="true" />, group: "system" },
-    { id: "language-settings-title", label: t("语言"), icon: <Languages size={14} aria-hidden="true" />, group: "system" },
     { id: "autostart-settings-title", label: t("桌面"), icon: <Power size={14} aria-hidden="true" />, group: "system" },
     { id: "update-settings-title", label: t("更新"), icon: <ArrowUpCircle size={14} aria-hidden="true" />, group: "system" },
     { id: "storage-settings-title", label: t("存储"), icon: <HardDrive size={14} aria-hidden="true" />, group: "system" },
@@ -817,43 +814,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
               </fieldset>
             </section>
 
-            <section className="settings-card" aria-labelledby="language-settings-title">
+            <section className="settings-card autostart-settings" aria-labelledby="autostart-settings-title">
               <div className="settings-card-title">
-                <Languages size={16} />
-                <h4 id="language-settings-title">{t("界面语言")}</h4>
+                <Power size={16} aria-hidden="true" />
+                <h4 id="autostart-settings-title">{t("桌面设置")}</h4>
               </div>
-              <div className="settings-group-surface">
-                <div className="settings-language-row">
-                  <p className="section-desc">{t("选择界面显示语言，确认后将重新加载界面生效。")}</p>
-                  <select
-                    aria-label={t("界面语言")}
-                    disabled={saving}
-                    value={languagePreference}
-                    onChange={(event) => {
-                      const next = event.target.value as LanguagePreference;
-                      if (next === languagePreference) return;
-                      setLanguageError("");
-                      setPendingLanguage(next);
-                    }}
-                  >
-                    <option value="auto">{languageLabels.auto}</option>
-                    <option value="zh-CN">{languageLabels["zh-CN"]}</option>
-                    <option value="en">{languageLabels.en}</option>
-                  </select>
-                </div>
-              </div>
+              <label className="settings-toggle-row settings-language-row">
+                <span>
+                  <strong>{t("界面语言")}</strong>
+                  <small>{t("选择界面显示语言，确认后将重新加载界面生效。")}</small>
+                </span>
+                <select
+                  aria-label={t("界面语言")}
+                  disabled={saving}
+                  value={languagePreference}
+                  onChange={(event) => {
+                    const next = event.target.value as LanguagePreference;
+                    if (next === languagePreference) return;
+                    setLanguageError("");
+                    setPendingLanguage(next);
+                  }}
+                >
+                  <option value="auto">{languageLabels.auto}</option>
+                  <option value="zh-CN">{languageLabels["zh-CN"]}</option>
+                  <option value="en">{languageLabels.en}</option>
+                </select>
+              </label>
               {languageError && <p role="alert" className="settings-language-error">{languageError}</p>}
+              <AutostartSettings disabled={saving} active={isOpen} />
             </section>
-
-            <AutostartSettings disabled={saving} active={isOpen} />
 
             <UpdateSettings disabled={saving} focusUpdate={focusUpdate} />
 
-            {/* 存储与重置 */}
+            {/* 存储 */}
             <section className="settings-card" aria-labelledby="storage-settings-title">
               <div className="settings-card-title">
                 <RotateCcw size={16} />
-                <h4 id="storage-settings-title">{t("存储与重置")}</h4>
+                <h4 id="storage-settings-title">{t("存储")}</h4>
               </div>
               <div className="settings-path-box">
                 <div className="settings-path-meta">

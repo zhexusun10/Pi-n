@@ -103,7 +103,9 @@ try {
       assert.ok(html.includes(`>${locale === "en" ? "UI settings" : "UI设置"}</h4>`));
       assert.ok(html.includes(`>${locale === "en" ? "Desktop settings" : "桌面设置"}</h4>`));
       assert.ok(html.includes(t("开机自启动仅在 Pi^n 桌面端（macOS / Windows）中可用。")));
-      assert.ok(html.includes(t("界面语言")));
+      const desktop = html.match(/<section\b[^>]*aria-labelledby="autostart-settings-title"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+      assert.ok(desktop?.includes(`<select aria-label="${t("界面语言")}"`), "Desktop settings includes the language selector in browser mode");
+      assert.ok(!html.includes('language-settings-title'));
       assert.ok(html.includes(`value="${preference}" selected=""`));
       assert.ok(!html.includes('role="alertdialog"'), "confirmation is not shown before a language change");
     }

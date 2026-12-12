@@ -23,6 +23,7 @@ mod backend;
 use pi_n_host::codec;
 mod commands;
 mod image;
+mod keep_awake;
 mod notifications;
 mod platform;
 mod tray;
@@ -110,6 +111,7 @@ pub fn run() {
                 notifications::setup(app);
             }
             backend::setup(app, windows_autostart)?;
+            app.manage(keep_awake::KeepAwake::load(app.path().app_local_data_dir()?));
             app.manage(PendingNotificationClickState::default());
             #[cfg(target_os = "windows")]
             tray::schedule_windows_startup_reveal(app.handle());
@@ -117,6 +119,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::backend_url,
+            keep_awake::keep_awake_status,
+            keep_awake::set_keep_awake,
             commands::git_bootstrap_status,
             commands::retry_git_bootstrap,
             commands::open_external_url,

@@ -474,7 +474,7 @@ pub(super) fn handle_http_request_with_options(
                 (Some(run_id), _) => service_for_run(service, run_id, false),
                 #[cfg(not(feature = "fixture"))]
                 (None, Some(draft)) => {
-                    crate::engine::home::reserve(draft, &config, plan_mode.as_deref()).map_err(ApiError::invalid).and_then(|reservation| {
+                    crate::engine::home::reserve(draft, &config, plan_mode.as_deref()).and_then(|reservation| {
                         let owner = service_for_run(service, reservation.run_id(), true)?;
                         home = Some(reservation);
                         Ok(owner)

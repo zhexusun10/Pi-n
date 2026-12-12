@@ -175,6 +175,10 @@
   border-radius: 13px;
 }
 
+.autostart-settings > .settings-toggle-row ~ .settings-toggle-row {
+  margin-top: 10px;
+}
+
 .autostart-settings > .settings-toggle-row:hover:not(.is-disabled) {
   border-color: var(--border-hover);
 }

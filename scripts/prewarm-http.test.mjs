@@ -124,16 +124,16 @@ test('NodeAgent refills during execution and model changes retain the unbound re
       throw new Error(`${label}\nmodel calls: ${JSON.stringify(requests)}\n${executionSummary ?? '(no snapshot yet)'}\n${diagnostics}`);
     };
     await until(async () => { try { await api('snapshot'); return true; } catch { return false; } }, 'Backend not ready');
-    // The independent credential host warms without a selected project. Its
-    // private handshake must not check credentials or make provider requests.
+    // Direct must be ready even without a project. Neither spare invokes a model.
+    const readyCount = () => (diagnostics.match(/NodeAgent prewarm ready in /g) || []).length;
     await until(() => diagnostics.includes('Provider/Auth prewarm ready in '), 'Provider/Auth host not prepared');
+    await until(() => readyCount() >= 1, 'Direct was not prewarmed before project selection');
     assert.deepEqual(requests, []);
     const config = { repository: source, model: 'prewarm-test/node', thinkingLevel: 'off', maxParallel: 1, maxFeedback: 0,
       autoApprove: false, postTaskReview: false };
     await api('save_config', { config });
-    const readyCount = () => (diagnostics.match(/NodeAgent prewarm ready in /g) || []).length;
-    await until(() => readyCount() >= 1 && diagnostics.includes('Planner prewarm ready in '),
-      'Both source roles did not become process-ready');
+    await until(() => diagnostics.includes('Planner prewarm ready in '), 'Planner not prepared');
+    assert.equal(readyCount(), 1, 'selecting a project should retain the original Direct spare');
     assert.deepEqual(requests, [], 'preloading must not make model calls');
     const catalog = await api('provider_auth', { version: 1, operation: 'catalog', refresh: false });
     assert.ok(catalog.providers.some(provider => provider.id === 'prewarm-test' && provider.configured));
@@ -243,7 +243,9 @@ test('NodeAgent refills during execution and model changes retain the unbound re
         }
         const replay = await post('plan_goal_stream', body);
         assert.equal(replay.status, 404, 'a consumed handle must not create a second Run');
-        assert.match((await replay.json()).error, /Extension draft not found/);
+        const failure = await replay.json();
+        assert.equal(failure.errorInfo.code, 'NOT_FOUND');
+        assert.match(failure.error, /Extension draft not found/);
       }
     });
     assert.equal(await readFile(join(source, 'base.txt'), 'utf8'), 'keep');

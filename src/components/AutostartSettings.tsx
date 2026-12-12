@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useState } from "react";
-import { AlertTriangle, Info, Loader2, Power, RefreshCw } from "lucide-react";
+import { AlertTriangle, Info, Loader2, RefreshCw } from "lucide-react";
 import { t } from "../i18n";
 import {
   type AutostartController,
@@ -7,6 +7,8 @@ import {
   type AutostartErrorInfo,
 } from "../services/autostart";
 import { useAutostart } from "../hooks/useAutostart";
+import { isMacosTauriDesktop, isWindowsTauriDesktop } from "../services/apiBase";
+import { KeepAwakeSetting } from "./KeepAwakeSetting";
 
 export function localizedAutostartErrorTitle(error: AutostartErrorInfo): string {
   if (error.kind === "unsupported") {
@@ -93,15 +95,7 @@ export const AutostartSettings: React.FC<AutostartSettingsProps> = ({
   const toggleDisabled = disabled || !snapshot.loaded || (busy && showBusyFeedback);
 
   return (
-    <section
-      className="settings-card autostart-settings"
-      aria-labelledby="autostart-settings-title"
-    >
-      <div className="settings-card-title">
-        <Power size={16} aria-hidden="true" />
-        <h4 id="autostart-settings-title">{t("桌面设置")}</h4>
-      </div>
-
+    <>
       {!snapshot.supported ? (
         <div className="update-settings-status-row autostart-settings-browser" role="status">
           <Info size={15} aria-hidden="true" />
@@ -188,9 +182,12 @@ export const AutostartSettings: React.FC<AutostartSettingsProps> = ({
               </div>
             </div>
           )}
+          {active && (isMacosTauriDesktop() || isWindowsTauriDesktop()) && (
+            <KeepAwakeSetting disabled={disabled} />
+          )}
         </>
       )}
-    </section>
+    </>
   );
 };
 

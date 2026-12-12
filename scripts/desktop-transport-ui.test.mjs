@@ -170,6 +170,7 @@ async function setupContext({
       window.__TEST_TAURI__ = {
         invokedCommands,
         autostart: autostartState,
+        keepAwake: { enabled: false, failRead: false, failWrite: false },
         setAutostart(patch) {
           Object.assign(autostartState, patch);
         },
@@ -213,8 +214,18 @@ async function setupContext({
           currentWindow: { label: "main" },
           currentWebview: { label: "main", windowLabel: "main" },
         },
-        invoke(cmd) {
+        invoke(cmd, args) {
           invokedCommands.push(cmd);
+          const keepAwake = window.__TEST_TAURI__.keepAwake;
+          if (cmd === "keep_awake_status") {
+            if (keepAwake.failRead) return Promise.reject("Status temporarily unavailable");
+            return Promise.resolve({ enabled: keepAwake.enabled, active: keepAwake.enabled });
+          }
+          if (cmd === "set_keep_awake") {
+            if (keepAwake.failWrite) return Promise.reject("Power request failed");
+            keepAwake.enabled = args.enabled;
+            return Promise.resolve();
+          }
           if (cmd === "plugin:window|show") {
             windowState.showAttempts += 1;
             if (windowState.showFailuresRemaining > 0) {
@@ -378,6 +389,7 @@ test("browser mode keeps relative /api URLs, SSE path, localStorage settings, an
     // (Launch at login & Software Update) without Tauri globals or interactive desktop toggles.
     assert.equal(await page.evaluate(() => Boolean(window.isTauri || window.__TAURI_INTERNALS__ || window.__TAURI__)), false);
     assert.equal(await page.locator('[data-testid="autostart-toggle"]').count(), 0);
+    assert.equal(await page.locator('[data-testid="keep-awake-toggle"]').count(), 0);
     assert.equal(await page.locator(".autostart-settings .autostart-settings-browser").count(), 1);
     assert.match(await page.locator(".autostart-settings").textContent() || "", /Launch at login is available in the Pi\^n desktop app/);
     assert.match(await page.locator(".update-settings").textContent() || "", /In-app updates are available in the Pi\^n desktop app/);
@@ -1056,6 +1068,48 @@ test("Windows Mica titlebar exposes the native backdrop and keeps the canvas opa
     await context.close();
   }
 });
+
+for (const [platform, uaPlatform] of [["MacIntel", "macOS"], ["Win32", "Windows"]]) {
+  test(`SettingsModal keep screen on is opt-in, immediate and reversible on ${uaPlatform}`, async () => {
+    const { context, page, pageErrors } = await setupContext({
+      tauriMode: true,
+      platformOverride: { platform, uaPlatform, userAgent: `Mozilla/5.0 (${uaPlatform})` },
+      initialBackendResult: { kind: "ok", value: "http://127.0.0.1:45129" },
+      autostartConfig: {},
+    });
+    try {
+      await page.goto(origin, { waitUntil: "domcontentloaded" });
+      const open = page.getByRole("button", { name: "Settings", exact: true });
+      const toggle = page.getByRole("checkbox", { name: /Keep screen on/ });
+      await open.click();
+      await page.locator('[data-testid="keep-awake-toggle"]:enabled').waitFor();
+      assert.equal(await toggle.isChecked(), false);
+      await toggle.check();
+      assert.equal(await page.evaluate(() => window.__TEST_TAURI__.keepAwake.enabled), true);
+      await page.locator(".settings-cancel-btn").click();
+      await page.evaluate(() => { window.__TEST_TAURI__.keepAwake.failRead = true; });
+      await open.click();
+      const alert = page.locator('.autostart-settings [role="alert"]');
+      await alert.waitFor();
+      assert.equal(await toggle.isDisabled(), true);
+      await page.evaluate(() => { window.__TEST_TAURI__.keepAwake.failRead = false; });
+      await alert.getByRole("button", { name: "Retry" }).click();
+      await page.locator('[data-testid="keep-awake-toggle"]:enabled').waitFor();
+      assert.equal(await toggle.isChecked(), true);
+      assert.equal(await page.evaluate(() => window.__TEST_TAURI__.invokedCommands.filter(cmd => cmd === "set_keep_awake").length), 1);
+      await page.evaluate(() => { window.__TEST_TAURI__.keepAwake.failWrite = true; });
+      await toggle.click();
+      await page.locator('.autostart-settings [role="alert"]').waitFor();
+      assert.equal(await toggle.isChecked(), true);
+      await page.evaluate(() => { window.__TEST_TAURI__.keepAwake.failWrite = false; });
+      await toggle.uncheck();
+      assert.equal(await page.evaluate(() => window.__TEST_TAURI__.keepAwake.enabled), false);
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 test("SettingsModal launch-at-login reads OS state, survives unrelated config save failure, rolls back errors, and cleans up on close", async () => {
   const { context, page, pageErrors } = await setupContext({

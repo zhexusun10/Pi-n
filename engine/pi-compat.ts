@@ -369,10 +369,38 @@ export function installQueueIdentity() {
     }
   };
   const markedPrompt = wrap(prompt, true);
+  const preflights = new WeakMap<AgentSession, Promise<boolean>>();
   AgentSession.prototype.prompt = async function (text, options) {
+    if (options?.source !== 'rpc' || deferredInputs.has(options)) return markedPrompt.call(this, text, options);
+    // Pi runs RPC input hooks concurrently. Reserve a place before awaiting the
+    // previous input, but don't serialize model replies or extension commands.
+    const previous = preflights.get(this);
+    const opening = options.streamingBehavior === undefined;
+    if (opening || marker.test(text)) {
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      preflights.set(this, promise);
+      const finish = (allowNext: boolean) => {
+        if (preflights.get(this) === promise) preflights.delete(this);
+        resolve(allowNext);
+      };
+      let allowNext = false;
+      try {
+        if (previous && !(await previous)) throw new Error('Pi rejected the initial prompt');
+        // A rejected opening cancels its waiting steers. An individual steer
+        // failing its own preflight must not discard subsequent messages.
+        allowNext = !opening;
+        return await markedPrompt.call(this, text, { ...options, preflightResult(disposition) {
+          options.preflightResult?.(disposition);
+          finish(true);
+        } });
+      } finally {
+        finish(allowNext);
+      }
+    }
+    if (previous && !(await previous)) throw new Error('Pi rejected the initial prompt');
     // Only Pi^n's backend sends this private RPC option. Using the stock RPC
     // prompt response keeps process handoff and reply ordering on the same pipe.
-    if (options?.source !== 'rpc' || String(options.streamingBehavior) !== 'pi-n-queue-action') {
+    if (String(options.streamingBehavior) !== 'pi-n-queue-action') {
       return markedPrompt.call(this, text, options);
     }
     const command = /^(withdraw|send) ([\da-f-]{36})$/.exec(text);
@@ -425,6 +453,16 @@ export function installQueueIdentity() {
   AgentSession.prototype.followUp = wrap(sessionFollowUp);
   AgentSession.prototype.subscribe = function (listener) {
     return subscribe.call(this, (event) => {
+      // An extension can serve localhost from inside the agent itself. OS job
+      // and process-group checks alone cannot distinguish that from an idle host.
+      if (event.type === 'agent_settled' && process.env.PI_N_AGENT_KIND === 'serial') {
+        let piNAllowLru = false;
+        try {
+          piNAllowLru = !process.getActiveResourcesInfo().some(name =>
+            /^(?:TCPServerWrap|PipeServerWrap|UDPWrap|FSEventWrap|StatWatcher)$/.test(name));
+        } catch { /* no reliable inventory: keep this host */ }
+        return listener({ ...event, piNAllowLru } as typeof event);
+      }
       if ((event.type === 'message_start' || event.type === 'message_end') && event.message?.role === 'user') {
         const requestId = identities.get(event.message);
         if (requestId) return listener({ piNRequestId: requestId, ...event } as unknown as typeof event);

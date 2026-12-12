@@ -140,10 +140,20 @@
   color: var(--text-tertiary);
 }
 
+/* A 26px summary plus its 10px gap spans whole device pixels. Keep the
+   replacement cards on that same grid, both in the reveal track and as
+   ordinary rows. Fractional borders would otherwise change the rounding of
+   individual Markdown lines even when the reply's screen box hasn't moved.
+   Round up the card, never shrink or transform the text. */
+[data-transcript-id] :is(.card-reveal:not(.entering), .transcript-error-card) {
+  height: calc-size(auto,
+    round(up, size + var(--transcript-row-gap), var(--transcript-pixel-step)) - var(--transcript-row-gap));
+}
+
 .activity-summary-cards {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--transcript-row-gap, 10px);
   width: 100%;
   padding-top: 8px;
 }

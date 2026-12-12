@@ -24,7 +24,7 @@ fn json_request_limits_apply_to_streaming_and_regular_api_requests() {
             handle_http_request(server.recv().unwrap(), &service, &web_root, address.port());
         }
     });
-    for command in ["get_snapshot", "plan_goal_stream"] {
+    for command in ["snapshot", "plan_goal_stream"] {
         // Valid JSON followed by whitespace is still valid after truncation.
         // Reject by byte count before command validation or side effects.
         for size in [32 * 1024 * 1024, 32 * 1024 * 1024 + 1] {

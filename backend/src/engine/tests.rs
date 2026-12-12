@@ -626,6 +626,7 @@ fn finish_turn_parks_a_settled_serial_shell() {
         input_error: None,
         timed_out: false,
         settled: true,
+        allow_lru: true,
         stderr_tail: String::new(),
         stderr_lines: vec![],
         raw_stdout_lines: vec![],
@@ -829,6 +830,7 @@ fn parked_serial_switches_model_and_thinking_in_place_via_rpc() {
             },
             selection: ("openai/gpt-5".into(), Some("medium".into())),
             resource_generation: current_resource_generation(),
+            allow_lru: true,
             run_id: run_id.clone(),
         },
     );
@@ -929,9 +931,107 @@ fn parked_serial_switches_model_and_thinking_in_place_via_rpc() {
     stop_lingering_for_run(&run_id);
 }
 
+#[cfg(all(not(feature = "fixture"), any(windows, target_os = "macos", target_os = "linux")))]
+#[test]
+fn direct_lru_keeps_a_dependent_localhost_server_and_its_in_memory_state() {
+    use std::net::TcpStream;
+    let temp = tempfile::tempdir().unwrap();
+    let pool = lingering::Lingering::new();
+    let run_id = uuid::Uuid::new_v4().to_string();
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) { stop_planner_services_for_run(&self.0); }
+    }
+    let _cleanup = Cleanup(run_id.clone());
+    let key = |i| lingering::SessionKey {
+        repository: temp.path().to_owned(),
+        session_id: format!("{run_id}-{i}"),
+    };
+    let launch = |i| {
+        let script = if i == 0 {
+            // This service deliberately depends on the parent: stdin EOF alone
+            // would lose its in-memory counter even without killing the Job.
+            r#"const child = require('node:child_process').spawn(process.execPath, ['-e', `
+                let requests = 0;
+                const server = require('node:http').createServer((req, res) => res.end(String(++requests)));
+                server.listen(0, '127.0.0.1', () => require('node:fs').writeFileSync('port', String(server.address().port)));
+                setTimeout(() => process.exit(1), 60000);
+            `], {stdio:'ignore', detached:process.platform === 'win32'});
+            process.stdin.on('end', () => child.kill()).resume();"#
+        } else {
+            "process.stdin.resume()"
+        };
+        let mut command = std::process::Command::new(crate::native::trusted_node().unwrap());
+        command.args(["-e", script]).current_dir(temp.path())
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        process_control::configure_command(&mut command);
+        let (mut child, tree) = process_control::with_owner(&run_id, || {
+            process_control::spawn_tracked(&mut command, Some(&key(i).session_id)).unwrap()
+        });
+        let stdin = child.stdin.take().unwrap();
+        let (sender, rx) = mpsc::channel::<String>();
+        thread::spawn(move || { let _ = rx.recv(); drop(stdin); });
+        let host = ParkedSerial {
+            child, tree, run_id: run_id.clone(), selection: Default::default(),
+            resource_generation: current_resource_generation(),
+            allow_lru: true,
+            channels: SessionChannels {
+                receiver: host::pipe().1, input_receiver: mpsc::channel().1,
+                rpc_sender: Some(sender), rpc_pending: None, rpc_ui: Default::default(),
+                parked: Arc::new(AtomicBool::new(true)),
+            },
+        };
+        pool.park(key(i), run_id.clone(), host);
+    };
+    launch(0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let port = loop {
+        if let Some(port) = fs::read_to_string(temp.path().join("port")).ok()
+            .and_then(|s| s.parse::<u16>().ok()) {
+            break port;
+        }
+        assert!(Instant::now() < deadline, "server did not listen");
+        thread::sleep(Duration::from_millis(20));
+    };
+    let read_counter = || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        stream.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response.split_once("\r\n\r\n").unwrap().1.parse::<u32>().unwrap()
+    };
+    assert_eq!(read_counter(), 1);
+    for i in 1..=8 { launch(i); }
+    assert_eq!(pool.len(), 8);
+    assert!(!pool.has_live(&key(1)), "oldest unprotected agent should be released");
+    assert!(pool.has_live(&key(0)));
+    assert_eq!(read_counter(), 2);
+    // Even an unexpected parent exit must not drop the last Job/group owner.
+    let mut host = pool.claim(&key(0)).unwrap();
+    host.child.kill().unwrap();
+    host.child.wait().unwrap();
+    pool.park(key(0), run_id.clone(), host);
+    pool.reap_idle();
+    assert_eq!(planner_service_count_for_run(&run_id), 1);
+    assert_eq!(read_counter(), 3);
+    pool.shutdown();
+}
+
 #[cfg(not(feature = "fixture"))]
 #[test]
 fn source_planner_releases_its_worker_but_holds_background_services() {
+    assert_settled_service_handoff(PiRole::Planner);
+}
+
+#[cfg(not(feature = "fixture"))]
+#[test]
+fn direct_exiting_before_parking_keeps_background_services() {
+    assert_settled_service_handoff(PiRole::NodeAgent);
+}
+
+#[cfg(not(feature = "fixture"))]
+fn assert_settled_service_handoff(role: PiRole) {
     struct Cleanup(String);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -966,7 +1066,11 @@ fn source_planner_releases_its_worker_but_holds_background_services() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
-    let owner = process_control::planning_owner(&run_id);
+    let owner = if role == PiRole::Planner {
+        process_control::planning_owner(&run_id)
+    } else {
+        process_control::execution_owner(&run_id, "task", "direct-test")
+    };
     let tree = process_control::with_owner(&owner, || process_control::track(&child).unwrap());
     let started = std::time::Instant::now();
     while !marker.exists() && started.elapsed() < Duration::from_secs(3) {
@@ -977,6 +1081,9 @@ fn source_planner_releases_its_worker_but_holds_background_services() {
         "the test service must start before handoff"
     );
     fs::write(&release, "done").unwrap();
+    if role == PiRole::NodeAgent {
+        assert!(child.wait().unwrap().success());
+    }
     let guard = ProcessGuard(tree.clone());
     let parked = Arc::new(AtomicBool::new(false));
     let receiver = process_output_channels(
@@ -1010,17 +1117,21 @@ fn source_planner_releases_its_worker_but_holds_background_services() {
         planner_write_tools: true,
         environment: None,
     };
+    let mut environment = vec![("PI_N_ACTIVE_RUN_ID", run_id.clone())];
+    if role == PiRole::NodeAgent {
+        environment.push(("PI_N_AGENT_KIND", "serial".into()));
+    }
     let request = PiRequest {
-        role: PiRole::Planner,
+        role,
         config: &config,
         cwd: temp.path(),
         task: "task",
         session_dir: &session_dir,
         extension: None,
         tools: None,
-        session_id: Some("planner-session"),
+        session_id: Some("service-session"),
         extra_args: vec![],
-        environment: vec![("PI_N_ACTIVE_RUN_ID", run_id.clone())],
+        environment,
         system_prompt: None,
         images: None,
     };
@@ -1030,6 +1141,7 @@ fn source_planner_releases_its_worker_but_holds_background_services() {
         input_error: None,
         timed_out: false,
         settled: true,
+        allow_lru: false,
         stderr_tail: String::new(),
         stderr_lines: vec![],
         raw_stdout_lines: vec![],
@@ -1069,7 +1181,7 @@ fn source_planner_releases_its_worker_but_holds_background_services() {
     let second_size = fs::metadata(&marker).unwrap().len();
     assert!(
         second_size > first_size,
-        "the logging Planner service must survive after its output receiver closes"
+        "the logging service must survive after its output receiver closes"
     );
 
     stop_planner_services_for_run(&run_id);
@@ -1200,6 +1312,7 @@ fn stale_resource_generation_rotates_parked_serial_agent_while_preserving_backgr
             },
             selection: ("openai/gpt-5".into(), None),
             resource_generation: initial_gen,
+            allow_lru: true,
             run_id: run_id.clone(),
         },
     );

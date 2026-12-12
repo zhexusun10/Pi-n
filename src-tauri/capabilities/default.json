@@ -5,6 +5,7 @@
   "windows": ["main"],
   "permissions": [
     "allow-backend-url",
+    "allow-keep-awake",
     "allow-git-bootstrap",
     "allow-open-external-url",
     "allow-desktop-folder-picker",

@@ -81,6 +81,14 @@ assigning overlapping edits. Each node still has its own conversation.
 
 Start with a disposable project and keep an independent backup of important work.
 
+### What a node receives
+
+Each Compile node gets its own task and works with project files. Ordinary dependencies make upstream workspace results available, not the upstream agents’ instructions or conversations. This applies even when nodes share your source directory.
+
+The [default Planner](../backend/resources/prompts/planner.md) keeps routine tasks brief. For harder work it spells out key decisions, suggests a concrete approach and explains how to check the result. For integration or verification, look for the expected behavior across components and a rule for resolving disagreements.
+
+For example, “check sidebar order” leaves the agent guessing whether recency or pinning wins. “Pin a conversation, create another in the same project, then reopen the app. The pinned conversation must stay above the new one” gives the agent a test and the expected result. If a key decision is missing, ask the Planner to revise the task before approval. [How we compared Planner prompts](../benchmark/planner/carry/REPORT.md).
+
 ## Follow and steer the work
 
 For Compile runs with **Auto Approve** off, inspect tasks and dependencies, then choose **Approve**; otherwise execution starts automatically. Independent ready nodes can run in parallel. Failure in one branch need not stop unrelated branches.
@@ -108,9 +116,11 @@ For Compile runs with **Auto Approve** off, inspect tasks and dependencies, then
 | Inspect context compaction | When Pi compacts context (manually via `/compact` or automatically on threshold/overflow), a collapsible **Compacted** card appears in the transcript showing token reduction, trigger badge, copyable summary, and tracked modified/read file chips. |
 | Read older execution records | The newest output loads first. Earlier failed or stopped attempts start collapsed; expand their headers to load them. Successful earlier turns stay expanded and load when reached or through **Load history**. Your expand/collapse choices survive new attempts. A slow or failed older read does not hide newer replies; retry is local to that record. |
 
-On macOS, the backend keeps the display and system awake while it runs and refreshes user activity so the idle screen saver cannot lock the session during a long task. This does not override a manual lock or closing the lid. Set `PI_N_KEEP_AWAKE=0` to allow normal sleep and locking.
+On macOS and Windows, **Settings → Desktop → Keep screen on** is off by default. Enable it to keep the display and system awake so idle sleep won’t pause long-running agents. The change takes effect immediately and is saved on this device. It applies even when Pi^n is in the background or no agent is running, and can increase battery use. Turn it off or quit Pi^n to release the request. It does not override locking, manual sleep or lid-close policies. For the standalone backend, use `PI_N_KEEP_AWAKE=1` instead.
 
-A completed Direct agent and any server it started stay running for follow-ups. Editing its history or resuming with different model/thinking settings stops that shell and its services. A successful Planner turn in the source project can also leave background services running, while its Planner worker exits; later planning uses a separate worker. Deleting the Run or workspace, resetting the workspace, clearing history, or stopping the backend stops both retained Direct shells and Planner services. Compile node agents are reclaimed after their turns.
+Pi^n keeps up to eight idle Direct agents warm as a **soft limit**. When over budget, it releases the least recently used eligible agent, not the conversation or its saved history. The next message can reload that history. Idle time alone never releases a Direct agent. Pi^n skips agents with detected background processes, local listeners reported at the end of a turn, or uncertain process checks. If all are protected, more than eight can stay running.
+
+A successful Planner turn in the source project can also leave background services running. Its worker exits because each turn needs a fresh graph connection. Compile node workers are not retained. A service that depends on its parent, or state held only in a plugin's memory, cannot be guaranteed to survive a worker restart. Save important work and run critical servers independently. Deleting the Run or workspace, resetting the workspace, clearing history, or exiting Pi^n can stop related services. Editing Direct history also retires the old shell.
 
 ### Steers and attachments
 
@@ -181,13 +191,34 @@ In Compile mode, Continue resumes paused or queued work first; after it settles,
 
 ## Ambient Hooks
 
-Select a project and click the **Ambient Hook** radio icon in the home or main conversation toolbar. In **Your idea**, describe in your own words when the Hook should run and what it should do. Leave **Follow description** selected to describe the destination in the same sentence, or choose a specific target. **Script only** runs locally without waking an agent. Choose **Continue this Direct** or **Continue this Compile** to keep the original conversation as the wake target. Clicking **Create Hook** opens a separate Direct to write and maintain the Hook. The original conversation receives only the task when the Hook fires. For other targets, an existing Direct writes the Hook itself; home and Compile start a new Direct.
+Select a project and click **Ambient Hook** in the home or main conversation toolbar. In **Your idea**, describe what to watch, what to do and when to involve a conversation. You don't need to know the configuration format. For example:
+
+> When the sandbox service goes down, run the project's recovery tool once. If it succeeds, stay quiet. If it fails, bring just the service name and error code back here.
+
+Choose where the task should go, then click **Create Hook**:
+
+| Choice | What happens |
+| --- | --- |
+| **Follow description** | Pi uses your description to decide whether and where to send a task. |
+| **Continue this Direct** or **Continue this Compile** | A **separate Direct** writes the Hook. The selected conversation keeps its context and receives the task only when needed. Use this for the recovery example. |
+| **New Direct** or **New Compile** | Each wake starts a new conversation in that mode. |
+| **Script only** | A local program handles events without waking an agent. Creating the Hook still uses a Direct. |
+| **Custom** | Provide a same-project conversation ID or describe routing and model choices. |
+
+Except for explicit continuation, an existing Direct writes the Hook itself. Home and Compile always start a new Direct to write it. Keep the Pi^n backend running for listeners and event delivery. To change a rule, return to the authoring conversation under **Hook** in the sidebar.
 
 The **Ambient Hook artifacts** card at the bottom of the authoring conversation lists `hook.json` and the files created under `scripts/`. Copy the directory or an individual file’s full path. The list updates automatically while Pi works and once more when the turn ends. A file appearing here does not by itself confirm activation.
 
 Both `/ambient hook` and `/ambienthook` open this same dialog. Text after the command pre-fills **Your idea**, including multiple lines. For example: `/ambient hook When a project turn fails, append its conversation ID to a local file. Do not wake an agent.` Nothing is registered until you confirm. The editor and chat show the request rather than the internal authoring instructions; raw session and trace exports still contain the original instructions.
 
-The draft supplies the exact `hook.json` path, a `scripts/` directory and a persistent `localData/` directory unique to this Hook. Localized notes in `reference/` are optional: `events.md` covers filters, logs and producers, `inputs.md` covers existing file and command inputs, and `targets.md` covers conversations and models. They are not sent to the recipient. Prepare scripts first and save `hook.json` last. The running Pi^n backend watches the file. After saving, read **`hook-status.json`** at the path in the draft. It shows `status` and any `error` without sender credentials. Check `defaultTarget` even if a `handler` supplies the entire message: `new-direct`, `new-compile`, `current` (the draft conversation) or `existing` (another ID). This is where a wake would go **unless the handler overrides it**. Seeing `new-direct` on a program-only Hook does not mean it will call a model. If the file has not appeared yet, wait briefly and recheck. `active` means enabled, not that a delivery has succeeded. For `invalid`, fix the error and save again. Do not open the sender's `connection.json` in the agent or send a test event just to check activation. Removing `hook.json` disables the Hook and stops its listeners; it does not delete saved state.
+### Check a new Hook
+
+1. **Draft:** Pi^n creates the directories, including `scripts/` and the Hook's private, persistent `localData/`. The supplied `hook.json` and `hook-status.json` paths are destinations, not files to read yet.
+2. **Definition:** The author saves any programs first, then creates `hook.json`. Pi^n watches that file and applies valid changes automatically.
+3. **Activation:** After reading the definition, Pi^n writes **`hook-status.json`**. If it hasn't appeared yet, wait briefly and recheck. For `invalid`, correct the reported `error` and save again. `active` means enabled, not that the task has run. Never open the sender's `connection.json` in the agent or send a test event just to check activation.
+4. **Delivery:** Check the actual target conversation or output file after a matching event. `defaultTarget` shows the fallback (`new-direct`, `new-compile`, `current` or `existing`), even for a handler without a static message. It does not promise a wake or show a handler's per-event override.
+
+Removing `hook.json` disables the Hook and stops its listeners without deleting saved state. The draft's optional `reference/` notes cover event filters, logs and listeners (`events.md`), message inputs (`inputs.md`) and conversation or model choices (`targets.md`). These notes are not attached to a wake.
 
 ### Choose when an ambient Hook runs
 
@@ -224,7 +255,7 @@ Here either listener, an independent HTTP sender, or a failed project turn can t
 
 ### Run code without calling a model
 
-For the initial request above, use this definition and `scripts/record.cjs`:
+For the slash-command example that records failed turns, use this definition and `scripts/record.cjs`:
 
 ```json
 {
@@ -249,7 +280,7 @@ This handler exits successfully without writing stdout. With no `prompt` it does
 
 ### Produce events from an ordinary program
 
-For a supervised listener, use `{"stdout":"scripts/tick.py"}` as the value of `listen`. No HTTP client, URL or token is needed. The following example emits one event per minute and handles it with a program in the project context:
+A listener **produces** events. It doesn't replace `on` or the action: a definition still needs `handler`, `prompt` or both. Reuse an existing program if it already emits complete events on stdout. For example, the following listener emits one event per minute, without an HTTP client, URL or token:
 
 ```json
 {"on":"clock.minute","listen":{"stdout":"scripts/tick.py"},"handler":"scripts/check.py"}
@@ -264,6 +295,8 @@ while True:
     print(json.dumps({"id": f"clock:{minute}", "type": "clock.minute", "payload": {}}), flush=True)
     time.sleep(60)
 ```
+
+For a polling source, decide whether the first snapshot is history or work to process. If you only want changes, save a baseline in `PI_N_LOCAL_DATA` and compare later snapshots against it. Reuse an event ID only for replays of the same content. If the service sends the same item under different event IDs, track its business key separately.
 
 Use one complete UTF-8 JSON object per line, up to 64 KiB before the newline. Flush each line; put diagnostics on stderr. Malformed, oversized, unterminated or reserved `pi:` events are rejected. The receiver shares filtering and deduplication with HTTP and pauses the pipe when workers are full. There is no per-line acknowledgment. Use HTTP if you need to check receipts or recover after interruption.
 

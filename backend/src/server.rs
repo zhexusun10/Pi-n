@@ -1070,6 +1070,8 @@ fn warm_selected_engines_on_startup(service: &Arc<Service>, stop: &AtomicBool) {
         }
         thread::sleep(std::time::Duration::from_millis(50));
     }
+    // Direct imports have no project, session or model prerequisites.
+    crate::engine::warm_direct();
     crate::provider_auth::warm();
     let config = {
         let Ok(runtime) = service.runtime.lock() else {
@@ -1137,9 +1139,15 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
             eprintln!("Cannot restore project Hooks: {error}");
         }
     }
-    // Hold macOS sleep/screen-saver assertions only after this backend owns its
-    // port, so a failed second launch cannot keep the host awake.
-    crate::keep_awake::install();
+    // The desktop shell owns its own switch. Never hold a second assertion
+    // in its sidecar, even if the parent inherited the standalone opt-in.
+    let _keep_awake = if !options.allow_desktop_origins && env_flag("PI_N_KEEP_AWAKE") {
+        pi_n_host::keep_awake::Guard::acquire()
+            .map_err(|error| eprintln!("[Pi^n] Cannot keep the display awake: {error}"))
+            .ok()
+    } else {
+        None
+    };
     #[cfg(unix)]
     let mut signals = {
         let mut list = vec![signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM];
@@ -1171,20 +1179,14 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
     let cleanup_service = Arc::downgrade(&service);
     thread::spawn(move || {
         const ORPHAN_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-        let mut first_pass = true;
+        let mut delay = std::time::Duration::from_millis(500);
         let mut last_orphan_sweep: Option<std::time::Instant> = None;
         while !cleanup_stop.load(Ordering::SeqCst) {
-            let wait_ticks = if first_pass { 5 } else { 300 };
-            first_pass = false;
-            for _ in 0..wait_ticks {
-                if cleanup_stop.load(Ordering::SeqCst) {
-                    return;
-                }
-                if crate::cleanup::detached::take_wakeup() {
-                    break;
-                }
-                thread::sleep(std::time::Duration::from_millis(100));
+            crate::cleanup::detached::wait_for_work(delay);
+            if cleanup_stop.load(Ordering::SeqCst) {
+                return;
             }
+            delay = std::time::Duration::from_secs(30);
             if let Some(service) = cleanup_service.upgrade() {
                 crate::engine::reap_idle_lingering();
                 crate::process_control::reap_session_writers();
@@ -1243,6 +1245,7 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
         .spawn(move || {
             if shutdown_rx.recv().is_ok() {
                 cleanup_stopped.store(true, Ordering::SeqCst);
+                crate::cleanup::detached::wake_worker();
                 crate::provider_auth::begin_shutdown();
                 crate::native::begin_shutdown();
                 #[cfg(not(feature = "fixture"))]

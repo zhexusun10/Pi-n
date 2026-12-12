@@ -1,5 +1,6 @@
-// One-use, source-project process preparation. Do not construct a Pi session
-// or run extension factories until Rust supplies the actual Run's binding.
+// One-use process preparation. Do not construct a Pi session or run extension
+// factories until Rust supplies the actual Run's binding.
+import { isAbsolute } from 'node:path';
 import { applyDisabledProviders } from './agent-dir.mjs';
 import { preparePiCli } from './pi-compat.ts';
 import { samePath } from './path-identity.mjs';
@@ -131,7 +132,8 @@ export function clearRunBinding() {
 }
 
 export async function bindPreparedHost(role: string): Promise<string[] | null> {
-  if (!roles.has(role)) throw new Error('Unsupported prepared role');
+  const direct = role === 'direct';
+  if (!direct && !roles.has(role)) throw new Error('Unsupported prepared role');
   const cwd = process.cwd();
   clearRunBinding();
   await preparePiCli();
@@ -147,8 +149,20 @@ export async function bindPreparedHost(role: string): Promise<string[] | null> {
   const line = await controlLine();
   if (line === null) return null;
   const binding = JSON.parse(line);
-  try { applySourceBinding(binding, role, cwd); }
-  catch (error) { await respond(binding, false, String(error)); throw error; }
+  try {
+    if (direct) {
+      // The dedicated Direct spare has never loaded a project. Accept exactly
+      // one validated source binding, never a Graph node or private workspace.
+      const root = binding?.environment?.PI_N_ORIGINAL_ROOT;
+      if (binding?.environment?.PI_N_AGENT_KIND !== 'serial' || typeof root !== 'string' || !isAbsolute(root)
+          || typeof binding.cwd !== 'string' || !isAbsolute(binding.cwd)) {
+        throw new Error('Direct requires a source project and Serial identity');
+      }
+      applySourceBinding(binding, 'node', root);
+    } else {
+      applySourceBinding(binding, role, cwd);
+    }
+  } catch (error) { await respond(binding, false, String(error)); throw error; }
   await respond(binding, true);
   // One binding only. No control reader remains; execution-cli now builds the
   // exact ordinary Pi session and Rust must verify get_state before prompting.

@@ -915,6 +915,53 @@ impl ProcessTree {
         self.drain(POST_TERMINATE_DRAIN)
     }
 
+    /// Advisory LRU check, never proof of writer drain. A failed or ambiguous
+    /// query pins the agent. Keep the service-preserving handoff even on success:
+    /// a child may start between this observation and closing the RPC pipe.
+    #[cfg(not(feature = "fixture"))]
+    pub(crate) fn leader_is_alone(&self) -> bool {
+        if self.is_stopping() {
+            return false;
+        }
+        let boundary = &self.0.boundary;
+        #[cfg(windows)]
+        {
+            // Check the leader *after* accounting: a lone surviving service
+            // must not be mistaken for a lone agent.
+            boundary.job_active_processes() == Ok(1)
+                && unsafe { WaitForSingleObject(boundary.leader.as_raw_handle(), 0) } == 258
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // libproc returns bytes. Also check direct children that created
+            // their own process group (e.g. a detached shell).
+            const PROC_PGRP_ONLY: u32 = 2;
+            const PROC_PPID_ONLY: u32 = 6;
+            let mut pids = [0 as libc::pid_t; 2];
+            let bytes = std::mem::size_of_val(&pids) as libc::c_int;
+            unsafe {
+                let members = libc::proc_listpids(
+                    PROC_PGRP_ONLY, boundary.pid, pids.as_mut_ptr().cast(), bytes,
+                );
+                if members != std::mem::size_of::<libc::pid_t>() as libc::c_int
+                    || pids[0] != boundary.pid as libc::pid_t
+                {
+                    return false;
+                }
+                // proc_listpids returns zero for both an empty list and errors.
+                *libc::__error() = 0;
+                libc::proc_listpids(PROC_PPID_ONLY, boundary.pid, pids.as_mut_ptr().cast(), bytes) == 0
+                    && *libc::__error() == 0
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux_leader_is_alone(boundary.pid).unwrap_or(false)
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        { false }
+    }
+
     /// Whether any process is still alive inside this lifecycle boundary.
     ///
     /// Used to decide whether a source Planner left background services that
@@ -951,7 +998,59 @@ impl ProcessTree {
     }
 }
 
+#[cfg(all(target_os = "linux", not(feature = "fixture")))]
+fn linux_leader_is_alone(leader: u32) -> std::io::Result<bool> {
+    use std::fs;
+    if !linux_proc_visible(&fs::read_to_string("/proc/self/mountinfo")?) {
+        return Ok(false);
+    }
+    // A direct child can start its own process group. Linux lists children
+    // separately for every thread that spawned one.
+    for task in fs::read_dir(format!("/proc/{leader}/task"))? {
+        if !fs::read(task?.path().join("children"))?.is_empty() {
+            return Ok(false);
+        }
+    }
+    let mut found = false;
+    for entry in fs::read_dir("/proc")? {
+        let Ok(pid) = entry?.file_name().to_string_lossy().parse::<libc::pid_t>() else {
+            continue;
+        };
+        let group = unsafe { libc::getpgid(pid) };
+        if group < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                return Err(error);
+            }
+        } else if group as u32 == leader {
+            if pid as u32 != leader {
+                return Ok(false);
+            }
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
 impl ProcessBoundary {
+    #[cfg(windows)]
+    fn job_active_processes(&self) -> Result<u32, String> {
+        unsafe {
+            let mut info: JobObjectBasicAccountingInformation = std::mem::zeroed();
+            if QueryInformationJobObject(
+                self.job as RawHandle,
+                1,
+                (&mut info as *mut JobObjectBasicAccountingInformation).cast(),
+                std::mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(windows_error("QueryInformationJobObject (drain)"));
+            }
+            Ok(info.active_processes)
+        }
+    }
+
     fn observe_drain(&self) -> Result<bool, String> {
         if self.drained.load(Ordering::SeqCst) {
             return Ok(true);
@@ -966,18 +1065,7 @@ impl ProcessBoundary {
                 258 => return Ok(false), // WAIT_TIMEOUT
                 _ => return Err(windows_error("WaitForSingleObject (drain)")),
             }
-            let mut info: JobObjectBasicAccountingInformation = std::mem::zeroed();
-            if QueryInformationJobObject(
-                self.job as RawHandle,
-                1,
-                (&mut info as *mut JobObjectBasicAccountingInformation).cast(),
-                std::mem::size_of_val(&info) as u32,
-                std::ptr::null_mut(),
-            ) == 0
-            {
-                return Err(windows_error("QueryInformationJobObject (drain)"));
-            }
-            info.active_processes > 0
+            self.job_active_processes()? > 0
         };
         #[cfg(unix)]
         let active = group_has_live_members(self.pid)

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ComposerDrafts } from "../src/services/composerDrafts";
 import {
   loadLandingDraft,
+  openLandingDraft,
   saveLandingDraft,
   clearLandingDraft,
   takeLandingDraft,
@@ -58,6 +60,53 @@ test("unbound draft is inherited when repository has no draft yet", () => {
   const raw = JSON.parse(store.getItem(LANDING_GOAL_STORAGE_KEY)!);
   assert.equal(raw["__unbound__"], undefined);
   assert.equal(raw["c:/projects/alpha"], "Draft typed before opening a project");
+});
+
+test("opening a project keeps unbound text and files together and never mixes them into an existing draft", () => {
+  const store = new MemoryStorage();
+  const drafts = new ComposerDrafts();
+  const unbound = landingDraftKey(undefined);
+  const file = new File(["data"], "note.txt");
+  const waiting = { attachmentId: "waiting", file, imagePreview: null };
+  drafts.setAttachment(unbound, waiting);
+  saveLandingDraft("", "For a new project", store);
+  saveLandingDraft("/a", "Existing", store);
+  assert.equal(openLandingDraft("/a", drafts, store), "Existing");
+  assert.equal(drafts.attachment("/a"), null);
+  drafts.setAttachment("/b", { ...waiting, attachmentId: "existing" });
+  assert.equal(openLandingDraft("/b", drafts, store), "");
+  assert.equal(drafts.attachment(unbound), waiting);
+  assert.equal(openLandingDraft("/c", drafts, store), "For a new project");
+  assert.equal(drafts.attachment("/c"), waiting);
+  assert.equal(drafts.attachment(unbound), null);
+  assert.equal(openLandingDraft("/d", drafts, store), "");
+  assert.equal(openLandingDraft("/c", drafts, store), "For a new project");
+});
+
+test("editing an inherited draft consumes the original before submission", () => {
+  const store = new MemoryStorage();
+  saveLandingDraft("", "ABC", store);
+  const inherited = loadLandingDraft("/a", store);
+  saveLandingDraft("/a", "ABCD", store, inherited);
+  assert.equal(loadLandingDraft("/a", store), "ABCD");
+  assert.equal(loadLandingDraft("/b", store), "");
+  const restore = takeLandingDraft("/a", "ABCD", store);
+  assert.equal(loadLandingDraft("/a", store), "");
+  restore();
+  assert.equal(loadLandingDraft("/a", store), "ABCD");
+  assert.equal(loadLandingDraft("/b", store), "");
+});
+
+test("editing a project draft leaves unrelated and newer unbound text alone", () => {
+  const store = new MemoryStorage();
+  saveLandingDraft("", "Original", store);
+  const inherited = loadLandingDraft("/a", store);
+  saveLandingDraft("", "Newer", store);
+  saveLandingDraft("/a", "Edited", store, inherited);
+  assert.equal(loadLandingDraft("", store), "Newer");
+  saveLandingDraft("/a", "Newer", store, "Edited");
+  saveLandingDraft("/a", "Updated", store, "Newer");
+  assert.equal(loadLandingDraft("", store), "Newer");
 });
 
 test("clearLandingDraft cleans up the workspace draft", () => {

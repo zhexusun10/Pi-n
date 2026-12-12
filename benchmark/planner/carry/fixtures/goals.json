@@ -1,0 +1,8 @@
+{
+  "pin": "左边有好多项目和会话。让我直接拖动排顺序，重要会话可以选颜色置顶。置顶的要一直留在各自项目最上面，新开会话也别顶掉它。拖拽不能把会话拖去别的项目或顺手打开它，重启后保留我的安排。",
+  "markdown": "Replace the placeholder answer rendering in the transcript with real Markdown. I need formatted text, links, lists and fenced code while an answer streams as well as when I reopen it. Existing file and mention chips must still be clickable in prose, but examples inside code must stay literal. Leave the messages I type alone.",
+  "manual": "图里偶尔会漏一项，我想在工作台自己补个任务，选好前置和后继，不必再让 Planner 重做一遍。正在跑的图也要能补，别打断无关分支。要是会让已经做完的工作重跑，先征得我的确认；取消就什么也不改。",
+  "home": "Make p4 a good citizen on macOS and Linux. Put config, durable data, logs and caches in their normal platform locations, separately for each named instance. My explicit --dir setups should stay self-contained. The command line and the Mac app must still find the same running instance, even for users with a long home path.",
+  "preview": "Agent 在回答里用 Markdown 引用项目里刚生成的图片时，希望在聊天记录里直接看到。不同任务工作区常有同名截图，别串图。只允许看对应工作区里的普通图片，文件缺失时要有提示，不能破坏原有网页图片显示。",
+  "instructions": "I want the AGENTS.md Settings page to show which instructions apply to the selected place even before a session is running. Respect the separate server, machine and working-folder switches. Switching to another location must not leave the previous list on screen, and what the UI says should agree with what the agent actually gets."
+}

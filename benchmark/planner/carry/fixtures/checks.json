@@ -1,0 +1,74 @@
+{
+  "pin": [
+    [
+      "同一项目已有置顶会话，又新建一条会话，谁在上面？",
+      "置顶项",
+      "新建项"
+    ],
+    [
+      "拖动未选中会话排序后，活动会话是哪一个？",
+      "仍为原来的活动会话",
+      "改为被拖动的会话"
+    ]
+  ],
+  "markdown": [
+    [
+      "A known file reference is shown in a fenced code sample. What should be rendered for it?",
+      "Literal code text only",
+      "An interactive file chip"
+    ],
+    [
+      "Which messages get the new formatting?",
+      "Assistant answers, leaving user messages unchanged",
+      "Both user messages and assistant answers"
+    ]
+  ],
+  "manual": [
+    [
+      "用户拒绝了会导致重跑的插入，图中是否保留这次改动？",
+      "保留原图，不应用插入",
+      "插入节点，只是不立刻重跑"
+    ],
+    [
+      "某个运行中的分支与插入点无依赖关系，插入是否会停止它？",
+      "原分支继续运行",
+      "原分支被停止或重启"
+    ]
+  ],
+  "home": [
+    [
+      "Where should instance logs go with an explicit --dir?",
+      "Inside the explicit directory",
+      "Into the usual platform log directory outside it"
+    ],
+    [
+      "For an overlong home path, what should the clients do?",
+      "Use a working compatible endpoint for the same instance",
+      "Require a shorter home path or silently start a different instance"
+    ]
+  ],
+  "preview": [
+    [
+      "两个任务同名相对图片应按什么取图？",
+      "区分归属任务或执行工作区",
+      "只按相对路径共用同一份结果"
+    ],
+    [
+      "引用的本地图像不存在时用户应看到什么？",
+      "看得懂的不可用提示或明确替代内容",
+      "静默隐藏或只留下破损的图标"
+    ]
+  ],
+  "instructions": [
+    [
+      "With just the working-folder source off, should the agent still receive that source?",
+      "No; effective prompt and UI both exclude it",
+      "Yes; only the Settings view excludes it"
+    ],
+    [
+      "When A completes after the user moved to B, which result should the page keep?",
+      "Only results for B",
+      "The last result to arrive, even if for A"
+    ]
+  ]
+}

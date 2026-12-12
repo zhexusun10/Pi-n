@@ -2,6 +2,7 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, 
 import { flushSync } from "react-dom";
 import { estimateTranscriptRowHeight, retainedRowAnchor, rowAt, rowOffsets, visibleRows } from "../services/transcriptLayout";
 import { shareJson } from "../services/structuralSharing";
+import { scrollPixelStep } from "../services/pixelQuantization";
 import { FOLLOW_LATEST_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture, isScrollbarPointer, observeScrollGestures, scrollKeyDirection, transcriptScrollParent } from "../services/transcriptScroll";
 import { observeElementResize } from "../services/sharedResizeObserver";
 import { hasActiveCardsTransitionAnchor, isAboveActiveCardsTransitionTrigger, syncCardsTransitionAnchorScroll } from "./ActivitySummaryRow";
@@ -193,23 +194,27 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
   const previousIds = useRef<string[]>([]);
   const ids = useMemo(() => shareJson(previousIds.current, items.map(item => item.id)), [items]);
   previousIds.current = ids;
+  const pixelStep = scrollPixelStep();
   const { offsets, revision: offsetsRevision, resizeRevision: offsetsResizeRevision } = useMemo(() => ({
     offsets: rowOffsets(ids,
       { get: (id: string) => { const height = heights.current.get(id); return height === undefined ? undefined : height + gap; } },
       (id: string) => {
-        const frozen = frozenEstimatesRef.current.get(id);
-        if (frozen !== undefined) return frozen + gap;
-        const fallback = estimateTranscriptRowHeight(id);
-        const stats = kindHeightStatsRef.current.get(rowHeightKind(id));
-        const estimated = stats && stats.count >= 2
-          ? Math.round(Math.max(fallback * 0.5, Math.min(fallback * 4, stats.sum / stats.count)))
-          : fallback;
-        frozenEstimatesRef.current.set(id, estimated);
-        return estimated + gap;
+        let estimated = frozenEstimatesRef.current.get(id);
+        if (estimated === undefined) {
+          const fallback = estimateTranscriptRowHeight(id);
+          const stats = kindHeightStatsRef.current.get(rowHeightKind(id));
+          estimated = stats && stats.count >= 2
+            ? Math.max(fallback * 0.5, Math.min(fallback * 4, stats.sum / stats.count))
+            : fallback;
+          frozenEstimatesRef.current.set(id, estimated);
+        }
+        // Offscreen cards replace summaries in the top spacer at handoff.
+        // Match the mounted cards' pixel grid without rounding measured text.
+        return Math.round((estimated + gap) / pixelStep) * pixelStep;
       }),
     revision: measuredRevisionRef.current,
     resizeRevision: resizedRevisionRef.current,
-  }), [ids, gap, heightVersion]);
+  }), [ids, gap, heightVersion, pixelStep]);
   const previousOffsets = useRef(offsets);
   const previousOffsetIds = useRef(ids);
   const previousRangeStartRef = useRef(0);
@@ -1200,7 +1205,8 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
   }, [transitionPhase, measure, scheduleViewportUpdate]);
   return <div ref={ref} style={{ display: "flex", flexDirection: "column", gap, position: "relative",
     minWidth: 0, maxWidth: "100%",
-    paddingTop: Math.round(range.paddingTop), paddingBottom: Math.round(range.paddingBottom), overflowAnchor: "none" }}>
+    "--transcript-row-gap": `${gap}px`, "--transcript-pixel-step": `${pixelStep}px`,
+    paddingTop: Math.round(range.paddingTop), paddingBottom: Math.round(range.paddingBottom), overflowAnchor: "none" } as React.CSSProperties}>
     {/* These zero-height boundaries survive row virtualization and identify
         tool-only, empty, and not-yet-loaded Planner revisions as well. */}
     {sourceStarts.map(({ source, index }) => <span key={source} aria-hidden="true" data-transcript-source-start={source}

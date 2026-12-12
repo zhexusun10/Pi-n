@@ -170,12 +170,17 @@ jobs:
     env:
       PI_N_ENV_TEST_PARENT: 'C:\g-env-tests'
     steps:
-      # These filters use the fixture agent and the checked-in launch binding.
-      # No Pi submodule or installed npm packages are needed.
+      # Push-only recovery tests launch results through the native Pi runtime,
+      # even when the agent itself is a fixture. PTY and filesystem tests do not.
       - uses: actions/checkout@v5
+        with:
+          submodules: ${{ github.event_name == 'push' && 'recursive' || 'false' }}
       - uses: actions/setup-node@v5
+        if: github.event_name != 'push'
         with:
           node-version: '22.19.0'
+      - uses: ./.github/actions/install-node-deps
+        if: github.event_name == 'push'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -188,8 +193,9 @@ jobs:
       - name: Verify Windows native ACLs, path identity and snapshot integrity
         timeout-minutes: 8
         run: npm run test:filesystem
-      # All filters reuse the ConPTY test binary. Real-interpreter recovery
-      # stays serial on NTFS and only runs on pushes to main.
+      # Real-interpreter recovery stays serial on NTFS and only runs on pushes to main.
+      - run: npm run pi:setup
+        if: github.event_name == 'push'
       - uses: actions/setup-python@v6
         if: github.event_name == 'push'
         with:

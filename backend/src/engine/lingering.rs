@@ -1,39 +1,24 @@
 //! Backend-owned warm shells and retained background services for source-native conversations.
 //!
 //! A successful Serial turn parks its Pi process — and any background services it
-//! started — so follow-up turns reuse the resident shell. To prevent unbounded
-//! memory growth across many conversations, parked agent shells have both a
-//! capacity budget (LRU) and an idle TTL.
+//! started — so follow-up turns reuse the resident shell. The LRU target is soft:
+//! age alone never evicts a session and a service can pin its parent above budget.
 //!
-//! Crucially, **budget/idle eviction** and **resource-generation invalidation**
-//! (for example toggling Pi extensions) call [`LingeringWorker::evict_preserving_services`],
-//! which shuts down only the heavy Pi agent process while transferring any live
-//! background descendants (dev servers, watchers) into [`LingeringServices`].
+//! A lost or replaced agent can still have live descendants (dev servers, watchers).
+//! Transfer those to [`LingeringServices`] instead of tearing down their boundary.
 //! Explicit Run/workspace deletion, workspace reset, history editing, explicit
 //! full release, and backend shutdown call [`Worker::retire`] to terminate the
 //! entire process tree.
 
 use super::prewarm::Worker;
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
-
-/// Default maximum number of simultaneously parked Serial Pi agent shells.
-pub(crate) const DEFAULT_MAX_PARKED_AGENTS: usize = 8;
-
-/// Default idle duration after which an unused parked Serial Pi agent shell is
-/// reclaimed (preserving any live background service descendants).
-pub(crate) const DEFAULT_PARKED_AGENT_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
+use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Instant};
 
 /// A parked worker that can distinguish full termination (`retire`) from
 /// agent-only reclamation (`evict_preserving_services`).
 pub(crate) trait LingeringWorker: Worker + Sized {
-    fn evict_preserving_services(self, _run_id: &str) {
-        self.retire();
-    }
+    /// Only positive evidence that the agent is alone permits automatic eviction.
+    fn can_evict(&self) -> bool;
+    fn evict_preserving_services(self, run_id: &str);
 }
 
 /// Stable identity of a Serial Pi conversation. Execution ids change across
@@ -59,257 +44,165 @@ struct Entry<W> {
     last_used: Instant,
 }
 
-/// Parked shells keyed by conversation, bounded by capacity and idle TTL.
+/// Oldest first. A claimed session returns at the back after its next turn.
 pub(crate) struct Lingering<W> {
     entries: Mutex<Vec<Entry<W>>>,
-    max_entries: usize,
-    idle_ttl: Duration,
-}
-
-impl<W: LingeringWorker> Default for Lingering<W> {
-    fn default() -> Self {
-        Self::with_limits(DEFAULT_MAX_PARKED_AGENTS, DEFAULT_PARKED_AGENT_IDLE_TTL)
-    }
 }
 
 impl<W: LingeringWorker> Lingering<W> {
     pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn with_limits(max_entries: usize, idle_ttl: Duration) -> Self {
         Self {
             entries: Mutex::new(Vec::new()),
-            max_entries,
-            idle_ttl,
         }
     }
 
-    pub(crate) fn max_entries(&self) -> usize {
-        self.max_entries
-    }
-
-    pub(crate) fn idle_ttl(&self) -> Duration {
-        self.idle_ttl
-    }
-
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Entry<W>>> {
-        // A panic while retiring a worker must not make the pool permanently
-        // unusable: parked shells would leak until backend shutdown.
         self.entries
             .lock()
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    fn is_expired(&self, entry: &Entry<W>, now: Instant) -> bool {
-        !self.idle_ttl.is_zero() && now.saturating_duration_since(entry.last_used) >= self.idle_ttl
-    }
-
-    fn drain_dead_and_expired(
-        &self,
-        entries: &mut Vec<Entry<W>>,
-        now: Instant,
-    ) -> (Vec<W>, Vec<(String, W)>) {
-        let mut dead = Vec::new();
-        let mut expired = Vec::new();
-        let mut kept = Vec::with_capacity(entries.len());
-        for mut entry in entries.drain(..) {
-            if !entry.worker.alive() {
-                dead.push(entry.worker);
-            } else if self.is_expired(&entry, now) {
-                expired.push((entry.run_id, entry.worker));
-            } else {
-                kept.push(entry);
-            }
-        }
-        *entries = kept;
-        (dead, expired)
-    }
-
-    /// Park a settled shell, replacing any existing entry for the same session.
-    /// Dead and idle-expired entries are pruned first, then LRU capacity eviction
-    /// reclaims the oldest idle agent while preserving background services.
     pub(crate) fn park(&self, key: SessionKey, run_id: String, worker: W) {
-        let now = Instant::now();
-        let (mut retired, mut evicted) = {
+        let (previous, over_budget) = {
             let mut entries = self.lock();
-            let (mut dead, mut expired) = self.drain_dead_and_expired(&mut entries, now);
-            if let Some(index) = entries.iter().position(|entry| entry.key == key) {
-                dead.push(entries.remove(index).worker);
-            }
-            if self.max_entries == 0 {
-                expired.push((run_id, worker));
-            } else {
-                while entries.len() >= self.max_entries {
-                    let oldest_index = entries
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, entry)| entry.last_used)
-                        .map(|(index, _)| index)
-                        .unwrap_or(0);
-                    let victim = entries.remove(oldest_index);
-                    expired.push((victim.run_id, victim.worker));
-                }
-                entries.push(Entry {
-                    key,
-                    run_id,
-                    worker,
-                    last_used: now,
-                });
-            }
-            (dead, expired)
-        };
-        for worker in retired.drain(..) {
-            worker.retire();
-        }
-        for (evicted_run, worker) in evicted.drain(..) {
-            worker.evict_preserving_services(&evicted_run);
-        }
-    }
-
-    /// Return whether a live, non-expired parked shell exists for this conversation.
-    pub(crate) fn has_live(&self, key: &SessionKey) -> bool {
-        let now = Instant::now();
-        let (dead, expired, alive) = {
-            let mut entries = self.lock();
-            let (dead, expired) = self.drain_dead_and_expired(&mut entries, now);
-            let alive = entries.iter().any(|entry| &entry.key == key);
-            (dead, expired, alive)
-        };
-        for worker in dead {
-            worker.retire();
-        }
-        for (evicted_run, worker) in expired {
-            worker.evict_preserving_services(&evicted_run);
-        }
-        alive
-    }
-
-    /// Take the parked shell for this conversation. Dead entries are retired and
-    /// idle-expired entries are evicted (preserving background services); both
-    /// report as a miss so the caller cold-launches cleanly.
-    pub(crate) fn claim(&self, key: &SessionKey) -> Option<W> {
-        let now = Instant::now();
-        let (dead, expired, claimed) = {
-            let mut entries = self.lock();
-            let (dead, expired) = self.drain_dead_and_expired(&mut entries, now);
-            let claimed = entries
+            let previous = entries
                 .iter()
-                .position(|entry| &entry.key == key)
-                .map(|index| entries.remove(index).worker);
-            (dead, expired, claimed)
+                .position(|entry| entry.key == key)
+                .map(|index| entries.remove(index));
+            entries.push(Entry {
+                key,
+                run_id,
+                worker,
+                last_used: Instant::now(),
+            });
+            (previous, entries.len() > super::resident::DEFAULT_MAX_PARKED_AGENTS)
         };
-        for worker in dead {
-            worker.retire();
+        if let Some(previous) = previous {
+            previous.worker.evict_preserving_services(&previous.run_id);
         }
-        for (evicted_run, worker) in expired {
-            worker.evict_preserving_services(&evicted_run);
+        if over_budget {
+            // Remove exited hosts before considering a live LRU candidate.
+            self.reap_idle();
         }
-        claimed
     }
 
-    /// Reap dead and idle-expired parked shells. Returns the number reclaimed.
-    pub(crate) fn reap_idle(&self) -> usize {
-        let now = Instant::now();
-        let (dead, expired) = {
-            let mut entries = self.lock();
-            self.drain_dead_and_expired(&mut entries, now)
+    fn trim(&self) -> usize {
+        let limit = super::resident::DEFAULT_MAX_PARKED_AGENTS;
+        let candidates = {
+            let entries = self.lock();
+            if entries.len() <= limit {
+                return 0;
+            }
+            entries
+                .iter()
+                .map(|entry| (entry.key.clone(), entry.last_used))
+                .collect::<Vec<_>>()
         };
-        let count = dead.len() + expired.len();
-        for worker in dead {
-            worker.retire();
+        let mut released = 0;
+        for (key, parked_at) in candidates {
+            // A follow-up must not start a second writer during stdin EOF / exit.
+            // Never wait for a session that is already being claimed or edited.
+            let Ok(access) = crate::process_control::session_access(&key.session_id) else {
+                continue;
+            };
+            let Ok(_gate) = access.try_lock() else {
+                continue;
+            };
+            let victim = {
+                let mut entries = self.lock();
+                if entries.len() <= limit {
+                    break;
+                }
+                let Some(index) = entries
+                    .iter()
+                    .position(|entry| entry.key == key && entry.last_used == parked_at)
+                else {
+                    continue;
+                };
+                if !entries[index].worker.can_evict() {
+                    continue;
+                }
+                entries.remove(index)
+            };
+            victim.worker.evict_preserving_services(&victim.run_id);
+            released += 1;
         }
-        for (evicted_run, worker) in expired {
-            worker.evict_preserving_services(&evicted_run);
+        released
+    }
+
+    pub(crate) fn has_live(&self, key: &SessionKey) -> bool {
+        self.lock()
+            .iter_mut()
+            .any(|entry| &entry.key == key && entry.worker.alive())
+    }
+
+    pub(crate) fn claim(&self, key: &SessionKey) -> Option<W> {
+        let mut entry = {
+            let mut entries = self.lock();
+            let index = entries.iter().position(|entry| &entry.key == key)?;
+            entries.remove(index)
+        };
+        if entry.worker.alive() {
+            Some(entry.worker)
+        } else {
+            entry.worker.evict_preserving_services(&entry.run_id);
+            None
         }
-        count
+    }
+
+    // Never wait for a child or transfer a service while holding the session lock.
+    fn take_where(&self, predicate: impl FnMut(&mut Entry<W>) -> bool) -> Vec<Entry<W>> {
+        self.lock().extract_if(.., predicate).collect()
+    }
+
+    pub(crate) fn reap_idle(&self) -> usize {
+        let dead = self.release_agents(|entry| !entry.worker.alive());
+        // A previously protected server may have stopped since the last pass.
+        dead + self.trim()
     }
 
     /// Evict parked agents matching `predicate` while preserving any background
     /// services they started. Returns the number of evicted agents.
     pub(crate) fn evict_where(&self, predicate: impl Fn(&str) -> bool) -> usize {
-        let evicted = {
-            let mut entries = self.lock();
-            let mut kept = Vec::with_capacity(entries.len());
-            let mut evicted = Vec::new();
-            for entry in entries.drain(..) {
-                if predicate(&entry.run_id) {
-                    evicted.push((entry.run_id, entry.worker));
-                } else {
-                    kept.push(entry);
-                }
-            }
-            *entries = kept;
-            evicted
-        };
-        let count = evicted.len();
-        for (run_id, worker) in evicted {
-            worker.evict_preserving_services(&run_id);
+        self.release_agents(|entry| predicate(&entry.run_id))
+    }
+
+    fn release_agents(&self, predicate: impl FnMut(&mut Entry<W>) -> bool) -> usize {
+        let removed = self.take_where(predicate);
+        let count = removed.len();
+        for entry in removed {
+            entry.worker.evict_preserving_services(&entry.run_id);
         }
         count
     }
 
-    /// Retire every parked shell matching a predicate (Run/workspace deletion).
+    /// Only explicit cleanup may retire an entire tree.
     pub(crate) fn retire_where(&self, predicate: impl Fn(&str) -> bool) -> usize {
-        let retired = {
-            let mut entries = self.lock();
-            let mut kept = Vec::with_capacity(entries.len());
-            let mut retired = Vec::new();
-            for entry in entries.drain(..) {
-                if predicate(&entry.run_id) {
-                    retired.push(entry.worker);
-                } else {
-                    kept.push(entry);
-                }
-            }
-            *entries = kept;
-            retired
-        };
-        let count = retired.len();
-        for worker in retired {
-            worker.retire();
+        let removed = self.take_where(|entry| predicate(&entry.run_id));
+        let count = removed.len();
+        for entry in removed {
+            entry.worker.retire();
         }
         count
     }
 
-    /// Retire every parked shell (backend shutdown).
     pub(crate) fn shutdown(&self) {
-        let drained = {
-            let mut entries = self.lock();
-            entries
-                .drain(..)
-                .map(|entry| entry.worker)
-                .collect::<Vec<_>>()
-        };
-        for worker in drained {
-            worker.retire();
-        }
+        self.retire_where(|_| true);
     }
 
-    /// Inspect live parked shells (pruning dead/expired entries first).
     pub(crate) fn snapshot_entries(&self) -> Vec<ParkedEntrySnapshot> {
         let now = Instant::now();
-        let (dead, expired, snapshots) = {
-            let mut entries = self.lock();
-            let (dead, expired) = self.drain_dead_and_expired(&mut entries, now);
-            let snapshots = entries
-                .iter()
-                .map(|entry| ParkedEntrySnapshot {
+        self.lock()
+            .iter_mut()
+            .filter_map(|entry| {
+                entry.worker.alive().then(|| ParkedEntrySnapshot {
                     run_id: entry.run_id.clone(),
                     session_id: entry.key.session_id.clone(),
                     repository: entry.key.repository.to_string_lossy().into_owned(),
                     idle_secs: now.saturating_duration_since(entry.last_used).as_secs(),
                 })
-                .collect::<Vec<_>>();
-            (dead, expired, snapshots)
-        };
-        for worker in dead {
-            worker.retire();
-        }
-        for (evicted_run, worker) in expired {
-            worker.evict_preserving_services(&evicted_run);
-        }
-        snapshots
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -473,6 +366,7 @@ mod tests {
     };
 
     struct FakeWorker {
+        protected: bool,
         alive: Arc<AtomicBool>,
         retired: Arc<AtomicUsize>,
         evicted: Arc<AtomicUsize>,
@@ -488,6 +382,9 @@ mod tests {
     }
 
     impl LingeringWorker for FakeWorker {
+        fn can_evict(&self) -> bool {
+            !self.protected
+        }
         fn evict_preserving_services(self, _run_id: &str) {
             self.evicted.fetch_add(1, Ordering::SeqCst);
         }
@@ -511,6 +408,7 @@ mod tests {
         let evicted = Arc::new(AtomicUsize::new(0));
         (
             FakeWorker {
+                protected: false,
                 alive: alive.clone(),
                 retired: retired.clone(),
                 evicted: evicted.clone(),
@@ -532,68 +430,69 @@ mod tests {
     }
 
     #[test]
-    fn a_live_worker_stays_warm_within_idle_ttl() {
+    fn lru_skips_services_and_reuses_the_most_recent_eight_slots() {
         let pool = Lingering::new();
-        let (worker, _alive, retired, evicted) = worker();
-        pool.park(key("a"), "run-a".into(), worker);
-        std::thread::sleep(Duration::from_millis(20));
+        let (mut first, _, retired, evicted) = worker();
+        first.protected = true;
+        pool.park(key("server"), "run-server".into(), first);
+        for i in 1..8 {
+            pool.park(key(&i.to_string()), format!("run-{i}"), worker().0);
+        }
+        let used = pool.claim(&key("1")).unwrap();
+        pool.park(key("1"), "run-1".into(), used);
+        pool.park(key("8"), "run-8".into(), worker().0);
+        assert_eq!(pool.len(), 8);
+        assert_eq!(pool.reap_idle(), 0);
+        assert!(pool.has_live(&key("server")));
+        assert!(pool.has_live(&key("1")));
+        assert!(!pool.has_live(&key("2")));
         assert_eq!(retired.load(Ordering::SeqCst), 0);
         assert_eq!(evicted.load(Ordering::SeqCst), 0);
-        assert!(pool.claim(&key("a")).is_some());
     }
 
     #[test]
-    fn idle_ttl_evicts_preserving_services_instead_of_full_retire() {
-        let pool = Lingering::with_limits(4, Duration::from_millis(25));
-        let (worker, _alive, retired, evicted) = worker();
-        pool.park(key("a"), "run-a".into(), worker);
-        std::thread::sleep(Duration::from_millis(40));
+    fn all_protected_sessions_can_exceed_the_budget_until_a_service_stops() {
+        let pool = Lingering::new();
+        for i in 0..9 {
+            let mut host = worker().0;
+            host.protected = true;
+            pool.park(key(&format!("protected-{i}")), format!("run-{i}"), host);
+        }
+        assert_eq!(pool.reap_idle(), 0);
+        assert_eq!(pool.snapshot_entries().len(), 9);
+        pool.lock()[4].worker.protected = false;
         assert_eq!(pool.reap_idle(), 1);
-        assert_eq!(retired.load(Ordering::SeqCst), 0);
-        assert_eq!(evicted.load(Ordering::SeqCst), 1);
-        assert_eq!(pool.len(), 0);
+        assert_eq!(pool.len(), 8);
+        assert!(!pool.has_live(&key("protected-4")));
     }
 
     #[test]
-    fn capacity_budget_evicts_oldest_entry_preserving_services() {
-        let pool = Lingering::with_limits(2, Duration::from_secs(60));
-        let (w1, _a1, r1, e1) = worker();
-        let (w2, _a2, r2, e2) = worker();
-        let (w3, _a3, r3, e3) = worker();
-        pool.park(key("a"), "run-a".into(), w1);
-        std::thread::sleep(Duration::from_millis(5));
-        pool.park(key("b"), "run-b".into(), w2);
-        std::thread::sleep(Duration::from_millis(5));
-        pool.park(key("c"), "run-c".into(), w3);
-        assert_eq!(pool.len(), 2);
-        assert_eq!(r1.load(Ordering::SeqCst), 0);
-        assert_eq!(e1.load(Ordering::SeqCst), 1);
-        assert_eq!(r2.load(Ordering::SeqCst) + e2.load(Ordering::SeqCst), 0);
-        assert_eq!(r3.load(Ordering::SeqCst) + e3.load(Ordering::SeqCst), 0);
-        assert!(pool.claim(&key("a")).is_none());
-        assert!(pool.claim(&key("b")).is_some());
-        assert!(pool.claim(&key("c")).is_some());
+    fn losing_an_agent_does_not_retire_its_background_services() {
+        for maintenance in [false, true] {
+            let pool = Lingering::new();
+            let (worker, alive, retired, evicted) = worker();
+            pool.park(key("a"), "run-a".into(), worker);
+            alive.store(false, Ordering::SeqCst);
+            assert!(!pool.has_live(&key("a")));
+            if maintenance {
+                assert_eq!(pool.reap_idle(), 1);
+            }
+            assert!(pool.claim(&key("a")).is_none());
+            assert_eq!(retired.load(Ordering::SeqCst), 0);
+            assert_eq!(evicted.load(Ordering::SeqCst), 1);
+            assert_eq!(pool.len(), 0);
+        }
     }
 
     #[test]
-    fn a_dead_worker_is_retired_and_reported_as_a_miss() {
+    fn replacing_a_session_preserves_the_previous_shells_services() {
         let pool = Lingering::new();
-        let (worker, alive, retired, _evicted) = worker();
-        pool.park(key("a"), "run-a".into(), worker);
-        alive.store(false, Ordering::SeqCst);
-        assert!(pool.claim(&key("a")).is_none());
-        assert_eq!(retired.load(Ordering::SeqCst), 1);
-        assert_eq!(pool.len(), 0);
-    }
-
-    #[test]
-    fn parking_the_same_session_replaces_and_retires_the_previous_shell() {
-        let pool = Lingering::new();
-        let (first, _a, r1, _e1) = worker();
+        let (first, _a, r1, e1) = worker();
         pool.park(key("a"), "run-a".into(), first);
         let (second, _b, _r2, _e2) = worker();
         pool.park(key("a"), "run-b".into(), second);
-        assert_eq!(r1.load(Ordering::SeqCst), 1);
+        assert_eq!(r1.load(Ordering::SeqCst), 0);
+        assert_eq!(e1.load(Ordering::SeqCst), 1);
         assert_eq!(pool.len(), 1);
         assert!(pool.claim(&key("a")).is_some());
     }

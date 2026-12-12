@@ -531,18 +531,15 @@
 }
 
 .settings-language-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
   flex-wrap: wrap;
-  padding: 13px 16px;
 }
 
-.settings-language-row .section-desc {
-  flex: 1;
-  min-width: 180px;
-  margin-bottom: 0;
+.settings-language-row > span {
+  flex: 1 1 180px;
+}
+
+.settings-language-row ~ .autostart-settings-browser {
+  margin-top: 10px;
 }
 
 .settings-language-row select {

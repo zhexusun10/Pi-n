@@ -1,3 +1,4 @@
+import type { ComposerDrafts } from "./composerDrafts";
 import { loadDraftTexts, updateDraftTexts } from "./draftStorage";
 import { workspaceKey } from "./workspaceConversations";
 
@@ -8,19 +9,35 @@ export function landingDraftKey(repository?: string): string {
 }
 
 export function loadLandingDraft(repository?: string, storage?: Storage): string {
-  const drafts = loadDraftTexts(LANDING_GOAL_STORAGE_KEY, storage);
-  const text = drafts[landingDraftKey(repository)];
-  if (typeof text === "string" && text.trim()) return text;
-  // Inherit text typed before opening a project unless this workspace has its own draft.
-  return repository && drafts.__unbound__?.trim() ? drafts.__unbound__ : "";
+  return openLandingDraft(repository, undefined, storage);
 }
 
-export function saveLandingDraft(repository: string | undefined, text: string, storage?: Storage): void {
+export function openLandingDraft(repository: string | undefined, composer?: ComposerDrafts, storage?: Storage): string {
+  const drafts = loadDraftTexts(LANDING_GOAL_STORAGE_KEY, storage);
+  const key = landingDraftKey(repository);
+  const text = drafts[key];
+  if (text?.trim()) return text;
+  if (!repository || composer?.attachment(key)) return "";
+
+  // Files can move only once. Bind their text at the same time so switching
+  // projects before the first edit cannot split the draft across composers.
+  const unbound = landingDraftKey(undefined);
+  const inherited = drafts[unbound]?.trim() ? drafts[unbound] : "";
+  if (composer?.attachment(unbound)) {
+    if (inherited) saveLandingDraft(repository, inherited, storage);
+    composer.moveAttachments(unbound, key);
+  }
+  return inherited;
+}
+
+export function saveLandingDraft(repository: string | undefined, text: string, storage?: Storage, previousText = text): void {
   updateDraftTexts(LANDING_GOAL_STORAGE_KEY, drafts => {
     const key = landingDraftKey(repository);
     if (text.trim()) {
+      // Only the first edit can claim inherited text. Another window may
+      // already have replaced the unbound draft since this composer loaded.
+      if (repository && !drafts[key]?.trim() && drafts.__unbound__ === previousText) delete drafts.__unbound__;
       drafts[key] = text;
-      if (repository && drafts.__unbound__ === text) delete drafts.__unbound__;
     } else {
       delete drafts[key];
     }

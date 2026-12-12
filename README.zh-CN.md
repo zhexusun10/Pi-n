@@ -48,15 +48,17 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 
 无论在 Pi 内部还是外部，任何能监听到的事件，都可以触发 Pi 或脚本能完成的任何动作。一轮对话结束，可以触发外部脚本更新项目日志；日志的变化，又能成为另一个 Hook 的起点。
 
-**Ambient Hook 完全独立于对话运行。** 监听和过滤事件无需调用模型，Hook 本身的配置和运行逻辑也不会注入任何提示词。需要 Pi 介入时，只有新建或指定的对话会收到最终任务。**其他对话不多占一个 token。**
+**监听和过滤不需要调用模型。** 运行中的 Pi^n 后端负责接收事件、管理监听程序，并按事件 ID 去重。普通程序可以独立完成任务；需要 Pi 介入时，只有目标对话会收到最终消息，不会自动附带 Hook 配置、脚本或日志。
 
-**现在就试试**：选择项目，点击输入框工具栏的 **Ambient Hook** 信号图标，或输入 `/ambient hook`、`/ambienthook` 打开同一个弹窗。用自己的话描述什么时候做什么，目标默认「按描述决定」。选择续接当前对话时，点击「创建 Hook」会另开 Direct 负责编写，触发后才会把任务发回原对话。之后可以在侧栏 **Hook** 分组找到编写对话，在对话底部复制 `hook.json` 和脚本路径。
+**现在就试试**：选择项目，点击输入框工具栏的 **Ambient Hook** 信号图标，或输入 `/ambient hook`、`/ambienthook` 打开同一个弹窗。用自己的话说清楚三件事：**关注什么变化、收到消息后做什么、什么情况下才需要打扰你**。默认「按描述决定」，也可以选择「仅运行脚本」。
+
+如果选择「续接当前 Direct」或「续接当前 Compile」，点击「创建 Hook」会另开一个 Direct 编写 Hook，原对话只在需要时接收任务。以后想改规则，在侧栏 **Hook** 分组找到编写对话，直接告诉 Pi 要改什么。
 
 也可以直接把需求写在命令后面。例如在已登录 GitHub CLI（`gh`）的 GitHub 项目中输入：
 
 > `/ambient hook` 每 5 分钟用 gh 检查一次这个仓库。每当有人邀请我审查新的 PR，就新开一个对话，列出最值得我看的改动和还缺的测试。不要在 GitHub 上发表评论。
 
-我们正在打磨 UI 交互，也在通过实验优化从事件触发到 Pi 响应的整个过程，包括给 Pi 哪些上下文、什么时候值得打扰你。[查看 Ambient Hook 使用指南 →](docs/user-guide.md#ambient-hooks)
+编写对话底部的产物卡片可以复制 `hook.json` 和脚本路径。配置已激活不等于实际任务已完成；请在目标对话或约定的输出文件中查看结果。[查看 Ambient Hook 使用指南 →](docs/user-guide.md#ambient-hooks)
 
 ---
 
@@ -196,7 +198,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
                                                                       任务后 Planner 复盘（闭环）
 ```
 
-1. **No More Lost in Translation（告别转述失真）** — 节点之间绝不靠脆弱的聊天摘要传话。下游任务直接继承父节点真实的 **Git 提交历史与完整工作区状态**（含 `.gitignore` 产物），在精确代码基线与干净上下文中启动。
+1. **节点任务可独立理解** — 依赖边传递工作区成果，不传递对话。[默认 Planner](backend/resources/prompts/planner.md) 会把关键决策、具体做法和检查方法写进任务。负责集成或验收的节点还会拿到预期的端到端行为，知道各部分实现不一致时该以什么为准。[查看示例](docs/user-guide.md#what-a-node-receives)。
 2. **No Supervisor in the Execution Loop（执行循环零主管）** — Planner 编译出执行图后即彻底退出调度循环，没有居中传话、反复总结或消耗 Token 的“主管 LLM”。
 3. **Deterministic（全链路确定性）** — 依赖解析、有界并发（2–40 并发）、自适应工作区隔离（≤3 节点共享源目录，更大波次自动启用 macOS Seatbelt / Linux `bubblewrap` 独立沙箱）、重试、失效重算与原子发布全部由确定性 Rust 状态机驱动。
 4. **自主闭环与有界反馈** — **Auto Approve** 与 **任务后 Planner 复盘** 默认开启，交付后自动审查仓库并推进后续迭代；开启 **启用 Feedback** 可为测试/审查节点挂载带重试预算的返工回路。
@@ -266,7 +268,8 @@ npm run dev
 
 - **桌面端安装包：** 仅需网络与模型服务商认证。
 - **发布包与源码构建：** 需 Node.js 22.19+、Git 与 npm；源码构建另需稳定版 Rust 及本机编译工具（macOS 需 Xcode Command Line Tools；Windows 需 MSVC Build Tools）。
-- **体积与隔离策略：** Direct 模式与未开启隔离的 Compile 运行不限制工作区体积；开启「并行节点独立工作区」的 Compile 任务设有 15 GB 保护上限（可通过选择子目录或在设置中关闭隔离调整）。macOS 使用 Seatbelt 沙箱并在后端运行时保持唤醒（`PI_N_KEEP_AWAKE=0` 可关闭）；Linux 需 `bubblewrap` 与非特权 namespace；Windows 工作区不是文件系统沙箱。
+- **体积与隔离策略：** Direct 模式与未开启隔离的 Compile 运行不限制工作区体积；开启「并行节点独立工作区」的 Compile 任务设有 15 GB 保护上限（可通过选择子目录或在设置中关闭隔离调整）。macOS 使用 Seatbelt 沙箱；Linux 需 `bubblewrap` 与非特权 namespace；Windows 工作区不是文件系统沙箱。
+- **保持屏幕常亮：** macOS 和 Windows 客户端可在「设置 → 桌面 → 保持屏幕常亮」中开启，避免系统自动休眠导致 Agent 暂停。默认关闭。
 
 </details>
 

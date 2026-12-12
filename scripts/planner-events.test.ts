@@ -35,6 +35,23 @@ function request(expectedRunId?: string) {
 
 const snapshot: Snapshot = { ...emptySnapshot, runId: "run", graph: { originalGoal: "goal", nodes: [{ id: "task", task: "server" }], edges: [] } };
 
+test("sending a project draft leaves unrelated unbound files and previews intact", () => {
+  const drafts = new ComposerDrafts();
+  const file = new File(["preview"], "image.png");
+  const url = registerImageBlobUrl(URL.createObjectURL(file), file);
+  const unbound = landingDraftKey(undefined);
+  drafts.setAttachment(unbound, { attachmentId: "waiting", file, imagePreview: url, previewIsObjectUrl: true });
+  drafts.setAttachment(landingDraftKey("/repo"), { attachmentId: "sent", file, imagePreview: null });
+  try {
+    claimPlannerDraft(drafts, "/repo", "serial", "").release();
+    assert.equal(drafts.attachment(landingDraftKey("/repo")), null);
+    assert.equal(drafts.attachment(unbound)?.attachmentId, "waiting");
+    assert.equal(getRegisteredImageBlob(url), file);
+  } finally {
+    drafts.clearAllAttachments();
+  }
+});
+
 test("rejected Planner drafts recover attachments once, never displacing a newer draft or reviving an expired process", () => {
   const drafts = new ComposerDrafts();
   const key = landingDraftKey("/repo");

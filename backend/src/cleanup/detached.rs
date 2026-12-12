@@ -7,10 +7,8 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock, Weak,
-    },
+    sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, Weak},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -46,7 +44,44 @@ impl Record {
 
 type Tickets = HashMap<(String, String), Weak<Mutex<()>>>;
 static TICKETS: OnceLock<Mutex<Tickets>> = OnceLock::new();
-static WAKE: AtomicBool = AtomicBool::new(false);
+static WAKE: LazyLock<MaintenanceWake> = LazyLock::new(MaintenanceWake::default);
+
+/// Keep one pending notification even if the worker is still draining receipts.
+#[derive(Default)]
+struct MaintenanceWake {
+    pending: Mutex<bool>,
+    ready: Condvar,
+}
+
+impl MaintenanceWake {
+    fn notify(&self) {
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.ready.notify_one();
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut pending, _) = self
+            .ready
+            .wait_timeout_while(pending, timeout, |pending| !*pending)
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *pending)
+    }
+}
+
+#[test]
+fn maintenance_wake_buffers_and_coalesces_notifications_between_passes() {
+    let wake = MaintenanceWake::default();
+    wake.notify();
+    wake.notify();
+    assert!(wake.wait(Duration::ZERO));
+    assert!(!wake.wait(Duration::ZERO));
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| wake.wait(Duration::from_secs(5)));
+        wake.notify();
+        assert!(worker.join().unwrap());
+    });
+}
 
 fn ticket(root: &Path, id: &str) -> Result<Arc<Mutex<()>>, String> {
     let mut tickets = TICKETS
@@ -65,11 +100,11 @@ fn ticket(root: &Path, id: &str) -> Result<Arc<Mutex<()>>, String> {
 
 /// Wake the shared maintenance worker for detached receipts or deleted Runs.
 pub(crate) fn wake_worker() {
-    WAKE.store(true, Ordering::SeqCst);
+    WAKE.notify();
 }
 
-pub(crate) fn take_wakeup() -> bool {
-    WAKE.swap(false, Ordering::SeqCst)
+pub(crate) fn wait_for_work(timeout: Duration) {
+    WAKE.wait(timeout);
 }
 
 /// Caller already validated ownership, sharing, source protection and event

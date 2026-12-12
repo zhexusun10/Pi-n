@@ -12,10 +12,7 @@ export function claimPlannerDraft(drafts: ComposerDrafts, repository: string, mo
   if (extensionId && ids.get(extensionKey) === extensionId) ids.delete(extensionKey);
   const restoreText = preserve ? undefined : takeLandingDraft(repository, landingGoal);
   const attachments = preserve ? [] : [...drafts.attachments(key)];
-  if (!preserve) {
-    drafts.clearAttachments(key, { revoke: false });
-    drafts.clearAttachments(landingDraftKey(undefined));
-  }
+  if (!preserve) drafts.clearAttachments(key, { revoke: false });
   return {
     restore(extensionExpired: boolean) {
       restoreText?.();

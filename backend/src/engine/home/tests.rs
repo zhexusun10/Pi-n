@@ -13,7 +13,7 @@ fn expired_home_handles_do_not_silently_create_new_sessions() {
             session: session.clone(),
             inner: Mutex::new(Draft {
                 phase: Phase::Home,
-                touched: Instant::now() - resident::DEFAULT_PARKED_AGENT_IDLE_TTL,
+                touched: Instant::now() - DRAFT_IDLE_TTL,
                 host: None,
                 commands: vec![],
                 job: None,

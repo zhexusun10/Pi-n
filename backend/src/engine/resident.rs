@@ -2,16 +2,13 @@
 //! shells, retained background service trees, idle reaping, and explicit release.
 
 use serde::{Deserialize, Serialize};
-use std::{
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(not(feature = "fixture"))]
 use super::lingering::{self, LingeringWorker};
 
+/// Soft LRU target, never a reason to tear down a background service.
 pub const DEFAULT_MAX_PARKED_AGENTS: usize = 8;
-pub const DEFAULT_PARKED_AGENT_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 
 #[cfg(not(feature = "fixture"))]
 use super::{prewarm::Worker, PiRequest, PiRole, SessionChannels};
@@ -22,7 +19,7 @@ use std::{
     path::Path,
     sync::{mpsc, OnceLock},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Monotonic generation bumped whenever runtime resources loaded at Pi startup
@@ -68,7 +65,9 @@ pub struct BackgroundServiceStatus {
 #[serde(rename_all = "camelCase")]
 pub struct ResidentProcessStatus {
     pub resource_generation: u64,
+    /// Target only: protected sessions may exceed this count.
     pub max_parked_agents: usize,
+    /// Zero means no automatic expiration by age.
     pub idle_ttl_secs: u64,
     pub parked_agents: Vec<ParkedAgentStatus>,
     pub background_services: Vec<BackgroundServiceStatus>,
@@ -110,14 +109,15 @@ pub(super) struct ParkedSerial {
     pub(super) channels: SessionChannels,
     pub(super) selection: (String, Option<String>),
     pub(super) resource_generation: u64,
+    pub(super) allow_lru: bool,
     pub(super) run_id: String,
 }
 
 #[cfg(not(feature = "fixture"))]
 impl Worker for ParkedSerial {
     fn alive(&mut self) -> bool {
-        let running = matches!(self.child.try_wait(), Ok(None));
-        running && !self.tree.is_stopping()
+        // An observation failure is not evidence that the parent exited.
+        !matches!(self.child.try_wait(), Ok(Some(_))) && !self.tree.is_stopping()
     }
     fn retire(mut self) {
         self.tree.terminate();
@@ -128,6 +128,10 @@ impl Worker for ParkedSerial {
 
 #[cfg(not(feature = "fixture"))]
 impl LingeringWorker for ParkedSerial {
+    fn can_evict(&self) -> bool {
+        self.allow_lru && self.tree.leader_is_alone()
+    }
+
     fn evict_preserving_services(self, run_id: &str) {
         let effective_run_id = if run_id.is_empty() {
             self.run_id.as_str()
@@ -285,6 +289,7 @@ pub(crate) fn park_test_shell(run_id: &str, session_id: &str) -> process_control
             channels,
             selection: (String::new(), None),
             resource_generation: current_resource_generation(),
+            allow_lru: false,
             run_id: run_id.into(),
         },
     );
@@ -328,10 +333,11 @@ pub fn stop_planner_services_for_run(run_id: &str) {
     }
 }
 
-/// Periodically reap idle parked Serial agent shells (preserving live background
-/// services) and prune exited background service trees.
+/// Reclaim idle spares and drafts, then reap parked Serial shells (preserving
+/// live background services) and prune exited background service trees.
 #[cfg(not(feature = "fixture"))]
 pub fn reap_idle_lingering() -> usize {
+    super::process_prewarm::maintain();
     super::home::reap();
     let reaped = LINGER_POOL
         .get()
@@ -345,26 +351,17 @@ pub fn reap_idle_lingering() -> usize {
 
 #[cfg(not(feature = "fixture"))]
 pub fn resident_process_status() -> ResidentProcessStatus {
-    let (max_parked_agents, idle_ttl_secs, parked_agents) = match LINGER_POOL.get() {
-        Some(pool) => (
-            pool.max_entries(),
-            pool.idle_ttl().as_secs(),
-            pool.snapshot_entries()
-                .into_iter()
-                .map(|entry| ParkedAgentStatus {
-                    run_id: entry.run_id,
-                    session_id: entry.session_id,
-                    repository: entry.repository,
-                    idle_secs: entry.idle_secs,
-                })
-                .collect(),
-        ),
-        None => (
-            DEFAULT_MAX_PARKED_AGENTS,
-            DEFAULT_PARKED_AGENT_IDLE_TTL.as_secs(),
-            Vec::new(),
-        ),
-    };
+    let parked_agents = LINGER_POOL
+        .get()
+        .into_iter()
+        .flat_map(lingering::Lingering::snapshot_entries)
+        .map(|entry| ParkedAgentStatus {
+            run_id: entry.run_id,
+            session_id: entry.session_id,
+            repository: entry.repository,
+            idle_secs: entry.idle_secs,
+        })
+        .collect();
     let background_services = match PLANNER_SERVICES.get() {
         Some(services) => services
             .snapshot_by_run()
@@ -375,8 +372,8 @@ pub fn resident_process_status() -> ResidentProcessStatus {
     };
     ResidentProcessStatus {
         resource_generation: current_resource_generation(),
-        max_parked_agents,
-        idle_ttl_secs,
+        max_parked_agents: DEFAULT_MAX_PARKED_AGENTS,
+        idle_ttl_secs: 0,
         parked_agents,
         background_services,
     }
@@ -433,18 +430,11 @@ pub fn release_resident_processes(
 }
 
 #[cfg(not(feature = "fixture"))]
-pub(super) fn retain_source_planner_services(
+pub(super) fn retain_source_services(
     request: &PiRequest<'_>,
     process_tree: &process_control::ProcessTree,
-    settled_response: bool,
-    source_role: bool,
 ) -> bool {
-    if request.role != PiRole::Planner
-        || !source_role
-        || !settled_response
-        || request.session_id.is_none()
-        || !process_tree.has_live_members()
-    {
+    if !process_tree.has_live_members() {
         return false;
     }
     let Some(run_id) = request
@@ -456,9 +446,10 @@ pub(super) fn retain_source_planner_services(
     else {
         return false;
     };
-    let owner = format!("planner-service:{run_id}:{}", uuid::Uuid::new_v4());
+    let role = if request.role == PiRole::Planner { "planner" } else { "serial" };
+    let owner = format!("{role}-service:{run_id}:{}", uuid::Uuid::new_v4());
     if let Err(error) = process_control::reassign_owner(process_tree, &owner) {
-        eprintln!("[Pi^n] Could not retain source Planner background services: {error}");
+        eprintln!("[Pi^n] Could not retain source {role} background services: {error}");
         return false;
     }
     planner_services().hold(
@@ -487,7 +478,7 @@ pub fn resident_process_status() -> ResidentProcessStatus {
     ResidentProcessStatus {
         resource_generation: current_resource_generation(),
         max_parked_agents: DEFAULT_MAX_PARKED_AGENTS,
-        idle_ttl_secs: DEFAULT_PARKED_AGENT_IDLE_TTL.as_secs(),
+        idle_ttl_secs: 0,
         parked_agents: Vec::new(),
         background_services: Vec::new(),
     }

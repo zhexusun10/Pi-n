@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bundledExtensionNames, verifyBundledExtensions } from './bundled-extensions.mjs';
 import { toolchainEnv } from './cargo.mjs';
@@ -215,6 +215,30 @@ export function ensureBundleableGitMetadata(piDir) {
 const NODE_MODULES_BLOAT_FILE = /(?:\.d\.[cm]?ts|\.map|\.(?:md|markdown))$/i;
 const PRESERVED_LEGAL_FILE = /^(?:license|notice|copying)/i;
 
+function isNonRuntimeFile(name) {
+  return NODE_MODULES_BLOAT_FILE.test(name) && !PRESERVED_LEGAL_FILE.test(name);
+}
+
+// The pinned OpenAI and Anthropic SDKs ship both JS formats plus the TypeScript
+// used to build them. Never apply this to Pi or extensions: they execute TS.
+function runtimeDependencyFilter(srcPkg, pkgKey) {
+  const nestedModules = resolve(srcPkg, 'node_modules');
+  const sdkSource = pkgKey === 'node_modules/openai' || pkgKey === 'node_modules/@anthropic-ai/sdk'
+    ? resolve(srcPkg, 'src') + sep
+    : null;
+  return candidate => {
+    const path = resolve(candidate);
+    if (path === nestedModules) return false; // copied separately from the lock
+    const name = basename(path);
+    if (isNonRuntimeFile(name)) return statSync(path).isDirectory();
+    if (sdkSource && path.startsWith(sdkSource) && /\.[cm]?ts$/.test(name) && !PRESERVED_LEGAL_FILE.test(name)) {
+      const compiled = join(srcPkg, path.slice(sdkSource.length).replace(/\.[cm]?ts$/, ''));
+      if (existsSync(`${compiled}.js`) && existsSync(`${compiled}.mjs`)) return false;
+    }
+    return true;
+  };
+}
+
 /**
  * Remove non-runtime type declarations, source maps, and Markdown docs from
  * staged `node_modules` directories while keeping runtime code, `package.json`,
@@ -234,11 +258,7 @@ export function pruneNodeModulesBloat(directory) {
         if (readdirSync(fullPath).length === 0) {
           rmSync(fullPath, { recursive: true, force: true });
         }
-      } else if (
-        meta.isFile() &&
-        NODE_MODULES_BLOAT_FILE.test(entry.name) &&
-        !PRESERVED_LEGAL_FILE.test(entry.name)
-      ) {
+      } else if (meta.isFile() && isNonRuntimeFile(entry.name)) {
         removedFiles += 1;
         removedBytes += meta.size;
         rmSync(fullPath, { force: true });
@@ -294,7 +314,7 @@ export function stageDesktopEngine(sourceRoot, stagedRuntime) {
  * Stage a lean, production-only Pi runtime for desktop bundles:
  * - Omits `.git/`, `apps/`, non-core packages, `dist/`, `test/`, `docs/`, `examples/`
  * - Copies only runtime-reachable `pi/node_modules` dependencies (no devDependencies)
- * - Prunes `.d.ts`, `.map`, and `.md` bloat inside `node_modules`
+ * - Skips docs, declarations, maps and duplicate SDK sources before copying dependencies
  * - Materializes lightweight workspace binding stubs (`package.json` only) instead of
  *   duplicating `pi/packages/*` into `pi/node_modules/@earendil-works/*`
  * - Seals the resulting `pi/` tree with `.pi-n-bundled-manifest.json`
@@ -393,15 +413,12 @@ export function stageLeanPiRuntime({
     }
     const destPkg = join(destinationPiDir, pkgKey);
     mkdirSync(dirname(destPkg), { recursive: true });
-    const nestedModulesDir = resolve(srcPkg, 'node_modules');
     cpSync(srcPkg, destPkg, {
       recursive: true,
       dereference: true,
-      filter: candidate => resolve(candidate) !== nestedModulesDir,
+      filter: runtimeDependencyFilter(srcPkg, pkgKey),
     });
   }
-
-  pruneNodeModulesBloat(destNodeModules);
 
   // Materialize lightweight workspace binding stubs (package.json only) so
   // pi/packages/* is never duplicated into pi/node_modules/@earendil-works/*.
@@ -533,6 +550,7 @@ async function acquirePinnedNodeArchive(target, cacheDir) {
 
 function extractNodeBinary(archivePath, target, destinationFile) {
   const extractDir = mkdtempSync(join(tmpdir(), 'pi-n-node-extract-'));
+  const extracted = join(extractDir, target.nodeArchiveEntry);
   try {
     mkdirSync(dirname(destinationFile), { recursive: true });
     if (target.nodeArchive.endsWith('.tar.gz')) {
@@ -541,18 +559,27 @@ function extractNodeBinary(archivePath, target, destinationFile) {
       });
     } else if (target.nodeArchive.endsWith('.zip')) {
       if (process.platform === 'win32') {
+        // Only node.exe is bundled. Don't extract thousands of npm files.
+        mkdirSync(dirname(extracted), { recursive: true });
         execFileSync(
           'powershell.exe',
           [
             '-NoProfile',
             '-Command',
-            'Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($env:PI_N_NODE_ZIP, $env:PI_N_NODE_EXTRACT)',
+            `$ErrorActionPreference = 'Stop'
+             Add-Type -AssemblyName System.IO.Compression.FileSystem
+             $zip = [IO.Compression.ZipFile]::OpenRead($env:PI_N_NODE_ZIP)
+             try {
+               $entry = $zip.GetEntry($env:PI_N_NODE_ENTRY)
+               [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $env:PI_N_NODE_EXTRACT)
+             } finally { $zip.Dispose() }`,
           ],
           {
             env: {
               ...process.env,
               PI_N_NODE_ZIP: archivePath,
-              PI_N_NODE_EXTRACT: extractDir,
+              PI_N_NODE_ENTRY: target.nodeArchiveEntry,
+              PI_N_NODE_EXTRACT: extracted,
             },
             stdio: 'inherit',
           },
@@ -565,11 +592,11 @@ function extractNodeBinary(archivePath, target, destinationFile) {
     } else {
       throw new Error(`Unsupported Node archive format: ${target.nodeArchive}`);
     }
-    const extracted = join(extractDir, target.nodeArchiveEntry);
     if (!existsSync(extracted)) {
       throw new Error(`Expected Node binary not found in archive: ${target.nodeArchiveEntry}`);
     }
-    cpSync(extracted, destinationFile);
+    // Both directories are on the build host's temporary volume.
+    renameSync(extracted, destinationFile);
     if (target.platform !== 'win32') {
       chmodSync(destinationFile, 0o755);
     }
@@ -793,7 +820,13 @@ export async function stageDesktopResources({
     // Replace src-tauri/resources cleanly.
     rmSync(resourcesDir, { recursive: true, force: true });
     mkdirSync(dirname(resourcesDir), { recursive: true });
-    cpSync(stagedRoot, resourcesDir, portableCopyOptions);
+    // A same-volume rename avoids copying and then deleting thousands of files.
+    try {
+      renameSync(stagedRoot, resourcesDir);
+    } catch (error) {
+      if (error.code !== 'EXDEV') throw error;
+      cpSync(stagedRoot, resourcesDir, portableCopyOptions);
+    }
     console.log(
       `[desktop:stage] Staged desktop resources for ${target.id} into ${resourcesDir} (runtime: ${formatMb(runtimeStats.bytes)} across ${runtimeStats.files} files, node: ${formatMb(nodeStats.bytes)})`,
     );

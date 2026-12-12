@@ -48,15 +48,17 @@ With Ambient Hook, your coding agent can work as an **ambient agent**. It’s **
 
 Connect any event you can listen for, inside or outside Pi, to any action Pi or a script can take. For example, the end of a conversation turn can trigger a script to update your project journal. That edit can trigger another Hook.
 
-**Ambient Hook runs independently of your conversations.** Listening for and filtering events requires no model calls. Pi never injects Hook definitions or background logic into prompts. When Pi is needed, only the new or selected conversation receives the task. **Every other conversation uses zero extra tokens.**
+**Listening and filtering require no model calls.** The running Pi^n backend receives events, supervises listeners and deduplicates event IDs. A local program can finish the entire task. If it needs Pi, only the target conversation receives the final message. Pi^n doesn't automatically attach the Hook definition, scripts or logs.
 
-**Try it:** Select a project, then click the **Ambient Hook** radio icon or type `/ambient hook` or `/ambienthook` to open the same dialog. Describe when the Hook should run and what it should do. The target defaults to **Follow description**. If you choose to continue the current conversation, **Create Hook** opens a separate Direct to write it. The original conversation receives the task only when the Hook fires. Find the authoring conversation under **Hook** in the sidebar and copy the paths to `hook.json` and its scripts from the artifacts card.
+**Try it:** Select a project, then click the **Ambient Hook** radio icon or type `/ambient hook` or `/ambienthook` to open the same dialog. Describe **what to watch, what to do when it changes, and when to involve you**. Leave **Follow description** selected or choose **Script only** to keep all work local.
+
+If you choose **Continue this Direct** or **Continue this Compile**, clicking **Create Hook** opens a separate Direct to write the Hook. The original conversation receives only the task when needed. To change a rule later, find the authoring conversation under **Hook** in the sidebar and tell Pi what to change.
 
 You can also put the request after the command. If you’re signed in to the GitHub CLI (`gh`), try this in a GitHub project:
 
 > `/ambient hook` Check this repo every five minutes with gh. Whenever someone requests my review on a new PR, open a conversation highlighting the changes most worth my attention and any missing tests. Don’t post comments on GitHub.
 
-We’re refining the UI and experimenting with how events reach Pi, what context it gets, and when it should speak up. [Explore Ambient Hook →](docs/user-guide.md#ambient-hooks)
+Copy the paths to `hook.json` and its scripts from the artifacts card in the authoring conversation. Activation means the Hook is ready, not that the task has run. Check the target conversation or the agreed output file for the result. [Explore Ambient Hook →](docs/user-guide.md#ambient-hooks)
 
 ---
 
@@ -195,7 +197,7 @@ Coding goal
                                                                        Post-task Planner Review (Loop)
 ```
 
-1. **No More Lost in Translation** — Agents never communicate through lossy chat summaries. Downstream nodes inherit verifiable **Git commit history and full workspace state** (including `.gitignore` artifacts), starting from exact code and a clean context window.
+1. **Self-contained tasks** — Dependencies carry workspace results, not conversations. The [default Planner](backend/resources/prompts/planner.md) spells out key decisions, a concrete approach and how to check the result. For integration and verification, it also describes what users should see and how to resolve disagreements between components. [See an example](docs/user-guide.md#what-a-node-receives).
 2. **No Supervisor in the Execution Loop** — The Planner compiles the execution graph once, then steps out completely. No middle-manager LLM summarizing instructions, babysitting workers, or burning tokens between hops.
 3. **Deterministic** — Dependency resolution, bounded concurrency (2–40 workers), adaptive workspace isolation (shared source for ≤3 nodes; macOS Seatbelt / Linux `bubblewrap` for larger waves), retries, invalidation, and atomic publication are all deterministic Rust state transitions.
 4. **Autonomous Loops & Bounded Feedback** — **Auto Approve** and **Post-task Planner review** are on by default so the Planner inspects delivered code and drives follow-up iterations automatically. Turn on **Enable Feedback** to wire verification nodes back to upstream nodes with explicit retry budgets.
@@ -265,7 +267,8 @@ npm run dev
 
 - **Desktop installers:** Network access and model provider auth only.
 - **Archives &amp; source builds:** Node.js 22.19+, Git, and npm; source builds also require stable Rust and native toolchains (macOS Xcode Command Line Tools; Windows MSVC Build Tools).
-- **Workspace size &amp; isolation:** Direct mode and unisolated Compile runs have no workspace size limit; isolated Compile runs enforce a 15 GB guard (adjustable via subfolder or by disabling *Isolate parallel node workspaces*). macOS uses Seatbelt sandboxes and keeps the system awake while running (`PI_N_KEEP_AWAKE=0` to disable); Linux requires `bubblewrap` with unprivileged namespaces; Windows workspaces are not filesystem sandboxes.
+- **Workspace size &amp; isolation:** Direct mode and unisolated Compile runs have no workspace size limit; isolated Compile runs enforce a 15 GB guard (adjustable via subfolder or by disabling *Isolate parallel node workspaces*). macOS uses Seatbelt sandboxes; Linux requires `bubblewrap` with unprivileged namespaces; Windows workspaces are not filesystem sandboxes.
+- **Keep screen on:** On macOS and Windows, turn on **Settings → Desktop → Keep screen on** to prevent idle sleep from pausing agents. Off by default.
 
 </details>
 

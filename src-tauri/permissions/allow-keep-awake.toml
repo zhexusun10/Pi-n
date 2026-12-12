@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-keep-awake"
+description = "Allows the main window to read and change the keep-screen-on preference."
+commands.allow = ["keep_awake_status", "set_keep_awake"]

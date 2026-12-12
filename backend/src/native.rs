@@ -1100,11 +1100,28 @@ pub fn command(role: PiRole, repository: &Path, cwd: &Path) -> Result<Command, S
     if !crate::path_identity::same_path(&repository, &cwd) {
         return Err("Private workspaces require execution_command and its platform context".into());
     }
+    let mut command = source_cli_command(&cwd)?;
+    bind_source_case(&mut command, &repository);
+    Ok(command)
+}
+
+/// Import the CLI from the trusted installation without treating any directory
+/// as a user project. The ordinary execution path validates the project at claim.
+#[cfg(not(feature = "fixture"))]
+pub(crate) fn direct_prewarm_command() -> Result<Command, String> {
+    let mut command = source_cli_command(&installation_root().join("engine"))?;
+    for key in ["PI_N_ORIGINAL_ROOT", "PI_N_WORKSPACE_ROOT", "PI_N_SOURCE_ALIAS", "PI_N_SOURCE_CASE_INSENSITIVE"] {
+        command.env_remove(key);
+    }
+    Ok(command)
+}
+
+fn source_cli_command(cwd: &Path) -> Result<Command, String> {
     let mut command = Command::new(trusted_node()?);
     command.arg(host_path(
         &installation_root().join("engine/entrypoint.mjs"),
     ));
-    command.current_dir(host_path(&cwd));
+    command.current_dir(host_path(cwd));
     command.env("PI_CODING_AGENT_DIR", host_path(&agent_dir()?));
     command.env_remove("PI_N_EXECUTION_KIND");
     command.env_remove("PI_N_AGENT_KIND");
@@ -1112,7 +1129,6 @@ pub fn command(role: PiRole, repository: &Path, cwd: &Path) -> Result<Command, S
     clear_git_environment(&mut command);
     bind_trusted_git(&mut command)?;
     bind_baseline_context(&mut command);
-    bind_source_case(&mut command, &repository);
     command.env("PYTHONDONTWRITEBYTECODE", "1");
     Ok(command)
 }

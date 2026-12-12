@@ -262,6 +262,52 @@ test('package resolution uses managed installs even when a retired global resolv
   assert.equal(path, join(process.cwd(), 'npm/node_modules/fixture-package'));
 });
 
+test('RPC steers wait for opening preflight and keep their order through async input hooks', { timeout: 10_000 }, async t => {
+  const { createHarness, getUserTexts } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage } = await import('../pi/packages/ai/src/index.ts');
+  t.after(installQueueIdentity());
+  const harness = await createHarness({ extensionFactories: [pi => {
+    pi.on('input', async event => {
+      if (event.text !== 'second') await new Promise<void>(resolve => setImmediate(resolve));
+      return { action: 'continue' };
+    });
+  }] });
+  t.after(() => harness.cleanup());
+  const queued = Promise.withResolvers<void>();
+  harness.session.agent.steeringMode = 'all';
+  harness.setResponses([async () => { await queued.promise; return fauxAssistantMessage('done'); }, fauxAssistantMessage('done')]);
+  const dispositions: string[] = [];
+  const ids = [1, 2].map(n => `12345678-1234-4123-8123-123456789ab${n}`);
+  const opening = harness.session.prompt('opening', { source: 'rpc', preflightResult: result => dispositions.push(`opening:${result}`) });
+  await Promise.all(['first', 'second'].map((text, i) =>
+    harness.session.prompt(`${text}\n\n<pi-n-node-steer-id>${ids[i]}</pi-n-node-steer-id>`, {
+      source: 'rpc', streamingBehavior: 'steer', preflightResult: result => dispositions.push(`${text}:${result}`),
+    })));
+  queued.resolve();
+  await opening;
+  assert.deepEqual(dispositions, ['opening:started', 'first:queued', 'second:queued']);
+  assert.deepEqual(getUserTexts(harness), ['opening', 'first', 'second']);
+  assert.deepEqual(harness.eventsOfType('message_start').map(event => (event as any).piNRequestId).filter(Boolean), ids);
+});
+
+test('RPC steers cannot replace a rejected opening prompt', async t => {
+  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  t.after(installQueueIdentity());
+  const inputs: string[] = [];
+  const harness = await createHarness({ withConfiguredAuth: false, extensionFactories: [pi => {
+    pi.on('input', event => { inputs.push(event.text); return { action: 'continue' }; });
+  }] });
+  t.after(() => harness.cleanup());
+  const { session } = harness;
+  await Promise.all([
+    assert.rejects(session.prompt('opening', { source: 'rpc' }), /No API key/),
+    ...[1, 2].map(n => assert.rejects(session.prompt(`later ${n}\n\n<pi-n-node-steer-id>12345678-1234-4123-8123-123456789ab${n}</pi-n-node-steer-id>`, {
+      source: 'rpc', streamingBehavior: 'steer',
+    }), /initial prompt/)),
+  ]);
+  assert.deepEqual(inputs, ['opening']);
+});
+
 test('Pi sessions deliver each queue in order in a single model request', async t => {
   const { createAgentSession } = await import('../pi/packages/coding-agent/src/core/sdk.ts');
   const { createTestResourceLoader } = await import('../pi/packages/coding-agent/test/utilities.ts');
@@ -1141,6 +1187,40 @@ test('an interrupted tool turn cannot drain the next steer ahead of the selected
     assert.deepEqual(harness.events.slice(aborted + 1).filter(event => event.type === 'message_start' && event.message.role === 'user')
       .map(event => (event as any).piNRequestId), ids);
   } finally { harness.cleanup(); restore(); }
+});
+
+test('Direct settlement vetoes LRU eviction for an in-process localhost listener', async () => {
+  const { createServer } = await import('node:http');
+  const server = createServer();
+  const kind = process.env.PI_N_AGENT_KIND;
+  const original = AgentSession.prototype.subscribe;
+  let emit: (event: any) => void;
+  AgentSession.prototype.subscribe = function (listener: any) {
+    emit = listener;
+    return () => {};
+  };
+  const restore = installQueueIdentity();
+  try {
+    process.env.PI_N_AGENT_KIND = 'serial';
+    const events: any[] = [];
+    Object.create(AgentSession.prototype).subscribe((event: any) => events.push(event));
+    const settled = { type: 'agent_settled', aborted: false };
+    emit!(settled);
+    assert.equal(events.pop().piNAllowLru, true);
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    emit!(settled);
+    assert.equal(events.pop().piNAllowLru, false);
+    assert.equal('piNAllowLru' in settled, false);
+  } finally {
+    server.close();
+    restore();
+    AgentSession.prototype.subscribe = original;
+    if (kind === undefined) delete process.env.PI_N_AGENT_KIND;
+    else process.env.PI_N_AGENT_KIND = kind;
+  }
 });
 
 test('installQueueIdentity tags emitted message_start/message_end with piNRequestId even when text is rewritten', async () => {
