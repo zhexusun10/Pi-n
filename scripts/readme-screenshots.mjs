@@ -10,13 +10,15 @@ const secondaryRepository = '/Users/alex/pulse-docs';
 const dataPath = '/demo/.pi-n';
 const scopedKey = (key) => `pi-n-format-1:${dataPath}:${key}`;
 
+const demoModel = { id: 'gpt-6.3-astra', provider: 'openai-codex', name: 'GPT-6.3 Astra' };
+const model = `${demoModel.provider}/${demoModel.id}`;
 const config = {
   repository,
-  model: 'openai-codex/gpt-6.2-astra',
+  model,
   thinkingLevel: 'xhigh',
   roleModels: {
-    planner: { model: 'openai-codex/gpt-6.2-astra', thinkingLevel: 'xhigh' },
-    nodeAgent: { model: 'openai-codex/gpt-6.2-astra', thinkingLevel: 'xhigh' },
+    planner: { model, thinkingLevel: 'xhigh' },
+    nodeAgent: { model, thinkingLevel: 'xhigh' },
   },
   maxParallel: 8,
   isolateParallelNodes: true,
@@ -1144,9 +1146,7 @@ try {
       ],
       models: [
         {
-          id: 'gpt-6.2-astra',
-          provider: 'openai-codex',
-          name: 'GPT-6.2 Astra',
+          ...demoModel,
           api: 'openai-codex-responses',
           contextWindow: 272000,
           available: true,
@@ -1600,7 +1600,7 @@ try {
     await page.locator('.landing-page-grid').waitFor();
     await page.locator('.landing-screen .ambient-hook-trigger').waitFor();
     await page.locator('[data-run-id="demo-hook"]').waitFor();
-    await page.locator('.landing-screen [data-testid="composer-model-selector"]').filter({ hasText: 'GPT-6.2 Astra' }).waitFor();
+    await page.locator('.landing-screen [data-testid="composer-model-selector"]').filter({ hasText: demoModel.name }).waitFor();
     await page.locator('.landing-screen textarea').fill(landingGoal);
     await page.locator('.landing-screen textarea').blur();
     await page.evaluate(() => document.fonts.ready);
@@ -1741,6 +1741,7 @@ try {
     await description.fill(zh
       ? '上游更新 OpenAPI 规范时，先用 oasdiff 在本地比对。兼容的改动只记日志，不调用模型。\n有破坏性变更就新开 Compile，并行检查前端和 SDK，修复受影响的调用，最后用新版规范跑契约测试。'
       : 'When the upstream OpenAPI spec changes, compare versions locally with oasdiff. Log compatible changes without calling a model.\nFor breaking changes, start a new Compile. Check the frontend and SDK in parallel, update affected calls and run contract tests against the new spec.');
+    await description.blur();
     await hook.getByRole('radio', { name: zh ? '按描述决定' : 'Follow description' }).check();
     assert.ok(await description.evaluate(el => el.scrollHeight <= el.clientHeight), 'show the entire OpenAPI example');
     await page.mouse.move(10, 10);

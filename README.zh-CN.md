@@ -17,11 +17,11 @@
 
 <p align="center">
   <a href="#快速开始"><strong>立即下载</strong></a> ·
-  <a href="#ambient-hook-experimental">Ambient Hook</a> ·
   <a href="#为什么选择-pin">为什么选择 Pi<sup>n</sup></a> ·
   <a href="#工作台体验">工作台体验</a> ·
   <a href="#内置插件">内置插件</a> ·
   <a href="#compile-模式确定性多-agent-执行">Compile 模式</a> ·
+  <a href="#ambient-hook-experimental">Ambient Hook</a> ·
   <a href="docs/user-guide.md">使用指南</a> ·
   <a href="README.md">English</a>
 </p>
@@ -30,39 +30,6 @@
   <img src="assets/readme-home-zh.png" width="100%" alt="Pi^n 首页：侧栏显示 main 分支、置顶对话和 Hook 分组。输入框中是修复 OAuth 刷新竞态的任务，当前选中 Direct，也可切换到 Compile。">
   <br><sub>支持 macOS、Windows 原生桌面端（以及 Linux 浏览器发布包）。默认在 <strong>Direct</strong> 模式下使用增强版单 Pi Agent，或一键切换 <strong>Compile</strong> 驱动并行执行图。</sub>
 </p>
-
----
-
-## Ambient Hook (Experimental)
-
-**让事件唤醒 Pi，而不是你。**
-
-当一切都得从输入框开始，你就成了 Pi 的事件监听器。你得先注意到变化，想起它和什么有关，再把它写成一条指令。
-
-Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作：**在后台监听，由事件驱动。** 通过监听脚本接入你日常使用的工具，Pi 就能根据发生的变化，判断该做什么、值不值得打扰你。
-
-- **有人请你审查一个 PR。** Pi 先读完 diff，指出哪处改动可能破坏现有行为、哪些边界情况还缺测试。
-- **仓库里多了一个 Issue。** Pi 根据复现步骤写一个最小测试，验证当前版本能否复现问题。
-- **客户发来一封报错邮件。** Pi 根据错误码找到相关 Issue，把邮件里新的复现线索带回正在排查问题的对话。
-- **依赖库的更新日志页面新增了一条 `deprecated` 提示。** Pi 检查项目是否调用了这个 API。只有确实受影响时，才提醒你并标出调用位置。
-
-无论在 Pi 内部还是外部，任何能监听到的事件，都可以触发 Pi 或脚本能完成的任何动作。一轮对话结束，可以触发外部脚本更新项目日志；日志的变化，又能成为另一个 Hook 的起点。
-
-**监听和过滤不需要调用模型。** 运行中的 Pi^n 后端负责接收事件、管理监听程序，并按事件 ID 去重。普通程序可以独立完成任务；需要 Pi 介入时，只有目标对话会收到最终消息，不会自动附带 Hook 配置、脚本或日志。
-
-**现在就试试**：选择项目，点击输入框工具栏的 **Ambient Hook** 信号图标，或输入 `/ambient hook`、`/ambienthook` 打开同一个弹窗。用自己的话说清楚三件事：**关注什么变化、收到消息后做什么、什么情况下才需要打扰你**。默认「按描述决定」，也可以选择「仅运行脚本」。
-
-<p align="center">
-  <img src="assets/readme-ambient-hook-zh.png" width="650" alt="新建 Ambient Hook 时选择「按描述决定」：用 oasdiff 在本地比对 OpenAPI 规范，兼容改动只记日志，不调用模型。遇到破坏性变更才新开 Compile，并行检查前端和 SDK，修复受影响的调用并运行契约测试。">
-</p>
-
-如果选择「续接当前 Direct」或「续接当前 Compile」，点击「创建 Hook」会另开一个 Direct 编写 Hook，原对话只在需要时接收任务。以后想改规则，在侧栏 **Hook** 分组找到编写对话，直接告诉 Pi 要改什么。
-
-也可以直接把需求写在命令后面。例如在已登录 GitHub CLI（`gh`）的 GitHub 项目中输入：
-
-> `/ambient hook` 每 5 分钟用 gh 检查一次这个仓库。每当有人邀请我审查新的 PR，就新开一个对话，列出最值得我看的改动和还缺的测试。不要在 GitHub 上发表评论。
-
-编写对话底部的产物卡片可以复制 `hook.json` 和脚本路径。配置已激活不等于实际任务已完成；请在目标对话或约定的输出文件中查看结果。[查看 Ambient Hook 使用指南 →](docs/user-guide.md#ambient-hooks)
 
 ---
 
@@ -105,6 +72,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 - **30 秒零配置原生桌面端** — macOS / Windows 安装包（及 Linux 浏览器发布包）内置 Rust 后端、锁定版本 Pi `1.10.0`、私有 Node.js `22.19.0` 与按需便携 Git，同时 100% 兼容 Pi 的 OAuth / API Key、`models.json`、MCP、Skills 与外部扩展。我们会在后续发布中持续更新锁定的 Pi 版本。
 - **阅读时极度克制，审查时纤毫毕现** — 一键在“完整思维链 + 工具卡片 + 语法高亮内联 Diff”与“单行简约摘要”之间切换，配合停靠式原生终端、可翻阅图表堆叠与执行中随时打断引导。
 - **按需无摩擦扩展至 `n` 个 Pi（`Compile` 模式）** — 当任务自然拆分为例如数据库、API、前端、Worker 与测试等独立工作流时，编译为**确定性（Deterministic）**的 Rust 执行图——**No more lost in translation**，**No Supervisor in the Execution Loop**，以真实 Git 工作区交接状态。
+- **[Ambient Hook（实验性）](#ambient-hook-experimental)** — 让 Pi 在你收到 PR 审查邀请时自动检查改动，指出还缺哪些测试。
 
 ---
 
@@ -219,6 +187,18 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 | **调度引擎** | 顺序执行 | Rust 依赖感知、有界并发调度（2–40 并发） |
 
 > **提示：** 在 **Settings → Compile模式设置** 中开启 **启用 Feedback** 可解锁有界返工边。
+
+---
+
+## Ambient Hook (Experimental)
+
+本地脚本负责监听和筛选事件，不需要调用模型。例如，用 `oasdiff` 比对上游 OpenAPI 规范：兼容改动只记日志，遇到破坏性变更才启动 **Compile**，并行检查前端和 SDK，修复受影响的调用后运行契约测试。
+
+<p align="center">
+  <img src="assets/readme-ambient-hook-zh.png" width="650" alt="新建 Ambient Hook：在「你的想法」中描述如何处理 OpenAPI 变更，目标对话选中「按描述决定」。">
+</p>
+
+在项目中输入 `/ambient hook`，用自己的话描述要监听什么、何时触发、触发后做什么。[查看使用指南 →](docs/user-guide.md#ambient-hooks)
 
 ---
 
