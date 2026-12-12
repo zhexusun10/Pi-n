@@ -1,5 +1,6 @@
 import React, { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence, useIsPresent, usePresence } from "motion/react";
 import { Check, ChevronRight } from "lucide-react";
 import { t } from "../../i18n";
 import {
@@ -22,6 +23,7 @@ import type { Config, ModelRole, RoleModelConfig, ThinkingLevel } from "../../ty
 
 export interface ComposerModelMenuProps {
   triggerRef: React.RefObject<HTMLButtonElement | null>;
+  pointerFocus: boolean;
   menuId: string;
   catalog: ProviderCatalog | null;
   role: ModelRole;
@@ -71,11 +73,38 @@ function pointInTriangle(
   return !(hasNeg && hasPos);
 }
 
+function focusThinkingLevel(submenu: HTMLDivElement) {
+  const activeOption = submenu.querySelector<HTMLButtonElement>('.composer-thinking-item[aria-checked="true"]:not(:disabled)')
+    ?? submenu.querySelector<HTMLButtonElement>(".composer-thinking-item:not(:disabled)");
+  activeOption?.focus({ preventScroll: true });
+}
+
+function MenuCard({ ref, ...props }: React.ComponentPropsWithoutRef<"div"> & {
+  ref: React.RefObject<HTMLDivElement | null>;
+}) {
+  const [present, remove] = usePresence();
+  useLayoutEffect(() => {
+    if (present) return;
+    // Follow the actual CSS transitions, including reduced motion and quick reversals.
+    const transitions = ref.current?.getAnimations() ?? [];
+    // Even without animation, let AnimatePresence finish registering this exit first.
+    let cancelled = false;
+    void Promise.allSettled(transitions.map(item => item.finished)).then(() => {
+      if (!cancelled) remove?.();
+    });
+    return () => { cancelled = true; };
+  }, [present, ref, remove]);
+
+  return <div {...props} ref={ref} inert={!present} />;
+}
+
+const MENU_MAX_HEIGHT = 340;
 const HOVER_INTENT_DELAY_MS = 160;
 const SUBMENU_CLOSE_DELAY_MS = 220;
 
 export default function ComposerModelMenu({
   triggerRef,
+  pointerFocus,
   menuId,
   catalog,
   role,
@@ -102,6 +131,7 @@ export default function ComposerModelMenu({
   onClose,
   onOpenScopedModels,
 }: ComposerModelMenuProps) {
+  const present = useIsPresent();
   const context = useContext(ComposerModels);
   const settingsReady = context?.ready !== false;
   const envOverrides = context?.envOverrides ?? {};
@@ -119,7 +149,7 @@ export default function ComposerModelMenu({
   const [menuPos, setMenuPos] = useState<{ left: number; top: number; maxHeight: number; placement: "above" | "below" }>({
     left: -9999,
     top: -9999,
-    maxHeight: 320,
+    maxHeight: MENU_MAX_HEIGHT,
     placement: "above",
   });
   const [submenuPos, setSubmenuPos] = useState<{ left: number; top: number; side: "left" | "right" }>({
@@ -177,8 +207,8 @@ export default function ComposerModelMenu({
   }, []);
 
   useEffect(() => {
-    loadCatalog(false);
-  }, [loadCatalog]);
+    if (present) loadCatalog(false);
+  }, [loadCatalog, present]);
 
   const entries = useMemo<PickerModelEntry[]>(() => {
     const list: PickerModelEntry[] = [];
@@ -238,7 +268,7 @@ export default function ComposerModelMenu({
     const placement: "above" | "below" =
       spaceAbove >= naturalHeight || spaceAbove >= spaceBelow ? "above" : "below";
     const availableHeight = placement === "above" ? spaceAbove : spaceBelow;
-    const maxHeight = Math.max(120, Math.min(340, availableHeight));
+    const maxHeight = Math.max(120, Math.min(MENU_MAX_HEIGHT, availableHeight));
     const renderedHeight = Math.min(naturalHeight, maxHeight);
     const left = Math.max(8, Math.min(triggerRect.right - width, window.innerWidth - width - 8));
     const top = placement === "above"
@@ -252,15 +282,21 @@ export default function ComposerModelMenu({
   }, [triggerRef]);
 
   useLayoutEffect(() => {
+    if (!present) return;
     placeMenu();
     const menu = menuRef.current;
     if (!menu) return;
     const observer = new ResizeObserver(placeMenu);
     observer.observe(menu);
     return () => observer.disconnect();
-  }, [placeMenu, entries.length, catalogLoading, catalogError]);
+  }, [present, placeMenu, entries.length, catalogLoading, catalogError]);
 
   useLayoutEffect(() => {
+    if (!present) {
+      clearSubmenuTimer();
+      setSubmenuKey(null);
+      return;
+    }
     const activeRow = currentModel ? rowRefs.current.get(currentModel) : undefined;
     if (activeRow) {
       activeRow.scrollIntoView({ block: "nearest" });
@@ -269,7 +305,7 @@ export default function ComposerModelMenu({
       ?? menuRef.current?.querySelector<HTMLButtonElement>(".composer-model-item:not(:disabled)")
       ?? menuRef.current;
     target?.focus({ preventScroll: true });
-  }, []);
+  }, [present, clearSubmenuTimer]);
 
   useLayoutEffect(() => {
     if (entries.length === 0 || document.activeElement !== menuRef.current) return;
@@ -285,18 +321,15 @@ export default function ComposerModelMenu({
     const row = rowRefs.current.get(submenuKey);
     const menu = menuRef.current;
     const submenu = submenuRef.current;
-    if (!row || !menu || !submenu) return;
     const list = listRef.current;
-    const rowRect = row.getBoundingClientRect();
-    if (list) {
-      const listRect = list.getBoundingClientRect();
-      if (rowRect.bottom <= listRect.top || rowRect.top >= listRect.bottom) {
-        setSubmenuKey(null);
-        return;
-      }
+    if (!row || !menu || !submenu || !list) return;
+    // Both offsets are relative to the fixed card, independent of its opening transform.
+    const rowTop = row.offsetTop - list.scrollTop;
+    if (rowTop + row.offsetHeight <= list.offsetTop || rowTop >= list.offsetTop + list.clientHeight) {
+      setSubmenuKey(null);
+      return;
     }
-    const menuLeft = menuPos.left > -9000 ? menuPos.left : menu.getBoundingClientRect().left;
-    const menuTop = menuPos.top > -9000 ? menuPos.top : menu.getBoundingClientRect().top;
+    const { left: menuLeft, top: menuTop } = menuPos;
     const menuRight = menuLeft + menu.offsetWidth;
     const menuBottom = menuTop + menu.offsetHeight;
     const subWidth = submenu.offsetWidth || 148;
@@ -311,32 +344,31 @@ export default function ComposerModelMenu({
       ? Math.min(window.innerHeight - 8, menuBottom)
       : window.innerHeight - 8;
     const maxTop = Math.max(minTop, maxBottom - subHeight);
-    const top = Math.max(minTop, Math.min(rowRect.top - 6, maxTop));
+    const top = Math.max(minTop, Math.min(menuTop + menu.clientTop + rowTop - 6, maxTop));
     const side = fitsRight ? "right" : "left";
     setSubmenuPos(prev =>
       prev.left === left && prev.top === top && prev.side === side
         ? prev
         : { left, top, side },
     );
-  }, [submenuKey, menuPos.left, menuPos.top, menuPos.placement]);
+  }, [submenuKey, menuPos]);
 
   useLayoutEffect(() => {
-    if (!submenuKey || !submenuEntry) return;
+    if (!present || !submenuKey || !submenuEntry) return;
     placeSubmenu();
     const submenu = submenuRef.current;
     if (!submenu) return;
     if (focusSubmenuOnOpenRef.current) {
       focusSubmenuOnOpenRef.current = false;
-      const activeOption = submenu.querySelector<HTMLButtonElement>('.composer-thinking-item[aria-checked="true"]:not(:disabled)')
-        ?? submenu.querySelector<HTMLButtonElement>(".composer-thinking-item:not(:disabled)");
-      activeOption?.focus({ preventScroll: true });
+      focusThinkingLevel(submenu);
     }
     const observer = new ResizeObserver(placeSubmenu);
     observer.observe(submenu);
     return () => observer.disconnect();
-  }, [submenuKey, submenuEntry, placeSubmenu]);
+  }, [present, submenuKey, submenuEntry, placeSubmenu]);
 
   useEffect(() => {
+    if (!present) return;
     const containsTarget = (target: EventTarget | null) => {
       if (!(target instanceof Node)) return false;
       if (triggerRef.current?.contains(target)) return true;
@@ -363,7 +395,7 @@ export default function ComposerModelMenu({
       window.removeEventListener("contextmenu", onOutsidePointer, true);
       window.removeEventListener("resize", onResize);
     };
-  }, [triggerRef, onClose]);
+  }, [present, triggerRef, onClose]);
 
   const isHeadingTowardSubmenu = useCallback((currX: number, currY: number): boolean => {
     const prev = lastPointerRef.current;
@@ -525,25 +557,26 @@ export default function ComposerModelMenu({
     modelNode,
   ]);
 
+  const openAndFocusSubmenu = (key: string) => {
+    clearSubmenuTimer();
+    // Hover may have already mounted this submenu, so no layout effect will run.
+    if (submenuKey === key && submenuRef.current) {
+      focusThinkingLevel(submenuRef.current);
+      return;
+    }
+    focusSubmenuOnOpenRef.current = true;
+    setSubmenuKey(key);
+  };
+
   const handleRowClick = (entry: PickerModelEntry, fromKeyboard = false) => {
     const isCurrent = entry.key === currentModel;
     const hasSubmenu = entry.thinkingLevels.length > 1;
     const isTouch = !fromKeyboard && lastPointerTypeRef.current === "touch";
 
-    if (entry.hiddenCurrent) {
+    if (entry.hiddenCurrent || isCurrent) {
       if (hasSubmenu) {
-        clearSubmenuTimer();
-        focusSubmenuOnOpenRef.current = true;
-        setSubmenuKey(entry.key);
-      }
-      return;
-    }
-    if (isCurrent) {
-      if (hasSubmenu) {
-        clearSubmenuTimer();
-        focusSubmenuOnOpenRef.current = true;
-        setSubmenuKey(entry.key);
-      } else {
+        openAndFocusSubmenu(entry.key);
+      } else if (!entry.hiddenCurrent) {
         onClose(fromKeyboard);
       }
       return;
@@ -581,9 +614,7 @@ export default function ComposerModelMenu({
       if (target && target.thinkingLevels.length > 1) {
         event.preventDefault();
         event.stopPropagation();
-        clearSubmenuTimer();
-        focusSubmenuOnOpenRef.current = true;
-        setSubmenuKey(target.key);
+        openAndFocusSubmenu(target.key);
       }
       return;
     }
@@ -641,7 +672,7 @@ export default function ComposerModelMenu({
   return (
     <>
       {createPortal(
-        <div
+        <MenuCard
           ref={menuRef}
           id={menuId}
           role="menu"
@@ -649,6 +680,7 @@ export default function ComposerModelMenu({
           aria-label={t("选择模型")}
           className={`composer-model-menu${compact ? " is-compact" : ""}`}
           data-testid="composer-model-menu"
+          data-pointer-focus={pointerFocus || undefined}
           data-placement={menuPos.placement}
           style={{ left: menuPos.left, top: menuPos.top, maxHeight: menuPos.maxHeight }}
           onClick={event => event.stopPropagation()}
@@ -764,60 +796,65 @@ export default function ComposerModelMenu({
               })
             )}
           </div>
-        </div>,
+        </MenuCard>,
         document.body,
       )}
 
-      {submenuEntry && submenuEntry.thinkingLevels.length > 1 && createPortal(
-        <div
-          ref={submenuRef}
-          id={submenuId}
-          role="menu"
-          aria-label={t("思维等级")}
-          className={`composer-thinking-submenu${compact ? " is-compact" : ""}`}
-          data-testid="composer-thinking-submenu"
-          data-side={submenuPos.side}
-          data-model-key={submenuEntry.hiddenCurrent ? undefined : submenuEntry.key}
-          style={{ left: submenuPos.left, top: submenuPos.top }}
-          onClick={event => event.stopPropagation()}
-          onContextMenu={event => {
-            event.preventDefault();
-            event.stopPropagation();
-          }}
-          onPointerEnter={clearSubmenuTimer}
-          onPointerLeave={event => {
-            if (event.pointerType === "touch") return;
-            scheduleSubmenuUpdate(null, false);
-          }}
-          onKeyDown={handleSubmenuKeyDown}
-        >
-          <div className="composer-thinking-list">
-            {submenuEntry.thinkingLevels.map(level => {
-              const isSelectedLevel = checkedThinkingLevel === level;
-              const levelDisabled =
-                !settingsReady || thinkingEnvOverride ||
-                (submenuEntry.key !== currentModel && modelEnvOverride);
-              return (
-                <button
-                  key={level}
-                  type="button"
-                  role="menuitemradio"
-                  tabIndex={-1}
-                  aria-checked={isSelectedLevel}
-                  disabled={levelDisabled}
-                  data-thinking-level={level}
-                  className={`composer-thinking-item${isSelectedLevel ? " is-selected" : ""}`}
-                  onClick={event => { void handleSelect(submenuEntry.key, level, event.detail === 0); }}
-                >
-                  <span>{thinkingLevelLabel(level)}</span>
-                  {isSelectedLevel && (
-                    <Check size={13} className="composer-thinking-item-check" aria-hidden="true" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>,
+      {createPortal(
+        <AnimatePresence>
+          {present && submenuEntry && submenuEntry.thinkingLevels.length > 1 && (
+            <MenuCard
+              ref={submenuRef}
+              id={submenuId}
+              role="menu"
+              aria-label={t("思维等级")}
+              className={`composer-thinking-submenu${compact ? " is-compact" : ""}`}
+              data-testid="composer-thinking-submenu"
+              data-pointer-focus={pointerFocus || undefined}
+              data-side={submenuPos.side}
+              data-model-key={submenuEntry.hiddenCurrent ? undefined : submenuEntry.key}
+              style={{ left: submenuPos.left, top: submenuPos.top }}
+              onClick={event => event.stopPropagation()}
+              onContextMenu={event => {
+                event.preventDefault();
+                event.stopPropagation();
+              }}
+              onPointerEnter={clearSubmenuTimer}
+              onPointerLeave={event => {
+                if (event.pointerType === "touch") return;
+                scheduleSubmenuUpdate(null, false);
+              }}
+              onKeyDown={handleSubmenuKeyDown}
+            >
+              <div className="composer-thinking-list">
+                {submenuEntry.thinkingLevels.map(level => {
+                  const isSelectedLevel = checkedThinkingLevel === level;
+                  const levelDisabled =
+                    !settingsReady || thinkingEnvOverride ||
+                    (submenuEntry.key !== currentModel && modelEnvOverride);
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      role="menuitemradio"
+                      tabIndex={-1}
+                      aria-checked={isSelectedLevel}
+                      disabled={levelDisabled}
+                      data-thinking-level={level}
+                      className={`composer-thinking-item${isSelectedLevel ? " is-selected" : ""}`}
+                      onClick={event => { void handleSelect(submenuEntry.key, level, event.detail === 0); }}
+                    >
+                      <span>{thinkingLevelLabel(level)}</span>
+                      {isSelectedLevel && (
+                        <Check size={13} className="composer-thinking-item-check" aria-hidden="true" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </MenuCard>
+          )}
+        </AnimatePresence>,
         document.body,
       )}
     </>

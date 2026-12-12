@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 /** Browser-local UI preferences: never part of the Run snapshot or backend config. */
 export const AUTO_EXPAND_COT_KEY = "pi_n_auto_expand_cot_v1";
 export const EXECUTION_OVERVIEW_KEY = "pi_n_execution_overview_v1";
+const COMPOSER_BUTTONS_KEY = "pi_n_composer_buttons_v1";
 export const LANDING_BACKGROUND_KEY = "pi_n_landing_background_v1";
 export const ACCENT_COLOR_KEY = "pi_n_accent_color_v1";
 export const COLLAPSE_CARDS_KEY = "pi_n_collapse_cards_v1";
@@ -72,6 +73,69 @@ export function useAutoExpandCot(): boolean {
   return useSyncExternalStore(subscribe, autoExpandCotEnabled, autoExpandCotEnabled);
 }
 
+type ComposerButtons = Readonly<{ attachment: boolean; terminal: boolean; ambientHook: boolean }>;
+
+function readComposerButtons(): ComposerButtons {
+  try {
+    const saved = JSON.parse(readableStorage()?.getItem(COMPOSER_BUTTONS_KEY) ?? "{}");
+    return {
+      attachment: saved?.attachment !== false,
+      terminal: saved?.terminal !== false,
+      ambientHook: saved?.ambientHook !== false,
+    };
+  } catch {
+    return { attachment: true, terminal: true, ambientHook: true };
+  }
+}
+
+let composerButtons = readComposerButtons();
+const composerButtonListeners = new Set<() => void>();
+
+export function currentComposerButtons(): ComposerButtons {
+  return composerButtons;
+}
+
+export function setComposerButtons(buttons: ComposerButtons): void {
+  composerButtons = buttons;
+  try {
+    writableStorage()?.setItem(COMPOSER_BUTTONS_KEY, JSON.stringify(buttons));
+  } catch { }
+  for (const listener of composerButtonListeners) listener();
+}
+
+function subscribeToComposerButtons(listener: () => void) {
+  composerButtonListeners.add(listener);
+  return () => { composerButtonListeners.delete(listener); };
+}
+
+export function useComposerButtons(): ComposerButtons {
+  return useSyncExternalStore(subscribeToComposerButtons, currentComposerButtons, currentComposerButtons);
+}
+
+/** The backend owns this preference so it can skip prewarming before the UI starts.
+ * Cache it locally to avoid flashing the mode selector while bootstrap is pending. */
+const HIDE_COMPILE_MODE_KEY = "pi_n_hide_compile_mode_v1";
+let hideCompileMode = false;
+try {
+  hideCompileMode = readableStorage()?.getItem(HIDE_COMPILE_MODE_KEY) === "1";
+} catch { }
+
+export function compileModeHidden(): boolean {
+  return hideCompileMode;
+}
+
+export function setCompileModeHidden(hidden: boolean): void {
+  hideCompileMode = hidden;
+  try {
+    writableStorage()?.setItem(HIDE_COMPILE_MODE_KEY, hidden ? "1" : "0");
+  } catch { }
+  for (const listener of compileListeners) listener();
+}
+
+export function useCompileModeHidden(): boolean {
+  return useSyncExternalStore(subscribeToCompilePreferences, compileModeHidden, compileModeHidden);
+}
+
 /** Execution graph overview is hidden by default; an explicit opt-in enables it in Settings. */
 export function readExecutionOverview(storage?: ReadableStorage): boolean {
   try {
@@ -83,10 +147,15 @@ export function readExecutionOverview(storage?: ReadableStorage): boolean {
 }
 
 let executionOverview = readExecutionOverview();
-const executionOverviewListeners = new Set<() => void>();
+const compileListeners = new Set<() => void>();
+
+// Settings edits the saved choice, even when Compile temporarily masks it.
+export function executionOverviewPreference(): boolean {
+  return executionOverview;
+}
 
 export function executionOverviewEnabled(): boolean {
-  return executionOverview;
+  return !hideCompileMode && executionOverview;
 }
 
 export function setExecutionOverview(enabled: boolean, storage?: WritableStorage): void {
@@ -96,16 +165,16 @@ export function setExecutionOverview(enabled: boolean, storage?: WritableStorage
   } catch {
     // Keep the choice for this session even if browser storage is blocked.
   }
-  for (const listener of executionOverviewListeners) listener();
+  for (const listener of compileListeners) listener();
 }
 
-function subscribeToExecutionOverview(listener: () => void): () => void {
-  executionOverviewListeners.add(listener);
-  return () => { executionOverviewListeners.delete(listener); };
+function subscribeToCompilePreferences(listener: () => void): () => void {
+  compileListeners.add(listener);
+  return () => { compileListeners.delete(listener); };
 }
 
 export function useExecutionOverview(): boolean {
-  return useSyncExternalStore(subscribeToExecutionOverview, executionOverviewEnabled, executionOverviewEnabled);
+  return useSyncExternalStore(subscribeToCompilePreferences, executionOverviewEnabled, executionOverviewEnabled);
 }
 
 /** The tri-colour grid is the default for new or invalid preferences. */

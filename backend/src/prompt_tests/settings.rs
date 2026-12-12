@@ -266,6 +266,7 @@ fn save_config_updates_bootstrap_and_persists() {
 
     // 1. Initial bootstrap has empty model
     let initial = bootstrap(&service, false).unwrap();
+    assert!(!initial.hide_compile_mode);
     assert_eq!(initial.config.model, "");
     assert_eq!(initial.config.max_parallel, DEFAULT_MAX_PARALLEL);
     assert_eq!(initial.config.max_feedback, DEFAULT_MAX_FEEDBACK);
@@ -412,6 +413,15 @@ fn save_config_updates_bootstrap_and_persists() {
             boot.config.max_feedback, expected_feedback,
             "bootstrap feedback input={input}"
         );
+    }
+
+    // The global switch survives bootstrap without leaking into strict Run configs.
+    for hidden in [true, false] {
+        let request = serde_json::json!({"config": new_config, "hideCompileMode": hidden});
+        let response = dispatch(&service, "save_config", request).unwrap();
+        assert_eq!(response["hideCompileMode"], hidden);
+        assert!(response["config"].get("hideCompileMode").is_none());
+        assert_eq!(bootstrap(&service, false).unwrap().hide_compile_mode, hidden);
     }
 }
 

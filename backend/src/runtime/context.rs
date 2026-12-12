@@ -49,6 +49,16 @@ impl AppContext {
     }
 }
 
+/// Global UI preferences live alongside defaults, never in historical Run configs.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SavedSettings {
+    #[serde(flatten)]
+    pub config: Config,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_compile_mode: bool,
+}
+
 pub(crate) struct SettingsStore {
     root: PathBuf,
     writer: Mutex<()>,
@@ -58,6 +68,10 @@ impl SettingsStore {
     // Readers can observe either complete version. Only read-modify-write
     // operations need the directory-wide gate, always after the Run mutex.
     pub(crate) fn load(&self) -> Result<Option<Config>, String> {
+        Ok(self.load_settings()?.map(|saved| saved.config))
+    }
+
+    pub(crate) fn load_settings(&self) -> Result<Option<SavedSettings>, String> {
         let bytes = match fs::read(self.root.join("config.json")) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -68,9 +82,13 @@ impl SettingsStore {
             .map_err(|e| e.to_string())
     }
 
-    pub(super) fn replace(&self, config: &Config) -> Result<(), String> {
+    pub(crate) fn replace(&self, config: &Config, hide_compile_mode: Option<bool>) -> Result<(), String> {
         let _writer = self.writer.lock().map_err(|e| e.to_string())?;
-        self.publish(config.clone())
+        // Composer-only model changes omit UI preferences.
+        let hidden = hide_compile_mode.unwrap_or_else(|| {
+            self.load_settings().ok().flatten().is_some_and(|saved| saved.hide_compile_mode)
+        });
+        self.publish(config.clone(), hidden)
     }
 
     /// A conversation owns its model choices, not the defaults for new Runs.
@@ -79,23 +97,25 @@ impl SettingsStore {
         &self,
         config: &Config,
         fallback: Option<&Config>,
+        hide_compile_mode: Option<bool>,
     ) -> Result<(), String> {
         let _writer = self.writer.lock().map_err(|e| e.to_string())?;
         let saved = self
-            .load()
+            .load_settings()
             .map_err(|e| format!("Cannot read settings: {e}"))?;
         let mut defaults = config.clone();
-        if let Some(global) = saved.as_ref().or(fallback) {
+        if let Some(global) = saved.as_ref().map(|s| &s.config).or(fallback) {
             defaults.model.clone_from(&global.model);
             defaults.thinking_level.clone_from(&global.thinking_level);
             defaults.role_models.clone_from(&global.role_models);
         }
-        self.publish(defaults)
+        self.publish(defaults, hide_compile_mode.unwrap_or_else(|| saved.is_some_and(|s| s.hide_compile_mode)))
     }
 
-    fn publish(&self, mut defaults: Config) -> Result<(), String> {
-        defaults.environment = None;
-        let bytes = serde_json::to_vec_pretty(&defaults).map_err(|e| e.to_string())?;
+    fn publish(&self, mut config: Config, hide_compile_mode: bool) -> Result<(), String> {
+        config.environment = None;
+        let bytes = serde_json::to_vec_pretty(&SavedSettings { config, hide_compile_mode })
+            .map_err(|e| e.to_string())?;
         let write = || -> std::io::Result<()> {
             let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
             file.write_all(&bytes)?;
@@ -104,7 +124,11 @@ impl SettingsStore {
                 .map_err(|e| e.error)?;
             Ok(())
         };
-        write().map_err(|error| format!("Cannot save settings: {error}"))
+        write().map_err(|error| format!("Cannot save settings: {error}"))?;
+        // Apply in writer order, before another Run can publish a newer choice.
+        #[cfg(not(feature = "fixture"))]
+        crate::engine::set_compile_prewarm_enabled(!hide_compile_mode);
+        Ok(())
     }
 }
 
@@ -133,10 +157,10 @@ mod tests {
                 child
                     .app
                     .settings
-                    .save_conversation(&conversation, Some(&original))
+                    .save_conversation(&conversation, Some(&original), None)
                     .unwrap()
             });
-            primary.app.settings.publish(config("test/new")).unwrap();
+            primary.app.settings.publish(config("test/new"), false).unwrap();
             drop(lock);
         });
         let saved = primary.app.settings.load().unwrap().unwrap();
@@ -146,7 +170,7 @@ mod tests {
         assert!(primary
             .app
             .settings
-            .save_conversation(&saved, None)
+            .save_conversation(&saved, None, None)
             .is_err());
         assert_eq!(
             fs::read(root.path().join("config.json")).unwrap(),

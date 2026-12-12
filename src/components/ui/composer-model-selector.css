@@ -105,11 +105,12 @@
   max-width: min(268px, calc(100vw - 16px));
   display: flex;
   flex-direction: column;
-  animation: composerModelCardIn 0.13s cubic-bezier(0.16, 1, 0.3, 1);
+  --card-offset: translateY(4px) scale(0.975);
   transform-origin: bottom right;
 }
 
 .composer-model-menu[data-placement="below"] {
+  --card-offset: translateY(-4px) scale(0.975);
   transform-origin: top right;
 }
 
@@ -121,7 +122,11 @@
   display: flex;
   flex-direction: column;
   overflow: visible;
-  animation: composerSubmenuCardIn 0.09s ease-out;
+  --card-offset: translateX(-4px);
+}
+
+.composer-thinking-submenu[data-side="left"] {
+  --card-offset: translateX(4px);
 }
 
 /* Invisible hover bridge spanning the gap between Level-1 and Level-2 cards
@@ -140,21 +145,27 @@
   right: -10px;
 }
 
-@keyframes composerModelCardIn {
-  from {
-    opacity: 0;
+@media (prefers-reduced-motion: no-preference) {
+  .composer-model-menu,
+  .composer-thinking-submenu {
+    transition-property: opacity, transform;
+    transition-duration: 100ms;
+    transition-timing-function: ease-out, cubic-bezier(0.16, 1, 0.3, 1);
   }
-  to {
-    opacity: 1;
-  }
-}
 
-@keyframes composerSubmenuCardIn {
-  from {
-    opacity: 0;
+  @starting-style {
+    .composer-model-menu,
+    .composer-thinking-submenu {
+      opacity: 0.25;
+      transform: var(--card-offset);
+    }
   }
-  to {
-    opacity: 1;
+
+  .composer-model-menu[inert],
+  .composer-thinking-submenu[inert] {
+    opacity: 0;
+    transform: var(--card-offset);
+    transition-timing-function: ease-in;
   }
 }
 
@@ -235,6 +246,13 @@
 .composer-thinking-item:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: -2px;
+}
+
+/* Programmatic focus can inherit :focus-visible from the composer textarea. */
+.composer-model-menu[data-pointer-focus]:focus,
+.composer-model-menu[data-pointer-focus] :focus,
+.composer-thinking-submenu[data-pointer-focus] :focus {
+  outline: none;
 }
 
 .composer-model-item:disabled,
@@ -327,12 +345,5 @@
 
   .prompt-box-model-trigger-level {
     font-size: 11px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .composer-model-menu,
-  .composer-thinking-submenu {
-    animation: none;
   }
 }

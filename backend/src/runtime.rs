@@ -437,7 +437,7 @@ impl Runtime {
 
     /// Defaults for future runs are deliberately separate from the event projection.
     pub fn save_default_config(&self, config: &Config) -> Result<(), String> {
-        self.app.settings.replace(config)
+        self.app.settings.replace(config, None)
     }
 
     /// Only an absent settings file may use the caller's initial configuration.

@@ -182,7 +182,8 @@ export const runtimeService = {
   composerCommand: <T = unknown>(fields: Record<string, unknown>) => withRequestTimeout(
     signal => request<T>("composer_command", fields, signal, null), fields.operation === "execute" ? 310_000 : metadataTimeoutMs,
     t("Pi 指令请求超时，请确认执行结果后再重试。")),
-  saveConfig: (config: Config, runId?: string) => request<Bootstrap>("save_config", { config, ...(runId ? { runId } : {}) }),
+  saveConfig: (config: Config, runId?: string, hideCompileMode?: boolean) =>
+    request<Bootstrap>("save_config", { config, hideCompileMode, ...(runId ? { runId } : {}) }),
   planGoal: (goal: string, config: Config, mode?: string) => request<Snapshot>("plan_goal", { goal, config, mode }),
   async planGoalStream(
     goal: string,

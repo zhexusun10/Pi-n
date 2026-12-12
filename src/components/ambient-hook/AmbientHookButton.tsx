@@ -6,11 +6,14 @@ import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { t } from "../../i18n";
 import type { HookDestination } from "../../services/ambientHook";
 import { ComposerModels } from "../../services/composerCommands";
+import { useCompileModeHidden } from "../../services/displayPreferences";
 import { runtimeService } from "../../services/runtime";
 import { dialogVeilMotion, largeDialogMotion } from "../modals/dialogMotion";
+import { ComposerActionButton } from "../ui/prompt-input/shared";
 import "./ambient-hook.css";
 
 interface EntryProps {
+  showButton: boolean;
   iconSize: number;
   command?: { description: string };
   onCommandClose: () => void;
@@ -21,7 +24,7 @@ interface EntryProps {
   disabled: boolean;
 }
 
-export function AmbientHookButton({ iconSize, repository, runId, direct, disabled, command, onCommandClose, onCommandAccepted }: EntryProps) {
+export function AmbientHookButton({ showButton, iconSize, repository, runId, direct, disabled, command, onCommandClose, onCommandAccepted }: EntryProps) {
   const context = useContext(ComposerModels);
   const [toolbarOpen, setToolbarOpen] = useState(false);
   const open = toolbarOpen || !!command;
@@ -31,13 +34,13 @@ export function AmbientHookButton({ iconSize, repository, runId, direct, disable
   const project = repository || context.config.repository;
   const label = t("新建 Ambient Hook");
   return <>
-    <button type="button" className="prompt-box-icon-btn ambient-hook-trigger"
+    <ComposerActionButton visible={showButton} type="button" className="prompt-box-icon-btn ambient-hook-trigger"
       aria-label={label} aria-haspopup="dialog" aria-expanded={open}
       aria-description={project ? undefined : t("请先在左侧工作区选择工作文件夹")}
       disabled={disabled || !project || runId?.startsWith("pending-")}
       onClick={event => { event.stopPropagation(); setToolbarOpen(true); }}>
       <Radio size={iconSize} aria-hidden="true" /><span>Ambient Hook</span>
-    </button>
+    </ComposerActionButton>
     <AnimatePresence>
       {open && present && project && <AmbientHookDialog repository={project} runId={runId}
         direct={direct} initialDescription={command?.description ?? ""}
@@ -67,6 +70,7 @@ function AmbientHookDialog({ repository, runId, direct, initialDescription, onSe
   const titleId = useId();
   const [description, setDescription] = useState(initialDescription);
   const [target, setTarget] = useState<Target>("auto");
+  const hideCompileMode = useCompileModeHidden();
   const [custom, setCustom] = useState("");
   const destination = useRef<HookDestination | null>(null);
   const [busy, setBusy] = useState(false);
@@ -139,6 +143,7 @@ function AmbientHookDialog({ repository, runId, direct, initialDescription, onSe
               <div className="ambient-hook-targets">
                 {(Object.keys(targets) as Target[]).map(key => {
                   if (key === "current" && !runId) return null;
+                  if (key === "compile" && hideCompileMode) return null;
                   const Icon = targetIcons[key];
                   return <label key={key}>
                     <input type="radio" name="target" checked={target === key} onChange={() => setTarget(key)} />
@@ -154,7 +159,7 @@ function AmbientHookDialog({ repository, runId, direct, initialDescription, onSe
           {error && <p role="alert">{error}</p>}
           <footer>
             <p aria-live="polite">{form.continueCurrent ? t("由新 Direct 编写，触发后续接当前对话。")
-              : direct ? t("由当前 Direct 编写，保存后自动生效。") : t("由新 Direct 编写，保存后自动生效。")}</p>
+              : direct ? t("由当前 Direct 对话编写。") : t("由新 Direct 对话编写。")}</p>
             <button type="submit" className="primary" disabled={busy || !valid}>
               {t("创建 Hook")}{busy ? <LoaderCircle size={14} className="spin" /> : <ArrowRight size={14} />}
             </button>

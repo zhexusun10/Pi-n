@@ -1679,6 +1679,14 @@ try {
         card.querySelector('ul:last-of-type').getBoundingClientRect().bottom <= scroller.bottom;
     }), 'the extension heading and both lists must fit above the Settings footer');
     await page.screenshot({ path: `assets/readme-plugins${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    // Stage a Direct-only layout without changing any of the workbench shots.
+    await page.getByRole('button', { name: zh ? '外观' : 'Appearance', exact: true }).click();
+    const controls = page.locator('[aria-labelledby="ui-settings-title"] .settings-group-surface');
+    await controls.getByRole('checkbox', { name: zh ? '隐藏 Compile 模式' : 'Hide Compile mode' }).check();
+    await controls.getByRole('button', { name: 'Ambient Hook' }).click();
+    await page.mouse.move(10, 10);
+    assert.ok(await controls.getByRole('checkbox', { name: zh ? '显示执行拓扑概览' : 'Show execution graph overview' }).isDisabled());
+    await controls.screenshot({ path: `assets/readme-composer${zh ? '-zh' : ''}.png`, animations: 'disabled' });
     await page.locator('.settings-modal-header .icon-button').click();
     await page.locator('.settings-modal').waitFor({ state: 'hidden' });
     await page.setViewportSize(workbenchSize);
@@ -1793,7 +1801,7 @@ try {
     assert.equal(await page.getByText('Non-contiguous transcript append').count(), 0);
     assert.deepEqual(errors, []);
     await page.screenshot({ path: `assets/readme-graph${zh ? '-zh' : ''}.png`, animations: 'disabled' });
-    console.log(`Captured ${lang}: home, minimal, plugins, terminal, direct, ambient hook, graph`);
+    console.log(`Captured ${lang}: home, minimal, plugins, composer, terminal, direct, ambient hook, graph`);
     await context.close();
   }
 } finally {

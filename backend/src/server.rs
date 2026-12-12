@@ -374,6 +374,7 @@ fn materialize_job_source_in_batch(
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
     supports_ambient_hooks: bool,
+    hide_compile_mode: bool,
     snapshot: serde_json::Value,
     config: Config,
     runs: Vec<String>,
@@ -522,10 +523,11 @@ fn bootstrap_projection(
     let detected_repo = discover_repository
         .then(|| crate::workspace::inspect_directory(None).ok().flatten())
         .flatten();
-    let saved_config_on_disk = app.settings.load().ok().flatten();
+    let saved_settings = app.settings.load_settings().ok().flatten();
+    let hide_compile_mode = saved_settings.as_ref().is_some_and(|s| s.hide_compile_mode);
     // Settings describe future Runs. Model updates for unstarted/failed nodes
     // are recorded separately; the current Run keeps its original config.
-    let mut config = saved_config_on_disk
+    let mut config = saved_settings.map(|s| s.config)
         .or(active_config)
         .or(event_config)
         .unwrap_or(Config {
@@ -630,6 +632,7 @@ fn bootstrap_projection(
     let host_preflight = include_conversations.then(crate::native::host_preflight);
     Ok(Bootstrap {
         supports_ambient_hooks: true,
+        hide_compile_mode,
         snapshot,
         config,
         runs,
@@ -1035,7 +1038,11 @@ fn watch_stdin_for_shutdown<R: BufRead>(mut reader: R) {
 /// and large snapshot serialization are not prerequisites for warming engines.
 #[cfg(any(not(feature = "fixture"), test))]
 fn configured_prewarm_config(runtime: &Runtime) -> Option<Config> {
-    runtime.app.settings.load().ok().flatten()
+    let saved = runtime.app.settings.load_settings().ok().flatten();
+    if saved.as_ref().is_some_and(|s| s.hide_compile_mode) {
+        return None;
+    }
+    saved.map(|s| s.config)
         .or_else(|| runtime.state.config.clone())
         .filter(|config| config.validate_model_settings().is_ok())
         .filter(|config| !config.repository.trim().is_empty())
@@ -1107,6 +1114,9 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
     // observe the selected root, rather than the incompatible configured one.
     std::env::set_var("PI_N_DATA_DIR", &directory.root);
     let runtime = directory.open(!lazy_primary)?;
+    #[cfg(not(feature = "fixture"))]
+    crate::engine::set_compile_prewarm_enabled(!runtime.app.settings.load_settings()
+        .ok().flatten().is_some_and(|s| s.hide_compile_mode));
     let root = runtime.root.clone();
     let extension = root.join("pi-n-planner.ts");
     // Format refusal precedes replacement of any persisted adapter resource.

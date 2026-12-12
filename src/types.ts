@@ -234,6 +234,7 @@ export interface HostPreflight {
 
 export interface Bootstrap {
   supportsAmbientHooks?: boolean;
+  hideCompileMode?: boolean;
   /** Omitted on settings saves or when the index is unavailable. */
   conversations?: ConversationSummary[];
   unavailableConversationIds?: string[];

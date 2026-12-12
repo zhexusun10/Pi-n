@@ -15,6 +15,7 @@ import { useWorkspaceTerminalControl } from "../../hooks/useWorkspaceTerminals";
 import { isMacosPlatform, isWindowsPlatform, isWindowsTauriDesktop } from "../../services/apiBase";
 import { runtimeService } from "../../services/runtime";
 import { ComposerDrafts } from "../../services/composerDrafts";
+import { useComposerButtons } from "../../services/displayPreferences";
 import { useComposerCommands } from "../../hooks/useComposerCommands";
 import { parseSlashCommand } from "../../services/composerCommands";
 import { ExtensionCommandUI } from "./ExtensionCommandUI";
@@ -32,7 +33,8 @@ import { prepareSubmission } from "./prompt-input/prepareSubmission";
 import { createUuid } from "../../lib/uuid";
 import type { ImageAttachment } from "../../types";
 import {
-  COMPOSER_EASE,
+  ComposerActionButton,
+  ModeSelectorSlot,
   MODE_OPTIONS,
   PROMPT_BOX_RESIZE_DURATION,
   PromptModeOption,
@@ -110,6 +112,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const isBusy = busyProp || recall.pending;
     const reduceMotion = useReducedMotion();
     const workspaceTerminal = useWorkspaceTerminalControl();
+    const buttons = useComposerButtons();
     // Even sizes center in the 26/32px buttons. The shorter radio arcs need a larger box.
     const leftActionIconSize = compact ? 16 : 18;
     const isPresent = useIsPresent();
@@ -927,8 +930,8 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         <div className="prompt-box-actions-row">
           {/* Left Action Buttons */}
           <div className="prompt-box-left-actions">
-            {/* Attach Image/File Button */}
-            <button
+            <ComposerActionButton
+              visible={buttons.attachment}
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
@@ -939,9 +942,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
               disabled={disabled || isBusy || isPreparing || isSubmitting}
             >
               <Paperclip size={leftActionIconSize} />
-            </button>
+            </ComposerActionButton>
             {workspaceTerminal?.supported && (
-              <button
+              <ComposerActionButton
+                visible={buttons.terminal}
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -970,10 +974,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
                 {workspaceTerminal.running && (
                   <span className="prompt-box-terminal-dot" aria-hidden="true" />
                 )}
-              </button>
+              </ComposerActionButton>
             )}
             {(!node || conversationModel) && <AmbientHookButton key={key} repository={repository} runId={runId}
-              iconSize={leftActionIconSize + 2}
+              showButton={buttons.ambientHook} iconSize={leftActionIconSize + 2}
               command={hookCommand?.key === key && hookCommand.text === currentText ? hookCommand : undefined}
               onCommandClose={() => setHookCommand(active => active === hookCommand ? undefined : active)}
               onCommandAccepted={acknowledgeHook}
@@ -999,25 +1003,24 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
                 commands.clearNotice();
               }}
             />
-            {hasModeSelector && onPlanModeChange && (
-              <div
-                ref={modeSelectorRef}
-                className="prompt-box-mode-selector"
-                role="group"
-                aria-label={t("执行规划模式")}
-              >
-                {MODE_OPTIONS.map(item => (
-                  <PromptModeOption
-                    key={item.id}
-                    item={item}
-                    selected={planMode === item.id}
-                    onSelect={onPlanModeChange}
-                    pillLayoutId={pillLayoutId}
-                    reduceMotion={reduceMotion}
-                  />
-                ))}
-              </div>
-            )}
+            <AnimatePresence initial={false}>
+              {hasModeSelector && onPlanModeChange && (
+                <ModeSelectorSlot key="mode" reduceMotion={reduceMotion}>
+                  <div ref={modeSelectorRef} className="prompt-box-mode-selector" role="group" aria-label={t("执行规划模式")}>
+                    {MODE_OPTIONS.map(item => (
+                      <PromptModeOption
+                        key={item.id}
+                        item={item}
+                        selected={planMode === item.id}
+                        onSelect={onPlanModeChange}
+                        pillLayoutId={pillLayoutId}
+                        reduceMotion={reduceMotion}
+                      />
+                    ))}
+                  </div>
+                </ModeSelectorSlot>
+              )}
+            </AnimatePresence>
 
             {isWorking && (hasText || hasAttachment) && onInterrupt && (
               <button

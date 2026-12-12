@@ -108,6 +108,16 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 - **Inline Model Picker & `/` Command Palette** — Switch models and thinking levels directly from the composer (or via `/model` and `/thinking`), curate global model pickers via `/scoped-models`, run `/compact`, `/session`, `/copy`, or `/name`, adjust shell timeouts via `/timeout`, inspect `/pi-trim`, manage `/mcp` servers, and trigger `/skill:...` inline.
 - **Thoughtful Desktop Craft** — Pick from three home canvases (**Tri-color grid**, **Dot pattern**, **Animated paths**) and **Blue** (default) or **Black** accent themes, switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
 
+<details>
+<summary><strong>Customize the composer</strong></summary>
+
+In **Settings → Appearance**, turn on **Hide Compile mode** to start new conversations in Direct without prewarming Compile. Under **Composer buttons**, choose whether to show Attachments, Terminal, and Ambient Hook. Hiding the Ambient Hook button leaves `/ambienthook` available.
+
+<p align="center">
+  <img src="assets/readme-composer.png" width="650" alt="UI settings with Compile hidden, the graph overview disabled, and only the attachment and terminal buttons selected.">
+</p>
+</details>
+
 ---
 
 ## Bundled Plugins

@@ -3,6 +3,7 @@ import { useFrameBatchedStore } from "../../hooks/useFrameBatchedState";
 import { useStartupPlannerRecovery } from "../../hooks/useStartupPlannerRecovery";
 import { graphWorkState } from "../../lib/runPhase";
 import { deduceRouteType } from "../../services/executionRoute";
+import { useCompileModeHidden } from "../../services/displayPreferences";
 import { initialPlannerStream, stopPlannerStream } from "../../services/plannerStream";
 import { createPlanningRecovery } from "../../services/planningRecovery";
 import { runtimeService } from "../../services/runtime";
@@ -27,7 +28,12 @@ export function usePlannerSession(state: Snapshot, operations: RunOperations, is
     if (summary) setSelected("");
   }));
   // The landing mode is a draft choice, not a saved preference.
-  const [planMode, setPlanMode] = useState<PlanMode>("serial");
+  const [draftMode, setPlanMode] = useState<PlanMode>("serial");
+  const hideCompileMode = useCompileModeHidden();
+  const planMode = hideCompileMode ? "serial" : draftMode;
+  useEffect(() => {
+    if (hideCompileMode) setPlanMode("serial");
+  }, [hideCompileMode]);
   const { active, publishing, publicationFailed, backendPlanning } = graphWorkState(state);
   const liveWorkRef = useRef(false);
   // A Planner turn can outlive its starting snapshot: a tool result must not

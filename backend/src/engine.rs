@@ -100,6 +100,29 @@ static WARM_NODE: OnceLock<Pool<(NodeKey, u64), WarmNode>> = OnceLock::new();
 static PREWARM_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 #[cfg(not(feature = "fixture"))]
 static PLANNING_PREWARM_SELECTION: prewarm::Selection = prewarm::Selection::new();
+#[cfg(not(feature = "fixture"))]
+static COMPILE_PREWARM_ENABLED: Mutex<bool> = Mutex::new(true);
+
+#[cfg(not(feature = "fixture"))]
+pub(crate) fn set_compile_prewarm_enabled(enabled: bool) {
+    if !enabled {
+        begin_planning_prewarm(); // Cancel staggered startup, including its second stage.
+    }
+    let mut current = COMPILE_PREWARM_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+    *current = enabled;
+    if !enabled {
+        process_prewarm::invalidate_project();
+    }
+}
+
+/// Serialize scheduling (not worker startup) with disabling and retiring spares.
+#[cfg(not(feature = "fixture"))]
+pub(crate) fn with_compile_prewarm(schedule: impl FnOnce()) {
+    let enabled = COMPILE_PREWARM_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+    if *enabled {
+        schedule();
+    }
+}
 
 #[cfg(not(feature = "fixture"))]
 pub fn begin_planning_prewarm() -> u64 {

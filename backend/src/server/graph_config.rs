@@ -162,8 +162,19 @@ pub(super) fn saved_auto_approve(runtime: &Runtime) -> Option<bool> {
     runtime.app.settings.load().ok().flatten().map(|config| config.auto_approve)
 }
 
+#[cfg(test)]
 pub(super) fn save_config_projection(
+    config: Config,
+    run_id: Option<String>,
+    service: &Arc<Service>,
+    metadata: bool,
+) -> ApiResult<Bootstrap> {
+    save_settings_projection(config, None, run_id, service, metadata)
+}
+
+pub(super) fn save_settings_projection(
     mut config: Config,
+    hide_compile_mode: Option<bool>,
     run_id: Option<String>,
     service: &Arc<Service>,
     metadata: bool,
@@ -187,11 +198,11 @@ pub(super) fn save_config_projection(
         }
     }
     if run_id.is_some() {
-        runtime.app.settings.save_conversation(&config, runtime.state.config.as_ref())
+        runtime.app.settings.save_conversation(&config, runtime.state.config.as_ref(), hide_compile_mode)
             .map_err(ApiError::internal)?;
         runtime.update_node_models(&config)?;
     } else {
-        runtime.save_default_config(&config).map_err(ApiError::internal)?;
+        runtime.app.settings.replace(&config, hide_compile_mode).map_err(ApiError::internal)?;
     }
     // A live turn will reconcile the saved toggle after releasing its slot.
     let draft = if run_id.is_some()

@@ -1166,6 +1166,91 @@
   color: var(--text-secondary);
 }
 
+.settings-toggle-row.settings-composer-row {
+  cursor: default;
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+
+.settings-composer-row > span {
+  flex: 1 1 200px;
+}
+
+.settings-composer-buttons {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
+
+.settings-composer-buttons button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.settings-composer-buttons button[aria-pressed="true"] {
+  color: var(--brand-default);
+  background: var(--bg-canvas);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 12%), 0 0 0 1px rgb(15 23 42 / 4%);
+}
+
+.settings-composer-buttons button[aria-pressed="false"]:hover {
+  color: var(--text-secondary);
+}
+
+.settings-composer-buttons button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.settings-composer-buttons button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.settings-composer-buttons button::after {
+  content: attr(aria-label);
+  position: absolute;
+  bottom: calc(100% + 7px);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--text-primary);
+  color: var(--text-inverse);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.settings-composer-buttons button:last-child::after {
+  right: 0;
+}
+
+.settings-composer-buttons button:is(:hover, :focus-visible):not(:disabled)::after {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-composer-buttons button {
+    transition: color 140ms, background-color 140ms, box-shadow 140ms;
+  }
+  .settings-composer-buttons button svg { transition: transform 140ms ease; }
+  .settings-composer-buttons button:active:not(:disabled) svg { transform: scale(0.85); }
+  .settings-composer-buttons button::after { transition: opacity 120ms; }
+  .settings-composer-buttons button:hover::after { transition-delay: 250ms; }
+}
+
 /* Tactile minimalist pill switch backed by native checkbox semantics */
 .settings-toggle-row input[type="checkbox"] {
   appearance: none;

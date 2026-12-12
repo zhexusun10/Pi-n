@@ -5,6 +5,9 @@ import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/
 import {
   RotateCcw,
   Terminal,
+  TerminalSquare,
+  Paperclip,
+  Radio,
   Check,
   X,
   Copy,
@@ -30,7 +33,11 @@ import { ExtensionSettings } from "../ExtensionSettings";
 import { AutostartSettings } from "../AutostartSettings";
 import { UpdateSettings } from "../UpdateSettings";
 import { normalizeWorkspacePath } from "../../services/workspaceConversations";
-import { autoExpandCotEnabled, setAutoExpandCot, executionOverviewEnabled, setExecutionOverview, currentLandingBackground, setLandingBackground, currentAccentColor, setAccentColor, completionNotificationsEnabled, setCompletionNotifications, completionNotificationSoundEnabled, setCompletionNotificationSound } from "../../services/displayPreferences";
+import {
+  autoExpandCotEnabled, setAutoExpandCot, useCompileModeHidden, executionOverviewPreference, setExecutionOverview,
+  currentComposerButtons, setComposerButtons, currentLandingBackground, setLandingBackground, currentAccentColor, setAccentColor,
+  completionNotificationsEnabled, setCompletionNotifications, completionNotificationSoundEnabled, setCompletionNotificationSound,
+} from "../../services/displayPreferences";
 import {
   getNotificationPermissionStatus,
   openDesktopNotificationSettings,
@@ -52,7 +59,7 @@ interface SettingsModalProps {
   envOverrides?: Record<string, string>;
   conversationScoped?: boolean;
   focusUpdate?: boolean;
-  onSaveConfig: (config: Config) => void | Promise<boolean>;
+  onSaveConfig: (config: Config, hideCompileMode?: boolean) => void | Promise<boolean>;
 }
 
 let cachedDesktopNotificationPermission: NotificationPermissionState | null = null;
@@ -91,7 +98,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   // Display-only preference, but it follows the same contract as the other
   // toggles: staged here, committed only when the settings save is accepted.
   const [autoExpandCot, setAutoExpandCotDraft] = useState(() => autoExpandCotEnabled());
-  const [executionOverview, setExecutionOverviewDraft] = useState(() => executionOverviewEnabled());
+  const savedHideCompileMode = useCompileModeHidden();
+  const [hideCompileDraft, setHideCompileDraft] = useState<boolean>();
+  const hideCompileMode = hideCompileDraft ?? savedHideCompileMode;
+  const [executionOverview, setExecutionOverviewDraft] = useState(executionOverviewPreference);
+  const [composerButtons, setComposerButtonsDraft] = useState(currentComposerButtons);
   const [landingBackground, setLandingBackgroundDraft] = useState(() => currentLandingBackground());
   const [accentColor, setAccentColorDraft] = useState(() => currentAccentColor());
   const [completionNotifications, setCompletionNotificationsDraft] = useState(() => completionNotificationsEnabled());
@@ -136,7 +147,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     setMaxParallelInput(String(maxParallel));
     setMaxFeedbackInput(String(maxFeedback));
     try {
-      const ok = await onSaveConfig({ ...normalizeModelThinkingLevels(draftConfig, catalog), autoApprove, postTaskReview, plannerWriteTools, isolateParallelNodes, maxParallel, maxFeedback, feedbackEnabled });
+      const ok = await onSaveConfig({ ...normalizeModelThinkingLevels(draftConfig, catalog), autoApprove, postTaskReview, plannerWriteTools, isolateParallelNodes, maxParallel, maxFeedback, feedbackEnabled }, hideCompileDraft);
       if (ok === false) {
         savingRef.current = false;
         setSaving(false);
@@ -146,6 +157,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       // cancelling or failing the save leaves the stored preference untouched.
       setAutoExpandCot(autoExpandCot);
       setExecutionOverview(executionOverview);
+      setComposerButtons(composerButtons);
       setLandingBackground(landingBackground);
       setAccentColor(accentColor);
       setCompletionNotifications(completionNotifications);
@@ -374,7 +386,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setMaxFeedbackInput(String(normalizeMaxFeedback(config.maxFeedback)));
       setFeedbackEnabled(config.feedbackEnabled ?? false);
       setAutoExpandCotDraft(autoExpandCotEnabled());
-      setExecutionOverviewDraft(executionOverviewEnabled());
+      setHideCompileDraft(undefined);
+      setExecutionOverviewDraft(executionOverviewPreference());
+      setComposerButtonsDraft(currentComposerButtons());
       setLandingBackgroundDraft(currentLandingBackground());
       setAccentColorDraft(currentAccentColor());
       setCompletionNotificationsDraft(completionNotificationsEnabled());
@@ -645,13 +659,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
               </label>
               <label className="settings-toggle-row">
                 <span>
+                  <strong>{t("隐藏 Compile 模式")}</strong>
+                  <small>{t("新对话仅使用 Direct，隐藏模式切换按钮，并关闭 Compile 预热和执行拓扑概览。")}</small>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={hideCompileMode}
+                  disabled={saving}
+                  onChange={(event) => setHideCompileDraft(event.target.checked)}
+                  aria-label={t("隐藏 Compile 模式")}
+                />
+              </label>
+              <label className={`settings-toggle-row${hideCompileMode ? " is-disabled" : ""}`}>
+                <span>
                   <strong>{t("显示执行拓扑概览")}</strong>
                   <small>{t("在规划对话底部展示执行拓扑概览与结果写回状态。")}</small>
                 </span>
                 <input
                   type="checkbox"
-                  checked={executionOverview}
-                  disabled={saving}
+                  checked={!hideCompileMode && executionOverview}
+                  disabled={saving || hideCompileMode}
                   onChange={(event) => setExecutionOverviewDraft(event.target.checked)}
                   aria-label={t("显示执行拓扑概览")}
                 />
@@ -722,6 +749,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   aria-label={t("通知提示音")}
                 />
               </label>
+              <div className="settings-toggle-row settings-composer-row">
+                <span>
+                  <strong>{t("输入框按钮")}</strong>
+                  <small>{t("点亮图标，在输入框左下角显示对应按钮。")}</small>
+                </span>
+                <div className="settings-composer-buttons" role="group" aria-label={t("输入框按钮")}>
+                  {([
+                    ["attachment", Paperclip, t("附件")],
+                    ["terminal", TerminalSquare, t("终端")],
+                    ["ambientHook", Radio, "Ambient Hook"],
+                  ] as const).map(([key, Icon, label]) => (
+                    <button key={key} type="button" aria-label={label} aria-pressed={composerButtons[key]}
+                      disabled={saving} onClick={() => setComposerButtonsDraft(prev => ({ ...prev, [key]: !prev[key] }))}>
+                      <Icon size={key === "ambientHook" ? 20 : 18} strokeWidth={1.7} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              </div>
               </div>
               <h5 className="settings-ui-group-title">{t("重点色")}</h5>
               <p className="section-desc">{t("选择卡片、输入框控件与运行呼吸灯的重点色风格。")}</p>

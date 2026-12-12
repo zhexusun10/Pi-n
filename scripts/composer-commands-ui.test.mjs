@@ -1077,14 +1077,26 @@ test("inline composer model selector uses white rounded cards with a thinking-le
     assert.equal(placement.descenderOverflowY, 0, "model name descenders (g/y/p) are not clipped vertically");
     assert.equal(await trigger.locator("svg").count(), 0, "model trigger does not render an expand/collapse chevron icon");
 
-    // Open Level-1 menu: white card matching input corner radius, no role label.
-    await trigger.click();
+    // Mouse press should show the menu immediately; release must not toggle it again.
     const menu = page.locator('[data-testid="composer-model-menu"]');
-    await menu.waitFor();
+    await page.locator("textarea").first().focus();
+    await trigger.hover();
+    await page.mouse.down();
+    assert.equal(await menu.isVisible(), true);
+    await page.mouse.up();
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect(menu.locator(":focus")).toHaveCSS("outline-style", "none");
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.locator(":focus")).toHaveCSS("outline-style", "solid");
+
+    // Open Level-1 menu: white card matching input corner radius, no role label.
     const cardStyle = await page.evaluate(() => {
       const box = document.querySelector(".prompt-box-container");
       const menuEl = document.querySelector('[data-testid="composer-model-menu"]');
-      const expectedShadow = getComputedStyle(document.documentElement).getPropertyValue("--shell-card-shadow").trim();
+      const probe = document.body.appendChild(document.createElement("div"));
+      probe.style.boxShadow = "var(--shell-card-shadow)";
+      const expectedShadow = getComputedStyle(probe).boxShadow;
+      probe.remove();
       return {
         boxRadius: getComputedStyle(box).borderTopLeftRadius,
         menuRadius: getComputedStyle(menuEl).borderTopLeftRadius,
@@ -1094,9 +1106,25 @@ test("inline composer model selector uses white rounded cards with a thinking-le
       };
     });
     assert.equal(cardStyle.menuRadius, cardStyle.boxRadius, "menu card border-radius aligns with input box");
-    assert.ok(cardStyle.expectedShadow, "--shell-card-shadow token is defined");
-    assert.equal(cardStyle.menuShadow, "rgba(15, 23, 42, 0.04) 0px 0px 16px 0px", "menu card shadow matches unfocused input box (--shell-card-shadow)");
+    assert.notEqual(cardStyle.expectedShadow, "none", "--shell-card-shadow token is defined");
+    assert.equal(cardStyle.menuShadow, cardStyle.expectedShadow, "menu card shadow matches unfocused input box (--shell-card-shadow)");
     assert.ok(!/Planner|Node Agent|\bNode\b/i.test(cardStyle.text), "minimalist menu does not display role headings");
+
+    // Hold the exit in progress to exercise a reversal without depending on frame timing.
+    await menu.evaluate(async card => {
+      await Promise.allSettled(card.getAnimations().map(animation => animation.finished));
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        for (const animation of card.getAnimations()) animation.pause();
+      });
+      observer.observe(card, { attributes: true, attributeFilter: ["inert"] });
+    });
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    assert.equal(await menu.evaluate(card => card.inert && card.getAnimations().length > 0), true);
+    await trigger.click();
+    await expect(menu.locator(":focus")).toHaveCSS("outline-style", "none");
+    await expect(menu).not.toHaveAttribute("inert");
 
     // Compile mode (default graph): hovering a model opens Level-2 thinking submenu; choosing max saves both to planner.
     const twoItem = menu.locator('[data-model-key="test/two"]');
@@ -1105,6 +1133,9 @@ test("inline composer model selector uses white rounded cards with a thinking-le
     const checkedLevel = submenu.getByRole("menuitemradio", { checked: true });
     await submenu.waitFor();
     await expect(checkedLevel).toHaveCount(0);
+    // The submenu is already mounted by hover. ArrowRight must still move focus into it.
+    await twoItem.press("ArrowRight");
+    await expect(submenu.getByRole("menuitemradio").first()).toBeFocused();
     const subGeometry = await page.evaluate(() => {
       const menuEl = document.querySelector('[data-testid="composer-model-menu"]');
       const subEl = document.querySelector('[data-testid="composer-thinking-submenu"]');
@@ -1262,6 +1293,15 @@ test("inline composer model selector uses white rounded cards with a thinking-le
     await submenu.locator('[data-thinking-level="off"]').click();
     await page.waitForFunction(() => JSON.parse(document.querySelector("output").textContent).calls.length === 7);
     assert.equal((await output()).calls[6].settings.thinkingLevel, "off");
+    await expect(menu).toHaveCount(0);
+    await expect(submenu).toHaveCount(0);
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await trigger.press("ArrowDown");
+    assert.equal(await menu.evaluate(card => getComputedStyle(card).transitionDuration), "0s");
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(menu).toHaveCount(0);
 
     assert.deepEqual(errors, []);
   } finally {

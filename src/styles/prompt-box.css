@@ -125,7 +125,7 @@
 
 .prompt-box-container.disabled .prompt-box-icon-btn {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: calc(0.45 * var(--action-presence, 1));
 }
 
 /* 文本域 */
@@ -237,11 +237,24 @@
 }
 
 .prompt-box-left-actions {
+  --action-gap: 6px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--action-gap);
   min-width: 0;
   position: relative;
+}
+
+/* Leave each target at its native size (including Ambient Hook's hover
+   expansion) and reclaim its space and gap as the icon fades away. */
+.prompt-box-left-actions .prompt-box-icon-btn {
+  margin-right: calc((var(--action-presence, 1) - 1) * (var(--prompt-icon-btn-size) + var(--action-gap)));
+  opacity: var(--action-presence, 1);
+  scale: calc(0.65 + 0.35 * var(--action-presence, 1));
+}
+
+.prompt-box-left-actions .prompt-box-icon-btn:not(.ambient-hook-trigger) {
+  transition-property: background-color, color;
 }
 
 .prompt-box-left-actions .prompt-box-icon-btn > svg.lucide > * {
@@ -548,11 +561,12 @@
 
 /* 右侧操作区：模型选择器、模式选择器与发送按钮水平对齐 */
 .prompt-box-right-actions {
+  --action-gap: 8px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   flex-wrap: nowrap;
-  gap: 4px 8px;
+  gap: 4px var(--action-gap);
   flex: 1 1 0;
   max-width: 100%;
   min-width: 0;
@@ -560,7 +574,18 @@
 }
 
 .prompt-box-container.compact .prompt-box-right-actions {
-  gap: 6px;
+  --action-gap: 6px;
+  row-gap: 6px;
+}
+
+/* Include one flex gap in the animated width so removing the empty slot
+   doesn't bump the model picker on the final frame. */
+.prompt-box-mode-slot {
+  display: flex;
+  flex: none;
+  margin-left: calc(-1 * var(--action-gap));
+  overflow: clip;
+  transform-origin: right center;
 }
 
 /* 发送按钮左侧模式选择器 (serial / graph) - 高度与发送按钮严格一致 (32px / compact 26px) */
@@ -574,8 +599,8 @@
   padding: 2.5px 3px;
   gap: var(--prompt-mode-gap);
   height: 32px;
+  margin-left: var(--action-gap);
   flex-shrink: 0;
-  max-width: 100%;
   min-width: 0;
   position: relative;
   box-sizing: border-box;

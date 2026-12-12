@@ -7,9 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-12
+
+### Added
+
+- UI settings can hide Compile mode for new conversations, removing the mode switch and disabling Compile prewarming and the execution graph overview.
+- Choose which attachment, terminal, and Ambient Hook buttons appear in the composer. All three are shown by default where available. Buttons and the mode switch now animate in and out when saving settings, unless reduced motion is enabled.
+
 ### Changed
 
+- The composer model picker opens on mouse press, with interruptible 100 ms transitions for both menus that respect reduced motion. Mouse and touch use no longer show the keyboard focus ring.
+
 - Balanced the size and weight of the attachment, terminal, and Ambient Hook icons in both composer layouts and enlarged the Ambient Hook label on hover.
+- Refreshed the English and Chinese README screenshots and added an example of a Direct-only composer under **Settings → Appearance**.
+
+### Fixed
+
+- Hiding Compile no longer erases the saved graph overview preference. Saving unrelated settings in another window preserves the latest Compile visibility choice.
+- Pressing Right Arrow on a model now focuses its thinking levels even if hovering already opened the submenu.
 
 ## [2.4.0] - 2026-12-12
 
@@ -1988,7 +2003,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.4.1...HEAD
+[2.4.1]: https://github.com/zhexusun10/pi-n/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/zhexusun10/pi-n/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/zhexusun10/pi-n/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/zhexusun10/pi-n/compare/v2.1.9...v2.2.0

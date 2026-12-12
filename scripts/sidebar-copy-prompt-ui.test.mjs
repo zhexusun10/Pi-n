@@ -2464,7 +2464,7 @@ async function verifyHookHandoff(source, entry) {
       await input.fill("保留消息");
       await page.getByRole("button", { name: "新建 Ambient Hook" }).click();
       await page.getByLabel("你的想法").fill(description);
-      await expect(page.getByRole("dialog")).toContainText("由当前 Direct 编写");
+      await expect(page.getByRole("dialog")).toContainText("由当前 Direct 对话编写。");
     } else {
       await input.fill(`${source === "Direct" ? "/ambienthook" : "/ambient hook"} ${description}`);
       await input.press("Escape");

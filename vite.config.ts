@@ -23,6 +23,8 @@ export default defineConfig({
           // Styles remain in the initial cascade; assigning them to a vendor
           // chunk can also make that chunk's JS eager despite a lazy importer.
           if (/\.css(?:\?|$)/.test(path)) return;
+          // Cache the dictionary independently without delaying first-press UI like the model picker.
+          if (path.endsWith("/src/i18n/en.ts")) return "i18n-en";
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(path)) return "react";
           if (/\/node_modules\/(?:tailwind-merge|clsx|lucide-react)\//.test(path)) return "ui-vendor";
           if (/\/node_modules\/(?:@xyflow|d3-[^/]+|zustand|use-sync-external-store)\//.test(path)) return "xyflow";

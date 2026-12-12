@@ -1,5 +1,5 @@
 import React from "react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent, useReducedMotion, type HTMLMotionProps } from "motion/react";
 import type { ComposerDrafts, RecalledMessage } from "../../../services/composerDrafts";
 import type { ImageAttachment, PlanMode } from "../../../types";
 
@@ -183,6 +183,41 @@ export function measureComposerSnapshot(
 // leave, then show the live control.
 export const SEND_GRACE_MS = 500;
 export const SEND_GRACE_FALLBACK_MS = 1500;
+
+// Settings takes 240ms to close. Move the controls together once the composer
+// is visible, without replaying these effects on navigation or initial mount.
+const settingsTransition = { delay: 0.24, duration: 0.28, ease: [0.32, 0, 0.2, 1] } as const;
+
+function AnimatedAction(props: HTMLMotionProps<"button">) {
+  const present = useIsPresent();
+  return (
+    <motion.button {...props} inert={!present}
+      initial={{ "--action-presence": 0 }} animate={{ "--action-presence": 1 }}
+      exit={{ "--action-presence": 0 }} transition={settingsTransition} />
+  );
+}
+
+export function ComposerActionButton({ visible, ...props }: HTMLMotionProps<"button"> & { visible: boolean }) {
+  const reduceMotion = useReducedMotion();
+  if (reduceMotion) return visible ? <motion.button {...props} /> : null;
+  return <AnimatePresence initial={false}>{visible && <AnimatedAction {...props} />}</AnimatePresence>;
+}
+
+// Collapse the slot, not its contents, to keep both labels and the sliding
+// indicator at their natural width throughout the transition.
+export function ModeSelectorSlot({ children, reduceMotion }: { children: React.ReactNode; reduceMotion: boolean | null }) {
+  const present = useIsPresent();
+  const collapsed = { width: 0, opacity: 0, scale: 0.92 };
+  return (
+    <motion.div className="prompt-box-mode-slot" inert={!present}
+      initial={reduceMotion ? false : collapsed}
+      animate={{ width: "auto", opacity: 1, scale: 1 }}
+      exit={collapsed}
+      transition={reduceMotion ? { duration: 0 } : settingsTransition}>
+      {children}
+    </motion.div>
+  );
+}
 
 export const MODE_OPTIONS: Array<{ id: PlanMode; label: string }> = [
   { id: "serial", label: "Direct" },

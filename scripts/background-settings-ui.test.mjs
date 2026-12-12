@@ -134,8 +134,8 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
 
 test("home always starts in Direct and Settings groups execution and UI cards cleanly", { timeout: 90_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
-  let savedConfig = { ...config };
-  const errors = [], saves = [];
+  let savedConfig = { ...config }, hideCompileMode = false;
+  const errors = [];
   await context.addInitScript(({ repository }) => {
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Mode fallback", lastOpened: 1 }]));
@@ -144,12 +144,13 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
   await context.route("**/api/*", async route => {
     const command = new URL(route.request().url()).pathname.slice(5), body = route.request().postDataJSON();
     if (command === "save_config") {
-      saves.push(body.config);
       savedConfig = body.config;
-      return route.fulfill({ json: { result: { ...bootstrap, config: savedConfig } } });
+      hideCompileMode = body.hideCompileMode ?? hideCompileMode;
+      return route.fulfill({ json: { result: { ...bootstrap, config: savedConfig, hideCompileMode } } });
     }
     if (command === "plan_goal_stream") return route.fulfill({ status: 500, json: { error: "Mock planning rejected" } });
-    const defaults = { bootstrap: { ...bootstrap, config: savedConfig }, history: conversation, snapshot: conversation, load_run: conversation,
+    const defaults = { bootstrap: { ...bootstrap, config: savedConfig, hideCompileMode, supportsAmbientHooks: true },
+      ambient_hook_runs: [], history: conversation, snapshot: conversation, load_run: conversation,
       get_file_changes: fixtureFileChanges(body), extension_command: { instance: "standalone", commands: [] },
       snapshot_if_changed: { version: "fixed", snapshot: null }, repository_status: { repository, valid: true, error: null },
       list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
@@ -185,17 +186,87 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
       "Isolate parallel node workspaces", "Mount Planner write and edit tools", "Enable Feedback",
     ], "planning, approval, workspace and Planner file-tool options share one card");
     assert.deepEqual(await uiCard.getByRole("checkbox").evaluateAll(inputs => inputs.map(input => input.getAttribute("aria-label"))), [
-      "Auto-expand chain of thought while running", "Show execution graph overview", "Completion notifications", "Notification sound",
+      "Auto-expand chain of thought while running", "Hide Compile mode", "Show execution graph overview", "Completion notifications", "Notification sound",
     ], "UI settings omits the removed Hide Auto mode toggle");
     assert.equal(await planningCard.locator(".role-model-settings").count(), 0, "execution settings remain separate from model settings");
     assert.equal(await page.locator(".role-model-group").count(), 2);
+    const hide = uiCard.getByRole("checkbox", { name: "Hide Compile mode" });
+    const overview = uiCard.getByRole("checkbox", { name: "Show execution graph overview" });
+    const buttons = uiCard.locator(".settings-group-surface").getByRole("group", { name: "Composer buttons" }).getByRole("button");
+    const actions = page.locator(".landing-screen .prompt-box-left-actions button");
+    assert.deepEqual(await buttons.evaluateAll(items => items.map(item => item.ariaLabel)), ["Attachments", "Terminal", "Ambient Hook"]);
+    assert.equal(await buttons.evaluateAll(items => items.every(item => item.ariaPressed === "true")), true);
+    await hide.check();
+    await buttons.first().click();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
+    assert.equal(await actions.count(), 3);
+    await compile.click();
+    await openSettings(page);
+    assert.equal(await hide.isChecked(), false);
+    await overview.check();
+    await hide.check();
+    assert.equal(await overview.isDisabled(), true);
+    assert.equal(await overview.isChecked(), false);
+    await buttons.first().click();
+    await buttons.last().click();
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    assert.equal(hideCompileMode, true);
+    assert.equal(await modes.count(), 0);
+    assert.equal(await actions.count(), 1);
+    assert.equal(await actions.first().getAttribute("data-testid"), "composer-terminal-toggle");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await openSettings(page);
+    assert.equal(await hide.isChecked(), true);
+    assert.equal(await overview.isDisabled(), true);
+    assert.deepEqual(await buttons.evaluateAll(items => items.map(item => item.ariaPressed)), ["false", "true", "false"]);
+    await hide.uncheck();
+    assert.equal(await overview.isEnabled(), true);
+    assert.equal(await overview.isChecked(), true, "hiding Compile must not erase the overview opt-in");
+    for (const button of await buttons.all()) await button.click();
+    const saveWithMotion = async expectedButtons => {
+      await page.locator(".save-config-btn").click();
+      await page.waitForFunction(expected => {
+        const controls = document.querySelectorAll(".landing-screen :is(.prompt-box-mode-slot, .prompt-box-left-actions button)");
+        return controls.length === expected + 1 && [...controls].every(control => {
+          const opacity = Number(getComputedStyle(control).opacity);
+          return opacity > 0 && opacity < 1;
+        });
+      }, expectedButtons);
+    };
+    await saveWithMotion(3); // Terminal exits while the other buttons and mode switch appear.
+    await page.getByTestId("composer-terminal-toggle").waitFor({ state: "detached" });
+    assert.equal(await actions.count(), 2);
+    assert.equal(await direct.getAttribute("aria-pressed"), "true");
+    await compile.click();
+    await openSettings(page);
+    await hide.check();
+    await buttons.first().click();
+    await buttons.last().click();
+    await saveWithMotion(2);
+    await compile.waitFor({ state: "detached" });
+    await actions.first().waitFor({ state: "detached" });
+    assert.equal(await actions.count(), 0);
+    // An unrelated save must not undo a more recent Compile preference from another window.
+    await openSettings(page);
+    hideCompileMode = false;
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    assert.equal(hideCompileMode, false);
+    await direct.waitFor();
+    assert.equal(await direct.getAttribute("aria-pressed"), "true");
+    await compile.click();
+    await openSettings(page);
+    await hide.check();
+    await page.locator(".save-config-btn").click();
+    await compile.waitFor({ state: "detached" });
     const request = page.waitForRequest("**/api/plan_goal_stream");
     const response = page.waitForResponse("**/api/plan_goal_stream");
     await page.locator(".landing-screen textarea").fill("Use the visible Direct mode");
     await page.locator(".landing-screen textarea").press("Enter");
-    assert.equal((await request).postDataJSON().mode, "serial", "submitting with the default selection sends Direct");
+    assert.equal((await request).postDataJSON().mode, "serial", "hiding Compile resets a selected Compile draft to Direct");
     await response;
     assert.deepEqual(errors, []);
   } finally { await context.close(); }

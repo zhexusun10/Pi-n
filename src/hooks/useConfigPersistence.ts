@@ -3,6 +3,7 @@ import { t } from "../i18n";
 import { applyModelConfig, updateRoleModelConfig } from "../modelConfig";
 import { type ComposerScope } from "../services/composerCommands";
 import { runtimeService } from "../services/runtime";
+import { setCompileModeHidden } from "../services/displayPreferences";
 import { readStorageJson, STORAGE_KEYS, writeStorageJson, writeStorageString } from "../services/appStorage";
 import { normalizeWorkspacePath, snapshotBelongsToWorkspace } from "../services/workspaceConversations";
 import {
@@ -67,10 +68,14 @@ export function useConfigPersistence({
 
   // save_config replaces a full profile. Wait for each request to settle
   // before sending the next so acknowledged writes follow selection order.
-  const saveConfigInOrder = useCallback((buildConfig: (saved: Config | null) => Config, runId?: string) => {
+  const saveConfigInOrder = useCallback((buildConfig: (saved: Config | null) => Config, runId?: string, hideCompileMode?: boolean) => {
     const write = configSaveQueue.current.then(async () => {
-      const boot = await runtimeService.saveConfig(buildConfig(lastSavedDefaults.current), runId);
+      const boot = await runtimeService.saveConfig(buildConfig(lastSavedDefaults.current), runId, hideCompileMode);
       lastSavedDefaults.current = boot.config;
+      // Only an explicit edit writes this global switch. Another window may
+      // have changed it since bootstrap, even during a model-only save.
+      const hidden = boot.hideCompileMode ?? hideCompileMode;
+      if (hidden !== undefined) setCompileModeHidden(hidden);
       return boot;
     });
     configSaveQueue.current = write.then(() => undefined, () => undefined);
@@ -117,7 +122,7 @@ export function useConfigPersistence({
     setModal(null);
   }, [setModal]);
 
-  const handleSaveConfig = useCallback(async (draftConfig: Config): Promise<boolean> => {
+  const handleSaveConfig = useCallback(async (draftConfig: Config, hideCompileMode?: boolean): Promise<boolean> => {
     settingsReadGeneration.current += 1;
     const saveGeneration = ++defaultSaveGeneration.current;
     const generation = foregroundGeneration.current;
@@ -135,7 +140,7 @@ export function useConfigPersistence({
     try {
       // Settings always owns the Run profile, regardless of selected node.
       // Outside a Run it edits the global defaults for new conversations.
-      const boot = await saveConfigInOrder(() => nextConfig, stateRunId || undefined);
+      const boot = await saveConfigInOrder(() => nextConfig, stateRunId || undefined, hideCompileMode);
       if (generation !== foregroundGeneration.current || saveGeneration !== defaultSaveGeneration.current) return false;
       if (boot.snapshot?.runId === stateRunId && stateRunId) {
         if (snapshotBelongsToWorkspace(boot.snapshot, config.repository)) {

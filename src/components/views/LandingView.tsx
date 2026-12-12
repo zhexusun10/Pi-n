@@ -4,7 +4,7 @@ import { PromptBox, type PromptBoxSubmitOptions } from "../ui/chatgpt-prompt-inp
 import { DotPattern } from "../ui/dot-pattern";
 import { PiBrandMark } from "../ui/PiBrandMark";
 import type { ComposerDrafts } from "../../services/composerDrafts";
-import type { LandingBackground } from "../../services/displayPreferences";
+import { useCompileModeHidden, type LandingBackground } from "../../services/displayPreferences";
 import type { PlanMode } from "../../types";
 
 interface LandingViewProps {
@@ -41,6 +41,7 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
   draftKey,
 }) => {
   const reduceMotion = useReducedMotion();
+  const hideCompileMode = useCompileModeHidden();
   const isPresent = useIsPresent();
   const [isComposerExpanded, setIsComposerExpanded] = useState(false);
   const lineInitial = reduceMotion ? false : { opacity: 0, y: 10 };
@@ -104,8 +105,8 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
                 animate={lineAnimate}
                 transition={{ duration: reduceMotion ? 0 : TITLE_ENTER_DURATION, delay: reduceMotion ? 0 : 0.18, ease: TITLE_ENTER_EASE }}
               >
-                <span className="landing-subtitle-key">Direct</span> with one pi.{" "}
-                <span className="landing-subtitle-key">Compile</span> into many.
+                <span className="landing-subtitle-key">Direct</span> with one pi.
+                {!hideCompileMode && <> <span className="landing-subtitle-key">Compile</span> into many.</>}
               </motion.p>
             </motion.div>
           </div>
@@ -125,7 +126,7 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
             isWorking={isWorking}
             onInterrupt={onInterrupt}
             planMode={planMode}
-            onPlanModeChange={onPlanModeChange}
+            onPlanModeChange={hideCompileMode ? undefined : onPlanModeChange}
             placeholder=""
           />
         </div>

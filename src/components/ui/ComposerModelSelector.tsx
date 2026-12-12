@@ -1,4 +1,5 @@
-import { Suspense, lazy, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AnimatePresence } from "motion/react";
 import { t } from "../../i18n";
 import {
   normalizeModelThinkingLevels,
@@ -9,10 +10,8 @@ import {
 import { ComposerModels } from "../../services/composerCommands";
 import { providerAuth } from "../../services/providerAuth";
 import type { ModelRole, PlanMode, RoleModelConfig, ThinkingLevel } from "../../types";
+import ComposerModelMenu from "./ComposerModelMenu";
 import "./composer-model-selector.css";
-
-const loadComposerModelMenu = () => import("./ComposerModelMenu");
-const LazyComposerModelMenu = lazy(loadComposerModelMenu);
 
 interface ComposerModelSelectorProps {
   runId?: string;
@@ -96,10 +95,12 @@ export function ComposerModelSelector({
   settingsIdentityRef.current = settingsKey;
 
   const [open, setOpen] = useState(false);
+  const [pointerFocus, setPointerFocus] = useState(false);
   const [optimistic, setOptimistic] = useState<{
     scope: string; settings: Required<RoleModelConfig>; pendingVerification: boolean;
   } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const toggledOnPress = useRef(false);
   const mountedRef = useRef(true);
   const saveGenerationRef = useRef(0);
 
@@ -150,6 +151,16 @@ export function ComposerModelSelector({
 
   if (!context) return null;
 
+  const toggleMenu = () => {
+    if (effectiveDisabled) return;
+    if (open) {
+      closeMenu();
+    } else {
+      onNoticeClear?.();
+      setOpen(true);
+    }
+  };
+
   const displayName = (() => {
     if (currentCatalogModel) return currentCatalogModel.name || currentCatalogModel.id;
     if (settings.model) {
@@ -178,7 +189,12 @@ export function ComposerModelSelector({
     : t("选择模型与思维等级");
 
   return (
-    <div className="prompt-box-model-picker">
+    <div
+      className="prompt-box-model-picker"
+      // React capture also covers the portaled menus, including keyboard use after a mouse open.
+      onPointerDownCapture={() => setPointerFocus(true)}
+      onKeyDownCapture={() => setPointerFocus(false)}
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -193,25 +209,25 @@ export function ComposerModelSelector({
         aria-controls={open ? menuId : undefined}
         aria-label={triggerAriaLabel}
         disabled={effectiveDisabled}
-        onPointerEnter={() => { if (!effectiveDisabled) void loadComposerModelMenu(); }}
-        onFocus={() => { if (!effectiveDisabled) void loadComposerModelMenu(); }}
-        onClick={(event) => {
+        onPointerDown={event => {
+          // Mouse menus open on press. Touch waits for a click so a scroll won't open the picker.
+          toggledOnPress.current = event.pointerType === "mouse" && event.button === 0 && !event.ctrlKey;
+          if (!toggledOnPress.current) return;
+          event.preventDefault(); // Don't move focus back from the menu to the trigger.
           event.stopPropagation();
-          if (effectiveDisabled) return;
-          if (open) {
-            closeMenu(false);
-          } else {
-            onNoticeClear?.();
-            setOpen(true);
-          }
+          toggleMenu();
+        }}
+        onClick={event => {
+          event.stopPropagation();
+          if (event.detail === 0 || !toggledOnPress.current) toggleMenu();
+          toggledOnPress.current = false;
         }}
         onKeyDown={(event) => {
           if (effectiveDisabled) return;
           if (!open && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
             event.preventDefault();
             event.stopPropagation();
-            onNoticeClear?.();
-            setOpen(true);
+            toggleMenu();
           }
         }}
       >
@@ -224,10 +240,11 @@ export function ComposerModelSelector({
         )}
       </button>
 
-      {open && (
-        <Suspense fallback={null}>
-          <LazyComposerModelMenu
+      <AnimatePresence>
+        {open && (
+          <ComposerModelMenu
             triggerRef={triggerRef}
+            pointerFocus={pointerFocus}
             menuId={menuId}
             catalog={catalog}
             role={role}
@@ -255,8 +272,8 @@ export function ComposerModelSelector({
             onClose={closeMenu}
             onOpenScopedModels={onOpenScopedModels}
           />
-        </Suspense>
-      )}
+        )}
+      </AnimatePresence>
     </div>
   );
 }

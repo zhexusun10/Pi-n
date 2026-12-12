@@ -111,12 +111,14 @@ pub(super) fn request_project(config: &Config, role: PiRole, refill: bool) {
     {
         return;
     }
-    if let Err(error) = schedule(config, role, refill, Duration::from_secs(30)) {
-        eprintln!(
-            "[Pi^n] {} process preparation unavailable: {error}",
-            role.name()
-        );
-    }
+    super::with_compile_prewarm(|| {
+        if let Err(error) = schedule(config, role, refill, Duration::from_secs(30)) {
+            eprintln!(
+                "[Pi^n] {} process preparation unavailable: {error}",
+                role.name()
+            );
+        }
+    });
 }
 
 fn schedule(
@@ -253,6 +255,10 @@ pub(super) fn invalidate() {
         pool.invalidate();
         warm_direct();
     }
+    invalidate_project();
+}
+
+pub(super) fn invalidate_project() {
     for slot in [&PLANNER, &NODE_SOURCE] {
         if let Some(pool) = slot.get() {
             pool.invalidate();

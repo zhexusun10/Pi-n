@@ -108,6 +108,16 @@
 - **输入框模型切换与斜杠指令（`/`）** — 直接在输入框切换模型与思维等级（也支持 `/model`、`/thinking`），通过 `/scoped-models` 精简模型选择器，使用 `/compact`、`/session`、`/copy`、`/name` 管理会话，以及 `/timeout`、`/pi-trim`、`/mcp` 与 `/skill:...`。
 - **细腻的桌面端打磨** — 提供三种首页画布（**三色格子**、**点阵**、**动态线条**）与 **蓝色（默认）/ 黑色** 重点色切换、中英文双语界面、后台完成通知（含可选提示音）、登录自启与签名校验的应用内更新。
 
+<details>
+<summary><strong>自定义输入框</strong></summary>
+
+在 **Settings → 外观** 中开启**隐藏 Compile 模式**，新对话就只用 Direct，也不再预热 Compile。在**输入框按钮**中，可以分别选择是否显示附件、终端和 Ambient Hook。隐藏 Ambient Hook 按钮后，仍可用 `/ambienthook` 打开弹窗。
+
+<p align="center">
+  <img src="assets/readme-composer-zh.png" width="650" alt="UI 设置中已隐藏 Compile 模式，执行拓扑概览不可用，输入框只保留附件和终端按钮。">
+</p>
+</details>
+
 ---
 
 ## 内置插件

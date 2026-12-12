@@ -307,8 +307,9 @@ static COMMANDS: &[Command] = &[
         )?)
     }),
     json("save_config", Run, SETTINGS, |r| {
-        value(save_config_projection(
+        value(save_settings_projection(
             r.arg("config")?,
+            r.arg("hideCompileMode")?,
             r.arg("runId")?,
             r.service,
             r.metadata(),

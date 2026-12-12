@@ -43,10 +43,12 @@ pub(crate) fn warm_graph_runtime(repository: PathBuf) {
     if repository.as_os_str().is_empty() {
         return;
     }
-    schedule_runtime_prewarm(&RUNTIME_PREWARM_STARTED, move || {
-        crate::workspace::validate_binding(&repository)?;
-        require_graph_execution()?;
-        prepared_runtime().map(|_| ())
+    crate::engine::with_compile_prewarm(|| {
+        schedule_runtime_prewarm(&RUNTIME_PREWARM_STARTED, move || {
+            crate::workspace::validate_binding(&repository)?;
+            require_graph_execution()?;
+            prepared_runtime().map(|_| ())
+        });
     });
 }
 

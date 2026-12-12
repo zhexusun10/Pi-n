@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useConfigPersistence } from "../../hooks/useConfigPersistence";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { applyModelConfig } from "../../modelConfig";
+import { setCompileModeHidden } from "../../services/displayPreferences";
 import { readStorageJson, readStorageString, STORAGE_KEYS, writeStorageJson, writeStorageString } from "../../services/appStorage";
 import { normalizeWorkspacePath, snapshotBelongsToWorkspace } from "../../services/workspaceConversations";
 import { defaultConfig, normalizeMaxFeedback, normalizeMaxParallel, type Bootstrap, type Config, type ConversationModelConfig, type Snapshot, type WorkspaceDirectory } from "../../types";
@@ -58,7 +59,10 @@ export function useSettings(workspace: WorkspaceStore, stateRunId: string) {
     // A settings save accepted while bootstrap was in flight wins over disk.
     const accepted = acceptedSettingsRef.current !== acceptedAtStart ? acceptedSettingsRef.current : null;
     const defaults = normalized(data.config);
-    if (!accepted) setDefaultSettings(defaults);
+    if (!accepted) {
+      setDefaultSettings(defaults);
+      setCompileModeHidden(data.hideCompileMode ?? false);
+    }
     const next = normalized({ ...(accepted ?? defaults), repository });
     setConfig(next);
     setIsBootstrapReady(true);

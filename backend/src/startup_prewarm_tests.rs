@@ -37,6 +37,22 @@ fn saved_settings_choose_the_next_warm_project_without_rebinding_history() {
 }
 
 #[test]
+fn hiding_compile_skips_prewarm_even_with_history_and_model_only_saves() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut runtime = Runtime::open_lazy(temp.path()).unwrap();
+    runtime.state.config = Some(config("history", "old/model"));
+    let defaults = config("selected", "provider/model");
+    let settings = &runtime.app.settings;
+    settings.replace(&defaults, Some(true)).unwrap();
+    assert!(configured_prewarm_config(&runtime).is_none());
+    runtime.save_default_config(&defaults).unwrap();
+    assert!(settings.load_settings().unwrap().unwrap().hide_compile_mode);
+    assert!(configured_prewarm_config(&runtime).is_none());
+    settings.save_conversation(&defaults, None, Some(false)).unwrap();
+    assert_eq!(configured_prewarm_config(&runtime).unwrap().repository, "selected");
+}
+
+#[test]
 fn missing_or_invalid_settings_use_only_valid_event_model_settings() {
     let temp = tempfile::tempdir().unwrap();
     let mut runtime = Runtime::open_lazy(temp.path()).unwrap();
