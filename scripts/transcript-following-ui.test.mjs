@@ -557,7 +557,7 @@ test("clicking to interrupt Latest does not let new output resume it", { timeout
       el.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, bubbles: true }));
       el.scrollTop = 400;
     });
-    const button = page.getByRole("button", { name: "Latest", exact: true });
+    const button = page.getByRole("button", { name: "Jump to latest message", exact: true });
     await button.waitFor({ state: "visible" });
     await button.click();
     await page.waitForFunction(() => document.querySelector(".initial-query-scroll").dataset.transcriptScrollMode === "latest");

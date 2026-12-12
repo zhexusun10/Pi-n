@@ -4,7 +4,7 @@ import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/
 import { ArrowRight, FileJson2, Folder, LoaderCircle, Radio, X } from "lucide-react";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { t } from "../../i18n";
-import { ambientHookPrompt, type HookDestination } from "../../services/ambientHook";
+import type { HookDestination } from "../../services/ambientHook";
 import { ComposerModels } from "../../services/composerCommands";
 import { runtimeService } from "../../services/runtime";
 import { dialogVeilMotion, largeDialogMotion } from "../modals/dialogMotion";
@@ -59,7 +59,8 @@ function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
   const [target, setTarget] = useState<Target>("direct");
   const [custom, setCustom] = useState("");
   const [destination, setDestination] = useState<HookDestination>();
-  const [review, setReview] = useState(false);
+  const [prompt, setPrompt] = useState("");
+  const review = !!prompt;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
@@ -77,7 +78,6 @@ function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
   const targetText = target === "custom" ? custom.trim() : target === "local" ? t("仅运行脚本，不唤醒 Agent。") : targets[target];
   const form = { trigger: trigger.trim(), work: work.trim(), target: targetText };
   const valid = !!(form.trigger && form.work && form.target);
-  const prompt = review && destination ? ambientHookPrompt(destination, form) : "";
 
   const submit = async () => {
     if (pending.current || !valid || !present) return;
@@ -94,7 +94,8 @@ function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
       const draft = destination ?? await runtimeService.ambientHookDraft(repository, runId);
       if (target === "current" && draft.currentRunId !== runId) throw new Error(t("会话已切换，请重试。"));
       setDestination(draft);
-      setReview(true);
+      const { ambientHookPrompt } = await import("../../services/ambientHook");
+      setPrompt(ambientHookPrompt(draft, form));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -159,7 +160,7 @@ function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
           <footer>
             <p>{direct ? t("由当前 Direct 编写，保存 hook.json 后生效。") : t("将在新 Direct 中编写，保存 hook.json 后生效。")}</p>
             {review && <button type="button" className="secondary" disabled={busy}
-              onClick={() => { setReview(false); setError(""); }}>{t("返回修改")}</button>}
+              onClick={() => { setPrompt(""); setError(""); }}>{t("返回修改")}</button>}
             <button type="submit" className="primary" disabled={busy || !valid}>
               {review ? t("发送给 Direct") : t("预览草稿")}{busy ? <LoaderCircle size={14} className="spin" /> : <ArrowRight size={14} />}
             </button>

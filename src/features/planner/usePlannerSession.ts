@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useFrameBatchedState } from "../../hooks/useFrameBatchedState";
-import { useGraphElements } from "../../hooks/useGraphElements";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useFrameBatchedStore } from "../../hooks/useFrameBatchedState";
 import { useStartupPlannerRecovery } from "../../hooks/useStartupPlannerRecovery";
+import { graphWorkState } from "../../lib/runPhase";
 import { deduceRouteType } from "../../services/executionRoute";
 import { initialPlannerStream, stopPlannerStream } from "../../services/plannerStream";
 import { createPlanningRecovery } from "../../services/planningRecovery";
 import { runtimeService } from "../../services/runtime";
-import type { PlanMode, PlanRouteType, PlanningSummary, RuntimeActivity, Snapshot } from "../../types";
+import type { PlanMode, PlanRouteType, PlanningSummary, Snapshot } from "../../types";
 import type { RunOperations } from "../conversation/useRunOperations";
 
-export function usePlannerSession(state: Snapshot, activity: RuntimeActivity[], operations: RunOperations, isInitialViewReady: boolean) {
+export function usePlannerSession(state: Snapshot, operations: RunOperations, isInitialViewReady: boolean) {
   const { config, snapshots, busy, setError, foregroundGeneration, planningAbortControllerRef, index } = operations;
   const [goal, setGoal] = useState("");
   const [selected, setSelected] = useState<string>("");
@@ -18,11 +18,6 @@ export function usePlannerSession(state: Snapshot, activity: RuntimeActivity[], 
   useEffect(() => {
     if (!selected) setSelectedMergerId("");
   }, [selected]);
-  const [recentlyAddedEdgeIds, setRecentlyAddedEdgeIds] = useState<Set<string>>(new Set());
-  // Newly created topology nodes keep a short-lived entrance class, mirroring
-  // the edge entrance animation while the Planner streams its tools.
-  const [recentlyAddedNodeNames, setRecentlyAddedNodeNames] = useState<Set<string>>(new Set());
-  const pendingToolArgsRef = useRef<Map<string, any>>(new Map());
   const [isPlanning, setIsPlanning] = useState(false);
   const [failedPlanning, setFailedPlanning] = useState<PlanningSummary | null>(null);
   const [planningRecovery] = useState(() => createPlanningRecovery(runtimeService, summary => {
@@ -33,18 +28,11 @@ export function usePlannerSession(state: Snapshot, activity: RuntimeActivity[], 
   }));
   // The landing mode is a draft choice, not a saved preference.
   const [planMode, setPlanMode] = useState<PlanMode>("serial");
-  const publishing = state.phase === "publishing" || state.phase === "merging";
-  const publicationFailed = state.phase === "publication_failed";
-  const active = publishing || publicationFailed ||
-    Object.values(state.nodes).some((node) => node.status === "running" || node.status === "dirty") ||
-    state.executions.some((item) => item.status === "running") ||
-    (state.mergers ?? []).some((item) => item.status === "running");
+  const { active, publishing, publicationFailed, backendPlanning } = graphWorkState(state);
   const liveWorkRef = useRef(false);
   // A Planner turn can outlive its starting snapshot: a tool result must not
   // replace the committed topology if execution resumed while it streamed.
   liveWorkRef.current = active || state.phase === "running";
-  const persistedRunningPlanning = state.planning?.status === "running";
-  const backendPlanning = state.phase === "planning" || persistedRunningPlanning;
   const isAgentWorking = active || isPlanning || backendPlanning;
 
   const [routeHint, setRouteType] = useState<PlanRouteType>("undecided");
@@ -69,9 +57,12 @@ export function usePlannerSession(state: Snapshot, activity: RuntimeActivity[], 
   // A polled/restored snapshot can establish the route without an SSE routed
   // event. Do not leave the workbench stuck on the local initial hint.
   const routeType = routeHint === "undecided" ? deduceRouteType(state) : routeHint;
-  const [plannerStream, setPlannerStream, queuePlannerStream] = useFrameBatchedState(initialPlannerStream);
-  // Initial live planning carries its provisional Run identity.
-  const transcriptRunId = state.runId || plannerStream.runId || recoveredPlanning?.runId || failedPlanning?.runId || state.planning?.runId || "";
+  // Preserve output even before the lazy workbench mounts. Only identity
+  // changes affect navigation, polling and commands in the application shell.
+  const stream = useFrameBatchedStore(initialPlannerStream);
+  const { setState: setPlannerStream, queueState: queuePlannerStream } = stream;
+  const plannerRunId = useSyncExternalStore(stream.subscribe, () => stream.getSnapshot().runId);
+  const transcriptRunId = state.runId || plannerRunId || recoveredPlanning?.runId || failedPlanning?.runId || state.planning?.runId || "";
 
   const detach = (repository: string) => {
     const scope = planningRecovery.begin(repository);
@@ -79,14 +70,14 @@ export function usePlannerSession(state: Snapshot, activity: RuntimeActivity[], 
     // newly selected view or leave its old busy/planning flags behind.
     setIsPlanning(false);
     detachPlanningRecovery();
-    setRecentlyAddedEdgeIds(new Set());
-    setRecentlyAddedNodeNames(new Set());
-    pendingToolArgsRef.current.clear();
     return scope;
   };
 
   const handleInterrupt = useCallback(async (targetNode?: string, executionId?: string, kind?: "node" | "merger") => {
     const generation = foregroundGeneration.current;
+    // Aborting SSE can unlock the composer before the Stop RPC returns. A
+    // follow-up in this same Run changes the turn, not the navigation generation.
+    const turn = !targetNode && (isPlanning || backendPlanning) ? planningRecovery.capture() : null;
     if (!targetNode && planningAbortControllerRef.current) {
       planningAbortControllerRef.current.abort();
       planningAbortControllerRef.current = null;
@@ -95,52 +86,47 @@ export function usePlannerSession(state: Snapshot, activity: RuntimeActivity[], 
       // Prefer a durable identity when the provisional conversation has already
       // received one, so Stop can still address the intended Planner when more
       // than one Planner is running.
-      const runId = [state.runId, plannerStream.runId]
-        .find(id => id && !id.startsWith("pending-")) || state.runId || plannerStream.runId;
+      const runId = [state.runId, plannerRunId]
+        .find(id => id && !id.startsWith("pending-")) || state.runId || plannerRunId;
       const stoppingPlanner = !targetNode && routeType !== "serial" && (isPlanning || backendPlanning);
       // An initial Planner turn publishes its Run identity before the browser
       // sees it. The provisional id cannot address that service, so let the
       // backend pick the active Planner instead of failing the Stop lookup.
-      const payload: Record<string, unknown> = runId && !(stoppingPlanner && runId.startsWith("pending-"))
-        ? { runId }
-        : {};
-      if (targetNode) {
-        payload.node = targetNode;
-        if (executionId) payload.executionId = executionId;
-      }
+      const scopedRun = runId && !(stoppingPlanner && runId.startsWith("pending-")) ? runId : undefined;
       // The Planner conversation owns only its planning turn. Stopping a node
       // conversation still interrupts that node; a run-wide pause remains the
       // topology control. Durable/live recovery can report the Planner without
       // the local stream flag, so include both sources.
-      const action = kind === "merger" ? "stop_merger" : stoppingPlanner ? "stop_planner" : "stop";
-      const stoppedSnapshot = await runtimeService.control(action, payload);
+      if (kind === "merger" && (!targetNode || !executionId || !scopedRun)) return;
+      const stoppedSnapshot = kind === "merger" && targetNode && executionId && scopedRun
+        ? await runtimeService.control("stop_merger", { runId: scopedRun, node: targetNode, executionId })
+        : await runtimeService.control(stoppingPlanner ? "stop_planner" : "stop", {
+            runId: scopedRun, node: targetNode, executionId: targetNode ? executionId : undefined,
+          });
       if (stoppedSnapshot?.runId) {
-        snapshots.commit(stoppedSnapshot, { holdDraft: !!planningAbortControllerRef.current });
+        if (turn && !planningRecovery.current(turn) && stoppedSnapshot.runId === snapshots.getView().runId) {
+          // Reconcile against the current writer rather than publishing an old
+          // turn's terminal status over its replacement.
+          snapshots.push(stoppedSnapshot.runId);
+        } else {
+          snapshots.commit(stoppedSnapshot, { holdDraft: !!planningAbortControllerRef.current });
+        }
       }
     } catch (e) {
       if (generation === foregroundGeneration.current) console.warn("Stop command failed:", e);
     }
-    if (generation !== foregroundGeneration.current) return;
-    if (!targetNode && isPlanning) {
+    if (generation !== foregroundGeneration.current || !turn || !planningRecovery.current(turn)) return;
+    if (isPlanning) {
       setIsPlanning(false);
       setPlannerStream(stopPlannerStream);
     }
-  }, [backendPlanning, isPlanning, routeType, state.runId, plannerStream.runId, snapshots]);
-
-  const { nodes, edges } = useGraphElements(
-    state,
-    selected,
-    recentlyAddedEdgeIds,
-    selectedMergerId,
-    activity,
-    recentlyAddedNodeNames,
-  );
+  }, [backendPlanning, isPlanning, routeType, state.runId, plannerRunId, snapshots, setPlannerStream, planningRecovery]);
 
   return {
     goal, setGoal, planMode, setPlanMode, routeType, setRouteType, selected, setSelected, selectedMergerId, setSelectedMergerId,
-    planningRecovery, recoveredPlanning, failedPlanning, isPlanning, setIsPlanning, liveWorkRef, pendingToolArgsRef,
-    plannerStream, setPlannerStream, queuePlannerStream, setRecentlyAddedNodeNames, setRecentlyAddedEdgeIds,
-    active, publishing, publicationFailed, backendPlanning, isAgentWorking, transcriptRunId, detach, handleInterrupt, nodes, edges,
+    planningRecovery, recoveredPlanning, failedPlanning, isPlanning, setIsPlanning, liveWorkRef,
+    stream, plannerRunId, setPlannerStream, queuePlannerStream,
+    active, publishing, publicationFailed, backendPlanning, isAgentWorking, transcriptRunId, detach, handleInterrupt,
   };
 }
 

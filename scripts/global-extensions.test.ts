@@ -6,7 +6,8 @@ import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, continuityId, simpleTimeoutId, simpleTimeoutName, extensionCatalog, executionResources, setExtensionEnabled, mcpAutoCodemodeId, trimId, webSearchId, webSearchExtension, workspacePolicyName } from '../engine/global-extensions.ts';
+import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, bundledFast, fastId, continuityId, simpleTimeoutId, simpleTimeoutName, extensionCatalog, executionResources, setExtensionEnabled, mcpAutoCodemodeId, trimId, webSearchId, webSearchExtension, workspacePolicyName } from '../engine/global-extensions.ts';
+import { pathKey } from '../engine/path-identity.mjs';
 import workspacePolicy from '../engine/prompt-extension.ts';
 import { loadPiNMcpConfig, projectMcpCatalog } from '../engine/mcp-config.ts';
 import { DefaultPackageManager, loadMcpConfig } from '../engine/pi-compat.ts';
@@ -435,6 +436,48 @@ test('bundled continuity defaults on, supports persistent removal/restore and ob
     assert.equal((await executionResources([], f.own, 'node')).args.filter(arg => arg === bundledContinuity).length, 1);
     assert.equal(readFileSync(join(f.global, 'settings.json'), 'utf8'), settings);
     assert.ok(existsSync(bundledContinuity), 'removal must not uninstall the bundled package');
+  } finally { f.close(); }
+});
+
+test('bundled Fast requires explicit opt-in even with an enabled standalone copy', async () => {
+  const f = fixture();
+  try {
+    const legacy = join(f.global, 'extensions/openai-fast.ts');
+    const config = join(f.global, 'extensions/openai-fast.json');
+    writeFileSync(legacy, 'throw new Error("must not mount");');
+    writeFileSync(config, '{"enabled":true}');
+    writeFileSync(join(f.own, 'extensions.json'), JSON.stringify({ overrides: { [pathKey(legacy)]: true, [pathKey(f.extension)]: true } }));
+    const catalog = await extensionCatalog(f.own);
+    const fast = catalog.extensions.find(item => item.id === fastId)!;
+    assert.equal(fast.path, bundledFast);
+    assert.equal(fast.bundled, true);
+    assert.equal(fast.required, false);
+    assert.equal(fast.enabled, false);
+    assert.equal(fast.fastScope, 'session');
+    assert.ok(!catalog.extensions.some(item => item.path === legacy));
+    for (const enabled of [undefined, true, false]) {
+      if (enabled !== undefined) await setExtensionEnabled(f.own, fastId, enabled);
+      for (const role of ['planner', 'node']) {
+        const { args } = await executionResources([], f.own, role);
+        assert.equal(args.filter(path => path === bundledFast).length, enabled ? 1 : 0);
+        assert.ok(!args.includes(legacy));
+        assert.ok(args.includes(f.extension), 'unrelated selected extensions stay mounted');
+      }
+    }
+    const configured = await setExtensionEnabled(f.own, fastId, false, { fastScope: 'global' });
+    const pending = configured.extensions.find(item => item.id === fastId)!;
+    assert.equal(pending.enabled, false);
+    assert.equal(pending.fastScope, 'global');
+    assert.ok(!(await executionResources([], f.own, 'planner')).args.includes(bundledFast));
+    const global = await setExtensionEnabled(f.own, fastId, true);
+    assert.equal(global.extensions.find(item => item.id === fastId)?.fastScope, 'global');
+    await setExtensionEnabled(f.own, webSearchId, false);
+    assert.equal((await extensionCatalog(f.own)).extensions.find(item => item.id === fastId)?.fastScope, 'global');
+    assert.ok(!(await executionResources([], f.own, 'merger')).args.includes(bundledFast));
+    assert.ok(!(await executionResources(['--no-extensions'], f.own, 'node')).args.includes(bundledFast));
+    const removed = await setExtensionEnabled(f.own, fastId, false);
+    assert.equal(removed.extensions.find(item => item.id === fastId)?.fastScope, 'session');
+    assert.equal(readFileSync(config, 'utf8'), '{"enabled":true}');
   } finally { f.close(); }
 });
 

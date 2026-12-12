@@ -9,6 +9,7 @@ import {
   writeDesktopTerminal,
 } from "../services/desktopTerminal";
 import { workspaceKey } from "../services/workspaceConversations";
+import { t } from "../i18n";
 
 export type WorkspaceTerminalMode = "open" | "minimized" | "maximized";
 export type WorkspaceTerminalStatus = "starting" | "running" | "exited" | "error";
@@ -81,6 +82,7 @@ export function useWorkspaceTerminals(activeWorkspacePath: string) {
   const activeKey = trimmedWorkspacePath ? workspaceKey(trimmedWorkspacePath) : DEFAULT_HOME_TERMINAL_KEY;
 
   const [byWorkspace, setByWorkspace] = useState(() => new Map<string, WorkspaceTerminalDock>());
+  const [failedDock, setFailedDock] = useState<string | null>(null);
   // PTY replies, startup output and rapid UI actions can arrive before React commits.
   // Publish each immutable update to both readers; never reset the ref during render.
   const docksRef = useRef(byWorkspace);
@@ -269,6 +271,7 @@ export function useWorkspaceTerminals(activeWorkspacePath: string) {
     const dock = previous && !selectedTerminal(previous).closing ? previous : null;
     const source = splitFrom && dock?.tabs.find(tab => tab.instanceId === splitFrom.instanceId);
     if (splitFrom && !source) return;
+    setFailedDock(null);
     const number = dock?.nextNumber ?? 1;
     const entry: WorkspaceTerminalEntry = {
       workspaceKey: activeKey, number, group: source?.group ?? number, instanceId: nextInstanceIdRef.current++,
@@ -332,12 +335,29 @@ export function useWorkspaceTerminals(activeWorkspacePath: string) {
     putDock(dock.key, { ...dock, selected, tabs });
   }, [latestEntry, releaseEntry, patchEntry, putDock]);
 
-  const closeTerminalForPath = useCallback((workspacePath: string) => {
-    const dock = docksRef.current.get(workspaceKey(workspacePath));
+  const discardDock = useCallback((key: string) => {
+    const dock = docksRef.current.get(key);
     if (!dock) return;
+    // A failed host cannot animate a close. Removing its entries also fences
+    // outstanding creates: spawn will kill any late session by instance ID.
     for (const tab of dock.tabs) releaseEntry(tab);
-    putDock(dock.key, null);
+    putDock(key, null);
   }, [releaseEntry, putDock]);
+  const closeTerminalForPath = useCallback((path: string) => discardDock(workspaceKey(path)), [discardDock]);
+  const handleDockFailure = useCallback((key: string) => {
+    discardDock(key);
+    setFailedDock(key);
+  }, [discardDock]);
+
+  const handleSurfaceFailure = useCallback((entry: WorkspaceTerminalEntry) => {
+    const current = latestEntry(entry);
+    if (!current || current.closing || current.status === "error") return;
+    const dock = docksRef.current.get(current.workspaceKey)!;
+    if (dock.tabs.length === 1) return handleDockFailure(dock.key);
+    // The dock and sibling shells are healthy. Keep this tab as a restart target.
+    releaseEntry(current);
+    patchEntry(current, { status: "error", sessionId: null, error: t("无法加载终端界面。") });
+  }, [latestEntry, handleDockFailure, releaseEntry, patchEntry]);
 
   const restartTerminal = useCallback((entry: WorkspaceTerminalEntry) => {
     const current = latestEntry(entry);
@@ -387,6 +407,7 @@ export function useWorkspaceTerminals(activeWorkspacePath: string) {
 
   return {
     supported, activeWorkspaceKey: activeKey, docks, hasDockedTerminal: running && activeDock?.mode === "open", control,
+    handleDockFailure, handleSurfaceFailure, dockFailed: failedDock === activeKey, dismissDockFailure: () => setFailedDock(null),
     createTerminal, selectTerminal, minimizeTerminal, toggleMaximizeTerminal, closeTerminal, finishCloseTerminal,
     closeTerminalForPath, restartTerminal, setTerminalHeight, writeTerminalInput, resizeTerminal, attachOutputListener,
   };

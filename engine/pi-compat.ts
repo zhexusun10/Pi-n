@@ -13,7 +13,7 @@ export type { ExtensionAPI, BashOperations } from '../pi/packages/coding-agent/s
 
 export { obj, str } from '../pi/packages/schema/src/index.ts';
 import { contentText } from '../pi/packages/ai/src/index.ts';
-import { ModelRuntime, modelRuntimeOptions } from './pi-provider-compat.ts';
+import { ModelRuntime, createPiNModelRuntime } from './pi-provider-compat.ts';
 export { ModelRuntime, getModelThinkingCapabilities } from './pi-provider-compat.ts';
 
 export { parseArgs as parsePiArgs } from '../pi/packages/coding-agent/src/cli/args.ts';
@@ -813,11 +813,10 @@ export async function runPiCli(args: string[], options: MainOptions = {}) {
   assertCurrentPiDirectories(process.cwd(), resolveCliAgentDir(args) ?? resolveAgentDir());
   const [{ setupCli }, { main }] = await preparePiCli();
   setupCli();
-  // Pi's CLI creates its own runtime. Retarget its default models path while
-  // retaining the original auth and models-store locations.
+  // Use the same model overlay and context windows as the Provider/Auth host.
   const create = ModelRuntime.create;
   const restoreQueueIdentity = installQueueIdentity();
-  ModelRuntime.create = async (runtimeOptions = {}) => create.call(ModelRuntime, await modelRuntimeOptions(runtimeOptions));
+  ModelRuntime.create = createPiNModelRuntime;
   try { await main(args, options); }
   finally {
     ModelRuntime.create = create;

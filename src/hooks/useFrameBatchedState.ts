@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from "react";
 
 const apply = <T,>(previous: T, action: SetStateAction<T>): T =>
   typeof action === "function" ? (action as (value: T) => T)(previous) : action;
@@ -7,11 +7,31 @@ function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && Boolean(document.hidden);
 }
 
+export interface FrameSnapshot<T> {
+  getSnapshot: () => T;
+  subscribe: (listener: () => void) => () => void;
+}
+
 /** Batch presentation updates, never events. Immediate actions drain the queue in order.
- * While the document is hidden, queued presentation updates fold in memory without
- * scheduling timers or React commits, then commit once when visible again. */
-export function useFrameBatchedState<T>(initial: T) {
-  const [state, update] = useState(initial);
+ * The owner need not render on each frame. Keep the published snapshot separate
+ * from the latest value so hidden updates stay invisible until the next flush. */
+export function useFrameBatchedStore<T>(initial: T) {
+  const [store] = useState(() => {
+    let published = initial;
+    const listeners = new Set<() => void>();
+    return {
+      getSnapshot: () => published,
+      subscribe(listener: () => void) {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+      publish(value: T) {
+        if (Object.is(published, value)) return;
+        published = value;
+        listeners.forEach(listener => listener());
+      },
+    };
+  });
   const latest = useRef(initial);
   const pending = useRef<SetStateAction<T>[]>([]);
   const dirtyWhileHidden = useRef(false);
@@ -35,16 +55,16 @@ export function useFrameBatchedState<T>(initial: T) {
     const hadPending = drainPendingIntoLatest();
     if (hadPending || dirtyWhileHidden.current) {
       dirtyWhileHidden.current = false;
-      update(() => latest.current);
+      store.publish(latest.current);
     }
-  }, [cancelTimers, drainPendingIntoLatest]);
+  }, [cancelTimers, drainPendingIntoLatest, store]);
   const setState = useCallback((action: SetStateAction<T>) => {
     cancelTimers();
     drainPendingIntoLatest();
     latest.current = apply(latest.current, action);
     dirtyWhileHidden.current = false;
-    update(() => latest.current);
-  }, [cancelTimers, drainPendingIntoLatest]);
+    store.publish(latest.current);
+  }, [cancelTimers, drainPendingIntoLatest, store]);
   const queueState = useCallback((action: SetStateAction<T>) => {
     if (isDocumentHidden()) {
       cancelTimers();
@@ -83,5 +103,13 @@ export function useFrameBatchedState<T>(initial: T) {
       dirtyWhileHidden.current = false;
     };
   }, [cancelTimers, drainPendingIntoLatest, flush]);
-  return [state, setState, queueState, flush] as const;
+  return useMemo(() => ({
+    subscribe: store.subscribe, getSnapshot: store.getSnapshot, setState, queueState, flush,
+  }), [store, setState, queueState, flush]);
+}
+
+export function useFrameBatchedState<T>(initial: T) {
+  const store = useFrameBatchedStore(initial);
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  return [state, store.setState, store.queueState, store.flush] as const;
 }

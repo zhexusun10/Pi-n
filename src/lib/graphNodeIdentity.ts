@@ -2,6 +2,10 @@ import { publicationMergerCardId, type Graph, type Snapshot } from "../types";
 
 type NodeGraph = Pick<Graph, "nodes">;
 
+export function graphEdgeId(edge: Pick<Graph["edges"][number], "from" | "to" | "feedback">): string {
+  return JSON.stringify([edge.from, edge.feedback ? "fb" : "dep", edge.to]);
+}
+
 /** Presentation-only helper IDs must never take a real task's graph identity. */
 export function graphCardIds(graph: NodeGraph) {
   const taskIds = new Set(graph.nodes.map(node => node.id));

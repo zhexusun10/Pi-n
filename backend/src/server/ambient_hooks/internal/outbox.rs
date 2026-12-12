@@ -54,12 +54,7 @@ impl Producer for Turns {
             let repo = kinds[..=index]
                 .iter()
                 .rev()
-                .find_map(|kind| match kind {
-                    EventKind::Created { config, .. }
-                    | EventKind::PlanningStarted { config, .. }
-                    | EventKind::DraftEdited { config, .. } => Some(config.repository.as_str()),
-                    _ => None,
-                })
+                .find_map(EventKind::repository_binding)
                 .or_else(|| state.config.as_ref().map(|c| c.repository.as_str()))
                 .unwrap_or_default();
             let (subscriptions, needs_log) = changes::subscriptions(&self.0, repo);
@@ -135,19 +130,32 @@ pub(super) fn seal(
     let Some((seq, payload)) = store.provisional(&state.run_id, TURN)? else {
         return Ok(());
     };
-    let candidate: Candidate = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
-    let outcome = terminal(state, planner_stop || candidate.planner_stop);
+    // Keep a damaged terminal candidate for per-item quarantine. Never
+    // authorize log access based on an unreadable subscription payload.
+    let candidate = serde_json::from_slice::<Candidate>(&payload);
+    let outcome = terminal(
+        state,
+        planner_stop || candidate.as_ref().is_ok_and(|c| c.planner_stop),
+    );
     let encoded = match (outcome, &state.config) {
         (Some((id, status)), Some(config)) if seq == id && !Runtime::active_state(state) => {
-            let seal = Seal::capture(root, &config.repository, state, status, candidate.needs_log);
+            let seal = Seal::capture(
+                root,
+                &config.repository,
+                state,
+                status,
+                candidate.is_ok_and(|c| c.needs_log),
+            );
             Some(serde_json::to_string(&seal).map_err(|e| e.to_string())?)
         }
         _ => None,
     };
-    if store.resolve_outbox(&state.run_id, TURN, seq, encoded.as_deref())? {
+    let resolved = store.resolve_outbox(&state.run_id, TURN, seq, encoded.as_deref());
+    if !matches!(resolved, Ok(false)) {
+        // A frozen seal awaiting retry also needs a wakeup without new input.
         changes::pending(root);
     }
-    Ok(())
+    resolved.map(|_| ())
 }
 
 pub(in crate::server) fn recover(store: &Store, root: &Path) -> Result<(), String> {
@@ -171,32 +179,65 @@ pub(super) fn forward(
 ) -> Result<bool, String> {
     let items = store.deliveries(TURN, limit)?;
     let more = items.len() == limit;
+    let mut stalled = BTreeSet::new();
+    let mut first_error = None;
     for item in items {
-        let seal: Seal = serde_json::from_str(&item.seal).map_err(|e| e.to_string())?;
-        let mut candidate: Candidate =
-            serde_json::from_str(&item.payload).map_err(|e| e.to_string())?;
-        candidate.subscriptions.retain(|(id, _)| retained(id));
-        let Some(paths) = store.context_through(&item, CAUSE)? else {
+        if !item.run_is_blob && stalled.contains(&item.run) {
             continue;
-        };
-        let mut ancestors = BTreeSet::new();
-        for path in paths {
-            ancestors
-                .extend(serde_json::from_str::<Vec<String>>(&path).map_err(|e| e.to_string())?);
         }
-        // A crash after enqueue but before ack repeats the same (run, seq).
-        // internal_turns and internal_pending commit in one receiver transaction.
-        enqueue(
-            db,
-            &item.run,
-            item.sequence,
-            &seal,
-            candidate.subscriptions,
-            ancestors,
-        )?;
-        store.acknowledge(&item, CAUSE)?;
+        let transfer = || -> Result<(), DeliveryError> {
+            // Run identities are always written as TEXT. A damaged binary key
+            // must not advance the receiver cursor of a same-named real Run.
+            if item.run_is_blob {
+                return Err(DeliveryError::Invalid("Binary Run identity".into()));
+            }
+            let run = std::str::from_utf8(&item.run)
+                .map_err(|e| DeliveryError::Invalid(e.to_string()))?;
+            let seal: Seal = serde_json::from_slice(&item.seal)?;
+            let mut candidate: Candidate = serde_json::from_slice(&item.payload)?;
+            if item.pending_seal && !store.retry_seal(&item)? {
+                return Ok(());
+            }
+            candidate.subscriptions.retain(|(id, _)| retained(id));
+            let Some(paths) = store.context_through(&item, CAUSE)? else {
+                return Ok(());
+            };
+            let mut ancestors = BTreeSet::new();
+            for path in paths {
+                ancestors.extend(serde_json::from_slice::<Vec<String>>(&path)?);
+            }
+            // The receiver commits its deduplication cursor with its queue.
+            // A failed ACK repeats the same (run, seq), never a later turn.
+            enqueue(
+                db,
+                run,
+                item.sequence,
+                &seal,
+                candidate.subscriptions,
+                ancestors,
+            )?;
+            store.acknowledge(&item, CAUSE)?;
+            Ok(())
+        };
+        if let Err(error) = transfer() {
+            let (message, permanent) = match error {
+                DeliveryError::Invalid(e) => (e, true),
+                DeliveryError::Retry(e) => (e, false),
+            };
+            store.delivery_failed(&item, CAUSE, &message, permanent)?;
+            if permanent {
+                eprintln!(
+                    "[Pi^n] Quarantined Hook turn {}:{}: {message}",
+                    String::from_utf8_lossy(&item.run),
+                    item.sequence
+                );
+            } else {
+                stalled.insert(item.run);
+                first_error.get_or_insert(message);
+            }
+        }
     }
-    Ok(more)
+    first_error.map_or(Ok(more), Err)
 }
 
 #[cfg(test)]

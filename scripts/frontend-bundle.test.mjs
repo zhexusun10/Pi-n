@@ -62,12 +62,14 @@ test("production entry keeps the graph and Markdown engines out of the initial J
     const modules = chunks.get(name).modules.map(id => id.replaceAll("\\", "/"));
     assert.ok(!modules.some(id => !/\.css(?:\?|$)/.test(id) && /\/node_modules\/(?:@xyflow\/|katex\/|marked\/)/.test(id)),
       `${name} must not eagerly import the graph/Markdown engines`);
+    const deferred = /\/src\/(?:hooks\/useGraphElements|lib\/graphLayout|services\/(?:transcriptParser|ambientHook)|utils\/imageCompress|components\/terminal\/WorkspaceTerminalHost)\.tsx?$/;
+    for (const id of modules) assert.doesNotMatch(id, deferred, `${name} should defer ${id} until the feature is used`);
   }
   for (const item of chunks.values()) assert.ok(item.size < 500_000,
     `${item.fileName} is ${(item.size / 1000).toFixed(1)} kB, exceeding the default Vite warning limit`);
 });
 
-async function setupPage({ planType = "graph", running = false, twoRuns = false } = {}) {
+async function setupPage({ planType = "graph", running = false, twoRuns = false, twoProjects = false } = {}) {
   const repository = "/mock/lazy-project";
   const config = { repository, model: "test/model", maxParallel: 2, maxFeedback: 3, autoApprove: false };
   const graph = { originalGoal: "Load a conversation", nodes: [{ id: "task", task: "Task" }], edges: [] };
@@ -80,11 +82,13 @@ async function setupPage({ planType = "graph", running = false, twoRuns = false 
     graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {} };
   const repositoryInfo = { path: repository, name: "Project", branch: "main", head: "", clean: true };
   const context = await browser.newContext({ viewport: { width: 1280, height: 768 }, reducedMotion: "no-preference" });
-  await context.addInitScript(({ repository, config }) => {
+  const projects = [{ id: repository, path: repository, name: "Project", lastOpened: 1 }];
+  if (twoProjects) projects.push({ id: "/mock/other", path: "/mock/other", name: "Other", lastOpened: 0 });
+  await context.addInitScript(({ projects, config }) => {
     localStorage.setItem("pi_n_language_v1", "en");
-    localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Project", lastOpened: 1 }]));
+    localStorage.setItem("pi_n_projects", JSON.stringify(projects));
     localStorage.setItem("pi_n_config", JSON.stringify(config));
-  }, { repository, config });
+  }, { projects, config });
   await context.route("**/api/*", async route => {
     const command = new URL(route.request().url()).pathname.slice(5);
     const body = route.request().postDataJSON();
@@ -111,6 +115,82 @@ async function setupPage({ planType = "graph", running = false, twoRuns = false 
   const errors = [];
   page.on("pageerror", error => errors.push(String(error)));
   return { context, page, errors };
+}
+
+async function assertTerminalStyles(dock) {
+  const input = dock.locator(".xterm-helper-textarea");
+  await input.waitFor({ state: "attached", timeout: 5000 });
+  assert.equal(await dock.evaluate(el => getComputedStyle(el).display), "flex");
+  assert.equal(await input.evaluate(el => getComputedStyle(el).opacity), "0");
+}
+
+test("terminal layout and hidden input styles survive a failed lazy stylesheet and a workspace switch", { timeout: 20_000 }, async () => {
+  const { context, page, errors } = await setupPage({ twoProjects: true });
+  await page.route("**/api/terminal_create", route => route.fulfill({ json: { result: { sessionId: "shell", shell: "sh", cwd: "/mock/lazy-project" } } }));
+  await page.route("**/api/terminal_read", route => route.fulfill({ json: { result: { chunks: [], cursor: 0, more: false, exited: false } } }));
+  try {
+    await page.goto(origin, { waitUntil: "networkidle" });
+    // No optional stylesheet may be required after startup. Vite remembers a
+    // failed CSS preload even if a subsequent dynamic JS import succeeds.
+    await page.route("**/*.css", route => route.fulfill({ status: 503, body: "unavailable" }));
+    const dock = page.locator(".workspace-terminal-dock");
+    await page.getByTestId("composer-terminal-toggle").click();
+    await assertTerminalStyles(dock);
+    await page.locator("button.project-workspace-item", { hasText: "Other" }).click();
+    await dock.waitFor({ state: "hidden" });
+    assert.equal(await dock.evaluate(el => el.hidden), true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+for (const name of ["WorkspaceTerminalHost", "XtermSurface"]) {
+  test(`a failed terminal chunk (${name}) releases the shell, preserves the composer and can be retried`,
+    { timeout: 30_000 }, () => verifyTerminalRetry(name));
+}
+
+async function verifyTerminalRetry(name) {
+  const chunk = [...chunks.values()].find(item => item.modules.some(id => id.replaceAll("\\", "/").endsWith(`/terminal/${name}.tsx`)));
+  assert.ok(chunk, `${name} must be part of the build`);
+  const { context, page, errors } = await setupPage();
+  const created = Promise.withResolvers();
+  const killed = [];
+  let starts = 0, unavailable = true;
+  await page.route("**/api/terminal_*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    let result = null;
+    if (command === "terminal_create") result = { sessionId: `shell-${++starts}`, shell: "sh", cwd: "/mock/lazy-project" };
+    if (command === "terminal_kill") killed.push(route.request().postDataJSON().sessionId);
+    if (command === "terminal_read") result = { chunks: [], cursor: 0, more: false, exited: false };
+    await route.fulfill({ json: { result } }).catch(() => {});
+    if (command === "terminal_read") created.resolve();
+  });
+  await page.route(`**/${chunk.fileName}`, async route => {
+    // Both modulepreload and the actual dynamic import can fetch this chunk.
+    if (!unavailable) return route.continue();
+    await created.promise;
+    await route.fulfill({ status: 503, body: "temporarily unavailable" });
+  });
+  try {
+    await page.goto(origin, { waitUntil: "networkidle" });
+    const composer = page.locator(".landing-screen textarea");
+    await composer.fill("Keep this draft");
+    const killedFirst = page.waitForRequest(req => req.url().endsWith("/api/terminal_kill"), { timeout: 5000 });
+    await page.getByTestId("composer-terminal-toggle").click();
+    await killedFirst;
+    const error = page.getByRole("alert").filter({ hasText: "Could not load the terminal" });
+    await error.waitFor({ timeout: 5000 });
+    assert.equal(await composer.inputValue(), "Keep this draft");
+    assert.equal(await composer.isEnabled(), true);
+    assert.equal(await page.locator(".main.has-docked-terminal").count(), 0);
+    unavailable = false;
+    await error.getByRole("button", { name: "Retry" }).click();
+    await assertTerminalStyles(page.getByTestId("workspace-terminal-dock"));
+    assert.equal(await error.count(), 0);
+    assert.deepEqual(killed, ["shell-1"]);
+    assert.equal(starts, 2);
+    assert.equal(await composer.inputValue(), "Keep this draft");
+    assert.deepEqual(errors, []);
+  } finally { created.resolve(); await context.close(); }
 }
 
 test("navigation downloads the workbench while its snapshot is pending without adopting a late Run", { timeout: 30_000 }, async () => {

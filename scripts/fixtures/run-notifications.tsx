@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useRunCompletionNotifications } from "../../src/hooks/useRunCompletionNotifications";
 import { useRunIndicators } from "../../src/hooks/useRunIndicators";
@@ -21,9 +21,8 @@ function Notifications() {
   const { runIndicators } = useRunIndicators(store);
   const [enabled, setEnabled] = useState(true);
   const [workspace, setWorkspace] = useState("");
-  const openNotificationRunRef = useRef(() => {});
-  useRunCompletionNotifications({ store, runIndicators, runLabels: {}, activeWorkspaceKey: workspaceKey(workspace),
-    completionNotifications: enabled, openNotificationRunRef });
+  useRunCompletionNotifications({ store, getRunLabel: () => undefined, activeWorkspaceKey: workspaceKey(workspace),
+    completionNotifications: enabled, onOpenNotificationRun: () => {} });
   Object.assign((window as any).notificationsAudit, { setEnabled, setWorkspace });
   return <output data-working data-workspace={workspace}>{String(runIndicators.run?.working)}</output>;
 }

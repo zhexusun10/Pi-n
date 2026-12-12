@@ -12,6 +12,24 @@ pub(super) fn prepare(lifecycle: &Lifecycle, input: Admitted) -> ApiResult<Turn>
     lifecycle.check_cancelled()?;
     let request = &input.request;
     let owner = &lifecycle.owner;
+    // Reserve the new project binding before writing any recoverable files.
+    // Once PlanningStarted commits, deletion checks the live Run instead.
+    let gate = if input.kind == TurnKind::New {
+        let app = lifecycle.service.runtime.lock()?.app.clone();
+        Some(
+            app.binding_gate(&request.config.repository)
+                .map_err(ApiError::internal)?,
+        )
+    } else {
+        None
+    };
+    let _binding = gate
+        .as_ref()
+        .map(|gate| {
+            gate.try_read()
+                .map_err(|_| ApiError::conflict("Project removal in progress; retry the operation"))
+        })
+        .transpose()?;
     let planning_id = Uuid::new_v4().to_string();
     let directory = input.root.join("planning").join(&planning_id);
     reserve_files(lifecycle, &input, &planning_id)?;
@@ -26,6 +44,7 @@ pub(super) fn prepare(lifecycle: &Lifecycle, input: Admitted) -> ApiResult<Turn>
     }
     let record = serde_json::json!({
         "formatVersion": 1,
+        "requiresPlanningStarted": input.kind == TurnKind::New,
         "goal": request.goal,
         "config": request.config,
         "mode": request.mode,

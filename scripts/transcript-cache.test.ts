@@ -11,6 +11,7 @@ import { planningTranscriptCache } from "../src/components/PlanningActivity.tsx"
 import { BoundedLruCache, utf8Bytes } from "../src/lib/BoundedLruCache.ts";
 import { cacheTranscriptWindow, cachedPlanningOutput, invalidateTranscriptCaches, planningTranscriptKey, registerTranscriptReader, transcriptFromCache } from "../src/services/transcriptCache.ts";
 import type { Execution, TranscriptItem } from "../src/types.ts";
+import { splitPlanningSegments, freshSegmentState } from "../src/services/planningSegments.ts";
 import { finishTranscriptParseCacheLease, invalidateTranscriptParseCache, leaseTranscriptParseCache, readTranscriptParse, transcriptParseCache, writeTranscriptParse } from "../src/services/transcriptParseCache.ts";
 
 function parseCacheFixture(path = "中文.txt") {
@@ -22,6 +23,15 @@ function parseCacheFixture(path = "中文.txt") {
   const { currentItems: items } = parseTranscriptChunkLines(text.trimEnd().split("\n"), [], new Map(), state, options);
   return { value: { text, startOffset: 0, parsedChars: text.length, items, state }, options };
 }
+
+test("planning segments retain empty revisions, byte offsets and embedded marker text", () => {
+  const marker = (id: string) => JSON.stringify({ type: "pi_n_planning_source", planningId: id, startOffset: 12 });
+  const body = `中文 ${marker("inline")}\n`;
+  assert.equal(splitPlanningSegments(body), null);
+  const segments = splitPlanningSegments(`${marker("a")}\n${marker("b")}\n${body}${marker("c")}`)!;
+  assert.deepEqual(segments.map(s => [s.source, s.text]), [["a", ""], ["b", body], ["c", ""]]);
+  assert.equal(freshSegmentState(segments[1]).byteOffset, 12);
+});
 
 test("parsed windows validate owner, source, exact bytes, cursor and parser options", () => {
   invalidateTranscriptParseCache();

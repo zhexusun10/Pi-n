@@ -1,6 +1,15 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn browser_api_bindings_match_the_rust_dtos() {
+    let checked_in = include_str!("../../../src/services/apiContract.generated.ts").replace("\r\n", "\n");
+    assert_eq!(crate::api_contract::typescript(), checked_in, "Run npm run api:generate after changing browser DTOs");
+    assert!(crate::api_contract::is_read("composer_command", &json!({"operation":"poll"})));
+    assert!(!crate::api_contract::is_read("composer_command", &json!({"operation":"withdraw"})));
+    assert!(!crate::api_contract::is_read("unknown", &json!({})));
+}
+
 fn service(root: &std::path::Path) -> Arc<Service> {
     Arc::new(Service {
         runtime: Mutex::new(Runtime::open_lazy(root).unwrap()),
@@ -150,6 +159,106 @@ fn browser_poll_uses_deltas_for_matching_versions_and_full_projection_after_a_mi
     assert!(unchanged["snapshot"].is_null());
     assert!(unchanged["delta"].is_null());
     assert!(unchanged["busy"].is_null());
+}
+
+fn poll_execution(id: &str, node: &str, status: &str) -> Execution {
+    serde_json::from_value(json!({
+        "id":id, "node":node, "revision":1, "attempt":1, "sessionId":"s",
+        "startedAt":1, "worktree":"", "before":"", "status":status
+    })).unwrap()
+}
+
+#[test]
+fn browser_poll_output_cursor_matches_full_metadata_and_expires_on_business_events() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = service(temp.path());
+    let id = Uuid::new_v4().to_string();
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        runtime.state.run_id = id.clone();
+        runtime.state.graph.original_goal = "large unchanged graph".repeat(1000);
+        runtime.state.nodes.insert("task".into(), Default::default());
+        runtime.emit(EventKind::Started {
+            execution: poll_execution("exec", "task", "running"),
+            message_sequences: None, fresh_restart: false,
+        }).unwrap();
+        runtime.emit(EventKind::MergerStarted {
+            execution: poll_execution("merge", "merger", "running"),
+        }).unwrap();
+    }
+    let poll = |version: serde_json::Value| dispatch(&service, "snapshot_if_changed",
+        json!({"runId":id, "detail":"metadata", "delta":true, "version":version})).unwrap();
+    let first = poll(json!(null));
+    // A slow reader can still hold the original full projection. Alternating
+    // collections must preserve both patches, not just the latest one.
+    let original = service.runtime.lock().unwrap().browser_metadata().unwrap();
+    let mut expected = first["snapshot"].clone();
+    let mut version = first["version"].clone();
+    for (execution_id, text) in [("exec", "hello"), ("merge", "merge log"), ("exec", " world")] {
+        service.runtime.lock().unwrap().emit(EventKind::Output {
+            execution_id: execution_id.into(), text: text.into(),
+        }).unwrap();
+        let next = poll(version.clone());
+        assert_eq!(next["delta"]["baseVersion"], version);
+        assert_eq!(next["delta"]["events"], json!([]));
+        assert_eq!(next["delta"]["afterSequence"], expected["events"][1]["sequence"]);
+        for (key, value) in next["delta"]["set"].as_object().unwrap() {
+            expected[key] = value.clone();
+        }
+        let runtime = service.runtime.lock().unwrap();
+        assert_eq!(expected, snapshot_metadata(&runtime.state).unwrap());
+        version = next["version"].clone();
+        let base = runtime.browser_delta_base(version.as_str().unwrap()).unwrap();
+        assert!(Arc::ptr_eq(&base.metadata, &original));
+        assert_eq!(*original, first["snapshot"]);
+    }
+    service.runtime.lock().unwrap().emit(EventKind::ConversationRenamed { title: "changed".into() }).unwrap();
+    let next = poll(version.clone());
+    assert!(next["snapshot"].is_null());
+    assert_eq!(next["delta"]["set"]["title"], "changed");
+    assert!(next.to_string().len() * 10 < first.to_string().len());
+    let full = snapshot_metadata(&service.runtime.lock().unwrap().state).unwrap();
+    let base = crate::snapshot_view::BrowserBase::new(Arc::new(expected));
+    let exact = snapshot_delta::between(version.as_str().unwrap(), next["version"].as_str().unwrap(),
+        &base, &full).unwrap();
+    assert_eq!(next["delta"], json!(exact));
+}
+
+#[test]
+fn browser_poll_late_output_recomputes_run_and_node_recovery_hints() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = service(temp.path());
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        runtime.state.run_id = Uuid::new_v4().to_string();
+        runtime.state.approved = true;
+        runtime.state.phase = "needs_attention".into();
+        runtime.state.graph.nodes.push(Node { id: "task".into(), task: "test".into() });
+        runtime.state.nodes.insert("task".into(), NodeState {
+            status: "blocked".into(),
+            error: Some("Workspace composition blocked: Merger failed: conflict".into()),
+            ..Default::default()
+        });
+        runtime.state.executions.push(poll_execution("exec", "task", "failed"));
+        runtime.state.mergers.push(poll_execution("merge", "merge:task", "failed"));
+    }
+    let poll = |version: &serde_json::Value| dispatch(&service, "snapshot_if_changed",
+        json!({"detail":"metadata", "delta":true, "version":version})).unwrap();
+    let first = poll(&json!(null));
+    let mut merged = first["snapshot"].clone();
+    assert_eq!(merged["canResume"], true);
+    assert_eq!(merged["nodes"]["task"]["canResume"], true);
+    service.runtime.lock().unwrap().emit(EventKind::Output {
+        execution_id: "exec".into(), text: "late".into(),
+    }).unwrap();
+    let next = poll(&first["version"]);
+    assert_eq!(next["delta"]["baseVersion"], first["version"]);
+    for (key, value) in next["delta"]["set"].as_object().unwrap() {
+        merged[key] = value.clone();
+    }
+    assert_eq!(merged["canResume"], false);
+    assert_eq!(merged["nodes"]["task"]["canResume"], false);
+    assert_eq!(merged, snapshot_metadata(&service.runtime.lock().unwrap().state).unwrap());
 }
 
 #[test]

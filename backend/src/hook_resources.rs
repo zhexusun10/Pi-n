@@ -5,10 +5,16 @@ pub(crate) fn hook_directory(root: &Path, project: &str, id: &str) -> Result<Pat
     let id = uuid::Uuid::parse_str(id).map_err(|e| e.to_string())?;
     let key = git2::Oid::hash_object(git2::ObjectType::Blob, project.as_bytes())
         .map_err(|e| e.to_string())?;
-    Ok(root.join("ambient-hooks").join(key.to_string()).join(id.to_string()))
+    Ok(root
+        .join("ambient-hooks")
+        .join(key.to_string())
+        .join(id.to_string()))
 }
 
-#[cfg(all(not(feature = "fixture"), any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    not(feature = "fixture"),
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(crate) fn run_script_directories(
     root: &Path,
     run_id: &str,
@@ -22,12 +28,18 @@ pub(crate) fn run_script_directories(
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| e.to_string())?;
     let project = crate::path_identity::path_key(Path::new(repository));
-    let mut query = db.prepare("SELECT DISTINCT h.id,h.project FROM deliveries d
+    let mut query = db
+        .prepare(
+            "SELECT DISTINCT h.id,h.project FROM deliveries d
         JOIN hooks h ON h.id=d.hook JOIN hook_runs r ON r.run_id=d.run_id
-        WHERE d.run_id=?1 AND r.project=?2").map_err(|e| e.to_string())?;
-    let ids = query.query_map(params![run_id, project], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    }).map_err(|e| e.to_string())?;
+        WHERE d.run_id=?1 AND r.project=?2",
+        )
+        .map_err(|e| e.to_string())?;
+    let ids = query
+        .query_map(params![run_id, project], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
     let mut dirs = Vec::new();
     for id in ids {
         let (id, storage_project) = id.map_err(|e| e.to_string())?;

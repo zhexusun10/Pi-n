@@ -9,9 +9,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, relative, isAbsolute } from 'node:path';
 import { Agent } from '../pi/packages/agent/src/index.ts';
 import { InMemoryCredentialStore } from '../pi/packages/ai/src/auth/credential-store.ts';
+import { createPiNModelRuntime } from '../engine/pi-provider-compat.ts';
 import { loadExtensions } from '../pi/packages/coding-agent/src/core/extensions/loader.ts';
 import { DefaultResourceLoader } from '../pi/packages/coding-agent/src/core/resource-loader.ts';
-import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, simpleTimeoutName, workspacePolicyName } from '../engine/global-extensions.ts';
+import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, bundledFast, fastId, simpleTimeoutName, workspacePolicyName } from '../engine/global-extensions.ts';
 import { createWorkspacePolicy } from '../engine/prompt-extension.ts';
 import { buildSystemPromptState } from '../pi/packages/coding-agent/src/core/system-prompt.ts';
 import {
@@ -385,6 +386,150 @@ test('bundled continuity loads against the pinned Pi public boundary API', async
   assert.ok(extension.flags.has('continuity'));
 });
 
+test('bundled Fast toggles only the request speed in the selected Pi session', async () => {
+  const loaded = await loadExtensions([bundledFast], process.cwd());
+  assert.deepEqual(loaded.errors, []);
+  const extension = loaded.extensions[0];
+  assert.deepEqual([...extension.commands.keys()], ['fast', 'ultra']);
+  assert.equal(extension.tools.size, 0);
+  const notices: string[] = [];
+  const ctx = {
+    sessionManager: SessionManager.inMemory(),
+    model: { provider: 'custom', api: 'openai-completions', id: 'any-model' },
+    ui: { notify: (message: string) => notices.push(message) },
+  };
+  const command = (name: string, args = '') => extension.commands.get(name)!.handler(args, ctx as any);
+  const request = (payload: unknown, context = ctx) =>
+    extension.handlers.get('before_provider_request')![0]({ type: 'before_provider_request', payload }, context);
+  const payload = Object.freeze({ model: 'any-model', service_tier: 'flex', reasoning_effort: 'high', tools: [] });
+  assert.equal(await request(payload), undefined);
+  await command('fast');
+  assert.deepEqual(await request(payload), { ...payload, service_tier: 'priority' });
+  assert.equal(await request(payload, { ...ctx, sessionManager: SessionManager.inMemory() }), undefined);
+  for (const other of [null, [], { model: 'other-model' }]) assert.equal(await request(other), undefined);
+  await command('ultra');
+  await command('fast', 'status');
+  assert.match(notices.at(-1)!, /ultrafast/);
+  await command('fast', 'invalid');
+  assert.match(notices.at(-1)!, /Usage/);
+  assert.deepEqual(await request(payload), { ...payload, service_tier: 'ultrafast' });
+  await command('ultra');
+  assert.equal(await request(payload), undefined);
+  ctx.model = { provider: 'openai-codex', api: 'openai-codex-responses', id: 'any-model' };
+  await command('fast', 'on');
+  await command('fast', 'on');
+  assert.deepEqual(await request(payload), { ...payload, service_tier: 'priority' });
+  await command('fast', 'off');
+  assert.equal(await request(payload), undefined);
+  await command('fast');
+  ctx.model.api = 'anthropic-messages';
+  assert.deepEqual(await request({ model: 'any-model' }), { model: 'any-model', speed: 'fast' });
+  await command('ultra');
+  assert.match(notices.at(-1)!, /unavailable/);
+  ctx.model.api = 'google-generative-ai';
+  const config = Object.freeze({ temperature: 0.2 });
+  assert.deepEqual(await request({ model: 'any-model', config }), { model: 'any-model', config: { ...config, serviceTier: 'priority' } });
+  ctx.model.api = 'bedrock-converse-stream';
+  assert.deepEqual(await request({ modelId: 'any-model' }), { modelId: 'any-model', serviceTier: { type: 'priority' } });
+  await extension.handlers.get('session_start')![0]({ type: 'session_start' }, ctx);
+  assert.equal(await request({ modelId: 'any-model' }), undefined);
+});
+
+test('bundled Fast follows the Compile Run across home promotion, live nodes and subsequent launches', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pi-n-fast-'));
+  const keys = ['PI_CODING_AGENT_DIR', 'PI_N_MODE', 'PI_N_AGENT_KIND', 'PI_N_ACTIVE_RUN_ID'];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  try {
+    const scope = (fastScope: 'global' | 'session' | 'off') => writeFileSync(join(directory, 'extensions.json'),
+      JSON.stringify({ overrides: { [fastId]: fastScope !== 'off' }, fastScope: fastScope === 'off' ? undefined : fastScope }));
+    process.env.PI_CODING_AGENT_DIR = directory;
+    scope('session');
+    const agent = async (role: string, session = role, savedRun?: string) => {
+      const mode = role === 'serial' ? 'node' : role;
+      process.env.PI_N_MODE = mode;
+      process.env.PI_N_AGENT_KIND = role;
+      delete process.env.PI_N_ACTIVE_RUN_ID;
+      const loaded = await loadExtensions([bundledFast], process.cwd());
+      assert.deepEqual(loaded.errors, []);
+      const extension = loaded.extensions[0];
+      const ctx = { sessionManager: SessionManager.inMemory(process.cwd(), { id: session }),
+        model: { provider: 'custom', api: 'openai-responses', id: role }, ui: { notify() {} } };
+      if (savedRun) Object.assign(ctx.sessionManager.getHeader()!, { piNRunId: savedRun });
+      await extension.handlers.get('session_start')?.[0]({ type: 'session_start' }, ctx);
+      const use = (run: string) => {
+        process.env.PI_N_MODE = mode;
+        process.env.PI_N_AGENT_KIND = role;
+        process.env.PI_N_ACTIVE_RUN_ID = run;
+      };
+      return {
+        extension,
+        async tier(run: string) {
+          use(run);
+          const payload = await extension.handlers.get('before_provider_request')![0]({ payload: { model: role } }, ctx);
+          return payload?.service_tier;
+        },
+        async command(run: string, name: string, args = '') {
+          use(run);
+          await extension.commands.get(name)!.handler(args, ctx as any);
+        },
+      };
+    };
+    const planner = await agent('planner');
+    const node = await agent('node');
+    await planner.command('', 'fast');
+    assert.equal(existsSync(join(directory, 'fast-sessions')), false, 'home draft is memory-only');
+    assert.equal(await planner.tier('a'), 'priority');
+    assert.equal(await node.tier('a'), 'priority');
+    assert.equal(await (await agent('node')).tier('b'), undefined);
+    await node.command('a', 'fast', 'off');
+    assert.equal(await node.tier('a'), undefined);
+    assert.equal(await (await agent('node')).tier('a'), undefined, 'resuming the same node must retain /fast off');
+    assert.equal(await (await agent('node', 'sibling')).tier('a'), 'priority');
+    assert.equal(await planner.tier('a'), 'priority');
+    await planner.command('a', 'ultra');
+    assert.equal(await node.tier('a'), 'ultrafast');
+    assert.equal(await (await agent('node')).tier('a'), 'ultrafast');
+    assert.equal(await (await agent('planner')).tier('a'), 'ultrafast');
+    const direct = await agent('serial');
+    assert.equal(await direct.tier('old-direct'), undefined);
+    scope('global');
+    assert.equal(await direct.tier('old-direct'), undefined, 'Global does not change an active Direct');
+    assert.equal(await (await agent('serial')).tier('old-direct'), undefined, 'or a resumed Direct');
+    assert.equal(await (await agent('serial', 'warm', 'old-direct')).tier(''), undefined, 'prewarm uses the saved Run');
+    assert.equal(await (await agent('node', 'later')).tier('b'), undefined, 'later nodes inherit the original Run default');
+    assert.equal(await (await agent('planner')).tier('b'), undefined);
+    assert.equal(await (await agent('planner')).tier('a'), 'ultrafast');
+    // Only new Global Runs get this initial record from the Rust commit observer.
+    const seed = (run: string) => writeFileSync(join(directory, 'fast-sessions', `${run}.json`),
+      JSON.stringify({ mode: 'fast', revision: 'initial' }));
+    const home = await agent('serial');
+    await home.command('', 'fast', 'off');
+    seed('promoted');
+    assert.equal(await home.tier('promoted'), undefined, 'explicit draft choice wins over the new default');
+    assert.equal(await (await agent('serial')).tier('promoted'), undefined);
+    seed('new');
+    const fresh = await agent('planner');
+    assert.equal(await fresh.tier('new'), 'priority');
+    scope('session');
+    assert.equal(await fresh.tier('new'), 'priority', 'switching back to Per session is not a graph command');
+    assert.equal(await (await agent('node')).tier('new'), 'priority');
+    await node.command('b', 'ultra');
+    assert.equal(await (await agent('node')).tier('b'), 'ultrafast', 'local override also survives without a Run file');
+    assert.equal(await (await agent('node', 'sibling')).tier('b'), undefined);
+    await planner.command('b', 'fast', 'on');
+    assert.equal(await node.tier('b'), 'priority', 'the first graph command retires local overrides');
+    await planner.command('a', 'fast', 'off');
+    assert.equal(await node.tier('a'), undefined);
+    assert.equal(await (await agent('merger')).extension.handlers.size, 0);
+    scope('off');
+    assert.equal(await (await agent('node')).tier('b'), undefined);
+    assert.equal(await fresh.tier('new'), undefined, 'Remove still disables the extension immediately');
+  } finally {
+    for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('bundled web search loads its provider-native tool against the pinned Pi public boundary API', async () => {
   const loaded = await loadExtensions([bundledWebSearch], process.cwd());
   assert.deepEqual(loaded.errors, []);
@@ -700,6 +845,34 @@ test('Azure provider rename requires credential migration while preserving its e
   assert.equal(migrated?.auth.apiKey, 'migrated-test-key');
   assert.deepEqual(await credentials.read('azure-openai-responses'), { type: 'api_key', key: 'legacy-test-key' },
     'upgrading must not rewrite user credentials');
+});
+
+test('Pi-n raises only smaller OpenAI and Codex windows across catalog refresh and model selection', async () => {
+  const credentials = new InMemoryCredentialStore();
+  await credentials.modify('openai', async () => ({ type: 'api_key', key: 'local-audit-only' }));
+  const options = { credentials, modelsPath: null, refreshOnCreate: false };
+  const upstream = await ModelRuntime.create(options);
+  const runtime = await createPiNModelRuntime(options);
+  const expected = upstream.getModels().map(model =>
+    ['openai', 'openai-codex'].includes(model.provider) && model.contextWindow < 500_000
+      ? { ...model, contextWindow: 500_000 } : model);
+  assert.deepEqual(runtime.getModels(), expected);
+  await runtime.refresh({ allowNetwork: false, providers: ['openai', 'openai-codex'] });
+  for (const provider of ['openai', 'openai-codex']) {
+    const models = expected.filter(model => model.provider === provider);
+    assert.ok(models.length > 0);
+    assert.deepEqual(runtime.getModels(provider), models);
+    assert.deepEqual(runtime.getModelsOfType('chat', provider), models);
+    for (const model of models) {
+      assert.deepEqual(runtime.getModel(provider, model.id), model);
+      assert.deepEqual(runtime.getPhysicalModel(provider, model.id), model);
+      assert.deepEqual(runtime.getModelOfType('chat', provider, model.id), model);
+    }
+  }
+  const openAI = expected.filter(model => model.provider === 'openai');
+  assert.deepEqual(runtime.getAvailableSnapshot().filter(model => model.provider === 'openai'), openAI);
+  assert.deepEqual(await runtime.getAvailable('openai'), openAI);
+  assert.equal(upstream.getModel('openai-codex', 'gpt-6.2-astra')?.contextWindow, 272_000);
 });
 
 test('refreshed catalog exposes reviewed API changes and does not resurrect retired models', async () => {

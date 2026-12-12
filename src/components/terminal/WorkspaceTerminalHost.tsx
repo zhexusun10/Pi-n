@@ -1,12 +1,16 @@
-import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Plus, RotateCw, TerminalSquare } from "lucide-react";
 import { Terminal } from "../ui/terminal";
 import { TerminalSessionSidebar } from "./TerminalSessionSidebar";
 import { t } from "../../i18n";
 import { selectedTerminal, type WorkspaceTerminalDock, type WorkspaceTerminalEntry } from "../../hooks/useWorkspaceTerminals";
-import "./workspace-terminal.css";
+import { TerminalSurfaceBoundary } from "./TerminalSurfaceBoundary";
+import xtermCss from "@xterm/xterm/css/xterm.css?inline";
+import dockCss from "./workspace-terminal.css?inline";
 
-const LazyXtermSurface = lazy(() => import("./XtermSurface"));
+// Keep styles in the same lazy chunk as the host. A failed Vite stylesheet
+// preload would otherwise be skipped on retry. React deduplicates by href.
+const terminalCss = `${xtermCss}\n${dockCss}`;
 
 const TERMINAL_EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 const OPEN_DURATION_MS = 240;
@@ -15,7 +19,7 @@ const CLOSE_MAXIMIZED_DURATION_MS = 200;
 const RESIZE_MODE_DURATION_MS = 240;
 
 interface WorkspaceTerminalHostProps {
-  docks: WorkspaceTerminalDock[];
+  dock: WorkspaceTerminalDock;
   onCreate: (splitFrom?: WorkspaceTerminalEntry) => void;
   onSelect: (entry: WorkspaceTerminalEntry) => void;
   activeWorkspaceKey: string;
@@ -24,14 +28,14 @@ interface WorkspaceTerminalHostProps {
   onClose: (entry: WorkspaceTerminalEntry) => void;
   onFinishClose: (entry: WorkspaceTerminalEntry) => void;
   onRestart: (entry: WorkspaceTerminalEntry) => void;
+  onSurfaceFailure: (entry: WorkspaceTerminalEntry) => void;
   onSetHeight: (key: string, height: number) => void;
   onWriteInput: (entry: WorkspaceTerminalEntry, data: string) => void;
   onResize: (entry: WorkspaceTerminalEntry, cols: number, rows: number) => void;
   attachOutputListener: (instanceId: number, listener: (chunk: Uint8Array) => void) => () => void;
 }
 
-interface WorkspaceTerminalItemProps extends Omit<WorkspaceTerminalHostProps, "docks" | "activeWorkspaceKey" | "onSetHeight"> {
-  dock: WorkspaceTerminalDock;
+interface WorkspaceTerminalItemProps extends Omit<WorkspaceTerminalHostProps, "activeWorkspaceKey" | "onSetHeight"> {
   isActiveWorkspace: boolean;
   isResizing: boolean;
   onStartVerticalResize: (key: string, initialHeight: number, event: React.PointerEvent<HTMLDivElement>) => void;
@@ -62,6 +66,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
     onClose,
     onFinishClose,
     onRestart,
+    onSurfaceFailure,
     onWriteInput,
     onResize,
     attachOutputListener,
@@ -320,6 +325,7 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
         ref={dockRef}
         aria-label={t("工作区终端")}
         aria-hidden={!isInteractive || undefined}
+        hidden={!isVisible}
         inert={!isInteractive ? true : undefined}
         data-testid={isActiveWorkspace ? "workspace-terminal-dock" : undefined}
         data-workspace-key={dock.key}
@@ -415,20 +421,19 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
                 ) : tab.status === "starting" ? (
                   <div className="workspace-terminal-loading" role="status">{t("正在启动终端…")}</div>
                 ) : (
-                  <Suspense fallback={<div className="workspace-terminal-loading">{t("正在启动终端…")}</div>}>
-                    <LazyXtermSurface
-                      instanceId={tab.instanceId}
-                      ptyBackend={tab.ptyBackend}
-                      visible={tab.group === entry.group && isInteractive}
-                      active={tab === entry}
-                      animating={animating}
-                      focusNonce={focusNonce}
-                      fitHandleRef={tab === entry ? fitHandleRef : undefined}
-                      onData={(data) => onWriteInput(tab, data)}
-                      onResize={(cols, rows) => onResize(tab, cols, rows)}
-                      attachOutputListener={attachOutputListener}
-                    />
-                  </Suspense>
+                  <TerminalSurfaceBoundary
+                    instanceId={tab.instanceId}
+                    ptyBackend={tab.ptyBackend}
+                    visible={tab.group === entry.group && isInteractive}
+                    active={tab === entry}
+                    animating={animating}
+                    focusNonce={focusNonce}
+                    fitHandleRef={tab === entry ? fitHandleRef : undefined}
+                    onFailure={() => onSurfaceFailure(tab)}
+                    onData={(data) => onWriteInput(tab, data)}
+                    onResize={(cols, rows) => onResize(tab, cols, rows)}
+                    attachOutputListener={attachOutputListener}
+                  />
                 )}
               </div>
             ))}
@@ -446,7 +451,7 @@ WorkspaceTerminalItem.displayName = "WorkspaceTerminalItem";
 
 export const WorkspaceTerminalHost: React.FC<WorkspaceTerminalHostProps> = React.memo(
   ({
-    docks,
+    dock,
     activeWorkspaceKey,
     onCreate,
     onSelect,
@@ -455,6 +460,7 @@ export const WorkspaceTerminalHost: React.FC<WorkspaceTerminalHostProps> = React
     onClose,
     onFinishClose,
     onRestart,
+    onSurfaceFailure,
     onSetHeight,
     onWriteInput,
     onResize,
@@ -512,29 +518,26 @@ export const WorkspaceTerminalHost: React.FC<WorkspaceTerminalHostProps> = React
       [onSetHeight],
     );
 
-    if (docks.length === 0) return null;
-
     return (
       <>
-        {docks.map((dock) => (
-          <WorkspaceTerminalItem
-            key={dock.key}
-            dock={dock}
-            onCreate={onCreate}
-            onSelect={onSelect}
-            isActiveWorkspace={dock.key === activeWorkspaceKey}
-            isResizing={resizingKey === dock.key}
-            onStartVerticalResize={startVerticalResize}
-            onMinimize={onMinimize}
-            onToggleMaximize={onToggleMaximize}
-            onClose={onClose}
-            onFinishClose={onFinishClose}
-            onRestart={onRestart}
-            onWriteInput={onWriteInput}
-            onResize={onResize}
-            attachOutputListener={attachOutputListener}
-          />
-        ))}
+        <style href="pi-n-terminal" precedence="terminal">{terminalCss}</style>
+        <WorkspaceTerminalItem
+          dock={dock}
+          onCreate={onCreate}
+          onSelect={onSelect}
+          isActiveWorkspace={dock.key === activeWorkspaceKey}
+          isResizing={resizingKey === dock.key}
+          onStartVerticalResize={startVerticalResize}
+          onMinimize={onMinimize}
+          onToggleMaximize={onToggleMaximize}
+          onClose={onClose}
+          onFinishClose={onFinishClose}
+          onRestart={onRestart}
+          onSurfaceFailure={onSurfaceFailure}
+          onWriteInput={onWriteInput}
+          onResize={onResize}
+          attachOutputListener={attachOutputListener}
+        />
       </>
     );
   },

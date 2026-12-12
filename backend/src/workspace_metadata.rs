@@ -153,7 +153,9 @@ pub(crate) fn file_identity(path: &Path, metadata: &fs::Metadata) -> Result<(u12
     }
     #[cfg(windows)]
     {
-        let _ = metadata;
+        if metadata.is_dir() {
+            return platform::directory_identity(path);
+        }
         platform::file_identity(path)
     }
 }
@@ -664,6 +666,17 @@ mod platform {
                 | u128::from(information[12]),
             u64::from(information[10]),
         ))
+    }
+    pub(super) fn directory_identity(path: &Path) -> Result<(u128, u64), String> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+        // Follow the bound directory's alias, as fs::metadata does on Unix.
+        let directory = fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .map_err(|error| error.to_string())?;
+        identity_from_handle(directory.as_raw_handle())
     }
     pub(super) fn file_identity(path: &Path) -> Result<(u128, u64), String> {
         use std::os::windows::io::AsRawHandle;

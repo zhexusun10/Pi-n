@@ -563,7 +563,13 @@ pub(in crate::server) fn watch(
                         registry.hooks.get(id).is_none_or(|h| !matches!(h.seen, Some(Seen::Missing)))
                     };
                     schedule.drain = match internal::drain(db, &service, &root, &outbox, retained) {
-                        Ok(false) => None,
+                        Ok(false) => match outbox.next_outbox_retry() {
+                            Ok(delay) => delay.map(|delay| Instant::now() + delay),
+                            Err(e) => {
+                                eprintln!("Cannot read Hook retry schedule: {e}");
+                                Some(Instant::now() + POLL)
+                            }
+                        },
                         Ok(true) => Some(Instant::now() + Duration::from_millis(250)),
                         Err(e) => {
                             eprintln!("Cannot drain internal Hooks: {e}");

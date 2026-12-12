@@ -460,6 +460,39 @@ test("standalone commands follow the home model and show only the extension noti
   } finally { await page.close(); }
 });
 
+test('Fast in an idle Compile composer targets its Run and never sends a model prompt', async () => {
+  const page = await browser.newPage();
+  try {
+    const executions = [];
+    await page.route('**/api/*', async route => {
+      const body = route.request().postDataJSON();
+      let result = {};
+      if (route.request().url().endsWith('/provider_auth')) result = { providers: [], models: [] };
+      if (route.request().url().endsWith('/extension_command')) {
+        if (body.operation === 'catalog') result = { instance: 'host', commands: [{ name: 'fast', source: 'extension' }] };
+        if (body.operation === 'execute') executions.push([body.text, body.fastRunId]);
+        if (body.operation === 'poll') result = { status: 'complete', events: [] };
+      }
+      await route.fulfill({ json: { result } });
+    });
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run`);
+    const composer = page.locator('textarea').first();
+    await composer.fill('/ultra');
+    await composer.press('Escape');
+    await composer.press('Enter');
+    await expect(page.getByText(/pi-n-fast/)).toBeVisible();
+    for (const action of [null, 'Switch run', 'Switch node']) {
+      if (action) await page.getByRole('button', { name: action }).click();
+      await composer.fill('/fast');
+      await composer.press('Escape');
+      await composer.press('Enter');
+      await expect(composer).toHaveValue('');
+    }
+    assert.deepEqual(executions, [['/fast', 'run-a'], ['/fast', 'run-b'], ['/fast', undefined]]);
+    assert.deepEqual(JSON.parse(await page.locator('output').textContent()).calls, []);
+  } finally { await page.close(); }
+});
+
 test('home menu browsing never binds an ordinary message to a disposable process', async () => {
   const page = await browser.newPage();
   try {

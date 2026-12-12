@@ -20,7 +20,7 @@
   <a href="#ambient-hook-experimental">Ambient Hook</a> ·
   <a href="#为什么选择-pin">为什么选择 Pi<sup>n</sup></a> ·
   <a href="#工作台体验">工作台体验</a> ·
-  <a href="#四款内置插件">四款内置插件</a> ·
+  <a href="#内置插件">内置插件</a> ·
   <a href="#compile-模式确定性多-agent-执行">Compile 模式</a> ·
   <a href="docs/user-guide.md">使用指南</a> ·
   <a href="README.md">English</a>
@@ -134,9 +134,9 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 
 ---
 
-## 四款内置插件
+## 内置插件
 
-四款扩展一一对应裸 Pi 在真实工程中的四处缺口——只做精准修补，不引入 few-shot 与提示词偏置——默认全部启用，均可在 **Settings → Pi 全局扩展** 中可视化管理：
+在 **设置 → Pi 全局扩展** 中管理内置插件。四款插件默认启用，`pi-n-fast` 默认不挂载。
 
 <p align="center">
   <img src="assets/readme-plugins-zh.png" width="100%" alt="Pi^n Settings 中的 Pi 全局扩展页面：已启用区展示默认开启的 pi-trim、pi-continuity、pi-simple-timeout、pi-better-web-search 四款内置插件，待选扩展区展示从 ~/.pi/agent 发现的外部扩展">
@@ -149,6 +149,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | 默认启用 | 触及 output limit、流式中断或瞬时失败时直接报错，无法优雅断点续跑 | 通过 Pi 公共会话边界自动恢复输出截断、流式断连、冷却等待、额度轮询、空回复与工具调用尾挂，绝不注入伪造的 `"Continue"` 提示词。 |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | 默认启用 | 模型漏写超时参数时，测试或命令行可能无限挂起卡死整个任务 | 为内置 `bash` 工具配置默认 **180 秒**超时（支持 `/timeout` 实时调整），杜绝阻塞命令拖死运行。 |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | 默认启用 | 出厂不带 `web_search`，无法检索最新文档、规范与报错信息 | 统一的 `web_search` 与网页抓取工具，支持 **Parallel、Octen、Keenable、Exa、Perplexity、DeepSeek**；Parallel 和 Octen 使用独立 schema 且不跨源回退，其他路由支持自动回退。在**设置 → 扩展 → pi-better-web-search → 配置**中管理 Key、为搜索与抓取选择同一个首选服务商，或在 Keenable 行授权使用免费公共端点。 |
+| **`pi-n-fast`** | 默认不挂载 | 需要按会话切换请求速度 | 选择「会话级」后用 `/fast` 或 `/ultra` 开启加速，选择「全局」则默认开启 Fast。Compile 主输入框的命令对 Planner 和全部节点生效，Merger 除外。实际支持和费用取决于服务商。 |
 
 > **完整兼容 Pi 生态：** 自动发现 `~/.pi/agent` 外部扩展（Settings 中按需启用），支持 Pi 内置 **MCP** 客户端（在 `mcp.json` 或 `.pi/mcp.json` 配置后通过 `/mcp` 管理），加载工作区与全局 **Skills**（`/skill:...`），并与 `~/.pi/agent/models.json` 保持同步。
 
@@ -171,7 +172,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 ```text
 编程目标
   │
-  ├── Direct（默认）──→ 单 Pi Agent（+ 四款内置插件）──→ 用户项目
+  ├── Direct（默认）──→ 单 Pi Agent（+ 默认插件）──→ 用户项目
   │
   └── Compile（或 Auto）
           │
@@ -204,7 +205,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 | | Direct（默认） | Compile |
 | --- | --- | --- |
 | **最佳场景** | 日常编码、Bug 修复、强耦合线性改动 | 多条独立工作流并行（数据库 + API + 前端 + Worker + E2E） |
-| **Coding Agent** | 单个增强版 Pi Agent（+ 四款内置插件） | 多节点执行图（DAG + 可选有界反馈） |
+| **Coding Agent** | 单个增强版 Pi Agent（+ 默认插件） | 多节点执行图（DAG + 可选有界反馈） |
 | **规划与审批** | 立即执行 | 编译执行图；默认开启自动批准与任务后 Planner 复盘 |
 | **工作区策略** | 直接操作源项目 | 自适应：≤3 派发节点共享源目录；>3 节点启用独立隔离工作区 |
 | **调度引擎** | 顺序执行 | Rust 依赖感知、有界并发调度（2–40 并发） |
@@ -223,7 +224,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 - **macOS（Intel）：** `Pi-n_<version>_x64.dmg`
 - **Windows（x64）：** `Pi-n_<version>_x64-setup.exe` *（当前用户 NSIS 安装程序）*
 
-无需单独安装 Node.js、npm、Rust 或 Git——桌面端已内置编译好的 Rust 后端、锁定 Pi 运行时、四款插件与私有 Node.js `22.19.0`，若本机缺少可用 Git 将在首次启动自动下载并校验便携版 Git。
+无需单独安装 Node.js、npm、Rust 或 Git——桌面端已内置编译好的 Rust 后端、锁定 Pi 运行时、内置插件与私有 Node.js `22.19.0`，若本机缺少可用 Git 将在首次启动自动下载并校验便携版 Git。
 
 <details>
 <summary>数据目录、旧版无感迁移与签名应用内更新</summary>

@@ -7,7 +7,7 @@ import type { ExtensionCommands } from "./extension-commands.ts";
 
 configureAgentDir();
 verifyRuntimeBaseline({ installationRoot: root });
-const { ModelRuntime, getProviderDeviceId, getModelThinkingCapabilities, modelRuntimeOptions } = await import("./pi-provider-compat.ts");
+const { createPiNModelRuntime, getProviderDeviceId, getModelThinkingCapabilities } = await import("./pi-provider-compat.ts");
 flushRuntimeCompileCache();
 
 let commandHost: ExtensionCommands | undefined;
@@ -27,7 +27,7 @@ async function dispatch(request: Record<string, any>) {
 }
 
 const adapter = new ProviderAuthAdapter(
-  async (options: Parameters<typeof ModelRuntime.create>[0]) => ModelRuntime.create(await modelRuntimeOptions(options)),
+  createPiNModelRuntime,
   {
     getThinkingCapabilities: getModelThinkingCapabilities,
     getDeviceId: getProviderDeviceId,

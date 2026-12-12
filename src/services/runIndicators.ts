@@ -1,5 +1,5 @@
 import type { ConversationSummary, Execution, Snapshot } from "../types";
-import { runHasLiveWork } from "../lib/runPhase";
+import { runHasLiveWork, summaryHasWriter } from "../lib/runPhase";
 import { snapshotEventSequence } from "./snapshotOrdering";
 import { runCompletionEvidence, type RunCompletionEvidence } from "./runCompletion";
 
@@ -10,13 +10,14 @@ interface Entry extends RunIndicator {
   observedSequence?: number;
 }
 type Entries = Record<string, Entry>;
-type Summary = Pick<ConversationSummary, "runId" | "phase" | "hasActiveExecutions">;
+type Summary = Pick<ConversationSummary, "runId" | "phase" | "hasActiveExecutions" | "plannerRunning">;
 
 export function mergeSummaryIndicators(previous: Entries, summaries: Iterable<Summary>, local: ReadonlySet<string>) {
   let next = previous;
-  for (const { runId, phase, hasActiveExecutions } of summaries) {
+  for (const summary of summaries) {
+    const { runId, phase } = summary;
     if (!runId || !phase) continue;
-    const durableWorking = runHasLiveWork(phase) || Boolean(hasActiveExecutions);
+    const durableWorking = runHasLiveWork(phase) || summaryHasWriter(summary);
     const working = durableWorking || local.has(runId);
     const current = next[runId];
     if (current?.phase === phase && current.durableWorking === durableWorking && current.working === working) continue;

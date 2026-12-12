@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { RunComposerDrafts } from "../src/services/composerDrafts.ts";
+import { getRegisteredImageBlob, registerImageBlobUrl } from "../src/services/originalImagePreview.ts";
 import { readStorageJson, readStorageString, storageJsonKey, STORAGE_KEYS, writeStorageJson, writeStorageString } from "../src/services/appStorage.ts";
 
 test("Run caches require both the current format and the backend data directory", () => withStorage(values => {
@@ -80,6 +81,31 @@ test("deleting a Run removes unopened drafts and late updates cannot recreate th
   active.set("main", "late recall");
   assert.equal(values.size, 0);
   assert.equal(runs.forRun("active", "/repo").get("main"), undefined);
+}));
+
+test("deleting a Run releases all its draft previews without revoking a different Run's files", context => withStorage(() => {
+  const revoke = context.mock.method(URL, "revokeObjectURL", () => {});
+  const runs = new RunComposerDrafts("/data");
+  const first = runs.forRun("pending-1", "/repo");
+  const other = runs.forRun("other", "/repo");
+  const attach = (drafts: typeof first, key: string) => {
+    const file = new File([key], `${key}.png`, { type: "image/png" });
+    const imagePreview = registerImageBlobUrl(`blob:test/${key}`, file);
+    drafts.setAttachment(key, { attachmentId: key, file, imagePreview, previewIsObjectUrl: true });
+    return imagePreview;
+  };
+  const main = attach(first, "main"), node = attach(first, "node"), retained = attach(other, "other");
+  runs.promote("pending-1", "accepted");
+  assert.equal(runs.forRun("accepted", "/repo").attachment("main")?.imagePreview, main);
+  assert.equal(revoke.mock.callCount(), 0);
+  runs.remove("accepted");
+  runs.remove("accepted");
+  assert.deepEqual(revoke.mock.calls.map(call => call.arguments[0]), [main, node]);
+  assert.equal(getRegisteredImageBlob(main), null);
+  assert.equal(getRegisteredImageBlob(node), null);
+  assert.equal(first.attachment("main"), null);
+  assert.equal(getRegisteredImageBlob(retained), other.attachment("other")?.file);
+  runs.remove("other");
 }));
 
 test("stored projects discard corrupt entries but preserve explicit empty lists and recoverable paths", () => withStorage(values => {

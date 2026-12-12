@@ -159,27 +159,7 @@ pub(super) fn save_config(config: Config, service: &Arc<Service>) -> ApiResult<B
 /// saved yet. A Planner turn consults it when it commits its plan, so toggling
 /// Auto Approve while that turn runs still decides the plan it produces.
 pub(super) fn saved_auto_approve(runtime: &Runtime) -> Option<bool> {
-    fs::read(runtime.root.join("config.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
-        .map(|config| config.auto_approve)
-}
-
-/// A save inside a conversation owns only that Run's model selection. Keep the
-/// last-saved global model defaults so other conversations and new ones do not
-/// inherit this conversation's switch; all non-model settings stay global.
-fn conversation_save_defaults(runtime: &Runtime, config: &Config) -> Config {
-    let mut saved = config.clone();
-    let global = fs::read(runtime.root.join("config.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
-        .or_else(|| runtime.state.config.clone());
-    if let Some(global) = global {
-        saved.model = global.model;
-        saved.thinking_level = global.thinking_level;
-        saved.role_models = global.role_models;
-    }
-    saved
+    runtime.app.settings.load().ok().flatten().map(|config| config.auto_approve)
 }
 
 pub(super) fn save_config_projection(
@@ -206,13 +186,12 @@ pub(super) fn save_config_projection(
             }
         }
     }
-    let defaults = run_id
-        .as_ref()
-        .map(|_| conversation_save_defaults(&runtime, &config))
-        .unwrap_or_else(|| config.clone());
-    runtime.save_default_config(&defaults).map_err(ApiError::internal)?;
     if run_id.is_some() {
+        runtime.app.settings.save_conversation(&config, runtime.state.config.as_ref())
+            .map_err(ApiError::internal)?;
         runtime.update_node_models(&config)?;
+    } else {
+        runtime.save_default_config(&config).map_err(ApiError::internal)?;
     }
     // A live turn will reconcile the saved toggle after releasing its slot.
     let draft = if run_id.is_some()

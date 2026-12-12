@@ -1,29 +1,29 @@
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { AlertTriangle, LoaderCircle, X } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { t, localizeError } from "./i18n";
-import { emptyGraph, emptySnapshot, type OpenWorkspaceFileRequest } from "./types";
-import { tokens } from "./tokens";
+import { emptySnapshot, type OpenWorkspaceFileRequest } from "./types";
+import { ModalHost } from "./app/ModalHost";
+import { RuntimeController } from "./app/RuntimeController";
+import { SidebarContainer } from "./app/SidebarContainer";
 import { runHasActiveExecutions } from "./lib/runPhase";
 import { runtimeService } from "./services/runtime";
 import { ComposerModels } from "./services/composerCommands";
 import { landingDraftKey } from "./services/landingDraft";
-import { applyAccentColor, useAccentColor, useCompletionNotifications, useLandingBackground } from "./services/displayPreferences";
+import { applyAccentColor, useAccentColor, useLandingBackground } from "./services/displayPreferences";
 import { DesktopTitlebar, useDesktopTitlebar } from "./components/layout/DesktopTitlebar";
-import { Sidebar } from "./components/layout/Sidebar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { LandingView } from "./components/views/LandingView";
 import { FloatingPathsBackground } from "./components/ui/floating-paths";
-import { WorkspaceTerminalHost } from "./components/terminal/WorkspaceTerminalHost";
+import { TerminalDockBoundary } from "./components/terminal/TerminalDockBoundary";
 import { WorkspaceTerminalContext } from "./hooks/useWorkspaceTerminals";
 import { useAppUpdater } from "./hooks/useAppUpdater";
 import { useSnapshotState } from "./hooks/useSnapshotState";
-import { useSnapshotPolling } from "./hooks/useSnapshotPolling";
 import { usePlannerLifecycle } from "./hooks/usePlannerLifecycle";
 import { useStableCallback } from "./hooks/useStableCallback";
 import { useWorkspaceRunIndex } from "./hooks/useWorkspaceRunIndex";
 import { useWorkbenchLoading } from "./hooks/useWorkbenchLoading";
-import { useAmbientHooks } from "./features/ambientHooks/useAmbientHooks";
+import { useAmbientHookAuthor } from "./features/ambientHooks/useAmbientHooks";
 import { useConversationActions } from "./features/conversation/useConversationActions";
 import { useConversationSession } from "./features/conversation/useConversationSession";
 import { useMessageActions } from "./features/conversation/useMessageActions";
@@ -34,14 +34,6 @@ import { useSettings, useSettingsActions } from "./features/settings/useSettings
 import { WorkspaceStore } from "./features/workspace/workspaceStore";
 import { useWorkspaceActions } from "./features/workspace/useWorkspaceActions";
 import { useWorkspaceBootstrap } from "./features/workspace/useWorkspaceBootstrap";
-
-const ApprovalModal = lazy(() => import("./components/modals/ApprovalModal"));
-const ConfirmModal = lazy(() =>
-  import("./components/modals/ConfirmModal").then(module => ({ default: module.ConfirmModal }))
-);
-const SettingsModal = lazy(() => import("./components/modals/SettingsModal"));
-const EditorModal = lazy(() => import("./components/modals/EditorModal"));
-const SearchModal = lazy(() => import("./components/modals/SearchModal"));
 
 const layoutFocusContainerSelector = ".main, .main-view-stage, .workspace-view-wrapper, .workbench, .initial-query-scroll";
 
@@ -60,7 +52,6 @@ function handleLayoutEnterKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
 export default function App() {
   const landingBackground = useLandingBackground();
   const accentColor = useAccentColor();
-  const completionNotifications = useCompletionNotifications();
   useEffect(() => {
     applyAccentColor(accentColor);
   }, [accentColor]);
@@ -77,22 +68,20 @@ export default function App() {
     };
   }, []);
   const [state, , snapshots] = useSnapshotState(emptySnapshot);
-  const activity = useSyncExternalStore(snapshots.subscribeView, snapshots.getActivity);
   const updater = useAppUpdater({ scheduleStartupCheck: true });
   const [workspaceStore] = useState(() => new WorkspaceStore());
   const settings = useSettings(workspaceStore, state.runId);
   const { config, repoInfo, dataPath, envOverrides, isBootstrapReady } = settings;
-  const conversations = useWorkspaceRunIndex(snapshots, state, config.repository, completionNotifications);
-  const { index, currentRepoPath, allRunIds, activeWorkingRunIds } = conversations;
+  const index = useWorkspaceRunIndex(snapshots, state);
   const operations = useRunOperations(snapshots, index, config);
   const { modal, setModal, confirmModal, setConfirmModal, error, setError, busy, repositoryBlocked, loadingRunId, retryResume } = operations;
 
   // Settings can be ready before compatibility indexing and foreground restore.
   // Directory discovery must not race either into choosing the startup view.
   const [isInitialViewReady, setIsInitialViewReady] = useState(false);
-  const planner = usePlannerSession(state, activity, operations, isInitialViewReady);
-  const { isPlanning, backendPlanning, recoveredPlanning, failedPlanning, plannerStream, routeType, isAgentWorking } = planner;
-  const session = useConversationSession(state, operations, planner, dataPath, conversations.runLabels);
+  const planner = usePlannerSession(state, operations, isInitialViewReady);
+  const { isPlanning, backendPlanning, recoveredPlanning, failedPlanning, routeType, isAgentWorking } = planner;
+  const session = useConversationSession(state, operations, planner, dataPath);
   const { isSidebarReady, supportsAmbientHooks, desktopBackend, retryDesktopBackend, hostPreflight,
     recheckingHostPreflight, gitBootstrap, handleRetryGitBootstrap, recheckHostPreflight } = useWorkspaceBootstrap(
     workspaceStore, settings, operations, planner, session.resetSessionMessages, setIsInitialViewReady,
@@ -100,12 +89,6 @@ export default function App() {
   const workspace = useWorkspaceActions(workspaceStore, settings, operations, session, planner.planningRecovery);
   const { workspaceTerminals } = workspace;
   const settingsActions = useSettingsActions(settings, operations, session.detachForeground);
-  useSnapshotPolling(snapshots, allRunIds, state.runId, state.phase, runHasActiveExecutions(state),
-    // While a live Planner SSE stream owns this Run's draft topology, durable
-    // snapshot polls must not clobber the incrementally assembled graph.
-    isPlanning && plannerStream.runId && !plannerStream.runId.startsWith("pending-") ? plannerStream.runId : "",
-    isBootstrapReady,
-    activeWorkingRunIds, completionNotifications);
 
   // A recovered Planner turn must not lock the composer: the user may still
   // steer the live process or send a follow-up once the turn settles.
@@ -121,15 +104,14 @@ export default function App() {
     state.phase !== "planning_failed";
   const workbench = useWorkbenchLoading(isLandingView, navigationPending);
   const { Workbench, workbenchLoadFailed, waitingForConversation, showLandingView, showWorkbenchLoadStatus } = workbench;
-  const conversation = useConversationActions({ state, operations, session, planner, settings, conversations, workspace, workbench });
+  const conversation = useConversationActions({ state, operations, session, planner, settings, workspace, workbench });
   const graph = useGraphActions(state, planner, operations);
   const { startPlanGoal, handlePlanGoal, continuePlanner } = usePlannerLifecycle({
-    state, operations, planner, session, isBootstrapReady, completionNotifications, envOverrides,
+    state, operations, planner, session, isBootstrapReady, envOverrides,
   });
   const messages = useMessageActions(state, operations, planner, session, startPlanGoal, isBootstrapReady);
   const { retryPlannerReplacement } = messages;
-  const { hookRuns, authorHook } = useAmbientHooks(state, operations, routeType,
-    isInitialViewReady && supportsAmbientHooks, startPlanGoal, messages.send);
+  const authorHook = useAmbientHookAuthor(state, setError, routeType, startPlanGoal, messages.send);
   const plan = useStableCallback(async (val: string, options?: Parameters<typeof handlePlanGoal>[1]) =>
     (await handlePlanGoal(val, options)) !== false);
   const openEditor = useStableCallback(() => setModal("editor"));
@@ -146,30 +128,35 @@ export default function App() {
     setModal("search");
   });
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey === event.ctrlKey || event.altKey || event.shiftKey) return;
-      if (event.key.toLowerCase() !== "g") return;
-      if (confirmModal) return;
-      if (modal && modal !== "search") return;
-      if (modal !== "search" && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-      event.preventDefault();
-      setModal((prev) => (prev === "search" ? null : "search"));
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, confirmModal]);
+  const approve = useStableCallback(() => graph.control("approve"));
+  const saveGraph = useStableCallback(graph.save);
+  const saveConfig = useStableCallback(settingsActions.handleSaveConfig);
 
   const desktopTitlebar = useDesktopTitlebar();
   const isMacosDesktop = desktopTitlebar.platform === "macos";
   const isWindowsDesktop = desktopTitlebar.platform === "windows";
 
+  // Model consumers need the route and node overrides, not live output or sidebar activity.
+  const save = useStableCallback(settingsActions.saveComposerModels);
+  const rename = useStableCallback(conversation.renameComposerConversation);
+  const composerModels = useMemo(() => ({
+    config, snapshot: { planType: state.planType, nodes: state.nodes }, envOverrides, ready: isBootstrapReady,
+    save, rename, supportsAmbientHooks, authorHook,
+  }), [config, state.planType, state.nodes, envOverrides, isBootstrapReady, save, rename, supportsAmbientHooks, authorHook]);
+
   return (
-    <ComposerModels.Provider value={{
-      config, snapshot: state, envOverrides, ready: isBootstrapReady, save: settingsActions.saveComposerModels,
-      rename: conversation.renameComposerConversation, supportsAmbientHooks, authorHook,
-    }}>
+    <ComposerModels.Provider value={composerModels}>
+    <RuntimeController
+      snapshots={snapshots}
+      index={index}
+      repository={config.repository}
+      enabled={isBootstrapReady}
+      viewedRunId={state.runId}
+      viewedPhase={state.phase}
+      viewedHasActiveExecutions={runHasActiveExecutions(state)}
+      livePlannerRunId={isPlanning ? planner.plannerRunId : ""}
+      onOpenNotificationRun={conversation.handleOpenNotificationRun}
+    />
     <WorkspaceTerminalContext.Provider value={workspaceTerminals.control}>
     <div className={`app-background-root ${showLandingView ? "landing-active" : ""}${desktopTitlebar.visible ? " has-desktop-titlebar" : ""}`}>
       {desktopTitlebar.visible && desktopTitlebar.platform && (
@@ -188,8 +175,11 @@ export default function App() {
         background={landingBackground}
       >
         <div className={`app-shell ${showLandingView ? "landing-active" : ""} ${landingBackground === "dots" ? "dots-active" : ""}${isMacosDesktop ? " is-tauri-macos" : ""}${isWindowsDesktop ? " is-tauri-windows" : ""}`}>
-          <Sidebar
-            projects={workspace.projects}
+          <SidebarContainer
+            workspace={workspaceStore}
+            index={index}
+            snapshots={snapshots}
+            ambientHooksReady={isInitialViewReady && supportsAmbientHooks}
             activeRepo={config.repository}
             onSelectProject={workspace.selectProject}
             onOpenProject={workspace.openProject}
@@ -199,18 +189,9 @@ export default function App() {
             onUnarchiveProject={workspace.unarchiveProject}
             onReorderProjects={workspace.reorderProjects}
             openedProjectSeq={workspace.openedProjectSeq}
-            runs={conversations.runs}
-            archivedRunIds={conversations.archivedRunIdSet}
-            hookRuns={hookRuns}
-            pinnedRuns={conversations.pinnedRuns}
-            runLabels={conversations.runLabels}
-            runUpdatedAt={conversations.runUpdatedAt}
-            runCardKeys={conversations.runCardKeys}
-            initialRunIds={conversations.initialRunIds}
             isReady={isSidebarReady}
             currentRunId={state.runId}
             loadingRunId={loadingRunId}
-            runIndicators={conversations.runIndicators}
             onLoadRun={conversation.handleLoadRun}
             onCopyRunPrompt={conversation.copyRunPrompt}
             onCancelPendingPromptCopy={conversation.cancelPromptCopy}
@@ -288,6 +269,17 @@ export default function App() {
                       {recheckingHostPreflight ? t("正在检查…") : t("重新检查")}
                     </button>
                   )}
+                </div>
+              )}
+              {workspaceTerminals.dockFailed && modal !== "settings" && (
+                <div className="workbench-module-status is-error" role="alert">
+                  <span>{t("无法加载终端界面。")}</span>
+                  <button type="button" className="desktop-backend-retry" onClick={() => workspaceTerminals.createTerminal()}>
+                    {t("重试")}
+                  </button>
+                  <button type="button" className="icon-button" aria-label={t("关闭错误提示")} onClick={workspaceTerminals.dismissDockFailure}>
+                    <X size={14} />
+                  </button>
                 </div>
               )}
               {waitingForConversation && showWorkbenchLoadStatus && modal !== "settings" && (
@@ -387,7 +379,7 @@ export default function App() {
                     state={state}
                     transcriptRunId={planner.transcriptRunId}
                     composerDrafts={session.composerDrafts}
-                    activity={activity}
+                    snapshots={snapshots}
                     routeType={routeType}
                     selected={planner.selected}
                     setSelected={planner.setSelected}
@@ -408,7 +400,7 @@ export default function App() {
                     onWithdrawMessages={messages.withdrawMessages}
                     onInterrupt={planner.handleInterrupt}
                     isPlanning={isPlanning || backendPlanning || !!recoveredPlanning}
-                    plannerStream={plannerStream}
+                    stream={planner.stream}
                     recoveredPlanningId={recoveredPlanning?.planningId || (!isPlanning && backendPlanning ? (state.planningId || state.planning?.planningId) : undefined)}
                     onSendMessage={messages.send}
                     onContinuePlanner={continuePlanner}
@@ -426,16 +418,16 @@ export default function App() {
                     pendingRequest={busy}
                     publishing={planner.publishing}
                     publicationFailed={planner.publicationFailed}
-                    nodes={planner.nodes}
-                    edges={planner.edges}
-                    tokens={tokens}
                   />
                 </div>
               )}
             </div>
-            {workspaceTerminals.supported && (
-              <WorkspaceTerminalHost
-                docks={workspaceTerminals.docks}
+            {workspaceTerminals.supported && workspaceTerminals.docks.map(dock => (
+              <TerminalDockBoundary
+                key={dock.key}
+                dock={dock}
+                onFailure={workspaceTerminals.handleDockFailure}
+                onSurfaceFailure={workspaceTerminals.handleSurfaceFailure}
                 onCreate={workspaceTerminals.createTerminal}
                 onSelect={workspaceTerminals.selectTerminal}
                 activeWorkspaceKey={workspaceTerminals.activeWorkspaceKey}
@@ -449,73 +441,17 @@ export default function App() {
                 onResize={workspaceTerminals.resizeTerminal}
                 attachOutputListener={workspaceTerminals.attachOutputListener}
               />
-            )}
+            ))}
           </main>
 
-          {/* Modals with Opening and Closing Animations */}
-          <Suspense fallback={null}>
-            <AnimatePresence>
-              {modal === "settings" && (
-                <SettingsModal
-                  key="settings-modal"
-                  isOpen={true}
-                  onClose={settingsActions.closeSettings}
-                  config={config}
-                  dataPath={dataPath}
-                  envOverrides={envOverrides}
-                  conversationScoped={!!state.runId}
-                  focusUpdate={settingsActions.settingsFocus === "updates"}
-                  onSaveConfig={settingsActions.handleSaveConfig}
-                />
-              )}
-
-              {modal === "editor" && (
-                <EditorModal
-                  key={`editor-modal-${state.runId || currentRepoPath}`}
-                  isOpen={true}
-                  onClose={() => setModal(null)}
-                  initialGraph={state.graph.nodes.length ? state.graph : emptyGraph}
-                  busy={busy}
-                  active={planner.active}
-                  onSave={graph.save}
-                  onError={setError}
-                />
-              )}
-
-              {modal === "approval" && (
-                <ApprovalModal
-                  key="approval-modal"
-                  isOpen={true}
-                  onClose={() => setModal(null)}
-                  state={state}
-                  config={config}
-                  busy={busy || repositoryBlocked}
-                  onAdjustPlan={() => setModal("editor")}
-                  onApprove={() => graph.control("approve")}
-                />
-              )}
-
-              {modal === "search" && (
-                <SearchModal
-                  key={`search-modal-${currentRepoPath}`}
-                  repository={config.repository}
-                  currentRunId={state.runId}
-                  archivedRunIds={conversations.archivedRunIdSet}
-                  runLabels={conversations.runLabels}
-                  onClose={() => setModal(null)}
-                  onSelectMatch={conversation.handleSelectSearchMatch}
-                />
-              )}
-
-              {confirmModal && (
-                <ConfirmModal
-                  key="confirm-modal"
-                  config={confirmModal}
-                  onClose={() => setConfirmModal(null)}
-                />
-              )}
-            </AnimatePresence>
-          </Suspense>
+          <ModalHost
+            modal={modal} setModal={setModal} confirmModal={confirmModal} setConfirmModal={setConfirmModal}
+            index={index} config={config} busy={busy} repositoryBlocked={repositoryBlocked} setError={setError}
+            snapshots={snapshots} currentRunId={state.runId} dataPath={dataPath} envOverrides={envOverrides}
+            focusUpdate={settingsActions.settingsFocus === "updates"} onCloseSettings={settingsActions.closeSettings}
+            onSaveConfig={saveConfig} onSaveGraph={saveGraph} onApprove={approve}
+            onSelectMatch={conversation.handleSelectSearchMatch}
+          />
         </div>
       </FloatingPathsBackground>
     </div>

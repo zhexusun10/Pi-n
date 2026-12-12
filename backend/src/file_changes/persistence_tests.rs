@@ -30,6 +30,28 @@ fn put(run: &str, execution: &str, path: &str, additions: usize) {
 }
 
 #[test]
+fn deferred_sidecar_rechecks_generation_and_cannot_overwrite_newer_saves() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = uuid::Uuid::new_v4().to_string();
+    let path = persisted_path(temp.path(), &run).unwrap();
+    put(&run, "x", "file.txt", 2);
+    let mut delayed = DeferredSidecar::default();
+    delayed.request(temp.path(), &run);
+    put(&run, "x", "file.txt", 9);
+    persist(temp.path(), &run).unwrap();
+    delayed.flush().unwrap();
+    assert_eq!(read_persisted(&path).unwrap().unwrap().executions["x"].total_additions, 9);
+    let mut deleted = DeferredSidecar::default();
+    deleted.request(temp.path(), &run);
+    invalidate_run(&run);
+    fs::remove_file(&path).unwrap();
+    put(&run, "x", "stale.txt", 1);
+    deleted.flush().unwrap();
+    assert!(!path.exists());
+    invalidate_run(&run);
+}
+
+#[test]
 fn persistence_snapshot_keeps_history_and_git_precedence_without_the_cache_lock() {
     let temp = tempfile::tempdir().unwrap();
     let run = uuid::Uuid::new_v4().to_string();

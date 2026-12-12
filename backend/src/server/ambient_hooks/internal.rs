@@ -118,21 +118,8 @@ fn terminal(state: &Snapshot, planner_stop: bool) -> Option<(i64, &'static str)>
     Some((event.sequence, status))
 }
 
-pub(in crate::server) fn settled(service: &Arc<Service>, owner: &str, planner_stop: bool) {
-    let record = || -> Result<(), String> {
-        let rt = service.runtime.lock().map_err(|e| e.to_string())?;
-        if rt.state.run_id != owner
-            || service.planning.load(Ordering::Acquire)
-            || service.driving.load(Ordering::Acquire)
-            || rt.active()
-        {
-            return Ok(());
-        }
-        outbox::seal(&rt.store, &rt.root, &rt.state, planner_stop)
-    };
-    if let Err(e) = record() {
-        eprintln!("Cannot record settled Hook event: {e}");
-    }
+pub(in crate::server) fn seal_turn(rt: &Runtime, planner_stop: bool) -> Result<(), String> {
+    outbox::seal(&rt.store, &rt.root, &rt.state, planner_stop)
 }
 
 pub(super) fn needs_log(definition: &Definition) -> bool {
@@ -148,6 +135,24 @@ pub(super) fn needs_log(definition: &Definition) -> bool {
             .any(|i| matches!(i, inputs::Input::Command { .. }))
 }
 
+#[derive(Debug)]
+enum DeliveryError {
+    Invalid(String),
+    Retry(String),
+}
+
+impl From<String> for DeliveryError {
+    fn from(error: String) -> Self {
+        Self::Retry(error)
+    }
+}
+
+impl From<serde_json::Error> for DeliveryError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
 fn enqueue(
     db: &Connection,
     run: &str,
@@ -155,7 +160,7 @@ fn enqueue(
     seal: &outbox::Seal,
     subscriptions: Vec<(String, String)>,
     mut ancestors: BTreeSet<String>,
-) -> Result<bool, String> {
+) -> Result<bool, DeliveryError> {
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     let advanced = tx
@@ -200,7 +205,7 @@ fn enqueue(
     });
     let mut queued = false;
     for (id, encoded) in subscriptions {
-        let active: ActiveHook = serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
+        let active: ActiveHook = serde_json::from_str(&encoded)?;
         let event = if active.definition.compact.is_some() {
             &*namespaced
         } else {
@@ -337,7 +342,9 @@ mod tests {
             &seal,
             subscriptions,
             BTreeSet::new(),
-        )? {
+        )
+        .map_err(|e| format!("{e:?}"))?
+        {
             changes::pending(root);
         }
         Ok(())

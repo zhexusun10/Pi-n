@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import type { usePlannerLifecycle } from "../../hooks/usePlannerLifecycle";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { t } from "../../i18n";
 import { runtimeService } from "../../services/runtime";
 import { subscribeHookRunChanges, subscribeRuntimeEventsStatus } from "../../services/runtimeEvents";
 import type { PlanRouteType, Snapshot } from "../../types";
+import type { ConversationIndex } from "../conversation/conversationIndex";
 import type { RunOperations } from "../conversation/useRunOperations";
 
-export function useAmbientHooks(state: Snapshot, operations: RunOperations, routeType: PlanRouteType, ready: boolean,
-  startPlanGoal: ReturnType<typeof usePlannerLifecycle>["startPlanGoal"], send: (prompt: string) => boolean | Promise<boolean>) {
-  const { config: { repository }, index, setError } = operations;
+export function useAmbientHookRuns(repository: string, index: ConversationIndex, ready: boolean) {
   const [hookRuns, setHookRuns] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     setHookRuns(new Set());
@@ -28,8 +28,12 @@ export function useAmbientHooks(state: Snapshot, operations: RunOperations, rout
     window.addEventListener("focus", refresh);
     return () => { generation++; unsubscribe(); stopStatus(); window.removeEventListener("focus", refresh); };
   }, [repository, ready, index]);
+  return hookRuns;
+}
 
-  const authorHook = (prompt: string, sourceRunId?: string, options?: { preserveLandingDraft: boolean }) => {
+export function useAmbientHookAuthor(state: Snapshot, setError: RunOperations["setError"], routeType: PlanRouteType,
+  startPlanGoal: ReturnType<typeof usePlannerLifecycle>["startPlanGoal"], send: (prompt: string) => boolean | Promise<boolean>) {
+  return useStableCallback((prompt: string, sourceRunId?: string, options?: { preserveLandingDraft: boolean }) => {
     if (sourceRunId && sourceRunId !== state.runId) return false;
     if (sourceRunId && (state.planType ?? routeType) === "serial") {
       if (!state.graph.nodes.length || sourceRunId.startsWith("pending-")) {
@@ -47,6 +51,5 @@ export function useAmbientHooks(state: Snapshot, operations: RunOperations, rout
       }, "serial", undefined, true);
       void completion.then(() => resolve(false));
     });
-  };
-  return { hookRuns, authorHook };
+  });
 }

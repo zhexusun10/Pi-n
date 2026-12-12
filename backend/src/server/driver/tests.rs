@@ -41,10 +41,290 @@ fn service(rt: Runtime) -> Arc<Service> {
     })
 }
 
+#[cfg(feature = "fixture")]
+fn private_run(root: &std::path::Path, probe: Option<Vec<String>>) -> Runtime {
+    let project = crate::fixture::repository(root).unwrap();
+    let mut rt = runtime(root, &project, &["a", "b", "c", "d"]);
+    let mut config = rt.state.config.clone().unwrap();
+    config.max_parallel = 4;
+    if let Some(command) = probe {
+        let mut policy = crate::environment_automatic::resolve(&project, false)
+            .unwrap().0.unwrap();
+        policy.baseline = command;
+        config.environment = Some(policy);
+    }
+    rt.edit_draft_graph(rt.state.graph.clone(), config).unwrap();
+    if rt.state.config.as_ref().unwrap().environment.is_none() {
+        rt.emit(EventKind::EnvironmentPolicyRequested).unwrap();
+    }
+    rt.approve().unwrap();
+    rt
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_preflight_releases_run_lock_and_honors_pause_before_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let started = temp.path().join("probe-started");
+    let release = temp.path().join("probe-release");
+    // Block a real baseline command, not the test thread holding the Run mutex.
+    let probe = vec![
+        crate::native::trusted_node().unwrap().to_string_lossy().into_owned(),
+        "-e".into(),
+        r#"const fs = require('node:fs');
+        fs.writeFileSync(process.argv[1], 'ready');
+        const until = Date.now() + 15000;
+        while (!fs.existsSync(process.argv[2])) {
+            if (Date.now() > until) process.exit(1);
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        }"#.into(),
+        started.to_string_lossy().into_owned(),
+        release.to_string_lossy().into_owned(),
+    ];
+    let service = service(private_run(temp.path(), Some(probe)));
+    drive(service.clone());
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !started.exists() {
+        assert!(service.driving.load(Ordering::SeqCst) && std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let paused = service.runtime.try_lock().map(|mut rt| rt.pause(true));
+    fs::write(release, "continue").unwrap();
+    paused.expect("probe must not hold Runtime").unwrap();
+    while service.driving.load(Ordering::SeqCst) {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let rt = service.runtime.lock().unwrap();
+    let state = rt.store.load(&rt.state.run_id).unwrap();
+    assert!(state.paused);
+    assert!(state.private_batch.is_empty());
+    assert!(state.executions.is_empty());
+    assert!(state.environment_baseline.is_none());
+    assert!(!state.events.iter().any(|e| matches!(e.kind, EventKind::ExecutionBatchStarted { .. })));
+    let versions = rt.root.join("environments").join(&state.run_id).join("files/versions");
+    assert!(!versions.exists() || fs::read_dir(versions).unwrap().next().is_none());
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_preflight_rechecks_revision_and_commits_one_baseline_before_started() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut rt = private_run(temp.path(), None);
+    let mut preflight = crate::runtime::BatchPreflight::default();
+    let collect = |rt: &mut Runtime, slot: &mut crate::runtime::BatchPreflight| {
+        let mut jobs = Vec::new();
+        rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(slot)).unwrap();
+        jobs
+    };
+    assert!(collect(&mut rt, &mut preflight).is_empty());
+    assert!(preflight.run_pending());
+    rt.update_unstarted_node_task("a", "a", "revised").unwrap();
+    // Same Run and batch width: the edit alone must invalidate the first result.
+    assert!(collect(&mut rt, &mut preflight).is_empty());
+    assert!(rt.state.environment_baseline.is_none());
+    assert!(rt.state.executions.is_empty());
+    assert!(preflight.run_pending());
+    let jobs = collect(&mut rt, &mut preflight);
+    assert!(!preflight.run_pending());
+    assert_eq!(jobs.len(), 4);
+    assert_eq!(jobs.iter().find(|job| job.execution.node == "a").unwrap().task, "revised");
+    assert!(jobs.iter().all(|job| job.environment_input.is_some() && !job.source_direct));
+    let state = rt.store.load(&rt.state.run_id).unwrap();
+    let mut initialized = state.events.iter().filter(|e| matches!(e.kind, EventKind::EnvironmentInitialized { .. }));
+    let first = state.events.iter().find(|e| matches!(e.kind, EventKind::Started { .. })).unwrap();
+    assert!(initialized.next().unwrap().sequence < first.sequence);
+    assert!(initialized.next().is_none());
+    let versions = rt.root.join("environments").join(&state.run_id).join("files/versions");
+    let baseline = state.environment_baseline.unwrap();
+    assert!(versions.join(format!("{}.json", baseline.environment_ref)).is_file());
+    assert_eq!(fs::read_dir(versions).unwrap().count(), 1, "superseded baseline leaked");
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_preflight_cancelled_automatic_run_cleans_up_on_deletion() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut rt = private_run(temp.path(), None);
+    let id = rt.state.run_id.clone();
+    let directory = rt.root.join("environments").join(&id);
+    let mut slot = crate::runtime::BatchPreflight::default();
+    let mut jobs = Vec::new();
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert!(slot.run_pending());
+    rt.pause(true).unwrap();
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert!(!slot.run_pending());
+    assert!(jobs.is_empty() && rt.state.environment_baseline.is_none());
+    rt.delete_run(&id).unwrap();
+    assert!(!directory.exists(), "deletion lost ownership of uncommitted environment files");
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_preflight_rechecks_project_kind_after_probe() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = crate::fixture::repository(temp.path()).unwrap();
+    let mut rt = runtime(temp.path(), &project, &["a", "b", "c", "d"]);
+    let mut config = rt.state.config.clone().unwrap();
+    config.engine = "pi".into(); // Never recreate .git during admission.
+    config.max_parallel = 4;
+    rt.edit_draft_graph(rt.state.graph.clone(), config).unwrap();
+    rt.emit(EventKind::EnvironmentPolicyRequested).unwrap();
+    rt.approve().unwrap();
+    let mut slot = crate::runtime::BatchPreflight::default();
+    let mut jobs = Vec::new();
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert!(slot.run_pending());
+    fs::rename(project.join(".git"), temp.path().join("previous-git")).unwrap();
+    assert!(!crate::workspace::is_standard_git(&project));
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert!(jobs.is_empty(), "accepted Git-only environment after project became a plain folder");
+    assert!(slot.run_pending());
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert_eq!(jobs.len(), 4);
+    assert!(jobs.iter().all(|job| job.config.environment.is_none()));
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_preflight_rechecks_replaced_directory_at_same_git_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut rt = private_run(temp.path(), None);
+    let project = crate::fixture::repository(temp.path()).unwrap();
+    let mut slot = crate::runtime::BatchPreflight::default();
+    let mut jobs = Vec::new();
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert!(slot.run_pending());
+    fs::rename(&project, temp.path().join("old-project")).unwrap();
+    assert_eq!(crate::fixture::repository(temp.path()).unwrap(), project);
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert!(jobs.is_empty() && rt.state.environment_baseline.is_none());
+    assert!(slot.run_pending());
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert_eq!(jobs.len(), 4);
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_preflight_planner_metrics_do_not_starve_retained_siblings() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut rt = private_run(temp.path(), None);
+    rt.emit(EventKind::PrivateBatchSelected {
+        nodes: rt.state.graph.nodes.iter().map(|n| n.id.clone()).collect(),
+    }).unwrap();
+    let mut slot = crate::runtime::BatchPreflight::default();
+    let mut jobs = Vec::new();
+    let mode = DispatchMode::CurrentPrivateBatch;
+    let mut planning = PlanningSummary {
+        planning_id: "turn".into(), status: Some("running".into()), ..Default::default()
+    };
+    rt.emit(EventKind::PlannerWorkspaceSelected { planning: planning.clone() }).unwrap();
+    rt.collect_dispatch(mode, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert!(slot.run_pending());
+    planning.model_duration = 1.25;
+    rt.emit(EventKind::PlannerTurnProgress { planning }).unwrap();
+    rt.emit(EventKind::ConversationRenamed { title: "new title".into() }).unwrap();
+    rt.collect_dispatch(mode, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert_eq!(jobs.len(), 4, "Planner usage updates must not restart a stable probe");
+    assert!(!slot.run_pending());
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_preflight_drops_stale_error_but_reports_current_failure_on_retained_batch() {
+    let temp = tempfile::tempdir().unwrap();
+    let probe = vec![
+        crate::native::trusted_node().unwrap().to_string_lossy().into_owned(),
+        "-e".into(),
+        "process.exit(23)".into(),
+    ];
+    let mut rt = private_run(temp.path(), Some(probe));
+    rt.emit(EventKind::PrivateBatchSelected {
+        nodes: rt.state.graph.nodes.iter().map(|n| n.id.clone()).collect(),
+    }).unwrap();
+    let mut slot = crate::runtime::BatchPreflight::default();
+    let mut jobs = Vec::new();
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert!(slot.run_pending());
+    rt.pause(true).unwrap();
+    rt.resume_scheduling().unwrap();
+    // Even returning to the same phase and batch cannot revive an old error.
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert!(slot.run_pending());
+    assert!(rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).is_err());
+    assert!(!slot.run_pending());
+    assert!(jobs.is_empty() && rt.state.executions.is_empty());
+    assert!(rt.state.environment_baseline.is_none());
+    assert_eq!(rt.state.private_batch.len(), 4);
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_preflight_rolls_back_baseline_when_retained_batch_commit_fails() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut rt = private_run(temp.path(), None);
+    rt.emit(EventKind::PrivateBatchSelected {
+        nodes: rt.state.graph.nodes.iter().map(|n| n.id.clone()).collect(),
+    }).unwrap();
+    let db = rusqlite::Connection::open(temp.path().join("events.sqlite")).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_batch BEFORE INSERT ON events
+        WHEN NEW.kind='execution_batch_started' BEGIN SELECT RAISE(ABORT, 'batch rejected'); END;")
+        .unwrap();
+    let mut slot = crate::runtime::BatchPreflight::default();
+    let mut jobs = Vec::new();
+    rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap();
+    assert!(slot.run_pending());
+    let error = rt.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, None, Some(&mut slot)).unwrap_err();
+    assert!(error.contains("batch rejected"), "{error}");
+    assert!(jobs.is_empty());
+    assert!(!slot.run_pending());
+    let versions = rt.root.join("environments").join(&rt.state.run_id).join("files/versions");
+    assert!(!versions.exists() || fs::read_dir(versions).unwrap().next().is_none(),
+        "a failed batch transaction left an unreferenced version");
+    let replay = rt.store.load(&rt.state.run_id).unwrap();
+    for state in [&rt.state, &replay] {
+        assert!(state.environment_baseline.is_none());
+        assert!(state.config.as_ref().unwrap().environment.is_none());
+        assert!(state.executions.is_empty());
+        assert_eq!(state.private_batch.len(), 4);
+    }
+}
+
 fn reject_logs(root: &std::path::Path) {
     rusqlite::Connection::open(root.join("events.sqlite")).unwrap().execute_batch(
         "CREATE TRIGGER reject_logs BEFORE INSERT ON execution_logs BEGIN SELECT RAISE(ABORT, 'simulated disk failure'); END;"
     ).unwrap();
+}
+
+#[test]
+fn deferred_sidecar_never_holds_the_projection_while_waiting_for_io() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = service(runtime(temp.path(), temp.path(), &["task"]));
+    let run = service.runtime.lock().unwrap().state.run_id.clone();
+    let gate = crate::file_changes::sidecar_write_lock(temp.path(), &run).unwrap();
+    let writer = gate.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = {
+        let service = service.clone();
+        thread::spawn(move || service.commit_worker(|rt| {
+            rt.emit(EventKind::Failed {
+                node: "task".into(), execution_id: Some("failed".into()),
+                error: "test failure".into(), output_bytes: 0, metrics: None,
+            })?;
+            tx.send(()).unwrap();
+            Ok(())
+        }))
+    };
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while service.runtime.try_lock().is_err() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::yield_now();
+    }
+    assert!(!worker.is_finished());
+    drop(writer);
+    worker.join().unwrap().unwrap();
 }
 
 #[test]

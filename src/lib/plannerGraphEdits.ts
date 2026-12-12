@@ -74,7 +74,9 @@ export class PlannerGraphEditQueue {
   finish(id: string | undefined, result: PlannerGraphResult): PlannerGraphResult[] {
     // Historical/tail events may not have a start or a reliable call identity.
     if (!id) return [result];
-    if (this.completed.has(id)) return [];
+    // A buffered result has already consumed its arguments even if an older
+    // call is still running. A duplicate end must not overwrite it.
+    if (this.completed.has(id) || this.pending.get(id) !== undefined) return [];
     this.pending.set(id, result);
     const ready: PlannerGraphResult[] = [];
     for (const [key, next] of this.pending) {

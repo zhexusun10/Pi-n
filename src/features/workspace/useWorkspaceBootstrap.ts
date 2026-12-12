@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { t } from "../../i18n";
-import { runHasActiveExecutions } from "../../lib/runPhase";
+import { plannerRunning, runHasActiveExecutions } from "../../lib/runPhase";
 import { applyModelConfig } from "../../modelConfig";
 import { DesktopBackendError, getDesktopBackendState, resolveBackendBaseUrl, subscribeDesktopBackendState } from "../../services/apiBase";
 import { deduceRouteType } from "../../services/executionRoute";
@@ -88,7 +88,7 @@ export function useWorkspaceBootstrap(workspace: WorkspaceStore, settings: Setti
     );
     const isActivelyPlanning = Boolean(
       data.snapshot.runId &&
-      (data.snapshot.phase === "planning" || data.snapshot.planning?.status === "running") &&
+      (data.snapshot.phase === "planning" || plannerRunning(data.snapshot)) &&
       activeRepo &&
       snapshotBelongsToWorkspace(data.snapshot, activeRepo)
     );

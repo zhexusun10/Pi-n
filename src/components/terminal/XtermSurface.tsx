@@ -4,7 +4,6 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { isMacosPlatform, isWindowsTauriDesktop } from "../../services/apiBase";
 import { copyTextToClipboard, openExternalUrl, resolveExternalHttpUrl } from "../../services/externalLink";
-import "@xterm/xterm/css/xterm.css";
 
 interface XtermSurfaceProps {
   instanceId: number;
@@ -143,9 +142,15 @@ export const XtermSurface: React.FC<XtermSurfaceProps> = ({
       theme: LIGHT_TERMINAL_THEME,
     });
     const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.loadAddon(new WebLinksAddon(activateLink));
-    term.open(host);
+    try {
+      term.loadAddon(fitAddon);
+      term.loadAddon(new WebLinksAddon(activateLink));
+      term.open(host);
+    } catch (error) {
+      // React cannot call the effect cleanup if mounting throws.
+      term.dispose();
+      throw error;
+    }
 
     terminalRef.current = term;
     fitAddonRef.current = fitAddon;

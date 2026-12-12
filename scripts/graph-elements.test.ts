@@ -3,11 +3,11 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Node, ReactFlowInstance } from "@xyflow/react";
-import { computeExecutionLayers, graphEdgeId, graphFeedbackEnabled, indexFeedbackExhaustion, indexGraphInputs, orderGraphLayers, useGraphElements } from "../src/hooks/useGraphElements.ts";
+import { computeExecutionLayers, graphFeedbackEnabled, indexFeedbackExhaustion, indexGraphInputs, orderGraphLayers, useGraphElements } from "../src/hooks/useGraphElements.ts";
 import { runningGraphFitViewport, runningViewportForGraph, taskNodeStrokeMetrics } from "../src/lib/graphFit.ts";
 import { defaultConfig, emptySnapshot, type Execution, type Graph, type Plan, type RuntimeActivity, type Snapshot } from "../src/types.ts";
 import { t } from "../src/i18n/index.ts";
-import { graphCardIds, selectedMergerNode } from "../src/lib/graphNodeIdentity.ts";
+import { graphCardIds, graphEdgeId, selectedMergerNode } from "../src/lib/graphNodeIdentity.ts";
 import { filterGraph } from "../src/lib/graphInspection.ts";
 
 const graph: Graph = {

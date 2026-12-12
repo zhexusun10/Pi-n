@@ -12,7 +12,7 @@ import { toolchainEnv, prependPath } from './cargo.mjs';
 import { cleanStaleArtifacts } from './clean-stale-artifacts.mjs';
 
 const DEV_BUILD_STAMP = '.pi-n-dev-build.json';
-const DEV_BUILD_STAMP_VERSION = 4;
+const DEV_BUILD_STAMP_VERSION = 5;
 
 const customBuildEnv = /^(?:CARGO$|CARGO_BUILD_|CARGO_ENCODED_RUSTFLAGS$|CARGO_INCREMENTAL$|CARGO_PROFILE_|CARGO_TARGET_(?!DIR$)|RUSTFLAGS$|RUSTC(?:_|$)|RUSTUP_TOOLCHAIN$|(?:CC|CXX|AR|CFLAGS|CXXFLAGS)(?:_|$)|(?:LIBSQLITE3|SQLITE3)_|LIBGIT2_NO_VENDOR$|SDKROOT$|MACOSX_DEPLOYMENT_TARGET$)/;
 
@@ -73,8 +73,12 @@ function backendBuildUpToDate(root, binary, stampPath, context) {
         const child = join(directory, entry.name);
         return entry.isDirectory() ? treeFresh(child) : !entry.isSymbolicLink() && isFresh(child);
       });
+    // The backend links the local host crate. Its independent target/ and
+    // Cargo.lock are not inputs to the backend's locked dependency graph.
+    const host = join(root, 'crates', 'host');
     return ['Cargo.toml', 'Cargo.lock', 'build.rs'].every(file => isFresh(join(root, 'backend', file))) &&
-      ['src', 'resources'].every(dir => treeFresh(join(root, 'backend', dir)));
+      ['src', 'resources'].every(dir => treeFresh(join(root, 'backend', dir))) &&
+      isFresh(join(host, 'Cargo.toml')) && treeFresh(join(host, 'src'));
   } catch {
     return false;
   }

@@ -6,7 +6,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { isCaseInsensitive, pathKey, toHostInput } from './path-identity.mjs';
 import { fileURLToPath } from 'node:url';
 import { parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch, type InlineExtension } from './pi-compat.ts';
-import { compactBashOutputEnabled, compactBashOutputId, readExtensionPreferences } from './extension-preferences.mjs';
+import { compactBashOutputEnabled, compactBashOutputId, fastId, readExtensionPreferences } from './extension-preferences.mjs';
 import { loadPiNMcpConfig } from './mcp-config.ts';
 import { hasConfiguredDedicatedSearchApiInDir, publicConsentInDir } from './search-credentials.mjs';
 import workspacePolicy, { createWorkspacePolicy } from './prompt-extension.ts';
@@ -30,12 +30,15 @@ export const bundledWebSearch = fileURLToPath(new URL('../node_modules/pi-better
 export const webSearchExtension: InlineExtension = {
   name: 'pi-better-web-search', factory: async pi => { await (await loadBundledWebSearch())(pi); },
 };
-// Bundled extensions are pinned project dependencies; only trim is mandatory.
+export { fastId };
+export const bundledFast = fileURLToPath(new URL('./fast.ts', import.meta.url));
+// Only trim is mandatory. Fast is opt-in even when a global copy was enabled.
 const bundledExtensions = [
   { id: trimId, name: 'pi-trim', path: bundledTrim, required: true, defaultEnabled: true },
   { id: continuityId, name: 'pi-continuity', path: bundledContinuity, required: false, defaultEnabled: true },
   { id: simpleTimeoutId, name: 'pi-simple-timeout', path: bundledSimpleTimeout, required: false, defaultEnabled: true },
   { id: webSearchId, name: 'pi-better-web-search', path: bundledWebSearch, required: false, defaultEnabled: true },
+  { id: fastId, name: 'pi-n-fast', path: bundledFast, required: false, defaultEnabled: false },
 ];
 const bundledDefault = (id: string) => bundledExtensions.find(extension => extension.id === id)?.defaultEnabled ?? true;
 export const globalAgentDir = () => {
@@ -56,12 +59,17 @@ function readPackageJsonName(packageRoot: string, cache?: PackageNameCache): str
   cache?.set(packageRoot, name);
   return name;
 }
-function isBundled(resource: { path: string; metadata: { source: string; packageRoot?: string } }, cache?: PackageNameCache) {
+function isBundled(resource: { path: string; metadata: { source: string; scope: string; baseDir?: string; packageRoot?: string } }, cache?: PackageNameCache) {
+  // The standalone user extension also registers /fast and reads an enabled
+  // default from disk. Leave the original and its settings intact for Pi.
+  const { scope, baseDir } = resource.metadata;
+  if (scope === 'user' && baseDir && keyCase(basename(resource.path), resource.path) === 'openai-fast.ts' &&
+    identity(resource.path) === identity(join(baseDir, 'extensions', 'openai-fast.ts'))) return true;
   if (bundledExtensions.some(extension => resource.metadata.source === extension.id ||
     resource.metadata.source.startsWith(`${extension.id}@`) || identity(resource.path) === identity(extension.path))) return true;
   if (resource.metadata.packageRoot) {
     const name = readPackageJsonName(resource.metadata.packageRoot, cache);
-    return name !== undefined && bundledExtensions.some(extension => extension.name === name);
+    return name === '@hk-vk/pi-openai-fast' || bundledExtensions.some(extension => extension.name === name);
   }
   return false;
 }
@@ -115,6 +123,7 @@ export function skillKey(resource: { path: string; metadata?: { packageRoot?: st
 }
 interface ExtensionState {
   overrides: Record<string, boolean>;
+  fastScope?: 'session' | 'global';
   webSearch?: { keenablePublic?: boolean };
 }
 function readExtensionState(directory: string): ExtensionState {
@@ -134,7 +143,11 @@ function readExtensionState(directory: string): ExtensionState {
     }
     if (parsed.webSearch.keenablePublic !== undefined) webSearch = { keenablePublic: parsed.webSearch.keenablePublic };
   }
-  return webSearch ? { overrides: value, webSearch } : { overrides: value };
+  const fastScope = parsed.fastScope;
+  if (fastScope !== undefined && fastScope !== 'session' && fastScope !== 'global') {
+    throw new Error('Invalid Pi^n Fast scope');
+  }
+  return { overrides: value, fastScope, webSearch };
 }
 function writeExtensionState(directory: string, persisted: ExtensionState) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -171,6 +184,7 @@ export interface PiExtension {
   enabled: boolean;
   bundled: boolean;
   required: boolean;
+  fastScope?: ExtensionState['fastScope'];
 }
 function getOverride(state: Record<string, boolean>, id: string): boolean | undefined {
   return Object.hasOwn(state, id) ? state[id] : undefined;
@@ -181,6 +195,7 @@ export async function extensionCatalog(directory: string) {
   const resources = await resolveGlobal();
   const pkgCache: PackageNameCache = new Map();
   const extensions: PiExtension[] = bundledExtensions.map(({ defaultEnabled, ...extension }) => ({ ...extension, source: extension.id,
+    ...(extension.id === fastId ? { fastScope: persisted.fastScope ?? 'session' } : {}),
     enabled: extension.required || (getOverride(state, extension.id) ?? defaultEnabled), bundled: true }));
   const seen = new Set(extensions.map(extension => extension.id));
   for (const resource of resources.extensions) {
@@ -208,13 +223,19 @@ export async function setExtensionEnabled(
   directory: string,
   id: string,
   enabled: boolean,
-  options?: { keenablePublic?: boolean },
+  options?: { keenablePublic?: boolean; fastScope?: ExtensionState['fastScope'] },
 ) {
   if (id === trimId) throw new Error('Bundled pi-trim is required and cannot be changed');
   const catalog = await extensionCatalog(directory);
   if (id !== mcpAutoCodemodeId && id !== compactBashOutputId && !catalog.extensions.some(extension => extension.id === id)) throw new Error('Unknown Pi extension');
   const persisted = readExtensionState(directory);
   persisted.overrides[id] = enabled;
+  if (id === fastId) {
+    // Configure can save a scope before Add. A plain Remove clears the global default.
+    const scope = options?.fastScope ?? (enabled ? persisted.fastScope ?? 'session' : undefined);
+    if (scope !== undefined && scope !== 'session' && scope !== 'global') throw new Error('Invalid Pi^n Fast scope');
+    persisted.fastScope = scope;
+  }
   if (id === webSearchId && options?.keenablePublic !== undefined) {
     persisted.webSearch = { keenablePublic: options.keenablePublic };
   }
@@ -337,6 +358,9 @@ export async function executionResources(args: string[], directory: string, role
     // that already receive user extensions.
     if (discoverExtensions && (getOverride(state, webSearchId) ?? bundledDefault(webSearchId))) {
       extensionFactories.push(webSearchExtension);
+    }
+    if (discoverExtensions && (getOverride(state, fastId) ?? bundledDefault(fastId))) {
+      extensions.push(bundledFast);
     }
     // Keep credentials in Pi^n's dedicated agent directory; read global MCP
     // config fresh, then let dedicated/project entries win name collisions.

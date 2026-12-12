@@ -149,7 +149,8 @@ test("returning from node creation keeps Planner history scrollable and restores
     assert.ok(await scroll.evaluate(el => el.scrollTop) < restoredTop - 100, "restored history remains scrollable");
 
     // Enter from a node instead of Planner, then verify touch input on return.
-    await page.getByRole("button", { name: "Latest", exact: true }).click();
+    const latest = page.getByRole("button", { name: "Jump to latest message", exact: true });
+    await latest.click();
     await readyAtBottom();
     await page.locator('.react-flow__node[data-id="worker"]').click();
     await page.getByRole("heading", { name: "worker" }).waitFor();
@@ -170,7 +171,7 @@ test("returning from node creation keeps Planner history scrollable and restores
 
     // Selecting a node from the form, rather than cancelling it, must also
     // leave the Planner ready to restore and scroll when its back button is used.
-    await page.getByRole("button", { name: "Latest", exact: true }).click();
+    await latest.click();
     await readyAtBottom();
     await openCreation();
     await page.locator('.react-flow__node[data-id="worker"]').click();

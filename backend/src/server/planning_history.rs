@@ -88,6 +88,12 @@ pub(super) fn recover_plannings(service: &Arc<Service>) -> Result<(), String> {
         }) else {
             continue;
         };
+        // New-format attempt files are provisional until SQLite admits the
+        // turn. A rejected or interrupted publish must not create a Run on
+        // restart. Legacy requests still use their original recovery path.
+        if recorded.is_none() && request["requiresPlanningStarted"] == true {
+            continue;
+        }
         if recorded
             .as_deref()
             .is_some_and(|id| Some(id) != summary.run_id.as_deref())

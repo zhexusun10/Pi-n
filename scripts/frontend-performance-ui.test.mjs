@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { before, after } from "node:test";
 import { connectOrLaunchBrowser } from "./fixtures/ui-browser.mjs";
+import { fixtureFileChanges, fixtureSummaries } from "./fixtures/current-api.mjs";
 import { createServer } from "vite";
 
 let server, browser, origin;
@@ -8,7 +9,13 @@ before(async () => {
   server = await createServer({
     cacheDir: "node_modules/.vite-performance-acceptance",
     server: { host: "127.0.0.1", port: 0, strictPort: false, open: false, hmr: false, watch: null },
-    plugins: [{ name: "performance-acceptance-fixtures",
+    plugins: [{ name: "performance-acceptance-fixtures", enforce: "pre",
+      // Count calls in the real App, not DOM mutations (React can render and
+      // produce identical markup). No instrumentation ships in the client.
+      transform(code, id) {
+        if (!/\/src\/(App\.tsx|hooks\/useGraphElements\.ts)$/.test(id)) return;
+        return code.replace(/function (App|useGraphElements)\b[^{]*\{/, "$&\nif (window.renderCounts) window.renderCounts.$1++;");
+      },
       configureServer(vite) {
         vite.middlewares.use(async (req, res, next) => {
           if (!req.url.startsWith("/__performance?")) return next();
@@ -202,6 +209,24 @@ test("frame batching preserves all 100 updates, drains before terminal/reset act
   } finally { await context.close(); }
 });
 
+test("output-only updates keep node messages stable but a replacement execution changes ownership", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await fixture("case=messages");
+  try {
+    await page.evaluate(() => {
+      const audit = window.performanceAudit;
+      audit.firstMessage = audit.message;
+      audit.updateAttempt({ outputBytes: 1 });
+    });
+    await page.getByText("execution:1", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.performanceAudit.message?.text), "keep");
+    assert.equal(await page.evaluate(() => window.performanceAudit.message === window.performanceAudit.firstMessage), true);
+    await page.evaluate(() => window.performanceAudit.updateAttempt({ id: "replacement" }));
+    await page.getByText("replacement:1", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.performanceAudit.message), undefined);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("log-only snapshots keep graph layout/cards/edges unchanged; selection changes only one card", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await fixture("case=projection");
   try {
@@ -292,6 +317,183 @@ test("SSE reconnect checks 200 settled Runs once and polls only missed changes",
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+async function withRenderProbe(check) {
+  const context = await browser.newContext({ locale: "en-US", reducedMotion: "reduce" });
+  const config = { repository: "/perf", model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3, autoApprove: false };
+  const front = { runId: "front", config, planType: "graph", phase: "completed", approved: true, paused: false,
+    graph: { originalGoal: "Front goal", nodes: [{ id: "task", task: "Example" }], edges: [] },
+    nodes: { task: { status: "completed" } }, plan: null, executions: [], events: [], base: "", feedbackCounts: {} };
+  let back = { ...front, runId: "back", title: "Background" };
+  await context.addInitScript(() => {
+    localStorage.setItem("pi_n_language_v1", "en");
+    window.renderCounts = { App: 0, useGraphElements: 0 };
+  });
+  await context.route("**/api/*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5), body = route.request().postDataJSON();
+    let result;
+    switch (command) {
+      case "bootstrap": result = { config, snapshot: front, runs: ["front", "back"], conversations: fixtureSummaries([front, back]),
+        repositoryInfo: { name: "Performance", path: config.repository, branch: "main", clean: true, head: "" }, dataPath: "/mock" }; break;
+      case "snapshot": case "history": result = body.runId === "back" ? back : front; break;
+      case "snapshot_if_changed": result = body.runId === "back" ? { version: back.title, snapshot: back }
+        : { version: "front", snapshot: body.runId === "front" ? front : null }; break;
+      case "repository_status": result = { repository: config.repository, valid: true }; break;
+      case "get_file_changes": result = fixtureFileChanges(body); break;
+      case "list_plannings": result = []; break;
+      case "provider_auth": result = { providers: [], models: [], warning: null }; break;
+      default: result = {};
+    }
+    await route.fulfill({ json: { result } });
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(String(error)));
+  const counts = () => page.evaluate(() => window.renderCounts);
+  try {
+    await page.goto(origin, { waitUntil: "networkidle" });
+    await page.evaluate(async () => {
+      const { runtimeService } = await import("/src/services/runtime.ts");
+      runtimeService.planGoalStream = (_goal, _config, emit, _mode, signal, _images, runId) => {
+        if (!runId) return new Promise((_, reject) => {
+          window.settlePending = failed => failed ? reject(new Error("Request rejected"))
+            : emit({ type: "run_started", runId: "accepted" });
+        });
+        emit({ type: "run_started", runId });
+        emit({ type: "planner", event: { type: "message_start", message: { role: "assistant", content: [] } } });
+        window.delta = delta => emit({ type: "planner", event: { type: "message_update", assistantMessageEvent: { type: "text_delta", delta } } });
+        window.delta("Streaming");
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      };
+    });
+    const start = async id => {
+      await page.locator(`[data-run-id="${id}"]`).click();
+      await page.locator(`[data-run-id="${id}"].chosen:not(.is-loading)`).waitFor();
+      await page.locator('.graph-canvas .react-flow__node[data-id="task"]').waitFor();
+      const input = page.locator(".pane-bottom-chat textarea");
+      await input.fill("Follow up");
+      await input.press("Enter");
+      await page.getByText("Streaming", { exact: true }).waitFor();
+    };
+    await check({ page, start, counts, setBackPhase(phase) {
+      back = { ...back, phase, title: `Background ${phase}` };
+      return back.title;
+    } });
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+}
+
+test("the first live graph preview still enters when it arrives before workbench mount", { timeout: 30_000 }, () =>
+  withRenderProbe(async ({ page }) => {
+    await page.evaluate(async () => {
+      const { runtimeService } = await import("/src/services/runtime.ts");
+      runtimeService.planGoalStream = (goal, _config, emit) => {
+        emit({ type: "run_started", runId: "new-graph" });
+        emit({ type: "graph_preview", graph: { originalGoal: goal, nodes: [{ id: "early", task: "early" }], edges: [] } });
+        return new Promise(() => {});
+      };
+      new MutationObserver(() => {
+        if (document.querySelector('.react-flow__node[data-id="early"].node-entering')) window.sawEntrance = true;
+      }).observe(document.body, { childList: true, attributes: true, attributeFilter: ["class"], subtree: true });
+    });
+    await page.locator(".landing-screen").getByRole("button", { name: "Compile", exact: true }).click();
+    const input = page.locator(".landing-screen textarea");
+    await input.fill("Early preview");
+    await input.press("Enter");
+    const node = page.locator('.react-flow__node[data-id="early"]');
+    await node.waitFor();
+    assert.equal(await page.evaluate(() => !!window.sawEntrance), true);
+    await page.locator('.react-flow__node[data-id="early"].node-entering').waitFor({ state: "detached" });
+    assert.equal(await node.count(), 1);
+  }));
+
+test("background cards and live Planner text do not render the App shell or reproject the graph", { timeout: 30_000 }, () =>
+  withRenderProbe(async ({ page, start, counts, setBackPhase }) => {
+    await start("front");
+    const before = await counts();
+    assert.ok(before.App > 0 && before.useGraphElements > 0, "both render probes are installed");
+    for (const phase of ["running", "completed"]) {
+      const title = setBackPhase(phase);
+      await page.evaluate(async version => {
+        const events = await import("/src/services/runtimeEvents.ts");
+        events.dispatchSnapshotChangedForTest({ runId: "back", version });
+      }, title);
+      const card = page.locator('[data-run-id="back"]');
+      await card.getByText(title, { exact: true }).waitFor();
+      await card.locator(".running-pulse").waitFor({ state: phase === "running" ? "visible" : "detached" });
+      assert.deepEqual(await counts(), before, "sidebar activity stays out of the foreground");
+    }
+    for (let i = 1; i <= 3; i++) {
+      await page.evaluate(() => window.delta("!"));
+      await page.getByText(`Streaming${"!".repeat(i)}`, { exact: true }).waitFor();
+      assert.deepEqual(await counts(), before, "only the live conversation receives the frame");
+    }
+  }));
+
+test("a delayed Stop response cannot retire a newer Planner turn in the same Run", { timeout: 30_000 }, () =>
+  withRenderProbe(async ({ page, start }) => {
+    await start("front");
+    await page.evaluate(async () => {
+      const { runtimeService } = await import("/src/services/runtime.ts");
+      const previous = await runtimeService.snapshotForRun("front");
+      runtimeService.control = () => new Promise(resolve => { window.finishStop = () => resolve(previous); });
+    });
+    const stop = page.getByRole("button", { name: "Click to interrupt execution", exact: true });
+    await stop.click();
+    await stop.waitFor({ state: "detached" });
+    const input = page.locator(".pane-bottom-chat textarea");
+    await input.fill("New turn in the same Run");
+    await input.press("Enter");
+    await stop.waitFor();
+    await page.evaluate(() => window.delta(" again"));
+    await page.getByText("Streaming again", { exact: true }).waitFor();
+    await page.evaluate(() => {
+      window.finishStop();
+      return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    assert.equal(await stop.count(), 1, "Stop belongs to the new turn now");
+  }));
+
+for (const outcome of ["confirmation", "rejection", "steer receipt"]) {
+  test(`a detached ${outcome} cannot flush another Planner's hidden frame`, { timeout: 30_000 }, () =>
+    withRenderProbe(async ({ page, start, counts }) => {
+      if (outcome === "steer receipt") {
+        await start("back");
+        await page.evaluate(async () => {
+          const { runtimeService } = await import("/src/services/runtime.ts");
+          runtimeService.control = (_action, fields) => new Promise(resolve => {
+            window.settlePending = () => resolve({ runId: fields.runId, events: [
+              { type: "planner_steer_submitted", request_id: fields.requestId },
+              { type: "planner_steer_status", request_id: fields.requestId, status: "queued" },
+            ] });
+          });
+        });
+      }
+      const input = page.locator(outcome === "steer receipt" ? ".pane-bottom-chat textarea" : ".landing-screen textarea");
+      await input.fill("Delayed request");
+      await input.press("Enter");
+      await page.waitForFunction(() => !!window.settlePending);
+      await start("front");
+      const before = await counts();
+      await page.evaluate(failed => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.delta(" hidden");
+        window.settlePending(failed);
+      }, outcome === "rejection");
+      if (outcome === "confirmation") await page.locator('[data-run-id="accepted"]').waitFor();
+      if (outcome === "rejection") await page.locator('[data-run-id^="pending-"]').waitFor({ state: "detached" });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await page.getByText("Streaming hidden", { exact: true }).count(), 0);
+      assert.deepEqual(await counts(), before, "an old receipt must not change foreground messages");
+      await page.evaluate(() => {
+        delete document.hidden;
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await page.getByText("Streaming hidden", { exact: true }).waitFor();
+    }));
+}
 
 test("bootstrap renders 24 authoritative summaries with no history or blank-title requests", { timeout: 30_000 }, async () => {
   const context = await browser.newContext({ locale: "en-US" });

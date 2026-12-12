@@ -24,7 +24,7 @@ pub(super) fn poll_snapshot(Request { service, body }: Request<'_>) -> ApiResult
         Err(std::sync::TryLockError::Poisoned(error)) => return Err(error.into()),
         _ => None,
     };
-    let Some(runtime) = runtime else {
+    let Some(mut runtime) = runtime else {
         return value(SnapshotPollResponse {
             version: requested.into(),
             snapshot: None,
@@ -33,6 +33,7 @@ pub(super) fn poll_snapshot(Request { service, body }: Request<'_>) -> ApiResult
             busy: Some(true),
         });
     };
+    let acquired = std::time::Instant::now();
     let version = runtime.snapshot_version();
     if poll.version.as_deref() == Some(version.as_str()) {
         return value(SnapshotPollResponse {
@@ -43,6 +44,15 @@ pub(super) fn poll_snapshot(Request { service, body }: Request<'_>) -> ApiResult
             busy: None,
         });
     }
+    if poll.delta && metadata {
+        if let Some(delta) = runtime.output_delta(requested, &version).map_err(ApiError::internal)? {
+            drop(runtime);
+            trace_poll(acquired, "output");
+            return value(SnapshotPollResponse {
+                version, snapshot: None, delta: Some(delta), activity, busy: None,
+            });
+        }
+    }
     let base = (poll.delta && metadata)
         .then(|| runtime.browser_delta_base(requested))
         .flatten();
@@ -52,6 +62,7 @@ pub(super) fn poll_snapshot(Request { service, body }: Request<'_>) -> ApiResult
         Arc::new(value(&runtime.state)?)
     };
     drop(runtime);
+    trace_poll(acquired, "projection");
     let delta = base
         .as_ref()
         .and_then(|base| snapshot_delta::between(requested, &version, base, &captured));
@@ -71,6 +82,12 @@ pub(super) fn poll_snapshot(Request { service, body }: Request<'_>) -> ApiResult
         activity,
         busy: None,
     })
+}
+
+fn trace_poll(acquired: std::time::Instant, path: &str) {
+    if crate::runtime::trace_enabled() {
+        eprintln!("[Pi^n] [SnapshotPoll] path={path} lock_hold_us={}", acquired.elapsed().as_micros());
+    }
 }
 
 pub(super) fn read_snapshot(r: Request<'_>) -> ApiResult<Value> {
@@ -202,16 +219,20 @@ pub(super) fn launch_result(Request { body, service }: Request<'_>) -> ApiResult
         .get("entryId")
         .map(|_| argument(&body, "entryId"))
         .transpose()?;
-    let (job, control) = {
+    let (owner, job, control) = {
         let mut runtime = service.runtime.lock()?;
+        if body["runId"].as_str().is_some_and(|id| id != runtime.state.run_id) {
+            return Err(ApiError::conflict("Run changed before launching its result"));
+        }
         if service.driving.load(Ordering::SeqCst) || service.planning.load(Ordering::SeqCst) {
             return Err(ApiError::conflict(
                 "Wait for the Run driver/Planner before launching its published result",
             ));
         }
-        runtime
+        let (job, control) = runtime
             .start_result_entry(&args, entry.as_deref())
-            .map_err(ApiError::conflict)?
+            .map_err(ApiError::conflict)?;
+        (runtime.state.run_id.clone(), job, control)
     };
     let outcome = crate::runtime::perform_result(&job, &control, |input| {
         service
@@ -220,12 +241,13 @@ pub(super) fn launch_result(Request { body, service }: Request<'_>) -> ApiResult
             .map_err(|e| e.to_string())?
             .emit(EventKind::ResultExecutionPrepared { input })
     });
-    let output = service
-        .runtime
-        .lock()?
-        .finish_result(&job, &control, outcome)
-        .map_err(ApiError::internal)?;
-    drive(service.clone());
+    let mut runtime = service.runtime.lock()?;
+    let result = runtime.finish_result(&job, &control, outcome);
+    // A failed launch can already have committed ResultExecutionFailed. Do not
+    // return the API error until its turn has passed the settlement barrier.
+    let next = if result.is_ok() { RunLifecycle::Schedule } else { RunLifecycle::Settle };
+    next.finalize(service, runtime, &owner);
+    let output = result.map_err(ApiError::internal)?;
     Ok(serde_json::json!({"output": output}))
 }
 

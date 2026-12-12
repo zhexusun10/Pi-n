@@ -32,22 +32,9 @@ pub(super) fn clear_history(service: &Arc<Service>) -> ApiResult<()> {
         return Err(ApiError::conflict("Wait for the current operation to finish"));
     }
     let root = runtime.root.clone();
-    // Collect child services while holding the primary runtime lock (preserving
-    // the primary-runtime -> RUN_SERVICES lock order), drop RUN_SERVICES, then
-    // hold all child runtime locks simultaneously across the active check and
-    // DB clear to eliminate TOCTOU races.
-    let mut children: Vec<Arc<Service>> = if let Some(registry) = RUN_SERVICES.get() {
-        let registry = registry.lock()?;
-        registry
-            .get(&root)
-            .into_iter()
-            .flat_map(|runs| runs.values())
-            .filter_map(Weak::upgrade)
-            .filter(|child| !Arc::ptr_eq(child, service))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // Copy handles out of the registry before taking any child locks.
+    let mut children = live_services(&root)?;
+    children.retain(|child| !Arc::ptr_eq(child, service));
     children.sort_by_key(|child| Arc::as_ptr(child) as usize);
     children.dedup_by(|a, b| Arc::ptr_eq(a, b));
     let mut child_guards = Vec::with_capacity(children.len());
@@ -103,59 +90,95 @@ pub(super) fn delete_run(run_id: String, service: &Arc<Service>) -> ApiResult<()
     Ok(())
 }
 
+/// Only for a reserved identity with no registered owner. Recognize the
+/// writers that opening the Run would interrupt, without actually opening it:
+/// recovery would append events even if the deletion transaction rolled back.
+fn interrupted_history(state: &Snapshot) -> bool {
+    let facts = state.activity_facts();
+    let review = state.review_graph.is_some() && state.planning.is_some();
+    // Initial planning is reconciled separately from its request files. Do
+    // not guess about an unexplained busy phase or a missing writer record.
+    if ((state.phase == "planning" || facts.planner_running) && !review)
+        || (state.phase == "launching_result" && !facts.result_running)
+        || (facts.node_running && !facts.execution_running)
+    {
+        return false;
+    }
+    facts.execution_running || facts.merger_running || facts.result_running || facts.publishing || review
+}
+
 /// Remove a binding's conversations, never the source project or shared engine
 /// cache. Resolve ownership from the database, not the browser's run index.
 pub(super) fn delete_workspace(repository: String, service: &Arc<Service>) -> ApiResult<Vec<String>> {
     if repository.trim().is_empty() || !std::path::Path::new(&repository).is_absolute() {
         return Err("An absolute workspace repository is required".into());
     }
-    let (root, mut ids) = {
-        let runtime = service.runtime.lock()?;
-        let ids = runtime.store.runs_for_repository(&repository).map_err(ApiError::internal)?;
-        (runtime.root.clone(), ids)
-    };
+    let gate = construction_gate(service)?;
+    let construction = gate.try_read().map_err(|_| ApiError::lookup_busy())?;
+    let app = app_context(service)?;
+    let project = app.binding_gate(&repository).map_err(ApiError::internal)?;
+    let removal = project.try_write().map_err(|_| ApiError::conflict(
+        "Workspace bindings are changing; retry removal"
+    ))?;
+    let root = service_data_root(service).map_err(ApiError::internal)?;
+    let path = root.join("events.sqlite");
+    let reader = crate::store::Store::open_reader(&path).map_err(ApiError::internal)?;
+    let mut ids = reader.runs_for_repository(&repository).map_err(ApiError::internal)?;
     ids.sort();
-    if ids.is_empty() {
-        return Ok(ids);
-    }
-    let services = ids
-        .iter()
-        .map(|id| service_for_run(service, id, false))
-        .collect::<Result<Vec<_>, _>>()?;
-    // Keep every affected Run locked until the batch commits. Try-lock rather
-    // than waiting while holding another Run; never hold the registry here.
-    let mut runtimes = Vec::new();
-    for (id, target) in ids.iter().zip(&services) {
-        let runtime = target
-            .runtime
-            .try_lock()
-            .map_err(|error| match error {
-                std::sync::TryLockError::WouldBlock => ApiError::conflict("Workspace is busy; wait for its operations to finish"),
-                std::sync::TryLockError::Poisoned(error) => error.into(),
-            })?;
-        if target.driving.load(Ordering::SeqCst)
-            || target.planning.load(Ordering::SeqCst)
-            || runtime.active()
-            || runtime.state.phase == "planning"
-        {
-            return Err(ApiError::conflict("Cannot remove a workspace while one of its conversations is active"));
-        }
-        if runtime.state.run_id != *id
-            || !runtime
-                .state
-                .config
-                .as_ref()
-                .is_some_and(|config| same_repository_binding(&config.repository, &repository))
-        {
+    if ids.is_empty() { return Ok(ids); }
+
+    // Exclude both cold construction and rebinding to a target until the
+    // tombstones commit. A competing lookup must not make us wait in a batch.
+    let reservations = reserve_runs(service, &ids)?;
+    let guards = reservations.iter().map(|lock| lock.try_lock().map_err(|_| {
+        ApiError::conflict("Workspace is busy; wait for its operations to finish")
+    })).collect::<Result<Vec<_>, _>>()?;
+    let mut services = Vec::new();
+    let mut cleanups = Vec::with_capacity(ids.len());
+    let active = || ApiError::conflict("Cannot remove a workspace while one of its conversations is active");
+    let mut prepare = |id: &str, state: &Snapshot| -> ApiResult<()> {
+        if state.run_id != id || !state.config.as_ref().is_some_and(|config| {
+            same_repository_binding(&config.repository, &repository)
+        }) {
             return Err(ApiError::conflict("Workspace ownership changed; refresh before removing it"));
         }
+        let manifest = crate::cleanup::manifest(&root, &reader, state, true).map_err(ApiError::internal)?;
+        cleanups.push((id.to_owned(), manifest));
+        Ok(())
+    };
+    for id in &ids {
+        if let Some(target) = indexed(&root, id).map_err(ApiError::internal)? {
+            services.push((id, target));
+        } else {
+            let state = run_queries::load(&reader, id)?;
+            if Runtime::is_run_active(&state) && !interrupted_history(&state) {
+                return Err(active());
+            }
+            prepare(id, &state)?;
+        }
+    }
+    let writer = app.writer().map_err(ApiError::internal)?;
+    let mut runtimes = Vec::with_capacity(services.len());
+    for (id, target) in &services {
+        let runtime = target.runtime.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => ApiError::conflict("Workspace is busy; wait for its operations to finish"),
+            std::sync::TryLockError::Poisoned(error) => error.into(),
+        })?;
+        if target.driving.load(Ordering::SeqCst)
+            || target.planning.load(Ordering::SeqCst)
+            || Runtime::is_run_active(&runtime.state)
+        {
+            return Err(active());
+        }
+        prepare(id, &runtime.state)?;
         runtimes.push(runtime);
     }
-    runtimes[0].delete_runs_deferred(&ids)?;
+    writer.delete_runs_with_cleanup_deferred(&cleanups).map_err(ApiError::internal)?;
     for runtime in &mut runtimes {
-        runtime.forget_deleted_runs(&ids)?;
+        let id = runtime.state.run_id.clone();
+        runtime.forget_deleted_runs(&[id])?;
     }
-    drop(runtimes);
+    drop((runtimes, guards, removal, construction));
     for id in &ids {
         invalidate_service_cache(&root, Some(id));
     }
@@ -186,23 +209,9 @@ fn any_active_graph_or_planning_service(primary: &Arc<Service>) -> bool {
     if service_is_active_graph_or_planning(primary) {
         return true;
     }
-    let Some(registry) = RUN_SERVICES.get() else {
-        return false;
-    };
-    let Ok(registry) = registry.try_lock() else {
-        // Conservative when registry lock is contended (e.g. a new Run is
-        // being registered): defer background shadow GC to the next sweep.
-        return true;
-    };
-    let services: Vec<Arc<Service>> = registry
-        .values()
-        .flat_map(|runs| runs.values())
-        .filter_map(Weak::upgrade)
-        .collect();
-    drop(registry);
-    services
-        .into_iter()
-        .any(|service| service_is_active_graph_or_planning(&service))
+    // Conservatively defer GC on registry contention.
+    try_all_live_services().is_none_or(|services| services.into_iter()
+        .any(|(_, service)| service_is_active_graph_or_planning(&service)))
 }
 
 #[cfg(test)]
@@ -214,13 +223,11 @@ pub(super) fn retry_cleanup_tasks_with_gc(
     service: &Arc<Service>,
     run_periodic_orphan_gc: bool,
 ) -> Result<(), String> {
-    let (root, tasks) = {
-        let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
-        (runtime.root.clone(), runtime.store.pending_cleanups()?)
-    };
+    let root = service_data_root(service)?;
     // Deleted Run IDs cannot be reused; detached receipts can only remove their
     // unique retired paths. Neither needs to hold a live Run's mutex during I/O.
-    let store = crate::store::Store::open(&root.join("events.sqlite"))?;
+    let store = crate::store::Store::open_writer(&root.join("events.sqlite"))?;
+    let tasks = store.pending_cleanups()?;
     let mut cleaned_deleted = false;
     for task in tasks {
         if task.manifest.sequence.is_none() || store.run_was_deleted(&task.run_id)? {

@@ -556,6 +556,46 @@ test('ApiRequestError stringifies with standard Error prefix so UI error localiz
   assert.equal(String(err), 'Error: Catalog refresh unavailable');
 });
 
+test('verified snapshot deltas validate only appended events and reject malformed activity', () => {
+  let reads = 0;
+  const base = validateSnapshot({ ...emptySnapshot, runId: 'incremental', events: [
+    { sequence: 1, get type() { reads++; return 'started'; } }, { sequence: 2, type: 'finished' },
+  ] });
+  const patch = { baseVersion: 'a', version: 'b', set: { title: 'test' }, removed: [], afterSequence: 2, events: [] };
+  const next = applySnapshotDelta(base, 'a', 'b', patch);
+  assert.equal(next.events, base.events);
+  assert.equal(reads, 1);
+  const store = new RunSnapshotStore(base);
+  const append = applySnapshotDelta(base, 'a', 'b', { ...patch, events: [{ sequence: 3, type: 'finished', timestamp: 2 }] });
+  store.commit(append);
+  assert.equal(store.getView().events, append.events);
+  assert.equal(store.latest(base.runId)?.events, append.events);
+  const before = reads;
+  applySnapshotDelta(store.getView(), 'a', 'b', { ...patch, afterSequence: 3 });
+  assert.equal(reads, before, 'publication must not lose the validated prefix');
+  assert.throws(() => applySnapshotDelta(base, 'a', 'b', { ...patch, set: { activityFacts: {} } }));
+  assert.throws(() => applySnapshotDelta(base, 'a', 'b', { ...patch, events: [
+    { sequence: 3, type: 'started', timestamp: 1 }, { sequence: 3, type: 'finished', timestamp: 2 },
+  ] }));
+});
+
+test('snapshot deltas do not trust replacement graph or nodes sharing a verified history', () => {
+  const base = validateSnapshot({ ...emptySnapshot, runId: 'shared-history',
+    events: [{ sequence: 1, timestamp: 1, type: 'started' }] });
+  const delta = { baseVersion: 'a', version: 'b', set: { title: 'new' }, removed: [], afterSequence: 1, events: [] };
+  for (const replacement of [
+    { graph: { ...base.graph, nodes: [{}] } },
+    { graph: { ...base.graph, edges: [{ from: 'a' }] } },
+    { nodes: { task: { status: 'not-a-status' } } },
+    { nodes: { task: { status: ['running'] } } },
+  ]) {
+    const invalid = { ...base, ...replacement } as unknown as typeof base;
+    assert.throws(() => applySnapshotDelta(invalid, 'a', 'b', delta));
+    assert.throws(() => validateSnapshot(invalid));
+  }
+  assert.equal(applySnapshotDelta(base, 'a', 'b', delta).events, base.events);
+});
+
 test('metadata-only deltas reuse the immutable event history', () => {
   const base = { ...emptySnapshot, runId: 'metadata-only',
     events: [{ sequence: 1, timestamp: 1, type: 'started' }] };

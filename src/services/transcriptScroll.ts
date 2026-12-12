@@ -1,4 +1,4 @@
-import { CONVERSATION_BOTTOM_THRESHOLD } from "./conversationScroll";
+import { CONVERSATION_BOTTOM_THRESHOLD, distanceFromBottom } from "./conversationScroll";
 
 export const HISTORY_PREPEND_EVENT = "pi-n:history-prepend";
 export const FOLLOW_LATEST_EVENT = "pi-n:follow-latest";
@@ -9,8 +9,9 @@ export const TRANSCRIPT_SCROLL_ADJUSTED_EVENT = "pi-n:transcript-scroll-adjusted
  * the conversation scroller's bottom padding synchronously before paint. */
 export const COMPOSER_HEIGHT_SYNC_EVENT = "pi-n:composer-height-sync";
 
-export function transcriptScrollParent(element: HTMLElement | null): HTMLElement | null {
-  for (let parent = element?.parentElement; parent; parent = parent.parentElement) {
+export function transcriptScrollParent(element: HTMLElement | null, includeSelf = false): HTMLElement | null {
+  for (let parent = includeSelf ? element : element?.parentElement; parent; parent = parent.parentElement) {
+    if (includeSelf && (parent === document.body || parent === document.documentElement)) break;
     if (/^(auto|scroll|overlay)$/.test(getComputedStyle(parent).overflowY)) return parent;
   }
   return null;
@@ -31,11 +32,28 @@ export function markTranscriptPrepend(element: HTMLElement | null): void {
  * newly loaded history. A still-pinned view keeps following the bottom. */
 export function markTranscriptPrependIfReading(element: HTMLElement | null): void {
   const parent = transcriptScrollParent(element);
-  if (!parent || parent.dataset.transcriptScrollMode === "latest" ||
-      parent.dataset.transcriptFollowing === "true" ||
-      parent.dataset.transcriptPreparing === "true") return;
-  if (parent.scrollHeight - parent.scrollTop - parent.clientHeight <= CONVERSATION_BOTTOM_THRESHOLD) return;
+  if (!parent || isTranscriptPinned(parent)) return;
+  if (distanceFromBottom(parent) <= CONVERSATION_BOTTOM_THRESHOLD) return;
   markTranscriptPrepend(element);
+}
+
+export function isTranscriptPinned({ dataset }: HTMLElement): boolean {
+  return dataset.transcriptScrollMode === "latest" || dataset.transcriptFollowing === "true" ||
+    dataset.transcriptPreparing === "true";
+}
+
+/** clientLeft includes a mirrored stable gutter. Overlay scrollbars occupy no
+ * layout width, so do not treat a button at the right edge as a scrollbar. */
+export function isScrollbarPointer(scroller: HTMLElement, event: PointerEvent): boolean {
+  const width = scroller.offsetWidth - scroller.clientWidth - scroller.clientLeft;
+  const { right } = scroller.getBoundingClientRect();
+  return width > 0 ? event.clientX >= right - width : event.target === scroller && event.clientX >= right - 14;
+}
+
+export function scrollKeyDirection({ key, shiftKey }: KeyboardEvent): number {
+  if (key === " ") return shiftKey ? -1 : 1;
+  if (["ArrowUp", "PageUp", "Home"].includes(key)) return -1;
+  return ["ArrowDown", "PageDown", "End"].includes(key) ? 1 : 0;
 }
 
 /** Vertical scrolling chains to the conversation at a card's edge. Contain
@@ -56,11 +74,7 @@ export function isNestedScrollGesture(event: Event, scroller: HTMLElement | null
   if (!scroller || typeof getComputedStyle !== "function") return false;
   let direction = touchDeltaY ?? 0;
   if (event.type === "wheel") direction = (event as WheelEvent).deltaY;
-  else if (event.type === "keydown") {
-    const key = (event as KeyboardEvent).key;
-    direction = ["ArrowUp", "PageUp", "Home"].includes(key) || (key === " " && (event as KeyboardEvent).shiftKey) ? -1
-      : ["ArrowDown", "PageDown", "End", " "].includes(key) ? 1 : 0;
-  }
+  else if (event.type === "keydown") direction = scrollKeyDirection(event as KeyboardEvent);
   const pixelWheel = event.type === "wheel" && !(event as WheelEvent).deltaMode;
   let remaining = pixelWheel ? Math.abs(direction) : 0;
   let node = event.target as HTMLElement | null;
@@ -81,6 +95,54 @@ export function isNestedScrollGesture(event: Event, scroller: HTMLElement | null
     if (remaining <= 0) return true;
   }
   return false;
+}
+
+type GestureListener = (input: { event: WheelEvent | TouchEvent; deltaY: number; entered: boolean }) => void;
+
+function trackGestures(scroller: HTMLElement) {
+  const listeners = new Set<GestureListener>();
+  let lastY = 0;
+  let ownsTouch = false;
+  const emit = (event: WheelEvent | TouchEvent, deltaY: number, entered: boolean) => {
+    const input = { event, deltaY, entered };
+    // An anchor update can synchronously mount or unmount another transcript.
+    for (const listener of [...listeners]) if (listeners.has(listener)) listener(input);
+  };
+  const wheel = (event: WheelEvent) => {
+    if (!isNestedScrollGesture(event, scroller)) emit(event, event.deltaY, true);
+  };
+  const touch = (event: TouchEvent) => {
+    const point = event.touches[0];
+    if (!point) return;
+    const start = event.type === "touchstart";
+    const delta = start ? 0 : lastY - point.clientY;
+    lastY = point.clientY;
+    const entered = start || !ownsTouch;
+    ownsTouch = !isNestedScrollGesture(event, scroller, delta);
+    if (ownsTouch) emit(event, delta, entered);
+  };
+  scroller.addEventListener("wheel", wheel, { passive: true });
+  scroller.addEventListener("touchstart", touch, { passive: true });
+  scroller.addEventListener("touchmove", touch, { passive: true });
+  return { listeners, dispose() {
+    scroller.removeEventListener("wheel", wheel);
+    scroller.removeEventListener("touchstart", touch);
+    scroller.removeEventListener("touchmove", touch);
+  } };
+}
+
+// One direction/ownership decision per native gesture, even when a pane has
+// many mounted transcripts. Each consumer still owns its own anchor policy.
+const trackers = new WeakMap<HTMLElement, ReturnType<typeof trackGestures>>();
+export function observeScrollGestures(scroller: HTMLElement, listener: GestureListener) {
+  const tracker = trackers.get(scroller) ?? trackGestures(scroller);
+  trackers.set(scroller, tracker);
+  tracker.listeners.add(listener);
+  return () => {
+    if (!tracker.listeners.delete(listener) || tracker.listeners.size) return;
+    tracker.dispose();
+    trackers.delete(scroller);
+  };
 }
 
 /** Tell the conversation that streamed card content grew. The owner can pin a

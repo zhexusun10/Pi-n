@@ -11,7 +11,9 @@ import { useStableCallback } from "../../src/hooks/useStableCallback";
 import { useSnapshotPolling } from "../../src/hooks/useSnapshotPolling";
 import { RunSnapshotStore } from "../../src/services/runSnapshotStore";
 import { runtimeService } from "../../src/services/runtime";
-import { emptySnapshot, type ChatMessage, type Execution, type Snapshot, type TranscriptItem } from "../../src/types";
+import { defaultConfig, emptySnapshot, type ChatMessage, type Execution, type Snapshot, type TranscriptItem } from "../../src/types";
+import { useSelectedNodeState } from "../../src/components/views/workbench/useSelectedNodeState";
+import { indexExecutionEvents } from "../../src/services/executionIndex";
 import "../../src/styles.css";
 import "../../src/styles-planning.css";
 import "../../src/styles-workbench.css";
@@ -97,6 +99,20 @@ function ProjectionFixture() {
   });
   return <output data-projection>{snapshot.executions[0].outputBytes}:{selected}</output>;
 }
+function MessageProjectionFixture() {
+  const [state, setState] = useSnapshotState({ ...initial, events: [
+    { sequence: 1, timestamp: 1, type: "steered", node: "a", execution_id: "execution", instruction: "keep" },
+  ] });
+  const index = React.useMemo(() => indexExecutionEvents(state.events), [state.events]);
+  const [stable] = useState(() => ({ effectiveMessages: [], rolledBackSteerKeys: new Set<string>() }));
+  const { nodeTurns, execution } = useSelectedNodeState({ ...stable, state, index, selected: "a", selectedMergerId: "",
+    attemptId: "", pendingRequest: false, compactingAttempts: {}, config: defaultConfig, envOverrides: {} });
+  audit.message = nodeTurns[0]?.steerMessages?.[0];
+  audit.updateAttempt = (patch: Partial<Execution>) => setState(previous => ({
+    ...previous, executions: [{ ...previous.executions[0], ...patch }],
+  }));
+  return <output data-node-message>{execution?.id}:{execution?.outputBytes}</output>;
+}
 function LogFixture() {
   return <ExecutionTranscript runId="log-run" execution={{ id: "log-exec", status: "running", output: "", outputBytes: 100 } as Execution} />;
 }
@@ -129,6 +145,6 @@ function ReconnectFixture() {
   useSnapshotPolling(store, ids, "", "");
   return <output>Reconnect</output>;
 }
-const cases: Record<string, React.ComponentType> = { transcript: TranscriptFixture, frame: FrameFixture, projection: ProjectionFixture, log: LogFixture, polling: PollingRetryFixture, reconnect: ReconnectFixture };
+const cases: Record<string, React.ComponentType> = { transcript: TranscriptFixture, frame: FrameFixture, projection: ProjectionFixture, messages: MessageProjectionFixture, log: LogFixture, polling: PollingRetryFixture, reconnect: ReconnectFixture };
 const Component = cases[queries.get("case") || "transcript"];
 createRoot(document.getElementById("root")!).render(<React.StrictMode><Component /></React.StrictMode>);

@@ -403,6 +403,14 @@ pub(crate) fn manifest(
         for id in planning {
             targets.insert(Target::data("planning", &id));
         }
+        // Automatic discovery can materialize records before its first
+        // EnvironmentPolicyResolved transaction commits (or after a crash).
+        if state.plan_type.as_deref() != Some("serial")
+            && state.environment_policy.is_some()
+            && Uuid::parse_str(&state.run_id).is_ok()
+        {
+            targets.insert(Target::data("environments", &state.run_id));
+        }
         if safe_id(&state.run_id) {
             targets.insert(Target::data("planner-sessions", &state.run_id));
             targets.insert(Target::data("file-changes", &state.run_id));

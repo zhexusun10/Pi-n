@@ -38,7 +38,7 @@ mod source_write_gate;
 mod tool_output;
 
 pub(crate) use source_write_gate::{
-    wait_for_source_writers_with_budget, INITIAL_SOURCE_WRITE_WAIT, LOCKED_SOURCE_WRITE_WAIT,
+    wait_for_source_writers_with_budget, INITIAL_SOURCE_WRITE_WAIT,
 };
 
 #[cfg(not(feature = "fixture"))]

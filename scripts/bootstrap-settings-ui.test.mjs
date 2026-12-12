@@ -165,6 +165,48 @@ test("Harness navigation opens the persisted MCP Code Mode switch", async () => 
   } finally { await context.close(); }
 });
 
+test("Fast uses the standard extension actions and configures scope separately from Add", async () => {
+  const entry = { id: "pi-n:fast", name: "pi-n-fast", source: "pi-n:fast", bundled: true, enabled: false, fastScope: "session" };
+  const writes = [];
+  const { context, page } = await app(async (route, command, body) => {
+    if (command !== "pi_extensions" || body.operation === "mcp_catalog") return false;
+    if (body.operation === "set_enabled") {
+      writes.push([body.enabled, body.fastScope]);
+      entry.enabled = body.enabled;
+      entry.fastScope = body.fastScope ?? (entry.enabled ? entry.fastScope : "session");
+    }
+    await route.fulfill({ json: { result: { globalDirectory: "test", extensions: [entry] } } });
+    return true;
+  });
+  const row = page.locator(".extension-settings-row").filter({ hasText: entry.name });
+  const button = name => row.getByRole("button", { name, exact: true });
+  const configure = button("Configure Fast");
+  const dialog = page.getByRole("dialog", { name: "Fast settings" });
+  const session = dialog.getByRole("radio", { name: /^Per session/ });
+  try {
+    await openSettings(page);
+    await button("Add extension pi-n-fast").waitFor();
+    assert.equal(await row.getByRole("combobox").count(), 0);
+    await configure.click();
+    assert.ok(await session.isChecked());
+    await dialog.getByRole("radio", { name: /^Global/ }).check();
+    await until(() => writes.length === 1 && session.isEnabled());
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.ok(await configure.evaluate(el => el === document.activeElement));
+    await button("Add extension pi-n-fast").click();
+    await row.getByText("Scope · Global").waitFor();
+    await configure.click();
+    await session.check();
+    await dialog.getByRole("button", { name: "Close dialog" }).click();
+    await row.getByText("Scope · Per session").waitFor();
+    await button("Remove extension pi-n-fast").click();
+    await button("Add extension pi-n-fast").waitFor();
+    await until(() => writes.length === 4 && configure.isEnabled());
+    assert.deepEqual(writes, [[false, "global"], [true, undefined], [true, "session"], [false, undefined]]);
+  } finally { await context.close(); }
+});
+
 test("extension toggles preview independently and retry only the failed selection", async () => {
   const entries = ['A', 'B'].map(name => ({ id: name, name, source: 'fixture', path: name, enabled: false }));
   const result = () => ({ globalDirectory: 'test', extensions: entries });

@@ -1,0 +1,156 @@
+//! One application context per admitted data directory. Run projections share
+//! the lease and settings writer, but never share a SQLite connection.
+use super::{Config, RuntimeLock, Store};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, RwLock, Weak},
+};
+
+pub(crate) struct AppContext {
+    pub(super) root: PathBuf,
+    pub(crate) settings: SettingsStore,
+    bindings: Mutex<HashMap<String, Weak<RwLock<()>>>>,
+    _lease: Arc<RuntimeLock>,
+}
+
+impl AppContext {
+    pub(super) fn new(root: &Path, lease: Arc<RuntimeLock>) -> Self {
+        Self {
+            root: root.into(),
+            settings: SettingsStore {
+                root: root.into(),
+                writer: Mutex::new(()),
+            },
+            bindings: Default::default(),
+            _lease: lease,
+        }
+    }
+
+    /// A Run ID reservation cannot protect an ID which does not exist yet.
+    /// Bindings share a gate; only removing that project needs it exclusively.
+    /// Never wait for the gate with a Run mutex held.
+    pub(crate) fn binding_gate(&self, repository: &str) -> Result<Arc<RwLock<()>>, String> {
+        let key = crate::path_identity::path_key(Path::new(repository));
+        let mut bindings = self.bindings.lock().map_err(|e| e.to_string())?;
+        bindings.retain(|_, gate| gate.strong_count() > 0);
+        let slot = bindings.entry(key).or_default();
+        Ok(slot.upgrade().unwrap_or_else(|| {
+            let gate = Arc::new(RwLock::new(()));
+            *slot = Arc::downgrade(&gate);
+            gate
+        }))
+    }
+
+    pub(crate) fn writer(&self) -> Result<Store, String> {
+        Store::open_writer(&self.root.join("events.sqlite"))
+    }
+}
+
+pub(crate) struct SettingsStore {
+    root: PathBuf,
+    writer: Mutex<()>,
+}
+
+impl SettingsStore {
+    // Readers can observe either complete version. Only read-modify-write
+    // operations need the directory-wide gate, always after the Run mutex.
+    pub(crate) fn load(&self) -> Result<Option<Config>, String> {
+        let bytes = match fs::read(self.root.join("config.json")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn replace(&self, config: &Config) -> Result<(), String> {
+        let _writer = self.writer.lock().map_err(|e| e.to_string())?;
+        self.publish(config.clone())
+    }
+
+    /// A conversation owns its model choices, not the defaults for new Runs.
+    /// Do not replace unreadable settings with a stale model from history.
+    pub(crate) fn save_conversation(
+        &self,
+        config: &Config,
+        fallback: Option<&Config>,
+    ) -> Result<(), String> {
+        let _writer = self.writer.lock().map_err(|e| e.to_string())?;
+        let saved = self
+            .load()
+            .map_err(|e| format!("Cannot read settings: {e}"))?;
+        let mut defaults = config.clone();
+        if let Some(global) = saved.as_ref().or(fallback) {
+            defaults.model.clone_from(&global.model);
+            defaults.thinking_level.clone_from(&global.thinking_level);
+            defaults.role_models.clone_from(&global.role_models);
+        }
+        self.publish(defaults)
+    }
+
+    fn publish(&self, mut defaults: Config) -> Result<(), String> {
+        defaults.environment = None;
+        let bytes = serde_json::to_vec_pretty(&defaults).map_err(|e| e.to_string())?;
+        let write = || -> std::io::Result<()> {
+            let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
+            file.write_all(&bytes)?;
+            file.as_file().sync_all()?;
+            file.persist(self.root.join("config.json"))
+                .map_err(|e| e.error)?;
+            Ok(())
+        };
+        write().map_err(|error| format!("Cannot save settings: {error}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::Runtime;
+
+    #[test]
+    fn shared_settings_writer_preserves_global_model_across_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let primary = Runtime::open_lazy(root.path()).unwrap();
+        let child = primary.open_run("").unwrap();
+        let config = |model: &str| -> Config {
+            serde_json::from_value(serde_json::json!({"repository":"project","model":model}))
+                .unwrap()
+        };
+        let original = config("test/old");
+        primary.save_default_config(&original).unwrap();
+        let lock = primary.app.settings.writer.lock().unwrap();
+        assert!(child.app.settings.writer.try_lock().is_err());
+        let mut conversation = config("test/local");
+        conversation.max_parallel = 7;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                child
+                    .app
+                    .settings
+                    .save_conversation(&conversation, Some(&original))
+                    .unwrap()
+            });
+            primary.app.settings.publish(config("test/new")).unwrap();
+            drop(lock);
+        });
+        let saved = primary.app.settings.load().unwrap().unwrap();
+        assert_eq!(saved.model, "test/new");
+        assert_eq!(saved.max_parallel, 7);
+        fs::write(root.path().join("config.json"), "broken").unwrap();
+        assert!(primary
+            .app
+            .settings
+            .save_conversation(&saved, None)
+            .is_err());
+        assert_eq!(
+            fs::read(root.path().join("config.json")).unwrap(),
+            b"broken"
+        );
+    }
+}

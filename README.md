@@ -20,7 +20,7 @@
   <a href="#ambient-hook-experimental">Ambient Hook</a> ·
   <a href="#why-pin">Why Pi<sup>n</sup></a> ·
   <a href="#the-workbench">Workbench</a> ·
-  <a href="#four-bundled-plugins">Bundled Plugins</a> ·
+  <a href="#bundled-plugins">Bundled Plugins</a> ·
   <a href="#compile-mode-deterministic-multi-agent-execution">Compile Mode</a> ·
   <a href="docs/user-guide.md">User Guide</a> ·
   <a href="README.zh-CN.md">简体中文</a>
@@ -134,13 +134,13 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 
 ---
 
-## Four Bundled Plugins
+## Bundled Plugins
 
-Each bundled extension fixes one concrete gap in bare Pi—without adding few-shots or prompt bias—pre-enabled by default and managed visually under **Settings → Global Pi extensions**:
+Manage extensions in **Settings → Global Pi extensions**. Four plugins start enabled. `pi-n-fast` is optional and starts off.
 
 <p align="center">
-  <img src="assets/readme-plugins.png" width="100%" alt="Pi^n Settings showing Global Pi extensions with all four bundled plugins enabled by default (pi-trim locked, pi-continuity, pi-simple-timeout, and pi-better-web-search) and an opt-in external extension discovered from ~/.pi/agent under Available extensions">
-  <br><sub>All four bundled plugins are active out of the box. External extensions discovered in <code>~/.pi/agent</code> appear as safe opt-in items under <strong>Available extensions</strong>.</sub>
+  <img src="assets/readme-plugins.png" width="100%" alt="Pi^n Settings showing Global Pi extensions with four default plugins enabled (pi-trim locked, pi-continuity, pi-simple-timeout, and pi-better-web-search) and an opt-in external extension discovered from ~/.pi/agent under Available extensions">
+  <br><sub>Four plugins are active out of the box. External extensions discovered in <code>~/.pi/agent</code> appear as safe opt-in items under <strong>Available extensions</strong>.</sub>
 </p>
 
 | Plugin | Default | Gap in bare Pi | How Pi<sup>n</sup> solves it |
@@ -149,6 +149,7 @@ Each bundled extension fixes one concrete gap in bare Pi—without adding few-sh
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | On | Output-limit truncations, dropped streams, and transient errors fail turns with no clean recovery | Resumes output-cap truncations, dropped streams, retry cooldowns, quota polling, empty replies, and dangling tool tails cleanly via Pi's public session boundaries—zero synthetic `"Continue"` prompts. |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | On | Models that omit timeouts can hang test suites or shell commands indefinitely | Enforces a sensible **180s** default timeout (live-adjustable via `/timeout`) on Pi's `bash` tool so stalled commands never wedge a run. |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | On | Ships with no `web_search` tool for live docs, RFCs, or API lookups | Unified `web_search` + URL fetching across **Parallel, Octen, Keenable, Exa, Perplexity, and DeepSeek**. Parallel and Octen use dedicated schemas without cross-provider fallback; other routes fall back automatically. Open **Settings → Extensions → Web Search → Configure** to manage keys, choose one preferred provider for search and fetch, or enable the free public endpoint in the Keenable row. |
+| **`pi-n-fast`** | Off | Change speed for a conversation | Choose **Per session** to use `/fast` and `/ultra`, or **Global** to start in Fast. In Compile, the main input controls the Planner and all nodes except the Merger. Availability and pricing depend on the provider. |
 
 > **100% Pi ecosystem compatible:** Auto-discovers `~/.pi/agent` extensions (opt-in in Settings), supports Pi's built-in **MCP** client (`mcp.json` / `.pi/mcp.json`, managed via `/mcp`), loads workspace and global **Skills** (`/skill:...`), and stays synced with `~/.pi/agent/models.json`.
 
@@ -170,7 +171,7 @@ Most multi-agent frameworks trap execution inside a fragile chat loop where a "S
 ```text
 Coding goal
   │
-  ├── Direct (default) ──→ Single Pi Agent (+ 4 bundled plugins) ──→ Your project
+  ├── Direct (default) ──→ Single Pi Agent (+ default plugins) ──→ Your project
   │
   └── Compile (or Auto)
           │
@@ -203,7 +204,7 @@ Coding goal
 | | Direct (Default) | Compile |
 | --- | --- | --- |
 | **Best for** | Everyday coding, bug fixes, tightly coupled changes | Parallel workstreams (DB + API + UI + workers + E2E tests) |
-| **Agents** | Single upgraded Pi agent (+ 4 bundled plugins) | Multi-node execution graph (DAG + optional bounded feedback) |
+| **Agents** | Single upgraded Pi agent (+ default plugins) | Multi-node execution graph (DAG + optional bounded feedback) |
 | **Planning & approval** | Starts immediately | Compiled graph; Auto Approve & Post-task review on by default |
 | **Workspace** | Direct in your project | Adaptive: shared source for ≤3 nodes; isolated workspaces for >3 |
 | **Scheduling** | Sequential | Dependency-aware, bounded parallelism (2–40 workers) in Rust |
@@ -222,7 +223,7 @@ Download the latest installer from **[GitHub Releases](https://github.com/zhexus
 - **macOS (Intel):** `Pi-n_<version>_x64.dmg`
 - **Windows (x64):** `Pi-n_<version>_x64-setup.exe` *(per-user NSIS installer)*
 
-No separate Node.js, npm, Rust, or Git installation required—the bundle ships with the Rust backend, pinned Pi runtime, all four plugins, private Node.js `22.19.0`, and automatic SHA-256-verified portable Git bootstrap if host Git is missing.
+No separate Node.js, npm, Rust, or Git installation required—the bundle ships with the Rust backend, pinned Pi runtime, bundled plugins, private Node.js `22.19.0`, and automatic SHA-256-verified portable Git bootstrap if host Git is missing.
 
 <details>
 <summary>Data directory, automatic migration &amp; signed in-app updates</summary>
@@ -254,7 +255,7 @@ npm run dev
 ### Your First 60 Seconds
 
 1. **Bind & sign in** — Open **Settings** to pick a project folder, sign in to your model provider (OAuth browser/device flow, API key, or `npm run pi`), and choose your default `provider/model`.
-2. **Code in Direct mode** — All four plugins are live from prompt one. Flip between detailed and minimalist views anytime, open **File changes** for inline diffs, or pop open the docked terminal.
+2. **Code in Direct mode** — The four default plugins are live from prompt one. Flip between detailed and minimalist views anytime, open **File changes** for inline diffs, or pop open the docked terminal.
 3. **Scale to Compile mode** — Switch the composer to **Compile** for multi-stream work, steer any active agent with **`Option+S` / `Alt+S`**, and review published commits right in your repo.
 
 <details>

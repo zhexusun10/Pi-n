@@ -2,17 +2,10 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, 
 import { flushSync } from "react-dom";
 import { estimateTranscriptRowHeight, retainedRowAnchor, rowAt, rowOffsets, visibleRows } from "../services/transcriptLayout";
 import { shareJson } from "../services/structuralSharing";
-import { FOLLOW_LATEST_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture } from "../services/transcriptScroll";
+import { FOLLOW_LATEST_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture, isScrollbarPointer, observeScrollGestures, scrollKeyDirection, transcriptScrollParent } from "../services/transcriptScroll";
 import { observeElementResize } from "../services/sharedResizeObserver";
 import { hasActiveCardsTransitionAnchor, isAboveActiveCardsTransitionTrigger, syncCardsTransitionAnchorScroll } from "./ActivitySummaryRow";
-import { CONVERSATION_BOTTOM_THRESHOLD, type TranscriptRestoreAnchor } from "../services/conversationScroll";
-
-export function scrollParent(element: HTMLElement | null): HTMLElement | null {
-  for (let parent = element?.parentElement; parent; parent = parent.parentElement) {
-    if (/^(auto|scroll|overlay)$/.test(getComputedStyle(parent).overflowY)) return parent;
-  }
-  return null;
-}
+import { CONVERSATION_BOTTOM_THRESHOLD, distanceFromBottom, gestureAnchorTop, type TranscriptRestoreAnchor } from "../services/conversationScroll";
 
 const MeasuredListRow = memo(function MeasuredListRow({ id, measureElement, rowElements, children }: {
   id: string; measureElement: (id: string, element: HTMLElement, entry?: ResizeObserverEntry) => void;
@@ -402,7 +395,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
   }, [updateViewport]);
   useLayoutEffect(() => {
     mounted.current = true;
-    parentRef.current = scrollParent(ref.current);
+    parentRef.current = transcriptScrollParent(ref.current);
     const parent = parentRef.current;
     updateViewport();
     const cancelRestore = () => {
@@ -460,8 +453,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
         return rect.bottom > bounds.top && rect.top < bounds.bottom;
       });
     };
-    const onUserScrollGesture = (e: Event, touchDeltaY?: number) => {
-      if (parent && isNestedScrollGesture(e, parent, touchDeltaY)) return;
+    const onUserScrollGesture = (e: WheelEvent | TouchEvent) => {
       cancelRestore();
       const target = e.target instanceof Element ? e.target : null;
       let row = target?.closest<HTMLElement>("[data-transcript-id]");
@@ -494,32 +486,16 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       }
       releaseAnchor();
     };
-    let lastTouchY = 0, touchOwnsOuter = false;
-    const onTouchStart = (event: TouchEvent) => {
-      if (event.touches[0]) lastTouchY = event.touches[0].clientY;
-      touchOwnsOuter = !!parent && !isNestedScrollGesture(event, parent);
-      onUserScrollGesture(event);
-    };
-    const onTouchMove = (event: TouchEvent) => {
-      if (!event.touches[0] || !parent) return;
-      const delta = lastTouchY - event.touches[0].clientY;
-      lastTouchY = event.touches[0].clientY;
-      if (isNestedScrollGesture(event, parent, delta)) { touchOwnsOuter = false; return; }
-      // A gesture that began in a card can reach the conversation later. Take
-      // its anchor at that transition, not on every frame of a touch drag.
-      if (!touchOwnsOuter || !gestureRowAnchor.current) onUserScrollGesture(event, delta);
-      touchOwnsOuter = true;
-    };
+    // Anchor once when a touch crosses from a card to the outer viewport.
+    const releaseGestures = parent && observeScrollGestures(parent, ({ event, entered }) => {
+      if (entered || !gestureRowAnchor.current) onUserScrollGesture(event);
+    });
     let scrollbarPointer: number | null = null;
     const onPointerDown = (event: PointerEvent) => {
       if (!parent || isNestedScrollGesture(event, parent)) return;
       cancelRestore();
       releaseAnchor();
-      const width = parent.offsetWidth - parent.clientWidth - parent.clientLeft;
-      const bounds = parent.getBoundingClientRect();
-      const onScrollbar = width > 0 ? event.clientX >= bounds.right - width :
-        event.target === parent && event.clientX >= bounds.right - 14;
-      if (onScrollbar) {
+      if (isScrollbarPointer(parent, event)) {
         scrollbarPointer = event.pointerId;
         captureGestureAnchor(visibleRowsInConversation().at(-1));
       } else {
@@ -534,8 +510,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
     const onKeyDown = (event: KeyboardEvent) => {
       if (parent && isNestedScrollGesture(event, parent)) return;
       const target = event.target instanceof Element ? event.target : null;
-      const scrollKey = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key) ||
-        (event.key === " " && !target?.closest("button, [role=button]"));
+      const scrollKey = scrollKeyDirection(event) !== 0 && !(event.key === " " && target?.closest("button, [role=button]"));
       if (!scrollKey || target?.closest("input, textarea, [contenteditable=true]")) {
         clearGestureAnchor();
         return;
@@ -572,8 +547,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
             pendingGestureMeasurementRef.current = false;
             pendingResizeDeltasRef.current.clear();
             if (row && row.isConnected) {
-              const expectedTop = gesture.visualTop - (parent.scrollTop - gesture.scrollTop);
-              const delta = row.getBoundingClientRect().top - expectedTop;
+              const delta = row.getBoundingClientRect().top - gestureAnchorTop(gesture, parent.scrollTop);
               if (Math.abs(delta) > 1) {
                 parent.scrollTop += Math.round(delta);
                 if (ref.current) {
@@ -591,7 +565,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
           gestureRowAnchor.current = null;
           pendingGestureMeasurementRef.current = false;
         } else {
-          const expectedTop = gesture.visualTop - (parent.scrollTop - gesture.scrollTop);
+          const expectedTop = gestureAnchorTop(gesture, parent.scrollTop);
           const actualTop = row.getBoundingClientRect().top;
           // The snapshot is taken before a wheel/touch gesture moves scrollTop,
           // and the browser can apply that movement over several scroll events.
@@ -710,9 +684,6 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       parent.addEventListener(TRANSCRIPT_CONTENT_GROWTH_EVENT, onContentGrowth);
       parent.addEventListener(TRANSCRIPT_SCROLL_ADJUSTED_EVENT, onExternalScrollAdjusted);
       parent.addEventListener("scroll", schedule, { passive: true });
-      parent.addEventListener("wheel", onUserScrollGesture, { passive: true });
-      parent.addEventListener("touchstart", onTouchStart, { passive: true });
-      parent.addEventListener("touchmove", onTouchMove, { passive: true });
       parent.addEventListener("pointerdown", onPointerDown, { passive: true });
       parent.addEventListener("keydown", onKeyDown);
       window.addEventListener("pointerup", onPointerUp);
@@ -725,9 +696,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       parent?.removeEventListener(TRANSCRIPT_CONTENT_GROWTH_EVENT, onContentGrowth);
       parent?.removeEventListener(TRANSCRIPT_SCROLL_ADJUSTED_EVENT, onExternalScrollAdjusted);
       parent?.removeEventListener("scroll", schedule);
-      parent?.removeEventListener("wheel", onUserScrollGesture);
-      parent?.removeEventListener("touchstart", onTouchStart);
-      parent?.removeEventListener("touchmove", onTouchMove);
+      releaseGestures?.();
       parent?.removeEventListener("pointerdown", onPointerDown);
       parent?.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerup", onPointerUp);
@@ -1146,8 +1115,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
               // The snapshot is taken before the gesture moves scrollTop. Compare
               // actual geometry rather than cached heights so a measurement already
               // pending at that moment is not compensated twice.
-              const expectedTop = gesture.visualTop - (parent.scrollTop - gesture.scrollTop);
-              const delta = row.getBoundingClientRect().top - expectedTop;
+              const delta = row.getBoundingClientRect().top - gestureAnchorTop(gesture, parent.scrollTop);
               if (Math.abs(delta) > 1) {
                 parent.scrollTop += Math.round(delta);
                 syncLiveTop(parent);
@@ -1179,8 +1147,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
               // newly mounted rows whose heights were already compensated by
               // `rangePrependAnchor` on Commit #1, double-shifting scrollTop.
               const delta = consumePendingResizeDelta(strictlyAbove ? Infinity : index);
-              const distFromBottom = parent.scrollHeight - parent.scrollTop - parent.clientHeight;
-              if (Math.abs(delta) > 0.5 && distFromBottom > CONVERSATION_BOTTOM_THRESHOLD) {
+              if (Math.abs(delta) > 0.5 && distanceFromBottom(parent) > CONVERSATION_BOTTOM_THRESHOLD) {
                 parent.scrollTop += Math.round(delta);
                 syncLiveTop(parent);
                 dispatchScrollAdjusted(parent);

@@ -658,7 +658,7 @@ for (const layout of ["virtualized", "long"]) {
         element.scrollTop = 400;
       });
       await moveUp();
-      const button = page.getByRole("button", { name: "Latest", exact: true });
+      const button = page.getByRole("button", { name: "Jump to latest message", exact: true });
       await button.waitFor({ state: "visible" });
       await page.evaluate(() => {
         window.audit.latestSamples = [];

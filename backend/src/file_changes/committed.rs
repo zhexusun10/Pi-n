@@ -5,8 +5,14 @@ use crate::{committed::CommittedEvent, model::EventKind};
 pub(crate) fn on_committed(event: CommittedEvent<'_>, baselines: Option<&mut DeferredBaselines>) {
     let (state, event, data_root) = match event {
         CommittedEvent::Deleted(run) => return invalidate_run(run),
-        CommittedEvent::Batch { run, root, events } => {
-            // Persist once after terminal settlement, before browser notifications.
+        CommittedEvent::Batch {
+            run,
+            root,
+            events,
+            deferred,
+        } => {
+            // Publish cache evidence immediately. The online worker flushes
+            // the derived sidecar after releasing the projection mutex.
             if events.iter().any(|event| {
                 matches!(
                     event.kind,
@@ -20,7 +26,9 @@ pub(crate) fn on_committed(event: CommittedEvent<'_>, baselines: Option<&mut Def
                         | EventKind::PublicationCompleted { .. }
                 )
             }) {
-                if let Err(error) = persist_run(root, run) {
+                if let Some(deferred) = deferred {
+                    deferred.request(root, run);
+                } else if let Err(error) = persist_run(root, run) {
                     eprintln!("[Pi^n] Cannot persist file-change summary: {error}");
                 }
             }

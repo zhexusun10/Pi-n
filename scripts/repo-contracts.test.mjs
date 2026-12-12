@@ -28,6 +28,27 @@ function rel(filePath) {
   return relative(root, filePath).replaceAll('\\', '/');
 }
 
+test('architecture boundaries keep domain code independent of HTTP, React views and shell source paths', () => {
+  const violations = [];
+  for (const file of walkFiles(join(root, 'backend/src'), { extensions: ['.rs'] })) {
+    const name = rel(file).slice('backend/src/'.length);
+    if (!/^(?:(?:runtime|store|engine|model)(?:\.rs|\/)|(?:api_contract|attachment_inputs|session_branch|hook_resources)\.rs$)/.test(name)) continue;
+    if (/\b(?:crate|super)::server\b/.test(readFileSync(file, 'utf8'))) violations.push(rel(file));
+  }
+  for (const file of walkFiles(join(root, 'src/services'), { extensions: ['.ts', '.tsx'] })) {
+    const source = readFileSync(file, 'utf8');
+    for (const [, specifier] of source.matchAll(/(?:from\s+|import\s*\(\s*|import\s+)['"](\.[^'"]+)['"]/g)) {
+      if (/^src\/(?:app|components|features|hooks)\//.test(rel(resolve(dirname(file), specifier)))) {
+        violations.push(`${rel(file)} -> ${specifier}`);
+      }
+    }
+  }
+  for (const file of walkFiles(join(root, 'src-tauri/src'), { extensions: ['.rs'] })) {
+    if (/\bpath\s*=\s*"[^"]*backend\/src\//.test(readFileSync(file, 'utf8'))) violations.push(rel(file));
+  }
+  assert.deepEqual(violations, [], 'See docs/architecture/runtime.md before introducing a reverse dependency');
+});
+
 test('upstream Pi SDK/CLI imports stay isolated inside the engine Pi compatibility bindings', () => {
   const piImportPattern = /(?:from\s+['"]|import\s*\(\s*['"]|require\s*\(\s*['"])([^'"]*(?:\/pi\/|@earendil-works\/)[^'"]*)['"]/g;
   const violations = [];

@@ -183,6 +183,16 @@ impl Lifecycle {
                 && runtime.state.phase == "running"
                 && !runtime.state.stop_requested
                 && !runtime.state.paused;
+            if !schedule {
+                // Seal before the next Planner can replace the provisional
+                // evidence. A draft awaiting approval is not terminal.
+                let next = if stop.is_some() {
+                    RunLifecycle::PlannerStopped
+                } else {
+                    RunLifecycle::Settle
+                };
+                next.finalize(&service, runtime, &self.owner);
+            }
             (stop, schedule)
         };
         // A settings save during post-commit cleanup deferred to the Planner.
@@ -200,9 +210,9 @@ impl Lifecycle {
             }
         }
         if schedule {
-            drive(service);
-        } else {
-            ambient_hooks::internal::settled(&service, &self.owner, stop.is_some());
+            if let Ok(runtime) = service.runtime.lock() {
+                RunLifecycle::Schedule.finalize(&service, runtime, &self.owner);
+            }
         }
         result
     }

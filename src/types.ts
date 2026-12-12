@@ -220,16 +220,9 @@ export interface GitBranchStatus {
   defaultBranch: string | null;
 }
 
-export interface ConversationSummary {
-  updatedAt?: number;
-  lastSequence?: number;
-  runId: string;
-  repository: string;
-  title: string;
-  planType?: string | null;
-  phase?: string;
-  hasActiveExecutions?: boolean;
-}
+// Older sidecars and saved hints may omit the newer status/index fields.
+type WireSummary = import("./services/apiContract.generated").ConversationSummary;
+export type ConversationSummary = Pick<WireSummary, "runId" | "repository" | "title"> & Partial<WireSummary>;
 
 export interface HostPreflight {
   gitAvailable: boolean;
@@ -369,18 +362,33 @@ export interface ChatMessage {
   animateAppear?: boolean;
 }
 
-export interface PlanStreamEvent {
-  type: "run_started" | "route_decision" | "graph_preview" | "planner" | "complete" | "error";
-  runId?: string;
-  raw?: string;
-  event?: any;
-  graph?: Graph;
-  planType?: "serial" | "graph";
-  snapshot?: Snapshot;
-  error?: string;
-  planningId?: string;
-  summary?: PlanningSummary;
-}
+type PlannerToolCall = { id?: string; name?: string; arguments?: Record<string, unknown>; argsTruncated?: boolean };
+type PlannerAssistantUpdate =
+  | import("./services/thinkingTranscript").ThinkingUpdate
+  | { type: "text_delta"; delta?: string }
+  | (PlannerToolCall & { type: "toolcall_start" | "toolcall_end"; toolName?: string; contentIndex: number;
+      toolCall?: PlannerToolCall; partial?: { content?: PlannerToolCall[] } });
+
+/** The subset of Pi's open-ended event stream consumed by the live Planner. */
+export type PlannerAgentEvent =
+  | { type: "extension_error"; extensionPath?: unknown; event?: unknown; error?: unknown }
+  | { type: "agent_end" | "agent_settled" }
+  | { type: "message_start" | "message_end"; message?: { role: string; content?: unknown; [key: string]: unknown } }
+  | { type: "message_update"; assistantMessageEvent?: PlannerAssistantUpdate }
+  | { type: "tool_execution_start" | "tool_execution_end"; toolCallId?: string; toolName: string;
+      args?: Record<string, unknown>; argsTruncated?: boolean; durationMs?: number; isError?: boolean;
+      result?: { content?: { type: string; text?: string }[]; isError?: boolean;
+        details?: { exitCode?: number; truncation?: { truncated?: boolean }; [key: string]: unknown } } }
+  | { type: "compaction_start" | "compaction_end" | "compaction"; [key: string]: unknown }
+  | { type: "entry_appended"; entry?: { type: string; [key: string]: unknown } };
+
+export type PlanStreamEvent =
+  | { type: "run_started"; runId: string }
+  | { type: "route_decision"; planType: PlanMode }
+  | { type: "graph_preview"; graph: Graph }
+  | { type: "planner"; raw?: string; event?: PlannerAgentEvent }
+  | { type: "complete"; snapshot: Snapshot }
+  | { type: "error"; error?: string; planningId?: string; summary?: PlanningSummary };
 
 export interface CompactionItemInfo {
   reason?: "manual" | "threshold" | "overflow";

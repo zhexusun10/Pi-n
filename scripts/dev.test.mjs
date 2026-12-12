@@ -266,16 +266,19 @@ function cargoFixture(t) {
   }
   mkdirSync(join(root, 'backend/src'), { recursive: true });
   mkdirSync(join(root, 'backend/resources'));
-  writeFileSync(join(root, 'backend/Cargo.toml'), '[package]\nname = "pi-n"\nversion = "0.0.0"\nedition = "2021"\n[profile.dev]\ndebug = 0\n');
+  mkdirSync(join(root, 'crates/host/src'), { recursive: true });
+  writeFileSync(join(root, 'crates/host/Cargo.toml'), '[package]\nname = "pi-n-host"\nversion = "0.0.0"\nedition = "2021"\n');
+  writeFileSync(join(root, 'crates/host/src/lib.rs'), 'pub const NAME: &str = "default";');
+  writeFileSync(join(root, 'backend/Cargo.toml'), '[package]\nname = "pi-n"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\npi-n-host = { path = "../crates/host" }\n[profile.dev]\ndebug = 0\n');
   copyFileSync(new URL('../backend/build.rs', import.meta.url), join(root, 'backend/build.rs'));
   writeFileSync(join(root, 'backend/src/main.rs'), `
 fn main() {
-    println!("{} {}", env!("PI_N_BUILD_COMMIT"), option_env!("DEV_TEST_CONFIG").unwrap_or("default"));
+    println!("{} {}", env!("PI_N_BUILD_COMMIT"), option_env!("DEV_TEST_CONFIG").unwrap_or(pi_n_host::NAME));
 }`);
   writeFileSync(join(root, 'backend/resources/keep'), '');
   run(root, 'cargo', 'generate-lockfile', '--offline', '--manifest-path', 'backend/Cargo.toml');
   run(root, 'git', 'init', '-b', 'main');
-  run(root, 'git', 'add', 'backend');
+  run(root, 'git', 'add', 'backend', 'crates/host');
   const commit = cwd => run(cwd, 'git', 'commit', '--allow-empty', '-qm', 'test commit');
   commit(root);
   async function launch(cwd, buildExpected, overrides = {}) {
@@ -290,6 +293,22 @@ fn main() {
   }
   return { dir, root, env, run, commit, launch, head: cwd => run(cwd, 'git', 'rev-parse', 'HEAD') };
 }
+
+test('dev rebuilds for host source and manifest changes but ignores host build output', async t => {
+  const { root, launch, head } = cargoFixture(t);
+  const host = join(root, 'crates/host');
+  assert.equal((await launch(root, true)).output, `${head(root)} default`);
+  await launch(root, false);
+  writeFileSync(join(host, 'src/lib.rs'), 'pub const NAME: &str = "updated-host";');
+  assert.equal((await launch(root, true)).output, `${head(root)} updated-host`);
+  await launch(root, false);
+  const manifest = join(host, 'Cargo.toml');
+  writeFileSync(manifest, `${readFileSync(manifest, 'utf8')}\n# Recheck path dependency\n`);
+  await launch(root, true);
+  mkdirSync(join(host, 'target'));
+  writeFileSync(join(host, 'target/output'), 'not a source file');
+  await launch(root, false);
+});
 
 test('dev refreshes the embedded commit on ordinary and packed worktree branch advances', async t => {
   const { dir, root, run, commit, launch, head } = cargoFixture(t);

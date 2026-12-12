@@ -3,7 +3,7 @@ import { ArrowDown, ArrowLeft, Clock } from "lucide-react";
 import { motion } from "motion/react";
 import { t } from "../../../i18n";
 import type {
-  ChatMessage, Config, Execution, ImageAttachment, PlanRouteType, RuntimeActivity, Snapshot,
+  ChatMessage, Config, Execution, ImageAttachment, PlanRouteType, RuntimeActivity, SessionContext, Snapshot, TokenUsage,
 } from "../../../types";
 import type { ConfirmModalState } from "../../modals/ConfirmModal";
 import { PromptBox, type PromptBoxSubmitOptions } from "../../ui/chatgpt-prompt-input";
@@ -14,8 +14,7 @@ import { ExecutionTimeTookText, formatSessionStartTime } from "../../ExecutionTi
 import { SessionTokenUsage } from "../../SessionTokenUsage";
 import type { CardsTransitionPhase } from "../../ActivitySummaryRow";
 import type { ComposerDrafts, RecalledMessage } from "../../../services/composerDrafts";
-import type { ConversationExecution } from "../../../services/conversationBranch";
-import { inlineSteerKey, nodeInstructionText, type InlineSteerAttachment, type LiveSteerMarker } from "../../../lib/pendingSteers";
+import type { SteersForExecution } from "../../../features/workbench/selectors/transcriptSteers";
 import { ExecutionRecordHeader } from "./ExecutionRecord";
 import { WorkspaceDetailsPanel } from "./WorkspaceDetailsPanel";
 import { nodeCompletionStatusText } from "./workbenchLabels";
@@ -47,9 +46,9 @@ export interface NodeConversationViewProps {
   attempts: Execution[];
   execution: Execution | undefined;
   executionSession: { startedAt?: number; priorDurationSeconds?: number };
-  executionUsage: any;
-  executionContext: any;
-  snapshotModelInfo: any;
+  executionUsage: TokenUsage | undefined;
+  executionContext: SessionContext | undefined;
+  snapshotModelInfo: { model: string; thinkingLevel: string } | null;
   showExecutionTokenUsage: boolean;
   retryModelInfo: { model: string; thinkingLevel: string } | null;
   nodeTurns: NodeTurn[];
@@ -96,9 +95,7 @@ export interface NodeConversationViewProps {
   setSelected: (node: string) => void;
   setSelectedMergerId: (id: string) => void;
   locked: boolean;
-  executionSteers: (execution: ConversationExecution, messages: ChatMessage[]) => ChatMessage[];
-  liveSteers: LiveSteerMarker[];
-  fallbackSteersFor: (exec: ConversationExecution, steers: ChatMessage[], markers: LiveSteerMarker[], expanded: boolean) => Array<{ steer: ChatMessage; position: "before" | "after" | null }>;
+  steersForExecution: SteersForExecution;
   renderSteerBubble: (steer: ChatMessage) => React.ReactNode;
   handleExpandableContentChange: (expanded?: boolean, card?: HTMLElement) => void;
   handleExecutionOutputReady: (execId: string) => void;
@@ -203,9 +200,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
   setSelected,
   setSelectedMergerId,
   locked,
-  executionSteers,
-  liveSteers,
-  fallbackSteersFor,
+  steersForExecution,
   renderSteerBubble,
   handleExpandableContentChange,
   handleExecutionOutputReady,
@@ -325,26 +320,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
               )}
               {turn.executions.map((exec) => {
                 const isExpanded = !showExecutionRecords || isAttemptExpanded(exec, latestId);
-                const ownedSteers = executionSteers(exec, turn.steerMessages ?? []);
-                const executionLiveSteers = liveSteers.filter(item => item.executionId === exec.id &&
-                  ownedSteers.some(steer => inlineSteerKey(steer) === item.key));
-                const inlineSteerTexts = ownedSteers
-                  .map(steer => nodeInstructionText(steer.text))
-                  .filter(Boolean);
-                const inlineSteerRequestIds = ownedSteers
-                  .map(steer => steer.steerRequestId)
-                  .filter((id): id is string => !!id);
-                const inlineSteerAttachments: InlineSteerAttachment[] = ownedSteers
-                  .filter(steer => steer.steerRequestId || steer.images?.length || steer.files?.length)
-                  .map(steer => ({
-                    requestId: steer.steerRequestId,
-                    text: nodeInstructionText(steer.text),
-                    inlineSteerOrdinal: steer.inlineSteerOrdinal ?? 0,
-                    images: steer.images,
-                    files: steer.files,
-                  }))
-                  .filter(steer => Boolean(steer.requestId || steer.text));
-                const fallbackSteers = fallbackSteersFor(exec, ownedSteers, executionLiveSteers, isExpanded);
+                const { transcript, fallbackSteers } = steersForExecution(exec, isExpanded);
                 return (
                   <React.Fragment key={exec.id}>
                     <div
@@ -373,10 +349,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
                             onInitialOutputReady={handleExecutionOutputReady}
                             onLoadingChange={handleExecutionLoadingChange}
                             onCompactingChange={handleAttemptCompacting}
-                            inlineUserTurnTexts={inlineSteerTexts}
-                            inlineUserTurnRequestIds={inlineSteerRequestIds}
-                            liveSteers={executionLiveSteers}
-                            inlineSteerAttachments={inlineSteerAttachments}
+                            {...transcript}
                             cardsCollapsed={effectiveCardsCollapsed}
                             cardsTransition={cardsTransition}
                             onEditUser={canEditInlineSteer && !exec.historyReadOnly ? handleEditInlineSteer : undefined}

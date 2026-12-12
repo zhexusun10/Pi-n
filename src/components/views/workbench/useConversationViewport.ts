@@ -1,7 +1,7 @@
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import type { Snapshot, PlanRouteType, Execution, ChatMessage } from "../../../types";
-import { captureViewScrollState, resolveViewScroll, CONVERSATION_BOTTOM_THRESHOLD, type ViewScrollState } from "../../../services/conversationScroll";
+import { captureViewScrollState, resolveViewScroll, CONVERSATION_BOTTOM_THRESHOLD, distanceFromBottom as remainingScroll, type ViewScrollState } from "../../../services/conversationScroll";
 import {
   beginCardsTransitionAnchor, cancelCardsTransitionAnchor, finishCardsTransitionAnchor,
   prepareLiveCardsExpand, CARDS_TRANSITION_MAX_DURATION_MS, type CardsTransitionPhase,
@@ -10,6 +10,7 @@ import { setCollapseCards } from "../../../services/displayPreferences";
 import {
   COMPOSER_HEIGHT_SYNC_EVENT, HISTORY_PREPEND_EVENT, TRANSCRIPT_CONTENT_GROWTH_EVENT,
   TRANSCRIPT_FINAL_OUTPUT_EVENT, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, isNestedScrollGesture,
+  isScrollbarPointer, observeScrollGestures, scrollKeyDirection,
 } from "../../../services/transcriptScroll";
 import { TRANSCRIPT_REVEAL_FALLBACK_MS } from "../../../services/transcriptPaging";
 import { smoothScrollToLatest } from "../../../services/smoothConversationScroll";
@@ -420,56 +421,27 @@ export function useConversationViewport({
     };
     // An upward input on an empty/short conversation cannot move the reader
     // away. Do not let it disable following before the first output arrives.
-    const canReadEarlier = () => el.scrollTop > 1 ||
-      el.scrollHeight - el.scrollTop - el.clientHeight > CONVERSATION_BOTTOM_THRESHOLD;
-    const onWheel = (e: WheelEvent) => {
-      if (isNestedScrollGesture(e, el)) return;
+    const applyReaderIntent = (direction: number) => {
       stopLatestForReader();
-      if (e.deltaY > 0.5) {
+      if (direction < 0 && (el.scrollTop > 1 || remainingScroll(el) > CONVERSATION_BOTTOM_THRESHOLD)) {
+        userScrolledAwayRef.current = true;
+        userGestureUpRef.current = true;
+        setUserScrolledUp(true);
+      } else if (direction > 0) {
         historyReadingRef.current = false;
         delete el.dataset.transcriptHistoryReading;
-        if (el.scrollHeight - el.scrollTop - el.clientHeight <= 2) {
+        if (remainingScroll(el) <= 2) {
           userGestureUpRef.current = false;
           setUserScrolledUp(false);
         }
       }
-      if (e.deltaY < 0 && canReadEarlier()) {
-        userScrolledAwayRef.current = true;
-        userGestureUpRef.current = true;
-        isScrollingToBottomRef.current = false;
-        setUserScrolledUp(true);
-      }
     };
-
-    let lastTouchY = 0;
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches[0]) lastTouchY = e.touches[0].clientY;
-      if (isNestedScrollGesture(e, el)) return;
-      stopLatestForReader();
-    };
-    const onTouchMove = (e: TouchEvent) => {
-      if (e.touches[0]) {
-        const curY = e.touches[0].clientY;
-        const delta = curY - lastTouchY;
-        lastTouchY = curY;
-        if (isNestedScrollGesture(e, el, -delta)) return;
-        stopLatestForReader();
-        if (delta < -1) {
-          historyReadingRef.current = false;
-          delete el.dataset.transcriptHistoryReading;
-          if (el.scrollHeight - el.scrollTop - el.clientHeight <= 2) {
-            userGestureUpRef.current = false;
-            setUserScrolledUp(false);
-          }
-        }
-        if (delta > 1 && canReadEarlier()) {
-          userScrolledAwayRef.current = true;
-          userGestureUpRef.current = true;
-          isScrollingToBottomRef.current = false;
-          setUserScrolledUp(true);
-        }
-      }
-    };
+    const releaseGestures = observeScrollGestures(el, ({ event, deltaY }) => {
+      // Even a small upward wheel movement releases the bottom pin. Touch
+      // coordinates need a little tolerance for stationary fingers.
+      const moving = event.type === "wheel" ? deltaY < 0 || deltaY > 0.5 : Math.abs(deltaY) > 1;
+      applyReaderIntent(moving ? deltaY : 0);
+    });
 
     const onHistoryPrepend = () => {
       stopLatestScroll();
@@ -502,29 +474,15 @@ export function useConversationViewport({
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.target as HTMLElement).closest("input, textarea, [contenteditable=true]")) return;
       if (isNestedScrollGesture(event, el)) return;
-      const up = ["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey);
-      const down = ["ArrowDown", "PageDown", "End"].includes(event.key) || (event.key === " " && !event.shiftKey);
-      if (up || down) stopLatestForReader();
-      if (up && canReadEarlier()) {
-        userScrolledAwayRef.current = true;
-        userGestureUpRef.current = true;
-        setUserScrolledUp(true);
-        isScrollingToBottomRef.current = false;
-      } else if (down) {
-        historyReadingRef.current = false;
-        delete el.dataset.transcriptHistoryReading;
-        if (el.scrollHeight - el.scrollTop - el.clientHeight <= 2) {
-          userGestureUpRef.current = false;
-          setUserScrolledUp(false);
-        }
-      }
+      const direction = scrollKeyDirection(event);
+      if (direction) applyReaderIntent(direction);
     };
     let focusFrame: number | null = null;
     const onFocusIn = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof HTMLElement) || target === el) return;
       if (latestScrollRef.current) stopLatestForReader();
-      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const distance = remainingScroll(el);
       // Browsers can scroll the focused element into view before focusin and
       // dispatch the outer scroll event afterwards. That is reader navigation,
       // not a layout shift, even though no wheel or arrow key was involved.
@@ -548,15 +506,7 @@ export function useConversationViewport({
       stopLatestForReader();
       pointerHeldRef.current = true;
       if (isNestedScrollGesture(event, el) || scrollbarGestureRef.current) return;
-      // clientLeft includes the mirrored gutter from stable both-edges.
-      const scrollbarWidth = el.offsetWidth - el.clientWidth - el.clientLeft;
-      const bounds = el.getBoundingClientRect();
-      // Overlay scrollbars have no layout width; only count that narrow band
-      // when the scroller itself is the event target, not a right-edge button.
-      const onScrollbar = scrollbarWidth > 0
-        ? event.clientX >= bounds.right - scrollbarWidth
-        : event.target === el && event.clientX >= bounds.right - 14;
-      if (onScrollbar) {
+      if (isScrollbarPointer(el, event)) {
         scrollbarGestureRef.current = { pointerId: event.pointerId, startTop: el.scrollTop,
           wasFollowing: shouldFollowOutput(), wasScrolledUp: isUserScrolledUpRef.current,
           wasAway: userScrolledAwayRef.current, wasGestureUp: userGestureUpRef.current, movedUp: false };
@@ -572,7 +522,7 @@ export function useConversationViewport({
       const gesture = scrollbarGestureRef.current;
       if (!gesture || gesture.pointerId !== event.pointerId) return;
       scrollbarGestureRef.current = null;
-      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const distance = remainingScroll(el);
       const clampedAtBottom = gesture.wasFollowing && !gesture.movedUp && distance <= 2;
       const movedUp = gesture.movedUp || (!clampedAtBottom && el.scrollTop < gesture.startTop - 1);
       const reachedBottom = el.scrollTop > gesture.startTop + 1 && distance <= CONVERSATION_BOTTOM_THRESHOLD;
@@ -597,9 +547,6 @@ export function useConversationViewport({
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerUp);
     el.addEventListener("keydown", onKeyDown);
-    el.addEventListener("wheel", onWheel, { passive: true });
-    el.addEventListener("touchstart", onTouchStart, { passive: true });
-    el.addEventListener("touchmove", onTouchMove, { passive: true });
 
     return () => {
       el.removeEventListener(HISTORY_PREPEND_EVENT, onHistoryPrepend);
@@ -615,9 +562,7 @@ export function useConversationViewport({
       focusScrollPendingRef.current = false;
       if (focusFrame !== null) cancelAnimationFrame(focusFrame);
       el.removeEventListener("keydown", onKeyDown);
-      el.removeEventListener("wheel", onWheel);
-      el.removeEventListener("touchstart", onTouchStart);
-      el.removeEventListener("touchmove", onTouchMove);
+      releaseGestures();
       if (contentGrowthFrameRef.current !== null) {
         cancelAnimationFrame(contentGrowthFrameRef.current);
         contentGrowthFrameRef.current = null;
@@ -1075,7 +1020,7 @@ export function useConversationViewport({
       const el = chatScrollRef.current;
       const triggerEl = (clickedTrigger && clickedTrigger.isConnected ? clickedTrigger : null)
         ?? el?.querySelector<HTMLElement>('[data-testid="collapse-cards-trigger"]') ?? null;
-      const distanceFromBottom = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0;
+      const distanceFromBottom = el ? remainingScroll(el) : 0;
       const pinToBottom = distanceFromBottom <= 4
         || (shouldFollowOutput() && !userScrolledAwayRef.current && !historyReadingRef.current);
       if (el) {
@@ -1132,13 +1077,15 @@ export function useConversationViewport({
   }, [cardsCollapsed, reduceMotion, releaseCardsScrollSuppression, setUserScrolledUp, shouldFollowOutput]);
 
   return {
-    loadingExecutionIds, followSubmittedMessage, chatScrollRef, conversationPaneRef, captureInstantPaneAnchor, handleChatScroll,
-    wasLivePlanning, conversationRevealStyle, isConversationReady, initialFillPending, isUserScrolledUpRef,
-    foregroundExecutionId, foregroundExecutionReady, collapsedAttemptIds, openedAttemptIds,
-    isAttemptExpanded, handleToggleAttempt, handleExpandableContentChange, handleExecutionOutputReady,
-    handleExecutionLoadingChange, effectiveCardsCollapsed, cardsTransition, toggleCardsCollapsed,
-    handleWorkspaceDetailsBeforeToggle, handleWorkspaceDetailsAfterToggle, scrollBottomBtnRef,
-    scrollToBottom, plannerRowHeightsRef, conversationScrollStateRef, updatePlannerRestoredScroll,
-    setPlannerHistoryLoading, savedPlannerViewKey, failureNoticeRef,
+    loadingExecutionIds, followSubmittedMessage, conversationPaneRef, captureInstantPaneAnchor, wasLivePlanning, toggleCardsCollapsed,
+    conversation: {
+      chatScrollRef, handleChatScroll, conversationRevealStyle, isConversationReady, initialFillPending, isUserScrolledUpRef,
+      foregroundExecutionReady, handleExpandableContentChange, handleExecutionOutputReady, handleExecutionLoadingChange,
+      effectiveCardsCollapsed, cardsTransition, handleWorkspaceDetailsBeforeToggle, handleWorkspaceDetailsAfterToggle,
+      scrollBottomBtnRef, scrollToBottom,
+    },
+    node: { foregroundExecutionId, collapsedAttemptIds, openedAttemptIds, isAttemptExpanded, handleToggleAttempt },
+    main: { plannerRowHeightsRef, conversationScrollStateRef, updatePlannerRestoredScroll,
+      setPlannerHistoryLoading, savedPlannerViewKey, failureNoticeRef },
   };
 }

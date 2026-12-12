@@ -2,6 +2,12 @@ use crate::model::{Edge, Graph, Node, Plan};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+mod dependencies;
+mod revision;
+pub(crate) use dependencies::DependencyIndex;
+pub use revision::PlannerRevisionContext;
+pub(crate) use revision::RevisionDelta;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Diagnostic {
     pub code: String,
@@ -92,20 +98,7 @@ pub fn changed_advisories(before: &Graph, after: &Graph) -> Vec<Diagnostic> {
 }
 
 pub fn downstream(graph: &Graph, start: &str) -> BTreeSet<String> {
-    let mut seen = BTreeSet::from([start.to_string()]);
-    let mut pending = vec![start.to_string()];
-    while let Some(name) = pending.pop() {
-        for edge in graph
-            .edges
-            .iter()
-            .filter(|edge| !edge.feedback && edge.from == name)
-        {
-            if seen.insert(edge.to.clone()) {
-                pending.push(edge.to.clone());
-            }
-        }
-    }
-    seen
+    DependencyIndex::children(graph).reachable([start])
 }
 
 fn alternate_dependency_path(
@@ -808,7 +801,7 @@ pub fn compile_with_context(
     previous: Option<&Graph>,
     final_check: bool,
     unremovable: &[String],
-    revision: Option<&crate::runtime::PlannerRevisionContext>,
+    revision: Option<&PlannerRevisionContext>,
 ) -> CompileContextOutput {
     let unremovable_diagnostics = unremovable_node_diagnostics(graph, unremovable);
     match compile(graph, final_check) {
@@ -981,9 +974,10 @@ pub fn compile(graph: &Graph, _final_check: bool) -> Result<Plan, Vec<Diagnostic
         .filter(|(_, degree)| **degree == 0)
         .map(|(name, _)| name.clone())
         .collect();
+    let children = DependencyIndex::children(graph);
     let terminals = names
         .iter()
-        .filter(|name| !dependencies.iter().any(|edge| &edge.from == *name))
+        .filter(|name| children.neighbors(name).is_empty())
         .cloned()
         .collect();
     let mut batches = Vec::new();
@@ -994,17 +988,17 @@ pub fn compile(graph: &Graph, _final_check: bool) -> Result<Plan, Vec<Diagnostic
         let mut next = BTreeSet::new();
         for name in &ready {
             visited.insert(name.clone());
-            for edge in dependencies.iter().filter(|edge| edge.from == *name) {
-                let degree = degrees.get_mut(&edge.to).ok_or_else(|| {
+            for &child in children.neighbors(name) {
+                let degree = degrees.get_mut(child).ok_or_else(|| {
                     vec![Diagnostic {
                         code: "E204".into(),
-                        message: format!("Unknown endpoint: {}", edge.to),
+                        message: format!("Unknown endpoint: {child}"),
                         dependency_path: None,
                     }]
                 })?;
                 *degree -= 1;
                 if *degree == 0 {
-                    next.insert(edge.to.clone());
+                    next.insert(child.to_owned());
                 }
             }
         }

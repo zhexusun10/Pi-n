@@ -4,7 +4,7 @@ import type { Config, ModelRole, RoleModelConfig, Snapshot } from "../types";
 export interface ComposerScope { runId?: string; node?: string; role: ModelRole }
 export const ComposerModels = createContext<{
   config: Config;
-  snapshot: Snapshot;
+  snapshot: Pick<Snapshot, "planType" | "nodes">;
   envOverrides: Record<string, string>;
   ready?: boolean;
   save: (scope: ComposerScope, settings: RoleModelConfig) => Promise<void>;

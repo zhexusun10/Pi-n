@@ -45,8 +45,6 @@ fn needs_owner(state: &Snapshot) -> bool {
     Runtime::is_run_active(state)
         || state.phase == "running"
         || state.review_graph.is_some()
-        || state.planning.as_ref().is_some_and(|p| p.status.as_deref() == Some("running"))
-        || state.executions.iter().any(|e| e.status == "running")
 }
 
 pub(super) fn load(reader: &Store, id: &str) -> ApiResult<Snapshot> {

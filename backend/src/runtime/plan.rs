@@ -1,16 +1,17 @@
-//! Normalize the public dispatch record once, before any workspace mutation.
+//! Admission owns these choices; workers borrow them after checking the public
+//! dispatch record again, before any workspace mutation.
 //! Session history, turn input and physical workspace ownership are independent:
 //! a feedback recheck may fork a session onto a completely fresh workspace.
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(super) enum SessionPlan<'a> {
+pub(super) enum SessionPlan<Id, Source> {
     New,
-    Existing(&'a str),
-    Fork(&'a Execution),
+    Existing(Id),
+    Fork(Source),
 }
 
-impl<'a> SessionPlan<'a> {
+impl<'a> SessionPlan<&'a str, &'a Execution> {
     pub(super) fn origin(self) -> Option<&'a str> {
         match self {
             Self::Existing(id) => Some(id),
@@ -32,17 +33,17 @@ pub(super) enum InputPlan {
     Continue,
 }
 
-pub(super) enum WorkspacePlan<'a> {
+pub(super) enum WorkspacePlan<Previous> {
     Source,
     Compose,
     Inherit,
-    Retain(&'a Execution),
+    Retain(Previous),
 }
 
 pub(super) struct ExecutionPlan<'a> {
-    pub(super) session: SessionPlan<'a>,
+    pub(super) session: SessionPlan<&'a str, &'a Execution>,
     pub(super) input: InputPlan,
-    pub(super) workspace: WorkspacePlan<'a>,
+    pub(super) workspace: WorkspacePlan<&'a Execution>,
     pub(super) environment: Option<crate::environment::Environments>,
 }
 
@@ -67,26 +68,13 @@ impl Job {
             (false, true) => InputPlan::RecoverInitial,
             _ => InputPlan::Prompt,
         };
-        let path = Path::new(&self.execution.worktree);
-        let workspace = if path == repository {
-            if !self.source_direct && self.agent_kind != engine::AgentKind::Serial {
-                return Err("Private Graph job cannot execute in the source directory".into());
-            }
-            if self.preserved_workspace.is_some() {
-                return Err("Cannot reassign a preserved private workspace to source".into());
-            }
-            WorkspacePlan::Source
-        } else if crate::path_identity::same_path(path, repository) {
-            return Err("Graph workspace resolves to the source directory; an isolated workspace is required".into());
-        } else if self.source_direct || self.agent_kind == engine::AgentKind::Serial {
-            return Err("Source execution requires the bound project directory".into());
-        } else if let Some(previous) = &self.preserved_workspace {
-            WorkspacePlan::Retain(previous)
-        } else if self.inherit_workspace && !self.history_edit {
-            WorkspacePlan::Inherit
-        } else {
-            WorkspacePlan::Compose
-        };
+        let workspace = WorkspacePlan::resolve(
+            Path::new(&self.execution.worktree),
+            repository,
+            self.source_direct || self.agent_kind == engine::AgentKind::Serial,
+            self.preserved_workspace.as_ref(),
+            self.inherit_workspace && !self.history_edit,
+        )?;
         let environment = self
             .config
             .environment
@@ -99,5 +87,36 @@ impl Job {
             workspace,
             environment,
         })
+    }
+}
+
+impl<Previous> WorkspacePlan<Previous> {
+    pub(super) fn resolve(
+        path: &Path,
+        repository: &Path,
+        source: bool,
+        retained: Option<Previous>,
+        inherit: bool,
+    ) -> Result<Self, String> {
+        let workspace = if path == repository {
+            if !source {
+                return Err("Private Graph job cannot execute in the source directory".into());
+            }
+            if retained.is_some() {
+                return Err("Cannot reassign a preserved private workspace to source".into());
+            }
+            WorkspacePlan::Source
+        } else if crate::path_identity::same_path(path, repository) {
+            return Err("Graph workspace resolves to the source directory; an isolated workspace is required".into());
+        } else if source {
+            return Err("Source execution requires the bound project directory".into());
+        } else if let Some(previous) = retained {
+            WorkspacePlan::Retain(previous)
+        } else if inherit {
+            WorkspacePlan::Inherit
+        } else {
+            WorkspacePlan::Compose
+        };
+        Ok(workspace)
     }
 }

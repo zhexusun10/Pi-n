@@ -3,7 +3,7 @@ import { useMemo, useRef } from "react";
 import { shareById } from "../services/structuralSharing";
 import type { Edge } from "@xyflow/react";
 import { type FeedbackExhaustion, type Graph, type Plan, type RuntimeActivity, type Snapshot } from "../types";
-import { graphCardIds } from "../lib/graphNodeIdentity";
+import { graphCardIds, graphEdgeId } from "../lib/graphNodeIdentity";
 import { layoutGraphColumns, NODE_WIDTH, PADDING_X, routeGraphEdges, type GraphPosition } from "../lib/graphLayout";
 import { tokens } from "../tokens";
 import type { WorkNode } from "../components/graph/TaskNode";
@@ -18,10 +18,6 @@ type GraphEdge = Graph["edges"][number];
 
 export function orderGraphLayers(layers: string[][], edges: readonly GraphEdge[]): string[][] {
   return layoutGraphColumns(layers, edges).layers;
-}
-
-export function graphEdgeId(edge: Pick<Graph["edges"][number], "from" | "to" | "feedback">): string {
-  return JSON.stringify([edge.from, edge.feedback ? "fb" : "dep", edge.to]);
 }
 
 export function indexGraphInputs(graph: Graph, executions: Snapshot["executions"]) {

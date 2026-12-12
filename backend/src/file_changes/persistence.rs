@@ -1,5 +1,6 @@
 //! A coherent cache snapshot is captured briefly, then merged and saved without
-//! the process-wide cache lock. The caller still owns its Run lifecycle lock.
+//! the process-wide cache lock. Online workers use the per-Run save gate, not
+//! the projection mutex, for sidecar I/O.
 use super::*;
 use std::sync::{Arc, Weak};
 
@@ -149,6 +150,30 @@ pub(crate) fn write_lock(root: &Path, run: &str) -> Result<Arc<Mutex<()>>, Strin
     let lock = Arc::new(Mutex::new(()));
     writes.insert(key, Arc::downgrade(&lock));
     Ok(lock)
+}
+
+/// One worker commit may emit several events. Carry only an invalidation
+/// fence across unlock, never an old snapshot that could overwrite a newer
+/// save. The cache cannot evict unsaved changes. Snapshot the latest rows
+/// under the write gate shared with cleanup, warming and direct saves.
+#[derive(Default)]
+pub(crate) struct DeferredSidecar(Option<(PathBuf, String, (u64, u64))>);
+
+impl DeferredSidecar {
+    pub(super) fn request(&mut self, root: &Path, run: &str) {
+        let (epoch, generation, _) = query_revision(run);
+        self.0 = Some((root.to_owned(), run.to_owned(), (epoch, generation)));
+    }
+
+    pub(crate) fn flush(self) -> Result<(), String> {
+        let Some((root, run, generation)) = self.0 else { return Ok(()) };
+        let gate = write_lock(&root, &run)?;
+        let _writer = gate.lock().map_err(|e| e.to_string())?;
+        if cache().lock().map_err(|e| e.to_string())?.run_generation(&run) != generation {
+            return Ok(());
+        }
+        persist_locked(&root, &run, || {})
+    }
 }
 
 pub(super) fn persist(root: &Path, run: &str) -> Result<(), String> {

@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { useEffect, useRef } from "react";
 import { runtimeService } from "../services/runtime";
 import type { RunSnapshotStore } from "../services/runSnapshotStore";
 import { isTauriDesktop } from "../services/apiBase";
@@ -10,23 +10,21 @@ import {
   formatNotificationBody, isWindowUnfocused, resolveFinalAgentOutput,
   sendCompletionNotification,
 } from "../services/completionNotifications";
-import type { RunIndicator } from "../services/runIndicators";
 
 interface NotificationOptions {
   store: RunSnapshotStore;
-  runLabels: Record<string, string>;
-  runIndicators: Record<string, RunIndicator>;
+  getRunLabel: (runId: string) => string | undefined;
   activeWorkspaceKey: string;
   completionNotifications: boolean;
-  openNotificationRunRef: RefObject<(runId: string) => void>;
+  onOpenNotificationRun: (runId: string) => void;
 }
 
 export function useRunCompletionNotifications({
-  store, runLabels, runIndicators, activeWorkspaceKey, completionNotifications, openNotificationRunRef,
+  store, getRunLabel, activeWorkspaceKey, completionNotifications, onOpenNotificationRun,
 }: NotificationOptions) {
   const sound = useCompletionNotificationSound();
-  const preferences = useRef({ sound, runLabels, activeWorkspaceKey, completionNotifications });
-  preferences.current = { sound, runLabels, activeWorkspaceKey, completionNotifications };
+  const preferences = useRef({ sound, getRunLabel, activeWorkspaceKey, completionNotifications, onOpenNotificationRun });
+  preferences.current = { sound, getRunLabel, activeWorkspaceKey, completionNotifications, onOpenNotificationRun };
   const pending = useRef(new Map<string, { completion: string; controller: AbortController }>());
   useEffect(() => {
     let previous = store.indicators.get();
@@ -60,13 +58,13 @@ export function useRunCompletionNotifications({
             const finalOutput = await resolveFinalAgentOutput(runId, snapshot, undefined, controller.signal);
             const latest = store.latest(runId) ?? snapshot;
             if (!current() || runCompletionEvidence(latest)?.key !== completion) return;
-            const { activeWorkspaceKey, runLabels, sound } = preferences.current;
+            const { activeWorkspaceKey, getRunLabel, sound } = preferences.current;
             const owner = workspaceKey(latest.config?.repository ?? "");
             const isOtherWorkspace = !!owner && owner !== activeWorkspaceKey;
             const fallback = latest.phase === "awaiting_approval" ? t("方案已生成，等待确认。") : t("对话已完成");
-            const title = runLabels[runId] || latest.title || latest.graph.originalGoal || "Pi^n";
+            const title = getRunLabel(runId) || latest.title || latest.graph.originalGoal || "Pi^n";
             await sendCompletionNotification({ title: formatNotificationBody(title, 80) || "Pi^n", body: finalOutput || fallback,
-              runId, sound, isOtherWorkspace, onClick: id => { if (id) openNotificationRunRef.current(id); } });
+              runId, sound, isOtherWorkspace, onClick: id => { if (id) preferences.current.onOpenNotificationRun(id); } });
           } catch (error) {
             if (current()) console.warn("Failed to deliver completion notification:", runId, error);
           } finally {
@@ -80,15 +78,11 @@ export function useRunCompletionNotifications({
       pending.current.forEach(({ controller }) => controller.abort());
       pending.current.clear();
     };
-  }, [store, openNotificationRunRef]);
+  }, [store]);
   useEffect(() => {
     if (!completionNotifications) {
       pending.current.forEach(({ controller }) => controller.abort());
       pending.current.clear();
     }
   }, [completionNotifications]);
-
-  const key = Object.entries(runIndicators).filter(([id, indicator]) => indicator.working && id && !id.startsWith("pending-") && !store.isDeleted(id))
-    .map(([id]) => id).sort().join("\u0000");
-  return useMemo(() => key ? key.split("\u0000") : [], [key]);
 }

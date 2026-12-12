@@ -1,6 +1,7 @@
 import type { ChatMessage, ChatMessageVersion, Execution, FileAttachment, GraphEvent, ImageAttachment, Snapshot } from "../types";
 import { nodeInstructionText } from "../lib/pendingSteers";
 import { withoutPlannerSteerIdentity } from "./plannerSteers";
+import { indexExecutionEvents } from "./executionIndex";
 
 export function stripNodePrefix(text: string): string {
   return text.replace(/^\[@[^\]]+\]\s*/, "").trim();
@@ -424,17 +425,7 @@ export function activeNodeConversationEvents(state: Snapshot, node: string): Gra
 }
 
 export function executionIdForMessage(state: Snapshot, event: GraphEvent): string | undefined {
-  if (event.execution_id) return event.execution_id;
-  const node = event.target ?? event.node;
-  if (!node) return undefined;
-  const bound = state.events.find(item => item.type === "started" && item.execution?.node === node &&
-    item.message_sequences?.includes(event.sequence));
-  if (bound) return bound.execution?.id;
-  if (state.nodes[node]?.pendingMessages?.some(message => message.sequence === event.sequence)) return undefined;
-  // Edits have an explicit conversation boundary; other turns require claims.
-  return state.events.find(item => item.type === "started" &&
-    event.type === "conversation_edited" &&
-    item.sequence > event.sequence && item.execution?.node === node)?.execution?.id;
+  return event.execution_id || indexExecutionEvents(state.events).executionId(state.nodes, event);
 }
 
 export function executionIdForVersion(state: Snapshot, node: string, text: string): string | undefined {
@@ -461,7 +452,7 @@ export function versionIndexForEdit(state: Snapshot, edit: GraphEvent, versions 
   return edit.selected_version ?? versions.length - 1;
 }
 
-export function versionsForEdit(state: Snapshot, edit: GraphEvent): ChatMessageVersion[] {
+export function versionsForEdit(state: Snapshot, edit: GraphEvent, index = indexExecutionEvents(state.events)): ChatMessageVersion[] {
   const versions: ChatMessageVersion[] = [];
   let cursor: GraphEvent | undefined = edit;
   const visited = new Set<number>();
@@ -471,14 +462,14 @@ export function versionsForEdit(state: Snapshot, edit: GraphEvent): ChatMessageV
       const previous = state.events.slice().reverse().find(event =>
         event.sequence < cursor!.sequence && event.type === "conversation_edited" &&
         event.target === cursor!.target && event.selected_version === undefined);
-      const base = previous ? versionsForEdit(state, previous) : [];
+      const base = previous ? versionsForEdit(state, previous, index) : [];
       const branchEnd = versions.length === 0 ? base.length : cursor.selected_version + 1;
       return [...base.slice(0, branchEnd), ...versions];
     }
-    const nextExecution = executionIdForEdit(state, cursor);
+    const nextExecution = index.executionId(state.nodes, cursor);
     versions.unshift({ id: `v${cursor.sequence}`, text: cursor.instruction ?? "", images: cursor.images,
       timestamp: cursor.timestamp, executionId: nextExecution });
-    const parent: GraphEvent | undefined = state.events.find(e => e.sequence === cursor?.from_event_sequence);
+    const parent: GraphEvent | undefined = cursor.from_event_sequence === undefined ? undefined : index.bySequence.get(cursor.from_event_sequence);
     if (parent?.type === "conversation_edited") cursor = parent;
     else {
       versions.unshift({ id: `v${parent?.sequence ?? cursor.sequence}-before`, text: cursor.old_instruction ?? "",
@@ -620,7 +611,7 @@ export function buildConversationTurns<T extends ConversationTurnShape>(options:
     ...(initialTurn.steerMessages ? { steerMessages: [...initialTurn.steerMessages] } : {}),
   };
   const turns: T[] = [rootTurn];
-  const executionIds = new Set(executions.map(execution => execution.id));
+  const executionById = new Map(executions.map(execution => [execution.id, execution]));
   const order = new Map(executions.map((execution, index) => [execution.id, index]));
   const assigned = new Set(rootTurn.executions.map(execution => execution.id));
   // Passive node messages are opening input, not in-flight Steers. A claimed
@@ -643,20 +634,20 @@ export function buildConversationTurns<T extends ConversationTurnShape>(options:
         !assigned.has(message.executionId) &&
         !lastMessageByExecution.has(message.executionId)
       ) {
-        const continued = executions.find(item => item.id === message.executionId);
+        const continued = executionById.get(message.executionId);
         if (continued) {
           assigned.add(continued.id);
           turns.push(createFollowUpTurn(message, [continued]));
           continue;
         }
       }
-      if (executionIds.has(message.executionId)) {
+      if (executionById.has(message.executionId)) {
         pendingSteers.push(message);
         continue;
       }
     }
-    const exact = message.executionId && lastMessageByExecution.get(message.executionId) === message.id
-      ? executions.find(item => item.id === message.executionId && !assigned.has(item.id))
+    const exact = message.executionId && !assigned.has(message.executionId) && lastMessageByExecution.get(message.executionId) === message.id
+      ? executionById.get(message.executionId)
       : undefined;
     const claimed = exact ? [exact] : [];
     if (exact) assigned.add(exact.id);

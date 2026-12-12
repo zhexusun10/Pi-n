@@ -4,6 +4,26 @@ import { isNodeWorking, nodeDependenciesCompleted } from "../src/lib/nodeWorking
 import { resolveGraphPhase } from "../src/lib/graphPhase.ts";
 import { runHasActiveExecutions, runHasLiveWork } from "../src/lib/runPhase.ts";
 import { mergeSummaryIndicators } from "../src/services/runIndicators.ts";
+import { RunSnapshotStore } from "../src/services/runSnapshotStore.ts";
+import { emptySnapshot } from "../src/types.ts";
+
+test("sidebar and snapshot agree on a Planner revision without a graph phase change", () => {
+  for (const phase of ["completed", "paused", "awaiting_approval"]) {
+    const store = new RunSnapshotStore(emptySnapshot);
+    const runId = "revision";
+    store.seedSummaries([{ runId, phase, title: "test", repository: "/repo", lastSequence: 5,
+      hasActiveExecutions: false, plannerRunning: true }], store.capture());
+    assert.equal(store.indicators.get()[runId].working, true);
+    assert.equal(store.status(runId).writer, true);
+    assert.ok(store.status(runId).pending);
+    const facts = { plannerRunning: true, nodeRunning: false, executionRunning: false,
+      mergerRunning: false, resultRunning: false, publishing: false };
+    store.commit({ ...emptySnapshot, runId, phase, activityFacts: facts });
+    assert.equal(store.indicators.get()[runId].working, true);
+    store.commit({ ...emptySnapshot, runId, phase, activityFacts: { ...facts, plannerRunning: false } });
+    assert.equal(store.indicators.get()[runId].working, false);
+  }
+});
 
 test("bootstrap indicators preserve unread and local work across a batch of summaries", () => {
   const idle = { phase: "completed", unread: true, durableWorking: false, working: false };

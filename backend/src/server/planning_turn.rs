@@ -8,6 +8,8 @@ mod execution;
 mod lifecycle;
 mod preparation;
 mod recovery;
+#[cfg(all(test, feature = "fixture"))]
+mod removal_tests;
 mod request;
 
 use admission::{Admitted, TurnKind};

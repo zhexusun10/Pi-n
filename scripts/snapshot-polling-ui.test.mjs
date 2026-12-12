@@ -6,7 +6,7 @@ const { fixture } = registerFrontendAudit(import.meta.url);
 
 test("one unavailable Run cannot starve other polls, and a stale poll cannot overwrite an action with equal event sequence", { timeout: 30_000 }, async () => {
   let viewedRequests = 0, backgroundRequests = 0, oldReply = false;
-  const gate = deferred();
+  const gate = deferred(), freshGate = deferred();
   const { context, page, errors } = await fixture("polling", async (route, command, body) => {
     if (command !== "snapshot_if_changed") return false;
     if (body.runId === "broken") {
@@ -15,17 +15,14 @@ test("one unavailable Run cannot starve other polls, and a stale poll cannot ove
     }
     const make = goal => ({ runId: body.runId, config: { repository: "/a" }, phase: "running",
       graph: { originalGoal: goal, nodes: [], edges: [] }, events: [], nodes: {}, executions: [], approved: false });
-    let goal = "Background";
     if (body.runId === "background") backgroundRequests += 1;
-    if (body.runId === "view") {
-      viewedRequests += 1;
-      if (viewedRequests === 1) {
-        await gate.promise;
-        goal = "Stale poll result";
-      } else goal = "Action result";
-    }
-    await route.fulfill({ json: { result: { version: `v-${viewedRequests}`, snapshot: make(goal) } } });
-    if (body.runId === "view" && viewedRequests === 1) oldReply = true;
+    const request = body.runId === "view" ? ++viewedRequests : 0;
+    // An action may immediately supersede the blocked read. A newer reply
+    // must not mask an incorrect commit of the stale response.
+    if (request) await (request === 1 ? gate : freshGate).promise;
+    const goal = request === 1 ? "Stale poll result" : request ? "Fresh poll result" : "Background";
+    await route.fulfill({ json: { result: { version: `v-${request}`, snapshot: make(goal) } } });
+    if (request === 1) oldReply = true;
     return true;
   });
   try {
@@ -36,10 +33,12 @@ test("one unavailable Run cannot starve other polls, and a stale poll cannot ove
     await waitFor(() => oldReply);
     await page.waitForTimeout(100);
     assert.equal(await page.locator("[data-viewed-goal]").innerText(), "Action result");
+    freshGate.resolve();
+    await page.getByText("Fresh poll result").waitFor();
     await page.evaluate(() => window.audit.removeBroken());
     await waitFor(() => backgroundRequests >= 2);
     assert.deepEqual(errors, []);
-  } finally { gate.resolve(); await context.close(); }
+  } finally { gate.resolve(); freshGate.resolve(); await context.close(); }
 });
 
 for (const version of ["background-v2", "", "deleted-run", "wrong-run"]) {
@@ -95,7 +94,7 @@ for (const version of ["background-v2", "", "deleted-run", "wrong-run"]) {
 }
 
 for (const version of ["pending-version", ""]) {
-  test(`an in-flight ${version ? "versioned" : "unversioned"} invalidation survives poll resubscription`, { timeout: 30_000 }, async () => {
+  test(`an in-flight ${version ? "versioned" : "unversioned"} invalidation survives navigation without a duplicate read`, { timeout: 30_000 }, async () => {
     let backgroundReads = 0;
     const gate = deferred();
     const { context, page, errors } = await fixture("polling", async (route, command, body) => {
@@ -117,9 +116,18 @@ for (const version of ["pending-version", ""]) {
         events.dispatchSnapshotChangedForTest({ runId: "background", version });
       }, version);
       await waitFor(() => backgroundReads === 2);
-      await page.evaluate(() => window.audit.setPollingRuns(["broken", "background", "view"]));
+      await page.evaluate(() => {
+        window.audit.observed = [];
+        window.audit.setPollingRuns(["broken", "background", "view"]);
+      });
+      for (const id of ["broken", "view", "broken"]) {
+        await page.evaluate(id => window.audit.setPollingView(id), id);
+        await page.waitForTimeout(80);
+      }
       gate.resolve();
-      await waitFor(() => backgroundReads >= 3);
+      await page.waitForFunction(() => window.audit.observed.includes("background"));
+      assert.equal(backgroundReads, 2, "the original in-flight response is still authoritative for this Run");
+      assert.equal(await page.locator("[data-viewed-goal]").innerText(), "Resubscribed view");
       assert.deepEqual(errors, []);
     } finally { gate.resolve(); await context.close(); }
   });
@@ -166,6 +174,87 @@ for (const deletedRun of ["background", "view"]) {
   });
 }
 
+test("a single background push refreshes only its Run without postponing other active watchdogs", { timeout: 20_000 }, async () => {
+  const reads = [];
+  const { context, page, errors } = await fixture("polling", async (route, command, body) => {
+    if (command !== "snapshot_if_changed") return false;
+    const { runId } = body;
+    reads.push(runId);
+    await route.fulfill({ json: { result: { version: `read-${reads.length}`, snapshot: {
+      runId, phase: "running", config: { repository: "/a" }, events: [], nodes: {}, executions: [],
+      graph: { originalGoal: "Active", nodes: [], edges: [] },
+    } } } });
+    return true;
+  });
+  try {
+    await page.waitForFunction(() => window.audit.observed?.includes("background") && window.audit.observed.includes("broken"));
+    await page.evaluate(async () => {
+      window.EventSource = class { static CLOSED = 2; addEventListener() {} close() {} };
+      const events = await import("/src/services/runtimeEvents.ts");
+      window.audit.observed = [];
+      events.setRuntimeEventsConnectedForTest(true);
+      window.audit.pushOne = () => events.dispatchSnapshotChangedForTest({ runId: "background", version: "new" });
+    });
+    // Connecting reconciles all active Runs. Measure only subsequent invalidations.
+    await page.waitForFunction(() => window.audit.observed.includes("background") && window.audit.observed.includes("broken"));
+    reads.length = 0;
+    for (let i = 1; i <= 3; i++) {
+      await page.evaluate(() => window.audit.pushOne());
+      await waitFor(() => reads.filter(id => id === "background").length >= i);
+    }
+    assert.deepEqual(reads.filter(id => id !== "view"), Array(3).fill("background"));
+    // More frequent pushes must not keep restarting the other Run's watchdog.
+    await page.evaluate(() => { window.audit.timer = setInterval(window.audit.pushOne, 150); });
+    await page.waitForTimeout(2500);
+    await page.evaluate(() => clearInterval(window.audit.timer));
+    assert.equal(reads.filter(id => id === "broken").length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("a missed background completion is caught on schedule across repeated foreground switches", { timeout: 20_000 }, async () => {
+  let completed = false, reads = 0;
+  const { context, page, errors } = await fixture("polling", async (route, command, body) => {
+    if (command !== "snapshot_if_changed") return false;
+    if (body.runId === "background") reads++;
+    const phase = completed && body.runId === "background" ? "completed" : "running";
+    await route.fulfill({ json: { result: { version: phase, snapshot: {
+      runId: body.runId, phase, config: { repository: "/a" }, events: [], nodes: {}, executions: [],
+      graph: { originalGoal: "Watchdog", nodes: [], edges: [] },
+    } } } }).catch(() => {});
+    return true;
+  }, "reduce", undefined, new Date("2026-01-01T00:00:00Z"));
+  try {
+    await page.waitForFunction(() => window.audit.observed?.includes("background"));
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    await page.evaluate(async () => {
+      window.EventSource = class { static CLOSED = 2; addEventListener() {} close() {} };
+      const events = await import("/src/services/runtimeEvents.ts");
+      // Keep SSE connected across navigation, as with another active reader.
+      window.audit.stopListener = events.subscribeSnapshotChanges(() => {});
+      window.audit.observed = [];
+      events.setRuntimeEventsConnectedForTest(true);
+    });
+    await page.clock.runFor(5);
+    await page.waitForFunction(() => window.audit.observed.includes("background"), undefined, { polling: 20, timeout: 3000 });
+    const before = reads;
+    completed = true; // No SSE event. Only the two-second watchdog can observe this.
+    for (const id of ["broken", "view", "broken"]) {
+      await page.clock.runFor(600);
+      await page.evaluate(id => window.audit.setPollingView(id), id);
+    }
+    assert.equal(reads, before, "navigation must not pull unrelated Runs early");
+    const check = page.waitForRequest(request => request.url().endsWith("/api/snapshot_if_changed") &&
+      request.postDataJSON().runId === "background", { timeout: 2500 });
+    await page.clock.runFor(250);
+    await check;
+    await page.waitForFunction(() => window.audit.observed.filter(id => id === "background").length === 2,
+      undefined, { polling: 20, timeout: 3000 });
+    assert.equal(reads, before + 1);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("background notification retries cannot starve foreground polling after SSE disconnects", { timeout: 30_000 }, async () => {
   let backgroundReads = 0, viewedReads = 0;
   const { context, page, errors } = await fixture("polling", async (route, command, body) => {
@@ -199,6 +288,44 @@ test("background notification retries cannot starve foreground polling after SSE
   } finally { await context.close(); }
 });
 
+test("a slow background read leaves free slots for later pushes and sibling watchdogs", { timeout: 20_000 }, async () => {
+  const gate = deferred();
+  let block = false, waiting = false;
+  const { context, page, errors } = await fixture("polling", async (route, command, { runId }) => {
+    if (command !== "snapshot_if_changed") return false;
+    if (block && runId === "broken") {
+      waiting = true;
+      await gate.promise;
+      waiting = false;
+    }
+    await route.fulfill({ json: { result: { version: "read", snapshot: {
+      runId, phase: runId === "background" && !block ? "running" : "completed",
+      config: { repository: "/a" }, events: [], nodes: {}, executions: [],
+      graph: { originalGoal: runId, nodes: [], edges: [] },
+    } } } }).catch(() => {});
+    return true;
+  });
+  try {
+    await page.evaluate(() => window.audit.setPollingRuns(["view", "broken", "background", "later"]));
+    await page.waitForFunction(() => ["later", "background", "broken"].every(id => window.audit.observed?.includes(id)));
+    await page.evaluate(async () => {
+      const events = await import("/src/services/runtimeEvents.ts");
+      window.audit.observed = [];
+      events.setRuntimeEventsConnectedForTest(true);
+      window.audit.push = runId => events.dispatchSnapshotChangedForTest({ runId, version: "changed" });
+    });
+    await page.waitForFunction(() => window.audit.observed.includes("background"));
+    block = true;
+    await page.evaluate(() => { window.audit.observed = []; window.audit.push("broken"); });
+    await waitFor(() => waiting);
+    await page.evaluate(() => window.audit.push("later"));
+    await page.waitForFunction(() => window.audit.observed.includes("later"), undefined, { timeout: 1200 });
+    await page.waitForFunction(() => window.audit.observed.includes("background"), undefined, { timeout: 3000 });
+    assert.equal(waiting, true);
+    assert.deepEqual(errors, []);
+  } finally { gate.resolve(); await context.close(); }
+});
+
 test("a burst of slow background invalidations cannot queue the foreground behind all concurrency slots", { timeout: 30_000 }, async () => {
   const gate = deferred();
   let slow = false, viewedReads = 0, waiting = 0, released = 0;
@@ -206,7 +333,7 @@ test("a burst of slow background invalidations cannot queue the foreground behin
   const { context, page, errors } = await fixture("polling", async (route, command, body) => {
     if (command !== "snapshot_if_changed") return false;
     if (body.runId === "view") viewedReads++;
-    const held = slow && backgrounds.includes(body.runId);
+    const held = slow && body.runId !== backgrounds.at(-1);
     if (held) { waiting++; await gate.promise; }
     await route.fulfill({ json: { result: { version: "current", snapshot: {
       runId: body.runId, phase: "completed", config: { repository: "/a" }, events: [], nodes: {}, executions: [],
@@ -228,9 +355,18 @@ test("a burst of slow background invalidations cannot queue the foreground behin
       events.setRuntimeEventsConnectedForTest(true);
       for (const runId of ids) events.dispatchSnapshotChangedForTest({ runId, version: "invalidated" });
     }, backgrounds);
-    await waitFor(() => waiting >= 3);
-    await waitFor(() => viewedReads > before);
-    assert.equal(released, 0, "the foreground is refreshed before slow background reads settle");
+    await waitFor(() => waiting >= 4);
+    assert.equal(viewedReads, before + 1);
+    assert.equal(waiting, 4, "one viewer and three background slots");
+    // Moving the viewer must also move the reserved slot, even when all four
+    // reads are still blocked. The three unrelated reads must stay intact.
+    await page.evaluate(id => {
+      window.audit.observed = [];
+      window.audit.setPollingView(id);
+    }, backgrounds.at(-1));
+    await page.waitForFunction(id => window.audit.observed.includes(id), backgrounds.at(-1), { timeout: 1500 });
+    assert.equal(waiting, 4);
+    assert.equal(released, 0, "the new foreground is refreshed before slow background reads settle");
     assert.deepEqual(errors, []);
   } finally {
     slow = false; gate.resolve();

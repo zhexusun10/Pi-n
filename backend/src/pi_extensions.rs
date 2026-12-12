@@ -12,6 +12,51 @@ use std::{
 
 static REQUEST_LOCK: Mutex<()> = Mutex::new(());
 
+/// Sample Fast once, at the first durable Run event, not at Pi process startup.
+/// A Direct may be restarted and a Compile may launch its first node much later.
+/// Missing records (including older Runs) mean off. Never overwrite a command.
+pub(crate) fn initialize_run_speed(run: &str) {
+    let Some(directory) = crate::native::environment_path("PI_CODING_AGENT_DIR").or_else(|| {
+        if cfg!(any(test, feature = "fixture")) {
+            return None; // Never seed test Runs in the user's real profile.
+        }
+        crate::native::home_dir().map(|home| home.join(".pi-n/pi-agent"))
+    }) else {
+        return;
+    };
+    if let Err(error) = seed_fast_default(&directory, run) {
+        // A failed optional preference must not reject an already committed Run.
+        eprintln!("[Pi^n] Cannot initialize Fast for {run}: {error}");
+    }
+}
+
+fn seed_fast_default(directory: &Path, run: &str) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    if uuid::Uuid::parse_str(run).is_err() {
+        return Ok(());
+    }
+    let bytes = match fs::read(directory.join("extensions.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let settings: Value =
+        serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
+    if settings["overrides"]["pi-n:fast"] != true || settings["fastScope"] != "global" {
+        return Ok(());
+    }
+    let sessions = directory.join("fast-sessions");
+    fs::create_dir_all(&sessions)?;
+    let mut file = tempfile::NamedTempFile::new_in(&sessions)?;
+    let selection = serde_json::json!({"mode":"fast", "revision":uuid::Uuid::new_v4().to_string()});
+    serde_json::to_writer(&mut file, &selection)?;
+    match file.persist_noclobber(sessions.join(format!("{run}.json"))) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.error),
+    }
+}
+
 struct CachedCatalog {
     fingerprint: Vec<(PathBuf, Option<(u64, i64, u32)>)>,
     fetched_at: Instant,
@@ -194,6 +239,33 @@ pub fn request(body: Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn fast_default_only_seeds_new_global_runs_and_never_replaces_commands() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let run = uuid::Uuid::new_v4().to_string();
+        let path = dir.join("fast-sessions").join(format!("{run}.json"));
+        let configure = |enabled: bool, scope: &str| {
+            let settings =
+                serde_json::json!({"overrides":{"pi-n:fast":enabled}, "fastScope":scope});
+            fs::write(dir.join("extensions.json"), format!("\u{feff}{settings}")).unwrap();
+        };
+        for (enabled, scope) in [(false, "global"), (true, "session")] {
+            configure(enabled, scope);
+            seed_fast_default(dir, &run).unwrap();
+            assert!(!path.exists());
+        }
+        configure(true, "global");
+        seed_fast_default(dir, &run).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["mode"], "fast");
+        assert!(saved["revision"].as_str().is_some_and(|id| !id.is_empty()));
+        let command = r#"{"mode":"off","revision":"user"}"#;
+        fs::write(&path, command).unwrap();
+        seed_fast_default(dir, &run).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), command);
+    }
 
     fn run_discovery(root: &Path, own: &Path, global: &Path, body: Value) -> std::process::Output {
         let mut child = discovery_command(root, own)

@@ -124,6 +124,52 @@ test("recall completion belongs to the shared draft, not the original mounted co
   assert.equal(drafts.recall("first").pending, false);
 });
 
+test("queue actions capture the originating Run and generation before a same-turn switch", async () => {
+  for (const action of ["withdraw", "send"] as const) {
+    const drafts = new ComposerDrafts();
+    let view = { runId: "A", generation: 1 };
+    const sent: typeof view[] = [];
+    const pending = drafts.queueAction("task", async () => {
+      // Like a stable React callback, this reads the current view at invocation.
+      const owner = view;
+      sent.push(owner);
+      await Promise.resolve();
+      return [{ text: `from ${owner.runId}` }];
+    }, { id: "queued", action });
+    view = { runId: "B", generation: 2 };
+    await pending;
+    assert.deepEqual(sent, [{ runId: "A", generation: 1 }]);
+    assert.equal(drafts.get("task"), action === "withdraw" ? "from A" : undefined);
+  }
+});
+
+test("a synchronous reentry shares one queue operation and applies its receipt once", async () => {
+  for (const action of ["withdraw", "send"] as const) {
+    const drafts = new ComposerDrafts();
+    const selection = { id: "queued", action };
+    let nested: Promise<void> | undefined, calls = 0;
+    const work = async () => {
+      if (++calls === 1) nested = drafts.queueAction("task", work, selection);
+      assert.equal(drafts.recall("task").pendingAction, action);
+      return [{ text: "once" }];
+    };
+    const original = drafts.queueAction("task", work, selection);
+    await Promise.all([original, nested]);
+    assert.equal(nested, original);
+    assert.equal(calls, 1);
+    assert.equal(drafts.get("task"), action === "withdraw" ? "once" : undefined);
+    assert.equal(drafts.recall("task").pending, false);
+  }
+});
+
+test("a synchronous recall error leaves the draft retryable", async () => {
+  const drafts = new ComposerDrafts();
+  await assert.rejects(drafts.withdraw("task", () => { throw new Error("offline"); }), /offline/);
+  assert.equal(drafts.recall("task").pending, false);
+  await drafts.withdraw("task", async () => [{ text: "retry" }]);
+  assert.equal(drafts.get("task"), "retry");
+});
+
 test("a failed recall retries its request identity and restores its receipt only once", async () => {
   const drafts = new ComposerDrafts();
   drafts.set("view", "draft");

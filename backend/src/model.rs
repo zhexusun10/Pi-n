@@ -1233,6 +1233,16 @@ fn current_handoff_recoveries<'de, D: serde::Deserializer<'de>>(
 }
 
 impl EventKind {
+    /// The only durable transitions that can establish or change a Run's project.
+    pub(crate) fn repository_binding(&self) -> Option<&str> {
+        match self {
+            Self::Created { config, .. }
+            | Self::PlanningStarted { config, .. }
+            | Self::DraftEdited { config, .. } => Some(&config.repository),
+            _ => None,
+        }
+    }
+
     pub(crate) fn validate_current_format(&self) -> Result<(), String> {
         if matches!(self, Self::BatchHandoffRequested { recovery_execution_ids } if !recovery_execution_ids.is_empty())
         {

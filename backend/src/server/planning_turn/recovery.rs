@@ -10,11 +10,12 @@ pub(super) fn record_failure(
     if let Err(error) = write_planning_summary(&turn.directory, &summary) {
         eprintln!("Cannot persist planning failure: {error}");
     }
-    // A failed revision can still leave source writes needed by later jobs.
+    // Planner writes already live in source. Only a new private batch
+    // snapshots them; recovery checks the retained Run without a source lock.
     if !turn.input.kind.initial() && turn.workspace_selected {
-        if let Err(error) = capture_source(lifecycle, turn) {
+        if let Err(error) = validate_retained_run(lifecycle) {
             lifecycle.keep_paused();
-            eprintln!("Cannot snapshot Planner writes after failed revision: {error}");
+            eprintln!("Cannot resume Run after failed revision: {error}");
         }
     }
     if let Err(error) = record_terminal_event(lifecycle, turn.input.kind, &summary) {
@@ -56,11 +57,10 @@ fn failure_summary(turn: &Turn, error: &ApiError) -> PlanningSummary {
     summary
 }
 
-fn capture_source(lifecycle: &Lifecycle, turn: &Turn) -> ApiResult<()> {
-    let _source = turn.input.source.lock()?;
+fn validate_retained_run(lifecycle: &Lifecycle) -> ApiResult<()> {
     let mut runtime = lifecycle.service.runtime.lock()?;
     if runtime.state.run_id == lifecycle.owner && runtime.state.approved {
-        if let Err(error) = runtime.capture_planner_source() {
+        if let Err(error) = runtime.require_current_file_contract() {
             if !runtime.state.paused {
                 let _ = runtime.pause(true);
             }

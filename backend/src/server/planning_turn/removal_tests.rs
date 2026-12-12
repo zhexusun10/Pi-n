@@ -1,0 +1,182 @@
+//! Exercise the boundary at the point where deletion owns the project gate
+//! but has not yet checked all live owners. No sleeps or real Pi processes.
+use super::*;
+use std::path::Path;
+
+fn primary(root: &Path) -> Arc<Service> {
+    let service = Arc::new(Service {
+        runtime: Mutex::new(Runtime::open_lazy(root).unwrap()),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: root.join("unused"),
+    });
+    register_primary(&service).unwrap();
+    service
+}
+
+fn config(root: &Path) -> Config {
+    let repo = root.join("project");
+    fs::create_dir_all(&repo).unwrap();
+    serde_json::from_value(serde_json::json!({
+        "repository":repo, "model":"mock/model", "engine":"pi", "autoApprove":false,
+        "isolateParallelNodes":false
+    }))
+    .unwrap()
+}
+
+fn graph() -> Graph {
+    Graph {
+        original_goal: "work".into(),
+        nodes: vec![Node {
+            id: "task".into(),
+            task: "work".into(),
+        }],
+        edges: Vec::new(),
+    }
+}
+
+#[test]
+fn workspace_deletion_rejected_new_plan_has_no_recoverable_attempt() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let config = config(temp.path());
+    let repo = config.repository.clone();
+    let service = primary(&root);
+    service
+        .runtime
+        .lock()
+        .unwrap()
+        .create(graph(), config.clone())
+        .unwrap();
+    let id = Uuid::new_v4().to_string();
+    let child = service_for_run(&service, &id, true).unwrap();
+    let gate = app_context(&service).unwrap().binding_gate(&repo).unwrap();
+    let removing = gate.write().unwrap();
+    let err = plan_goal(
+        "rejected".into(),
+        config.clone(),
+        Some("serial".into()),
+        None,
+        &child,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert!(!root.join("planning").exists());
+    let mut rt = child.runtime.lock().unwrap();
+    assert!(rt.store.owned_cleanup_targets(&id).unwrap().is_empty());
+    assert!(rt.create(graph(), config).is_err());
+    assert!(rt.state.events.is_empty());
+    drop(rt);
+    drop((removing, child));
+    assert_eq!(delete_workspace(repo.clone(), &service).unwrap().len(), 1);
+    drop(service);
+    let restarted = primary(&root);
+    recover_plannings(&restarted).unwrap();
+    enqueue_recovered_cleanup_tasks(&restarted).unwrap();
+    let rt = restarted.runtime.lock().unwrap();
+    assert!(!rt.store.contains_run(&id).unwrap());
+    assert!(rt.store.runs_for_repository(&repo).unwrap().is_empty());
+}
+
+#[test]
+fn workspace_deletion_prepared_files_without_planning_started_are_not_imported() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let service = primary(&root);
+    let config = config(temp.path());
+    let id = Uuid::new_v4().to_string();
+    let child = service_for_run(&service, &id, true).unwrap();
+    let db = rusqlite::Connection::open(root.join("events.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_start BEFORE INSERT ON events WHEN NEW.kind='planning_started'
+        BEGIN SELECT RAISE(ABORT, 'rejected planning start'); END;",
+    )
+    .unwrap();
+    let error = plan_goal(
+        "unpublished".into(),
+        config,
+        Some("serial".into()),
+        None,
+        &child,
+    )
+    .unwrap_err();
+    assert!(
+        error.message.contains("rejected planning start"),
+        "{error:?}"
+    );
+    db.execute_batch("DROP TRIGGER reject_start").unwrap();
+    assert_eq!(fs::read_dir(root.join("planning")).unwrap().count(), 1);
+    drop((db, child, service));
+    let restarted = primary(&root);
+    recover_plannings(&restarted).unwrap();
+    enqueue_recovered_cleanup_tasks(&restarted).unwrap();
+    let rt = restarted.runtime.lock().unwrap();
+    assert!(!rt.store.contains_run(&id).unwrap());
+    assert!(rt.store.cleanup_task(&id).unwrap().is_some());
+}
+
+fn start(service: &Arc<Service>, config: &Config) -> (Lifecycle, Turn) {
+    let lifecycle = Lifecycle::acquire(service, false).unwrap();
+    let request = TurnRequest {
+        goal: "work".into(),
+        config: config.clone(),
+        mode: "graph",
+        images: None,
+        revision_run_id: None,
+        background_review: false,
+        continue_planning_id: None,
+    };
+    let admitted = admission::admit(&lifecycle, request).unwrap();
+    let turn = preparation::prepare(&lifecycle, admitted).unwrap();
+    (lifecycle, turn)
+}
+
+#[test]
+fn workspace_deletion_admission_marker_preserves_recovery_after_planning_started() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let service = primary(&root);
+    let (lifecycle, turn) = start(&service, &config(temp.path()));
+    let id = lifecycle.owner.clone();
+    let planning = turn.running.planning_id.clone();
+    drop((turn, lifecycle, service)); // crash after SQLite admission, before Pi runs
+    let restarted = primary(&root);
+    recover_plannings(&restarted).unwrap();
+    recover_plannings(&restarted).unwrap();
+    let state = restarted.runtime.lock().unwrap().store.load(&id).unwrap();
+    assert_eq!(state.phase, "planning_failed");
+    assert_eq!(state.planning_id, Some(planning));
+    assert_eq!(state.events.len(), 2, "recover the same attempt only once");
+}
+
+#[test]
+fn workspace_deletion_does_not_interrupt_an_admitted_planner_or_its_draft() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = config(temp.path());
+    let service = primary(&temp.path().join("data"));
+    let (mut lifecycle, turn) = start(&service, &config);
+    assert!(delete_workspace(config.repository.clone(), &service).is_err());
+    let gate = app_context(&service)
+        .unwrap()
+        .binding_gate(&config.repository)
+        .unwrap();
+    let _removing = gate.write().unwrap();
+    let candidate = execution::Candidate {
+        graph: graph(),
+        metrics: None,
+    };
+    let snapshot = commit::commit(&mut lifecycle, &turn, candidate).unwrap();
+    let snapshot = lifecycle.finish(Ok(snapshot)).unwrap();
+    assert_eq!(snapshot.phase, "awaiting_approval");
+    let mut runtime = service.runtime.lock().unwrap();
+    runtime.edit_draft_graph(graph(), config.clone()).unwrap();
+    assert!(runtime.create(graph(), config).is_err());
+    assert_eq!(runtime.state.run_id, snapshot.run_id);
+    let durable = runtime.store.load(&snapshot.run_id).unwrap();
+    assert_eq!(durable.phase, "awaiting_approval");
+    assert!(matches!(
+        durable.events.last().unwrap().kind,
+        EventKind::DraftEdited { .. }
+    ));
+}

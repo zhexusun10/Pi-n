@@ -20,7 +20,7 @@ interface RecallState { revision: number; images: ImageAttachment[]; pending: bo
 const EMPTY: RecallState = { revision: 0, images: [], pending: false };
 const EMPTY_ATTACHMENTS: readonly ComposerDraftAttachment[] = [];
 
-function revokePreview(attachment: ComposerDraftAttachment | null | undefined) {
+export function revokePreview(attachment: ComposerDraftAttachment | null | undefined) {
   if (
     attachment?.previewIsObjectUrl &&
     attachment.imagePreview &&
@@ -196,7 +196,14 @@ export class ComposerDrafts {
     if (this.recall(key).pending) return Promise.resolve();
     this.requests.set(scope, request);
     const done = { pending: false, pendingAction: undefined };
-    request.promise = Promise.resolve().then(() => work(request.id)).then(messages => {
+    // Reserve the shared result before invoking work: it can reenter synchronously.
+    // Dispatch in this turn, before notifying listeners that can switch the view.
+    let start!: () => void;
+    const receipt = new Promise<RecalledMessage[]>(resolve => {
+      const dispatch = async () => work(request.id);
+      start = () => resolve(dispatch());
+    });
+    request.promise = receipt.then(messages => {
       this.requests.delete(scope);
       const current = this.recall(key);
       if (action === "send" || !messages.length) { this.update(key, done); return; }
@@ -210,7 +217,9 @@ export class ComposerDrafts {
       this.update(key, done);
       throw error;
     });
-    this.update(key, { pending: true, pendingAction: action });
+    this.recalls.set(key, { ...this.recall(key), pending: true, pendingAction: action });
+    start();
+    this.notify();
     return request.promise;
   }
 }
@@ -249,8 +258,11 @@ export class RunComposerDrafts {
 
   remove(runId: string) {
     // Disarm late recall completions, and also remove drafts never opened this session.
-    this.runs.get(runId)?.bindStorage(undefined);
+    const drafts = this.runs.get(runId);
+    drafts?.bindStorage(undefined);
     this.runs.delete(runId);
+    // External drafts survive composer unmounts. Only deletion ends their ownership of preview URLs.
+    drafts?.clearAllAttachments();
     try { localStorage.removeItem(this.storageKey(runId)); } catch { }
   }
 }

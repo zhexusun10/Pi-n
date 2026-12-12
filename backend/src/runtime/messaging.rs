@@ -101,15 +101,9 @@ impl Runtime {
         // A post-publication follow-up may have failed in the source directory.
         // Record that ownership so replay does not turn its retry into a Graph
         // workspace or publish the source-direct turn a second time.
-        let source_direct_nodes = if !self.is_serial()
-            && (self.batch_workspaces()
-                || self
-                    .state
-                    .config
-                    .as_ref()
-                    .is_some_and(|config| config.environment.is_none()))
-        {
-            let repository = resolve_repository(&self.root, self.state.config.as_ref().unwrap())?;
+        let source_direct_nodes = if self.batch_workspaces() {
+            let config = self.state.config.as_ref().ok_or("Missing config")?;
+            let repository = resolve_repository(&self.root, config)?;
             roots
                 .iter()
                 .filter(|name| {
@@ -136,10 +130,8 @@ impl Runtime {
             Vec::new()
         };
 
-        let mut recovery = BTreeSet::new();
-        for root in roots {
-            recovery.extend(downstream(&self.state.graph, &root));
-        }
+        let mut recovery = crate::compiler::DependencyIndex::children(&self.state.graph)
+            .reachable(roots.iter().map(String::as_str));
         // Do not disturb a completed branch. Retry the selected failed attempts
         // and unblock the failed/blocked work that depends on them.
         recovery.retain(|name| {
@@ -808,14 +800,7 @@ impl Runtime {
         }) {
             return true;
         }
-        !self.is_serial()
-            && (self.batch_workspaces()
-                || self
-                    .state
-                    .config
-                    .as_ref()
-                    .and_then(|config| config.environment.as_ref())
-                    .is_none())
+        self.batch_workspaces()
             && match self.state.phase.as_str() {
                 "completed" => self
                     .state

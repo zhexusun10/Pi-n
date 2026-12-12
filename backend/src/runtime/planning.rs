@@ -1,5 +1,6 @@
 //! Runtime planning operations.
 use super::*;
+use crate::compiler::RevisionDelta;
 
 impl Runtime {
     pub fn approve(&mut self) -> Result<(), String> {
@@ -9,10 +10,6 @@ impl Runtime {
         }
         let config = self.state.config.as_ref().ok_or("No graph")?;
         let repository = resolve_repository(&self.root, config)?;
-        #[cfg(not(feature = "fixture"))]
-        if !self.is_serial() && !self.batch_workspaces() {
-            crate::native::require_graph_execution()?;
-        }
         if self.state.environment_policy.as_deref() == Some("automatic-pending") {
             let (environment, reason) = if self.batch_workspaces() {
                 (
@@ -28,46 +25,13 @@ impl Runtime {
             })?;
         }
         let config = self.state.config.as_ref().ok_or("No graph")?;
-        if let Some(environment) = config
-            .environment
-            .as_ref()
-            .filter(|_| !self.batch_workspaces())
-        {
-            if self.is_serial() {
-                return Err("Managed environments require explicit Graph mode; Planner/Serial keep native source semantics".into());
-            }
-            if !workspace::is_standard_git(&repository) {
-                return Err(
-                    "Managed environments currently require a native Git source repository".into(),
-                );
-            }
-            environment.validate()?;
-            environment.check_tracked(&repository)?;
+        if self.is_serial() && config.environment.is_some() {
+            return Err("Managed environments require explicit Graph mode; Planner/Serial keep native source semantics".into());
         }
         workspace::validate_binding(&repository)?;
-        let approval_environment = if self.batch_workspaces() {
-            None
-        } else {
-            self.environments()?
-        };
-        if let Some(store) = approval_environment {
-            if self.state.environment_baseline.is_none() {
-                let result = store.initialize(&repository)?;
-                self.emit(EventKind::EnvironmentInitialized { result })?;
-            }
-        }
-        // Approval is immutable. Serial/shared Graphs create no snapshot.
-        // Private Git sources capture here; plain folders defer to the worker.
-        let base = if self.is_serial()
-            || self.batch_workspaces()
-            || !workspace::is_standard_git(&repository)
-        {
-            String::new()
-        } else {
-            workspace::verify(&repository)?;
-            snapshot_repository_scoped_with_retry(&repository, &self.exclusions()?)?
-        };
-        self.emit(EventKind::Approved { base })
+        // Approval authorizes execution, not a particular workspace. Only
+        // private batch admission initializes native inputs and snapshots.
+        self.emit(EventKind::Approved { base: String::new() })
     }
 
     pub fn edit_draft_graph(&mut self, graph: Graph, mut config: Config) -> Result<(), String> {
@@ -272,8 +236,8 @@ impl Runtime {
                 .join("\n")
         })?;
 
-        let affected = self.revision_affected(&graph);
-        let mut confirmation_scope = affected.clone();
+        let delta = RevisionDelta::between(&self.state.graph, &graph);
+        let mut confirmation_scope = delta.affected.clone();
         if request.feedback {
             if let Some(to) = &request.to {
                 // Feedback does not invalidate immediately, but an applied
@@ -301,7 +265,7 @@ impl Runtime {
             .state
             .executions
             .iter()
-            .any(|execution| execution.status == "running" && affected.contains(&execution.node))
+            .any(|execution| execution.status == "running" && delta.affected.contains(&execution.node))
         {
             return Err("Pause or wait for affected running nodes before adding this node".into());
         }
@@ -318,32 +282,14 @@ impl Runtime {
             }
             // Post-review manual insertions retain their confirmation and edit history.
         }
-        let invalidated = affected
-            .into_iter()
-            .filter(|name| graph.nodes.iter().any(|node| node.id == *name))
-            .collect();
-        // As with Planner revisions, include source edits made since approval
-        // or publication. A reclaimed plain-directory shadow remains lazy.
-        let repository = resolve_repository(
+        resolve_repository(
             &self.root,
             self.state.config.as_ref().ok_or("Missing config")?,
         )?;
-        let source_head = if !self.state.approved
-            || self.batch_workspaces()
-            || (!workspace::is_standard_git(&repository)
-                && workspace::shadow_repo_if_exists(&repository)?.is_none())
-        {
-            None
-        } else {
-            Some(snapshot_repository_scoped_with_retry(
-                &repository,
-                &self.exclusions()?,
-            )?)
-        };
         self.emit(EventKind::ManualGraphRevised {
             graph,
-            invalidated,
-            source_head,
+            invalidated: delta.into_invalidated().into_iter().collect(),
+            source_head: None,
         })?;
         if self.state.approved && !self.active() {
             let _ = self.retire_idle_workspace_slots();
@@ -374,7 +320,7 @@ impl Runtime {
         let invalidated = if self.state.graph != *candidate
             && (self.state.approved || !self.state.executions.is_empty())
         {
-            Self::revision_invalidated_between(&self.state.graph, candidate)
+            RevisionDelta::between(&self.state.graph, candidate).into_invalidated()
         } else {
             BTreeSet::new()
         };
@@ -438,74 +384,7 @@ impl Runtime {
     /// Nodes whose work or dependencies change, plus consumers of those nodes.
     /// Removed nodes must also finish before their execution state is discarded.
     pub fn revision_affected(&self, graph: &Graph) -> BTreeSet<String> {
-        Self::revision_affected_between(&self.state.graph, graph)
-    }
-
-    fn revision_affected_between(previous: &Graph, graph: &Graph) -> BTreeSet<String> {
-        let names: BTreeSet<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
-        let mut affected: BTreeSet<String> = previous
-            .nodes
-            .iter()
-            .filter(|node| !names.contains(node.id.as_str()))
-            .map(|node| node.id.clone())
-            .collect();
-        for node in &graph.nodes {
-            if Self::node_revision_changes(previous, graph, &node.id) != (false, false, false) {
-                affected.extend(downstream(graph, &node.id));
-            }
-        }
-        affected
-    }
-
-    // Share the exact change predicates between invalidation and its explanation.
-    pub(super) fn node_revision_changes(
-        previous: &Graph,
-        graph: &Graph,
-        id: &str,
-    ) -> (bool, bool, bool) {
-        let (Some(old), Some(node)) = (
-            previous.nodes.iter().find(|node| node.id == id),
-            graph.nodes.iter().find(|node| node.id == id),
-        ) else {
-            return (false, false, false);
-        };
-        let inputs = |g: &Graph| {
-            g.edges
-                .iter()
-                .filter(|edge| edge.to == id && !edge.feedback)
-                .map(|edge| edge.from.clone())
-                .collect::<BTreeSet<_>>()
-        };
-        let reviews = |g: &Graph| {
-            g.edges
-                .iter()
-                .filter(|edge| edge.from == id && edge.feedback)
-                .map(|edge| edge.to.clone())
-                .collect::<BTreeSet<_>>()
-        };
-        (
-            old.task != node.task,
-            inputs(previous) != inputs(graph),
-            reviews(previous) != reviews(graph),
-        )
-    }
-
-    fn retained_revision_affected(
-        graph: &Graph,
-        affected: BTreeSet<String>,
-    ) -> BTreeSet<String> {
-        let names: BTreeSet<_> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
-        affected
-            .into_iter()
-            .filter(|name| names.contains(name.as_str()))
-            .collect()
-    }
-
-    pub(super) fn revision_invalidated_between(
-        previous: &Graph,
-        graph: &Graph,
-    ) -> BTreeSet<String> {
-        Self::retained_revision_affected(graph, Self::revision_affected_between(previous, graph))
+        RevisionDelta::between(&self.state.graph, graph).affected
     }
 
     /// Nodes whose workspace results have already been published to source in
@@ -593,7 +472,7 @@ impl Runtime {
         if self.state.executions.is_empty() || self.state.graph == *graph {
             return Ok(Vec::new());
         }
-        Ok(Self::revision_invalidated_between(&self.state.graph, graph).into_iter().collect())
+        Ok(RevisionDelta::between(&self.state.graph, graph).into_invalidated().into_iter().collect())
     }
 
     /// Use the same writer set when draining a revision and when committing it.
@@ -629,7 +508,7 @@ impl Runtime {
                 "Wait for active executions/publication before revising the approved graph".into(),
             );
         }
-        let repository = resolve_repository(
+        resolve_repository(
             &self.root,
             self.state.config.as_ref().ok_or("Missing config")?,
         )?;
@@ -637,38 +516,19 @@ impl Runtime {
         compile(&graph, true)
             .map_err(|errors| serde_json::to_string(&errors).unwrap_or_default())?;
         self.validate_published_nodes(&graph)?;
-        let affected = self.revision_affected(&graph);
-        if self.revision_writers_active(&affected) {
+        let delta = RevisionDelta::between(&self.state.graph, &graph);
+        if self.revision_writers_active(&delta.affected) {
             return Err("Wait for affected running nodes or mergers before revising the graph".into());
         }
-        // New consumers of changed nodes must also be invalidated; all others
-        // retain their heads, revisions, execution history and worktrees.
-        let invalidated: Vec<_> = Self::retained_revision_affected(&graph, affected)
-            .into_iter()
-            .collect();
-        // Capture the real source after Planner's native writes. Persist the
-        // input head with the revision so reloads cannot fall back to old files.
-        // Plain directories that were never materialized (no node dispatched
-        // yet) have no snapshot to record; the eventual first dispatch will
-        // materialize from the current source files instead.
-        let source_head = if self.batch_workspaces()
-            || (!workspace::is_standard_git(&repository)
-                && workspace::shadow_repo_if_exists(&repository)?.is_none())
-        {
-            None
-        } else {
-            Some(snapshot_repository_scoped_with_retry(
-                &repository,
-                &self.exclusions()?,
-            )?)
-        };
+        // Retained private batches keep their prepared inputs. New batches
+        // capture current source at dispatch, including Planner writes.
         let graph = (graph != self.state.graph).then_some(graph);
         self.emit(EventKind::GraphRevised {
             graph,
             planning_id: planning.planning_id.clone(),
             planning,
-            invalidated,
-            source_head,
+            invalidated: delta.into_invalidated().into_iter().collect(),
+            source_head: None,
         })?;
         if self.state.approved && !self.active() {
             let _ = self.retire_idle_workspace_slots();

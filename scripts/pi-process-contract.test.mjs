@@ -818,6 +818,12 @@ test('Provider/Auth IPC returns a catalog after input EOF without exposing crede
       assert.ok(model.thinkingLevelFallbacks && Object.values(model.thinkingLevelFallbacks).every(level => model.thinkingLevels.includes(level)));
     }
     const restricted = catalog.result.models.find(model => model.provider === 'thinking-audit');
+    assert.equal(restricted.contextWindow, 128_000, 'OpenAI-compatible providers keep their own limits');
+    for (const provider of ['openai', 'openai-codex']) {
+      const models = catalog.result.models.filter(model => model.provider === provider);
+      assert.ok(models.length && models.every(model => model.contextWindow >= 500_000), provider);
+    }
+    assert.equal(catalog.result.models.find(m => m.provider === 'openai' && m.id === 'gpt-4.1').contextWindow, 1_047_576);
     assert.deepEqual(restricted.thinkingLevels, ['low', 'high', 'max'], 'custom models use the same upstream capability lookup');
     assert.deepEqual(restricted.thinkingLevelFallbacks, { off: 'low', minimal: 'low', medium: 'high', xhigh: 'max' });
     const plain = catalog.result.models.find(model => model.provider === 'azure' && model.id === 'gpt-4o-mini');

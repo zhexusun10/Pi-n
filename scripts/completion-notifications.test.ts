@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { extractLastAssistantTextFromTranscript } from '../src/services/notificationTranscript.ts';
 import {
   DESKTOP_NOTIFICATION_CLICKED_EVENT,
-  extractLastAssistantTextFromTranscript,
   formatNotificationBody,
   getNotificationPermissionStatus,
   isCompletionNotificationPhase,

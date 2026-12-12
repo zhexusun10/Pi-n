@@ -1,0 +1,235 @@
+use super::*;
+
+fn fail_seal(db: &Connection) {
+    db.execute_batch(
+        "CREATE TRIGGER reject_seal BEFORE UPDATE OF seal ON event_outbox
+        WHEN OLD.sequence=1 BEGIN SELECT RAISE(ABORT,'seal unavailable'); END;",
+    )
+    .unwrap();
+}
+
+#[test]
+fn ambient_outbox_failed_seal_survives_next_turn_and_restart_in_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("events.sqlite");
+    let (store, db, inbox) = setup(root);
+    let source = Connection::open(&path).unwrap();
+    let mut state = Snapshot {
+        run_id: "run".into(),
+        ..Default::default()
+    };
+    fail_seal(&source);
+    dispatch("run", vec!["a".into()], || {
+        store.append(&mut state, created(vec![])).unwrap()
+    });
+    assert!(seal(&store, root, &state, true)
+        .unwrap_err()
+        .contains("seal unavailable"));
+    assert!(inbox.take(std::time::Duration::ZERO).drain);
+    // A later terminal event must not coalesce an already finalized turn.
+    dispatch("run", vec!["b".into()], || {
+        store
+            .append(
+                &mut state,
+                EventKind::PlannerTurnAborted {
+                    planning: Default::default(),
+                },
+            )
+            .unwrap()
+    });
+    seal(&store, root, &state, false).unwrap();
+    completed(&store, root, "unrelated");
+    drop(store);
+    let reopened = Store::open_outbox(&path).unwrap();
+    recover(&reopened, root).unwrap();
+    assert!(forward(&reopened, &db, 32)
+        .unwrap_err()
+        .contains("seal unavailable"));
+    assert!(reopened.next_outbox_retry().unwrap().is_some());
+    assert_eq!(pending(&db).len(), 2);
+    assert!(pending(&db)
+        .iter()
+        .all(|(id, _)| id.starts_with("turn:unrelated:")));
+    source
+        .execute_batch("DROP TRIGGER reject_seal; UPDATE outbox_faults SET next_retry_at=0")
+        .unwrap();
+    assert!(forward(&reopened, &db, 1).unwrap());
+    assert_eq!(reopened.unsealed(CAUSE).unwrap(), [("run".into(), 2)]);
+    assert!(!forward(&reopened, &db, 32).unwrap());
+    let turns: Vec<(String, String, String)> = db
+        .prepare(
+            "SELECT event,hook,json_extract(body,'$.payload.status') FROM internal_pending
+         WHERE event LIKE 'turn:run:%' ORDER BY rowid",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        turns,
+        [
+            ("turn:run:1".into(), "b".into(), "stopped".into()),
+            ("turn:run:2".into(), "a".into(), "failed".into()),
+        ]
+    );
+    assert!(reopened.next_outbox_retry().unwrap().is_none());
+    assert_eq!(
+        source
+            .query_row("SELECT COUNT(*) FROM outbox_pending_seals", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn ambient_outbox_failed_seal_freezes_the_original_log_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (store, db, _inbox) = setup(&root);
+    let run = Uuid::new_v4().to_string();
+    let encoded = json!({"repository":"project", "definition":{
+        "name":"inspect", "wakeEvent":EVENT, "source":{"type":"internal"}, "triggerScript":"scripts/log.cjs"
+    }}).to_string();
+    changes::subscription(&root, "inspect", Some(("project", &encoded, true)));
+    let dir = root.join("planner-sessions").join(&run);
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("pi_{run}.jsonl"));
+    fs::write(&file, "first\n").unwrap();
+    let source = Connection::open(root.join("events.sqlite")).unwrap();
+    fail_seal(&source);
+    let mut state = Snapshot {
+        run_id: run,
+        ..Default::default()
+    };
+    store.append(&mut state, created(vec![])).unwrap();
+    assert!(seal(&store, &root, &state, false).is_err());
+    fs::write(&file, "first\nnext\n").unwrap();
+    source.execute_batch("DROP TRIGGER reject_seal").unwrap();
+    let reopened = Store::open_outbox(&root.join("events.sqlite")).unwrap();
+    recover(&reopened, &root).unwrap();
+    forward(&reopened, &db, 32).unwrap();
+    let path: String = db
+        .query_row(
+            "SELECT path FROM internal_pending WHERE hook='inspect'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        Origin::from_queue(&path).unwrap().source_log,
+        Some((crate::native::host_path(&file), 6))
+    );
+}
+
+#[test]
+fn ambient_outbox_failed_seal_retries_without_another_turn_and_deletion_cancels_it() {
+    for delete in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (store, db, _inbox) = setup(root);
+        let source = Connection::open(root.join("events.sqlite")).unwrap();
+        fail_seal(&source);
+        let mut state = Snapshot {
+            run_id: "run".into(),
+            ..Default::default()
+        };
+        store.append(&mut state, created(vec![])).unwrap();
+        assert!(seal(&store, root, &state, false).is_err());
+        if delete {
+            store.delete_run("run").unwrap();
+        }
+        source.execute_batch("DROP TRIGGER reject_seal").unwrap();
+        assert!(!forward(&store, &db, 32).unwrap());
+        assert_eq!(pending(&db).len(), if delete { 0 } else { 2 });
+        assert_eq!(
+            source
+                .query_row("SELECT COUNT(*) FROM outbox_pending_seals", [], |r| r
+                    .get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+    }
+}
+
+#[test]
+fn ambient_outbox_quarantines_binary_keys_without_touching_the_text_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (store, db, _inbox) = setup(root);
+    let source = Connection::open(root.join("events.sqlite")).unwrap();
+    completed(&store, root, "bad");
+    dispatch("healthy", vec!["a".into()], || {
+        completed(&store, root, "healthy")
+    });
+    // A BLOB can have invalid UTF-8 or even the same bytes and sequence as
+    // a real TEXT key. Neither may occupy a delivery slot indefinitely.
+    source
+        .execute_batch(
+            "UPDATE event_outbox SET run_id=X'80' WHERE run_id='bad';
+             INSERT INTO event_outbox(run_id,topic,sequence,payload,seal)
+                 SELECT CAST(run_id AS BLOB),topic,sequence,payload,seal
+                 FROM event_outbox WHERE run_id='healthy';",
+        )
+        .unwrap();
+    assert!(forward(&store, &db, 1).unwrap());
+    assert!(!forward(&store, &db, 32).unwrap());
+    assert!(store.deliveries(TURN, 32).unwrap().is_empty());
+    assert_eq!(pending(&db), [("turn:healthy:2".into(), "b".into())]);
+    let quarantined: usize = source
+        .query_row(
+            "SELECT COUNT(*) FROM outbox_faults WHERE typeof(run_id)='blob' AND next_retry_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(quarantined, 2);
+    let causes: usize = source
+        .query_row(
+            "SELECT COUNT(*) FROM event_outbox WHERE topic=?1",
+            [CAUSE],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(causes, 0);
+}
+
+#[test]
+fn ambient_outbox_invalid_utf8_is_quarantined_per_row_not_per_query() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (store, db, _inbox) = setup(root);
+    let source = Connection::open(root.join("events.sqlite")).unwrap();
+    for id in ["payload", "seal", "identity"] {
+        completed(&store, root, id);
+    }
+    dispatch("cause", vec!["a".into()], || {
+        completed(&store, root, "cause")
+    });
+    completed(&store, root, "healthy");
+    source.execute_batch("
+        UPDATE event_outbox SET payload=CAST(X'80' AS TEXT) WHERE run_id='payload' OR topic='ambient.input';
+        UPDATE event_outbox SET seal=CAST(X'80' AS TEXT) WHERE run_id='seal';
+        UPDATE event_outbox SET run_id=CAST(X'80' AS TEXT) WHERE run_id='identity';
+    ").unwrap();
+    assert!(!forward(&store, &db, 32).unwrap());
+    assert!(store.deliveries(TURN, 32).unwrap().is_empty());
+    assert_eq!(pending(&db).len(), 2);
+    assert!(pending(&db)
+        .iter()
+        .all(|(id, _)| id.starts_with("turn:healthy:")));
+    let count = || {
+        source
+            .query_row(
+                "SELECT COUNT(*) FROM outbox_faults WHERE next_retry_at IS NULL",
+                [],
+                |r| r.get::<_, usize>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count(), 4);
+    store.clear().unwrap();
+    assert_eq!(count(), 0);
+}

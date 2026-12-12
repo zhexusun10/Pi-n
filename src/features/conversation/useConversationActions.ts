@@ -1,11 +1,10 @@
 import { useEffect, useRef } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import type { useWorkbenchLoading } from "../../hooks/useWorkbenchLoading";
-import type { WorkspaceRunIndex } from "../../hooks/useWorkspaceRunIndex";
 import { t } from "../../i18n";
 import type { ConversationSearchMatch } from "../../services/apiContract.generated";
 import { resetPresentedCardIds } from "../../services/cardAnimations";
-import { subscribeDesktopNotificationClicks } from "../../services/completionNotifications";
+import { workspaceKey } from "../../services/workspaceConversations";
 import { deduceRouteType } from "../../services/executionRoute";
 import { prefetchFileChangeSummary } from "../../services/fileChanges";
 import { initialPlannerStream } from "../../services/plannerStream";
@@ -25,19 +24,18 @@ interface Options {
   session: ConversationSession;
   planner: PlannerSession;
   settings: Settings;
-  conversations: WorkspaceRunIndex;
   workspace: Pick<ReturnType<typeof useWorkspaceActions>, "findProject" | "selectProjectIdentity">;
   workbench: Pick<ReturnType<typeof useWorkbenchLoading>, "beginNavigation" | "beginNewConversation">;
 }
 
-export function useConversationActions({ state, operations, session, planner, settings, conversations, workspace, workbench }: Options) {
-  const { snapshots, runNavigation, foregroundGeneration, run, setError, setConfirmModal, setModal,
+export function useConversationActions({ state, operations, session, planner, settings, workspace, workbench }: Options) {
+  const { snapshots, index, runNavigation, foregroundGeneration, run, setError, setConfirmModal, setModal,
     loadingRunId, setComposerSnapshot } = operations;
   const { config, displayedRunIdRef, isBootstrapReady, selectConversation } = settings;
-  const { runLabels, runModes, runs, currentRepoPath, archivedRunIdSet, openNotificationRunRef, index } = conversations;
+  const currentRepoPath = workspaceKey(config.repository);
   const { findProject, selectProjectIdentity } = workspace;
   const { beginNavigation, beginNewConversation } = workbench;
-  const { plannerStream, setPlannerStream, planningRecovery, isPlanning, recoveredPlanning, setRouteType, setGoal, setSelected } = planner;
+  const { plannerRunId, setPlannerStream, planningRecovery, isPlanning, recoveredPlanning, setRouteType, setGoal, setSelected } = planner;
   const { forgetRuns, detachForeground, showHome, restoreConversationEntries } = session;
   const { clearRunUnread } = snapshots.indicators;
   const setState = snapshots.updateView;
@@ -52,7 +50,7 @@ export function useConversationActions({ state, operations, session, planner, se
     }
     selectConversation(snapshot);
     setRouteType(deduceRouteType(snapshot));
-    setGoal(snapshot.graph.originalGoal || runLabels[snapshot.runId] || "");
+    setGoal(snapshot.graph.originalGoal || index.getSnapshot().runLabels[snapshot.runId] || "");
     if (switched || project) {
       setPlannerStream(initialPlannerStream);
       restoreConversationEntries(snapshot.runId);
@@ -70,6 +68,8 @@ export function useConversationActions({ state, operations, session, planner, se
     for (const runIdToDelete of ordered) {
       await runtimeService.deleteRun(runIdToDelete);
       const viewed = snapshots.getView().runId === runIdToDelete;
+      // Capture archive membership before forgetRuns removes the card.
+      const { archivedRuns, workspaceRuns } = index.getSnapshot();
       forgetRuns(new Set([runIdToDelete]));
       if (!viewed || generation !== foregroundGeneration.current) continue;
       showHome(config.repository);
@@ -78,7 +78,8 @@ export function useConversationActions({ state, operations, session, planner, se
       // explicit selection with an automatic post-delete selection.
       if (runNavigation.pendingId !== null) continue;
       const scope = detachForeground(config.repository);
-      const nextId = !archivedRunIdSet.has(runIdToDelete) && runs.find(id => !selected.has(id) && !archivedRunIdSet.has(id));
+      const archived = new Set(archivedRuns);
+      const nextId = !archived.has(runIdToDelete) && workspaceRuns[currentRepoPath]?.find(id => !selected.has(id) && !archived.has(id));
       if (nextId) await runNavigation.open(nextId, {
         repository: config.repository,
         stillRelevant: () => planningRecovery.current(scope),
@@ -108,6 +109,7 @@ export function useConversationActions({ state, operations, session, planner, se
   };
 
   const handleBatchDeleteConfirm = (ids: string[], confirmed: () => void) => {
+    const runs = index.getSnapshot().workspaceRuns[currentRepoPath] ?? [];
     if (!ids.length || ids.some(id => id.startsWith("pending-") || !runs.includes(id))) return;
     setConfirmModal({
       title: t("确定删除选中的 {0} 个对话？", ids.length),
@@ -136,7 +138,8 @@ export function useConversationActions({ state, operations, session, planner, se
   };
 
   const handleLoadRun = useStableCallback((id: string, source: "sidebar" | "search" | "notification" = "sidebar") => {
-    if (!id || snapshots.isDeleted(id) || ((source === "sidebar" || id.startsWith("pending-")) && !runs.includes(id))) return;
+    const { workspaceRuns, runModes, runLabels } = index.getSnapshot();
+    if (!id || snapshots.isDeleted(id) || ((source === "sidebar" || id.startsWith("pending-")) && !workspaceRuns[currentRepoPath]?.includes(id))) return;
     if (source === "notification") setModal(null);
     if (source !== "sidebar" && id === state.runId && !isPlanning && !recoveredPlanning) {
       runNavigation.cancel();
@@ -179,17 +182,11 @@ export function useConversationActions({ state, operations, session, planner, se
   });
 
   const handleOpenNotificationRun = useStableCallback((id: string) => handleLoadRun(id.trim(), "notification"));
-  openNotificationRunRef.current = handleOpenNotificationRun;
-
-  useEffect(() => {
-    if (!isBootstrapReady) return;
-    return subscribeDesktopNotificationClicks(handleOpenNotificationRun);
-  }, [isBootstrapReady, handleOpenNotificationRun]);
 
   const archiveRun = useStableCallback((id: string) => {
     if (!id || id.startsWith("pending-")) return;
     index.archive(id, config.repository);
-    if (state.runId === id || loadingRunId === id || plannerStream.runId === id) handleNewConversation();
+    if (state.runId === id || loadingRunId === id || plannerRunId === id) handleNewConversation();
   });
   const pinRun = useStableCallback((id: string, color: PinDotColor) => index.pin(id, config.repository, color));
   const unpinRun = useStableCallback((id: string) => index.pin(id, config.repository));
@@ -212,7 +209,7 @@ export function useConversationActions({ state, operations, session, planner, se
   }, [isBootstrapReady, currentRepoPath, foregroundGeneration, handleLoadRun]);
 
   return {
-    ...copy, handleLoadRun, handleSelectSearchMatch, renameComposerConversation,
+    ...copy, handleLoadRun, handleOpenNotificationRun, handleSelectSearchMatch, renameComposerConversation,
     archiveRun, unarchiveRun: index.unarchive, pinRun, unpinRun, reorderRuns,
     deleteRun: useStableCallback(handleDeleteRunConfirm), deleteRuns: useStableCallback(handleBatchDeleteConfirm),
     newConversation: useStableCallback(handleNewConversation),

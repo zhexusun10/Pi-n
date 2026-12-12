@@ -17,7 +17,6 @@ use std::{
 };
 
 pub(crate) const INITIAL_SOURCE_WRITE_WAIT: Duration = Duration::from_secs(4);
-pub(crate) const LOCKED_SOURCE_WRITE_WAIT: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum OwnerKey {

@@ -4,8 +4,11 @@ import { motion } from "motion/react";
 import { t, localizeError } from "../../../i18n";
 import type {
   ChatMessage, Config, Execution, ImageAttachment, PlanRouteType, PlanningSummary,
-  RuntimeActivity, Snapshot, TranscriptItem, WorkspaceDirectory,
+  RuntimeActivity, SessionContext, Snapshot, TokenUsage, TranscriptItem, WorkspaceDirectory,
 } from "../../../types";
+import type { PlannerEdit } from "../../../lib/plannerOutput";
+import type { ViewScrollState } from "../../../services/conversationScroll";
+import type { PlannerStreamState } from "../../../services/plannerStream";
 import { PromptBox, type PromptBoxSubmitOptions } from "../../ui/chatgpt-prompt-input";
 import { MarkdownRenderer } from "../../MarkdownRenderer";
 import { EditableUserBubble, StreamingAssistantBubble } from "../ChatBubbles";
@@ -21,8 +24,8 @@ import { AnimatedUserTurn } from "../../AnimatedUserTurn";
 import { markUserTurnPresented } from "../../../services/messageAnimations";
 import { canContinuePlanner } from "../../../services/planningRecovery";
 import type { ComposerDrafts, RecalledMessage } from "../../../services/composerDrafts";
-import type { ConversationExecution } from "../../../services/conversationBranch";
-import { inlineSteerKey, nodeInstructionText, type InlineSteerAttachment, type LiveSteerMarker } from "../../../lib/pendingSteers";
+import type { SerialTurn } from "../../../features/workbench/selectors/conversationProjection";
+import type { SteersForExecution } from "../../../features/workbench/selectors/transcriptSteers";
 import { WorkspaceDetailsPanel } from "./WorkspaceDetailsPanel";
 import { PlannerSessionDetails } from "./PlannerSessionDetails";
 import { ExecutionOverview } from "./ExecutionOverview";
@@ -39,7 +42,7 @@ export interface MainConversationViewProps {
   conversationViewKey: string;
   transcriptRunId: string;
   isPlanning: boolean;
-  plannerStream: any;
+  plannerStream: PlannerStreamState;
   failedPlanning?: PlanningSummary | null;
   isUnrunNode: boolean;
   isConversationReady: boolean;
@@ -51,21 +54,15 @@ export interface MainConversationViewProps {
   handleChatScroll: () => void;
   scrollToBottom: () => void;
   conversationRevealStyle: React.CSSProperties;
-  serialTurns: Array<{
-    id: string;
-    isInitial: boolean;
-    userMessage: ChatMessage;
-    steerMessages?: ChatMessage[];
-    executions: ConversationExecution[];
-  }>;
+  serialTurns: SerialTurn[];
   serialExecutions: Execution[];
   serialNode: { id: string; task: string } | undefined;
   serialNodeState: Snapshot["nodes"][string] | undefined;
   serialExecution: Execution | undefined;
   serialSession: { startedAt?: number; priorDurationSeconds?: number };
-  serialUsage: any;
-  serialContext: any;
-  serialModelInfo: any;
+  serialUsage: TokenUsage | undefined;
+  serialContext: SessionContext | undefined;
+  serialModelInfo: { model: string; thinkingLevel: string } | null;
   showSerialTokenUsage: boolean;
   serialRetryModelInfo: { model: string; thinkingLevel: string } | null;
   deferOlderSerialExecutions: boolean;
@@ -86,9 +83,7 @@ export interface MainConversationViewProps {
   handleWorkspaceDetailsBeforeToggle: () => void;
   handleWorkspaceDetailsAfterToggle: () => void;
   foregroundExecutionReady: boolean;
-  executionSteers: (execution: ConversationExecution, messages: ChatMessage[]) => ChatMessage[];
-  liveSteers: LiveSteerMarker[];
-  fallbackSteersFor: (exec: ConversationExecution, steers: ChatMessage[], markers: LiveSteerMarker[], expanded: boolean) => Array<{ steer: ChatMessage; position: "before" | "after" | null }>;
+  steersForExecution: SteersForExecution;
   renderSteerBubble: (steer: ChatMessage) => React.ReactNode;
   handleExpandableContentChange: (expanded?: boolean, card?: HTMLElement) => void;
   handleExecutionOutputReady: (execId: string) => void;
@@ -121,14 +116,14 @@ export interface MainConversationViewProps {
   reviewPlannerIds: Set<string>;
   plannerSourceFallbacks: Map<string, ChatMessage[]>;
   plannerRowHeightsRef: MutableRefObject<Map<string, number>>;
-  conversationScrollStateRef: MutableRefObject<Map<string, any>>;
-  updatePlannerRestoredScroll: (anchor: any) => void;
+  conversationScrollStateRef: MutableRefObject<Map<string, ViewScrollState>>;
+  updatePlannerRestoredScroll: (scrollTop: number | null) => void;
   setPlannerHistoryCompacting: (compacting: boolean) => void;
   setPlannerHistoryLoading: (loading: boolean) => void;
   setReadySavedPlannerKey: (key: string) => void;
   setReadySavedPlannerViewKey: (key: string) => void;
   setSavedPlannerRecord: React.Dispatch<React.SetStateAction<{ key: string; text: string }>>;
-  plannerEdits: any;
+  plannerEdits: PlannerEdit[];
   renderLivePlanner: boolean;
   livePlannerItems: TranscriptItem[];
   displayedLivePlannerItems: TranscriptItem[];
@@ -221,9 +216,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   handleWorkspaceDetailsBeforeToggle,
   handleWorkspaceDetailsAfterToggle,
   foregroundExecutionReady,
-  executionSteers,
-  liveSteers,
-  fallbackSteersFor,
+  steersForExecution,
   renderSteerBubble,
   handleExpandableContentChange,
   handleExecutionOutputReady,
@@ -354,26 +347,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                     .map(renderSteerBubble)}
 
                   {turn.executions.map((exec) => {
-                    const ownedSteers = executionSteers(exec, turn.steerMessages ?? []);
-                    const executionLiveSteers = liveSteers.filter(item => item.executionId === exec.id &&
-                      ownedSteers.some(steer => inlineSteerKey(steer) === item.key));
-                    const inlineSteerTexts = ownedSteers
-                      .map(steer => nodeInstructionText(steer.text))
-                      .filter(Boolean);
-                    const inlineSteerRequestIds = ownedSteers
-                      .map(steer => steer.steerRequestId)
-                      .filter((id): id is string => !!id);
-                    const inlineSteerAttachments: InlineSteerAttachment[] = ownedSteers
-                      .filter(steer => steer.steerRequestId || steer.images?.length || steer.files?.length)
-                      .map(steer => ({
-                        requestId: steer.steerRequestId,
-                        text: nodeInstructionText(steer.text),
-                        inlineSteerOrdinal: steer.inlineSteerOrdinal ?? 0,
-                        images: steer.images,
-                        files: steer.files,
-                      }))
-                      .filter(steer => Boolean(steer.requestId || steer.text));
-                    const fallbackSteers = fallbackSteersFor(exec, ownedSteers, executionLiveSteers, true);
+                    const { transcript, fallbackSteers } = steersForExecution(exec, true);
                     return (
                       <React.Fragment key={exec.id}>
                         {/* Pending steers share the conversation column so they keep the
@@ -395,10 +369,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                               onFinalOutputReady={turn.id === latestFollowUp?.id && exec.id === serialExecution?.id ? handleFinalOutputReady : undefined}
                               onLoadingChange={handleExecutionLoadingChange}
                               onCompactingChange={handleAttemptCompacting}
-                              inlineUserTurnTexts={inlineSteerTexts}
-                              inlineUserTurnRequestIds={inlineSteerRequestIds}
-                              liveSteers={executionLiveSteers}
-                              inlineSteerAttachments={inlineSteerAttachments}
+                              {...transcript}
                               cardsCollapsed={effectiveCardsCollapsed}
                               cardsTransition={cardsTransition}
                               onEditUser={canEditInlineSteer && !exec.historyReadOnly ? handleEditInlineSteer : undefined}

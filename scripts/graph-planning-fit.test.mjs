@@ -171,8 +171,8 @@ test("actual App: node results render before Planner completion; edges rearrange
     assert.equal(await page.locator(".react-flow__edge-path").count(), 2, "Business output cannot change graph topology");
 
     // Result hooks may finish out of order even when graph writes are sequential.
-    // The title still exposes the task when semantic zoom hides the card body.
-    const taskTitle = '.react-flow__node[data-id="a"] .node-heading strong';
+    // TaskNode renders the task in the card body, not the heading (node ID).
+    const taskBody = '.react-flow__node[data-id="a"] .task-node > p';
     const successesBeforeReordered = await page.locator(".tool-call-card.success").count();
     const errorsBeforeReordered = await page.locator(".tool-call-card.error").count();
     startTool("failed-before-updates", { nodes: [{ id: "rejected-in-batch" }] });
@@ -181,12 +181,12 @@ test("actual App: node results render before Planner completion; edges rearrange
     endTool("newer-task");
     endTool("older-task");
     endTool("failed-before-updates", true);
-    await page.waitForFunction(([successes, errors, title]) =>
+    await page.waitForFunction(([successes, errors, body]) =>
       document.querySelectorAll(".tool-call-card.success").length >= successes + 2
       && document.querySelectorAll(".tool-call-card.error").length >= errors + 1
-      && document.querySelector(title)?.getAttribute("title") === "ORDERED_NEW_TASK",
-    [successesBeforeReordered, errorsBeforeReordered, taskTitle]);
-    assert.equal(await page.locator(taskTitle).getAttribute("title"), "ORDERED_NEW_TASK",
+      && document.querySelector(body)?.textContent === "ORDERED_NEW_TASK",
+    [successesBeforeReordered, errorsBeforeReordered, taskBody]);
+    assert.equal(await page.locator(taskBody).textContent(), "ORDERED_NEW_TASK",
       "Late results (including a failed predecessor) must not hide or overwrite newer successful graph changes");
     assert.equal(await page.locator('.react-flow__node[data-id="rejected-in-batch"]').count(), 0);
     tool("restore-task", { nodes: [{ id: "a", task: "Task a" }] });

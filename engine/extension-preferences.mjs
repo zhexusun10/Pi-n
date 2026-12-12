@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const compactBashOutputId = 'pi-n:compact-bash-output';
+export const fastId = 'pi-n:fast';
 
 export function readExtensionPreferences(directory) {
   try {

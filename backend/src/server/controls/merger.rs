@@ -338,14 +338,12 @@ impl ControlRequest {
                                 &session_dir,
                                 Some(&run_id),
                                 &exclusions,
-                                |event| {
-                                    let mut runtime =
-                                        worker_service.runtime.lock().map_err(|e| e.to_string())?;
+                                |event| worker_service.commit_worker(|runtime| {
                                     if runtime.state.run_id != run_id {
                                         return Err("Run changed during merger continuation".into());
                                     }
                                     runtime.emit(event)
-                                },
+                                }),
                             )
                         }))
                         .unwrap_or_else(|_| Err("Merger continuation worker panicked".into()));

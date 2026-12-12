@@ -252,17 +252,15 @@ impl Runtime {
         let Some(plan) = &self.state.plan else {
             return nodes.to_vec();
         };
-        let layers: Vec<_> = plan
-            .execution_batches
-            .iter()
-            .enumerate()
-            .filter(|(_, layer)| layer.iter().any(|name| nodes.contains(name)))
-            .map(|(index, _)| index)
-            .collect();
-        let (Some(first), Some(last)) = (layers.first(), layers.last()) else {
+        let members: BTreeSet<_> = nodes.iter().collect();
+        let mut layers = plan.execution_batches.iter().enumerate()
+            .filter(|(_, layer)| layer.iter().any(|name| members.contains(name)))
+            .map(|(index, _)| index);
+        let Some(first) = layers.next() else {
             return nodes.to_vec();
         };
-        plan.execution_batches[*first..=*last]
+        let last = layers.next_back().unwrap_or(first);
+        plan.execution_batches[first..=last]
             .iter()
             .flatten()
             .cloned()
@@ -277,20 +275,13 @@ impl Runtime {
             .filter(|name| self.state.nodes.contains_key(*name))
             .cloned()
             .collect();
+        let parents = crate::compiler::DependencyIndex::parents(&self.state.graph);
         loop {
-            let mut required: BTreeSet<_> = scope.iter().cloned().collect();
-            for name in &scope {
-                required.extend(
-                    self.dependency_ancestors(name)
-                        .into_iter()
-                        .filter(|parent| {
-                            self.state
-                                .nodes
-                                .get(parent)
-                                .is_some_and(|node| node.status != "completed")
-                        }),
-                );
-            }
+            // Visit shared prerequisites once, even for a very wide layer.
+            let mut required = parents.reachable(scope.iter().map(String::as_str));
+            required.retain(|parent| self.state.nodes.get(parent)
+                .is_some_and(|node| node.status != "completed"));
+            required.extend(scope.iter().cloned());
             let next = self.topology_batch(&required.into_iter().collect::<Vec<_>>());
             if next == scope {
                 return scope;
@@ -390,33 +381,6 @@ impl Runtime {
         Ok(())
     }
 
-    fn private_environment_events(&self, repository: &Path) -> Result<Vec<EventKind>, String> {
-        let config = self.state.config.as_ref().ok_or("Missing config")?;
-        let mut events = Vec::new();
-        let environment = if config.environment.is_none() && self.state.environment_policy.is_some()
-        {
-            let (environment, reason) = crate::environment_automatic::resolve(repository, false)?;
-            events.push(EventKind::EnvironmentPolicyResolved {
-                environment: environment.clone(),
-                reason,
-            });
-            environment
-        } else {
-            config.environment.clone()
-        };
-        if let Some(policy) = &environment {
-            if self.state.environment_baseline.is_none() {
-                policy.validate()?;
-                let store =
-                    crate::environment::Environments::new(&self.root, &self.state.run_id, policy)?;
-                events.push(EventKind::EnvironmentInitialized {
-                    result: store.initialize(repository)?,
-                });
-            }
-        }
-        Ok(events)
-    }
-
     /// Shared source workers may refill free slots without draining siblings.
     /// Private writers must all succeed before delivery or workspace switching.
     /// Explicit retries preserve unfinished work privately, never publish it.
@@ -426,6 +390,7 @@ impl Runtime {
         &mut self,
         ready: &[Node],
         mode: DispatchMode,
+        preflight: &mut BatchPreflight,
     ) -> Result<Option<PathBuf>, String> {
         if matches!(self.state.phase.as_str(), "publishing" | "merging") {
             if ready.is_empty()
@@ -535,13 +500,15 @@ impl Runtime {
                     }
                 }
             }
-            self.emit_outputs(self.private_environment_events(&repository)?)?;
+            let Some(mut events) = self.private_environment_events(&repository, mode, false, preflight)?
+            else {
+                return Ok(None);
+            };
+            let nodes: Vec<_> = ready.iter().map(|node| node.id.clone()).collect();
             if self.state.private_batch.is_empty() {
-                self.emit(EventKind::PrivateBatchSelected {
-                    nodes: self.private_batch_scope(
-                        &ready.iter().map(|node| node.id.clone()).collect::<Vec<_>>(),
-                    ),
-                })?;
+                events.push(EventKind::PrivateBatchSelected {
+                    nodes: self.private_batch_scope(&nodes),
+                });
             }
             let recovered_source = self.shared_source_workspace()
                 && self
@@ -556,13 +523,15 @@ impl Runtime {
                         _ => None,
                     })
                     .unwrap_or(false);
-            self.emit(EventKind::ExecutionBatchStarted {
-                nodes: ready.iter().map(|node| node.id.clone()).collect(),
+            events.push(EventKind::ExecutionBatchStarted {
+                nodes,
                 isolated: true,
                 // Unstarted consumers must see a prerequisite's completed
                 // source edits. Prepared retries still pin their own inputs.
                 resumed: !recovered_source,
-            })?;
+            });
+            // Recovery has the same durable boundary as a fresh private batch.
+            self.emit_outputs(events)?;
             return Ok(Some(repository));
         }
         // Unstarted/blocked peers left behind by the worker cap also belong to
@@ -640,21 +609,21 @@ impl Runtime {
         // exceeds three; never snapshot or relocate a live writer's directory.
         // The ready group is already dependency/feedback filtered and slot-capped.
         let isolated = self.starts_private_batch(ready.len());
-        let mut events = Vec::new();
-        if isolated {
-            #[cfg(not(feature = "fixture"))]
-            crate::native::require_graph_execution()?;
-            events.extend(self.private_environment_events(&repository)?);
-        }
-        if isolated {
-            events.push(EventKind::PrivateBatchSelected {
-                nodes: self.private_batch_scope(
-                    &ready.iter().map(|node| node.id.clone()).collect::<Vec<_>>(),
-                ),
+        let nodes: Vec<_> = ready.iter().map(|node| node.id.clone()).collect();
+        let mut events = if isolated {
+            let Some(mut prepared) = self.private_environment_events(&repository, mode, true, preflight)?
+            else {
+                return Ok(None);
+            };
+            prepared.push(EventKind::PrivateBatchSelected {
+                nodes: self.private_batch_scope(&nodes),
             });
-        }
+            prepared
+        } else {
+            Vec::new()
+        };
         events.push(EventKind::ExecutionBatchStarted {
-            nodes: ready.iter().map(|node| node.id.clone()).collect(),
+            nodes,
             isolated,
             resumed: false,
         });

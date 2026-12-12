@@ -288,13 +288,12 @@ pub(super) fn publish_batch(
                     root,
                     attempt,
                     &exclusions,
-                    |event| {
-                        let mut runtime = service.runtime.lock().map_err(|e| e.to_string())?;
+                    |event| service.commit_worker(|runtime| {
                         if runtime.state.run_id != run_id {
                             return Err("Stale publication worker cannot emit merger events to another Run".into());
                         }
                         runtime.emit(event)
-                    },
+                    }),
                 )
             },
         )

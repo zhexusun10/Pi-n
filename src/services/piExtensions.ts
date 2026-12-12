@@ -5,6 +5,8 @@ import { createUuid } from '../lib/uuid';
 export const MCP_AUTO_CODEMODE_ID = 'pi-n:mcp-auto-codemode';
 
 export const COMPACT_BASH_OUTPUT_ID = 'pi-n:compact-bash-output';
+export const FAST_ID = 'pi-n:fast';
+export type FastScope = 'session' | 'global';
 
 export interface ProjectMcpCatalog {
   servers: Array<{ name: string; enabled: boolean; sources: Array<'global' | 'dedicated' | 'project'> }>;
@@ -19,6 +21,7 @@ export interface PiExtension {
   enabled: boolean;
   bundled: boolean;
   required: boolean;
+  fastScope?: FastScope;
 }
 export interface WebSearchExtensionStatus {
   keenablePublic: boolean;
@@ -49,9 +52,12 @@ let selectionRevision = 0;
 let selectionFingerprint = '';
 const selectionListeners = new Set<() => void>();
 
-type SelectionChange = {
-  enabled: boolean;
+export type ExtensionOptions = {
   keenablePublic?: boolean;
+  fastScope?: FastScope;
+};
+type SelectionChange = ExtensionOptions & {
+  enabled: boolean;
   operationKey: string;
   error?: string;
   retryable?: boolean;
@@ -76,13 +82,15 @@ const remember = (catalog: ExtensionCatalog, settled?: SelectionChange) => {
   cachedCatalog = catalog;
   const changes = new Map(settings.changes);
   for (const [id, change] of changes) {
+    const row = catalog.extensions.find(item => item.id === id);
     const enabled = id === MCP_AUTO_CODEMODE_ID ? catalog.mcpAutoCodemode
       : id === COMPACT_BASH_OUTPUT_ID ? catalog.compactBashOutput
-      : catalog.extensions.find(row => row.id === id)?.enabled;
-    if (change === settled || (change.error && (enabled === undefined || enabled === change.enabled))) changes.delete(id);
+      : row?.enabled;
+    const matches = enabled === change.enabled && (change.fastScope === undefined || row?.fastScope === change.fastScope);
+    if (change === settled || (change.error && (enabled === undefined || matches))) changes.delete(id);
   }
   publish(changes);
-  const fingerprint = JSON.stringify(catalog.extensions.map(({ id, path, enabled }) => [id, path, enabled]));
+  const fingerprint = JSON.stringify(catalog.extensions.map(({ id, path, enabled, fastScope }) => [id, path, enabled, fastScope]));
   if (fingerprint !== selectionFingerprint) {
     selectionFingerprint = fingerprint;
     selectionRevision++;
@@ -129,17 +137,18 @@ export const piExtensions = {
     inFlightCatalog = task;
     return task;
   },
-  setEnabled: (id: string, enabled: boolean, options?: { keenablePublic?: boolean }) => {
+  setEnabled: (id: string, enabled: boolean, options?: ExtensionOptions) => {
     const previous = settings.changes.get(id);
-    const retry = previous?.retryable && previous.enabled === enabled && previous.keenablePublic === options?.keenablePublic ? previous : undefined;
+    const retry = previous?.retryable && previous.enabled === enabled && previous.keenablePublic === options?.keenablePublic
+      && previous.fastScope === options?.fastScope ? previous : undefined;
     const operationKey = retry?.operationKey ?? `extension:${createUuid()}`;
-    const change = { enabled, keenablePublic: options?.keenablePublic, operationKey };
+    const change = { enabled, keenablePublic: options?.keenablePublic, fastScope: options?.fastScope, operationKey };
     changeRow(id, change);
     // The backend serializes edits to one settings file and returns the *whole*
     // catalog. Queue only the writes, not the user's clicks or their previews.
     const task = writeQueue.then(async () => {
       const value = await call('set_enabled', {
-        id, enabled, ...(change.keenablePublic !== undefined ? { keenablePublic: change.keenablePublic } : {}),
+        id, enabled, keenablePublic: change.keenablePublic, fastScope: change.fastScope,
       }, { operationKey, operationId: retry?.operationId, revalidateReplay: (_, signal) => call('catalog', {}, { signal }) });
       catalogGeneration++;
       inFlightCatalog = null;

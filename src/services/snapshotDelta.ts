@@ -1,31 +1,68 @@
 import type { Snapshot } from '../types';
 import type { SnapshotDelta } from './apiContract.generated';
+import { shareJson } from './structuralSharing';
 
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const statuses = new Set(['waiting', 'running', 'completed', 'failed', 'blocked', 'dirty', 'paused']);
 
-/** Validate the fields that drive identity, graph rendering and ordering before publishing state. */
-export function validateSnapshot(value: unknown): Snapshot {
-  if (!record(value) || typeof value.runId !== 'string' || !record(value.graph) ||
-      !Array.isArray(value.graph.nodes) || !Array.isArray(value.graph.edges) ||
-      !record(value.nodes) || !Array.isArray(value.executions) || !Array.isArray(value.events) ||
-      typeof value.phase !== 'string') throw new Error('Invalid browser snapshot');
-  if (value.graph.nodes.some(node => !record(node) || typeof node.id !== 'string' || typeof node.task !== 'string') ||
-      value.graph.edges.some(edge => !record(edge) || typeof edge.from !== 'string' || typeof edge.to !== 'string')) {
-    throw new Error('Invalid snapshot graph');
+// Store projections are immutable. A structurally shared but previously unseen
+// event array is validated once before it can become a trusted prefix.
+interface Prefix { sequence: number; length: number; id: symbol; parent?: symbol }
+const verified = new WeakMap<Snapshot['events'], Prefix>();
+// Sharing a verified event array proves nothing about replacement graph/node
+// objects. Each immutable subtree must earn its own validation cache hit.
+const verifiedGraphs = new WeakSet<object>();
+const verifiedNodes = new WeakSet<object>();
+
+// An applied append already shares every member of its exact base. Preserve
+// the verified array through both store and view publication without retaining
+// old arrays. A different base or a full response still uses normal sharing.
+export function shareProjection(previous: Snapshot, next: Snapshot): Snapshot {
+  const parent = verified.get(next.events)?.parent;
+  if (parent && previous.events !== next.events && parent === verified.get(previous.events)?.id) {
+    return shareJson({ ...previous, events: next.events }, next);
   }
-  for (const node of Object.values(value.nodes)) {
-    if (!record(node) || !statuses.has(String(node.status))) throw new Error('Unsupported node status');
-  }
-  let sequence = 0;
-  for (const event of value.events) {
+  return shareJson(previous, next);
+}
+
+function checkEvents(events: unknown[], sequence: number) {
+  for (const event of events) {
     if (!record(event) || typeof event.type !== 'string' || !Number.isSafeInteger(event.sequence) || Number(event.sequence) <= sequence) {
       throw new Error('Invalid snapshot event sequence');
     }
     sequence = Number(event.sequence);
   }
-  return value as unknown as Snapshot;
+  return sequence;
+}
+
+function checkFields(value: unknown, incremental = false): asserts value is Snapshot {
+  if (!record(value) || typeof value.runId !== 'string' || !record(value.graph) ||
+      !Array.isArray(value.graph.nodes) || !Array.isArray(value.graph.edges) ||
+      !record(value.nodes) || !Array.isArray(value.executions) || !Array.isArray(value.events) ||
+      typeof value.phase !== 'string') throw new Error('Invalid browser snapshot');
+  if (!incremental || !verifiedGraphs.has(value.graph)) {
+    if (value.graph.nodes.some(node => !record(node) || typeof node.id !== 'string' || typeof node.task !== 'string') ||
+        value.graph.edges.some(edge => !record(edge) || typeof edge.from !== 'string' || typeof edge.to !== 'string')) {
+      throw new Error('Invalid snapshot graph');
+    }
+    verifiedGraphs.add(value.graph);
+  }
+  if (!incremental || !verifiedNodes.has(value.nodes)) {
+    for (const node of Object.values(value.nodes)) {
+      if (!record(node) || typeof node.status !== 'string' || !statuses.has(node.status)) throw new Error('Unsupported node status');
+    }
+    verifiedNodes.add(value.nodes);
+  }
+  const facts = value.activityFacts;
+  if (facts !== undefined && (!record(facts) || ['plannerRunning', 'executionRunning', 'nodeRunning', 'mergerRunning', 'resultRunning', 'publishing']
+    .some(key => typeof facts[key] !== 'boolean'))) throw new Error('Invalid snapshot activity');
+}
+
+export function validateSnapshot(value: unknown): Snapshot {
+  checkFields(value);
+  verified.set(value.events, { sequence: checkEvents(value.events, 0), length: value.events.length, id: Symbol() });
+  return value;
 }
 
 export function applySnapshotDelta(base: Snapshot, baseVersion: string, version: string, delta: SnapshotDelta): Snapshot {
@@ -37,11 +74,16 @@ export function applySnapshotDelta(base: Snapshot, baseVersion: string, version:
       delta.removed.includes('events') || delta.removed.includes('runId')) {
     throw new Error('Invalid snapshot delta base or payload');
   }
-  // Object spread defines own data properties, including a literal __proto__ key.
+  const prefix = verified.get(base.events);
+  if (prefix?.sequence !== delta.afterSequence || prefix.length !== base.events.length) validateSnapshot(base);
+  const last = checkEvents(delta.events, delta.afterSequence);
+  // Spread defines own properties even for a literal __proto__ key.
   const next = { ...base, ...delta.set } as unknown as Record<string, unknown>;
   for (const key of delta.removed) delete next[key];
-  // Output counters and other metadata often change without new durable events.
-  // Reuse that immutable history so downstream sharing also skips its traversal.
   next.events = delta.events.length ? [...base.events, ...delta.events] : base.events;
-  return validateSnapshot(next);
+  checkFields(next, true);
+  if (delta.events.length) {
+    verified.set(next.events, { sequence: last, length: next.events.length, id: Symbol(), parent: verified.get(base.events)?.id });
+  }
+  return next;
 }

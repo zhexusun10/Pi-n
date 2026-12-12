@@ -1,4 +1,4 @@
-import type { Snapshot } from "../types";
+import type { ConversationSummary, Snapshot } from "../types";
 
 /**
  * Run phases whose own progress is enough to call the Run live: a Planner turn,
@@ -17,11 +17,36 @@ const livePhaseNames = new Set([
   "launching_result",
 ]);
 
-type WorkSnapshot = Partial<Pick<Snapshot, "planType" | "executions" | "mergers" | "nodes" | "resultExecution" | "planning">>;
+type WorkSnapshot = Partial<Pick<Snapshot, "planType" | "executions" | "mergers" | "nodes" | "resultExecution" | "planning" | "activityFacts">>;
+
+export function summaryHasWriter(summary: Pick<ConversationSummary, "hasActiveExecutions" | "plannerRunning">) {
+  return Boolean(summary.hasActiveExecutions || summary.plannerRunning);
+}
+
+export function plannerRunning(snapshot?: WorkSnapshot | null) {
+  return snapshot?.activityFacts?.plannerRunning ?? (snapshot?.planning?.status === "running");
+}
+
+export function runHasWriter(snapshot?: WorkSnapshot | null) {
+  return plannerRunning(snapshot) || runHasActiveExecutions(snapshot);
+}
+
+// Editing and preview protection are stricter than sidebar activity. A dirty
+// node blocks replacing its topology but does not mean a worker is running.
+export function graphWorkState(snapshot: Snapshot) {
+  const publishing = snapshot.activityFacts?.publishing ?? (snapshot.phase === "publishing" || snapshot.phase === "merging");
+  const publicationFailed = snapshot.phase === "publication_failed";
+  const active = publishing || publicationFailed || runHasActiveExecutions(snapshot) ||
+    Object.values(snapshot.nodes).some(node => node.status === "dirty");
+  const backendPlanning = snapshot.phase === "planning" || plannerRunning(snapshot);
+  return { active, publishing, publicationFailed, backendPlanning };
+}
 
 /** `dirty` is an invalidated result waiting for dispatch, not a live writer. */
 export function runHasActiveExecutions(snapshot?: WorkSnapshot | null): boolean {
   if (!snapshot) return false;
+  const facts = snapshot.activityFacts;
+  if (facts) return facts.executionRunning || facts.nodeRunning || facts.mergerRunning || facts.resultRunning;
   return (snapshot.executions ?? []).some(item => item.status === "running")
     || (snapshot.mergers ?? []).some(item => item.status === "running")
     || Object.values(snapshot.nodes ?? {}).some(item => item.status === "running")
@@ -36,8 +61,7 @@ export function runHasActiveExecutions(snapshot?: WorkSnapshot | null): boolean 
  * before `Settled` flips `phase` out of `running`; checking settled nodes lets
  * the indicator retire on the same frame the conversation finishes. */
 export function runHasLiveWork(phase: string, snapshot?: WorkSnapshot | null): boolean {
-  if (snapshot?.planning?.status === "running") return true;
-  if (runHasActiveExecutions(snapshot)) return true;
+  if (runHasWriter(snapshot)) return true;
   if (phase === "running" && snapshot?.planType === "serial") {
     const nodes = Object.values(snapshot.nodes ?? {});
     if (nodes.length > 0 && nodes.every(node =>

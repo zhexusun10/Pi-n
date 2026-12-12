@@ -21,6 +21,21 @@ pub use logs::LogPage;
 pub(crate) const FORMAT_VERSION: i64 = 1;
 const CHECKPOINT_INTERVAL: usize = 128;
 
+// Count work on the calling thread only; concurrency tests use independent
+// data roots and must not change each other's regression budgets.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct AccessCounts {
+    pub initializations: usize,
+    pub writers: usize,
+    pub replays: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ACCESS_COUNTS: RefCell<AccessCounts> = RefCell::new(AccessCounts::default());
+}
+
 static STORE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn store_write_guard() -> Result<MutexGuard<'static, ()>, String> {
@@ -240,7 +255,15 @@ pub struct Store {
 }
 
 impl Store {
+    /// Standalone entry point for tools which also own database initialization.
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::initialize(path)
+    }
+
+    /// Only the data directory owner performs schema admission and upgrades.
+    pub(crate) fn initialize(path: &Path) -> Result<Self, String> {
+        #[cfg(test)]
+        ACCESS_COUNTS.with_borrow_mut(|counts| counts.initializations += 1);
         let _write_guard = store_write_guard()?;
         let connection = Connection::open(path).map_err(|error| error.to_string())?;
         connection
@@ -266,6 +289,23 @@ impl Store {
                 payload TEXT NOT NULL, seal TEXT, PRIMARY KEY(run_id,topic,sequence)
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS outbox_topic ON event_outbox(topic,sequence);
+            CREATE TABLE IF NOT EXISTS outbox_faults (
+                run_id TEXT NOT NULL, topic TEXT NOT NULL, sequence INTEGER NOT NULL,
+                attempts INTEGER NOT NULL, next_retry_at INTEGER, last_error TEXT NOT NULL,
+                PRIMARY KEY(run_id,topic,sequence)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS outbox_pending_seals (
+                run_id TEXT NOT NULL, topic TEXT NOT NULL, sequence INTEGER NOT NULL,
+                seal TEXT NOT NULL, PRIMARY KEY(run_id,topic,sequence)
+            ) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS forget_pending_seal AFTER DELETE ON event_outbox
+            BEGIN
+                DELETE FROM outbox_pending_seals WHERE run_id=OLD.run_id AND topic=OLD.topic AND sequence=OLD.sequence;
+            END;
+            CREATE TRIGGER IF NOT EXISTS forget_outbox_fault AFTER DELETE ON event_outbox
+            BEGIN
+                DELETE FROM outbox_faults WHERE run_id=OLD.run_id AND topic=OLD.topic AND sequence=OLD.sequence;
+            END;
             CREATE TABLE IF NOT EXISTS checkpoints (run_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS run_metadata (run_id TEXT PRIMARY KEY, last_sequence INTEGER NOT NULL, repository TEXT NOT NULL, plan_type TEXT, phase TEXT NOT NULL, undelivered_result INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS workspace_selection (id INTEGER PRIMARY KEY CHECK(id=1), run_id TEXT);
@@ -297,6 +337,17 @@ impl Store {
     /// setup, write transaction, or Runtime mutex is needed for these reads.
     pub(crate) fn open_reader(path: &Path) -> Result<Self, String> {
         Self::open_existing(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    }
+
+    /// The data-directory lease has already admitted and initialized this DB.
+    /// Never create a replacement, re-run schema DDL or contend for a write
+    /// transaction just to open a child projection or batch cleanup writer.
+    pub(crate) fn open_writer(path: &Path) -> Result<Self, String> {
+        #[cfg(test)]
+        ACCESS_COUNTS.with_borrow_mut(|counts| counts.writers += 1);
+        let store = Self::open_existing(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        store.connection.execute_batch("PRAGMA synchronous=NORMAL;").map_err(|e| e.to_string())?;
+        Ok(store)
     }
 
     fn open_existing(path: &Path, flags: rusqlite::OpenFlags) -> Result<Self, String> {
@@ -508,6 +559,11 @@ impl Store {
 
     pub fn select_run(&self, run_id: Option<&str>) -> Result<(), String> {
         let _write_guard = store_write_guard()?;
+        // Replay can start before a project removal and finish after its
+        // reservations are released. Never publish a tombstoned selection.
+        if let Some(id) = run_id {
+            self.ensure_not_deleted(id)?;
+        }
         self.connection.execute(
             "INSERT INTO workspace_selection(id,run_id) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET run_id=excluded.run_id",
             [run_id],
@@ -815,7 +871,10 @@ impl Store {
 
     /// Distinguish absence on the same WAL snapshot from a failed read.
     pub(crate) fn load_optional(&self, run_id: &str) -> Result<Option<Snapshot>, String> {
-        let (mut state, log_totals) = {
+        #[cfg(test)]
+        ACCESS_COUNTS.with_borrow_mut(|counts| counts.replays += 1);
+        let started = crate::trace_enabled().then(std::time::Instant::now);
+        let (mut state, log_totals, checkpoint) = {
             // Keep `contains_run`, checkpoint lookup, event replay, and log
             // totals on one WAL read snapshot so concurrent writers or deletes
             // cannot produce a torn or half-deleted projection.
@@ -845,19 +904,16 @@ impl Store {
                     "SELECT sequence, timestamp, payload FROM events WHERE run_id=?1 ORDER BY sequence",
                 )
                 .map_err(|error| error.to_string())?;
-            let rows = statement
-                .query_map([run_id], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, u64>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })
-                .map_err(|error| error.to_string())?;
-            for row in rows {
-                let (event_sequence, timestamp, payload) =
-                    row.map_err(|error| error.to_string())?;
-                let kind = serde_json::from_str(&payload).map_err(|error| error.to_string())?;
+            // Even a checkpointed Run needs its historical events. Decode the
+            // borrowed SQLite text before advancing instead of copying every
+            // payload (some include the entire user input and attachments).
+            let mut rows = statement.query([run_id]).map_err(|e| e.to_string())?;
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                let event_sequence = row.get::<_, i64>(0).map_err(|e| e.to_string())?;
+                let timestamp = row.get::<_, u64>(1).map_err(|e| e.to_string())?;
+                let payload = row.get_ref(2).map_err(|e| e.to_string())?
+                    .as_str().map_err(|e| e.to_string())?;
+                let kind = serde_json::from_str(payload).map_err(|error| error.to_string())?;
                 let event = Event {
                     sequence: event_sequence,
                     timestamp,
@@ -870,7 +926,7 @@ impl Store {
                 }
             }
             let log_totals = self.all_log_bytes(run_id)?;
-            (state, log_totals)
+            (state, log_totals, sequence)
         };
         state.rebuild_planning_turns();
         state.backfill_consumed_tokens();
@@ -881,6 +937,10 @@ impl Store {
             execution.output = String::new();
         }
         state.run_metrics = Some(state.compute_run_metrics());
+        if let Some(started) = started {
+            eprintln!("[Pi^n] [Replay] run={run_id} events={} checkpoint={checkpoint} replay_us={}",
+                state.events.len(), started.elapsed().as_micros());
+        }
         Ok(Some(state))
     }
 
@@ -1136,6 +1196,22 @@ mod macos_tests {
 mod load_snapshot_tests {
     use super::*;
     use crate::model::{Config, Graph};
+
+    #[test]
+    fn runtime_writer_open_does_not_initialize_or_write_the_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("events.sqlite");
+        assert!(Store::open_writer(&path).is_err());
+        assert!(!path.exists());
+        let primary = crate::runtime::Runtime::open_lazy(temp.path()).unwrap();
+        let reader = Store::open_reader(&path).unwrap();
+        let version = || reader.connection.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).unwrap();
+        let before = version();
+        let child = primary.open_run("").unwrap();
+        let _cleanup = Store::open_writer(&path).unwrap();
+        assert_eq!(version(), before);
+        child.store.select_run(None).unwrap();
+    }
 
     #[test]
     fn load_rejects_deleted_run_and_preserves_consistent_checkpoint_and_logs() {

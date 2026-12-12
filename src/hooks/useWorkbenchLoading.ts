@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { loadWorkbench, preloadWorkbench } from "../services/workbenchLoader";
+import { loadWorkbench, preloadWorkbench } from "./workbenchLoader";
 
 type WorkbenchComponent = typeof import("../components/views/AppGraphWorkbench").AppGraphWorkbench;
 type WorkbenchLoadKind = "initial" | "navigation";

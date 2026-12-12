@@ -1,4 +1,4 @@
-use crate::api_contract::SnapshotDelta;
+use crate::{api_contract::SnapshotDelta, snapshot_view::BrowserBase};
 use serde_json::Value;
 
 /// Deltas describe a browser projection, never persisted events or reducer input.
@@ -6,10 +6,10 @@ use serde_json::Value;
 pub(super) fn between(
     base_version: &str,
     version: &str,
-    base: &Value,
+    base: &BrowserBase,
     next: &Value,
 ) -> Option<SnapshotDelta> {
-    let (base, next) = (base.as_object()?, next.as_object()?);
+    let next = next.as_object()?;
     if base.get("runId") != next.get("runId") {
         return None;
     }
@@ -26,7 +26,7 @@ pub(super) fn between(
             .filter(|(key, value)| key.as_str() != "events" && base.get(*key) != Some(*value))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
-        removed: base
+        removed: base.metadata.as_object()?
             .keys()
             .filter(|key| !next.contains_key(*key))
             .cloned()
@@ -51,7 +51,8 @@ mod tests {
             "events":[{"sequence":2,"type":"started"}]});
         let next = json!({"runId":"run", "graph":graph, "phase":"completed", "new":null,
             "events":[{"sequence":2,"type":"started"},{"sequence":4,"type":"finished"}]});
-        let delta = between("epoch:1", "epoch:2", &base, &next).unwrap();
+        let projection = BrowserBase::new(std::sync::Arc::new(base.clone()));
+        let delta = between("epoch:1", "epoch:2", &projection, &next).unwrap();
         assert_eq!(delta.after_sequence, 2);
         assert_eq!(delta.removed, ["old"]);
         assert!(!delta.set.contains_key("graph"));
@@ -69,8 +70,8 @@ mod tests {
         assert_eq!(applied, next);
         let mut rewritten = next.clone();
         rewritten["events"][0]["type"] = json!("changed");
-        assert!(between("1", "2", &base, &rewritten).is_none());
+        assert!(between("1", "2", &projection, &rewritten).is_none());
         rewritten["runId"] = json!("other");
-        assert!(between("1", "2", &base, &rewritten).is_none());
+        assert!(between("1", "2", &projection, &rewritten).is_none());
     }
 }

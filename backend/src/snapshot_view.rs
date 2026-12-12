@@ -5,6 +5,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use ts_rs::TS;
 
+mod output_cursor;
+pub(crate) use output_cursor::{BrowserBase, OutputCursor};
+
 #[derive(Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename = "Execution")]

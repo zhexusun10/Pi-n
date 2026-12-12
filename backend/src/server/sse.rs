@@ -3,7 +3,7 @@ use std::{
     io::{Read, Write},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
     },
     thread,
 };
@@ -30,82 +30,95 @@ type SseSubscriber = (u64, std::sync::mpsc::SyncSender<Vec<u8>>, Arc<AtomicBool>
 static ACTIVE_SSE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
 static NEXT_SSE_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
 static SSE_SUBSCRIBERS: OnceLock<Mutex<Vec<SseSubscriber>>> = OnceLock::new();
-static SSE_SIGNAL_TX: OnceLock<std::sync::mpsc::Sender<RuntimeSignal>> = OnceLock::new();
+// One key per changed Run / execution / Planner, not one allocation per chunk.
+const MAX_PENDING_KEYS: usize = 1024;
+#[derive(Default)]
+struct Pending {
+    snapshots: BTreeMap<String, String>,
+    outputs: BTreeMap<(String, String), (usize, bool)>,
+    planning_outputs: BTreeSet<(String, String)>,
+    urgent: bool,
+    overflow: bool,
+}
+
+impl Pending {
+    fn len(&self) -> usize {
+        self.snapshots.len() + self.outputs.len() + self.planning_outputs.len()
+    }
+
+    fn merge(&mut self, signal: RuntimeSignal) {
+        if self.overflow { return; }
+        match signal {
+            RuntimeSignal::SnapshotChanged { run_id, version } => {
+                let value = self.snapshots.entry(run_id).or_default();
+                if !version.is_empty() { *value = version; }
+            }
+            RuntimeSignal::PlanningOutputAvailable { run_id, planning_id } => {
+                self.planning_outputs.insert((run_id, planning_id));
+            }
+            RuntimeSignal::OutputAvailable { run_id, execution_id, total_bytes, settled } => {
+                let entry = self.outputs.entry((run_id, execution_id)).or_default();
+                entry.0 = entry.0.max(total_bytes);
+                entry.1 |= settled;
+                self.urgent |= settled;
+            }
+        }
+        if self.len() >= MAX_PENDING_KEYS { self.urgent = true; }
+        if self.len() > MAX_PENDING_KEYS { self.overflow = true; }
+    }
+}
+
+#[derive(Default)]
+struct SignalInbox {
+    pending: Mutex<Pending>,
+    ready: Condvar,
+}
+
+impl SignalInbox {
+    fn push(&self, signal: RuntimeSignal) {
+        let mut batch = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let empty = batch.len() == 0;
+        let urgent = batch.urgent;
+        batch.merge(signal);
+        if empty || (!urgent && batch.urgent) { self.ready.notify_one(); }
+    }
+
+    fn take(&self) -> Pending {
+        let batch = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let batch = self.ready.wait_while(batch, |p| p.len() == 0).unwrap_or_else(|e| e.into_inner());
+        let (mut batch, _) = self.ready.wait_timeout_while(batch,
+            std::time::Duration::from_millis(45), |p| !p.urgent).unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *batch)
+    }
+}
 
 fn sse_subscribers() -> &'static Mutex<Vec<SseSubscriber>> {
     SSE_SUBSCRIBERS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn sse_signal_sender() -> &'static std::sync::mpsc::Sender<RuntimeSignal> {
-    SSE_SIGNAL_TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<RuntimeSignal>();
-        let _ = thread::Builder::new()
-            .name("pi-n-sse-coalescer".into())
-            .spawn(move || run_sse_coalescer(rx));
-        tx
-    })
+fn signal_inbox() -> Option<&'static SignalInbox> {
+    static INBOX: OnceLock<Option<Arc<SignalInbox>>> = OnceLock::new();
+    INBOX.get_or_init(|| {
+        let inbox = Arc::new(SignalInbox::default());
+        let worker = inbox.clone();
+        thread::Builder::new().name("pi-n-sse-coalescer".into())
+            .spawn(move || run_sse_coalescer(worker)).ok()?;
+        Some(inbox)
+    }).as_deref()
 }
 
-fn run_sse_coalescer(rx: std::sync::mpsc::Receiver<RuntimeSignal>) {
-    let debounce = std::time::Duration::from_millis(45);
-    while let Ok(first) = rx.recv() {
-        let deadline = std::time::Instant::now() + debounce;
-        let mut snapshots: BTreeMap<String, String> = BTreeMap::new();
-        let mut outputs: BTreeMap<(String, String), (usize, bool)> = BTreeMap::new();
-        let mut planning_outputs = BTreeSet::new();
-        let mut flush_immediately = false;
-        let mut current = Some(first);
-        loop {
-            if let Some(signal) = current.take() {
-                match signal {
-                    RuntimeSignal::SnapshotChanged { run_id, version } => {
-                        let entry = snapshots.entry(run_id).or_default();
-                        if !version.is_empty() {
-                            *entry = version;
-                        }
-                    }
-                    RuntimeSignal::PlanningOutputAvailable {
-                        run_id,
-                        planning_id,
-                    } => {
-                        planning_outputs.insert((run_id, planning_id));
-                    }
-                    RuntimeSignal::OutputAvailable {
-                        run_id,
-                        execution_id,
-                        total_bytes,
-                        settled,
-                    } => {
-                        let entry = outputs
-                            .entry((run_id, execution_id))
-                            .or_insert((total_bytes, settled));
-                        entry.0 = entry.0.max(total_bytes);
-                        entry.1 |= settled;
-                        if settled {
-                            flush_immediately = true;
-                        }
-                    }
-                }
-            }
-            if flush_immediately {
-                match rx.try_recv() {
-                    Ok(next) => {
-                        current = Some(next);
-                        continue;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
-                }
-            }
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                break;
-            }
-            match rx.recv_timeout(deadline - now) {
-                Ok(next) => current = Some(next),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            }
+fn enqueue(signal: RuntimeSignal) {
+    if let Some(inbox) = signal_inbox() { inbox.push(signal); }
+}
+
+fn run_sse_coalescer(inbox: Arc<SignalInbox>) {
+    loop {
+        let Pending { snapshots, outputs, planning_outputs, overflow, .. } = inbox.take();
+        if overflow {
+            // Never acknowledge a partial batch. Reconnecting forces the same
+            // durable reconciliation as a full per-client queue.
+            close_all_sse_subscribers();
+            continue;
         }
         let mut payload = Vec::new();
         for (run_id, version) in snapshots {
@@ -135,11 +148,31 @@ fn run_sse_coalescer(rx: std::sync::mpsc::Receiver<RuntimeSignal>) {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn sse_inbox_bounds_distinct_keys_and_keeps_terminal_high_water() {
+    let inbox = SignalInbox::default();
+    for n in 0..10_000 {
+        inbox.push(RuntimeSignal::OutputAvailable {
+            run_id: "run".into(), execution_id: "exec".into(), total_bytes: 10_000 - n, settled: n == 1,
+        });
+    }
+    let batch = inbox.take();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch.outputs.values().next(), Some(&(10_000, true)));
+    for n in 0..MAX_PENDING_KEYS * 2 {
+        inbox.push(RuntimeSignal::SnapshotChanged { run_id: n.to_string(), version: "1".into() });
+    }
+    let batch = inbox.take();
+    assert!(batch.overflow && batch.urgent && batch.len() <= MAX_PENDING_KEYS + 1);
+    assert_eq!(inbox.pending.lock().unwrap().len(), 0);
+}
+
 pub(super) fn notify_planning_output(run_id: &str, planning_id: &str) {
     if ACTIVE_SSE_CLIENTS.load(Ordering::Acquire) == 0 {
         return;
     }
-    let _ = sse_signal_sender().send(RuntimeSignal::PlanningOutputAvailable {
+    enqueue(RuntimeSignal::PlanningOutputAvailable {
         run_id: run_id.into(),
         planning_id: planning_id.into(),
     });
@@ -176,7 +209,7 @@ pub(crate) fn notify_snapshot_changed(run_id: &str, version: &str) {
     if ACTIVE_SSE_CLIENTS.load(Ordering::Acquire) == 0 {
         return;
     }
-    let _ = sse_signal_sender().send(RuntimeSignal::SnapshotChanged {
+    enqueue(RuntimeSignal::SnapshotChanged {
         run_id: run_id.to_owned(),
         version: version.to_owned(),
     });
@@ -191,7 +224,7 @@ pub(crate) fn notify_output_available(
     if ACTIVE_SSE_CLIENTS.load(Ordering::Acquire) == 0 {
         return;
     }
-    let _ = sse_signal_sender().send(RuntimeSignal::OutputAvailable {
+    enqueue(RuntimeSignal::OutputAvailable {
         run_id: run_id.to_owned(),
         execution_id: execution_id.to_owned(),
         total_bytes,
@@ -207,10 +240,9 @@ pub(super) fn subscribe_runtime_events() -> SseStreamReceiver {
             notify_output_available(run, id, bytes, settled)
         }
     });
-    let _ = sse_signal_sender();
     let id = NEXT_SSE_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
-    let closed = Arc::new(AtomicBool::new(false));
+    let closed = Arc::new(AtomicBool::new(signal_inbox().is_none()));
     let _ = tx.try_send(b": connected\n\n".to_vec());
     if let Ok(mut subscribers) = sse_subscribers().lock() {
         while subscribers.len() >= MAX_SSE_SUBSCRIBERS {

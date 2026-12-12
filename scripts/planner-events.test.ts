@@ -1,0 +1,182 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createPlannerEventHandler } from "../src/features/planner/application/plannerEvents.ts";
+import { claimPlannerDraft } from "../src/features/planner/application/plannerDraft.ts";
+import { ComposerDrafts } from "../src/services/composerDrafts.ts";
+import { landingDraftKey } from "../src/services/landingDraft.ts";
+import { registerImageBlobUrl, getRegisteredImageBlob } from "../src/services/originalImagePreview.ts";
+import { initialPlannerStream, type PlannerStreamState } from "../src/services/plannerStream.ts";
+import { emptySnapshot, type PlannerAgentEvent, type Snapshot } from "../src/types.ts";
+
+function request(expectedRunId?: string) {
+  const effects: string[] = [];
+  const flags = { current: true, deleted: false, preview: true };
+  let stream = initialPlannerStream;
+  let state = emptySnapshot;
+  const queue: Array<(prev: PlannerStreamState) => PlannerStreamState> = [];
+  const flush = () => { for (const update of queue.splice(0)) stream = update(stream); };
+  const send = createPlannerEventHandler({
+    current: () => flags.current, deleted: () => flags.deleted, canPreview: () => flags.preview,
+    confirm: id => effects.push(`confirm:${id}`), started: id => effects.push(`start:${id}`),
+    complete: (snapshot, foreground) => effects.push(`${foreground ? "view" : "background"}:${snapshot.runId}`),
+    fail: () => effects.push("failed"), setRoute: route => effects.push(route),
+    updateStream(update) { flush(); stream = update(stream); },
+    queueStream(update) { queue.push(update); },
+    preview(update) { state = update(state); },
+  }, expectedRunId);
+  const agent = (event: PlannerAgentEvent) => send({ type: "planner", event });
+  const start = (id: string, task: string) => agent({ type: "tool_execution_start", toolCallId: id,
+    toolName: "edit_graph", args: { nodes: [{ id: "task", task }] } });
+  const end = (id: string, exitCode = 0) => agent({ type: "tool_execution_end", toolCallId: id,
+    toolName: "edit_graph", result: { details: { exitCode }, content: [{ type: "text", text: "done" }] } });
+  const text = (delta: string) => agent({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta } });
+  return { send, agent, text, start, end, flush, flags, effects, stream: () => stream, graph: () => state.graph };
+}
+
+const snapshot: Snapshot = { ...emptySnapshot, runId: "run", graph: { originalGoal: "goal", nodes: [{ id: "task", task: "server" }], edges: [] } };
+
+test("rejected Planner drafts recover attachments once, never displacing a newer draft or reviving an expired process", () => {
+  const drafts = new ComposerDrafts();
+  const key = landingDraftKey("/repo");
+  const extension = ComposerDrafts.extensionKey(key, "graph");
+  const image = new File(["preview"], "image.png");
+  const url = registerImageBlobUrl(URL.createObjectURL(image), image);
+  const attachment = { attachmentId: "old", file: image, imagePreview: url, previewIsObjectUrl: true };
+  drafts.setAttachments(key, [attachment]);
+  drafts.extensionDraftIds.set(extension, "extension");
+  const first = claimPlannerDraft(drafts, "/repo", "graph", "", false, "extension");
+  assert.equal(drafts.attachment(key), null);
+  assert.equal(drafts.extensionDraftIds.has(extension), false);
+  first.restore(false);
+  first.release();
+  assert.equal(getRegisteredImageBlob(url), image);
+  assert.equal(drafts.attachment(key), attachment);
+  assert.equal(drafts.extensionDraftIds.get(extension), "extension");
+  const second = claimPlannerDraft(drafts, "/repo", "graph", "", false, "extension");
+  drafts.setAttachments(key, [{ attachmentId: "new", file: image, imagePreview: null }]);
+  second.restore(true);
+  second.release();
+  assert.equal(getRegisteredImageBlob(url), null);
+  assert.equal(drafts.attachment(key)?.attachmentId, "new");
+  assert.equal(drafts.extensionDraftIds.has(extension), false);
+});
+
+test("a terminal Planner event fences late frames and duplicate completion", () => {
+  const run = request();
+  run.send({ type: "complete", snapshot });
+  run.send({ type: "complete", snapshot });
+  run.text("stale");
+  run.send({ type: "graph_preview", graph: snapshot.graph });
+  run.flush();
+  assert.deepEqual(run.effects, ["confirm:run", "view:run"]);
+  assert.equal(run.stream(), initialPlannerStream);
+  assert.equal(run.graph(), emptySnapshot.graph);
+});
+
+test("each Planner request owns its tool arguments and text cursor, including delayed frame updates", () => {
+  const a = request(), b = request();
+  a.text("<think>private");
+  b.text("visible");
+  assert.equal(b.stream(), initialPlannerStream);
+  a.start("same", "A");
+  b.start("same", "B");
+  assert.equal(a.stream().plannerThinking, "private");
+  assert.equal(b.stream().plannerText, "visible");
+  b.end("same");
+  a.end("same");
+  assert.equal(a.graph().nodes[0].task, "A");
+  assert.equal(b.graph().nodes[0].task, "B");
+  a.text("</think>answer");
+  a.flush();
+  assert.equal(a.stream().plannerText, "answer");
+});
+
+test("unidentified arguments cannot be reused by another assistant message or another call ID", () => {
+  const run = request();
+  run.agent({ type: "tool_execution_start", toolName: "edit_graph", args: { nodes: [{ id: "stale" }] } });
+  run.agent({ type: "message_start", message: { role: "assistant" } });
+  run.agent({ type: "tool_execution_start", toolName: "edit_graph", toolCallId: "new" });
+  run.end("new");
+  assert.deepEqual(run.graph().nodes, []);
+  run.agent({ type: "message_update", assistantMessageEvent: { type: "toolcall_end", contentIndex: 0,
+    toolCall: { name: "edit_graph", id: "known", arguments: { nodes: [{ id: "current" }] } } } });
+  run.agent({ type: "tool_execution_start", toolName: "edit_graph", toolCallId: "known" });
+  run.end("known");
+  assert.deepEqual(run.graph().nodes.map(node => node.id), ["current"]);
+});
+
+test("a duplicate buffered tool result cannot erase an accepted out-of-order edit", () => {
+  const run = request();
+  run.start("first", "old");
+  run.start("second", "new");
+  run.end("second");
+  run.end("second");
+  run.end("first");
+  assert.equal(run.graph().nodes[0].task, "new");
+});
+
+test("Planner edits wait for earlier writes while cards settle; server previews supersede local edits", () => {
+  const run = request();
+  run.start("bad", "ignored");
+  run.start("first", "old");
+  run.start("second", "new");
+  run.end("second");
+  run.end("first");
+  assert.equal(run.stream().tools.at(-1)?.status, "success");
+  assert.equal(run.graph().nodes.length, 0);
+  run.end("bad", 1);
+  assert.equal(run.graph().nodes[0].task, "new");
+  assert.equal(run.stream().tools[0].status, "error");
+  run.start("late", "local");
+  run.send({ type: "graph_preview", graph: snapshot.graph });
+  run.end("late");
+  assert.equal(run.graph(), snapshot.graph);
+  assert.equal(run.stream().tools.at(-1)?.status, "success");
+});
+
+test("a resumed execution blocks both preview sources without dropping Planner transcript rows", () => {
+  const run = request();
+  run.start("one", "local");
+  run.flags.preview = false;
+  run.end("one");
+  run.send({ type: "graph_preview", graph: snapshot.graph });
+  assert.equal(run.graph().nodes.length, 0);
+  assert.equal(run.stream().tools[0].status, "success");
+});
+
+test("Planner identity is pinned to the revision or first confirmation, including replayed events", () => {
+  const revision = request("run");
+  assert.throws(() => revision.send({ type: "run_started", runId: "other" }));
+  assert.deepEqual(revision.effects, []);
+  const run = request();
+  run.send({ type: "run_started", runId: "run" });
+  run.send({ type: "run_started", runId: "run" });
+  assert.deepEqual(run.effects, ["confirm:run", "start:run"]);
+  assert.throws(() => run.send({ type: "complete", snapshot: { ...snapshot, runId: "other" } }));
+  assert.deepEqual(run.effects, ["confirm:run", "start:run"]);
+});
+
+test("a receipt already deleted before confirmation cannot promote the provisional Run", () => {
+  const run = request();
+  run.flags.deleted = true;
+  run.send({ type: "complete", snapshot });
+  assert.deepEqual(run.effects, []);
+});
+
+test("detached receipts can confirm and commit in the background but cannot render; deletion wins", () => {
+  const detached = request();
+  detached.flags.current = false;
+  detached.text("late");
+  detached.send({ type: "route_decision", planType: "graph" });
+  detached.send({ type: "graph_preview", graph: snapshot.graph });
+  detached.send({ type: "complete", snapshot });
+  detached.flush();
+  assert.deepEqual(detached.effects, ["confirm:run", "background:run"]);
+  assert.equal(detached.stream(), initialPlannerStream);
+  assert.equal(detached.graph(), emptySnapshot.graph);
+  const deleted = request();
+  deleted.send({ type: "run_started", runId: "run" });
+  deleted.flags.deleted = true;
+  deleted.send({ type: "complete", snapshot });
+  assert.deepEqual(deleted.effects, ["confirm:run", "start:run"]);
+});

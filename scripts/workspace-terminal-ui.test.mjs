@@ -496,6 +496,38 @@ test("closing a terminal while create is pending kills the late session", async 
 const sessionSidebar = page => page.getByRole("complementary", { name: "Terminal sessions" });
 const visiblePanes = page => page.getByTestId("workspace-terminal-dock").locator(".workspace-terminal-panel:visible");
 
+test("one failed xterm mount only releases that tab and the other shell stays usable", { timeout: 20_000 }, async () => {
+  const { context, page, pageErrors } = await setupDesktopPage();
+  try {
+    await page.getByTestId("composer-terminal-toggle").click();
+    await waitForTerminalText(page, "welcome:");
+    // Fail only the next term.open(host), after the first terminal is working.
+    await page.evaluate(() => {
+      const append = Element.prototype.appendChild;
+      Element.prototype.appendChild = function (child) {
+        if (this.classList.contains("workspace-terminal-xterm")) {
+          delete Element.prototype.appendChild;
+          throw new Error("test terminal mount failure");
+        }
+        return append.call(this, child);
+      };
+    });
+    await page.getByRole("button", { name: "New terminal", exact: true }).click();
+    await visiblePanes(page).getByRole("alert").waitFor({ timeout: 4000 });
+    const sessions = sessionSidebar(page).locator(".workspace-terminal-session");
+    assert.equal(await sessions.count(), 2);
+    await sessions.first().click();
+    await visiblePanes(page).getByText(/welcome:/).first().waitFor();
+    await page.keyboard.type("x");
+    await page.waitForFunction(() => window.__terminalTest.calls.some(c => c.cmd === "terminal_write" && c.args.sessionId === "pty-1" && c.args.data === "x"));
+    await sessions.nth(1).click();
+    await page.getByRole("button", { name: "Restart terminal" }).click();
+    await visiblePanes(page).getByText(/welcome:/).first().waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__terminalTest.calls.filter(c => c.cmd === "terminal_kill").map(c => c.args.sessionId)), ["pty-2"]);
+    assert.deepEqual(pageErrors, []);
+  } finally { await context.close(); }
+});
+
 test("terminal sidebar opens optimistically and isolates cancelled, failed and retried starts", async () => {
   const { context, page, pageErrors } = await setupDesktopPage();
   try {

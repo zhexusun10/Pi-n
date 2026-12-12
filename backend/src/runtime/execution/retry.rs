@@ -1,0 +1,232 @@
+//! Evidence for resuming a conversation is independent of the evidence for
+//! retaining its files. Neither is valid beyond this admission pass.
+use super::*;
+
+#[derive(Default)]
+pub(super) struct RetryEvidence<'a> {
+    pub fallback_anchor: Option<&'a Execution>,
+    pub unstarted_bound_input: bool,
+    pub failed_before_session: bool,
+    pub initial_recovery: bool,
+}
+
+impl Runtime {
+    pub(super) fn retry_evidence<'a>(
+        &'a self,
+        request: &Request<'_>,
+        previous: &'a Execution,
+        continuation: bool,
+        retry_turn: bool,
+    ) -> RetryEvidence<'a> {
+        let node = &self.state.nodes[&request.node.id];
+        let mut evidence = RetryEvidence::default();
+        if !self.node_session_missing(previous) {
+            // Earlier turns in a real session do not prove that an appended
+            // input reached Pi. Never replay an opening turn on this evidence.
+            evidence.unstarted_bound_input = retry_turn
+                && node.feedback_continuation.is_none()
+                && node.edit_execution_id.is_none()
+                && previous.pid.is_none()
+                && self.state.execution_is_preparation_only(previous)
+                && self.state.events.iter().rev().any(|e| matches!(&e.kind,
+                    EventKind::Started { execution, fresh_restart: false, .. } if execution.id == previous.id))
+                && self.state.events.iter().rev().any(|e| matches!(&e.kind,
+                    EventKind::NodeInputBound { execution_id, .. } if execution_id == &previous.id));
+            return evidence;
+        }
+
+        // A deleted session file alone is not proof of a failed launch. Check
+        // every attempt in this session once, including superseded attempts.
+        let same_session =
+            |e: &Execution| e.node == previous.node && e.session_id == previous.session_id;
+        if self.state.executions.iter().rev().any(|e| {
+            same_session(e) && (e.status == "completed" || self.execution_has_session_activity(e))
+        }) {
+            return evidence;
+        }
+        if retry_turn || request.feedback_undelivered {
+            evidence.fallback_anchor = self.retry_anchor(request, node);
+        }
+        let stopped = self.state.execution_stop_requests.contains(&previous.id);
+        // A user pause before the very first turn keeps its attempt number
+        // and workspace, even when no Pi session has been persisted yet.
+        let stopped_before_start = continuation
+            && stopped
+            && !node.human_instruction
+            && node
+                .feedback_workspace
+                .as_ref()
+                .is_none_or(|input| input.additional_sources.is_empty())
+            && !self.state.executions.iter().any(|e| {
+                e.node == previous.node
+                    && !same_session(e)
+                    && (e.status == "completed" || self.execution_has_session_activity(e))
+            });
+        let mut interrupted = stopped;
+        let mut host_interrupted = false;
+        for event in self.state.events.iter().rev() {
+            if let EventKind::Failed {
+                execution_id: Some(id),
+                error,
+                ..
+            } = &event.kind
+            {
+                if id == &previous.id {
+                    interrupted |= error.kind().interrupted();
+                    host_interrupted |= error.kind() == FailureKind::HostInterrupted;
+                }
+            }
+        }
+        let failed_opening = node.human_instruction && previous.status == "failed";
+        let preparation_only = (host_interrupted
+            || self
+                .state
+                .config
+                .as_ref()
+                .is_some_and(|c| c.environment.is_some()))
+            && self.state.execution_is_preparation_only(previous);
+        let needs_initial = failed_opening || preparation_only || (continuation && !interrupted);
+        let restart = needs_initial
+            && !self.state.executions.iter().any(|e| {
+                e.node == previous.node
+                    && !self.state.superseded_execution_ids.contains(&e.id)
+                    && (e.status == "completed"
+                        || node.feedback_continuation.as_ref().is_some_and(|input| {
+                            input.anchor_execution_id == e.id
+                                && !same_session(e)
+                                && (self.execution_has_session_activity(e)
+                                    || !self.node_session_missing(e))
+                        }))
+            });
+        evidence.failed_before_session = restart && failed_opening;
+        evidence.initial_recovery = stopped_before_start || restart;
+        evidence
+    }
+
+    /// A failed fork can retry from its original own-history anchor, not
+    /// another writer's conversation or the transient failed fork itself.
+    fn retry_anchor(&self, request: &Request<'_>, node: &NodeState) -> Option<&Execution> {
+        let executions = &self.state.executions;
+        let anchor = if let Some(input) = &node.feedback_continuation {
+            executions
+                .iter()
+                .find(|e| e.id == input.anchor_execution_id && e.node == request.node.id)
+        } else if let Some(input) = &node.feedback_workspace {
+            executions
+                .iter()
+                .find(|e| e.id == input.target_execution_id)
+        } else if request.source_direct || node.human_instruction {
+            executions.iter().rev().find(|e| {
+                e.node == request.node.id
+                    && e.status == "completed"
+                    && !self.state.superseded_execution_ids.contains(&e.id)
+            })
+        } else {
+            None
+        };
+        anchor.filter(|e| {
+            (e.status == "completed" || node.feedback_continuation.is_some())
+                && !self.state.superseded_execution_ids.contains(&e.id)
+                && !self.node_session_missing(e)
+        })
+    }
+
+    /// History follows the original session directory. A fresh workspace may
+    /// need a fork; retaining a prepared workspace normally resumes in place.
+    pub(super) fn bind_session(
+        &self,
+        node: &str,
+        recovery: &Recovery<'_>,
+        worktree: &Path,
+        workspace: &Workspace<'_>,
+    ) -> Session {
+        let Some(previous) = recovery.fallback_anchor.or(recovery.resume) else {
+            return Session::New;
+        };
+        let origin = self
+            .state
+            .executions
+            .iter()
+            .find(|e| e.node == node && e.session_id == previous.session_id)
+            .unwrap_or(previous);
+        let fork = recovery.fallback_anchor.is_some()
+            || (recovery.input_mode != InputPlan::RecoverInitial
+                && (recovery.feedback_rebase
+                    || !Self::same_workspace_path(Path::new(&previous.worktree), worktree)
+                    || workspace.feedback.as_ref().is_some_and(|input| {
+                        input.additional_sources.is_empty()
+                            || !matches!(workspace.plan, WorkspacePlan::Retain(_))
+                    })));
+        if !fork {
+            return Session::Existing(origin.id.clone());
+        }
+        let mut source = previous.clone_without_output();
+        source.id.clone_from(&origin.id);
+        Session::Fork(Box::new(source))
+    }
+
+    /// A preparation-only retry can fail before emitting Prepared. Look back
+    /// through this session's unfinished attempts in the same physical slot,
+    /// never across a completed result, edit, or feedback rebase.
+    pub(super) fn retained_input(
+        &self,
+        request: &Request<'_>,
+        recovery: &Recovery<'_>,
+    ) -> Option<Execution> {
+        let previous = recovery.workspace_resume()?;
+        let node = &self.state.nodes[&request.node.id];
+        if request.target != DispatchTarget::Private
+            || !matches!(previous.status.as_str(), "failed" | "resolved")
+            || node.edit_execution_id.is_some()
+            || node
+                .feedback_workspace
+                .as_ref()
+                .is_some_and(|input| input.additional_sources.is_empty())
+            || Self::same_workspace_path(Path::new(&previous.worktree), request.repository)
+        {
+            return None;
+        }
+        // Index the evidence once, not once per interrupted attempt. A manual
+        // resolution supplies the input head, not a publishable node result.
+        let mut prepared = BTreeMap::new();
+        for event in self.state.events.iter().rev() {
+            match &event.kind {
+                EventKind::WorkspaceResolved {
+                    execution_id, head, ..
+                } => {
+                    prepared
+                        .entry(execution_id)
+                        .or_insert(None)
+                        .get_or_insert(head);
+                }
+                EventKind::Prepared { execution_id, .. } => {
+                    prepared.entry(execution_id).or_insert(None);
+                }
+                EventKind::Started { execution, .. }
+                    if execution.id == previous.id
+                        && prepared.contains_key(&previous.id)
+                        && !self.state.superseded_execution_ids.contains(&previous.id) =>
+                {
+                    break
+                }
+                _ => {}
+            }
+        }
+        let attempts = self.state.executions.iter().rev().filter(|e| {
+            e.node == previous.node
+                && e.session_id == previous.session_id
+                && !self.state.superseded_execution_ids.contains(&e.id)
+                && Self::same_workspace_path(Path::new(&e.worktree), Path::new(&previous.worktree))
+        });
+        for attempt in attempts.take_while(|e| matches!(e.status.as_str(), "failed" | "resolved")) {
+            if let Some(resolved) = prepared.get(&attempt.id) {
+                let mut retained = attempt.clone_without_output();
+                if let Some(head) = resolved {
+                    retained.before.clone_from(head);
+                }
+                return Some(retained);
+            }
+        }
+        None
+    }
+}

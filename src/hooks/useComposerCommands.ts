@@ -1,5 +1,4 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ambientHookTemplate } from "../services/ambientHook";
 import { t } from "../i18n";
 import { availableCatalogModels, roleModelConfig, normalizeModelThinkingLevels, updateRoleModelConfig } from "../modelConfig";
 import type { ThinkingLevel } from "../types";
@@ -272,7 +271,10 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       if (!command.args || !/^\/(?:ambienthook|ambient[ \t]+hook)[ \t]*\r?\n/.test(text)) {
         const original = currentDraft.current;
         const sourceRunId = runId?.startsWith("pending-") ? undefined : runId;
-        const authoring = await runtimeService.ambientHookDraft(commandRepository, sourceRunId);
+        const [authoring, { ambientHookTemplate }] = await Promise.all([
+          runtimeService.ambientHookDraft(commandRepository, sourceRunId),
+          import("../services/ambientHook"),
+        ]);
         if (isCurrent() && currentDraft.current === original) {
           setText(ambientHookTemplate(authoring, command.args));
         }
@@ -343,6 +345,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     }
     const requiresHistory = command.name === "compact"
       || (!command.args && ["session", "stats", "copy"].includes(command.name));
+    const speedCommand = command.name === 'fast' || command.name === 'ultra';
     // Prefer a real /codex command. Accept the spaced spelling only when the
     // corresponding speed extension is registered, never as a built-in toggle.
     const findCommand = (items: PiCommandCatalog['commands']) => items.find(item => item.name === command.name)
@@ -350,7 +353,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
         ? items.find(item => item.source === 'extension' && item.name === `codex-${command.args}`) : undefined);
     const cachedMatch = commandResult && findCommand(commandResult.catalog.commands);
     const mayUpgradeToActive = Boolean(runId && !runId.startsWith("pending-") && commandResult?.standalone);
-    if (commandResultFresh && !requiresHistory && !mayUpgradeToActive && (!cachedMatch || cachedMatch.source === "prompt")) {
+    if (commandResultFresh && !requiresHistory && !speedCommand && !mayUpgradeToActive && (!cachedMatch || cachedMatch.source === "prompt")) {
       return "prompt";
     }
     const knownExtensionCommand = Boolean(cachedMatch && cachedMatch.source !== "prompt");
@@ -361,12 +364,15 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     } catch (error) {
       if (!isCurrent() || catalogIdentity.current !== catalogKey) return 'menu';
       if (error instanceof ExpiredHomeSession) throw error;
-      if (requiresHistory || knownExtensionCommand || hadDraft) throw new Error(t('扩展指令加载失败，请重试。'));
+      if (requiresHistory || speedCommand || knownExtensionCommand || hadDraft) throw new Error(t('扩展指令加载失败，请重试。'));
       return "prompt";
     }
     if (!isCurrent() || (resolved.standalone && catalogIdentity.current !== catalogKey)) return 'menu';
     const available = resolved.catalog;
     const registeredItem = findCommand(available.commands);
+    if (speedCommand && !registeredItem) {
+      throw new Error(t('当前会话未挂载 pi-n-fast。请先在设置 → Pi 全局扩展中添加该扩展。'));
+    }
     const commandText = registeredItem && registeredItem.name !== command.name ? `/${registeredItem.name}` : text;
     const registered = Boolean(registeredItem && registeredItem.source !== "prompt");
     if (!registered && !requiresHistory) return "prompt";
@@ -391,6 +397,9 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
           extensionDraftIds.set(draftKey, resolved.draftId);
         }
         await runtimeService.extensionCommand({ ...fields, operation: 'execute', model: settings.model, home,
+          // The Planner may be idle while the rest of the graph is running.
+          ...(speedCommand && runId && !runId.startsWith('pending-') && !modelNode
+            ? { fastRunId: runId } : {}),
           draftId: resolved.draftId, text: commandText });
         while (isCurrent() && active.current === session) {
           const state = await runtimeService.extensionCommand<StandaloneCommandState>({ ...fields, operation: 'poll' });

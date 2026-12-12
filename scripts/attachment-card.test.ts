@@ -10,6 +10,24 @@ import {
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EditableUserBubble } from "../src/components/views/ChatBubbles.tsx";
+import { prepareSubmission } from "../src/components/ui/prompt-input/prepareSubmission.ts";
+
+test("attachment preparation fences late receipts and quotes external mentions", async () => {
+  const file = new File(["example"], "a b.txt", { type: "text/plain" });
+  const receipts: string[] = [];
+  let current = true;
+  const options = { attachments: [{ attachmentId: "item", file, imagePreview: null }],
+    repository: "/project", runId: "run", node: "task", key: "draft", restoredImages: [],
+    isCurrent: () => current, drafts: { updateAttachment: (key: string) => { receipts.push(key); } },
+    upload: async () => ({ path: "/external/a b.txt" }) };
+  const result = await prepareSubmission(options);
+  assert.deepEqual(result?.fileMentions, ['@"/external/a b.txt"']);
+  assert.deepEqual(result?.externalFiles, [file]);
+  const late = prepareSubmission(options);
+  current = false;
+  assert.equal(await late, undefined);
+  assert.deepEqual(receipts, ["draft"]);
+});
 
 test("formatFileSize formats bytes, KB, MB correctly", () => {
   assert.equal(formatFileSize(0), "0 B");

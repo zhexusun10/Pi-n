@@ -134,27 +134,4 @@ impl Runtime {
         }
         Ok(())
     }
-
-    pub(crate) fn capture_planner_source(&mut self) -> Result<(), String> {
-        self.require_current_file_contract()?;
-        if self.is_serial() || self.batch_workspaces() {
-            return Ok(());
-        }
-        let repository = resolve_repository(
-            &self.root,
-            self.state.config.as_ref().ok_or("Missing config")?,
-        )?;
-        // Plain directories are not materialized until the first node dispatch;
-        // a Planner turn before that has no Git snapshot to record.
-        if !workspace::is_standard_git(&repository)
-            && workspace::shadow_repo_if_exists(&repository)?.is_none()
-        {
-            return Ok(());
-        }
-        let head = snapshot_repository_scoped_with_retry(&repository, &self.exclusions()?)?;
-        if head != self.latest_source_head() {
-            self.emit(EventKind::SourceSnapshotted { head })?;
-        }
-        Ok(())
-    }
 }

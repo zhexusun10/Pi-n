@@ -93,6 +93,19 @@ test('standalone command discovery loads user extensions, bundled commands and M
   for (const directory of [paths.own, paths.a]) assert.equal(existsSync(join(directory, 'sessions')), false);
 }));
 
+test('standalone Fast can update the selected Run while its Planner is idle', { timeout: 30_000 }, () => fixture(async (host, paths) => {
+  writeFileSync(join(paths.own, 'extensions.json'), JSON.stringify({ overrides: { 'pi-n:fast': true }, fastScope: 'session' }));
+  const fastRunId = randomUUID();
+  const fields = { repository: paths.a, instance: host.instance, commandId: randomUUID() };
+  const request = { ...fields, operation: 'execute', text: '/fast', model: 'openai/gpt-6.3-astra' };
+  await assert.rejects(host.dispatch({ ...request, fastRunId: '../other' }), /Invalid Fast session/);
+  await host.dispatch({ ...request, fastRunId });
+  const state = await poll(host, fields, result => result.status === 'complete');
+  assert.match(dialog(state, 'notify').message, /priority/);
+  assert.equal(JSON.parse(readFileSync(join(paths.own, 'fast-sessions', fastRunId + '.json'), 'utf8')).mode, 'fast');
+  assert.equal(existsSync(join(paths.own, 'sessions')), false);
+}));
+
 test('standalone commands use the selected model without exposing session entries', { timeout: 30_000 }, () => fixture(async (host, paths) => {
   writeFileSync(join(paths.a, '.pi/extensions/inspect.ts'), `export default function(pi) {
     pi.registerCommand('inspect-model', { handler: async (_args, ctx) => {

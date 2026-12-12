@@ -1,7 +1,6 @@
-import type { Execution, Snapshot, TranscriptItem } from "../types";
+import type { Execution, Snapshot } from "../types";
 import { getTauriInvoke, isTauriDesktop } from "./apiBase";
 import { runtimeService } from "./runtime";
-import { parseTranscriptChunkLines, type ParseTranscriptChunkState } from "./transcriptParser";
 
 const SEND_DESKTOP_NOTIFICATION_COMMAND = "send_desktop_notification";
 const DESKTOP_NOTIFICATION_PERMISSION_STATUS_COMMAND = "desktop_notification_permission_status";
@@ -22,49 +21,6 @@ function normalizeNotificationPermission(raw: unknown): NotificationPermissionSt
 }
 
 export { isCompletionNotificationPhase } from "./runCompletion";
-
-/**
- * Parses a JSONL or plain-text transcript chunk and returns the final visible
- * assistant text reply, ignoring thinking blocks, tool call cards, error rows,
- * and leading partial lines from mid-log tail reads.
- */
-export function extractLastAssistantTextFromTranscript(content: string, leadingFragment = false): string {
-  if (!content || !content.trim()) return "";
-  const lines = content.split("\n");
-  const items: TranscriptItem[] = [];
-  const pendingTools = new Map<string, TranscriptItem>();
-  const state: ParseTranscriptChunkState = {
-    source: "notify",
-    byteOffset: 0,
-    leadingFragment,
-    inTagThinking: false,
-    inFinalResponse: false,
-    finalResponseSuppressed: false,
-    seenFirstUser: false,
-    pendingUserStart: false,
-    assistantStartIndex: 0,
-    userMessageStarts: new Set(),
-    compacting: false,
-  };
-  const parsed = parseTranscriptChunkLines(lines, items, pendingTools, state, {
-    showUserTurns: false,
-    skipFirstUser: true,
-  });
-  for (let i = parsed.currentItems.length - 1; i >= 0; i -= 1) {
-    const item = parsed.currentItems[i];
-    if (
-      item.type === "text" &&
-      item.role === "assistant" &&
-      !item.isError &&
-      item.status !== "error" &&
-      typeof item.content === "string" &&
-      item.content.trim()
-    ) {
-      return item.content.trim();
-    }
-  }
-  return "";
-}
 
 /**
  * Converts Markdown-formatted assistant output into a clean, single-line
@@ -242,6 +198,12 @@ export async function resolveFinalAgentOutput(
 ): Promise<string> {
   if (signal?.aborted) return "";
   const sources = selectFinalOutputSources(snapshot);
+  if (!sources.length) return "";
+  // Permission checks and click listeners don't need a transcript parser. If the
+  // chunk is unavailable, the caller can still send the default completion text.
+  const parser = await import("./notificationTranscript").catch(() => null);
+  if (!parser) return "";
+  const { extractLastAssistantTextFromTranscript } = parser;
   for (const source of sources) {
     if (signal?.aborted) return "";
     try {

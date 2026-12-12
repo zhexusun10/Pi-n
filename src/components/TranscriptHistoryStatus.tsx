@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../i18n";
-import { scrollParent } from "./VirtualizedList";
+import { transcriptScrollParent } from "../services/transcriptScroll";
 import { TRANSCRIPT_SCROLL_ADJUSTED_EVENT } from "../services/transcriptScroll";
 
 const SHOW_DELAY_MS = 150;
@@ -47,7 +47,7 @@ export function TranscriptHistoryStatus({ loading, reserve = true }: { loading: 
     // A hidden/remounted line was not part of the reader's view while it
     // changed, so only a painted-to-painted resize may move the scroller.
     if (!painted || !wasPainted || previous === null || height === previous) return;
-    const scroller = scrollParent(element);
+    const scroller = transcriptScrollParent(element);
     if (!scroller) return;
     const following = scroller.dataset.transcriptFollowing === "true" ||
       scroller.dataset.transcriptPreparing === "true";

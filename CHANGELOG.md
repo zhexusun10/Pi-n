@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A delayed Stop reply no longer marks a newer Planner turn in the same conversation as stopped. Late replies from other conversations no longer force hidden Planner text to render before the window is visible.
+
+- Withdrawing or sending a queued message stays bound to the original conversation and applies the reply only once, even if the action is triggered again immediately.
+- Switching conversations no longer cancels unrelated snapshot reads. Slow background tasks leave free request slots available for other updates and missed completion checks.
+- Retrying the terminal restores its styles without reloading the app or losing the draft. A failed terminal tab releases only its own shell, and inactive workspaces keep their terminals hidden.
+
+- Planner previews no longer reuse stale tool arguments or lose out-of-order edits on duplicate results. Early previews animate even when the workbench is still loading. Late or mismatched receipts cannot redirect a Planner turn to a different conversation.
+- Direct conversations no longer display a same-named Merger's messages. A late node save no longer closes a newly opened creation form.
+
+- Removing a project no longer interrupts a Planner already working in it. New conversations rejected during removal no longer reappear as failed attempts after restart.
+- Failed native result launches now notify subscribed Ambient Hooks without a restart. Temporary turn confirmation and delivery failures retry in order, and damaged notifications (including invalid text or binary Run IDs) no longer block unrelated conversations.
+- Saving settings in a conversation no longer restores an older default model when another window changes it concurrently.
+- File-change summary saves after worker completion no longer hold the conversation lock while reading and writing the cache, keeping controls and polling responsive.
+- Compile stays responsive to Pause and graph edits while initializing a private batch. It rechecks the project directory and Git metadata before dispatch, discards superseded preparations and cleans up uncommitted environment versions. Planner usage updates no longer restart these checks.
+
+- The sidebar now recognizes an active Planner revision even when its graph is still marked completed, paused or awaiting approval. Reopening the app no longer requires a new event to start watching that conversation.
+- Removing a project after an unexpected shutdown no longer requires opening interrupted conversations first. Settled conversations are read once without starting their runtimes. Active conversations still block removal.
+- Late output no longer leaves **Resume** available for an ineligible task. Edits after streamed output stay incremental, and invalid graph or node updates trigger a fresh snapshot. Sidebar projections are evicted as conversations age.
+- Browser and desktop development builds now pick up changes to the shared `pi-n-host` crate without a forced rebuild.
+
+- Deleting a conversation now releases its unsent image previews. Switching conversations still preserves drafts and attachments.
+
 - Starting a conversation or removing a project preserves unrelated home drafts. A rejected first message no longer overwrites text entered in another window.
 - Pausing a node keeps message receipts visible. If execution ends before the agent confirms reading a queued message, the receipt shows **Delivery unknown**.
 - The API rejects malformed message attachments, request IDs and Planner revision targets before dispatch to prevent unintended retries or new conversations.
@@ -64,6 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **pi-n-fast** starts off under **Settings → Global Pi extensions**. Use **Add**, **Configure** and **Remove** just as you would for Web Search. **Per session** lets you use `/fast` and `/ultra` on demand. **Global** starts new conversations in Fast without changing existing ones. The main Compile input changes the Planner and all nodes except the Merger. A node's own speed setting survives restarts until the next graph-wide speed command. Availability and pricing depend on your provider and model.
+
 - Create [Ambient Hooks](docs/user-guide.md#ambient-hooks) **(Experimental)** from the radio icon beside the terminal in the composer. It expands into an **Ambient Hook** pill only while the dialog is open. Choose a trigger, action and target, then preview the request before sending it to Direct. A compact card centered below the reply lists the generated `hook.json` and scripts with copyable paths. It updates automatically until the authoring turn ends. `/ambient hook` and `/ambienthook` still open an editable text draft. Chinese and English drafts now focus on ordinary programs and put details about logs, file/command inputs and destinations in local `reference/` pages. From Compile, `"target":"current"` continues the selected Compile, not the new Direct writing the Hook. Saving `hook.json` activates the Hook. Older `wakeEvent` definitions still load.
 - Supervised listeners can now opt into `"listen":{"stdout":"scripts/watch.py"}` and print one JSON event per line without implementing HTTP or handling tokens. Events share filtering and deduplication with HTTP. Existing listeners still ignore stdout. Python script paths use UTF-8 for event input and output on Windows.
 - A Hook can combine `pi:conversation.turn.ended`, authenticated local HTTP events and multiple supervised listeners. New definitions use just `name`, `project`, `on`, `listen`, `handler`, `prompt` and `target`. Start with `on` and either a prompt or a local handler. Each Hook gets persistent `localData/`; local programs can inspect the source Direct or Planner log up to the event's byte boundary.
@@ -75,7 +99,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The expanded sidebar grows from 330px to 500px as the window widens from 1920px to 3840px, showing more of long workspace names and conversation titles.
+
+- Pi^n now uses a minimum context window of 500,000 tokens for OpenAI API and Codex sign-in models. Larger windows and other providers keep their original limits. Providers still enforce their own request limits.
+
 - Release builds now share the frontend and backend between CLI archives and desktop installers for each target. The workflow checks the tag before building and verifies all seven downloads and their checksums before updating the draft.
+
+- Streaming Planner text updates the conversation without redrawing the app shell or recalculating the graph. Sidebar title and activity changes no longer interrupt the foreground view.
+
+- A background update now refreshes only the affected conversation. Other active conversations keep their own scheduled checks. The home screen defers graph layout, terminal UI, image compression, Ambient Hook templates and notification transcript parsing until needed.
 
 - CI now runs Windows recovery and macOS backend tests alongside native acceptance checks, reports desktop packaging failures earlier, and shares one Rust audit tool build across both lockfiles.
 

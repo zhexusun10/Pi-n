@@ -24,6 +24,7 @@ try {
     }
     result = await setExtensionEnabled(directory, request.id, request.enabled, {
       keenablePublic: request.keenablePublic,
+      fastScope: request.fastScope,
     });
   } else throw new Error('Invalid extension operation');
   if (request.operation === 'catalog' || request.operation === 'set_enabled') {

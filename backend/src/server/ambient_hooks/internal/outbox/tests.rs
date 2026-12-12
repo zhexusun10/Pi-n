@@ -1,5 +1,8 @@
 use super::*;
 
+mod isolation;
+mod settlement;
+
 fn forward(store: &Store, db: &Connection, limit: usize) -> Result<bool, String> {
     super::forward(store, db, limit, |_| true)
 }
@@ -33,6 +36,16 @@ fn created(nodes: Vec<Node>) -> EventKind {
         planning_id: None,
         planning: None,
     }
+}
+
+fn completed(store: &Store, root: &Path, id: &str) -> Snapshot {
+    let mut state = Snapshot {
+        run_id: id.to_owned(),
+        ..Default::default()
+    };
+    store.append(&mut state, created(vec![])).unwrap();
+    seal(store, root, &state, false).unwrap();
+    state
 }
 
 fn pending(db: &Connection) -> Vec<(String, String)> {
@@ -107,6 +120,11 @@ fn ambient_outbox_rolls_back_with_mixed_batch_and_recovers_before_settlement() {
             .unwrap(),
         0
     );
+    assert!(store.next_outbox_retry().unwrap().is_some());
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE outbox_faults SET next_retry_at=0", [])
+        .unwrap();
     assert_eq!(store.deliveries(TURN, 1).unwrap().len(), 1);
     db.execute_batch("DROP TRIGGER reject_pending").unwrap();
     forward(&store, &db, 32).unwrap();
@@ -156,7 +174,9 @@ fn ambient_outbox_ack_retry_does_not_requeue_or_consume_the_next_input() {
     assert_eq!(pending(&db), [("turn:run:1".into(), "b".into())]);
     // Even if the first delivery has already drained, its receiver cursor survives.
     db.execute("DELETE FROM internal_pending", []).unwrap();
-    source.execute_batch("DROP TRIGGER reject_ack").unwrap();
+    source
+        .execute_batch("DROP TRIGGER reject_ack; UPDATE outbox_faults SET next_retry_at=0")
+        .unwrap();
     assert!(forward(&store, &db, 1).unwrap());
     assert!(pending(&db).is_empty());
     assert_eq!(store.unsealed(CAUSE).unwrap(), [("run".into(), 2)]);
@@ -210,14 +230,15 @@ fn ambient_outbox_service_waits_for_teardown_and_freezes_the_log_before_retry() 
         .unwrap()
         .emit(created(vec![]))
         .unwrap();
-    settled(&service, &run, false);
+    let settle = || RunLifecycle::Settle.finalize(&service, service.runtime.lock().unwrap(), &run);
+    settle();
     let store = Store::open_outbox(&root.join("events.sqlite")).unwrap();
     assert!(store.deliveries(TURN, 1).unwrap().is_empty());
     service.driving.store(false, Ordering::Release);
-    settled(&service, &run, false);
+    settle();
     assert!(inbox.take(std::time::Duration::ZERO).drain);
     fs::write(&log, "turn\nnext\n").unwrap();
-    settled(&service, &run, false);
+    settle();
     db.execute_batch("ROLLBACK").unwrap();
     super::forward(&store, &db, 32, |id| id != "removed").unwrap();
     assert_eq!(pending(&db), [(format!("turn:{run}:1"), "inspect".into())]);

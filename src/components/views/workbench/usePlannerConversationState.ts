@@ -1,6 +1,7 @@
 import { useMemo, useState, type MutableRefObject } from "react";
 import type { ChatMessage, PlanRouteType, PlanningSummary, Snapshot, TranscriptItem } from "../../../types";
 import { deduceRouteType } from "../../../services/executionRoute";
+import type { PlannerStreamState } from "../../../services/plannerStream";
 import { settleInterruptedItems } from "../../../services/transcriptSettle";
 import {
   activePlannerOutput,
@@ -24,7 +25,7 @@ interface UsePlannerConversationStateParams {
   state: Snapshot;
   routeType: PlanRouteType;
   isPlanning: boolean;
-  plannerStream: any;
+  plannerStream: PlannerStreamState;
   recoveredPlanningId?: string;
   failedPlanning?: PlanningSummary | null;
   transcriptRunId: string;
@@ -110,7 +111,7 @@ export function usePlannerConversationState({
     return sources;
   }, [plannerMessages, plannerMessageSources]);
   const livePlannerItems = useMemo(() => {
-    const items = (plannerStream.items ?? []) as TranscriptItem[];
+    const items = plannerStream.items ?? [];
     // The first turn is always rendered above the transcript. A continuation
     // seeds the live stream with that same edited message, so keep the
     // canonical bubble instead of rendering it twice.

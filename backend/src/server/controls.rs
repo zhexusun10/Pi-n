@@ -1,5 +1,6 @@
 //! Node and Planner controls, steer delivery and conversation edits.
 use super::*;
+use crate::api_contract::{ControlAction, ControlRequest};
 mod merger;
 mod receipts;
 mod steering;
@@ -169,15 +170,6 @@ pub(super) fn control(
     .map_err(Into::into)
 }
 
-struct ControlRequest {
-    node: Option<String>,
-    instruction: Option<String>,
-    run_id: Option<String>,
-    execution_id: Option<String>,
-    images: Option<Vec<ImageAttachment>>,
-    request_id: Option<String>,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn control_with_request_id(
     action: String,
@@ -191,22 +183,18 @@ pub(super) fn control_with_request_id(
 ) -> ApiResult<Snapshot> {
     let action = serde_json::from_value(serde_json::Value::String(action))
         .map_err(|_| ApiError::invalid("Unknown action"))?;
-    dispatch_control(crate::api_contract::ControlRequest {
+    dispatch_control(ControlRequest {
         action, node, instruction, run_id, execution_id, images, request_id,
     }, service)
 }
 
 pub(super) fn dispatch_control(
-    command: crate::api_contract::ControlRequest,
+    request: ControlRequest,
     service: &Arc<Service>,
 ) -> ApiResult<Snapshot> {
-    use crate::api_contract::ControlAction::*;
-    let crate::api_contract::ControlRequest {
-        action, node, instruction, run_id, execution_id, images, request_id,
-    } = command;
-    // A viewed historical Run is not necessarily the backend's active Run.
+    use ControlAction::*;
     // Never apply controls (especially stop) to a different conversation.
-    if let Some(expected) = &run_id {
+    if let Some(expected) = &request.run_id {
         let runtime = service.runtime.lock()?;
         if runtime.state.run_id != *expected {
             return Err(ApiError::conflict(
@@ -214,15 +202,7 @@ pub(super) fn dispatch_control(
             ));
         }
     }
-    let request = ControlRequest {
-        node,
-        instruction,
-        run_id,
-        execution_id,
-        images,
-        request_id,
-    };
-    match action {
+    match request.action {
         InterruptSteer => request.interrupt(service, false),
         InterruptSteerPlanner => request.interrupt(service, true),
         SteerPlanner => request.steer_planner(service),
@@ -230,23 +210,16 @@ pub(super) fn dispatch_control(
         Intervene => request.intervene(service),
         Steer => request.steer_node(service),
         ContinueMerger => request.continue_merger(service),
-        StopPlanner => request.stop(service, "stop_planner"),
-        StopMerger => request.stop(service, "stop_merger"),
-        Stop | Cancel => request.stop(service, "stop"),
-        Approve => request.transition(service, "approve"),
-        Reject => request.transition(service, "reject"),
-        Resume => request.transition(service, "resume"),
-        ResumeNode => request.transition(service, "resume_node"),
-        ResumeAfterIntervention => request.transition(service, "resume_after_intervention"),
-        Resolve => request.transition(service, "resolve"),
-        RetryPublication => request.transition(service, "retry_publication"),
-        Pause => request.transition(service, "pause"),
+        StopPlanner | StopMerger | Stop | Cancel => request.stop(service),
+        Approve | Reject | Resume | ResumeNode | ResumeAfterIntervention | Resolve
+        | RetryPublication | Pause => request.transition(service),
     }
 }
 
 impl ControlRequest {
-    fn stop(self, service: &Arc<Service>, action: &str) -> ApiResult<Snapshot> {
+    fn stop(self, service: &Arc<Service>) -> ApiResult<Snapshot> {
         let Self {
+            action,
             node,
             run_id,
             execution_id,
@@ -257,12 +230,12 @@ impl ControlRequest {
         if run_id.as_ref().is_some_and(|id| id != &active_id) {
             return Err(ApiError::conflict("Run changed before stopping execution"));
         }
-        if action == "stop_planner" {
+        if action == ControlAction::StopPlanner {
             // A conversation Stop leaves workers and the Run's pause state alone.
             cancel_planning(service, &active_id, StopScope::Planner)?;
             return Ok(runtime.state.clone());
         }
-        if action == "stop_merger" {
+        if action == ControlAction::StopMerger {
             let id = execution_id
                 .as_deref()
                 .ok_or("Missing merger execution identity")?;
@@ -308,10 +281,11 @@ impl ControlRequest {
         Ok(runtime.state.clone())
     }
 
-    fn transition(self, service: &Arc<Service>, action: &str) -> ApiResult<Snapshot> {
-        let Self { node, run_id, .. } = self;
+    fn transition(self, service: &Arc<Service>) -> ApiResult<Snapshot> {
+        use ControlAction::*;
+        let Self { action, node, run_id, .. } = self;
         check_transition(service, action)?;
-        if action == "approve" {
+        if action == Approve {
             return approve_manually(service, run_id.as_deref());
         }
         let mut runtime = service.runtime.lock()?;
@@ -325,37 +299,33 @@ impl ControlRequest {
         }
         check_transition(service, action)?;
         match action {
-            "retry_publication" => runtime.retry_publication()?,
-            "pause" => {
+            RetryPublication => runtime.retry_publication()?,
+            Pause => {
                 runtime.pause(true)?;
                 // UI Pause interrupts current nodes, not the Planner or other Runs.
                 stop_node_executions(&mut runtime, None)?;
             }
-            "resume" => runtime.pause(false)?,
-            "resume_node" => runtime.resume_node(
+            Resume => runtime.pause(false)?,
+            ResumeNode => runtime.resume_node(
                 node.as_deref()
                     .filter(|name| !name.trim().is_empty())
                     .ok_or("Select a node to continue")?,
             )?,
-            "resume_after_intervention" => runtime.resume_after_intervention()?,
-            "reject" => {
+            ResumeAfterIntervention => runtime.resume_after_intervention()?,
+            Reject => {
                 if runtime.state.phase != "awaiting_approval" {
                     return Err("Only an unapproved plan can be rejected".into());
                 }
                 runtime.emit(EventKind::Rejected)?;
             }
-            "resolve" => runtime.resolved(node.as_deref().unwrap_or_default())?,
+            Resolve => runtime.resolved(node.as_deref().unwrap_or_default())?,
             _ => return Err("Unknown action".into()),
         }
         let snapshot = runtime.state.clone();
         drop(runtime);
         if matches!(
             action,
-            "resume"
-                | "resume_node"
-                | "resume_after_intervention"
-                | "resolve"
-                | "retry_publication"
+            Resume | ResumeNode | ResumeAfterIntervention | Resolve | RetryPublication
         ) {
             drive(service.clone());
         }
@@ -363,13 +333,14 @@ impl ControlRequest {
     }
 }
 
-fn check_transition(service: &Service, action: &str) -> ApiResult<()> {
-    if !matches!(action, "pause" | "resume" | "resume_after_intervention")
+fn check_transition(service: &Service, action: ControlAction) -> ApiResult<()> {
+    use ControlAction::*;
+    if !matches!(action, Pause | Resume | ResumeAfterIntervention)
         && service.planning.load(Ordering::SeqCst)
     {
         return Err(ApiError::conflict("Wait for planning to finish"));
     }
-    if matches!(action, "resolve" | "retry_publication") && service.driving.load(Ordering::SeqCst) {
+    if matches!(action, Resolve | RetryPublication) && service.driving.load(Ordering::SeqCst) {
         return Err(ApiError::conflict(
             "Wait for active executions to finish before resolving or retrying publication",
         ));

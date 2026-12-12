@@ -3,10 +3,11 @@ import React, { useEffect, useLayoutEffect, useRef, useState, useMemo, useCallba
 import { rowOffsets, rowAt, visibleRows, visibleTranscriptRows, matchActivitySummary, stabilizeActivitySummaryIds, type ActivitySummaryAnchor } from "../services/transcriptLayout";
 import { type ChatMessage, type FileAttachment, type ImageAttachment, TranscriptItem } from "../types";
 import { plannerUserTurnKey } from "../services/plannerUserTurns";
-import type { TranscriptRestoreAnchor } from "../services/conversationScroll";
+import { distanceFromBottom, type TranscriptRestoreAnchor } from "../services/conversationScroll";
 import { closeThinkingItems } from "../services/thinkingTranscript";
-import { isNestedScrollGesture, notifyTranscriptFinalOutput } from "../services/transcriptScroll";
+import { isTranscriptPinned, notifyTranscriptFinalOutput, observeScrollGestures, transcriptScrollParent } from "../services/transcriptScroll";
 import { parseTranscriptChunkLines, type ParseTranscriptChunkState, type TranscriptParseOptions } from "../services/transcriptParser";
+import { freshSegmentState, splitPlanningSegments, type PlanningSegment, type SegmentParseState } from "../services/planningSegments";
 import type { NoticeTrackerState } from "../services/transcriptNotices";
 import { finishTranscriptParseCacheLease, invalidateTranscriptParseCache, leaseTranscriptParseCache, readTranscriptParse, writeTranscriptParse } from "../services/transcriptParseCache";
 import { settleInterruptedItems } from "../services/transcriptSettle";
@@ -129,93 +130,9 @@ function MeasuredRow({ id, measure, children }: { id: string; measure: (id: stri
   return <div ref={ref} data-transcript-id={id} style={{ display: "flow-root" }}>{children}</div>;
 }
 
-function getScrollParent(node: HTMLElement | null): HTMLElement | null {
-  if (!node || node === document.body || node === document.documentElement) return null;
-  const style = window.getComputedStyle(node);
-  const overflowY = style.overflowY;
-  if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
-    return node;
-  }
-  return getScrollParent(node.parentElement);
-}
-
-const PLANNING_MARKER_PREFIX = '{"type":"pi_n_planning_source"';
-
-interface PlanningSegment { source: string; startOffset: number; text: string; }
-
-/** Per-revision parse state for composed planning transcripts. Row ids derive
- * from the revision id plus absolute file byte offsets (the marker carries the
- * window start), so cached items stay valid while older pages are prepended. */
-interface SegmentParseState extends ParseTranscriptChunkState {
-  startOffset: number;
-  text: string;
-  parsedChars: number;
-  items: TranscriptItem[];
-  pendingTools: Map<string, TranscriptItem>;
-}
-
-function freshSegmentState(segment: PlanningSegment): SegmentParseState {
-  return {
-    source: segment.source,
-    byteOffset: segment.startOffset,
-    leadingFragment: segment.startOffset > 0,
-    inTagThinking: false,
-    inFinalResponse: false,
-    finalResponseSuppressed: false,
-    seenFirstUser: false,
-    pendingUserStart: false,
-    assistantStartIndex: 0,
-    userMessageStarts: new Set(),
-    compacting: false,
-    noticeTracker: {},
-    startOffset: segment.startOffset,
-    text: segment.text,
-    parsedChars: 0,
-    items: [],
-    pendingTools: new Map(),
-  };
-}
-
-/** Split a composed planning transcript into per-revision segments. The
- * composition always opens with a pi_n_planning_source marker line and
- * every further marker starts its own line; content lines between markers
- * belong to the preceding revision. Returns null for non-composed output. */
-function splitPlanningSegments(output: string): PlanningSegment[] | null {
-    if (!output.startsWith(PLANNING_MARKER_PREFIX)) return null;
-  const segments: PlanningSegment[] = [];
-  let cursor = 0;
-  let contentStart = -1;
-  while (cursor < output.length) {
-    if (output.startsWith(PLANNING_MARKER_PREFIX, cursor)) {
-      if (contentStart >= 0) {
-        segments[segments.length - 1].text = output.slice(contentStart, cursor);
-        contentStart = -1;
-      }
-      const lineEnd = output.indexOf("\n", cursor);
-      const line = lineEnd === -1 ? output.slice(cursor) : output.slice(cursor, lineEnd);
-      let source = "planner";
-      let startOffset = 0;
-      try {
-        const marker = JSON.parse(line);
-        if (marker?.type === "pi_n_planning_source") {
-          if (typeof marker.planningId === "string" && marker.planningId) source = marker.planningId;
-          if (typeof marker.startOffset === "number") startOffset = marker.startOffset;
-        }
-      } catch { /* keep defaults; row ids still derive from the marker offset */ }
-      segments.push({ source, startOffset, text: "" });
-      cursor = lineEnd === -1 ? output.length : lineEnd + 1;
-    } else {
-      if (contentStart < 0) {
-        if (segments.length === 0) return null;
-        contentStart = cursor;
-      }
-      const lineEnd = output.indexOf("\n", cursor);
-      cursor = lineEnd === -1 ? output.length : lineEnd + 1;
-    }
-  }
-  if (contentStart >= 0) segments[segments.length - 1].text = output.slice(contentStart, output.length);
-  return segments;
-}
+// A standalone transcript may itself own the scroll range.
+const getScrollParent = (node: HTMLElement | null) => transcriptScrollParent(node, true);
+const TRANSCRIPT_BOTTOM_THRESHOLD = 20;
 
 /** Annotate parsed items with appear/expand state. `live` appends register
  * streaming liveness; prepend/fresh parses only consult it (history stays
@@ -1105,15 +1022,13 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   }, []);
 
   const requestOlderNearTop = useCallback((scrollParent: HTMLElement, nextScrollTop = scrollParent.scrollTop) => {
-    if (!onReachTop || scrollParent.dataset.transcriptScrollMode === "latest") return;
+    if (!onReachTop || isTranscriptPinned(scrollParent)) return;
     // Replacing estimated row heights with measured ones clamps scrollTop
     // upwards during the initial fill. That is layout motion, not the reader
     // asking for earlier bytes: reading history while the view still follows
     // the newest output would lock the conversation out of following a
     // streaming turn. A reader's own wheel/touch/key gesture clears these
     // before the resulting scroll event reaches this listener.
-    if (scrollParent.dataset.transcriptFollowing === "true" ||
-        scrollParent.dataset.transcriptPreparing === "true") return;
     const relativeTop = getTranscriptRelativeScroll() + nextScrollTop - scrollParent.scrollTop;
     const threshold = Math.max(480, scrollParent.clientHeight * TRANSCRIPT_VIEWPORT_BUFFER);
     const nearTranscriptTop = relativeTop >= -threshold && relativeTop <= threshold;
@@ -1128,7 +1043,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     if (!scrollParent) return;
 
     const currentScrollTop = scrollParent.scrollTop;
-    const distanceFromBottom = scrollParent.scrollHeight - currentScrollTop - scrollParent.clientHeight;
+    const remaining = distanceFromBottom(scrollParent);
     const prevScrollTop = lastScrollTopRef.current;
     lastScrollTopRef.current = currentScrollTop;
 
@@ -1139,7 +1054,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     }
 
     // If near bottom, definitely lock to bottom state (prevent elastic bounce from locking scrolled-up)
-    if (distanceFromBottom <= 20) {
+    if (remaining <= TRANSCRIPT_BOTTOM_THRESHOLD) {
       isUserScrolledUpRef.current = false;
       return;
     }
@@ -1150,7 +1065,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       return;
     }
 
-  }, [requestOlderNearTop]);
+  }, [requestOlderNearTop, sharedViewport]);
 
   const handleExpandedChange = useCallback((id: string, expanded: boolean, card?: HTMLElement) => {
     expandedRows.current.set(id, expanded);
@@ -1283,47 +1198,18 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     };
     updateDimensions();
 
-    const resizeObserver = new ResizeObserver(updateDimensions);
-    resizeObserver.observe(scrollParent);
-    
-    const onScroll = () => syncScrollState();
-    const onWheel = (e: WheelEvent) => {
-      if (isNestedScrollGesture(e, scrollParent)) return;
-      const distanceFromBottom = scrollParent.scrollHeight - scrollParent.scrollTop - scrollParent.clientHeight;
-      if (e.deltaY < -0.5 && distanceFromBottom > 20) {
-        isUserScrolledUpRef.current = true;
-        requestOlderNearTop(scrollParent, Math.max(0, scrollParent.scrollTop + e.deltaY));
-      }
-    };
-    let lastTouchY = 0;
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches[0]) lastTouchY = e.touches[0].clientY;
-    };
-    const onTouchMove = (e: TouchEvent) => {
-      if (e.touches[0]) {
-        const curY = e.touches[0].clientY;
-        const delta = curY - lastTouchY;
-        lastTouchY = curY;
-        if (isNestedScrollGesture(e, scrollParent, -delta)) return;
-        const distanceFromBottom = scrollParent.scrollHeight - scrollParent.scrollTop - scrollParent.clientHeight;
-        if (delta > 1 && distanceFromBottom > 20) {
-          isUserScrolledUpRef.current = true;
-          requestOlderNearTop(scrollParent);
-        }
-      }
-    };
-
-    scrollParent.addEventListener('wheel', onWheel, { passive: true });
-    scrollParent.addEventListener('touchstart', onTouchStart, { passive: true });
-    scrollParent.addEventListener('touchmove', onTouchMove, { passive: true });
-    scrollParent.addEventListener('scroll', onScroll, { passive: true });
-
+    const unobserve = sharedViewport ? undefined : observeElementResize(scrollParent, updateDimensions);
+    const releaseGestures = observeScrollGestures(scrollParent, ({ event, deltaY }) => {
+      const wheel = event.type === "wheel";
+      if (deltaY >= (wheel ? -0.5 : -1) || distanceFromBottom(scrollParent) <= TRANSCRIPT_BOTTOM_THRESHOLD) return;
+      isUserScrolledUpRef.current = true;
+      requestOlderNearTop(scrollParent, wheel ? Math.max(0, scrollParent.scrollTop + deltaY) : undefined);
+    });
+    scrollParent.addEventListener("scroll", syncScrollState, { passive: true });
     return () => {
-      resizeObserver.disconnect();
-      scrollParent.removeEventListener('wheel', onWheel);
-      scrollParent.removeEventListener('touchstart', onTouchStart);
-      scrollParent.removeEventListener('touchmove', onTouchMove);
-      scrollParent.removeEventListener('scroll', onScroll);
+      unobserve?.();
+      releaseGestures();
+      scrollParent.removeEventListener("scroll", syncScrollState);
     };
   }, [syncScrollState, sharedViewport, requestOlderNearTop]);
 

@@ -171,7 +171,7 @@ fn serial_does_not_update_or_reclaim_an_existing_graph_shadow_snapshot() {
         .unwrap();
     let job = run_agent(&mut runtime, &temp, false);
     assert!(job.execution.before.is_empty());
-    runtime.capture_planner_source().unwrap();
+    assert_eq!(runtime.latest_source_head(), head);
     assert!(runtime.jobs().unwrap().is_empty());
     assert_eq!(runtime.state.phase, "completed");
     assert!(!runtime.shadow_reclaimable(&source).unwrap());

@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useWorkspaceTerminals } from "../../hooks/useWorkspaceTerminals";
 import { t } from "../../i18n";
@@ -13,7 +13,6 @@ import type { WorkspaceStore } from "./workspaceStore";
 
 export function useWorkspaceActions(workspace: WorkspaceStore, settings: Settings, operations: RunOperations,
   session: ConversationSession, planningRecovery: PlannerSession["planningRecovery"]) {
-  const projects = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const { config: { repository }, isBootstrapReady, selectRepository } = settings;
   const { repositoryStatus, run, setConfirmModal, foregroundGeneration, index, snapshots } = operations;
   const { detachForeground, showHome, forgetRuns, clearWorkspaceDraft } = session;
@@ -119,7 +118,7 @@ export function useWorkspaceActions(workspace: WorkspaceStore, settings: Setting
   });
 
   return {
-    projects, workspaceTerminals, isOpeningProject, openedProjectSeq, openProject, selectProject, selectProjectIdentity,
+    workspaceTerminals, isOpeningProject, openedProjectSeq, openProject, selectProject, selectProjectIdentity,
     removeProject, archiveProject, unarchiveProject, reorderProjects: workspace.reorder, findProject: workspace.findProject,
   };
 }

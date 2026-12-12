@@ -1,0 +1,89 @@
+import { lazy, memo, Suspense, useEffect, useMemo, useSyncExternalStore, type ComponentProps } from "react";
+import { AnimatePresence } from "motion/react";
+import type { ConversationIndex } from "../features/conversation/conversationIndex";
+import type { RunOperations } from "../features/conversation/useRunOperations";
+import { graphWorkState } from "../lib/runPhase";
+import { workspaceKey } from "../services/workspaceConversations";
+import { emptyGraph } from "../types";
+
+const ApprovalModal = lazy(() => import("../components/modals/ApprovalModal"));
+const ConfirmModal = lazy(() =>
+  import("../components/modals/ConfirmModal").then(module => ({ default: module.ConfirmModal }))
+);
+const SettingsModal = lazy(() => import("../components/modals/SettingsModal"));
+const EditorModal = lazy(() => import("../components/modals/EditorModal"));
+const SearchModal = lazy(() => import("../components/modals/SearchModal"));
+
+// Search needs live archive badges and labels, but only while it is open.
+function ConversationSearch({ index, ...props }: ComponentProps<typeof SearchModal> & { index: ConversationIndex }) {
+  const runLabels = useSyncExternalStore(index.subscribe, () => index.getSnapshot().runLabels);
+  const archivedRuns = useSyncExternalStore(index.subscribe, () => index.getSnapshot().archivedRuns);
+  const archivedRunIds = useMemo(() => new Set(archivedRuns), [archivedRuns]);
+  return <SearchModal {...props} archivedRunIds={archivedRunIds} runLabels={runLabels} />;
+}
+
+type Props = Pick<RunOperations, "modal" | "setModal" | "confirmModal" | "setConfirmModal" | "index" |
+  "config" | "busy" | "repositoryBlocked" | "setError" | "snapshots"> & {
+  currentRunId: string;
+  dataPath: string;
+  envOverrides: Record<string, string>;
+  focusUpdate: boolean;
+  onCloseSettings: () => void;
+  onSaveConfig: ComponentProps<typeof SettingsModal>["onSaveConfig"];
+  onSaveGraph: ComponentProps<typeof EditorModal>["onSave"];
+  onApprove: () => void;
+  onSelectMatch: ComponentProps<typeof SearchModal>["onSelectMatch"];
+};
+
+export const ModalHost = memo(function ModalHost({
+  modal, setModal, confirmModal, setConfirmModal, index, config, busy, repositoryBlocked, setError,
+  snapshots, currentRunId, dataPath, envOverrides, focusUpdate, onCloseSettings, onSaveConfig, onSaveGraph,
+  onApprove, onSelectMatch,
+}: Props) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey === event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "g") return;
+      if (confirmModal || (modal && modal !== "search")) return;
+      if (modal !== "search" && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      event.preventDefault();
+      setModal(prev => prev === "search" ? null : "search");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [modal, confirmModal, setModal]);
+
+  // Only graph dialogs need the full live snapshot. Settings and search
+  // should not rerender as execution output arrives behind them.
+  const state = useSyncExternalStore(snapshots.subscribeView, () =>
+    modal === "editor" || modal === "approval" ? snapshots.getView() : null);
+  const currentRepoPath = workspaceKey(config.repository);
+  const close = () => setModal(null);
+  return (
+    <Suspense fallback={null}>
+      <AnimatePresence>
+        {modal === "settings" && (
+          <SettingsModal key="settings-modal" isOpen onClose={onCloseSettings} config={config}
+            dataPath={dataPath} envOverrides={envOverrides} conversationScoped={!!currentRunId}
+            focusUpdate={focusUpdate} onSaveConfig={onSaveConfig} />
+        )}
+        {modal === "editor" && state && (
+          <EditorModal key={`editor-modal-${state.runId || currentRepoPath}`} isOpen onClose={close}
+            initialGraph={state.graph.nodes.length ? state.graph : emptyGraph} busy={busy} active={graphWorkState(state).active}
+            onSave={onSaveGraph} onError={setError} />
+        )}
+        {modal === "approval" && state && (
+          <ApprovalModal key="approval-modal" isOpen onClose={close} state={state} config={config}
+            busy={busy || repositoryBlocked} onAdjustPlan={() => setModal("editor")} onApprove={onApprove} />
+        )}
+        {modal === "search" && (
+          <ConversationSearch key={`search-modal-${currentRepoPath}`} index={index} repository={config.repository}
+            currentRunId={currentRunId} onClose={close} onSelectMatch={onSelectMatch} />
+        )}
+        {confirmModal && (
+          <ConfirmModal key="confirm-modal" config={confirmModal} onClose={() => setConfirmModal(null)} />
+        )}
+      </AnimatePresence>
+    </Suspense>
+  );
+});

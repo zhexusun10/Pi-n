@@ -1,63 +1,152 @@
-//! Run identity, service lookup and lifetime.
+//! Run identity, service lookup and lifetime. Only the directory is global;
+//! reservations, live owners, hot pins and historical reads share one lease.
 use super::{transcript, ApiError, ApiResult, ErrorCode, Service};
-use crate::{runtime::Runtime, runtime_lock::RuntimeLock, store::Store};
+use crate::{
+    runtime::{AppContext, Runtime},
+    store::Store,
+};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, RwLock, TryLockError, Weak},
 };
 
-pub(super) type RunServiceMap = HashMap<PathBuf, HashMap<String, Weak<Service>>>;
-type HotServiceQueue = std::collections::VecDeque<(PathBuf, String, Arc<Service>)>;
-pub(super) static RUN_SERVICES: OnceLock<Mutex<RunServiceMap>> = OnceLock::new();
-// Active workers own their services; pin only two historical projections.
-pub(super) static HOT_SERVICES: OnceLock<Mutex<HotServiceQueue>> = OnceLock::new();
+type HotQueue = Mutex<VecDeque<(String, Arc<Service>)>>;
 
-#[derive(Clone)]
-struct LookupContext {
+struct RunRegistry {
     root: PathBuf,
-    lease: Weak<RuntimeLock>,
+    app: Weak<AppContext>,
     construction: Arc<RwLock<()>>,
     history: Arc<super::run_queries::HistoryCache>,
+    owners: Mutex<HashMap<String, Weak<Service>>>,
+    reservations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    // The primary binding alone owns this queue. Children cannot pin their
+    // own registry through a strong cache cycle or outlive the data lease.
+    hot: Weak<HotQueue>,
+    primary: Weak<Service>,
 }
-type Contexts = HashMap<usize, (Weak<Service>, LookupContext)>;
-static CONTEXTS: OnceLock<Mutex<Contexts>> = OnceLock::new();
 
-fn known_context(service: &Arc<Service>) -> Option<LookupContext> {
-    let contexts = CONTEXTS.get()?.lock().ok()?;
-    let (owner, context) = contexts.get(&(Arc::as_ptr(service) as usize))?;
-    owner
-        .ptr_eq(&Arc::downgrade(service))
-        .then(|| context.clone())
+#[derive(Default)]
+struct Directory {
+    roots: HashMap<PathBuf, Weak<RunRegistry>>,
+    services: HashMap<usize, (Weak<Service>, Weak<RunRegistry>)>,
+}
+
+fn directory() -> &'static Mutex<Directory> {
+    static DIRECTORY: OnceLock<Mutex<Directory>> = OnceLock::new();
+    DIRECTORY.get_or_init(Default::default)
+}
+
+fn known_context(service: &Arc<Service>) -> Option<Arc<RunRegistry>> {
+    let directory = directory().lock().ok()?;
+    let (owner, registry) = directory.services.get(&(Arc::as_ptr(service) as usize))?;
+    if !owner.ptr_eq(&Arc::downgrade(service)) {
+        return None;
+    }
+    registry.upgrade()
 }
 
 pub(super) fn known_service_root(service: &Arc<Service>) -> Option<PathBuf> {
-    known_context(service).map(|context| context.root)
+    known_context(service).map(|r| r.root.clone())
 }
 
-pub(super) fn history_cache(service: &Arc<Service>) -> Option<Arc<super::run_queries::HistoryCache>> {
-    known_context(service).map(|context| context.history)
+pub(super) fn history_cache(
+    service: &Arc<Service>,
+) -> Option<Arc<super::run_queries::HistoryCache>> {
+    known_context(service).map(|r| r.history.clone())
 }
 
-fn lookup_lock(root: &Path, id: &str) -> Result<Arc<Mutex<()>>, String> {
-    type Locks = HashMap<(PathBuf, String), Weak<Mutex<()>>>;
-    static LOCKS: OnceLock<Mutex<Locks>> = OnceLock::new();
-    let mut locks = LOCKS
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|e| e.to_string())?;
-    locks.retain(|_, weak| weak.strong_count() > 0);
-    let entry = locks.entry((root.to_owned(), id.to_owned())).or_default();
-    Ok(entry.upgrade().unwrap_or_else(|| {
-        let lock = Arc::new(Mutex::new(()));
-        *entry = Arc::downgrade(&lock);
-        lock
-    }))
+impl RunRegistry {
+    fn reservations(&self, ids: &[String]) -> Result<Vec<Arc<Mutex<()>>>, String> {
+        let mut locks = self.reservations.lock().map_err(|e| e.to_string())?;
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        Ok(ids
+            .iter()
+            .map(|id| {
+                let entry = locks.entry(id.clone()).or_default();
+                entry.upgrade().unwrap_or_else(|| {
+                    let lock = Arc::new(Mutex::new(()));
+                    *entry = Arc::downgrade(&lock);
+                    lock
+                })
+            })
+            .collect())
+    }
+
+    fn reservation(&self, id: &str) -> Result<Arc<Mutex<()>>, String> {
+        Ok(self.reservations(&[id.to_owned()])?.remove(0))
+    }
+
+    fn owner(&self, id: &str) -> Result<Option<Arc<Service>>, String> {
+        Ok(self
+            .owners
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(id)
+            .and_then(Weak::upgrade))
+    }
+
+    fn pin(&self, id: &str, service: Arc<Service>) -> Arc<Service> {
+        if self.primary.ptr_eq(&Arc::downgrade(&service)) {
+            return service;
+        }
+        if let Some(hot) = self.hot.upgrade() {
+            if let Ok(mut cache) = hot.lock() {
+                cache.retain(|(key, saved)| key != id && !Arc::ptr_eq(saved, &service));
+                cache.push_back((id.to_owned(), service.clone()));
+                if cache.len() > 2 {
+                    let retired = cache.pop_front();
+                    drop(cache);
+                    drop(retired);
+                }
+            }
+        }
+        service
+    }
 }
 
-/// Kept in the Runtime, so identity transitions publish to the index while
-/// still holding the projection lock, before the new ID can become durable.
+pub(super) fn reserve_runs(
+    service: &Arc<Service>,
+    ids: &[String],
+) -> ApiResult<Vec<Arc<Mutex<()>>>> {
+    Ok(lookup_context(service)?
+        .reservations(ids)
+        .map_err(ApiError::internal)?)
+}
+
+pub(super) fn live_services(root: &Path) -> ApiResult<Vec<Arc<Service>>> {
+    let registry = directory().lock()?.roots.get(root).and_then(Weak::upgrade);
+    let Some(registry) = registry else {
+        return Ok(Vec::new());
+    };
+    let owners = registry.owners.lock()?;
+    Ok(owners.values().filter_map(Weak::upgrade).collect())
+}
+
+// Diagnostics and GC must not wait behind an unrelated identity transition.
+pub(super) fn try_all_live_services() -> Option<Vec<(String, Arc<Service>)>> {
+    let roots: Vec<_> = directory()
+        .try_lock()
+        .ok()?
+        .roots
+        .values()
+        .filter_map(Weak::upgrade)
+        .collect();
+    let mut result = Vec::new();
+    for registry in roots {
+        let owners = registry.owners.try_lock().ok()?;
+        result.extend(
+            owners
+                .iter()
+                .filter_map(|(id, weak)| weak.upgrade().map(|s| (id.clone(), s))),
+        );
+    }
+    Some(result)
+}
+
 struct RunBinding {
+    registry: Arc<RunRegistry>,
+    _pins: Option<Arc<HotQueue>>,
     owner: Weak<Service>,
     id: String,
 }
@@ -69,39 +158,39 @@ impl crate::runtime::RunBinding for RunBinding {
         next: &str,
         commit: &dyn Fn() -> Result<(), String>,
     ) -> Result<(), String> {
+        if root != self.registry.root {
+            return Err("Run data directory changed".into());
+        }
         if self.id == next {
             return commit();
         }
-        // Construction/replay reserves just its target. Never wait behind it
-        // with a live Runtime locked, or behind an unrelated projection.
         if next.is_empty() {
             commit()?;
-            return self.publish(root, next);
+            return self.publish(next);
         }
-        let reservation = lookup_lock(root, next)?;
+        // Never wait on a reservation while holding a live projection. Do not
+        // keep the identity index locked across the durable selection commit.
+        let reservation = self.registry.reservation(next)?;
         let _guard = reservation.try_lock().map_err(lookup_contention)?;
-        if indexed(root, next)?.is_some_and(|other| !self.owner.ptr_eq(&Arc::downgrade(&other))) {
+        if self
+            .registry
+            .owner(next)?
+            .is_some_and(|other| !self.owner.ptr_eq(&Arc::downgrade(&other)))
+        {
             return Err("Run already has another live owner".into());
         }
-        // The reservation excludes other claimants without holding the global
-        // index across SQLite. A failed selection leaves both identities alone.
         commit()?;
-        self.publish(root, next)
+        self.publish(next)
     }
 }
 
 impl RunBinding {
-    // Caller owns the target reservation (or is only releasing an identity).
-    fn publish(&mut self, root: &Path, next: &str) -> Result<(), String> {
-        let mut registry = RUN_SERVICES
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|e| e.to_string())?;
-        let runs = registry.entry(root.to_owned()).or_default();
+    fn publish(&mut self, next: &str) -> Result<(), String> {
+        let mut runs = self.registry.owners.lock().map_err(|e| e.to_string())?;
         runs.retain(|_, owner| owner.strong_count() > 0);
         if runs
             .get(next)
-            .is_some_and(|other| other.strong_count() > 0 && !other.ptr_eq(&self.owner))
+            .is_some_and(|other| !other.ptr_eq(&self.owner))
         {
             return Err("Run already has another live owner".into());
         }
@@ -122,59 +211,82 @@ impl RunBinding {
 fn attach(
     service: &Arc<Service>,
     runtime: &mut Runtime,
-    context: &LookupContext,
+    registry: &Arc<RunRegistry>,
+    pins: Option<Arc<HotQueue>>,
 ) -> Result<(), String> {
     let mut binding = RunBinding {
+        registry: registry.clone(),
+        _pins: pins,
         owner: Arc::downgrade(service),
         id: String::new(),
     };
-    binding.publish(&context.root, &runtime.state.run_id)?;
+    binding.publish(&runtime.state.run_id)?;
     runtime.bind(binding);
     runtime.store.producer = Some(Box::new(super::ambient_hooks::internal::Turns(
-        context.root.clone(),
+        registry.root.clone(),
     )));
-    let mut contexts = CONTEXTS
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|e| e.to_string())?;
-    contexts.retain(|_, (owner, _)| owner.strong_count() > 0);
-    contexts.insert(
+    let mut directory = directory().lock().map_err(|e| e.to_string())?;
+    directory
+        .services
+        .retain(|_, (owner, _)| owner.strong_count() > 0);
+    directory.services.insert(
         Arc::as_ptr(service) as usize,
-        (Arc::downgrade(service), context.clone()),
+        (Arc::downgrade(service), Arc::downgrade(registry)),
     );
     Ok(())
 }
 
-fn lookup_context(primary: &Arc<Service>) -> Result<LookupContext, String> {
-    if let Some(context) = known_context(primary) {
-        return Ok(context);
+fn lookup_context(primary: &Arc<Service>) -> Result<Arc<RunRegistry>, String> {
+    if let Some(registry) = known_context(primary) {
+        return Ok(registry);
     }
-    // Bootstrap calls this before accepting requests. Standalone Services can
-    // attach lazily; double-check after acquiring the initialization lock.
     let mut runtime = primary.runtime.lock().map_err(|e| e.to_string())?;
-    if let Some(context) = known_context(primary) {
-        return Ok(context);
+    if let Some(registry) = known_context(primary) {
+        return Ok(registry);
     }
-    let context = LookupContext {
-        root: runtime.root.clone(),
-        lease: runtime.weak_lease(),
-        construction: Default::default(),
-        history: Default::default(),
+    let mut pins = None;
+    let registry = {
+        let mut directory = directory().lock().map_err(|e| e.to_string())?;
+        directory
+            .roots
+            .retain(|_, registry| registry.strong_count() > 0);
+        let entry = directory.roots.entry(runtime.root.clone()).or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let hot = Arc::new(HotQueue::default());
+            let registry = Arc::new(RunRegistry {
+                root: runtime.root.clone(),
+                app: Arc::downgrade(&runtime.app),
+                primary: Arc::downgrade(primary),
+                construction: Default::default(),
+                history: Default::default(),
+                owners: Default::default(),
+                reservations: Default::default(),
+                hot: Arc::downgrade(&hot),
+            });
+            pins = Some(hot);
+            *entry = Arc::downgrade(&registry);
+            registry
+        })
     };
-    let lock = lookup_lock(&context.root, &runtime.state.run_id)?;
+    let lock = registry.reservation(&runtime.state.run_id)?;
     let _guard = lock.lock().map_err(|e| e.to_string())?;
-    attach(primary, &mut runtime, &context)?;
-    Ok(context)
+    attach(primary, &mut runtime, &registry, pins)?;
+    Ok(registry)
 }
 
 pub(super) fn register_primary(service: &Arc<Service>) -> Result<(), String> {
     lookup_context(service).map(|_| ())
 }
 
-// Clearing history must enumerate a stable set of live projections. Cold
-// lookups share this gate with each other; only a workspace-wide clear is exclusive.
+pub(super) fn app_context(service: &Arc<Service>) -> ApiResult<Arc<AppContext>> {
+    lookup_context(service)?
+        .app
+        .upgrade()
+        .ok_or_else(|| ApiError::conflict("Workspace is closed"))
+}
+
 pub(super) fn construction_gate(service: &Arc<Service>) -> Result<Arc<RwLock<()>>, String> {
-    Ok(lookup_context(service)?.construction)
+    Ok(lookup_context(service)?.construction.clone())
 }
 
 fn lookup_contention<T>(error: TryLockError<T>) -> ApiError {
@@ -184,35 +296,25 @@ fn lookup_contention<T>(error: TryLockError<T>) -> ApiError {
     }
 }
 
-fn cache_service(root: &Path, id: &str, service: Arc<Service>) -> Arc<Service> {
-    if let Ok(mut cache) = HOT_SERVICES.get_or_init(Default::default).lock() {
-        cache.retain(|(path, key, saved)| {
-            path != root || (key != id && !Arc::ptr_eq(saved, &service))
-        });
-        cache.push_back((root.to_owned(), id.to_owned(), service.clone()));
-        while cache.len() > 2 {
-            cache.pop_front();
-        }
-    }
-    service
+#[cfg(test)]
+pub(super) fn hot_count(service: &Arc<Service>) -> usize {
+    known_context(service)
+        .and_then(|r| r.hot.upgrade())
+        .map_or(0, |hot| hot.lock().unwrap().len())
 }
 
 pub(super) fn invalidate_service_cache(root: &Path, id: Option<&str>) {
-    // Identity is released by the Runtime transition, not by cache eviction.
-    // Removing an index entry here could unpublish a concurrent new owner.
-    if let Ok(mut cache) = HOT_SERVICES.get_or_init(Default::default).lock() {
-        cache.retain(|(path, key, _)| path != root || id.is_some_and(|id| key != id));
-    }
-    // A primary and its children share the same history slot. Release the
-    // registry lock before dropping a potentially large retired projection.
-    let history = CONTEXTS.get().and_then(|contexts| {
-        let contexts = contexts.lock().ok()?;
-        contexts.values().find_map(|(owner, context)| {
-            (owner.strong_count() > 0 && context.root == root).then(|| context.history.clone())
-        })
-    });
-    if let Some(history) = history {
-        history.invalidate(id);
+    let registry = directory()
+        .lock()
+        .ok()
+        .and_then(|d| d.roots.get(root).and_then(Weak::upgrade));
+    if let Some(registry) = registry {
+        if let Some(hot) = registry.hot.upgrade() {
+            if let Ok(mut cache) = hot.lock() {
+                cache.retain(|(key, _)| id.is_some_and(|id| key != id));
+            }
+        }
+        registry.history.invalidate(id);
     }
     transcript::invalidate_steer_offset_cache(id);
 }
@@ -237,28 +339,34 @@ pub(super) fn busy_snapshot_poll(
 }
 
 pub(super) fn indexed(root: &Path, id: &str) -> Result<Option<Arc<Service>>, String> {
-    let registry = RUN_SERVICES
-        .get_or_init(Default::default)
+    let registry = directory()
         .lock()
-        .map_err(|e| e.to_string())?;
-    Ok(registry
+        .map_err(|e| e.to_string())?
+        .roots
         .get(root)
-        .and_then(|runs| runs.get(id))
-        .and_then(Weak::upgrade))
+        .and_then(Weak::upgrade);
+    registry.map_or(Ok(None), |r| r.owner(id))
 }
 
 pub(super) fn hot_child_service(
     primary: &Arc<Service>,
     run_id: &str,
 ) -> ApiResult<Option<Arc<Service>>> {
-    let Some(root) = known_service_root(primary) else {
+    let Some(registry) = known_context(primary) else {
         return Ok(None);
     };
-    if let Some(child) = indexed(&root, run_id).map_err(ApiError::internal)?.filter(|child| !Arc::ptr_eq(child, primary)) {
-        if !Store::open_reader(&root.join("events.sqlite")).and_then(|reader| reader.contains_run(run_id)).map_err(ApiError::internal)? {
+    if let Some(child) = registry
+        .owner(run_id)
+        .map_err(ApiError::internal)?
+        .filter(|child| !Arc::ptr_eq(child, primary))
+    {
+        if !Store::open_reader(&registry.root.join("events.sqlite"))
+            .and_then(|r| r.contains_run(run_id))
+            .map_err(ApiError::internal)?
+        {
             return Err(ApiError::run_not_found());
         }
-        return Ok(Some(cache_service(&root, run_id, child)));
+        return Ok(Some(registry.pin(run_id, child)));
     }
     Ok(None)
 }
@@ -268,8 +376,8 @@ pub(super) fn service_for_run(
     run_id: &str,
     create: bool,
 ) -> ApiResult<Arc<Service>> {
-    let context = lookup_context(primary).map_err(ApiError::internal)?;
-    let root = &context.root;
+    let registry = lookup_context(primary).map_err(ApiError::internal)?;
+    let root = &registry.root;
     if run_id.is_empty() {
         return if primary.runtime.lock()?.state.run_id.is_empty() {
             Ok(primary.clone())
@@ -281,37 +389,42 @@ pub(super) fn service_for_run(
     let exists = || reader.contains_run(run_id).map_err(ApiError::internal);
     let deleted = || reader.run_was_deleted(run_id).map_err(ApiError::internal);
     let existing_owner = || -> ApiResult<Option<Arc<Service>>> {
-        let Some(service) = indexed(root, run_id).map_err(ApiError::internal)? else {
+        let Some(service) = registry.owner(run_id).map_err(ApiError::internal)? else {
             return Ok(None);
         };
+        // Provisional owners need not have written their first event yet.
         let is_primary = Arc::ptr_eq(&service, primary);
-        // A primary/provisional owner may not have written its first event
-        // yet. Never use a cached projection to resurrect a deleted Run.
         if !exists()? && ((!create && !is_primary) || deleted()?) {
             return Err(ApiError::run_not_found());
         }
         Ok(Some(if is_primary {
             service
         } else {
-            cache_service(root, run_id, service)
+            registry.pin(run_id, service)
         }))
     };
     if let Some(owner) = existing_owner()? {
         return Ok(owner);
     }
-    let lookup = lookup_lock(root, run_id).map_err(ApiError::internal)?;
+    let lookup = registry.reservation(run_id).map_err(ApiError::internal)?;
     let _guard = lookup.lock()?;
     if let Some(owner) = existing_owner()? {
         return Ok(owner);
     }
-    let _construction = context.construction.try_read().map_err(lookup_contention)?;
+    let _construction = registry
+        .construction
+        .try_read()
+        .map_err(lookup_contention)?;
     let exists = exists()?;
     if !exists && (!create || deleted()?) {
         return Err(ApiError::run_not_found());
     }
-    let lease = context.lease.upgrade().ok_or_else(|| ApiError::conflict("Workspace is closed"))?;
-    let mut runtime = Runtime::open_run_with_lease(root.clone(), lease, if exists { run_id } else { "" })
-        .map_err(ApiError::internal)?;
+    let app = registry
+        .app
+        .upgrade()
+        .ok_or_else(|| ApiError::conflict("Workspace is closed"))?;
+    let mut runtime =
+        Runtime::open_run_in(app, if exists { run_id } else { "" }).map_err(ApiError::internal)?;
     if !exists {
         runtime.unbound_state_mut()?.run_id = run_id.to_owned();
     }
@@ -322,6 +435,6 @@ pub(super) fn service_for_run(
         planning: AtomicBool::new(false),
         extension: primary.extension.clone(),
     });
-    attach(&child, &mut *child.runtime.lock()?, &context).map_err(ApiError::internal)?;
-    Ok(cache_service(root, run_id, child))
+    attach(&child, &mut *child.runtime.lock()?, &registry, None).map_err(ApiError::internal)?;
+    Ok(registry.pin(run_id, child))
 }

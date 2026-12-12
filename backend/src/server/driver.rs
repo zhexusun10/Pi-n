@@ -5,71 +5,11 @@ use crate::runtime::DispatchMode;
 #[cfg(test)]
 mod tests;
 
-// Worker logs flow through one bounded-batch event writer rather than each
-// worker acquiring Runtime's mutex on every output chunk. A flush barrier
-// commits all earlier output before that worker emits Finished/Failed.
-pub(super) enum OutputMessage {
-    Text { execution_id: String, text: String },
-    Flush(std::sync::mpsc::Sender<Result<(), String>>),
-}
-
-impl crate::byte_channel::Size for OutputMessage {
-    fn bytes(&self) -> usize {
-        match self {
-            Self::Text { text, .. } => text.capacity(),
-            Self::Flush(_) => 0,
-        }
-    }
-}
-
-type WriterFailure = Arc<std::sync::OnceLock<String>>;
-
-pub(super) fn output_channel() -> (crate::byte_channel::Sender<OutputMessage>, crate::byte_channel::Receiver<OutputMessage>) {
-    crate::byte_channel::channel(256, 8 * 1024 * 1024)
-}
-
-pub(super) fn persist_outputs(
-    service: Arc<Service>, rx: crate::byte_channel::Receiver<OutputMessage>, failure: WriterFailure,
-) {
-    while let Ok(first) = rx.recv() {
-        let mut events = Vec::with_capacity(64);
-        let mut barrier = None;
-        let mut bytes = 0;
-        let mut next = Some(first);
-        loop {
-            match next.take() {
-                Some(OutputMessage::Text { execution_id, text }) => {
-                    bytes += text.len();
-                    events.push(EventKind::Output { execution_id, text });
-                }
-                Some(OutputMessage::Flush(reply)) => barrier = Some(reply),
-                None => break,
-            }
-            if barrier.is_some() || events.len() == 64 || bytes >= 1024 * 1024 {
-                break;
-            }
-            next = rx.try_recv().ok();
-        }
-        if failure.get().is_none() && !events.is_empty() {
-            // Publish the fault before releasing the same lock used for admission.
-            match service.runtime.lock() {
-                Ok(mut runtime) => {
-                    if let Err(error) = runtime.emit_outputs(events) {
-                        let _ = failure.set(format!("Cannot persist Pi output: {error}"));
-                    }
-                }
-                Err(error) => { let _ = failure.set(format!("Output writer unavailable: {error}")); }
-            }
-            if failure.get().is_some() { wake_driver(&service); }
-        }
-        if let Some(reply) = barrier {
-            let _ = reply.send(failure.get().cloned().map_or(Ok(()), Err));
-        }
-    }
-    if crate::runtime::trace_enabled() {
-        eprintln!("[Pi^n] [Writer] output_queue_peak_bytes={}", rx.peak_bytes());
-    }
-}
+mod output;
+use output::WriterFailure;
+pub(super) use output::OutputMessage;
+#[cfg(test)]
+pub(super) use output::{output_channel, persist_outputs};
 
 enum DriverCompletion {
     Node(Box<Execution>, Result<(String, String), String>),
@@ -85,37 +25,35 @@ pub(super) fn wake_driver(service: &Service) {
 }
 
 pub(super) fn drive(service: Arc<Service>) {
+    if let Ok(runtime) = service.runtime.lock() {
+        drive_locked(&service, runtime);
+    }
+}
+
+/// Reserve the driver before releasing the same identity fence used to decide
+/// on scheduling. Starting the threads and notifying an existing driver are
+/// both done outside the projection mutex.
+pub(super) fn drive_locked(service: &Arc<Service>, runtime: std::sync::MutexGuard<'_, Runtime>) {
     if service.driving.swap(true, Ordering::SeqCst) {
-        wake_driver(&service);
+        drop(runtime);
+        wake_driver(service);
         return;
     }
-    let run_id = service
-        .runtime
-        .lock()
-        .map(|runtime| runtime.state.run_id.clone())
-        .unwrap_or_default();
+    let run_id = runtime.state.run_id.clone();
+    drop(runtime);
+    let service = service.clone();
     let drive_service = service.clone();
+    let drive_owner = run_id.clone();
     if let Err(error) = thread::Builder::new().name("pi-n-drive".into()).spawn(move || {
-        let (output_tx, output_rx) = output_channel();
-        let writer_service = service.clone();
         let failure = WriterFailure::default();
-        let writer_failure = failure.clone();
-        let writer = match thread::Builder::new().name("pi-n-output".into())
-            .spawn(move || {
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    persist_outputs(writer_service.clone(), output_rx, writer_failure.clone())
-                })).is_err() {
-                    let _ = writer_failure.set("Output writer panicked".into());
-                    wake_driver(&writer_service);
-                }
-            }) {
+        let (output_tx, writer) = match output::start(service.clone(), failure.clone()) {
             Ok(writer) => writer,
             Err(error) => {
                 eprintln!("Cannot start output writer: {error}");
                 if let Ok(mut runtime) = service.runtime.lock() {
                     let _ = runtime.emit(EventKind::Paused { paused: true });
                 }
-                service.driving.store(false, Ordering::SeqCst);
+                RunLifecycle::driver_finished(&service, &run_id, false);
                 return;
             }
         };
@@ -125,6 +63,7 @@ pub(super) fn drive(service: Arc<Service>) {
             let mut publication_in_flight = false;
             let mut halt = None;
             let mut writer_stopped = false;
+            let mut preflight = crate::runtime::BatchPreflight::default();
             loop {
                 let observed = *service.drive_signal.0.lock().map_err(|e| e.to_string())?;
                 // Pending verdicts are durable. The scheduler applies them
@@ -146,12 +85,14 @@ pub(super) fn drive(service: Arc<Service>) {
                     let mut jobs = Vec::new();
                     if halt.is_none() {
                         if !service.planning.load(Ordering::SeqCst) {
-                            halt = runtime.collect_dispatch(DispatchMode::Normal, &[], &mut jobs, Some(&mut baselines)).err();
+                            halt = runtime.collect_dispatch(DispatchMode::Normal, &[], &mut jobs,
+                                Some(&mut baselines), Some(&mut preflight)).err();
                         } else if let Some(gate) = runtime.planner_batch_gate.upgrade() {
                             // Reads can overlap admission. Edits hold the write lock
                             // through preview publication and need Runtime themselves.
                             if let Ok(_guard) = gate.try_read() {
-                                halt = runtime.collect_dispatch(DispatchMode::CurrentPrivateBatch, &[], &mut jobs, Some(&mut baselines)).err();
+                                halt = runtime.collect_dispatch(DispatchMode::CurrentPrivateBatch, &[], &mut jobs,
+                                    Some(&mut baselines), Some(&mut preflight)).err();
                             }
                         }
                     }
@@ -166,6 +107,12 @@ pub(super) fn drive(service: Arc<Service>) {
                         acquired.duration_since(waiting).as_micros(), acquired.elapsed().as_micros(), jobs.len());
                 }
                 for owner in stop { let _ = crate::process_control::stop_owner(&owner); }
+                // Native probes and environment capture run without Runtime or
+                // the Planner gate. Re-enter all admission checks before commit.
+                if preflight.run_pending() {
+                    debug_assert!(jobs.is_empty() && halt.is_none());
+                    continue;
+                }
                 if halt.is_none() && !publication_in_flight && in_flight == 0 {
                     // A durable PublicationStarted must drain even if the Planner
                     // is still running or is now waiting to commit its revision.
@@ -358,34 +305,12 @@ pub(super) fn drive(service: Arc<Service>) {
                                                 head,
                                             })
                                     },
-                                    |event| {
-                                        service
-                                            .runtime
-                                            .lock()
-                                            .map_err(|e| e.to_string())?
-                                            .emit(event)
-                                    },
+                                    |event| service.commit_worker(|runtime| runtime.emit(event)),
                                 )
                             })
                         }))
                         .unwrap_or_else(|_| Err("Execution worker panicked".into()));
-                        let (reply, ack) = std::sync::mpsc::channel();
-                        let flushed = output_tx
-                            .send(OutputMessage::Flush(reply))
-                            .map_err(|_| {
-                                "Output writer stopped before execution finished".to_string()
-                            })
-                            .and_then(|_| {
-                                ack.recv().map_err(|_| {
-                                    "Output writer stopped before flushing".to_string()
-                                })
-                            })
-                            .and_then(|result| result);
-                        let result = if let Err(error) = flushed {
-                            Err(error)
-                        } else {
-                            result
-                        };
+                        let result = output::flush(&output_tx).and(result);
                         // An optional file-evidence probe must not strand a reserved
                         // worker by unwinding past the completion send.
                         let _ = std::panic::catch_unwind(|| {
@@ -404,8 +329,9 @@ pub(super) fn drive(service: Arc<Service>) {
                             // Started was persisted when the batch was scheduled.
                             // Fail this node explicitly rather than leaving it running
                             // or losing the entire drive loop to a spawn panic.
-                            if let Err(error) = spawn_service.runtime.lock().map_err(|e| e.to_string())?
-                                .finish(&execution, Err(format!("Cannot start node worker: {error}"))) {
+                            if let Err(error) = spawn_service.commit_worker(|runtime| {
+                                runtime.finish(&execution, Err(format!("Cannot start node worker: {error}")))
+                            }) {
                                 halt.get_or_insert(error);
                             }
                         }
@@ -421,13 +347,10 @@ pub(super) fn drive(service: Arc<Service>) {
                             in_flight -= 1;
                             let step_result: Result<(), String> = match completion {
                                 DriverCompletion::Node(execution, result) => {
-                                    let reclaim = {
-                                        let mut runtime =
-                                            service.runtime.lock().map_err(|e| e.to_string())?;
-                                        runtime
-                                            .finish_deferring_slot_reclaim(&execution, result)
+                                    let reclaim = service.commit_worker(|runtime| {
+                                        runtime.finish_deferring_slot_reclaim(&execution, result)
                                             .map(|(_, plan)| plan)
-                                    };
+                                    });
                                     match reclaim {
                                         Ok(Some(plan)) => {
                                             if let Err(error) = plan.execute() {
@@ -511,31 +434,12 @@ pub(super) fn drive(service: Arc<Service>) {
                 }
             }
         }
-        service.driving.store(false, Ordering::SeqCst);
-        let resume = service
-            .runtime
-            .lock()
-            .map(|runtime| {
-                runtime.state.approved
-                    && !runtime.state.paused
-                    // A completed result can accept a source follow-up (or a
-                    // durable publication can be pending) while this driver is
-                    // joining its output writer. Restart scheduling after teardown.
-                    && (runtime.state.phase == "publishing"
-                        || (matches!(runtime.state.phase.as_str(), "running" | "followup")
-                            && !runtime.active()))
-            })
-            .unwrap_or(false);
-        if resume && failure.get().is_none() {
-            drive(service.clone());
-        } else {
-            ambient_hooks::internal::settled(&service, &run_id, false);
-        }
+        RunLifecycle::driver_finished(&service, &run_id, failure.get().is_none());
     }) {
         eprintln!("Cannot start Run driver: {error}");
         if let Ok(mut runtime) = drive_service.runtime.lock() {
             let _ = runtime.emit(EventKind::Paused { paused: true });
         }
-        drive_service.driving.store(false, Ordering::SeqCst);
+        RunLifecycle::driver_finished(&drive_service, &drive_owner, false);
     }
 }

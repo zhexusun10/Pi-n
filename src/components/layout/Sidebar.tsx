@@ -6,6 +6,7 @@ import { Plus, Settings2, Trash2, Copy, PanelLeftClose, PanelLeftOpen, Loader2, 
 import { DEFAULT_PIN_DOT_COLOR, isPinDotColor, PIN_DOT_COLORS, type PinDotColor, type ProjectItem } from "../../types";
 import { readStorageString, STORAGE_KEYS, writeStorageString } from "../../services/appStorage";
 import type { RunIndicator } from "../../services/runIndicators";
+import { groupSidebarRuns } from "../../features/conversation/sidebarGroups";
 import { useSidebarCardDrag } from "../../hooks/useSidebarCardDrag";
 import { normalizeWorkspacePath, workspaceKey } from "../../services/workspaceConversations";
 import { copyTextToClipboard } from "../../services/externalLink";
@@ -589,26 +590,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const refreshBranch = activeBranch.refreshLocal;
   const visibleProjectKeys = React.useMemo(() => new Set(visibleProjects.map(({ key }) => key)), [visibleProjects]);
   const today = useTodayStart();
-  const runGroups = React.useMemo(() => {
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-    const buckets: Record<string, string[]> = { "置顶": [], Hook: [], "今天": [], "昨天": [], "更早": [] };
-    for (const id of runs) {
-      if (Boolean(archivedRunIds?.has(id)) !== showArchivedRuns) continue;
-      const key = runCardKeys[id] ?? id;
-      const updated = runUpdatedAt[id] ?? (key.startsWith("pending-") ? Number(key.slice(8)) : 0);
-      const label = !showArchivedRuns && pinnedRuns[id] ? "置顶"
-        : !showArchivedRuns && hookRuns?.has(id) ? "Hook"
-        : updated >= today ? "今天" : updated >= yesterday.getTime() ? "昨天" : "更早";
-      buckets[label].push(id);
-    }
-    let start = 0;
-    return Object.entries(buckets).filter(([, ids]) => ids.length).map(([label, ids]) => {
-      const group = { label, ids, start };
-      start += ids.length;
-      return group;
-    });
-  }, [runs, archivedRunIds, showArchivedRuns, hookRuns, pinnedRuns, runCardKeys, runUpdatedAt, today]);
+  const runGroups = React.useMemo(() => groupSidebarRuns({
+    runs, archivedRunIds, showArchivedRuns, hookRuns, pinnedRuns, runCardKeys, runUpdatedAt, today,
+  }), [runs, archivedRunIds, showArchivedRuns, hookRuns, pinnedRuns, runCardKeys, runUpdatedAt, today]);
   const visibleRuns = React.useMemo(() => runGroups.flatMap(group => group.ids), [runGroups]);
 
   const [selection, setSelection] = useState<Set<string> | null>(null);

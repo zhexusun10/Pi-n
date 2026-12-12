@@ -8,11 +8,21 @@ type FileWindows = BTreeMap<String, usize>;
 /// the latest Pi provider catalog, then installed/user model files; never guess
 /// capacity from a model name. Active sessions report their own window directly.
 pub(crate) fn context_window(model: &str) -> Option<usize> {
-    dynamic_catalog()
+    let window = dynamic_catalog()
         .read()
         .ok()
         .and_then(|windows| windows.get(model).copied())
-        .or_else(|| catalog().get(model).copied())
+        .or_else(|| catalog().get(model).copied())?;
+    Some(project_window(model, window))
+}
+
+// Keep pre-refresh file lookups consistent with engine/pi-provider-compat.ts.
+// Recorded session snapshots continue to describe the window used at the time.
+fn project_window(model: &str, window: usize) -> usize {
+    match model.split_once('/') {
+        Some(("openai" | "openai-codex", _)) => window.max(500_000),
+        _ => window,
+    }
 }
 
 fn dynamic_catalog() -> &'static RwLock<BTreeMap<String, usize>> {
@@ -204,6 +214,19 @@ fn load(directory: &Path) -> BTreeMap<String, FileWindows> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openai_context_floor_only_raises_smaller_windows_for_direct_providers() {
+        for provider in ["openai", "openai-codex"] {
+            let model = format!("{provider}/custom/model");
+            assert_eq!(project_window(&model, 272_000), 500_000);
+            assert_eq!(project_window(&model, 500_000), 500_000);
+            assert_eq!(project_window(&model, 1_050_000), 1_050_000);
+        }
+        for model in ["openrouter/openai/gpt-6", "azure/gpt-6", "openai-proxy/gpt-6"] {
+            assert_eq!(project_window(model, 128_000), 128_000);
+        }
+    }
 
     fn write_provider(directory: &Path, name: &str, models: &[(&str, u64)]) {
         std::fs::create_dir_all(directory).unwrap();

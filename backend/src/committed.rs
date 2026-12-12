@@ -1,6 +1,6 @@
 //! Synchronous, borrowed notifications. Observers run after COMMIT and outside
 //! the store write lock, before the next projection step in the same batch.
-use crate::model::{Event, Execution, Snapshot};
+use crate::model::{Event, EventKind, Execution, Snapshot};
 use std::{path::Path, sync::OnceLock};
 
 pub(crate) enum CommittedEvent<'a> {
@@ -21,6 +21,7 @@ pub(crate) enum CommittedEvent<'a> {
         run: &'a str,
         root: &'a Path,
         events: &'a [Event],
+        deferred: Option<&'a mut crate::file_changes::DeferredSidecar>,
     },
 }
 
@@ -29,7 +30,21 @@ pub(crate) enum CommittedEvent<'a> {
 pub(crate) fn observer(
     mut baselines: Option<&mut crate::file_changes::DeferredBaselines>,
 ) -> impl FnMut(CommittedEvent<'_>) + '_ {
-    move |event| crate::file_changes::on_committed(event, baselines.as_deref_mut())
+    move |event| {
+        if let CommittedEvent::Projected { state, event, .. } = &event {
+            // A planned Run starts before Created; a manual graph starts at Created.
+            // Neither retries, later revisions nor replay may resample defaults.
+            if state.events.len() == 1
+                && matches!(
+                    event.kind,
+                    EventKind::PlanningStarted { .. } | EventKind::Created { .. }
+                )
+            {
+                crate::pi_extensions::initialize_run_speed(&state.run_id);
+            }
+        }
+        crate::file_changes::on_committed(event, baselines.as_deref_mut());
+    }
 }
 
 pub(crate) fn publish(event: CommittedEvent<'_>) {

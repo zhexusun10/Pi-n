@@ -4,7 +4,19 @@ import { ConversationIndex } from "../src/features/conversation/conversationInde
 import { WorkspaceStore } from "../src/features/workspace/workspaceStore.ts";
 import { readStorageJson, STORAGE_KEYS, writeStorageJson, writeStorageString } from "../src/services/appStorage.ts";
 import { RunSnapshotStore } from "../src/services/runSnapshotStore.ts";
-import { emptySnapshot } from "../src/types.ts";
+import { DEFAULT_PIN_DOT_COLOR, emptySnapshot } from "../src/types.ts";
+import { groupSidebarRuns } from "../src/features/conversation/sidebarGroups.ts";
+
+test("sidebar group offsets preserve pin priority, provisional date and archive isolation", () => {
+  const today = new Date(2026, 2, 10).getTime();
+  const input = { today, runs: ["early", "new", "hook", "pin", "archived"],
+    runCardKeys: { new: `pending-${today}` }, runUpdatedAt: { early: today - 1 },
+    archivedRunIds: new Set(["archived"]), hookRuns: new Set(["hook", "pin", "archived"]),
+    pinnedRuns: { pin: DEFAULT_PIN_DOT_COLOR } };
+  const groups = groupSidebarRuns({ ...input, showArchivedRuns: false });
+  assert.deepEqual(groups.map(g => [g.start, ...g.ids]), [[0, "pin"], [1, "hook"], [2, "new"], [3, "early"]]);
+  assert.deepEqual(groupSidebarRuns({ ...input, showArchivedRuns: true }), [{ label: "更早", ids: ["archived"], start: 0 }]);
+});
 
 function fixture(t: TestContext) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");

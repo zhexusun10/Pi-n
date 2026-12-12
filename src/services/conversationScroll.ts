@@ -36,6 +36,12 @@ export function distanceFromBottom(metrics: ScrollMetrics): number {
   return metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight;
 }
 
+/** Expected row position after native gesture movement, before any layout
+ * shifts. Both scroll-event and measurement corrections use this baseline. */
+export function gestureAnchorTop(anchor: { visualTop: number; scrollTop: number }, scrollTop: number): number {
+  return anchor.visualTop - (scrollTop - anchor.scrollTop);
+}
+
 /** Snapshot a view's position before the conversation switches away. */
 export function captureViewScrollState(
   metrics: ScrollMetrics,

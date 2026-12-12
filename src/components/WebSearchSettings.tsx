@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Globe, X } from 'lucide-react';
-import { useDialogFocus } from '../hooks/useDialogFocus';
+import { Globe } from 'lucide-react';
+import { ExtensionConfigDialog } from './ExtensionConfigDialog';
 import { t, localizeError } from '../i18n';
 import { piExtensions } from '../services/piExtensions';
 import { configureSearch, readSearchSettings, type SearchChange, type SearchProvider,
@@ -43,8 +42,6 @@ export function SearchSettingsDialog({ onClose, extensionEnabled }: { onClose: (
   const [editing, setEditing] = useState<SearchProviderId | null>(null);
   const [removing, setRemoving] = useState<SearchProviderId | null>(null);
   const [key, setKey] = useState('');
-  const close = () => { if (!busy) onClose(); };
-  const ref = useDialogFocus<HTMLDivElement>({ open: true, onClose: close, initialFocus: '.web-search-close' });
   useEffect(() => {
     const abort = new AbortController();
     readSearchSettings(abort.signal).then(value => {
@@ -66,58 +63,49 @@ export function SearchSettingsDialog({ onClose, extensionEnabled }: { onClose: (
   };
   const selected = pending?.action === 'preferred_provider' ? pending.value || '' : settings && selectedProvider(settings);
   const options = settings?.providers.filter(p => p.available) ?? [];
-  return createPortal(<div className="modal-backdrop confirm-backdrop web-search-backdrop"
-    onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
-    <div className="web-search-dialog" role="dialog" aria-modal="true" aria-labelledby="web-search-heading" ref={ref} tabIndex={-1}>
-      <header><Globe size={19}/><h3 id="web-search-heading">{t('Web Search 配置')}</h3>
-        {busy && <span role="status" className="web-search-saving">{t('保存中…')}</span>}
-        <button type="button" className="icon-button web-search-close" aria-label={t('关闭')} disabled={busy} onClick={close}><X size={17}/></button></header>
-      <div className="web-search-body">
-        {!extensionEnabled && <p className="web-search-notice">{t('扩展已停用。添加扩展后将使用以下配置。')}</p>}
-        {error && <p role="alert" className="settings-language-error">{localizeError(error)}{' '}
-          <button type="button" className="secondary" onClick={() => { setError(''); setSettings(null); setAttempt(n => n + 1); }}>{t('重新读取')}</button></p>}
-        {!settings && !error && <p role="status">{t('正在读取搜索配置…')}</p>}
-        {settings && <fieldset disabled={busy}>
-          <section className="web-search-preference">
-            <label htmlFor="web-search-provider">{t('首选服务商')}</label>
-            <select id="web-search-provider" value={selected ?? ''} disabled={!!settings.locked} onChange={e =>
-              void save({ action: 'preferred_provider', value: e.target.value as SearchProviderId || null })}>
-              <option value="">{t('自动')}</option>
-              {selected && !options.some(p => p.id === selected) &&
-                <option value={selected} disabled>{preferredProviderLabel(settings)}</option>}
-              {options.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-            <p>{settings.locked ? t('{0} 独占搜索和抓取，失败时不会切换服务商。停用所有独占服务后会恢复原有偏好。', preferredProviderLabel(settings))
-              : selected === 'perplexity' ? t('Perplexity 仅支持搜索，网页抓取将自动选择可用服务。')
-              : t('搜索和抓取共用此偏好。选择「自动」会按可用服务路由。')}</p>
-          </section>
-          <section><h4>{t('独立搜索服务')}</h4><p>{t('保存 Key 即启用服务。Parallel 和 Octen 会独占搜索和抓取，Parallel 优先。')}</p>
-            <ul className="web-search-providers">{settings.providers.map(p => <li key={p.id} data-provider={p.id}>
-              <div className="web-search-provider"><div><strong>{p.name}</strong>
-                <small>{keySource(p.source)} · {p.fetch ? t('搜索与抓取') : t('仅搜索')}{p.source && !p.enabled && ' · ' + t('已停用')}</small></div>
-                <button type="button" className="secondary" onClick={() => edit(p.id)}>{p.source === 'local' ? t('替换 Key') : t('填写 Key')}</button>
-                {p.source === 'local' && <button type="button" className="secondary" onClick={() => { edit(null); setRemoving(p.id); }}>{t('移除')}</button>}
-              </div>
-              {p.id === 'keenable' && <div className="web-search-public">
-                <label><input type="checkbox" checked={pending?.action === 'public' ? pending.value : settings.publicAllowed}
-                  onChange={e => void save({ action: 'public', value: e.target.checked })} aria-describedby="keenable-public-note"/>
-                  {t('允许使用公共端点')}</label>
-                <p id="keenable-public-note">{t('免 Key 搜索和抓取。搜索词和网址可能公开，请勿提交敏感内容。')}</p>
-                {settings.publicAllowed && !p.public && <p>{t('已授权公共端点。当前配置优先使用带 Key 的 API。')}</p>}
-              </div>}
-              {editing === p.id && <form className="web-search-editor" onSubmit={e => { e.preventDefault(); if (key.trim()) void save({ action: 'save_key', provider: p.id, value: key }); }}>
-                <input type="password" aria-label={p.name + ' API Key'} placeholder={p.name + ' API Key'} value={key} onChange={e => setKey(e.target.value)}
-                  maxLength={8192} autoComplete="new-password" autoFocus spellCheck={false}/>
-                <button className="secondary" type="button" onClick={() => edit(null)}>{t('取消')}</button>
-                <button className="primary-btn" type="submit" disabled={!key.trim()}>{t('保存')}</button>
-              </form>}
-              {removing === p.id && <div className="web-search-editor"><span>{t('移除 {0} 的本地 Key？', p.name)}</span>
-                <button type="button" className="secondary" onClick={() => setRemoving(null)}>{t('取消')}</button>
-                <button type="button" className="secondary" onClick={() => void save({ action: 'remove_key', provider: p.id })}>{t('确认移除')}</button></div>}
-            </li>)}</ul>
-          </section>
-        </fieldset>}
-      </div>
-    </div>
-  </div>, document.body);
+  return <ExtensionConfigDialog title={t('Web Search 配置')} icon={Globe} enabled={extensionEnabled} busy={busy} onClose={onClose}>
+    {error && <p role="alert" className="settings-language-error">{localizeError(error)}{' '}
+      <button type="button" className="secondary" onClick={() => { setError(''); setSettings(null); setAttempt(n => n + 1); }}>{t('重新读取')}</button></p>}
+    {!settings && !error && <p role="status">{t('正在读取搜索配置…')}</p>}
+    {settings && <fieldset disabled={busy}>
+      <section className="web-search-preference">
+        <label htmlFor="web-search-provider">{t('首选服务商')}</label>
+        <select id="web-search-provider" value={selected ?? ''} disabled={!!settings.locked} onChange={e =>
+          void save({ action: 'preferred_provider', value: e.target.value as SearchProviderId || null })}>
+          <option value="">{t('自动')}</option>
+          {selected && !options.some(p => p.id === selected) &&
+            <option value={selected} disabled>{preferredProviderLabel(settings)}</option>}
+          {options.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        <p>{settings.locked ? t('{0} 独占搜索和抓取，失败时不会切换服务商。停用所有独占服务后会恢复原有偏好。', preferredProviderLabel(settings))
+          : selected === 'perplexity' ? t('Perplexity 仅支持搜索，网页抓取将自动选择可用服务。')
+          : t('搜索和抓取共用此偏好。选择「自动」会按可用服务路由。')}</p>
+      </section>
+      <section><h4>{t('独立搜索服务')}</h4><p>{t('保存 Key 即启用服务。Parallel 和 Octen 会独占搜索和抓取，Parallel 优先。')}</p>
+        <ul className="extension-config-options">{settings.providers.map(p => <li key={p.id} data-provider={p.id}>
+          <div className="web-search-provider"><div><strong>{p.name}</strong>
+            <small>{keySource(p.source)} · {p.fetch ? t('搜索与抓取') : t('仅搜索')}{p.source && !p.enabled && ' · ' + t('已停用')}</small></div>
+            <button type="button" className="secondary" onClick={() => edit(p.id)}>{p.source === 'local' ? t('替换 Key') : t('填写 Key')}</button>
+            {p.source === 'local' && <button type="button" className="secondary" onClick={() => { edit(null); setRemoving(p.id); }}>{t('移除')}</button>}
+          </div>
+          {p.id === 'keenable' && <div className="web-search-public">
+            <label><input type="checkbox" checked={pending?.action === 'public' ? pending.value : settings.publicAllowed}
+              onChange={e => void save({ action: 'public', value: e.target.checked })} aria-describedby="keenable-public-note"/>
+              {t('允许使用公共端点')}</label>
+            <p id="keenable-public-note">{t('免 Key 搜索和抓取。搜索词和网址可能公开，请勿提交敏感内容。')}</p>
+            {settings.publicAllowed && !p.public && <p>{t('已授权公共端点。当前配置优先使用带 Key 的 API。')}</p>}
+          </div>}
+          {editing === p.id && <form className="web-search-editor" onSubmit={e => { e.preventDefault(); if (key.trim()) void save({ action: 'save_key', provider: p.id, value: key }); }}>
+            <input type="password" aria-label={p.name + ' API Key'} placeholder={p.name + ' API Key'} value={key} onChange={e => setKey(e.target.value)}
+              maxLength={8192} autoComplete="new-password" autoFocus spellCheck={false}/>
+            <button className="secondary" type="button" onClick={() => edit(null)}>{t('取消')}</button>
+            <button className="primary-btn" type="submit" disabled={!key.trim()}>{t('保存')}</button>
+          </form>}
+          {removing === p.id && <div className="web-search-editor"><span>{t('移除 {0} 的本地 Key？', p.name)}</span>
+            <button type="button" className="secondary" onClick={() => setRemoving(null)}>{t('取消')}</button>
+            <button type="button" className="secondary" onClick={() => void save({ action: 'remove_key', provider: p.id })}>{t('确认移除')}</button></div>}
+        </li>)}</ul>
+      </section>
+    </fieldset>}
+  </ExtensionConfigDialog>;
 }

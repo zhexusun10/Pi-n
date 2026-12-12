@@ -28,26 +28,16 @@ const LazyScopedModelsModal = lazy(() =>
 );
 import { ImageContextMenu } from "./ImageContextMenu";
 import type { ContextMenuAnchor } from "./context-menu";
-import {
-  computePerImageBase64Budget,
-  prepareVisionImageAttachment,
-} from "../../utils/imageCompress";
-import {
-  indexOriginalImagePath,
-  rememberSessionOriginalImage,
-} from "../../services/originalImagePreview";
+import { prepareSubmission } from "./prompt-input/prepareSubmission";
 import { createUuid } from "../../lib/uuid";
 import type { ImageAttachment } from "../../types";
 import {
   COMPOSER_EASE,
-  MAX_EXTERNAL_ATTACHMENT_BYTES,
-  MAX_TOTAL_INLINE_IMAGE_BASE64_BYTES,
   MODE_OPTIONS,
   PROMPT_BOX_RESIZE_DURATION,
   PromptModeOption,
   SEND_GRACE_FALLBACK_MS,
   SEND_GRACE_MS,
-  visionImageMimeType,
   type PromptBoxProps,
   type PromptBoxSubmitOptions,
 } from "./prompt-input/shared";
@@ -476,100 +466,18 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         if (!promptCommand || !isCurrent()) return;
       }
       let combinedPrompt = trimmed;
-      const structuredImages: ImageAttachment[] = [];
-      const externalFiles: File[] = [];
-      const fileMentions: string[] = [];
+      let structuredImages: ImageAttachment[] = [];
+      let externalFiles: File[] = [];
+      let fileMentions: string[] = [];
 
       if (submittedAttachments.length > 0) {
         setIsPreparing(true);
         try {
-          let totalImageBase64Bytes = restoredImages.reduce((sum, img) => sum + img.data.length, 0);
-          let remainingVisionImages = submittedAttachments.reduce(
-            (count, item) => count + (visionImageMimeType(item.file) ? 1 : 0),
-            0,
-          );
-          for (const item of submittedAttachments) {
-            const imageMimeType = visionImageMimeType(item.file);
-            if (imageMimeType) {
-              const remainingBudget = MAX_TOTAL_INLINE_IMAGE_BASE64_BYTES - totalImageBase64Bytes;
-              if (remainingBudget <= 0) {
-                throw new Error(t("图片总大小超过单次请求限制，请减少图片数量后重试。"));
-              }
-              const perImageBudget = computePerImageBase64Budget(
-                remainingBudget,
-                remainingVisionImages,
-              );
-              const prepared = await prepareVisionImageAttachment(
-                item.file,
-                imageMimeType,
-                item.imagePreview,
-                { maxBase64Bytes: perImageBudget },
-              );
-              remainingVisionImages -= 1;
-              if (!isCurrent()) return;
-              totalImageBase64Bytes += prepared.data.length;
-              if (totalImageBase64Bytes > MAX_TOTAL_INLINE_IMAGE_BASE64_BYTES) {
-                throw new Error(t("图片总大小超过单次请求限制，请减少图片数量后重试。"));
-              }
-              let originalPath: string | undefined;
-              if (prepared.compressed) {
-                if (item.file.size <= MAX_EXTERNAL_ATTACHMENT_BYTES) {
-                  const canReuseUploaded = Boolean(
-                    item.uploadedPath &&
-                    item.uploadedContext?.repository === repository &&
-                    item.uploadedContext?.runId === runId,
-                  );
-                  if (canReuseUploaded && item.uploadedPath) {
-                    originalPath = item.uploadedPath;
-                  } else {
-                    try {
-                      const uploaded = await runtimeService.writeWorkspaceFile(item.file, repository, {
-                        runId, attachmentId: item.attachmentId,
-                      });
-                      if (!isCurrent()) return;
-                      originalPath = uploaded.path;
-                      submitDrafts.updateAttachment(submitKey, item.attachmentId, {
-                        uploadedPath: uploaded.path,
-                        uploadedContext: { repository, runId },
-                      });
-                    } catch (uploadErr) {
-                      console.warn("Failed to persist original image for HD preview:", uploadErr);
-                      rememberSessionOriginalImage(prepared, item.file);
-                    }
-                  }
-                } else {
-                  rememberSessionOriginalImage(prepared, item.file);
-                }
-              }
-              const attachment: ImageAttachment = {
-                type: "image",
-                mimeType: prepared.mimeType,
-                data: prepared.data,
-                name: item.file.name,
-                ...(originalPath ? { originalPath } : {}),
-              };
-              if (originalPath) {
-                indexOriginalImagePath(attachment);
-              }
-              structuredImages.push(attachment);
-            } else {
-              if (item.file.size > MAX_EXTERNAL_ATTACHMENT_BYTES) {
-                throw new Error(t("文件「{0}」超过 22 MB 上限。", item.file.name));
-              }
-              // Persist to Pi^n's external attachment store (never inside the user's repository).
-              const uploaded = await runtimeService.writeWorkspaceFile(item.file, repository, {
-                runId, node, attachmentId: item.attachmentId,
-              });
-              if (!isCurrent()) return;
-              submitDrafts.updateAttachment(submitKey, item.attachmentId, {
-                uploadedPath: uploaded.path,
-                uploadedContext: { repository, runId, node },
-              });
-              externalFiles.push(item.file);
-              const path = uploaded.path;
-              fileMentions.push(`@${/[\s"\\]/.test(path) ? JSON.stringify(path) : path}`);
-            }
-          }
+          const prepared = await prepareSubmission({ attachments: submittedAttachments, restoredImages,
+            repository, runId, node, drafts: submitDrafts, key: submitKey, isCurrent,
+            upload: runtimeService.writeWorkspaceFile });
+          if (!prepared || !isCurrent()) return;
+          ({ structuredImages, externalFiles, fileMentions } = prepared);
         } catch (err) {
           console.error("Failed to prepare attachment:", err);
           if (isCurrent()) {

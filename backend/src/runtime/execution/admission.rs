@@ -1,0 +1,182 @@
+//! Admission builds an owned job and its exact event batch together. Nothing
+//! here mutates the event projection; the caller commits each ready prefix
+//! before choosing a workspace for the next sibling.
+use super::*;
+use crate::environment::CompositeResult;
+
+pub(super) struct Request<'a> {
+    pub node: &'a Node,
+    pub config: &'a Config,
+    pub target: DispatchTarget,
+    pub repository: &'a Path,
+    pub parents: Vec<String>,
+    pub feedback_undelivered: bool,
+    pub source_direct: bool,
+    pub materialize_source: bool,
+}
+
+pub(super) enum Admission {
+    Busy,
+    Blocked(String),
+    Ready {
+        events: Vec<EventKind>,
+        job: Box<Job>,
+    },
+}
+
+pub(super) struct Recovery<'a> {
+    pub resume: Option<&'a Execution>,
+    pub fallback_anchor: Option<&'a Execution>,
+    pub repaired_merger: Option<&'a Execution>,
+    pub continued_attempt: Option<usize>,
+    pub feedback_rebase: bool,
+    pub input_mode: InputPlan,
+    pub source: InputSource,
+    pub recover_input: bool,
+}
+
+impl<'a> Recovery<'a> {
+    // Feedback retains the conversation, never the invalidated physical tree.
+    pub fn workspace_resume(&self) -> Option<&'a Execution> {
+        self.resume.filter(|_| !self.feedback_rebase)
+    }
+}
+
+pub(super) struct Location {
+    pub worktree: String,
+    pub before: String,
+    pub lineage: Vec<String>,
+}
+
+pub(super) struct Workspace<'a> {
+    pub shared_terminal: Option<&'a Execution>,
+    pub feedback: Option<FeedbackWorkspace>,
+    pub plan: WorkspacePlan<Execution>,
+    pub copy_from: Option<String>,
+    pub materialize: bool,
+    pub source_head: String,
+}
+
+pub(super) struct Environment {
+    pub selected: Option<CompositeResult>,
+    pub sources: Vec<CompositeResult>,
+    pub previous: Option<CompositeResult>,
+    pub previous_launch: Option<String>,
+    pub preserve_failed: bool,
+}
+
+pub(super) type Session = super::super::plan::SessionPlan<String, Box<Execution>>;
+
+impl Runtime {
+    pub(super) fn plan_admission(&self, request: Request<'_>) -> Result<Admission, String> {
+        let node = request.node;
+        let state = &self.state.nodes[&node.id];
+        let batch_workspaces = request.target != DispatchTarget::Serial;
+        let mut parent_heads = request
+            .parents
+            .iter()
+            .map(|parent| {
+                self.state.nodes[parent]
+                    .head
+                    .clone()
+                    .ok_or("Ready node has no completed parent head")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if batch_workspaces {
+            parent_heads
+                .retain(|head| !head.is_empty() && !self.state.published_heads.contains(head));
+        }
+        let recovery = self.select_recovery(&request)?;
+        let Some((location, workspace)) = self.assign_workspace(&request, &recovery)? else {
+            return Ok(Admission::Busy);
+        };
+        let (execution, session, config) =
+            self.bind_execution(&request, &recovery, location, &workspace);
+        let workspace_resume = recovery.workspace_resume();
+        let input = self.bind_node_input(
+            node,
+            recovery.input_mode,
+            recovery.source,
+            recovery.recover_input,
+        )?;
+        let store = if request.target == DispatchTarget::SharedSource {
+            None
+        } else {
+            self.environments()?
+        };
+        let environment = match self.select_environment(
+            &request,
+            &execution,
+            &workspace,
+            recovery.resume,
+            workspace_resume,
+            store,
+        ) {
+            Ok(choice) => choice,
+            Err(error) => return Ok(Admission::Blocked(error)),
+        };
+        let (events, feedback_delivery_id) =
+            input.start_events(state, &execution, matches!(session, Session::New));
+        let (resume_execution_id, session_fork) = match session {
+            Session::New => (None, None),
+            Session::Existing(id) => (Some(id), None),
+            Session::Fork(source) => (None, Some(*source)),
+        };
+        let job = Job {
+            execution,
+            batch_workspaces,
+            agent_kind: if batch_workspaces {
+                engine::AgentKind::Node
+            } else {
+                engine::AgentKind::Serial
+            },
+            run_id: self.state.run_id.clone(),
+            parent_heads,
+            config,
+            task: input.task,
+            images: input.images,
+            resume_execution_id,
+            session_fork,
+            feedback_repair_retry: workspace.feedback.as_ref().is_some_and(|input| {
+                input.additional_sources.is_empty()
+                    && self.state.executions.iter().any(|previous| {
+                        previous.node == node.id
+                            && previous.status == "failed"
+                            && Self::same_workspace_path(
+                                Path::new(&previous.worktree),
+                                Path::new(&input.worktree),
+                            )
+                    })
+            }),
+            feedback_workspace: workspace.feedback,
+            inherit_workspace: matches!(workspace.plan, WorkspacePlan::Inherit),
+            preserved_workspace: match workspace.plan {
+                WorkspacePlan::Retain(previous) => Some(previous),
+                _ => None,
+            },
+            copy_from_workspace: workspace.copy_from,
+            history_edit: state.edit_execution_id.is_some(),
+            feedback_source: self
+                .state
+                .graph
+                .edges
+                .iter()
+                .any(|edge| edge.feedback && edge.from == node.id),
+            feedback_delivery_id,
+            materialize_source: workspace.materialize && !request.source_direct,
+            source_direct: request.source_direct,
+            expected_source_head: workspace.source_head,
+            environment_input: environment.selected,
+            environment_sources: environment.sources,
+            environment_previous: environment.previous,
+            previous_environment_launch: environment.previous_launch,
+            preserve_failed_environment: environment.preserve_failed,
+            continuation: input.mode == InputPlan::Continue,
+            initial_recovery: input.mode == InputPlan::RecoverInitial,
+        };
+        Ok(Admission::Ready {
+            events,
+            job: Box::new(job),
+        })
+    }
+}

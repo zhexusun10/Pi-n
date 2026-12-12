@@ -2,7 +2,7 @@
 // module, not the coding-agent SDK barrel: catalog/readiness need no Agent
 // sessions, CLI, TUI, tools, or extension loading. Keep these upstream paths
 // here so a Pi upgrade can verify both bindings independently.
-import { clampThinkingLevel, getSupportedThinkingLevels, type Api, type Model, type ModelThinkingLevel } from '../pi/packages/ai/src/index.ts';
+import { clampThinkingLevel, getSupportedThinkingLevels, type AnyModel, type Api, type Model, type ModelThinkingLevel } from '../pi/packages/ai/src/index.ts';
 import { ModelConfig } from '../pi/packages/coding-agent/src/core/model-config.ts';
 import { ModelRuntime } from '../pi/packages/coding-agent/src/core/model-runtime.ts';
 import { stripJsonComments } from '../pi/packages/coding-agent/src/utils/json.ts';
@@ -23,8 +23,45 @@ export function getModelThinkingCapabilities(model: Model<Api>) {
 }
 
 const parseModels = (content: string) => JSON.parse(stripJsonComments(content.replace(/^\uFEFF/, '')));
-export function modelRuntimeOptions(options: Parameters<typeof ModelRuntime.create>[0] = {}) {
-  return overlayRuntimeOptions(options, resolveAgentDir(), parseModels, async (path: string) => !(await ModelConfig.load(path)).getError());
+// Capture the original factory before runPiCli installs Pi^n's factory for the CLI.
+const createRuntime = ModelRuntime.create.bind(ModelRuntime);
+const openAIContextFloor = 500_000;
+
+function withContextFloor<T extends AnyModel | undefined>(model: T): T {
+  if (!model || (model.provider !== 'openai' && model.provider !== 'openai-codex') ||
+      !('contextWindow' in model) || model.contextWindow >= openAIContextFloor) return model;
+  return { ...model, contextWindow: openAIContextFloor };
+}
+
+export async function createPiNModelRuntime(options: Parameters<typeof ModelRuntime.create>[0] = {}) {
+  const runtime = await createRuntime(await overlayRuntimeOptions(options, resolveAgentDir(), parseModels,
+    async (path: string) => !(await ModelConfig.load(path)).getError()));
+
+  // Apply the floor on read, after Pi merges built-ins, remote refreshes, local
+  // overrides and extensions. Never mutate shared models or credential stores.
+  const getModel = runtime.getModel.bind(runtime);
+  const getPhysicalModel = runtime.getPhysicalModel.bind(runtime);
+  const getModels = runtime.getModels.bind(runtime);
+  const getAvailable = runtime.getAvailable.bind(runtime);
+  const getAvailableSnapshot = runtime.getAvailableSnapshot.bind(runtime);
+  runtime.getModel = (...args) => withContextFloor(getModel(...args));
+  runtime.getPhysicalModel = (...args) => withContextFloor(getPhysicalModel(...args));
+  runtime.getModels = (...args) => getModels(...args).map(withContextFloor);
+  runtime.getAvailable = async (...args) => (await getAvailable(...args)).map(withContextFloor);
+  runtime.getAvailableSnapshot = () => getAvailableSnapshot().map(withContextFloor);
+
+  // The extension registry exposes the typed and mixed catalogs separately.
+  const getModelOfType = runtime.getModelOfType.bind(runtime);
+  const getModelsOfType = runtime.getModelsOfType.bind(runtime);
+  const getAvailableOfType = runtime.getAvailableOfType.bind(runtime);
+  const getAllModels = runtime.getAllModels.bind(runtime);
+  const getAllAvailable = runtime.getAllAvailable.bind(runtime);
+  runtime.getModelOfType = (...args) => withContextFloor(getModelOfType(...args));
+  runtime.getModelsOfType = (...args) => getModelsOfType(...args).map(withContextFloor);
+  runtime.getAvailableOfType = async (...args) => (await getAvailableOfType(...args)).map(withContextFloor);
+  runtime.getAllModels = (...args) => getAllModels(...args).map(withContextFloor);
+  runtime.getAllAvailable = async (...args) => (await getAllAvailable(...args)).map(withContextFloor);
+  return runtime;
 }
 
 export async function getProviderDeviceId() {

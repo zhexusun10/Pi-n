@@ -885,13 +885,7 @@ fn post_task_review_rejects_header_only_history_and_preserves_failure_after_rest
 fn post_task_review_does_not_trigger_on_failed_execution() {
     let (_temp, repo, service) = setup(true, true);
     fs::write(repo.join("fail-node"), "fail").unwrap();
-    // Include the failure input in the source snapshot used by the first node.
-    service
-        .runtime
-        .lock()
-        .unwrap()
-        .capture_planner_source()
-        .unwrap();
+    // Dispatch must see the source edit without an explicit Planner snapshot.
     drive(service.clone());
     let failed = wait(&service, |s| s.nodes["first"].status == "failed");
     assert!(!failed

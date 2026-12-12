@@ -1,6 +1,7 @@
 //! Pure dependency/slot decision. Reads a single projection; no session, Git,
 //! store or clock access. Workspace policy narrows this result before truncation.
 use super::*;
+use crate::compiler::DependencyIndex;
 
 pub(super) struct Decision {
     pub(super) parents: BTreeMap<String, Vec<String>>,
@@ -11,6 +12,7 @@ pub(super) struct Decision {
 
 pub(super) fn decide(
     state: &Snapshot,
+    children: &DependencyIndex<'_>,
     busy: &BTreeSet<String>,
     parallelism: usize,
     serial: bool,
@@ -31,15 +33,7 @@ pub(super) fn decide(
         .filter(|e| e.status == "running")
         .map(|e| e.node.as_str())
         .collect();
-    let mut parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for edge in state.graph.edges.iter().filter(|e| !e.feedback) {
-        parents
-            .entry(edge.to.clone())
-            .or_default()
-            .push(edge.from.clone());
-        children.entry(&edge.from).or_default().push(&edge.to);
-    }
+    let inputs = DependencyIndex::parents(&state.graph);
     // Propagate failures once per edge. Preserve the old graph order within
     // each propagation wave, including a busy feedback node acting as a gate.
     let mut frontier = Vec::new();
@@ -57,7 +51,7 @@ pub(super) fn decide(
     while !frontier.is_empty() {
         let mut wave = Vec::new();
         for name in frontier.drain(..) {
-            for &child in children.get(name).into_iter().flatten() {
+            for &child in children.neighbors(name) {
                 if let Some(index) = candidates.remove(child) {
                     wave.push((index, child));
                 }
@@ -76,9 +70,10 @@ pub(super) fn decide(
         .filter(|node| {
             candidates.contains_key(node.id.as_str())
                 && !live.contains(node.id.as_str())
-                && parents
-                    .get(&node.id)
-                    .is_none_or(|deps| deps.iter().all(|p| state.nodes[p].status == "completed"))
+                && inputs
+                    .neighbors(&node.id)
+                    .iter()
+                    .all(|&p| state.nodes[p].status == "completed")
         })
         .cloned()
         .collect();
@@ -91,68 +86,25 @@ pub(super) fn decide(
         }
         ready.sort_by_key(|node| ranks.get(&node.id).copied().unwrap_or(usize::MAX));
     }
+    // Only ready nodes need owned inputs after admission starts mutating state.
+    let parents = ready
+        .iter()
+        .filter_map(|node| {
+            let deps = inputs.neighbors(&node.id);
+            (!deps.is_empty()).then(|| {
+                (
+                    node.id.clone(),
+                    deps.iter().map(|&p| p.to_owned()).collect(),
+                )
+            })
+        })
+        .collect();
     Decision {
         parents,
         blocked,
         ready,
         slots: limit.saturating_sub(running),
     }
-}
-
-pub(super) enum Idle {
-    Settle,
-    Publish(Vec<String>),
-}
-
-/// Source-native edits are already delivered. Batch mode has a separate
-/// handoff barrier. Never try to merge a previously delivered (and possibly
-/// reclaimed) Git object again after an unchanged Planner revision.
-pub(super) fn idle(state: &Snapshot, delivered_in_place: bool) -> Result<Idle, String> {
-    if delivered_in_place
-        || state.phase == "followup"
-        || state.nodes.values().any(|n| n.status != "completed")
-    {
-        return Ok(Idle::Settle);
-    }
-    let mut terminals: Vec<&String> = if let Some(plan) = &state.plan {
-        plan.terminals.iter().collect()
-    } else {
-        let parents: BTreeSet<_> = state
-            .graph
-            .edges
-            .iter()
-            .filter(|edge| !edge.feedback)
-            .map(|edge| &edge.from)
-            .collect();
-        state
-            .graph
-            .nodes
-            .iter()
-            .map(|node| &node.id)
-            .filter(|id| !parents.contains(id))
-            .collect()
-    };
-    if terminals.is_empty() {
-        terminals.extend(state.graph.nodes.iter().map(|node| &node.id));
-    }
-    let mut heads = Vec::new();
-    for id in terminals {
-        let head = state.nodes[id]
-            .head
-            .as_ref()
-            .ok_or("Completed node has no snapshot")?;
-        if !head.is_empty() {
-            heads.push(head.clone());
-        }
-    }
-    if state.published_head.is_some() {
-        heads = Runtime::undelivered_heads(&state.published_heads, &heads);
-    }
-    Ok(if heads.is_empty() {
-        Idle::Settle
-    } else {
-        Idle::Publish(heads)
-    })
 }
 
 #[cfg(test)]
@@ -182,22 +134,22 @@ mod tests {
                 feedback,
             });
         }
-        let plan = decide(&state, &BTreeSet::new(), 2, false);
+        let children = DependencyIndex::children(&state.graph);
+        let plan = decide(&state, &children, &BTreeSet::new(), 2, false);
         assert_eq!(plan.blocked, ["c", "b", "d"]);
         assert_eq!(plan.ready[0].id, "free");
-        let plan = decide(&state, &BTreeSet::from(["b".into()]), 2, true);
+        let plan = decide(&state, &children, &BTreeSet::from(["b".into()]), 2, true);
         assert_eq!(plan.blocked, ["c"]);
         assert_eq!(plan.slots, 1);
         assert_eq!(state.nodes["c"].status, "waiting");
-        for (id, node) in &mut state.nodes {
+        for node in state.nodes.values_mut() {
             node.status = "completed".into();
-            node.head = Some(id.clone());
         }
-        state.published_head = Some("prior".into());
-        state.published_heads = vec!["c".into(), "free".into()];
-        assert!(matches!(idle(&state, false).unwrap(), Idle::Publish(heads) if heads == ["d"]));
-        assert!(matches!(idle(&state, true).unwrap(), Idle::Settle));
-        state.published_heads.push("d".into());
-        assert!(matches!(idle(&state, false).unwrap(), Idle::Settle));
+        let plan = decide(&state, &children, &BTreeSet::new(), 2, false);
+        assert!(plan.ready.is_empty() && plan.blocked.is_empty());
+        state.nodes.get_mut("d").unwrap().status = "waiting".into();
+        let plan = decide(&state, &children, &BTreeSet::new(), 2, false);
+        assert_eq!(plan.parents.len(), 1);
+        assert_eq!(plan.parents["d"], ["b"]);
     }
 }

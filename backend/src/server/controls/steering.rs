@@ -435,6 +435,7 @@ impl ControlRequest {
             images,
             request_id,
             execution_id,
+            ..
         } = self;
         let node = node.ok_or("Select a node to steer")?;
         let instruction = instruction.ok_or("Enter a steering message")?;

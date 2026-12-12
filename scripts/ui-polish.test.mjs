@@ -95,14 +95,16 @@ for (const language of ["en", "zh-CN"]) {
       });
       assert.equal(homeModelPlacement, true, "home model selector sits to the left of the mode buttons");
 
-      for (const [width, height] of [[1920, 1080], [1440, 900], [1300, 768], [1280, 768], [1100, 768], [1024, 768], [961, 768], [960, 768], [768, 600], [390, 844], [320, 568], [900, 420]]) {
+      for (const [width, height, expectedSidebarWidth] of [
+        [5120, 1440, 500], [3840, 1600, 500], [3440, 1440, 465], [2560, 1440, 387],
+        [1920, 1080, 330], [1440, 900, 330], [1300, 768, 306], [1280, 768, 301],
+        [1100, 768, 284], [1024, 768, 280], [961, 768, 280], [960, 768, 280],
+        [768, 600, 280], [390, 844], [320, 568], [900, 420, 280],
+      ]) {
         await page.setViewportSize({ width, height });
         await expectHomeLayout(page);
-        if (width > 720) {
-          const baseWidth = Math.min(310, Math.max(280, 269 + 41 * (width - 1200) / 240));
-          const extraWidth = Math.min(20, Math.max(0, (width - 1050) * 0.08));
-          const expectedSidebarWidth = Math.round(baseWidth + extraWidth);
-          // Wait for the sidebar width transition across viewport changes (e.g. 1920 -> 1440, 320 -> 900).
+        if (expectedSidebarWidth !== undefined) {
+          // Wait for the sidebar width transition across viewport changes.
           await expect.poll(() => page.locator(".sidebar").evaluate(el => Math.round(el.getBoundingClientRect().width)), {
             message: `expanded sidebar resolves to ${expectedSidebarWidth}px at ${width}x${height}`,
           }).toBe(expectedSidebarWidth);

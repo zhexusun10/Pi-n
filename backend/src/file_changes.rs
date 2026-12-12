@@ -3013,11 +3013,11 @@ fn merge_persisted_executions(
 }
 
 mod persistence;
-pub(crate) use persistence::write_lock as sidecar_write_lock;
+pub(crate) use persistence::{write_lock as sidecar_write_lock, DeferredSidecar};
 
 /// Persist the per-Run sidecar without holding the global display cache over
-/// merging or I/O. Callers still retain their Run lifecycle lock: this remains
-/// synchronous with terminal settlement, not an asynchronously queued save.
+/// merging or I/O. Standalone callers save inline; online workers can use
+/// `DeferredSidecar` to flush before returning to the scheduler.
 pub fn persist_run(root: &Path, run_id: &str) -> Result<(), String> {
     persistence::persist(root, run_id)
 }

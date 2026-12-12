@@ -21,7 +21,7 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
   const { beginLocalWork, endLocalWork } = snapshots.indicators;
   const { noteRunMessage } = index;
   const { goal, setGoal, routeType, selected, selectedMergerId, setSelectedMergerId, publishing, publicationFailed,
-    isPlanning, backendPlanning, recoveredPlanning, active, plannerStream, setPlannerStream } = planner;
+    isPlanning, backendPlanning, recoveredPlanning, active, plannerRunId, stream, setPlannerStream } = planner;
   const { sessionEntries, setSessionEntries, effectiveMessages, messagesByRunRef, setEditingMessage,
     setEditPrefillText, setRevertedPlannerSteers, handleCancelEditMessage } = session;
 
@@ -61,7 +61,7 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
       const message: ChatMessage = {
         id: `msg-${id}`, parentId: (sessionEntries.at(-1) || effectiveMessages.at(-1))?.id ?? null,
         role: "user", text: textToRecord, images: options?.images, files: fileAttachments, timestamp: Date.now(),
-        runId: state.runId || plannerStream.runId,
+        runId: state.runId || plannerRunId,
         // A Planner steer belongs to the Planner conversation even when a graph
         // node happens to be selected; a node tag would hide it from the
         // pending area and from the Planner history it is sent to.
@@ -94,8 +94,14 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
         const cached = messagesByRunRef.current.get(message.runId);
         if (cached) messagesByRunRef.current.set(message.runId, cached.filter(entry => entry.id !== message.id));
       }
+      // The originating Run may have been reopened since dispatch. Retire its
+      // optimistic row, but never flush a different Run's pending stream frame.
+      if (message.runId !== snapshots.getView().runId) return;
       setSessionEntries(prev => prev.filter(entry => entry.id !== message.id));
-      setPlannerStream(prev => ({ ...prev, items: prev.items.filter(item => item.id !== message.id) }));
+      const live = stream.getSnapshot();
+      if (live.runId === message.runId && live.items.some(item => item.id === message.id)) {
+        setPlannerStream(prev => ({ ...prev, items: prev.items.filter(item => item.id !== message.id) }));
+      }
     };
     const submitNodeMessage = (action: "steer" | "intervene" | "continue_merger", message: ChatMessage, executionId?: string, nodeOverride?: string, onAccepted?: (snapshot: Snapshot) => void) => run(async () => {
       const resolvedNode = nodeOverride ?? targetNodeName;
@@ -109,10 +115,16 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
       try {
         await requireRepository(state.config?.repository || config.repository);
         if (!isCurrent()) { removeMessage(message); return false; }
-        const receipt = await runtimeService.control(options?.interrupt && action === "steer" ? "interrupt_steer" : action, {
-          runId: state.runId, node: resolvedNode, executionId, instruction: text, images: options?.images,
-          requestId: message.steerRequestId,
-        });
+        if (!resolvedNode || (action !== "intervene" && !executionId)) {
+          removeMessage(message);
+          return false;
+        }
+        const fields = { runId: state.runId, node: resolvedNode, instruction: text,
+          images: options?.images, requestId: message.steerRequestId };
+        const receipt = action !== "intervene" && executionId
+          ? await runtimeService.control(options?.interrupt && action === "steer" ? "interrupt_steer" : action,
+              { ...fields, executionId })
+          : await runtimeService.control("intervene", fields);
         noteRunMessage(receipt.runId, receipt.config?.repository || state.config?.repository || config.repository);
         if (!acceptConversationSnapshot(receipt, state.runId, generation)) {
           // The old composer may clear its accepted draft, but only the new
@@ -172,7 +184,7 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
     if (isPlanning || backendPlanning || recoveredPlanning?.status === "running") {
       // The viewed Run owns the Planner. A detached stream from an older
       // conversation must never receive this message.
-      const planningRunId = state.runId || plannerStream.runId;
+      const planningRunId = state.runId || plannerRunId;
       if (!planningRunId || planningRunId.startsWith("pending-")) {
         setError(t("Planner 正在启动，请稍候再追加消息。"));
         return false;
@@ -285,14 +297,17 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
   });
 
   const withdrawMessages = async (node: string | undefined, requestId: string, queued?: QueuedMessageSelection) => {
+    const { runId } = state;
     const generation = foregroundGeneration.current;
-    const result = await runtimeService.withdrawMessages(state.runId, node, requestId, queued);
+    const result = await runtimeService.withdrawMessages(runId, node, requestId, queued);
+    if (result.snapshot.runId !== runId) throw new Error(t("执行记录与请求不匹配"));
     operations.applyForegroundSnapshot(result.snapshot, generation, true);
     return result.messages;
   };
 
   return {
-    withdrawMessages, send: useStableCallback(handleSendMessage), edit: useStableCallback(handleEditMessageSubmit),
+    withdrawMessages: useStableCallback(withdrawMessages),
+    send: useStableCallback(handleSendMessage), edit: useStableCallback(handleEditMessageSubmit),
     switchVersion: useStableCallback(handleSwitchMessageVersion), retryPlannerReplacement,
   };
 }

@@ -1,7 +1,11 @@
 /* 侧边栏 (悬浮圆角卡片模式) */
 .sidebar {
-  /* Keep the base sizing curve with a 280px floor and add up to 20px on wider windows. */
-  --sidebar-width: calc(clamp(280px, 310px + (100vw - 1440px) * 41 / 240, 310px) + clamp(0px, 8vw - 84px, 20px));
+  /* Keep 330px from 1440px through 1920px, then grow to 500px at 3840px. */
+  --sidebar-width: calc(
+    clamp(280px, 310px + (100vw - 1440px) * 41 / 240, 310px)
+    + clamp(0px, 8vw - 84px, 20px)
+    + clamp(0px, (100vw - 1920px) * 170 / 1920, 170px)
+  );
   --sidebar-heading-inset: 4px;
   --sidebar-card-radius: var(--radius-compact);
   --sidebar-content-width: calc(var(--sidebar-width) - 30px);

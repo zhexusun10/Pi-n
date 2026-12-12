@@ -38,6 +38,7 @@ mod planning_metrics;
 mod planning_preflight;
 mod planning_turn;
 mod run_cleanup;
+mod run_lifecycle;
 mod run_queries;
 mod file_changes;
 mod file_diff;
@@ -71,6 +72,7 @@ use planning_metrics::*;
 use planning_preflight::*;
 use planning_turn::*;
 use run_cleanup::*;
+use run_lifecycle::RunLifecycle;
 pub use planning_metrics::parse_planning_role_metrics;
 pub use planning_preflight::validate_planning_preflight;
 use file_changes::*;
@@ -84,7 +86,7 @@ use workspace_attachments::{delete_workspace_attachment, write_workspace_attachm
 
 /// The composition root joins the transport registry to framework-free DTOs.
 pub fn typescript_contract() -> String {
-    crate::api_contract::typescript(commands::policies())
+    crate::wire_contract::render_typescript(commands::policies())
 }
 
 pub struct Service {
@@ -229,24 +231,9 @@ fn active_direct_runs_for_repository(
     repository: &std::path::Path,
     exclude_run_id: &str,
 ) -> Vec<String> {
-    let services: Vec<(String, Arc<Service>)> = RUN_SERVICES
-        .get()
-        .and_then(|registry| registry.try_lock().ok())
-        .map(|registry| {
-            registry
-                .values()
-                .flat_map(|runs| runs.iter())
-                .filter_map(|(id, weak)| {
-                    if id == exclude_run_id {
-                        return None;
-                    }
-                    weak.upgrade().map(|service| (id.clone(), service))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
     let mut active = BTreeSet::new();
-    for (id, service) in services {
+    for (id, service) in try_all_live_services().unwrap_or_default() {
+        if id == exclude_run_id { continue; }
         let Ok(runtime) = service.runtime.try_lock() else {
             continue;
         };
@@ -513,7 +500,7 @@ fn bootstrap_projection(
     } else {
         None
     };
-    let (root, snapshot, runs, event_config) = {
+    let (root, snapshot, runs, event_config, app) = {
         let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
         let snapshot = if metadata {
             snapshot_metadata(&runtime.state)?
@@ -525,6 +512,7 @@ fn bootstrap_projection(
             snapshot,
             runtime.store.runs()?,
             runtime.state.config.clone(),
+            runtime.app.clone(),
         )
     };
     #[cfg(feature = "fixture")]
@@ -534,14 +522,7 @@ fn bootstrap_projection(
     let detected_repo = discover_repository
         .then(|| crate::workspace::inspect_directory(None).ok().flatten())
         .flatten();
-    let saved_config_on_disk = {
-        let path = root.join("config.json");
-        if let Ok(bytes) = fs::read(&path) {
-            serde_json::from_slice::<Config>(&bytes).ok()
-        } else {
-            None
-        }
-    };
+    let saved_config_on_disk = app.settings.load().ok().flatten();
     // Settings describe future Runs. Model updates for unstarted/failed nodes
     // are recorded separately; the current Run keeps its original config.
     let mut config = saved_config_on_disk
@@ -933,13 +914,8 @@ fn repository_status(repository: String) -> Result<serde_json::Value, String> {
 }
 
 fn active_planning_service(primary: &Arc<Service>) -> ApiResult<Arc<Service>> {
-    let root = primary.runtime.lock()?.root.clone();
-    let registry = RUN_SERVICES.get_or_init(Default::default).lock()?;
-    let mut planners = registry
-        .get(&root)
-        .into_iter()
-        .flat_map(|runs| runs.values())
-        .filter_map(Weak::upgrade)
+    let root = service_data_root(primary).map_err(ApiError::internal)?;
+    let mut planners = live_services(&root)?.into_iter()
         .filter(|child| !Arc::ptr_eq(child, primary) && child.planning.load(Ordering::SeqCst));
     let first = if primary.planning.load(Ordering::SeqCst) {
         Some(primary.clone())
@@ -1059,9 +1035,7 @@ fn watch_stdin_for_shutdown<R: BufRead>(mut reader: R) {
 /// and large snapshot serialization are not prerequisites for warming engines.
 #[cfg(any(not(feature = "fixture"), test))]
 fn configured_prewarm_config(runtime: &Runtime) -> Option<Config> {
-    fs::read(runtime.root.join("config.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
+    runtime.app.settings.load().ok().flatten()
         .or_else(|| runtime.state.config.clone())
         .filter(|config| config.validate_model_settings().is_ok())
         .filter(|config| !config.repository.trim().is_empty())
@@ -1284,21 +1258,8 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
                 // Collect primary and all active child Run services, then pause
                 // or fail in-flight publications with a bounded lock wait.
                 let mut services_to_pause: Vec<Arc<Service>> = vec![shutdown_service.clone()];
-                if let Some(registry) = RUN_SERVICES.get() {
-                    if let Ok(registry) = registry.lock() {
-                        for runs in registry.values() {
-                            for weak in runs.values() {
-                                if let Some(child) = weak.upgrade() {
-                                    if !services_to_pause
-                                        .iter()
-                                        .any(|existing| Arc::ptr_eq(existing, &child))
-                                    {
-                                        services_to_pause.push(child);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                if let Ok(live) = live_services(&shutdown_root) {
+                    services_to_pause.extend(live.into_iter().filter(|s| !Arc::ptr_eq(s, &shutdown_service)));
                 }
                 for svc in services_to_pause {
                     let deadline =

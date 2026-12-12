@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { smoothScrollToLatest } from "../src/services/smoothConversationScroll.ts";
-import { isNestedScrollGesture, syncOverscrollContainment } from "../src/services/transcriptScroll.ts";
+import { isNestedScrollGesture, isScrollbarPointer, observeScrollGestures, syncOverscrollContainment } from "../src/services/transcriptScroll.ts";
 import {
   CONVERSATION_BOTTOM_THRESHOLD,
   calculateExpandedCardScrollDelta,
   captureViewScrollState,
   distanceFromBottom,
+  gestureAnchorTop,
   resolveViewScroll,
   calculateWorkspaceDetailsScrollDelta,
   type ScrollMetrics,
@@ -71,6 +72,59 @@ test("nested gestures chain only at the boundary in their scroll direction", () 
     inner.overscrollBehaviorY = "contain";
     assert.equal(isNestedScrollGesture(gesture("wheel", { deltaY: -20 }), scroller), true, "other contained scrollers still own their edges");
   } finally { globalThis.getComputedStyle = original; }
+});
+
+test("shared touch tracking hands a nested drag to the conversation once per crossing and releases listeners", () => {
+  const original = globalThis.getComputedStyle;
+  const listeners = new Map<string, Set<EventListener>>();
+  const scroller = {
+    addEventListener(type: string, listener: EventListener) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(listener);
+    },
+    removeEventListener(type: string, listener: EventListener) { listeners.get(type)?.delete(listener); },
+  } as unknown as HTMLElement;
+  const card = { closest() {}, parentElement: scroller, scrollTop: 5, scrollHeight: 200, clientHeight: 100, overflowY: "auto" };
+  globalThis.getComputedStyle = ((node: typeof card) => node) as unknown as typeof getComputedStyle;
+  const send = (type: string, y: number) => {
+    for (const receive of listeners.get(type)!) receive({ type, target: card, touches: [{ clientY: y }], deltaY: y } as unknown as Event);
+  };
+  try {
+    const inputs: number[] = [], anchors: number[] = [];
+    const releasePane = observeScrollGestures(scroller, ({ deltaY }) => inputs.push(deltaY));
+    const releaseList = observeScrollGestures(scroller, ({ deltaY, entered }) => { if (entered) anchors.push(deltaY); });
+    assert.equal(listeners.get("touchmove")?.size, 1);
+    send("touchstart", 10);
+    send("touchmove", 16);
+    card.scrollTop = 0;
+    send("touchmove", 20);
+    send("touchmove", 25);
+    send("touchmove", 21); // Back into the card.
+    send("touchmove", 24);
+    releaseList();
+    send("wheel", -10);
+    assert.deepEqual(inputs, [-4, -5, -3, -10]);
+    assert.deepEqual(anchors, [-4, -3]);
+    releasePane();
+    assert.ok([...listeners.values()].every(set => !set.size));
+  } finally { globalThis.getComputedStyle = original; }
+});
+
+test("gesture anchors subtract the browser's own motion before compensating row growth", () => {
+  const anchor = { visualTop: 70, scrollTop: 135 };
+  assert.equal(gestureAnchorTop(anchor, 85), 120);
+  assert.equal(gestureAnchorTop(anchor, 155.5), 49.5);
+});
+
+test("scrollbar hit testing excludes mirrored gutters and buttons under an overlay scrollbar", () => {
+  const scroller = { offsetWidth: 400, clientWidth: 370, clientLeft: 15,
+    getBoundingClientRect: () => ({ right: 500 }) } as HTMLElement;
+  const pointer = (clientX: number, target: EventTarget = scroller) => ({ clientX, target }) as PointerEvent;
+  assert.equal(isScrollbarPointer(scroller, pointer(484)), false);
+  assert.equal(isScrollbarPointer(scroller, pointer(485)), true);
+  Object.assign(scroller, { clientWidth: 400, clientLeft: 0 });
+  assert.equal(isScrollbarPointer(scroller, pointer(495, new EventTarget())), false);
+  assert.equal(isScrollbarPointer(scroller, pointer(495)), true);
 });
 
 test("distanceFromBottom measures the remaining scroll range", () => {

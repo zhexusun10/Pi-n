@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useConversationTranscriptCache } from "../../hooks/useConversationTranscriptCache";
 import { steerRollbackKey } from "../../lib/pendingSteers";
 import { resetPresentedCardIds } from "../../services/cardAnimations";
@@ -14,9 +14,9 @@ import type { RunOperations } from "./useRunOperations";
 
 /** Owns transient turns, editor state and drafts across navigation. */
 export function useConversationSession(state: Snapshot, operations: RunOperations, planner: PlannerSession,
-  dataPath: string, runLabels: Record<string, string>) {
+  dataPath: string) {
   const { index, config, snapshots, runNavigation, setError } = operations;
-  const { goal, setGoal, setSelected, recoveredPlanning, plannerStream, setPlannerStream, setRouteType, setPlanMode } = planner;
+  const { goal, setGoal, setSelected, recoveredPlanning, plannerRunId, stream, setPlannerStream, setRouteType, setPlanMode } = planner;
   const setState = snapshots.updateView;
   const workbenchIdentityRef = useRef({ runId: "", key: "initial" });
   const landingComposerDraftsRef = useRef(new ComposerDrafts());
@@ -82,9 +82,13 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
     setEditingMessage(null);
     setEditPrefillText("");
   }, []);
+  // Only the current card's fallback title can affect this transcript.
+  const knownGoal = state.graph.originalGoal || goal || state.planning?.goal || recoveredPlanning?.goal;
+  const fallbackRunId = !knownGoal && !sessionEntries.length ? state.runId : "";
+  const fallbackLabel = useSyncExternalStore(index.subscribe, () => fallbackRunId && index.getSnapshot().runLabels[fallbackRunId]);
+  const initialGoal = knownGoal || fallbackLabel;
   const effectiveMessages = useMemo<ChatMessage[]>(() => {
     if (sessionEntries.length > 0) return sessionEntries;
-    const initialGoal = state.graph.originalGoal || goal || state.planning?.goal || recoveredPlanning?.goal || (state.runId ? runLabels[state.runId] : "");
     if (initialGoal) {
       return [
         {
@@ -96,7 +100,7 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
       ];
     }
     return [];
-  }, [sessionEntries, state.graph.originalGoal, goal, state.planning?.goal, recoveredPlanning?.goal, state.runId, runLabels]);
+  }, [sessionEntries, initialGoal]);
 
   // 开始编辑消息
   const handleStartEditMessage = useCallback((msg: ChatMessage) => {
@@ -118,19 +122,20 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
     snapshots.indicators.transferLocalWork(oldId, newId);
     index.replaceProvisional(oldId, newId, label, repository);
     runDrafts.promote(oldId, newId);
-    // The accepted backend identity still belongs to the mounted Conversation.
-    if (workbenchIdentityRef.current.runId === oldId) {
-      workbenchIdentityRef.current = { ...workbenchIdentityRef.current, runId: newId };
-    }
-    setState((prev) => (prev.runId === oldId ? { ...prev, runId: newId } : prev));
-    setPlannerStream((prev) => (prev.runId === oldId ? { ...prev, runId: newId } : prev));
     const cached = messagesByRunRef.current.get(oldId);
     if (cached) {
       messagesByRunRef.current.set(newId, cached.map(msg => ({ ...msg, runId: newId })));
       messagesByRunRef.current.delete(oldId);
     }
+    // A detached receipt still owns its cache, not the visible frame queue.
+    // Even a no-op immediate stream update drains the other Run's queued text.
+    if (snapshots.getView().runId !== oldId) return;
+    if (workbenchIdentityRef.current.runId === oldId) {
+      workbenchIdentityRef.current = { ...workbenchIdentityRef.current, runId: newId };
+    }
+    setState(prev => ({ ...prev, runId: newId }));
+    if (stream.getSnapshot().runId === oldId) setPlannerStream(prev => ({ ...prev, runId: newId }));
     setSessionEntries((prev) => {
-      // Detached SSE events cannot retag the newly opened conversation's turns.
       if (!prev.some(msg => msg.runId === oldId)) return prev;
       const updated = prev.map(msg => msg.runId === oldId ? { ...msg, runId: newId } : msg);
       messagesByRunRef.current.set(newId, updated);
@@ -141,27 +146,23 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
   const removeProvisionalRunId = (provisionalId: string, failureSummary?: PlanningSummary) => {
     index.remove(new Set([provisionalId]));
     runDrafts.remove(provisionalId);
-    // A failed foreground attempt keeps its conversation mounted so the error
-    // stays visible; only a detached (user-navigated-away) attempt resets home.
-    setState((prev) => (prev.runId === provisionalId
-      ? (failureSummary
-        ? {
-          ...prev,
-          runId: "",
-          planningId: "",
-          planType: failureSummary.planType === "graph" || failureSummary.planType === "serial" ? failureSummary.planType : prev.planType,
-          planning: failureSummary,
-          phase: "planning_failed",
-        }
-        : { ...emptySnapshot })
-      : prev));
-    setPlannerStream(prev => prev.runId === provisionalId ? initialPlannerStream : prev);
-    setSessionEntries(prev => prev.filter(msg => msg.runId !== provisionalId));
     messagesByRunRef.current.delete(provisionalId);
+    if (snapshots.getView().runId !== provisionalId) return;
+    // Keep a failed foreground attempt visible; an aborted one returns home.
+    setState(prev => failureSummary ? {
+      ...prev,
+      runId: "",
+      planningId: "",
+      planType: failureSummary.planType === "graph" || failureSummary.planType === "serial" ? failureSummary.planType : prev.planType,
+      planning: failureSummary,
+      phase: "planning_failed",
+    } : emptySnapshot);
+    if (stream.getSnapshot().runId === provisionalId) setPlannerStream(initialPlannerStream);
+    setSessionEntries(prev => prev.filter(msg => msg.runId !== provisionalId));
   };
 
   const detachForeground = (repository: string) => {
-    const runId = plannerStream.runId || state.runId;
+    const runId = plannerRunId || state.runId;
     if (runId && !snapshots.isDeleted(runId) && sessionEntries.length) messagesByRunRef.current.set(runId, sessionEntries);
     operations.leave();
     return planner.detach(repository);

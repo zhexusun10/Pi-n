@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use ts_rs::TS;
 
+#[path = "api_contract/error.rs"]
 mod error;
 pub use error::{ApiError, ApiResult};
 
@@ -232,7 +233,7 @@ pub struct RequestPolicy {
     pub(crate) durable_receipt: bool,
 }
 
-#[derive(Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlAction {
     Approve, Reject, Pause, Resume, ResumeNode, ResumeAfterIntervention, Resolve,
@@ -258,7 +259,7 @@ pub struct ControlRequest {
     pub images: Option<Vec<crate::model::ImageAttachment>>,
 }
 
-pub(crate) fn typescript(policies: BTreeMap<&str, BTreeMap<&str, RequestPolicy>>) -> String {
+pub(crate) fn render_typescript(policies: BTreeMap<&str, BTreeMap<&str, RequestPolicy>>) -> String {
     let declarations = [
         crate::snapshot_view::ExecutionMetadata::<'static>::decl(),
         crate::model::RunActivityFacts::decl(),
@@ -288,18 +289,4 @@ pub(crate) fn typescript(policies: BTreeMap<&str, BTreeMap<&str, RequestPolicy>>
         export const COMMAND_POLICIES = {{\n{}}} as const;\nexport type ApiCommand = keyof typeof COMMAND_POLICIES;\n",
         declarations.into_iter().map(|decl| format!("export {decl}\n")).collect::<String>(),
         policies.iter().map(|(name, policy)| format!("  {name:?}: {},\n", serde_json::to_string(policy).unwrap())).collect::<String>())
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn browser_api_bindings_match_the_rust_dtos() {
-        let checked_in =
-            include_str!("../../src/services/apiContract.generated.ts").replace("\r\n", "\n");
-        assert_eq!(
-            crate::server::typescript_contract(),
-            checked_in,
-            "Run npm run api:generate after changing browser DTOs"
-        );
-    }
 }

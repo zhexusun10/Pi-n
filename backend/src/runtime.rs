@@ -15,12 +15,17 @@ use std::{
 use uuid::Uuid;
 
 mod completion;
+mod context;
+pub(crate) use context::AppContext;
 mod retention;
 mod execution;
 mod feedback;
+mod input;
 mod messaging;
 mod planning;
 mod plan;
+mod preflight;
+pub(crate) use preflight::BatchPreflight;
 mod publication;
 mod result;
 mod scheduler;
@@ -117,10 +122,7 @@ pub struct Job {
     pub initial_recovery: bool,
 }
 
-pub(crate) fn trace_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("PI_N_RUNTIME_TRACE").is_some_and(|v| v == "1"))
-}
+pub(crate) use crate::trace_enabled;
 
 /// Test builds alone support actuator selection.
 #[cfg(feature = "fixture")]
@@ -199,20 +201,6 @@ pub(crate) fn retry_transient_source_change<T>(
     }
 }
 
-pub(crate) fn snapshot_repository_scoped_with_retry(
-    repository: &Path,
-    exclusions: &[String],
-) -> Result<String, String> {
-    let mut wait_budget = crate::engine::LOCKED_SOURCE_WRITE_WAIT;
-    retry_transient_source_change(
-        || {
-            crate::engine::wait_for_source_writers_with_budget(repository, &mut wait_budget)?;
-            workspace::snapshot_repository_scoped(repository, exclusions)
-        },
-        &SOURCE_SNAPSHOT_RETRY_BACKOFFS,
-    )
-}
-
 /// Collect (or reuse) the lazy source snapshot for a plain-directory job or
 /// the first private batch after shared-source promotion. `fresh` is true when this Run has no recorded snapshot yet: the current
 /// source files are force-collected then. Git work runs without the runtime
@@ -248,34 +236,8 @@ enum RecoveryScope {
     InterruptedOnly,
 }
 
-/// Runtime-owned graph and completed results captured for one Planner edit.
-/// The edit remains provisional, so the runtime re-evaluates it at commit.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlannerRevisionContext {
-    pub graph: Graph,
-    pub completed_nodes: BTreeSet<String>,
-    pub approved: bool,
-}
-
-impl PlannerRevisionContext {
-    pub fn invalidated_completed(&self, graph: &Graph) -> Vec<String> {
-        if self.completed_nodes.is_empty() {
-            return Vec::new();
-        }
-        Runtime::revision_invalidated_between(&self.graph, graph)
-            .intersection(&self.completed_nodes)
-            .cloned()
-            .collect()
-    }
-
-    /// Partition affected completed nodes into updated-task and original-task reruns.
-    pub fn invalidated_completed_by_task(&self, graph: &Graph) -> (Vec<String>, Vec<String>) {
-        self.invalidated_completed(graph)
-            .into_iter()
-            .partition(|id| Runtime::node_revision_changes(&self.graph, graph, id).0)
-    }
-}
+// Keep the CLI and library path stable; graph analysis does not depend on Runtime.
+pub use crate::compiler::PlannerRevisionContext;
 
 pub(crate) struct SlotReclaimPlan {
     canonical_root: PathBuf,
@@ -321,6 +283,7 @@ pub struct Runtime {
     pub store: Store,
     projection: RuntimeProjection,
     run_binding: Option<Box<dyn RunBinding>>,
+    deferred_sidecar: Option<crate::file_changes::DeferredSidecar>,
     /// Only the active foreground Planner owns this gate. Never persist an
     /// admission permit or hold it while workers execute or publish files.
     pub(crate) planner_batch_gate: std::sync::Weak<std::sync::RwLock<()>>,
@@ -330,9 +293,10 @@ pub struct Runtime {
     revision: u64,
     file_changes_revision: u64,
     browser_metadata: std::cell::RefCell<Option<(String, u64, Arc<serde_json::Value>)>>,
-    browser_base: Option<(String, Arc<serde_json::Value>)>,
+    browser_base: Option<(String, Arc<crate::snapshot_view::BrowserBase>)>,
+    output_cursor: std::cell::RefCell<Option<crate::snapshot_view::OutputCursor>>,
     pub root: PathBuf,
-    _lock: Arc<RuntimeLock>,
+    pub(crate) app: Arc<AppContext>,
 }
 
 impl std::ops::Deref for Runtime {
@@ -376,9 +340,8 @@ impl Runtime {
         load_selected: bool,
         lock: Arc<RuntimeLock>,
     ) -> Result<Self, String> {
-        let store = Store::open(&root.join("events.sqlite"))?;
-        #[allow(unused_mut)]
-        let mut state = if load_selected {
+        let store = Store::initialize(&root.join("events.sqlite"))?;
+        let state = if load_selected {
             if let Some(run) = store.selected_run()? {
                 store.load(&run)?
             } else {
@@ -387,6 +350,12 @@ impl Runtime {
         } else {
             Snapshot::default()
         };
+        Self::from_projection(Arc::new(AppContext::new(root, lock)), store, state)
+    }
+
+    fn from_projection(app: Arc<AppContext>, store: Store, state: Snapshot) -> Result<Self, String> {
+        #[cfg(feature = "fixture")]
+        let mut state = state;
         #[cfg(feature = "fixture")]
         if let Some(config) = state.config.as_mut() {
             if !known_engine(&config.engine) {
@@ -400,11 +369,13 @@ impl Runtime {
             revision: 0,
             browser_metadata: Default::default(),
             browser_base: None,
+            output_cursor: Default::default(),
             file_changes_revision: 0,
             run_binding: None,
+            deferred_sidecar: None,
             planner_batch_gate: Default::default(),
-            root: root.into(),
-            _lock: lock,
+            root: app.root.clone(),
+            app,
         };
         // The durable file-change sidecar is large on build-heavy Runs and is
         // only read on demand (`get_file_changes`); `persist_run` re-reads and
@@ -416,11 +387,7 @@ impl Runtime {
     /// A run-scoped runtime has its own projection and scheduler but shares the
     /// database and the single-process data-directory lease with its parent.
     pub fn open_run(&self, run_id: &str) -> Result<Self, String> {
-        Self::open_run_with_lease(self.root.clone(), self._lock.clone(), run_id)
-    }
-
-    pub(crate) fn weak_lease(&self) -> std::sync::Weak<RuntimeLock> {
-        Arc::downgrade(&self._lock)
+        Self::open_run_in(self.app.clone(), run_id)
     }
 
     /// Replace a live projection only after claiming its new identity. Unscoped
@@ -456,76 +423,26 @@ impl Runtime {
         self.projection.state.run_metrics = Some(self.state.compute_run_metrics());
     }
 
-    pub(crate) fn open_run_with_lease(
-        root: PathBuf,
-        lock: Arc<RuntimeLock>,
-        run_id: &str,
-    ) -> Result<Self, String> {
-        let store = Store::open(&root.join("events.sqlite"))?;
-        #[allow(unused_mut)]
-        let mut state = if run_id.is_empty() {
+    pub(crate) fn open_run_in(app: Arc<AppContext>, run_id: &str) -> Result<Self, String> {
+        let store = app.writer()?;
+        let state = if run_id.is_empty() {
             Snapshot::default()
         } else {
             store.load(run_id)?
         };
-        #[cfg(feature = "fixture")]
-        if let Some(config) = state.config.as_mut() {
-            if !known_engine(&config.engine) {
-                config.engine = "pi".into();
-            }
-        }
-        let mut runtime = Self {
-            store,
-            projection: RuntimeProjection { state },
-            epoch: Uuid::new_v4(),
-            revision: 0,
-            browser_metadata: Default::default(),
-            browser_base: None,
-            file_changes_revision: 0,
-            run_binding: None,
-            planner_batch_gate: Default::default(),
-            root,
-            _lock: lock,
-        };
-        runtime.recover_interrupted_run()?;
-        Ok(runtime)
+        Self::from_projection(app, store, state)
     }
 
     /// Defaults for future runs are deliberately separate from the event projection.
     pub fn save_default_config(&self, config: &Config) -> Result<(), String> {
-        let mut defaults = config.clone();
-        defaults.environment = None;
-        let bytes = serde_json::to_vec_pretty(&defaults).map_err(|e| e.to_string())?;
-        // Different Run services share this file but not their mutexes. Publish
-        // a complete replacement so readers never observe a truncated setting.
-        let temporary = self.root.join(format!(".config-{}.tmp", Uuid::new_v4()));
-        let result = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temporary, self.root.join("config.json"))
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result.map_err(|error| format!("Cannot save settings: {error}"))
+        self.app.settings.replace(config)
     }
 
     /// Only an absent settings file may use the caller's initial configuration.
     /// A corrupt/unreadable file must not silently restore a stale opt-in.
     pub(crate) fn feedback_enabled(&self, fallback: bool) -> Result<bool, String> {
-        let bytes = match fs::read(self.root.join("config.json")) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(fallback),
-            Err(error) => return Err(format!("Cannot read Feedback setting: {error}")),
-        };
-        serde_json::from_slice::<Config>(&bytes)
-            .map(|config| config.feedback_enabled)
+        self.app.settings.load()
+            .map(|config| config.map_or(fallback, |c| c.feedback_enabled))
             .map_err(|error| format!("Cannot read Feedback setting: {error}"))
     }
 
@@ -581,30 +498,59 @@ impl Runtime {
                 return Ok(value.clone());
             }
         }
+        let started = std::time::Instant::now();
         let value = Arc::new(crate::snapshot_view::snapshot_metadata(&self.state)?);
+        if trace_enabled() {
+            eprintln!("[Pi^n] [Projection] run={} events={} build_us={}", self.state.run_id, self.state.events.len(), started.elapsed().as_micros());
+        }
+        *self.output_cursor.borrow_mut() = crate::snapshot_view::OutputCursor::new(self.snapshot_version(), &value);
         *self.browser_metadata.borrow_mut() =
             Some((self.state.run_id.clone(), self.revision, value.clone()));
         Ok(value)
     }
 
-    pub(crate) fn browser_delta_base(&self, version: &str) -> Option<Arc<serde_json::Value>> {
+    pub(crate) fn browser_delta_base(&self, version: &str) -> Option<Arc<crate::snapshot_view::BrowserBase>> {
         self.browser_base
             .as_ref()
             .filter(|(base, _)| base == version)
             .map(|(_, value)| value.clone())
     }
 
+    pub(crate) fn output_delta(&mut self, requested: &str, version: &str) -> Result<Option<crate::api_contract::SnapshotDelta>, String> {
+        let Some(cursor) = self.output_cursor.get_mut() else { return Ok(None) };
+        let Some((base_version, base)) = &mut self.browser_base else { return Ok(None) };
+        if base_version != requested {
+            return Ok(None);
+        }
+        let delta = cursor.delta(&self.projection.state, requested, version)?;
+        if let Some(patch) = &delta {
+            Arc::make_mut(base).advance(patch);
+            version.clone_into(base_version);
+        }
+        Ok(delta)
+    }
+
     pub fn touch(&mut self) {
+        // Any change other than append-only transcript output retires the
+        // narrow patch cursor, including edits that rewrite an event prefix.
+        *self.output_cursor.get_mut() = None;
         self.file_changes_revision = self.file_changes_revision.wrapping_add(1);
         self.touch_browser();
     }
 
     fn touch_browser(&mut self) {
+        self.advance_browser_revision();
+        crate::committed::notify_snapshot_changed(&self.state.run_id, &self.snapshot_version());
+    }
+
+    fn advance_browser_revision(&mut self) {
         if let Some((_, revision, value)) = self.browser_metadata.get_mut().take() {
-            self.browser_base = Some((format!("{}:{}", self.epoch, revision), value));
+            self.browser_base = Some((
+                format!("{}:{}", self.epoch, revision),
+                Arc::new(crate::snapshot_view::BrowserBase::new(value)),
+            ));
         }
         self.revision = self.revision.wrapping_add(1);
-        crate::committed::notify_snapshot_changed(&self.state.run_id, &self.snapshot_version());
     }
 
     fn execution_bytes(&self, execution_id: &str) -> usize {
@@ -619,7 +565,9 @@ impl Runtime {
 
     pub fn emit(&mut self, mut kind: EventKind) -> Result<(), String> {
         kind.validate_current_format()?;
-        if matches!(kind, EventKind::Output { .. }) { return self.emit_outputs(vec![kind]); }
+        if matches!(kind, EventKind::Output { .. }) || kind.repository_binding().is_some() {
+            return self.commit_batch(vec![kind], None);
+        }
         if let EventKind::Prepared { execution_id, .. } = &kind {
             if !self.shared_source_workspace()
                 && self
@@ -728,6 +676,33 @@ impl Runtime {
         if events.is_empty() {
             return Ok(());
         }
+        if events.iter().all(|kind| matches!(kind, EventKind::Output { .. })) {
+            // The streaming channel has no repository or cleanup ownership.
+            return self.append_committed(events, baselines);
+        }
+        // A durable binding is already covered by the deletion path's identity
+        // reservation and live-owner check. Requiring a second permit here can
+        // fail a Planner that was admitted before a rejected removal.
+        let gates = events.iter().filter_map(EventKind::repository_binding)
+            .filter(|repo| !self.bound_to(repo))
+            .map(|repo| self.app.binding_gate(repo)).collect::<Result<Vec<_>, _>>()?;
+        let _bindings = gates.iter().map(|gate| gate.try_read().map_err(|_|
+            "Project removal in progress; retry the operation".to_owned()
+        )).collect::<Result<Vec<_>, _>>()?;
+        self.commit_admitted_batch(events, baselines)
+    }
+
+    fn bound_to(&self, repository: &str) -> bool {
+        !self.state.events.is_empty() && self.state.config.as_ref().is_some_and(|current| {
+            crate::path_identity::same_repository_binding(&current.repository, repository)
+        })
+    }
+
+    fn commit_admitted_batch(
+        &mut self,
+        events: Vec<EventKind>,
+        baselines: Option<&mut crate::file_changes::DeferredBaselines>,
+    ) -> Result<(), String> {
         // Batched creation/admission must preserve the same physical ownership
         // and adopted-source receipts as single-event emit before persistence.
         let mut batch_plan_type = self.state.plan_type.as_deref();
@@ -744,6 +719,18 @@ impl Runtime {
             )?;
         }
         self.append_committed(events, baselines)
+    }
+
+    /// Defer only reconstructible display data. SQLite, ownership records,
+    /// terminal evidence and the live projection are committed synchronously.
+    pub(crate) fn defer_sidecar<T>(
+        &mut self,
+        commit: impl FnOnce(&mut Self) -> T,
+    ) -> (T, crate::file_changes::DeferredSidecar) {
+        debug_assert!(self.deferred_sidecar.is_none());
+        self.deferred_sidecar = Some(Default::default());
+        let result = commit(self);
+        (result, self.deferred_sidecar.take().expect("worker sidecar scope"))
     }
 
     fn append_committed(&mut self, events: Vec<EventKind>, baselines: Option<&mut crate::file_changes::DeferredBaselines>) -> Result<(), String> {
@@ -785,16 +772,17 @@ impl Runtime {
             crate::committed::observer(baselines),
         )?;
         if has_non_output {
-            let events = &self.state.events[prior..];
+            let events = &self.projection.state.events[prior..];
             if trace_enabled() {
                 for event in events {
                     self.state.trace_delivery(event);
                 }
             }
             crate::committed::publish(crate::committed::CommittedEvent::Batch {
-                run: &self.state.run_id,
+                run: &self.projection.state.run_id,
                 root: &self.root,
                 events,
+                deferred: self.deferred_sidecar.as_mut(),
             });
         }
         let mut crossed_zero = false;
@@ -808,10 +796,18 @@ impl Runtime {
         }
         if has_non_output {
             self.touch();
-        } else if crossed_zero || metrics_changed {
-            self.touch_browser();
         } else {
-            self.revision = self.revision.wrapping_add(1);
+            let slot = self.output_cursor.get_mut();
+            if slot.as_mut().is_some_and(|cursor| {
+                !cursor.record(&self.projection.state, &notifications, metrics_changed)
+            }) {
+                *slot = None;
+            }
+            if crossed_zero || metrics_changed {
+                self.touch_browser();
+            } else {
+                self.advance_browser_revision();
+            }
         }
         for (execution_id, after_bytes, settled) in notifications {
             crate::committed::RuntimeNotice::Output(
@@ -835,10 +831,7 @@ impl Runtime {
     }
 
     pub(crate) fn active_state(state: &Snapshot) -> bool {
-        matches!(state.phase.as_str(), "publishing" | "merging")
-            || Self::result_active(state)
-            || state.nodes.values().any(|node| node.status == "running")
-            || state.mergers.iter().any(|merger| merger.status == "running")
+        state.phase == "launching_result" || state.activity_facts().owns_workspace()
     }
 
     /// Resolved source binding of the current Run, when it has one.
@@ -946,18 +939,9 @@ impl Runtime {
     }
 
     pub(crate) fn is_run_active(state: &Snapshot) -> bool {
-        matches!(
-            state.phase.as_str(),
-            "planning" | "publishing" | "merging" | "launching_result"
-        ) || state.nodes.values().any(|node| node.status == "running")
-            || state
-                .mergers
-                .iter()
-                .any(|merger| merger.status == "running")
-            || state
-                .result_execution
-                .as_ref()
-                .is_some_and(|result| result.status == "running")
+        let facts = state.activity_facts();
+        matches!(state.phase.as_str(), "planning" | "launching_result")
+            || facts.owns_workspace() || facts.execution_running || facts.planner_running
     }
 
     pub fn clear_history(&mut self) -> Result<(), String> {
@@ -1151,6 +1135,13 @@ impl Runtime {
         if config.engine == "pi" && config.pi_command.trim().is_empty() {
             return Err("Test process command is required".into());
         }
+        // A manual creation must reserve its destination before changing the
+        // active projection or adopting attachments, even for the same project.
+        let gate = (!completing_planning || !self.bound_to(&config.repository))
+            .then(|| self.app.binding_gate(&config.repository)).transpose()?;
+        let _binding = gate.as_ref().map(|gate| gate.try_read().map_err(|_|
+            "Project removal in progress; retry the operation".to_owned()
+        )).transpose()?;
         if !completing_planning {
             let run_id = if self.state.events.is_empty() && !self.state.run_id.is_empty() {
                 self.state.run_id.clone()
@@ -1187,7 +1178,7 @@ impl Runtime {
         if automatic {
             events.push(EventKind::EnvironmentPolicyRequested);
         }
-        self.emit_outputs(events)?;
+        self.commit_admitted_batch(events, None)?;
         self.store.select_run(Some(&self.state.run_id))
     }
 
@@ -1255,7 +1246,7 @@ impl Runtime {
         "Unsupported workspace file format; start a new Run".into()
     }
 
-    fn require_current_file_contract(&self) -> Result<(), String> {
+    pub(crate) fn require_current_file_contract(&self) -> Result<(), String> {
         if self.uses_legacy_file_channel() {
             Err(self.legacy_file_channel_error())
         } else {

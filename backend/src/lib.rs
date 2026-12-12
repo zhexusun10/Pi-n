@@ -1,5 +1,22 @@
+pub(crate) fn trace_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("PI_N_RUNTIME_TRACE").is_some_and(|v| v == "1"))
+}
+
 mod activity;
-pub mod api_contract;
+#[path = "api_contract.rs"]
+mod wire_contract;
+
+/// Preserve the original public API here at the composition root. The wire
+/// DTOs themselves must not depend on the HTTP registry.
+pub mod api_contract {
+    pub use crate::server::typescript_contract as typescript;
+    pub use crate::wire_contract::*;
+
+    pub fn is_read(command: &str, body: &serde_json::Value) -> bool {
+        crate::server::commands::lookup(command).is_ok_and(|cmd| cmd.policy(body).read)
+    }
+}
 mod attachment_inputs;
 mod byte_channel;
 pub mod cleanup;

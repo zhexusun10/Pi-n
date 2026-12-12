@@ -344,7 +344,7 @@ impl Files {
         Ok(self.ancestors(version)?.contains(parent))
     }
 
-    fn version_path(&self, version: &str) -> Result<PathBuf, String> {
+    pub(crate) fn version_path(&self, version: &str) -> Result<PathBuf, String> {
         Uuid::parse_str(version).map_err(|_| "Invalid workspace file version")?;
         Ok(self
             .directory

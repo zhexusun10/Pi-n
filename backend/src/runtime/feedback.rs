@@ -377,8 +377,7 @@ impl Runtime {
             .collect()
     }
 
-    fn feedback_scope_has_running(&self, source: &str) -> bool {
-        let scope = self.feedback_scope(source);
+    fn scope_has_running(&self, scope: &BTreeSet<String>) -> bool {
         scope.iter().any(|name| {
             self.state
                 .nodes
@@ -393,31 +392,35 @@ impl Runtime {
         })
     }
 
-    pub(super) fn busy_feedback_nodes(&self, pending_sources: &[&str]) -> BTreeSet<String> {
-        self.state
-            .graph
-            .edges
-            .iter()
-            .filter(|edge| edge.feedback)
-            // Only a future or unresolved verdict can invalidate this scope.
-            // A resolved review must not become busy again just because one
-            // of its accepted descendants is still running.
-            .filter(|edge| {
-                self.state.nodes.get(&edge.from).is_some_and(|node| {
+    pub(super) fn busy_feedback_nodes(
+        &self,
+        children: &crate::compiler::DependencyIndex<'_>,
+        pending_sources: &[&str],
+    ) -> BTreeSet<String> {
+        let pending: BTreeSet<_> = pending_sources.iter().copied()
+            .chain(self.state.pending_feedback.iter().map(|item| item.from.as_str()))
+            .collect();
+        // Consumers of a pending review must not start on a stale verdict,
+        // even if the target has no remaining feedback budget.
+        let mut busy = children.reachable(pending.iter().copied());
+        let mut checked = BTreeSet::new();
+        for edge in self.state.graph.edges.iter().filter(|edge| edge.feedback) {
+            let unresolved = pending.contains(edge.from.as_str())
+                || self.state.nodes.get(&edge.from).is_some_and(|node| {
                     matches!(node.status.as_str(), "waiting" | "dirty" | "running")
-                }) || self
-                    .state
-                    .pending_feedback
-                    .iter()
-                    .any(|pending| pending.from == edge.from)
-                    || pending_sources.contains(&edge.from.as_str())
-            })
-            .filter(|edge| self.feedback_scope_has_running(&edge.from))
-            .flat_map(|edge| self.feedback_scope(&edge.from))
-            .collect()
+                });
+            // Check budgets per sender, but walk a shared target only once.
+            if unresolved && self.feedback_budget_available(edge) && checked.insert(&edge.to) {
+                let scope = children.reachable([edge.to.as_str()]);
+                if self.scope_has_running(&scope) {
+                    busy.extend(scope);
+                }
+            }
+        }
+        busy
     }
 
     pub fn feedback_source_busy(&self, source: &str) -> bool {
-        self.feedback_scope_has_running(source)
+        self.scope_has_running(&self.feedback_scope(source))
     }
 }

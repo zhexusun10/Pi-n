@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { deduceRouteType } from "../../services/executionRoute";
 import { runtimeService } from "../../services/runtime";
+import type { GraphAction } from "../../services/runControls";
 import type { Graph, ManualNodeRequest, Snapshot } from "../../types";
 import { truncateRunLabel } from "../../utils/attachmentPath";
 import type { RunOperations } from "../conversation/useRunOperations";
@@ -12,7 +13,7 @@ export function useGraphActions(state: Snapshot, planner: PlannerSession, operat
     repositoryBlocked, busy, index, snapshots } = operations;
   const { beginLocalWork, endLocalWork } = snapshots.indicators;
   const { routeType, selected, setSelected, setGoal, setRouteType } = planner;
-  const control = (action: string, extra: Record<string, unknown> = {}) => run(async () => {
+  const control = (action: GraphAction, extra: { node?: string } = {}) => run(async () => {
     const generation = foregroundGeneration.current;
     const startsWork = ["approve", "resume", "resume_node", "retry_publication"].includes(action) && !!state.runId;
     const workToken = startsWork ? Symbol(action) : null;
@@ -22,16 +23,15 @@ export function useGraphActions(state: Snapshot, planner: PlannerSession, operat
         await requireRepository(state.config?.repository || config.repository);
       }
       if (generation !== foregroundGeneration.current) return;
-      const isGlobalGraphAction = ["pause", "resume", "approve", "reject", "retry_publication"].includes(action);
-      const defaultNode = !isGlobalGraphAction
-        ? (selected || (routeType === "serial" && state.graph.nodes.length > 0 ? (state.graph.nodes[0]?.id || "task") : undefined))
-        : undefined;
-      const targetNode = extra.node !== undefined ? extra.node : defaultNode;
-      const payload: Record<string, unknown> = { runId: state.runId, ...extra };
-      if (targetNode !== undefined) {
-        payload.node = targetNode;
+      const runId = state.runId;
+      const node = extra.node ?? (selected || (routeType === "serial" ? state.graph.nodes[0]?.id : undefined));
+      let snapshot: Snapshot;
+      if (action === "resume_node" || action === "resolve") {
+        if (!node) return false;
+        snapshot = await runtimeService.control(action, { runId, node });
+      } else {
+        snapshot = await runtimeService.control(action, { runId });
       }
-      const snapshot = await runtimeService.control(action, payload);
       if (!applyForegroundSnapshot(snapshot, generation)) return false;
       setModal(null);
     } finally {

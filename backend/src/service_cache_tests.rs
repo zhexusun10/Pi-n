@@ -4,7 +4,6 @@ use super::*;
 fn deleting_and_clearing_runs_invalidates_cached_services() {
     let temp = tempfile::TempDir::new().unwrap();
     let runtime = Runtime::open_lazy(temp.path()).unwrap();
-    let root = runtime.root.clone();
     let config: Config = serde_json::from_value(serde_json::json!({
         "repository": temp.path(), "model":"test", "maxParallel":1
     }))
@@ -39,20 +38,14 @@ fn deleting_and_clearing_runs_invalidates_cached_services() {
     assert!(Arc::ptr_eq(&first, &same));
     service_for_run(&primary, "second", false).unwrap();
     service_for_run(&primary, "third", false).unwrap();
-    assert!(HOT_SERVICES.get().unwrap().lock().unwrap().len() <= 2);
+    assert_eq!(hot_count(&primary), 2);
     delete_run("first".into(), &first).unwrap();
     // External references deliberately keep the stale service alive. Lookup
     // still must consult the DB instead of resurrecting the deleted Run.
     assert!(service_for_run(&primary, "first", false).is_err());
     clear_history(&primary).unwrap();
     assert!(service_for_run(&primary, "second", false).is_err());
-    assert!(HOT_SERVICES
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|(path, _, _)| *path != root));
+    assert_eq!(hot_count(&primary), 0);
 }
 
 #[cfg(not(feature = "fixture"))]
@@ -273,6 +266,156 @@ fn workspace_size_limit_applies_only_to_compile_with_isolated_parallel_nodes() {
 }
 
 #[test]
+fn workspace_deletion_removes_interrupted_cold_history_without_writing_recovery_events() {
+    use crate::store::ACCESS_COUNTS;
+    let (temp, source, primary, ids) = workspace_deletion_fixture();
+    let root = temp.path().join("data");
+    let run = Uuid::new_v4().to_string();
+    // A previous process committed Started but never recorded a terminal event.
+    {
+        let runtime = primary.runtime.lock().unwrap();
+        let mut state = Snapshot { run_id: run.clone(), ..Default::default() };
+        let graph = serde_json::from_value(serde_json::json!({
+            "originalGoal":"test", "nodes":[{"id":"task", "task":"test"}], "edges":[]
+        })).unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "repository": source, "model":"test/model", "maxParallel":1
+        })).unwrap();
+        let execution = serde_json::from_value(serde_json::json!({
+            "id":Uuid::new_v4(), "node":"task", "revision":1, "attempt":1, "sessionId":"s",
+            "startedAt":1, "worktree":"", "before":"", "status":"running"
+        })).unwrap();
+        for event in [
+            EventKind::Created { graph, config, planning_id: None, planning: None },
+            EventKind::Routed { plan_type: "serial".into(), images: None },
+            EventKind::Approved { base: "base".into() },
+            EventKind::Started { execution, message_sequences: None, fresh_restart: false },
+        ] {
+            runtime.store.append(&mut state, event).unwrap();
+        }
+        assert!(Runtime::is_run_active(&runtime.store.load(&run).unwrap()));
+    }
+    register_primary(&primary).unwrap();
+    let busy = service_for_run(&primary, &ids[0], false).unwrap();
+    busy.driving.store(true, Ordering::SeqCst);
+    assert!(delete_workspace(source.to_string_lossy().into_owned(), &primary).is_err());
+    let state = primary.runtime.lock().unwrap().store.load(&run).unwrap();
+    assert_eq!(state.executions[0].status, "running", "failed removal must not recover another Run");
+    busy.driving.store(false, Ordering::SeqCst);
+    drop(busy);
+    invalidate_service_cache(&root, Some(&ids[0]));
+    assert!(live_services(&root).unwrap().is_empty());
+    // A failed final transaction must not leave synthetic recovery events,
+    // new cleanup ownership or tombstones behind on any conversation.
+    let db = rusqlite::Connection::open(root.join("events.sqlite")).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_removal BEFORE DELETE ON events
+        BEGIN SELECT RAISE(ABORT,'removal interrupted'); END;").unwrap();
+    let err = delete_workspace(source.to_string_lossy().into_owned(), &primary).unwrap_err();
+    assert!(err.message.contains("removal interrupted"), "{err:?}");
+    db.execute_batch("DROP TRIGGER reject_removal").unwrap();
+    {
+        let runtime = primary.runtime.lock().unwrap();
+        let after = runtime.store.load(&run).unwrap();
+        assert_eq!(after.events.len(), state.events.len());
+        assert_eq!(after.executions[0].status, "running");
+        assert!(!runtime.store.run_was_deleted(&run).unwrap());
+        assert!(runtime.store.pending_cleanups().unwrap().is_empty());
+    }
+    ACCESS_COUNTS.take();
+    let removed = delete_workspace(source.to_string_lossy().into_owned(), &primary).unwrap();
+    let counts = ACCESS_COUNTS.take();
+    assert_eq!(counts.replays, 3);
+    assert_eq!(counts.writers, 1);
+    assert_eq!(removed.len(), 3);
+    assert!(removed.contains(&run));
+    assert!(live_services(&root).unwrap().is_empty());
+    let runtime = primary.runtime.lock().unwrap();
+    assert!(runtime.store.run_was_deleted(&run).unwrap());
+    assert!(runtime.store.contains_run(&ids[2]).unwrap());
+    assert_eq!(runtime.store.pending_cleanups().unwrap().len(), 3);
+}
+
+#[test]
+fn workspace_deletion_replays_32_cold_runs_once_with_one_writer() {
+    use crate::store::ACCESS_COUNTS;
+    let (_temp, source, primary, _) = workspace_deletion_fixture();
+    let repository = source.to_string_lossy().into_owned();
+    {
+        let runtime = primary.runtime.lock().unwrap();
+        // The fixture already has two conversations in this project.
+        for _ in 2..32 {
+            let mut state = Snapshot { run_id: Uuid::new_v4().to_string(), ..Default::default() };
+            let config = serde_json::from_value(serde_json::json!({
+                "repository": repository, "model": "test/model"
+            })).unwrap();
+            runtime.store.append(&mut state, EventKind::Created {
+                graph: Graph::default(), config, planning_id: None, planning: None,
+            }).unwrap();
+        }
+    }
+    ACCESS_COUNTS.take();
+    let deleted = delete_workspace(repository, &primary).unwrap();
+    let counts = ACCESS_COUNTS.take();
+    assert_eq!(deleted.len(), 32);
+    assert_eq!(counts.initializations, 0);
+    assert_eq!(counts.writers, 1);
+    assert_eq!(counts.replays, 32);
+    assert_eq!(primary.runtime.lock().unwrap().store.pending_cleanups().unwrap().len(), 32);
+}
+
+#[test]
+fn workspace_deletion_fences_new_bindings_only_in_the_target_project() {
+    let (temp, source, primary, ids) = workspace_deletion_fixture();
+    let repository = source.to_string_lossy().into_owned();
+    let gate = app_context(&primary).unwrap().binding_gate(&repository).unwrap();
+    let admission = gate.read().unwrap();
+    assert!(delete_workspace(repository.clone(), &primary).is_err());
+    drop(admission);
+    let removal = gate.write().unwrap();
+    let service = service_for_run(&primary, &Uuid::new_v4().to_string(), true).unwrap();
+    let mut runtime = service.runtime.lock().unwrap();
+    let start = |project: &std::path::Path| EventKind::Created {
+        graph: Graph::default(),
+        config: serde_json::from_value(serde_json::json!({"repository":project, "model":"test/model"})).unwrap(),
+        planning_id: None, planning: None,
+    };
+    assert!(runtime.emit(start(&source.join("child").join(".."))).is_err());
+    assert!(runtime.state.events.is_empty());
+    assert_eq!(runtime.store.runs_for_repository(&repository).unwrap().len(), 2);
+    runtime.emit(start(&temp.path().join("project unicode-other"))).unwrap();
+    let other_id = runtime.state.run_id.clone();
+    drop(runtime);
+    drop(removal);
+    let deleted = delete_workspace(repository, &primary).unwrap();
+    assert_eq!(deleted.len(), 2);
+    assert!(deleted.iter().all(|id| ids.contains(id)));
+    assert!(primary.runtime.lock().unwrap().store.contains_run(&other_id).unwrap());
+}
+
+#[test]
+fn workspace_deletion_reserves_cold_runs_without_opening_or_evicting_services() {
+    let (temp, source, primary, ids) = workspace_deletion_fixture();
+    let other = Arc::downgrade(&service_for_run(&primary, &ids[2], false).unwrap());
+    let locks = reserve_runs(&primary, &ids[..1]).unwrap();
+    let guard = locks[0].lock().unwrap();
+    assert!(delete_workspace(source.to_string_lossy().into_owned(), &primary).is_err());
+    drop(guard);
+    let root = temp.path().join("data");
+    assert_eq!(live_services(&root).unwrap().len(), 1);
+    assert_eq!(delete_workspace(source.to_string_lossy().into_owned(), &primary).unwrap().len(), 2);
+    assert!(other.upgrade().is_some());
+    {
+        let runtime = primary.runtime.lock().unwrap();
+        runtime.store.select_run(Some(&ids[2])).unwrap();
+        assert!(runtime.store.select_run(Some(&ids[0])).is_err());
+        assert_eq!(runtime.store.selected_run().unwrap().as_ref(), Some(&ids[2]));
+    }
+    drop(primary);
+    assert!(other.upgrade().is_none(), "the hot cache must not pin the data lease");
+    Runtime::open_lazy(&root).unwrap();
+}
+
+#[test]
 fn workspace_deletion_uses_backend_ownership_and_invalidates_every_affected_service() {
     let (_temp, source, primary, ids) = workspace_deletion_fixture();
     let first = service_for_run(&primary, &ids[0], false).unwrap();
@@ -372,6 +515,18 @@ fn workspace_deletion_rejects_active_runs_without_partially_removing_other_conve
         assert!(delete_workspace(repository.into(), &primary).is_err());
     }
     active.planning.store(false, Ordering::SeqCst);
+    // A registered owner can have a live writer before its driver flag is set.
+    // Never apply cold interruption recovery to that projection.
+    {
+        let mut runtime = active.runtime.lock().unwrap();
+        let execution = serde_json::from_value(serde_json::json!({
+            "id":Uuid::new_v4(), "node":"merger", "revision":1, "attempt":1, "sessionId":"s",
+            "startedAt":1, "worktree":"", "before":"", "status":"running"
+        })).unwrap();
+        runtime.emit(EventKind::MergerStarted { execution }).unwrap();
+    }
+    assert!(delete_workspace(source.to_string_lossy().into_owned(), &primary).is_err());
+    assert_eq!(active.runtime.lock().unwrap().state.mergers[0].status, "running");
     let root = primary.runtime.lock().unwrap().root.clone();
     invalidate_service_cache(&root, None);
 }
