@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme-home-zh.png" width="100%" alt="Pi^n 首页：默认三色格子背景，展示 Build Anything With Pi^n、Direct 与 Compile 模式切换器、多工作区与彩色置顶对话侧边栏，以及修复 OAuth 令牌刷新竞态的示例指令">
+  <img src="assets/readme-home-zh.png" width="100%" alt="Pi^n 首页：侧栏显示 main 分支、置顶对话和 Hook 分组。输入框中是修复 OAuth 刷新竞态的任务，当前选中 Direct，也可切换到 Compile。">
   <br><sub>支持 macOS、Windows 原生桌面端（以及 Linux 浏览器发布包）。默认在 <strong>Direct</strong> 模式下使用增强版单 Pi Agent，或一键切换 <strong>Compile</strong> 驱动并行执行图。</sub>
 </p>
 
@@ -51,6 +51,10 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 **监听和过滤不需要调用模型。** 运行中的 Pi^n 后端负责接收事件、管理监听程序，并按事件 ID 去重。普通程序可以独立完成任务；需要 Pi 介入时，只有目标对话会收到最终消息，不会自动附带 Hook 配置、脚本或日志。
 
 **现在就试试**：选择项目，点击输入框工具栏的 **Ambient Hook** 信号图标，或输入 `/ambient hook`、`/ambienthook` 打开同一个弹窗。用自己的话说清楚三件事：**关注什么变化、收到消息后做什么、什么情况下才需要打扰你**。默认「按描述决定」，也可以选择「仅运行脚本」。
+
+<p align="center">
+  <img src="assets/readme-ambient-hook-zh.png" width="650" alt="新建 Ambient Hook 时选择「按描述决定」：用 oasdiff 在本地比对 OpenAPI 规范，兼容改动只记日志，不调用模型。遇到破坏性变更才新开 Compile，并行检查前端和 SDK，修复受影响的调用并运行契约测试。">
+</p>
 
 如果选择「续接当前 Direct」或「续接当前 Compile」，点击「创建 Hook」会另开一个 Direct 编写 Hook，原对话只在需要时接收任务。以后想改规则，在侧栏 **Hook** 分组找到编写对话，直接告诉 Pi 要改什么。
 
@@ -111,7 +115,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 ### 详尽审查与简约阅读，一键共存
 
 <p align="center">
-  <img src="assets/readme-direct-zh.png" width="100%" alt="Pi^n Direct 详尽视图：修复 OAuth 令牌刷新竞态，逐步展示思考、read、web_search、edit 与 vitest 运行状态">
+  <img src="assets/readme-direct-zh.png" width="100%" alt="Direct 详尽视图：收起的 Bash 卡片显示 Vitest 命令，回复确认已修复 OAuth 刷新竞态，18 项测试全部通过。">
   <br><sub><strong>详尽视图：</strong>在对话中逐步查看思考和工具调用。若命令有退出码，展开 Bash 卡片即可查看。</sub>
 </p>
 
@@ -140,11 +144,11 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 
 ## 内置插件
 
-在 **设置 → Pi 全局扩展** 中管理内置插件。四款插件默认启用，`pi-n-fast` 默认不挂载。
+打开 **Settings → 扩展** 管理内置插件。其中四款默认启用。
 
 <p align="center">
-  <img src="assets/readme-plugins-zh.png" width="100%" alt="Pi^n Settings 中的 Pi 全局扩展页面：已启用区展示默认开启的 pi-trim、pi-continuity、pi-simple-timeout、pi-better-web-search 四款内置插件，待选扩展区展示从 ~/.pi/agent 发现的外部扩展">
-  <br><sub>四款内置插件开箱即启；从 <code>~/.pi/agent</code> 自动发现的外部扩展默认列于<strong>待选扩展</strong>安全按需启用，无需手改配置。</sub>
+  <img src="assets/readme-plugins-zh.png" width="100%" alt="Pi 全局扩展：pi-trim、pi-continuity、pi-simple-timeout 和 pi-better-web-search 已启用，pi-n-fast 位于待选扩展中。">
+  <br><sub>如需启用 <code>pi-n-fast</code>，在<strong>待选扩展</strong>中点击<strong>添加</strong>，再通过<strong>配置</strong>选择「会话级」或「全局」。</sub>
 </p>
 
 | 插件 | 默认状态 | 裸 Pi 的痛点 | Pi<sup>n</sup> 的解法 |

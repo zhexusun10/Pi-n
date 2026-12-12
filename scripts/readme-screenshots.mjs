@@ -242,10 +242,10 @@ try {
     // -------------------------------------------------------------------------
     const minimalIntro = zh
       ? '我先看事件列表的查询和表上的索引，确认慢在哪里。'
-      : 'I’ll check the event query and its indexes to see where the extra work comes from.';
+      : "I'll check the event query and the indexes on the table first.";
     const minimalFinding = zh
       ? '查到了：接口按组织筛选，再按时间倒序取最近 50 条，但没有索引能同时满足这两个条件。我会补上联合索引，再跑回归测试。'
-      : 'The endpoint filters by organization and sorts by date to get the latest 50 events. No index covers both. I’ll add one and run the regression tests.';
+      : 'The endpoint filters by organization and sorts by date to get the latest 50 events. No index covers both. A composite index should remove the extra sort.';
     const minimalSummary = zh
       ? '已添加 `(org_id, created_at DESC)` 索引，查询不再需要单独排序。重复请求会复用缓存。\n\n24 项回归测试全部通过。'
       : 'Added the `(org_id, created_at DESC)` index so the query no longer needs a separate sort. Repeat requests now use the cache.\n\nAll 24 regression tests passed.';
@@ -446,8 +446,8 @@ try {
     }, null, 2);
 
     const directSummary = zh
-      ? '已修复 OAuth 并发刷新竞态并全部通过回归测试：\n\n- **单飞锁（`src/auth/singleFlight.ts`）**：按 `sessionId` 合并重叠刷新调用，确保同一会话只发起一次令牌轮换。\n- **原子轮换（`src/auth/session.ts`）**：先持久化新令牌再唤醒等待请求，杜绝旧 Refresh Token 被重复消费。\n- **回归验证（`tests/auth/session.test.ts`）**：`vitest` **18 / 18** 全部通过，含 10 路并发过期令牌压测。'
-      : 'Fixed the concurrent OAuth refresh race and verified with tests:\n\n- **Single-flight lock (`src/auth/singleFlight.ts`)**: Coalesces overlapping refresh calls per `sessionId` so only one token rotation hits the IdP.\n- **Safe rotation (`src/auth/session.ts`)**: Persists the rotated refresh token atomically before resolving waiting callers.\n- **Regression suite (`tests/auth/session.test.ts`)**: `vitest` passed **18 / 18**, including 10 parallel requests against an expired token.';
+      ? '已修复 `src/auth/session.ts` 中的刷新竞态。同一会话的 10 个并发请求只触发一次令牌刷新。**18 项测试全部通过。**'
+      : 'Fixed the OAuth race: ten concurrent requests now share one token refresh. **All 18 tests passed.**';
 
     const directEvents = [
       {
@@ -726,6 +726,20 @@ try {
       },
       {
         type: 'tool_execution_start',
+        toolCallId: 'term-test',
+        toolName: 'edit',
+        args: { path: 'tests/webhooks/queue.test.ts', oldText: '', newText: 'it("deduplicates retries", testRetries);' },
+      },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'term-test',
+        toolName: 'edit',
+        isError: false,
+        durationMs: 16,
+        result: { content: [{ type: 'text', text: 'Updated tests/webhooks/queue.test.ts' }] },
+      },
+      {
+        type: 'tool_execution_start',
         toolCallId: 'term-bash',
         toolName: 'bash',
         args: { command: 'npx vitest run tests/webhooks/queue.test.ts' },
@@ -746,6 +760,19 @@ try {
     const terminalOutput = terminalEvents.map(item => JSON.stringify(item)).join('\n') + '\n';
     const terminalOutputBytes = Buffer.byteLength(terminalOutput);
 
+    const terminalFileChanges = {
+      files: [
+        { path: 'src/webhooks/queue.ts', status: 'modified', additions: 24, deletions: 5, nodes: ['task'], executionIds: ['exec-term-1'], source: 'edit' },
+        { path: 'tests/webhooks/queue.test.ts', status: 'modified', additions: 18, deletions: 0, nodes: ['task'], executionIds: ['exec-term-1'], source: 'edit' },
+      ],
+      totalFiles: 2,
+      addedCount: 0,
+      modifiedCount: 2,
+      deletedCount: 0,
+      renamedCount: 0,
+      totalAdditions: 42,
+      totalDeletions: 5,
+    };
     const terminalSnapshot = {
       ...empty,
       runId: 'demo-terminal',
@@ -786,36 +813,14 @@ try {
             model: config.model,
             durationSeconds: 21.0,
             assistantMessages: 1,
-            tools: 2,
+            tools: 3,
             toolErrors: 0,
             usage: { input: 14200, output: 1180, cacheRead: 9800, cacheWrite: 0, reasoning: 310, totalTokens: 25490 },
           },
-          fileChanges: {
-            files: [
-              { path: 'src/webhooks/queue.ts', status: 'modified', additions: 24, deletions: 5, nodes: ['task'], executionIds: ['exec-term-1'], source: 'edit' },
-            ],
-            totalFiles: 1,
-            addedCount: 0,
-            modifiedCount: 1,
-            deletedCount: 0,
-            renamedCount: 0,
-            totalAdditions: 24,
-            totalDeletions: 5,
-          },
+          fileChanges: terminalFileChanges,
         },
       ],
-      fileChanges: {
-        files: [
-          { path: 'src/webhooks/queue.ts', status: 'modified', additions: 24, deletions: 5, nodes: ['task'], executionIds: ['exec-term-1'], source: 'edit' },
-        ],
-        totalFiles: 1,
-        addedCount: 0,
-        modifiedCount: 1,
-        deletedCount: 0,
-        renamedCount: 0,
-        totalAdditions: 24,
-        totalDeletions: 5,
-      },
+      fileChanges: terminalFileChanges,
       events: [{ sequence: 1, timestamp: 1, type: 'created' }],
     };
 
@@ -829,7 +834,7 @@ try {
     // Start and finish offsets (seconds from graphStart) follow the batch dependencies.
     const nodeSpecs = [
       [
-        '01_schema_migration',
+        '01_migrations',
         'Define Postgres subscriptions & usage_events tables, migrations, and shared TypeScript types.',
         '定义 Postgres subscriptions 与 usage_events 表结构、迁移脚本与共享 TypeScript 类型。',
         'completed', 0, 79,
@@ -877,11 +882,11 @@ try {
     assert.equal(new Set(names).size, 7, 'demo node names must be unique');
 
     const dependencies = [
-      ['01_schema_migration', '03_billing_api'],
+      ['01_migrations', '03_billing_api'],
       ['02_stripe_client', '03_billing_api'],
-      ['01_schema_migration', '04_billing_ui'],
+      ['01_migrations', '04_billing_ui'],
       ['02_stripe_client', '04_billing_ui'],
-      ['01_schema_migration', '05_usage_metering'],
+      ['01_migrations', '05_usage_metering'],
       ['02_stripe_client', '05_usage_metering'],
       ['03_billing_api', '06_e2e_security_audit'],
       ['04_billing_ui', '06_e2e_security_audit'],
@@ -1111,15 +1116,6 @@ try {
           bundled: true,
           required: false,
           fastScope: 'session',
-        },
-        {
-          id: '~/.pi/agent/extensions/pr-checklist.ts',
-          name: 'pr-checklist.ts',
-          source: 'local',
-          path: '~/.pi/agent/extensions/pr-checklist.ts',
-          enabled: false,
-          bundled: false,
-          required: false,
         },
       ],
     };
@@ -1646,6 +1642,9 @@ try {
     // -------------------------------------------------------------------------
     // Shot 2: Settings -> Enabled and optional extensions
     // -------------------------------------------------------------------------
+    const workbenchSize = page.viewportSize();
+    // The shorter Chinese descriptions need less height to frame just the extension lists.
+    await page.setViewportSize({ width: 1440, height: zh ? 800 : 900 });
     await page.locator('[data-run-id="demo-terminal"]').click();
     await page.locator('.tool-call-card').first().waitFor();
     await page.waitForTimeout(250);
@@ -1653,7 +1652,7 @@ try {
     await page.locator('.settings-modal').waitFor();
     await page.locator('.extension-settings').getByText('pi-n-fast', { exact: true }).waitFor();
     await page.waitForTimeout(400);
-    await page.locator('.settings-nav-item').nth(2).click();
+    await page.getByRole('button', { name: zh ? '扩展' : 'Extensions', exact: true }).click();
     await page.waitForTimeout(200);
     const alignExtensionsCard = () => page.locator('.settings-modal-content .settings-sections').evaluate(el => {
       const card = el.querySelector('.extension-settings');
@@ -1672,9 +1671,16 @@ try {
     await page.waitForTimeout(150);
     await page.mouse.move(10, 10);
     await page.waitForTimeout(100);
+    const extensions = page.locator('.extension-settings');
+    assert.ok(await extensions.evaluate(card => {
+      const scroller = card.parentElement.getBoundingClientRect();
+      return card.querySelector('.settings-card-title').getBoundingClientRect().top >= scroller.top &&
+        card.querySelector('ul:last-of-type').getBoundingClientRect().bottom <= scroller.bottom;
+    }), 'the extension heading and both lists must fit above the Settings footer');
     await page.screenshot({ path: `assets/readme-plugins${zh ? '-zh' : ''}.png`, animations: 'disabled' });
     await page.locator('.settings-modal-header .icon-button').click();
-    await page.waitForTimeout(250);
+    await page.locator('.settings-modal').waitFor({ state: 'hidden' });
+    await page.setViewportSize(workbenchSize);
 
     // -------------------------------------------------------------------------
     // Shot 3: Docked Workspace Terminal + Pi Slash Commands (clean spacious view)
@@ -1705,11 +1711,14 @@ try {
     }
 
     // -------------------------------------------------------------------------
-    // Shot 4: Direct detailed cards without the file changes pane
+    // Shot 4: Direct detailed cards with Bash output folded
     // -------------------------------------------------------------------------
     await page.locator('[data-run-id="demo-direct"]').click();
     await collapseCards.click();
-    await page.locator('.tool-call-card').first().waitFor();
+    const bashHeader = page.locator('.tool-call-header').filter({ hasText: 'vitest run tests/auth/session' });
+    await bashHeader.waitFor();
+    assert.equal(await bashHeader.getAttribute('aria-expanded'), 'false');
+    await page.mouse.move(10, 10);
     assert.equal(await pane.isVisible(), false);
     await page.waitForTimeout(450);
     await page.locator('.initial-query-scroll').evaluate(scroll => {
@@ -1717,24 +1726,37 @@ try {
       scroll.scrollTop = 0;
     });
     await page.waitForTimeout(200);
+    const footer = await collapseCards.boundingBox();
+    const composer = await page.locator('.pane-bottom-chat .prompt-box-container').boundingBox();
+    assert.ok(footer.y + footer.height < composer.y, 'the composer must not cover the test summary');
     await page.screenshot({ path: `assets/readme-direct${zh ? '-zh' : ''}.png`, animations: 'disabled' });
 
-    // Focus on the dialog so the example and the delivery target stay readable in Markdown.
+    // Leave clear space behind the dialog so the crop does not cut through the transcript.
+    await page.setViewportSize({ ...workbenchSize, height: 1080 });
+    await collapseCards.click();
+    await rows.first().waitFor();
     await page.locator('.pane-bottom-chat .ambient-hook-trigger').click();
     const hook = page.locator('.ambient-hook-dialog');
-    await hook.getByRole('textbox').fill(zh
-      ? '关注当前分支的 CI。如果 OAuth 测试失败，在这里告诉我第一个失败的断言，并给出修复建议。测试通过时不用通知我。'
-      : 'Watch CI on this branch. If the OAuth tests fail, show me the first failing assertion here and suggest a fix. Stay quiet when the tests pass.');
-    await hook.getByRole('radio', { name: zh ? '续接当前 Direct' : 'Continue this Direct' }).check();
+    const description = hook.getByRole('textbox');
+    await description.fill(zh
+      ? '上游更新 OpenAPI 规范时，先用 oasdiff 在本地比对。兼容的改动只记日志，不调用模型。\n有破坏性变更就新开 Compile，并行检查前端和 SDK，修复受影响的调用，最后用新版规范跑契约测试。'
+      : 'When the upstream OpenAPI spec changes, compare versions locally with oasdiff. Log compatible changes without calling a model.\nFor breaking changes, start a new Compile. Check the frontend and SDK in parallel, update affected calls and run contract tests against the new spec.');
+    await hook.getByRole('radio', { name: zh ? '按描述决定' : 'Follow description' }).check();
+    assert.ok(await description.evaluate(el => el.scrollHeight <= el.clientHeight), 'show the entire OpenAPI example');
     await page.mouse.move(10, 10);
     assert.ok(await hook.locator('button[type="submit"]').isEnabled());
     const { x, y, width, height } = await hook.boundingBox();
+    const padding = 30;
+    const collapsedFooter = await collapseCards.boundingBox();
+    assert.ok(collapsedFooter.y + collapsedFooter.height < y - padding, 'keep transcript text out of the dialog crop');
     await page.screenshot({
       path: `assets/readme-ambient-hook${zh ? '-zh' : ''}.png`, animations: 'disabled',
-      clip: { x: x - 30, y: y - 30, width: width + 60, height: height + 60 },
+      clip: { x: x - padding, y: y - padding, width: width + 2 * padding, height: height + 2 * padding },
     });
     await page.keyboard.press('Escape');
     await hook.waitFor({ state: 'hidden' });
+    await collapseCards.click();
+    await page.setViewportSize(workbenchSize);
 
     // -------------------------------------------------------------------------
     // Shot 5: Compile Mode (Active 7-Node, 4-Batch Parallel Execution Graph)

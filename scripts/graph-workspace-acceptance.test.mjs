@@ -82,7 +82,9 @@ test('private Graph paths stay separate from the source Planner across recovery'
         }
         assert.equal(peer.status, 'awaiting_integration');
         assert.ok(turn < 100, 'Private batch did not publish during this Planner turn');
-        await delay(400);
+        // Three sequential conflict resolutions can exceed 40s on hosted Windows.
+        // Back off so the 90s stream deadline, not 100 rapid tool calls, bounds the wait.
+        await delay(Math.min(400 * turn, 1_200), undefined, { signal: t.signal });
         return answer(response, model, tool('read_graph', {}));
       } else if (input?.includes('Resolve merge conflicts')) {
         steps = [tool('write', { path: filename, content: 'integrated' })];

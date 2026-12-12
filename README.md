@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme-home.png" width="100%" alt="Pi^n home screen on the default Tri-color grid canvas showing Build Anything With Pi^n, Direct and Compile mode switcher, multi-workspace sidebar with color-pinned conversations, and a prompt to fix an OAuth token refresh race">
+  <img src="assets/readme-home.png" width="100%" alt="Pi^n home with the main branch, pinned conversations and a Hook in the sidebar. The composer shows an OAuth task in Direct mode with Compile available.">
   <br><sub>Native desktop workbench for macOS &amp; Windows (plus browser build for Linux). Start in <strong>Direct</strong> mode with one upgraded Pi agent, or switch to <strong>Compile</strong> to orchestrate parallel execution graphs.</sub>
 </p>
 
@@ -51,6 +51,10 @@ Connect any event you can listen for, inside or outside Pi, to any action Pi or 
 **Listening and filtering require no model calls.** The running Pi^n backend receives events, supervises listeners and deduplicates event IDs. A local program can finish the entire task. If it needs Pi, only the target conversation receives the final message. Pi^n doesn't automatically attach the Hook definition, scripts or logs.
 
 **Try it:** Select a project, then click the **Ambient Hook** radio icon or type `/ambient hook` or `/ambienthook` to open the same dialog. Describe **what to watch, what to do when it changes, and when to involve you**. Leave **Follow description** selected or choose **Script only** to keep all work local.
+
+<p align="center">
+  <img src="assets/readme-ambient-hook.png" width="650" alt="Ambient Hook with Follow description selected. A local oasdiff check logs compatible OpenAPI changes without calling a model. Only breaking changes start a Compile to update the frontend and SDK in parallel and run contract tests.">
+</p>
 
 If you choose **Continue this Direct** or **Continue this Compile**, clicking **Create Hook** opens a separate Direct to write the Hook. The original conversation receives only the task when needed. To change a rule later, find the authoring conversation under **Hook** in the sidebar and tell Pi what to change.
 
@@ -111,7 +115,7 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 ### Inspect Every Step—or Read Just the Signal
 
 <p align="center">
-  <img src="assets/readme-direct.png" width="100%" alt="Pi^n Direct mode in detailed view solving an OAuth token refresh race: Chain of Thought, read on src/auth/session.ts, web_search for RFC 9700, edit on src/auth/session.ts, and a passing vitest command">
+  <img src="assets/readme-direct.png" width="100%" alt="Direct view of an OAuth refresh fix. The collapsed Bash card shows the Vitest command, and the reply confirms all 18 tests passed.">
   <br><sub><strong>Detailed view:</strong> Inspect reasoning and tool calls in the transcript. Expand a Bash card to see its exit code when available.</sub>
 </p>
 
@@ -140,11 +144,11 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 
 ## Bundled Plugins
 
-Manage extensions in **Settings → Global Pi extensions**. Four plugins start enabled. `pi-n-fast` is optional and starts off.
+Open **Settings → Extensions** to manage the bundled plugins. Four are enabled by default.
 
 <p align="center">
-  <img src="assets/readme-plugins.png" width="100%" alt="Pi^n Settings showing Global Pi extensions with four default plugins enabled (pi-trim locked, pi-continuity, pi-simple-timeout, and pi-better-web-search) and an opt-in external extension discovered from ~/.pi/agent under Available extensions">
-  <br><sub>Four plugins are active out of the box. External extensions discovered in <code>~/.pi/agent</code> appear as safe opt-in items under <strong>Available extensions</strong>.</sub>
+  <img src="assets/readme-plugins.png" width="100%" alt="Global Pi extensions lists pi-trim, pi-continuity, pi-simple-timeout and pi-better-web-search as enabled, with pi-n-fast under Available extensions.">
+  <br><sub>To enable <code>pi-n-fast</code>, click <strong>Add</strong> under <strong>Available extensions</strong>. Use <strong>Configure</strong> to choose between per-session and global settings.</sub>
 </p>
 
 | Plugin | Default | Gap in bare Pi | How Pi<sup>n</sup> solves it |

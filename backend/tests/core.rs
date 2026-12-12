@@ -147,10 +147,7 @@ fn workspace_selection_survives_restart_and_missing_load_preserves_state() {
     rt.create(graph(), config()).unwrap();
     let second = rt.state.run_id.clone();
     let before = serde_json::to_value(&rt.state).unwrap();
-    assert!(rt
-        .load_run("missing")
-        .unwrap_err()
-        .contains("does not exist"));
+    assert_eq!(rt.load_run("missing").unwrap_err(), "Run not found");
     assert_eq!(serde_json::to_value(&rt.state).unwrap(), before);
     rt.load_run(&first).unwrap();
     drop(rt);
@@ -163,7 +160,7 @@ fn workspace_selection_survives_restart_and_missing_load_preserves_state() {
     assert_eq!(rt.store.runs().unwrap().len(), 2);
     rt.load_run(&second).unwrap();
     rt.delete_run(&second).unwrap();
-    assert!(rt.load_run(&second).unwrap_err().contains("does not exist"));
+    assert_eq!(rt.load_run(&second).unwrap_err(), "Run not found");
     drop(rt);
     let rt = Runtime::open(temp.path()).unwrap();
     assert!(rt.state.run_id.is_empty());

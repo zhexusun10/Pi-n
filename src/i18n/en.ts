@@ -7,7 +7,7 @@ export const en: Record<string, string> = {
   "按描述决定": "Follow description",
   "请在首页或主对话中创建 Ambient Hook。": "Create an Ambient Hook from home or a main conversation.",
   "目标对话": "Target conversation",
-  "例如：这个项目里的对话执行失败时，帮我查看日志，找出原因并给出修复建议。": "For example, when a turn fails in this project, read the log, identify the cause and suggest a fix.",
+  "例如：有人邀请我审查 PR 时，帮我总结改动，指出潜在风险和需要补的测试，然后直接用 GitHub CLI 在该 PR 下回复。": "For example, when someone asks me to review a PR, summarize the changes, flag risks, and suggest tests to add. Then use GitHub CLI to post the review directly on the PR.",
   "新建 Direct": "New Direct",
   "新建 Compile": "New Compile",
   "续接当前 Direct": "Continue this Direct",

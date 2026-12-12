@@ -132,7 +132,7 @@ function AmbientHookDialog({ repository, runId, direct, initialDescription, onSe
           <fieldset className="ambient-hook-fields" disabled={busy}>
             <label htmlFor={`${titleId}-description`}>{t("你的想法")}</label>
             <textarea id={`${titleId}-description`} rows={5}
-              placeholder={t("例如：这个项目里的对话执行失败时，帮我查看日志，找出原因并给出修复建议。")}
+              placeholder={t("例如：有人邀请我审查 PR 时，帮我总结改动，指出潜在风险和需要补的测试，然后直接用 GitHub CLI 在该 PR 下回复。")}
               value={description} onChange={event => setDescription(event.target.value)} />
             <fieldset>
               <legend>{t("目标对话")}</legend>
