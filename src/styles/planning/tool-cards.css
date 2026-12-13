@@ -8,7 +8,7 @@
   max-width: calc(100% - 4px);
   box-sizing: border-box;
   border-radius: var(--radius-compact);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
   box-shadow: var(--card-shadow);
   overflow: hidden;
@@ -152,7 +152,7 @@ button.transcript-error-toggle {
 }
 
 .transcript-error-details {
-  border-top: 1px solid rgba(239, 68, 68, 0.16);
+  border-top: var(--border-width) solid rgba(239, 68, 68, 0.16);
   padding: 0 12px 9px;
 }
 
@@ -168,7 +168,7 @@ button.transcript-error-toggle {
 }
 
 .transcript-error-detail + .transcript-error-detail {
-  border-top: 1px solid var(--border-default);
+  border-top: var(--border-width) solid var(--border-default);
 }
 
 .tool-header-left {
@@ -387,7 +387,7 @@ button.transcript-error-toggle {
 }
 
 .tool-call-body {
-  border-top: 1px solid var(--border-default);
+  border-top: var(--border-width) solid var(--border-default);
   padding: 9px 12px 10px;
   display: flex;
   flex-direction: column;
@@ -421,7 +421,7 @@ button.transcript-error-toggle {
      ToolCallCard contains horizontal overflow only when it actually exists. */
   overscroll-behavior-y: auto;
   overscroll-behavior-x: contain;
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  border: var(--border-width) solid rgba(255, 255, 255, 0.05);
   margin: 0;
   white-space: pre-wrap;
   word-break: break-all;
@@ -459,11 +459,11 @@ button.transcript-error-toggle {
 }
 
 .markdown-content .markdown-blocks-host + .markdown-blocks-host {
-  margin-top: 10px;
+  margin-top: var(--markdown-block-gap, 10px);
 }
 
 .markdown-content p {
-  margin: 0 0 10px;
+  margin: 0 0 var(--markdown-block-gap, 10px);
 }
 
 .markdown-content p:last-child {
@@ -477,7 +477,7 @@ button.transcript-error-toggle {
 
 .markdown-content hr {
   border: none;
-  border-top: 1px solid var(--border-default);
+  border-top: var(--border-width) solid var(--border-default);
   margin: 16px 0;
 }
 

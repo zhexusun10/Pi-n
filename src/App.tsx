@@ -10,7 +10,7 @@ import { runHasActiveExecutions } from "./lib/runPhase";
 import { runtimeService } from "./services/runtime";
 import { ComposerModels } from "./services/composerCommands";
 import { landingDraftKey } from "./services/landingDraft";
-import { applyAccentColor, useAccentColor, useLandingBackground } from "./services/displayPreferences";
+import { applyAccentColor, useAccentColor, useCustomAccentHex, useCustomAccentSecondaryHex, useCustomLandingBackground, useLandingBackground } from "./services/displayPreferences";
 import { DesktopTitlebar, useDesktopTitlebar } from "./components/layout/DesktopTitlebar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { LandingView } from "./components/views/LandingView";
@@ -51,10 +51,13 @@ function handleLayoutEnterKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
 
 export default function App() {
   const landingBackground = useLandingBackground();
+  const customLandingBackground = useCustomLandingBackground();
   const accentColor = useAccentColor();
+  const customAccentHex = useCustomAccentHex();
+  const customAccentSecondaryHex = useCustomAccentSecondaryHex();
   useEffect(() => {
-    applyAccentColor(accentColor);
-  }, [accentColor]);
+    applyAccentColor(accentColor, customAccentHex, customAccentSecondaryHex);
+  }, [accentColor, customAccentHex, customAccentSecondaryHex]);
   useEffect(() => {
     if (typeof document === "undefined") return;
     const syncVisibility = () => {
@@ -141,8 +144,8 @@ export default function App() {
   const rename = useStableCallback(conversation.renameComposerConversation);
   const composerModels = useMemo(() => ({
     config, snapshot: { planType: state.planType, nodes: state.nodes }, envOverrides, ready: isBootstrapReady,
-    save, rename, supportsAmbientHooks, authorHook,
-  }), [config, state.planType, state.nodes, envOverrides, isBootstrapReady, save, rename, supportsAmbientHooks, authorHook]);
+    save, rename, supportsAmbientHooks, authorHook, hookIndex: index, openHookRun: conversation.handleLoadRun,
+  }), [config, state.planType, state.nodes, envOverrides, isBootstrapReady, save, rename, supportsAmbientHooks, authorHook, index, conversation.handleLoadRun]);
 
   return (
     <ComposerModels.Provider value={composerModels}>
@@ -173,8 +176,9 @@ export default function App() {
         position={-1}
         active={showLandingView && !modal && !confirmModal}
         background={landingBackground}
+        customBackground={customLandingBackground}
       >
-        <div className={`app-shell ${showLandingView ? "landing-active" : ""} ${landingBackground === "dots" ? "dots-active" : ""}${isMacosDesktop ? " is-tauri-macos" : ""}${isWindowsDesktop ? " is-tauri-windows" : ""}`}>
+        <div className={`app-shell ${showLandingView ? "landing-active" : ""}${isMacosDesktop ? " is-tauri-macos" : ""}${isWindowsDesktop ? " is-tauri-windows" : ""}`}>
           <SidebarContainer
             workspace={workspaceStore}
             index={index}
@@ -273,7 +277,7 @@ export default function App() {
               )}
               {workspaceTerminals.dockFailed && modal !== "settings" && (
                 <div className="workbench-module-status is-error" role="alert">
-                  <span>{t("无法加载终端界面。")}</span>
+                  <span className="sr-only">{t("无法加载终端界面。")}</span>
                   <button type="button" className="desktop-backend-retry" onClick={() => workspaceTerminals.createTerminal()}>
                     {t("重试")}
                   </button>
@@ -354,7 +358,6 @@ export default function App() {
               {showLandingView || !Workbench ? (
                 <LandingView
                   key="landing-view"
-                  background={landingBackground}
                   goal={session.landingGoal}
                   setGoal={session.handleLandingGoalChange}
                   onPlanGoal={plan}

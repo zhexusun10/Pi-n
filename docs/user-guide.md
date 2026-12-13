@@ -37,7 +37,9 @@ If Pi^n also has its own `models.json`, local Pi definitions win on conflicts an
 
 ## Customize the home screen
 
-In **Settings → UI settings**, choose the **Tri-color grid** (the default), the static **Dot pattern** or **Animated paths**, then save. Under **Accent color**, choose **Blue** (the default) or **Black**. In the same card you can also configure **Auto-expand chain of thought while running**, **Show execution graph overview** (off by default), **Completion notifications** (system alerts when a background task finishes, with a desktop OS permission button when needed), and **Notification sound**. These preferences are stored in the current browser and do not change a conversation or backend settings.
+In **Settings → Appearance**, choose **Tri-color grid** (the default), **Animated paths** or **+** to upload a custom background. You can import an image or use self-contained HTML, CSS, SVG or GLSL. Only the browser version runs background scripts, including JavaScript Canvas. Use code you trust.
+
+Under **Accent color**, choose **Blue** (the default), **Black** or **Custom**. Enter a hex color and either use the suggested card tint or choose a second color, then save. In the same card you can also configure **Auto-expand chain of thought while running**, **Show execution graph overview** (off by default), **Completion notifications** (system alerts when a background task finishes, with a desktop OS permission button when needed), and **Notification sound**. These preferences are stored in the current browser and do not change a conversation or backend settings.
 
 ## Choose node workspace isolation
 
@@ -191,25 +193,29 @@ In Compile mode, Continue resumes paused or queued work first; after it settles,
 
 ## Ambient Hooks
 
-Select a project and click **Ambient Hook** in the home or main conversation toolbar. In **Your idea**, describe what to watch, what to do and when to involve a conversation. You don't need to know the configuration format. For example:
+Select a project and click **Ambient Hook** in the home or main conversation toolbar. Describe what to watch, what to do and when to involve a conversation. You don't need to know the configuration format. For example:
 
 > When the sandbox service goes down, run the project's recovery tool once. If it succeeds, stay quiet. If it fails, bring just the service name and error code back here.
 
-Choose where the task should go, then click **Create Hook**:
+Under **When triggered**, choose where the task should go, then click **Create Hook**:
 
 | Choice | What happens |
 | --- | --- |
-| **Follow description** | Pi uses your description to decide whether and where to send a task. |
+| **Follow description** | Describe when to send a task, which conversation should receive it and any model preferences. |
 | **Continue this Direct** or **Continue this Compile** | A **separate Direct** writes the Hook. The selected conversation keeps its context and receives the task only when needed. Use this for the recovery example. |
+| **Choose a conversation** | Search for another unarchived conversation in this project by title or ID. |
 | **New Direct** or **New Compile** | Each wake starts a new conversation in that mode. |
 | **Script only** | A local program handles events without waking an agent. Creating the Hook still uses a Direct. |
-| **Custom** | Provide a same-project conversation ID or describe routing and model choices. |
 
 Except for explicit continuation, an existing Direct writes the Hook itself. Home and Compile always start a new Direct to write it. Keep the Pi^n backend running for listeners and event delivery. To change a rule, return to the authoring conversation under **Ambient** in the sidebar.
 
-The **Ambient Hook artifacts** card at the bottom of the authoring conversation lists `hook.json` and the files created under `scripts/`. Copy the directory or an individual file’s full path. The list updates automatically while Pi works and once more when the turn ends. A file appearing here does not by itself confirm activation.
+Each Hook has a card at the bottom of its authoring conversation. **Enabled** means the configuration is active, not that a task has run. Expand the file count to copy the directory, `hook.json` or a script’s full path.
 
-Both `/ambient hook` and `/ambienthook` open this same dialog. Text after the command pre-fills **Your idea**, including multiple lines. For example: `/ambient hook When a project turn fails, append its conversation ID to a local file. Do not wake an agent.` Nothing is registered until you confirm. The editor and chat show the request rather than the internal authoring instructions; raw session and trace exports still contain the original instructions.
+- **Recent activity** shows up to six recorded events, including local work, skipped events and delivery failures. Earlier records may not have timestamps. **Sent to conversation** confirms delivery, not task completion. For a conversation in this project, follow the link to check the result.
+- **Edit rule** sends your instructions to the original writer for that specific Hook. It does not create a new Hook or replace a draft in the main composer.
+- **Pause** stops listeners and blocks new events without cancelling work already started. The pause survives restarts. **Resume** checks the current configuration before starting the listeners again.
+
+To skip the dialog, type `/ambienthook` or `/ambient hook` followed by your request in the composer. For example: `/ambienthook When a project turn fails, append its conversation ID to a local file. Do not wake an agent.` Completing the command leaves the cursor in the composer. Send a nonempty request, including multiple lines if needed, to create the Hook using **Follow description**. Pi removes the leading command before sending the request to the writer. The editor and chat show the request rather than the internal authoring instructions; raw session and trace exports still contain the original instructions.
 
 ### Check a new Hook
 

@@ -291,17 +291,19 @@ fn database(root: &Path) -> Result<Connection, String> {
 }
 
 fn initialize_database(root: &Path) -> Result<Connection, String> {
-    let db = open_database(
+    let mut db = open_database(
         root,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
-    let version: i64 = db
+    // Concurrent draft creation and receiver startup can both attempt the upgrade.
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let version: i64 = tx
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if version != 0 {
-        return Ok(db);
-    }
-    db.execute_batch("BEGIN IMMEDIATE;
+    if version == 0 {
+        tx.execute_batch("
     CREATE TABLE IF NOT EXISTS hooks (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, repository TEXT NOT NULL,
       token TEXT NOT NULL, editor TEXT NOT NULL, definition TEXT
@@ -317,8 +319,21 @@ fn initialize_database(root: &Path) -> Result<Connection, String> {
     CREATE TABLE IF NOT EXISTS hook_runs (
       project TEXT NOT NULL, run_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(project,run_id)
     );
-    PRAGMA user_version=1;
-    COMMIT;").map_err(|e| e.to_string())?;
+    ").map_err(|e| e.to_string())?;
+    }
+    if version < 2 {
+        tx.execute_batch(
+            "
+            CREATE TABLE hook_state (id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0,
+                name TEXT, status TEXT, error TEXT);
+            ALTER TABLE deliveries ADD COLUMN received_at INTEGER;
+            CREATE INDEX deliveries_recent ON deliveries(hook, received_at);
+            PRAGMA user_version=2;
+        ",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(db)
 }
 
@@ -993,22 +1008,25 @@ fn previous_receipt(
         )
         .optional()
         .map_err(internal)?;
-    // A previous sidecar may have handed off the event before it stopped.
-    // Preserve an uncertain receipt instead of executing the event a second time.
     if let Some((original, run, status, error)) = receipt {
         if original != encoded {
             return Err((409, "Event id reused with different content".into()));
         }
-        let status = if status == api_transport::instance() {
-            "accepted"
-        } else if Uuid::parse_str(&status).is_ok() {
-            "unknown"
-        } else {
-            &status
-        };
+        let status = receipt_status(&status);
         return Ok(Some(json!({"status":status,"runId":run,"error":error})));
     }
     Ok(None)
+}
+
+// A previous sidecar may have handed off the event before it stopped.
+fn receipt_status(status: &str) -> &str {
+    if status == api_transport::instance() {
+        "accepted"
+    } else if Uuid::parse_str(status).is_ok() {
+        "unknown"
+    } else {
+        status
+    }
 }
 
 fn receive(
@@ -1050,8 +1068,12 @@ fn receive(
     // read above. A script-only receipt uses '' for the legacy NOT NULL run_id.
     let inserted = tx
         .execute(
-            "INSERT INTO deliveries(hook,event,body,run_id,status) VALUES (?1,?2,?3,?4,?5)
-         ON CONFLICT(hook,event) DO NOTHING",
+            // Check pause at the claim boundary, including workers that read an
+            // active definition before the file watcher stopped the listeners.
+            "INSERT INTO deliveries(hook,event,body,run_id,status,received_at)
+             SELECT ?1,?2,?3,?4,?5,unixepoch() WHERE NOT EXISTS
+                (SELECT 1 FROM hook_state WHERE id=?1 AND paused=1)
+             ON CONFLICT(hook,event) DO NOTHING",
             params![
                 id,
                 event.id,
@@ -1063,7 +1085,7 @@ fn receive(
         .map_err(internal)?;
     if inserted == 0 {
         let receipt = previous_receipt(&tx, &id, &event.id, &encoded)?
-            .ok_or_else(|| internal("Missing concurrent Hook receipt"))?;
+            .ok_or_else(|| (409, "Hook is paused".into()))?;
         return Ok((200, receipt));
     }
     // A busy result rolls the uncommitted claim back, so it remains retryable.
@@ -1074,6 +1096,7 @@ fn receive(
             .map_err(internal)?;
     }
     tx.commit().map_err(internal)?;
+    sse::notify_hook_activity(&id);
     let result = json!({"status":"accepted", "runId":run});
     let service = service.clone();
     let directory = directory.to_owned();
@@ -1174,6 +1197,7 @@ fn receive(
             ) {
                 eprintln!("Cannot finalize Hook receipt: {e}");
             }
+            sse::notify_hook_activity(&hook);
         });
     if let Err(e) = spawned {
         database(&root)
@@ -1183,6 +1207,7 @@ fn receive(
                 params![id, event_id],
             )
             .map_err(internal)?;
+        sse::notify_hook_activity(&id);
         return Err(internal(e));
     }
     Ok((202, result))

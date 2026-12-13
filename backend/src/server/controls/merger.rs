@@ -11,6 +11,40 @@ struct MergerTarget {
 }
 
 impl MergerTarget {
+    fn repair_revision(state: &Snapshot, previous: &Execution) -> ApiResult<usize> {
+        let Some(name) = previous.node.strip_prefix("merge:") else {
+            return Ok(previous.revision);
+        };
+        let target = state
+            .nodes
+            .get(name)
+            .ok_or_else(|| ApiError::conflict("Target node no longer exists in this graph"))?;
+        // A retry can fail again at the same revision without invoking another
+        // Merger. Check dispatch order for both the node and the physical slot.
+        let owns_conflict = state.events.iter().rev().find_map(|event| match &event.kind {
+            EventKind::MergerStarted { execution } if execution.id == previous.id => Some(true),
+            EventKind::Started { execution, .. }
+                if execution.node == name
+                    || crate::path_identity::same_path(
+                        std::path::Path::new(&execution.worktree),
+                        std::path::Path::new(&previous.worktree),
+                    ) =>
+            {
+                Some(false)
+            }
+            _ => None,
+        });
+        if !matches!(target.status.as_str(), "failed" | "blocked")
+            || target.revision != previous.revision.max(1)
+            || owns_conflict != Some(true)
+        {
+            return Err(ApiError::conflict(
+                "Target node no longer needs merge repair from this attempt",
+            ));
+        }
+        Ok(target.revision)
+    }
+
     fn select(service: &Arc<Service>, request: &ControlRequest) -> ApiResult<Self> {
         let ControlRequest {
             node,
@@ -59,16 +93,7 @@ impl MergerTarget {
                 "A newer merger attempt already exists for this node",
             ));
         }
-        if let Some(target_name) = previous.node.strip_prefix("merge:") {
-            let Some(target) = runtime.state.nodes.get(target_name) else {
-                return Err(ApiError::conflict(
-                    "Target node no longer exists in this graph",
-                ));
-            };
-            if !matches!(target.status.as_str(), "failed" | "blocked") {
-                return Err(ApiError::conflict("Target node no longer needs merge repair; its merge is already resolved or running"));
-            }
-        }
+        Self::repair_revision(&runtime.state, &previous)?;
         // The publication writer/materializer owns the source directory
         // while its phase is active; never start a second writer there.
         if previous.node == "merger"
@@ -242,19 +267,8 @@ impl MergerTarget {
                 "This workspace is currently in use; wait for it to finish",
             ));
         }
-        // Pin the target generation, not the original Merger's revision:
-        // a successful repair must not revive a subsequently revised node.
-        if let Some(target_name) = previous.node.strip_prefix("merge:") {
-            let Some(target) = runtime.state.nodes.get(target_name) else {
-                return Err(ApiError::conflict(
-                    "Target node no longer exists in this graph",
-                ));
-            };
-            if !matches!(target.status.as_str(), "failed" | "blocked") {
-                return Err(ApiError::conflict("Target node no longer needs merge repair; its merge is already resolved or running"));
-            }
-            execution.revision = target.revision;
-        }
+        // The node or its directory may have been retried since selection.
+        execution.revision = Self::repair_revision(&runtime.state, previous)?;
         Ok(reserve_merger_continuation(&mut runtime, execution)?)
     }
 }

@@ -541,8 +541,12 @@ test("working indicator and footer controls follow the message stream bottom ins
             await route.fulfill({ status: 409, json: { error: 'Local changes would be overwritten by merge' } });
             return;
           }
-          if (body.operation === 'fetch') await fetchReply.promise;
-          branchStatus = { ...branchStatus, behind: body.operation === 'fetch' ? 1 : 0 };
+          if (branchOperations.length === 1) {
+            branchStatus = { ...branchStatus, ahead: 1 };
+          } else {
+            if (body.operation === 'fetch') await fetchReply.promise;
+            branchStatus = { ...branchStatus, ahead: 0, behind: body.operation === 'fetch' ? 1 : 0 };
+          }
           result = branchStatus;
           break;
         case "repository_status": result = { repository, valid: true, error: null, ...(body.includeBranch && { branchStatus }) }; break;
@@ -568,8 +572,9 @@ test("working indicator and footer controls follow the message stream bottom ins
     assert.equal(await page.locator('.workspace-branch-trigger').count(), 0);
     const card = page.locator('.project-workspace-item.active');
     const chip = card.locator('.proj-branch');
-    await chip.waitFor();
-    assert.equal((await chip.textContent()).trim(), 'main');
+    // Startup checks the restored workspace's upstream before any menu action.
+    await chip.getByText('↑1', { exact: true }).waitFor();
+    assert.deepEqual(branchOperations, ['fetch']);
     assert.equal(await chip.getAttribute('title'), null);
     const menu = page.getByRole('menu', { name: 'FixedFooter' });
     const pull = menu.getByRole('menuitem', { name: 'Pull', exact: true });
@@ -579,7 +584,7 @@ test("working indicator and footer controls follow the message stream bottom ins
     await menu.getByRole('status').waitFor();
     assert.equal(await pull.count(), 0);
     // Opening the menu must never touch the remote on its own.
-    assert.deepEqual(branchOperations, []);
+    assert.deepEqual(branchOperations, ['fetch']);
     assert.equal(await menu.getByRole('menuitem', { name: '检查远程更新', exact: true }).count(), 0);
     branchStatus = { ...branchStatus, commit: '5678abcd' };
     await refresh.click();
@@ -589,7 +594,7 @@ test("working indicator and footer controls follow the message stream bottom ins
     assert.equal(await pull.count(), 0, 'local status is visible while the remote fetch is still pending');
     fetchReply.resolve();
     await pull.waitFor();
-    assert.deepEqual(branchOperations, ['fetch']);
+    assert.deepEqual(branchOperations, ['fetch', 'fetch']);
     assert.match(await chip.textContent(), /main\s*1↓/);
     assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 54);
     await page.keyboard.press('Escape');
@@ -601,8 +606,19 @@ test("working indicator and footer controls follow the message stream bottom ins
     assert.match(await menu.getByRole('alert').textContent(), /Local changes/);
     await pull.click();
     await menu.waitFor({ state: 'detached' });
-    assert.deepEqual(branchOperations, ['fetch', 'pull', 'pull']);
+    assert.deepEqual(branchOperations, ['fetch', 'fetch', 'pull', 'pull']);
     assert.equal((await chip.textContent()).trim(), 'main');
+    // Restoring a hidden app performs one refresh even when focus also fires.
+    await page.evaluate(() => {
+      for (const hidden of [true, false]) {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+      delete document.hidden;
+      window.dispatchEvent(new Event('focus'));
+    });
+    await chip.getByText('1↓', { exact: true }).waitFor();
+    assert.deepEqual(branchOperations, ['fetch', 'fetch', 'pull', 'pull', 'fetch']);
     // Without live status (e.g. a plain folder) the card shows no chip.
     branchStatus = null;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));

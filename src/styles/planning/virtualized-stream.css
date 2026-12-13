@@ -54,7 +54,7 @@
    section. The rule marks where the planned work ended and the review's durable
    output begins, so the reply does not read as part of the preceding turn. */
 .transcript-divider {
-  height: 1px;
+  height: var(--border-width);
   margin: 16px 0 8px;
   border-radius: 1px;
   background: var(--border-default);
@@ -173,7 +173,7 @@
   background: var(--bg-canvas);
   padding: 4px 10px;
   border-radius: 12px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   max-width: 100%;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -202,12 +202,7 @@
   text-align: left;
   color: var(--text-primary);
   font-size: 15px;
-  line-height: 28px;
-}
-
-.transcript-message-bubble .markdown-content {
-  font-size: 15px;
-  line-height: 28px;
+  line-height: 24px;
 }
 
 .transcript-row.text-row.user {
@@ -220,13 +215,13 @@
    Planner reply. The tighter 8px above still applies to non-Planner rows.
    Execution transcripts use the same rhythm for steers rendered inline; they
    are not inside .planner-transcript, so they need the equivalent scope. The
-   list gap is 10px, so 30px + 10px keeps the same 40px above and 20px below a
-   follow-up turn as the conversation column (28px + 12px gap). */
+   list gap is 10px instead of the conversation column's 12px. Both layouts
+   leave 40px above and 26px below a follow-up turn. */
 .virtualized-transcript-container.transcript-compact .chat-message-row.user.planner-user-turn,
 .planning-activity .chat-message-row.user,
 .planner-transcript .chat-message-row.user.planner-user-turn {
   margin-top: 30px;
-  margin-bottom: 10px;
+  margin-bottom: 16px;
 }
 
 /* Follow-up turns rendered outside the Planner transcript (serial/node views
@@ -238,7 +233,7 @@
 .chat-messages-stream>.chat-message-row.user.planner-follow-up,
 .serial-turns-container>.chat-message-row.user.planner-follow-up {
   margin-top: 28px;
-  margin-bottom: 8px;
+  margin-bottom: 14px;
 }
 
 /* Result cards stay at the very end of the conversation. During a new Planner
@@ -270,12 +265,6 @@
   flex-direction: column;
   gap: 12px;
 }
-
-.transcript-message-bubble .markdown-content code:not(pre code) {
-  font-size: 13px;
-}
-
-
 
 .scroll-to-bottom-btn {
   position: absolute;

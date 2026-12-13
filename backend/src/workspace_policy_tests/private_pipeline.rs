@@ -68,6 +68,53 @@ fn ancestor_followup_does_not_publish_stale_grandchild() {
 }
 
 #[test]
+fn retried_ancestor_followup_rechecks_private_descendants_after_restart() {
+    let (_temp, source, mut runtime) = adaptive(
+        false,
+        graph(&["a", "b", "c", "d", "child"], &[("a", "child")]),
+        true,
+        8,
+    );
+    let mut roots = runtime.jobs().unwrap();
+    for job in &mut roots {
+        prepare_private(&mut runtime, job);
+    }
+    finish_file(&mut runtime, &roots[0]);
+    let child = prepare_only(&mut runtime, "child");
+    finish_file(&mut runtime, &child);
+
+    runtime.intervene("a", "change the input").unwrap();
+    let followup = prepare_only(&mut runtime, "a");
+    runtime
+        .finish(&followup.execution, Err("provider failed".into()))
+        .unwrap();
+    for job in &roots[1..] {
+        finish_file(&mut runtime, job);
+    }
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.phase, "needs_attention");
+    let root = runtime.root.clone();
+    drop(runtime);
+    let mut runtime = Runtime::open(&root).unwrap();
+    runtime.resume_node("a").unwrap();
+    let retry = prepare_only(&mut runtime, "a");
+    assert_eq!(runtime.state.nodes["child"].status, "completed");
+    finish_file(&mut runtime, &retry);
+
+    assert_eq!(runtime.state.nodes["child"].status, "dirty");
+    let updated = prepare_only(&mut runtime, "child");
+    let path = Path::new(&updated.execution.worktree);
+    fs::copy(path.join("a.txt"), path.join("observed.txt")).unwrap();
+    finish_file(&mut runtime, &updated);
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    assert_eq!(
+        fs::read_to_string(source.join("observed.txt")).unwrap(),
+        fs::read_to_string(source.join("a.txt")).unwrap()
+    );
+}
+
+#[test]
 fn obsolete_worker_cannot_restore_a_result_or_send_feedback() {
     for success in [true, false] {
         let mut plan = graph(&["a", "review"], &[("a", "review")]);

@@ -251,19 +251,11 @@ test("workspace isolation, accessible home and delayed planning ownership", { ti
       assert.equal(metrics.shellScrollLeft, 0);
       assert.equal(metrics.documentHeight, metrics.viewport);
       assert.ok(metrics.promptTop >= 0 && metrics.promptBottom <= height, "composer remains visible");
-      // The dot layer is the only element allowed to paint outside the landing
-      // box. With that decoration removed, the home layout itself must still be
-      // exactly viewport-bound on short screens.
       const layout = await page.evaluate(() => {
-        const dots = document.querySelector(".landing-title-dot-pattern");
         const home = document.querySelector(".landing-screen");
-        const previous = dots ? dots.style.display : "";
-        if (dots) dots.style.display = "none";
-        const result = { client: home.clientHeight, scroll: home.scrollHeight };
-        if (dots) dots.style.display = previous;
-        return result;
+        return { client: home.clientHeight, scroll: home.scrollHeight };
       });
-      assert.equal(layout.client, layout.scroll, "non-decorative home content stays viewport-bound");
+      assert.equal(layout.client, layout.scroll, "home content stays viewport-bound");
       await page.mouse.move(1200, 100);
       await page.mouse.wheel(0, 600);
       assert.equal(await page.evaluate(() => document.querySelector(".landing-screen").scrollTop), 0);

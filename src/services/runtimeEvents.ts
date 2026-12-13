@@ -37,6 +37,7 @@ let boundDocument: Pick<Document, "hidden" | "addEventListener" | "removeEventLi
 
 const planningListeners = new Set<(event: { runId: string; planningId: string }) => void>();
 const hookRunListeners = new Set<() => void>();
+const hookActivityListeners = new Set<(id: string) => void>();
 const snapshotListeners = new Set<(event: SnapshotChangedEvent) => void>();
 const outputListeners = new Map<string, Set<(event: OutputAvailableEvent) => void>>();
 const settledOutputListeners = new Set<(event: OutputAvailableEvent) => void>();
@@ -78,7 +79,7 @@ function detachVisibilityListener(): void {
 }
 
 function hasSubscribers(): boolean {
-  return hookRunListeners.size > 0 || snapshotListeners.size > 0 || outputListeners.size > 0 || planningListeners.size > 0 || settledOutputListeners.size > 0;
+  return hookActivityListeners.size > 0 || hookRunListeners.size > 0 || snapshotListeners.size > 0 || outputListeners.size > 0 || planningListeners.size > 0 || settledOutputListeners.size > 0;
 }
 
 function notifyStatus(status: RuntimeEventsStatus): void {
@@ -154,6 +155,13 @@ function openEventSource(url: string): void {
       }
     };
     es.addEventListener("hook_runs_changed", () => dispatch(notifyHookRunChanges));
+    es.addEventListener("hook_activity", (event: MessageEvent) => {
+      if (!hookActivityListeners.size) return;
+      try {
+        const id = JSON.parse(event.data)?.hookId;
+        if (typeof id === "string") dispatch(() => { for (const listener of hookActivityListeners) listener(id); });
+      } catch {}
+    });
     es.addEventListener("snapshot_changed", (event: MessageEvent) => {
       try {
         const data = JSON.parse(String(event.data)) as SnapshotChangedEvent;
@@ -274,6 +282,15 @@ export function subscribeRuntimeEventsStatus(listener: (status: RuntimeEventsSta
 
 export function notifyHookRunChanges() {
   for (const listener of hookRunListeners) listener();
+}
+
+export function subscribeHookActivity(listener: (id: string) => void): () => void {
+  hookActivityListeners.add(listener);
+  ensureConnection();
+  return () => {
+    hookActivityListeners.delete(listener);
+    if (!hasSubscribers()) closeConnection();
+  };
 }
 
 export function subscribeHookRunChanges(listener: () => void): () => void {

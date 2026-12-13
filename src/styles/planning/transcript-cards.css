@@ -29,8 +29,6 @@
 .conversation-pane.full-width {
   width: 100% !important;
   max-width: 100% !important;
-  /* Keep the scroller's inset stable when switching between pane layouts. */
-  border-right-color: transparent;
   background: var(--bg-surface);
   border-radius: var(--radius-surface);
 }
@@ -39,13 +37,13 @@
   width: 100%;
   overscroll-behavior-y: contain;
   overflow-anchor: none;
-  padding: 24px 18px calc(var(--composer-height, 100px) + 16px);
+  padding: 18px 18px calc(var(--composer-height, 100px) + 16px);
 }
 
 .conversation-pane .chat-messages-stream,
 .conversation-pane .initial-query-scroll>div:not(.chat-messages-stream),
 .conversation-pane .plan-summary-card {
-  max-width: 860px;
+  max-width: var(--conversation-content-max-width, 800px);
   margin-left: auto;
   margin-right: auto;
   width: 100%;
@@ -182,7 +180,7 @@
   max-width: calc(100% - 4px);
   box-sizing: border-box;
   border-radius: var(--radius-compact);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
   box-shadow: var(--card-shadow);
   overflow: hidden;
@@ -355,7 +353,7 @@
   border-radius: 5px;
   background: var(--inline-code-bg);
   color: var(--text-primary);
-  border: 1px solid transparent;
+  border: var(--border-width) solid transparent;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
@@ -365,7 +363,7 @@
   padding: 8px 10px;
   border-radius: var(--radius-compact);
   background: #f8fafc;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   overflow-x: auto;
   overflow-y: hidden;
 }
@@ -465,7 +463,7 @@
   max-width: calc(100% - 4px);
   box-sizing: border-box;
   border-radius: var(--radius-compact);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
   box-shadow: var(--card-shadow);
   overflow: hidden;
@@ -605,10 +603,7 @@
   color: var(--text-primary);
 }
 
-.compacted-summary-content .compacted-markdown h1,
-.compacted-summary-content .compacted-markdown h2,
-.compacted-summary-content .compacted-markdown h3,
-.compacted-summary-content .compacted-markdown h4 {
+.compacted-summary-content .compacted-markdown :is(h1, h2, h3, h4, h5, h6) {
   font-size: 13px;
   font-weight: 600;
   line-height: 20px;
@@ -646,7 +641,7 @@
   flex-direction: column;
   gap: 5px;
   padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
 }
 
 .compacted-files-group {
@@ -706,7 +701,7 @@
 }
 
 .transcript-notice-card.tone-warning {
-  border: 1px solid rgba(245, 158, 11, 0.34);
+  border: var(--border-width) solid rgba(245, 158, 11, 0.34);
   background: rgba(255, 251, 235, 0.72);
 }
 
@@ -715,7 +710,7 @@
 }
 
 .transcript-notice-card.tone-neutral {
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
 }
 
@@ -839,11 +834,11 @@
 }
 
 .transcript-notice-card.tone-warning .transcript-notice-body {
-  border-top: 1px solid rgba(245, 158, 11, 0.18);
+  border-top: var(--border-width) solid rgba(245, 158, 11, 0.18);
 }
 
 .transcript-notice-card.tone-neutral .transcript-notice-body {
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
 }
 
 .transcript-notice-meta {

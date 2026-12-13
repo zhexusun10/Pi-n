@@ -22,6 +22,11 @@ import {
   Power,
   ArrowUpCircle,
   HardDrive,
+  Plus,
+  Upload,
+  Pencil,
+  Image as ImageIcon,
+  Code2,
 } from "lucide-react";
 import { Config, MAX_MAX_FEEDBACK, MAX_MAX_PARALLEL, MIN_MAX_FEEDBACK, MIN_MAX_PARALLEL, normalizeMaxFeedback, normalizeMaxParallel } from "../../types";
 import { normalizeModelThinkingLevels } from "../../modelConfig";
@@ -35,9 +40,24 @@ import { UpdateSettings } from "../UpdateSettings";
 import { normalizeWorkspacePath } from "../../services/workspaceConversations";
 import {
   autoExpandCotEnabled, setAutoExpandCot, useCompileModeHidden, executionOverviewPreference, setExecutionOverview,
-  currentComposerButtons, setComposerButtons, currentLandingBackground, setLandingBackground, currentAccentColor, setAccentColor,
+  currentComposerButtons, setComposerButtons, currentLandingBackground, setLandingBackground,
+  currentCustomLandingBackground, setCustomLandingBackground,
+  type CustomCodeLanguage, type CustomLandingBackground,
+  currentAccentColor, setAccentColor,
+  currentCustomAccentHex, setCustomAccentHex,
+  currentCustomAccentSecondaryHex, setCustomAccentSecondaryHex,
+  DEFAULT_CUSTOM_ACCENT_HEX, deriveSecondaryAccentHex, hexToRgbTriplet, normalizeHexColor,
   completionNotificationsEnabled, setCompletionNotifications, completionNotificationSoundEnabled, setCompletionNotificationSound,
 } from "../../services/displayPreferences";
+import {
+  backgroundSandbox,
+  buildCustomCodeBackgroundDocument,
+  CustomBackgroundError,
+  detectCustomCodeLanguage,
+  MAX_CUSTOM_CODE_BYTES,
+  parseCustomBackgroundFile,
+} from "../../services/customBackground";
+import { GlslShaderCanvas } from "../ui/GlslShaderCanvas";
 import {
   getNotificationPermissionStatus,
   openDesktopNotificationSettings,
@@ -46,7 +66,6 @@ import {
 } from "../../services/completionNotifications";
 import { isTauriDesktop } from "../../services/apiBase";
 import { copyTextToClipboard } from "../../services/externalLink";
-import { DotPattern } from "../ui/dot-pattern";
 import { ConfirmModal } from "./ConfirmModal";
 import { dialogVeilMotion, largeDialogMotion } from "./dialogMotion";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
@@ -104,7 +123,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const [executionOverview, setExecutionOverviewDraft] = useState(executionOverviewPreference);
   const [composerButtons, setComposerButtonsDraft] = useState(currentComposerButtons);
   const [landingBackground, setLandingBackgroundDraft] = useState(() => currentLandingBackground());
+  const [customBackground, setCustomBackgroundDraft] = useState<CustomLandingBackground | null>(() => currentCustomLandingBackground());
+  const [customBackgroundError, setCustomBackgroundError] = useState("");
+  const [customGlslError, setCustomGlslError] = useState<string | null>(null);
+  const [customBackgroundDragOver, setCustomBackgroundDragOver] = useState(false);
+  const [customBgEditorOpen, setCustomBgEditorOpen] = useState(false);
+  const [customBgTab, setCustomBgTab] = useState<"image" | "code">("image");
+  const [customCodeText, setCustomCodeText] = useState(() => {
+    const saved = currentCustomLandingBackground();
+    return saved?.kind === "code" ? saved.code : "";
+  });
+  const [customCodeMode, setCustomCodeMode] = useState<"auto" | CustomCodeLanguage>(() => {
+    const saved = currentCustomLandingBackground();
+    if (saved?.kind !== "code") return "auto";
+    return saved.language === detectCustomCodeLanguage(saved.code) ? "auto" : saved.language;
+  });
+  const [customCodeName, setCustomCodeName] = useState(() => {
+    const saved = currentCustomLandingBackground();
+    return saved?.kind === "code" ? saved.name : "";
+  });
+  const customImageInputRef = useRef<HTMLInputElement>(null);
+  const customCodeInputRef = useRef<HTMLInputElement>(null);
+  const customBackgroundPreviewDoc = React.useMemo(
+    () => (customBackground?.kind === "code" && customBackground.language !== "glsl"
+      ? buildCustomCodeBackgroundDocument(customBackground)
+      : null),
+    [customBackground],
+  );
   const [accentColor, setAccentColorDraft] = useState(() => currentAccentColor());
+  const [customAccentHexInput, setCustomAccentHexInput] = useState(() => currentCustomAccentHex());
+  const [customAccentSecondaryManual, setCustomAccentSecondaryManual] = useState(() => currentCustomAccentSecondaryHex() !== null);
+  const [customAccentSecondaryHexInput, setCustomAccentSecondaryHexInput] = useState(
+    () => currentCustomAccentSecondaryHex() ?? deriveSecondaryAccentHex(currentCustomAccentHex()),
+  );
+  const [customAccentHexError, setCustomAccentHexError] = useState("");
+  const previewCustomAccentHex = normalizeHexColor(customAccentHexInput) ?? currentCustomAccentHex();
+  const previewCustomAccentRgb = hexToRgbTriplet(previewCustomAccentHex);
+  const previewCustomAccentSecondaryHex = customAccentSecondaryManual
+    ? (normalizeHexColor(customAccentSecondaryHexInput) ?? deriveSecondaryAccentHex(previewCustomAccentHex))
+    : deriveSecondaryAccentHex(previewCustomAccentHex);
   const [completionNotifications, setCompletionNotificationsDraft] = useState(() => completionNotificationsEnabled());
   const [completionNotificationSound, setCompletionNotificationSoundDraft] = useState(() => completionNotificationSoundEnabled());
   const [desktopNotificationPermission, setDesktopNotificationPermission] = useState<NotificationPermissionState | null>(
@@ -139,9 +196,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   }, [config]);
   const save = async () => {
     if (savingRef.current) return;
+    const normalizedCustomAccentHex = normalizeHexColor(customAccentHexInput);
+    const normalizedCustomSecondaryHex = customAccentSecondaryManual
+      ? normalizeHexColor(customAccentSecondaryHexInput)
+      : null;
+    if (accentColor === "custom" && !normalizedCustomAccentHex) {
+      setCustomAccentHexError(t("请输入有效的 3 位或 6 位 Hex 颜色，例如 #10B981。"));
+      return;
+    }
+    if (accentColor === "custom" && customAccentSecondaryManual && !normalizedCustomSecondaryHex) {
+      setCustomAccentHexError(t("请输入有效的 3 位或 6 位次重点色 Hex 颜色，例如 #ECF9F5。"));
+      return;
+    }
     savingRef.current = true;
     setSaving(true);
     setSaveError("");
+    setCustomAccentHexError("");
     const maxParallel = normalizeMaxParallel(maxParallelInput);
     const maxFeedback = normalizeMaxFeedback(maxFeedbackInput);
     setMaxParallelInput(String(maxParallel));
@@ -158,7 +228,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setAutoExpandCot(autoExpandCot);
       setExecutionOverview(executionOverview);
       setComposerButtons(composerButtons);
-      setLandingBackground(landingBackground);
+      setCustomLandingBackground(customBackground);
+      setLandingBackground(landingBackground === "custom" && !customBackground ? "grid" : landingBackground);
+      if (normalizedCustomAccentHex) setCustomAccentHex(normalizedCustomAccentHex);
+      setCustomAccentSecondaryHex(customAccentSecondaryManual ? normalizedCustomSecondaryHex : null);
       setAccentColor(accentColor);
       setCompletionNotifications(completionNotifications);
       setCompletionNotificationSound(completionNotificationSound);
@@ -389,8 +462,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setHideCompileDraft(undefined);
       setExecutionOverviewDraft(executionOverviewPreference());
       setComposerButtonsDraft(currentComposerButtons());
+      const savedCustomBg = currentCustomLandingBackground();
       setLandingBackgroundDraft(currentLandingBackground());
+      setCustomBackgroundDraft(savedCustomBg);
+      setCustomBackgroundError("");
+      setCustomGlslError(null);
+      setCustomBackgroundDragOver(false);
+      setCustomBgEditorOpen(false);
+      setCustomBgTab(savedCustomBg?.kind === "code" ? "code" : "image");
+      setCustomCodeText(savedCustomBg?.kind === "code" ? savedCustomBg.code : "");
+      setCustomCodeMode(
+        savedCustomBg?.kind === "code"
+          ? (savedCustomBg.language === detectCustomCodeLanguage(savedCustomBg.code) ? "auto" : savedCustomBg.language)
+          : "auto",
+      );
+      setCustomCodeName(savedCustomBg?.kind === "code" ? savedCustomBg.name : "");
+      const savedPrimaryHex = currentCustomAccentHex();
+      const savedSecondaryHex = currentCustomAccentSecondaryHex();
       setAccentColorDraft(currentAccentColor());
+      setCustomAccentHexInput(savedPrimaryHex);
+      setCustomAccentSecondaryManual(savedSecondaryHex !== null);
+      setCustomAccentSecondaryHexInput(savedSecondaryHex ?? deriveSecondaryAccentHex(savedPrimaryHex));
+      setCustomAccentHexError("");
       setCompletionNotificationsDraft(completionNotificationsEnabled());
       setCompletionNotificationSoundDraft(completionNotificationSoundEnabled());
       setSaveError("");
@@ -402,6 +495,143 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setActiveSection(focusUpdate ? "update-settings-title" : "provider-settings-title");
     }
   }, [isPresent, config, focusUpdate, releaseProgrammaticScroll]);
+
+  const defaultCodeDisplayName = (language: CustomCodeLanguage) => {
+    if (language === "glsl") return "shader.glsl";
+    if (language === "js") return "canvas.js";
+    if (language === "svg") return "pattern.svg";
+    if (language === "css") return "style.css";
+    return "background.html";
+  };
+  const isDefaultCodeDisplayName = (name: string) =>
+    name === "shader.glsl" || name === "canvas.js" || name === "pattern.svg" || name === "style.css" || name === "background.html";
+
+  const selectCustomBackground = (next: CustomLandingBackground) => {
+    if (next.kind === "code" && isTauriDesktop() && next.language === "js") {
+      setCustomBackgroundError(t("桌面端不执行背景脚本。请使用图片、静态 HTML、CSS、SVG 或 GLSL。"));
+      return;
+    }
+    setCustomBackgroundDraft(next);
+    setLandingBackgroundDraft("custom");
+  };
+
+  const applyCustomCodeDraft = (
+    nextText: string,
+    nextMode: "auto" | CustomCodeLanguage,
+    explicitName?: string,
+  ) => {
+    setCustomCodeText(nextText);
+    setCustomCodeMode(nextMode);
+    setCustomBackgroundError("");
+    setCustomGlslError(null);
+    if (explicitName !== undefined) setCustomCodeName(explicitName);
+
+    if (nextText.trim().length === 0) {
+      if (customBackground?.kind === "code") {
+        setCustomBackgroundDraft(null);
+        setLandingBackgroundDraft((current) => (current === "custom" ? "grid" : current));
+      }
+      return;
+    }
+
+    if (new Blob([nextText]).size > MAX_CUSTOM_CODE_BYTES) {
+      setCustomBackgroundError(t("背景文件过大，请压缩后重试。"));
+      return;
+    }
+    const language = nextMode === "auto" ? detectCustomCodeLanguage(nextText) : nextMode;
+    const candidateName = (explicitName !== undefined ? explicitName : customCodeName).trim();
+    const resolvedName = !candidateName || (explicitName === undefined && isDefaultCodeDisplayName(candidateName))
+      ? defaultCodeDisplayName(language)
+      : candidateName;
+    if (explicitName === undefined) setCustomCodeName(resolvedName);
+    selectCustomBackground({ kind: "code", name: resolvedName, language, code: nextText });
+  };
+
+  const handleCustomBackgroundFile = async (file: File, options?: { preferSvgAsCode?: boolean; closeOnImage?: boolean }) => {
+    setCustomBackgroundError("");
+    setCustomGlslError(null);
+    try {
+      const parsed = await parseCustomBackgroundFile(file, { preferSvgAsCode: options?.preferSvgAsCode });
+      selectCustomBackground(parsed);
+      if (parsed.kind === "code") {
+        setCustomBgTab("code");
+        setCustomCodeText(parsed.code);
+        setCustomCodeMode(parsed.language);
+        setCustomCodeName(parsed.name);
+      } else {
+        setCustomBgTab("image");
+        if (options?.closeOnImage) setCustomBgEditorOpen(false);
+      }
+    } catch (error) {
+      if (error instanceof CustomBackgroundError) {
+        if (error.code === "unsupported") {
+          setCustomBackgroundError(t("仅支持上传图片（PNG / JPG / WebP / GIF / AVIF / SVG）或代码文件（HTML / CSS / SVG / JS / GLSL）。"));
+        } else if (error.code === "empty") {
+          setCustomBackgroundError(t("上传的代码文件为空。"));
+        } else if (error.code === "too-large") {
+          setCustomBackgroundError(t("背景文件过大，请压缩后重试。"));
+        } else {
+          setCustomBackgroundError(t("无法读取该背景文件，请重试。"));
+        }
+      } else {
+        setCustomBackgroundError(t("无法读取该背景文件，请重试。"));
+      }
+    }
+  };
+
+  const handleCustomImageInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) void handleCustomBackgroundFile(file, { closeOnImage: true });
+  };
+
+  const handleCustomCodeInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) void handleCustomBackgroundFile(file, { preferSvgAsCode: true });
+  };
+
+  const handleRemoveCustomBackground = () => {
+    setCustomBackgroundDraft(null);
+    setCustomBackgroundError("");
+    setCustomGlslError(null);
+    setCustomCodeText("");
+    setCustomCodeMode("auto");
+    setCustomCodeName("");
+    setCustomBgEditorOpen(false);
+    setLandingBackgroundDraft((current) => (current === "custom" ? "grid" : current));
+  };
+
+  const openCustomBackgroundEditor = (initialTab?: "image" | "code") => {
+    if (initialTab) {
+      setCustomBgTab(initialTab);
+    } else if (customBackground) {
+      setCustomBgTab(customBackground.kind);
+    }
+    setCustomBackgroundError("");
+    setCustomBgEditorOpen((open) => (initialTab ? true : !open));
+  };
+
+  const handleCustomBackgroundDragOver = (event: React.DragEvent) => {
+    if (saving) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    if (!customBackgroundDragOver) setCustomBackgroundDragOver(true);
+  };
+
+  const handleCustomBackgroundDragLeave = (event: React.DragEvent) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setCustomBackgroundDragOver(false);
+    }
+  };
+
+  const handleCustomBackgroundDrop = (event: React.DragEvent) => {
+    event.preventDefault();
+    setCustomBackgroundDragOver(false);
+    if (saving) return;
+    const file = event.dataTransfer.files?.[0];
+    if (file) void handleCustomBackgroundFile(file, { closeOnImage: true });
+  };
 
   if (!isOpen) return null;
 
@@ -791,7 +1021,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   </span>
                   <span className="settings-background-option-label">
                     <input type="radio" name="accent-color" value="blue" checked={accentColor === "blue"}
-                      onChange={() => setAccentColorDraft("blue")} />
+                      onChange={() => {
+                        setAccentColorDraft("blue");
+                        setCustomAccentHexError("");
+                      }} />
                     <span><strong>{t("蓝色")}</strong><small>{t("淡蓝色卡片搭配蓝色输入框与呼吸灯")}</small></span>
                   </span>
                 </label>
@@ -814,11 +1047,188 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   </span>
                   <span className="settings-background-option-label">
                     <input type="radio" name="accent-color" value="black" checked={accentColor === "black"}
-                      onChange={() => setAccentColorDraft("black")} />
+                      onChange={() => {
+                        setAccentColorDraft("black");
+                        setCustomAccentHexError("");
+                      }} />
                     <span><strong>{t("黑色")}</strong><small>{t("灰色卡片搭配黑色输入框与呼吸灯")}</small></span>
                   </span>
                 </label>
+                <div className={`settings-accent-option settings-accent-option-custom ${accentColor === "custom" ? "is-selected" : ""}`}>
+                  <label className="settings-background-option-hit">
+                    <span
+                      className="settings-background-preview settings-accent-preview is-custom"
+                      aria-hidden="true"
+                      style={{
+                        "--preview-accent": previewCustomAccentHex,
+                        "--preview-accent-glow": `rgb(${previewCustomAccentRgb} / 0.4)`,
+                        "--preview-card-bg": previewCustomAccentSecondaryHex,
+                        "--preview-card-border": `color-mix(in srgb, ${previewCustomAccentSecondaryHex} 88%, ${previewCustomAccentHex})`,
+                      } as React.CSSProperties}
+                    >
+                      <span className="settings-accent-preview-sidebar">
+                        <span className="settings-accent-preview-card">
+                          <span className="settings-accent-preview-dot" />
+                          <span className="settings-accent-preview-line" />
+                        </span>
+                        <span className="settings-accent-preview-line is-muted" />
+                      </span>
+                      <span className="settings-accent-preview-main">
+                        <span className="settings-accent-preview-bubble" />
+                        <span className="settings-accent-preview-composer">
+                          <span className="settings-accent-preview-pill" />
+                          <span className="settings-accent-preview-send" />
+                        </span>
+                      </span>
+                    </span>
+                    <span className="settings-background-option-label settings-accent-custom-label">
+                      <input
+                        type="radio"
+                        name="accent-color"
+                        value="custom"
+                        checked={accentColor === "custom"}
+                        onChange={() => {
+                          setAccentColorDraft("custom");
+                          setCustomAccentHexError("");
+                        }}
+                      />
+                      <span><strong>{t("自定义")}</strong></span>
+                    </span>
+                  </label>
+                  <div className="settings-accent-hex-stack">
+                    <div className="settings-accent-hex-row">
+                      <span className="settings-accent-hex-tag">{t("主色")}</span>
+                      <input
+                        type="color"
+                        className="settings-accent-color-picker"
+                        disabled={saving}
+                        value={previewCustomAccentHex}
+                        aria-label={t("选择自定义主重点色")}
+                        onChange={(event) => {
+                          const next = event.target.value.toUpperCase();
+                          setCustomAccentHexInput(next);
+                          if (!customAccentSecondaryManual) {
+                            setCustomAccentSecondaryHexInput(deriveSecondaryAccentHex(next));
+                          }
+                          setCustomAccentHexError("");
+                          setAccentColorDraft("custom");
+                        }}
+                      />
+                      <input
+                        type="text"
+                        className={`settings-accent-hex-input${customAccentHexError && !normalizeHexColor(customAccentHexInput) ? " is-invalid" : ""}`}
+                        disabled={saving}
+                        value={customAccentHexInput}
+                        placeholder={DEFAULT_CUSTOM_ACCENT_HEX}
+                        maxLength={7}
+                        spellCheck={false}
+                        autoComplete="off"
+                        aria-label={t("自定义重点色十六进制值")}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          setCustomAccentHexInput(raw);
+                          setAccentColorDraft("custom");
+                          const parsed = normalizeHexColor(raw);
+                          if (parsed) {
+                            if (!customAccentSecondaryManual) {
+                              setCustomAccentSecondaryHexInput(deriveSecondaryAccentHex(parsed));
+                            }
+                            setCustomAccentHexError("");
+                          }
+                        }}
+                        onBlur={() => {
+                          const normalized = normalizeHexColor(customAccentHexInput);
+                          if (normalized) {
+                            setCustomAccentHexInput(normalized);
+                            if (!customAccentSecondaryManual) {
+                              setCustomAccentSecondaryHexInput(deriveSecondaryAccentHex(normalized));
+                            }
+                            setCustomAccentHexError("");
+                          } else if (accentColor === "custom") {
+                            setCustomAccentHexError(t("请输入有效的 3 位或 6 位 Hex 颜色，例如 #10B981。"));
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="settings-accent-hex-row">
+                      <span className="settings-accent-hex-tag">{t("次色")}</span>
+                      <input
+                        type="color"
+                        className="settings-accent-color-picker"
+                        disabled={saving}
+                        value={previewCustomAccentSecondaryHex}
+                        aria-label={t("选择自定义次重点色")}
+                        onChange={(event) => {
+                          const next = event.target.value.toUpperCase();
+                          setCustomAccentSecondaryManual(true);
+                          setCustomAccentSecondaryHexInput(next);
+                          setCustomAccentHexError("");
+                          setAccentColorDraft("custom");
+                        }}
+                      />
+                      <input
+                        type="text"
+                        className={`settings-accent-hex-input${customAccentHexError && customAccentSecondaryManual && !normalizeHexColor(customAccentSecondaryHexInput) ? " is-invalid" : ""}`}
+                        disabled={saving}
+                        value={customAccentSecondaryHexInput}
+                        placeholder={deriveSecondaryAccentHex(previewCustomAccentHex)}
+                        maxLength={7}
+                        spellCheck={false}
+                        autoComplete="off"
+                        aria-label={t("自定义次重点色十六进制值")}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          setCustomAccentSecondaryHexInput(raw);
+                          setAccentColorDraft("custom");
+                          if (raw.trim() === "") {
+                            setCustomAccentSecondaryManual(false);
+                            setCustomAccentHexError("");
+                          } else {
+                            setCustomAccentSecondaryManual(true);
+                            if (normalizeHexColor(raw)) {
+                              setCustomAccentHexError("");
+                            }
+                          }
+                        }}
+                        onBlur={() => {
+                          if (customAccentSecondaryHexInput.trim() === "") {
+                            setCustomAccentSecondaryManual(false);
+                            setCustomAccentSecondaryHexInput(deriveSecondaryAccentHex(previewCustomAccentHex));
+                            setCustomAccentHexError("");
+                            return;
+                          }
+                          const normalized = normalizeHexColor(customAccentSecondaryHexInput);
+                          if (normalized) {
+                            setCustomAccentSecondaryHexInput(normalized);
+                            setCustomAccentHexError("");
+                          } else if (accentColor === "custom") {
+                            setCustomAccentHexError(t("请输入有效的 3 位或 6 位次重点色 Hex 颜色，例如 #ECF9F5。"));
+                          }
+                        }}
+                      />
+                      {customAccentSecondaryManual && (
+                        <button
+                          type="button"
+                          className="settings-accent-hex-reset"
+                          disabled={saving}
+                          aria-label={t("恢复自动次重点色")}
+                          title={t("恢复自动次重点色")}
+                          onClick={() => {
+                            setCustomAccentSecondaryManual(false);
+                            setCustomAccentSecondaryHexInput(deriveSecondaryAccentHex(previewCustomAccentHex));
+                            setCustomAccentHexError("");
+                          }}
+                        >
+                          <RotateCcw size={11} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </fieldset>
+              {customAccentHexError && (
+                <p role="alert" className="settings-language-error">{customAccentHexError}</p>
+              )}
               <h5 className="settings-ui-group-title">{t("首页背景")}</h5>
               <p className="section-desc">{t("自定义首页视觉风格。")}</p>
               <fieldset className="settings-background-options" disabled={saving}>
@@ -829,16 +1239,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                     <input type="radio" name="landing-background" value="grid" checked={landingBackground === "grid"}
                       onChange={() => setLandingBackgroundDraft("grid")} />
                     <span><strong>{t("三色格子")}</strong><small>{t("图标三色细线格子背景")}</small></span>
-                  </span>
-                </label>
-                <label className={`settings-background-option ${landingBackground === "dots" ? "is-selected" : ""}`}>
-                  <span className="settings-background-preview" aria-hidden="true">
-                    <DotPattern width={18} height={18} cr={1} className="[mask-image:radial-gradient(130px_circle_at_center,white,transparent)]" />
-                  </span>
-                  <span className="settings-background-option-label">
-                    <input type="radio" name="landing-background" value="dots" checked={landingBackground === "dots"}
-                      onChange={() => setLandingBackgroundDraft("dots")} />
-                    <span><strong>{t("点阵")}</strong><small>{t("简约静态渐隐点阵")}</small></span>
                   </span>
                 </label>
                 <label className={`settings-background-option ${landingBackground === "paths" ? "is-selected" : ""}`}>
@@ -856,7 +1256,221 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                     <span><strong>{t("动态线条")}</strong><small>{t("流畅动态线条背景")}</small></span>
                   </span>
                 </label>
+                {customBackground ? (
+                  <div
+                    className={`settings-background-option settings-background-option-custom ${landingBackground === "custom" ? "is-selected" : ""}${customBackgroundDragOver ? " is-drag-over" : ""}`}
+                    onDragOver={handleCustomBackgroundDragOver}
+                    onDragLeave={handleCustomBackgroundDragLeave}
+                    onDrop={handleCustomBackgroundDrop}
+                  >
+                    <label className="settings-background-option-hit">
+                      <span className="settings-background-preview settings-background-preview-custom" aria-hidden="true">
+                        {customBackground.kind === "image" ? (
+                          <img
+                            className="settings-background-preview-image"
+                            src={customBackground.dataUrl}
+                            alt=""
+                            draggable={false}
+                          />
+                        ) : customBackground.language === "glsl" ? (
+                          <GlslShaderCanvas
+                            className="settings-background-preview-canvas"
+                            code={customBackground.code}
+                            active={isOpen}
+                            onError={setCustomGlslError}
+                          />
+                        ) : (
+                          <iframe
+                            className="settings-background-preview-iframe"
+                            title=""
+                            sandbox={backgroundSandbox(customBackground.language, isTauriDesktop())}
+                            srcDoc={customBackgroundPreviewDoc ?? ""}
+                            tabIndex={-1}
+                          />
+                        )}
+                      </span>
+                      <span className="settings-background-option-label">
+                        <input
+                          type="radio"
+                          name="landing-background"
+                          value="custom"
+                          checked={landingBackground === "custom"}
+                          onChange={() => setLandingBackgroundDraft("custom")}
+                        />
+                        <span className="settings-background-option-text">
+                          <strong>{t("自定义")}</strong>
+                          <small title={customBackground.name}>{customBackground.name}</small>
+                        </span>
+                      </span>
+                    </label>
+                    <div className="settings-background-custom-actions">
+                      <button
+                        type="button"
+                        className="settings-background-custom-action"
+                        disabled={saving}
+                        aria-label={t("编辑自定义背景")}
+                        title={t("编辑自定义背景")}
+                        onClick={() => openCustomBackgroundEditor(customBackground.kind)}
+                      >
+                        <Pencil size={12} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="settings-background-custom-action"
+                        disabled={saving}
+                        aria-label={t("移除自定义背景")}
+                        title={t("移除自定义背景")}
+                        onClick={handleRemoveCustomBackground}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className={`settings-background-option settings-background-add${customBgEditorOpen ? " is-open" : ""}${customBackgroundDragOver ? " is-drag-over" : ""}`}
+                    disabled={saving}
+                    aria-label={t("上传自定义背景")}
+                    aria-expanded={customBgEditorOpen}
+                    onClick={() => openCustomBackgroundEditor()}
+                    onDragOver={handleCustomBackgroundDragOver}
+                    onDragLeave={handleCustomBackgroundDragLeave}
+                    onDrop={handleCustomBackgroundDrop}
+                  >
+                    <span className="settings-background-add-icon" aria-hidden="true">
+                      <Plus size={17} strokeWidth={1.6} />
+                    </span>
+                    <span className="settings-background-add-copy">
+                      <strong>{t("自定义")}</strong>
+                      <small>{t("图片或代码背景")}</small>
+                    </span>
+                  </button>
+                )}
               </fieldset>
+              <input
+                ref={customImageInputRef}
+                type="file"
+                className="sr-only"
+                accept="image/*,.svg"
+                aria-label={t("上传图片背景")}
+                onChange={handleCustomImageInputChange}
+              />
+              <input
+                ref={customCodeInputRef}
+                type="file"
+                className="sr-only"
+                accept=".html,.htm,.css,.svg,.js,.mjs,.glsl,.frag,.fs"
+                aria-label={t("导入代码背景文件")}
+                onChange={handleCustomCodeInputChange}
+              />
+              {customBgEditorOpen && (
+                <div className="settings-custom-bg-panel" role="region" aria-label={t("自定义背景编辑器")}>
+                  <div className="settings-custom-bg-panel-header">
+                    <div className="settings-custom-bg-tabs" role="tablist" aria-label={t("背景来源")}>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={customBgTab === "image"}
+                        className={`settings-custom-bg-tab${customBgTab === "image" ? " is-active" : ""}`}
+                        disabled={saving}
+                        onClick={() => setCustomBgTab("image")}
+                      >
+                        <ImageIcon size={13} aria-hidden="true" />
+                        <span>{t("图片")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={customBgTab === "code"}
+                        className={`settings-custom-bg-tab${customBgTab === "code" ? " is-active" : ""}`}
+                        disabled={saving}
+                        onClick={() => setCustomBgTab("code")}
+                      >
+                        <Code2 size={13} aria-hidden="true" />
+                        <span>{t("代码")}</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="settings-custom-bg-close"
+                      aria-label={t("收起自定义背景编辑器")}
+                      onClick={() => setCustomBgEditorOpen(false)}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                  {customBgTab === "image" ? (
+                    <button
+                      type="button"
+                      className={`settings-custom-bg-dropzone${customBackgroundDragOver ? " is-drag-over" : ""}`}
+                      disabled={saving}
+                      onClick={() => customImageInputRef.current?.click()}
+                      onDragOver={handleCustomBackgroundDragOver}
+                      onDragLeave={handleCustomBackgroundDragLeave}
+                      onDrop={handleCustomBackgroundDrop}
+                    >
+                      <Upload size={15} aria-hidden="true" />
+                      <span>
+                        <strong>{t("选择或拖拽图片文件")}</strong>
+                        <small>PNG · JPG · WebP · GIF · AVIF · SVG</small>
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="settings-custom-bg-code">
+                      <div className="settings-custom-bg-code-toolbar">
+                        <select
+                          aria-label={t("代码格式")}
+                          className="settings-custom-bg-lang-select"
+                          disabled={saving}
+                          value={customCodeMode}
+                          onChange={(event) => {
+                            const nextMode = event.target.value as "auto" | CustomCodeLanguage;
+                            applyCustomCodeDraft(customCodeText, nextMode);
+                          }}
+                        >
+                          <option value="auto">{t("自动识别")}</option>
+                          <option value="html">HTML</option>
+                          <option value="css">CSS</option>
+                          <option value="svg">SVG</option>
+                          <option value="js" disabled={isTauriDesktop()}>JS (Canvas)</option>
+                          <option value="glsl">GLSL (Shader)</option>
+                        </select>
+                        {customCodeMode === "auto" && customCodeText.trim().length > 0 && (
+                          <span className="settings-custom-bg-detected">
+                            {t("已识别：{0}", detectCustomCodeLanguage(customCodeText).toUpperCase())}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="settings-custom-bg-import-btn"
+                          disabled={saving}
+                          onClick={() => customCodeInputRef.current?.click()}
+                        >
+                          <Upload size={12} aria-hidden="true" />
+                          <span>{t("导入文件")}</span>
+                        </button>
+                      </div>
+                      {isTauriDesktop() && !customBackgroundError && (
+                        <small>{t("桌面端不执行背景脚本。请使用图片、静态 HTML、CSS、SVG 或 GLSL。")}</small>
+                      )}
+                      <textarea
+                        className="settings-custom-bg-textarea"
+                        rows={6}
+                        disabled={saving}
+                        spellCheck={false}
+                        value={customCodeText}
+                        aria-label={t("自定义背景代码")}
+                        placeholder={t("直接粘贴 HTML / CSS / SVG / JS / GLSL 着色器代码，或点击右上角导入文件…")}
+                        onChange={(event) => applyCustomCodeDraft(event.target.value, customCodeMode)}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+              {(customBackgroundError || customGlslError) && (
+                <p role="alert" className="settings-language-error">{customBackgroundError || customGlslError}</p>
+              )}
             </section>
 
             <section className="settings-card autostart-settings" aria-labelledby="autostart-settings-title">

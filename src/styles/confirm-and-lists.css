@@ -18,7 +18,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   background: var(--bg-canvas);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: 12px;
   box-shadow: var(--shadow-modal);
   padding: 24px 26px 22px;
@@ -48,7 +48,7 @@
 .confirm-icon-wrap.danger {
   background: var(--status-danger-subtle);
   color: var(--status-danger);
-  border: 1px solid var(--status-danger-border);
+  border: var(--border-width) solid var(--status-danger-border);
 }
 
 .confirm-texts {
@@ -105,7 +105,7 @@
 
 .confirm-actions .cancel-btn {
   background: var(--bg-surface);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   color: var(--text-primary);
 }
 
@@ -121,7 +121,7 @@
 .confirm-actions .primary-btn {
   background: var(--brand-default);
   color: var(--text-inverse);
-  border: 1px solid transparent;
+  border: var(--border-width) solid transparent;
 }
 
 .confirm-actions .primary-btn:hover {
@@ -131,14 +131,14 @@
 .confirm-actions .danger-btn {
   background: var(--status-danger);
   color: #FFFFFF;
-  border: 1px solid transparent;
+  border: var(--border-width) solid transparent;
 }
 
 .export-dialog { width: 408px; }
 .export-options { display: grid; grid-auto-rows: 1fr; gap: 8px; border: 0; margin: 0; padding: 0; min-width: 0; }
 .export-option {
   position: relative; display: flex; align-items: center; gap: 12px; cursor: pointer;
-  padding: 13px 14px; border: 1px solid var(--border-default); border-radius: var(--radius-compact); color: var(--text-secondary);
+  padding: 13px 14px; border: var(--border-width) solid var(--border-default); border-radius: var(--radius-compact); color: var(--text-secondary);
 }
 .export-option:hover { background: var(--bg-surface-hover); }
 .export-option:has(input:checked) { border-color: var(--brand-border); background: var(--brand-subtle); color: var(--brand-default); }
@@ -168,7 +168,7 @@
 .danger-btn {
   background: var(--status-danger);
   color: #FFFFFF;
-  border: 1px solid transparent;
+  border: var(--border-width) solid transparent;
   border-radius: var(--radius-compact);
   padding: 6px 14px;
   font-size: 12px;
@@ -218,7 +218,7 @@
   justify-content: center;
   flex-shrink: 0;
   background: transparent;
-  border: 1px solid transparent;
+  border: var(--border-width) solid transparent;
   color: var(--text-secondary);
   cursor: pointer;
   padding: 0;
@@ -363,7 +363,7 @@
   height: 44px;
   min-height: 44px;
   border-radius: var(--sidebar-card-radius);
-  border: 1px solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-subtle);
   background: var(--bg-surface-hover);
   box-sizing: border-box;
   display: flex;
@@ -454,7 +454,7 @@
   padding: 8px 10px;
   margin-bottom: 4px;
   border-radius: var(--sidebar-card-radius);
-  border: 1px solid transparent;
+  border: var(--border-width) solid transparent;
   background: transparent;
   color: var(--text-primary);
   cursor: pointer;
@@ -509,24 +509,14 @@
 }
 
 .run-title-text {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  -webkit-box-orient: vertical;
-  width: 100%;
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: normal;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
   transition: opacity 0.2s ease, color 0.15s ease;
-}
-
-.run-title-url-prefix {
-  white-space: nowrap;
 }
 
 .run-title-text.is-resolving {
@@ -601,7 +591,7 @@
    shifting card geometry. */
 .sidebar:not(.is-collapsed) .projects-list.is-dragging,
 .sidebar:not(.is-collapsed) .runs-list.is-dragging {
-  --drag-shadow-bleed: 12px;
+  --drag-shadow-bleed: min(12px, var(--sidebar-padding-x));
   margin-top: calc(-1 * var(--drag-shadow-bleed));
   margin-left: calc(-1 * var(--drag-shadow-bleed));
   margin-right: calc(-1 * (var(--sidebar-scrollbar-offset, 10px) + var(--drag-shadow-bleed)));
@@ -643,7 +633,7 @@
   cursor: grabbing;
   background: var(--bg-canvas, #FFFFFF);
   border-color: var(--border-hover, #CBD5E1);
-  box-shadow: 0 0 12px rgba(15, 23, 42, 0.10), 0 0 3px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 0 var(--drag-shadow-bleed) rgba(15, 23, 42, 0.10), 0 0 3px rgba(15, 23, 42, 0.05);
   transition: box-shadow 0.15s ease, border-color 0.15s ease;
 }
 
@@ -696,7 +686,7 @@
 }
 
 .sidebar-bottom {
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
   margin-top: auto;
   padding-top: 10px;
   flex-shrink: 0;
@@ -712,7 +702,7 @@
   width: 100%;
   padding: 8px 10px;
   border-radius: var(--radius-compact);
-  border: 1px solid transparent;
+  border: var(--border-width) solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-size: 13px;

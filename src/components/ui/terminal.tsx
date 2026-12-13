@@ -45,14 +45,14 @@ export const Terminal = ({
       ref={cardRef}
       data-testid={dataTestId}
       className={cn(
-        "border-border bg-background z-0 h-full max-h-100 w-full max-w-lg rounded-xl border",
+        "border-border bg-background z-0 h-full max-h-100 w-full max-w-lg rounded-xl border-[length:var(--border-width)]",
         className,
       )}
     >
       {topSlot}
       <div
         className={cn(
-          "border-border flex flex-col gap-y-2 border-b p-4",
+          "border-border flex flex-col gap-y-2 border-b-[length:var(--border-width)] p-4",
           headerClassName,
         )}
       >

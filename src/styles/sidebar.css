@@ -1,15 +1,15 @@
 /* 侧边栏 (悬浮圆角卡片模式) */
 .sidebar {
-  /* Grow from 330px at 1440px to 350px at 1920px and 500px at 3840px. */
+  /* Grow from 280px at 1080px through 310px at 1440px to 350px at 1920px. */
   --sidebar-width: calc(
-    clamp(280px, 310px + (100vw - 1440px) * 41 / 240, 310px)
-    + clamp(0px, 8vw - 84px, 20px)
-    + clamp(0px, (100vw - 1440px) * 20 / 480, 20px)
+    280px
+    + clamp(0px, (100vw - 1080px) * 70 / 840, 70px)
     + clamp(0px, (100vw - 1920px) * 150 / 1920, 150px)
   );
+  --sidebar-padding-x: 10px;
   --sidebar-heading-inset: 4px;
   --sidebar-card-radius: var(--radius-compact);
-  --sidebar-content-width: calc(var(--sidebar-width) - 30px);
+  --sidebar-content-width: calc(var(--sidebar-width) - 2 * (var(--sidebar-padding-x) + 1px));
   --sidebar-scrollbar-offset: var(--scrollbar-size, 10px);
   --sidebar-anim-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --sidebar-width-duration: 0.32s;
@@ -20,10 +20,10 @@
   margin: var(--shell-gap) 0 var(--shell-gap) var(--shell-gap);
   box-sizing: border-box;
   border-radius: var(--radius-surface);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-surface);
   box-shadow: var(--shell-card-shadow);
-  padding: 24px 14px 16px;
+  padding: 28px var(--sidebar-padding-x) 10px;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -42,7 +42,8 @@
   animation: sidebarEnter 0.36s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   transition:
     width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    max-width var(--sidebar-width-duration) var(--sidebar-anim-ease);
+    max-width var(--sidebar-width-duration) var(--sidebar-anim-ease),
+    padding-inline var(--sidebar-width-duration) var(--sidebar-anim-ease);
 }
 
 /* Drop the card's top gap beneath the borderless macOS overlay titlebar
@@ -78,18 +79,6 @@
   margin-right: calc(-1 * var(--sidebar-scrollbar-offset, 10px));
   padding-right: 0;
   box-sizing: border-box;
-}
-
-@media (hover: hover) {
-  /* Only change the thumb paint so hovering never shifts a card. */
-  .sidebar :is(.projects-list, .runs-list):not(:hover):not(:has(:focus-visible)) {
-    --scrollbar-thumb: transparent;
-  }
-  @supports not selector(::-webkit-scrollbar) {
-    .sidebar :is(.projects-list, .runs-list) {
-      scrollbar-color: var(--scrollbar-thumb) transparent;
-    }
-  }
 }
 
 /* The workspace list may shrink before the pinned footer. Otherwise a short
@@ -132,6 +121,7 @@
 
 .sidebar :is(.projects-list, .runs-list) {
   --sidebar-list-fade:
+    var(--scrollbar-fade),
     opacity var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
     visibility var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
     transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
@@ -203,6 +193,7 @@
 .sidebar.is-collapsed {
   width: 60px;
   max-width: 60px;
+  padding-inline: 14px;
 }
 
 /* Collapse: smooth fade out + slide left with graceful max-width contraction */
@@ -357,7 +348,7 @@
   }
 
   .has-desktop-titlebar .app-shell.is-tauri-macos .sidebar:not(.is-collapsed) {
-    top: var(--desktop-titlebar-inset, 32px);
+    top: var(--desktop-titlebar-inset);
   }
 }
 
@@ -415,7 +406,7 @@
 .version {
   font-size: 11px;
   letter-spacing: 0.5px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: 4px;
   padding: 2px 4px;
   font-weight: 500;
@@ -485,19 +476,19 @@
 
 .selection-count { padding-inline-start: var(--sidebar-heading-inset); font-variant-numeric: tabular-nums; }
 .sidebar .run-selection-bar .selection-all { width: auto; padding-inline: 6px; font: inherit; text-transform: none; white-space: nowrap; }
-.selection-divider { width: 1px; height: 13px; margin-inline: 4px; background: var(--border-default); }
+.selection-divider { width: var(--border-width); height: 13px; margin-inline: 4px; background: var(--border-default); }
 .run-selection-bar .selection-delete:hover:not(:disabled) { color: var(--status-danger-strong); background: var(--status-danger-subtle); }
 .run-selection-bar button:disabled, .run-item:disabled .run-selection-mark { opacity: .4; }
 .run-selection-mark {
   width: 16px; height: 16px; border-radius: 50%; flex: none; box-sizing: border-box;
-  border: 1px solid var(--border-hover); display: grid; place-items: center;
+  border: var(--border-width) solid var(--border-hover); display: grid; place-items: center;
 }
 .sidebar .run-item[aria-pressed="true"] { background: var(--sidebar-active-bg); border-color: var(--sidebar-active-border); }
 .run-item[aria-pressed="true"] .run-selection-mark { border-color: transparent; background: var(--brand-default); color: var(--text-inverse); }
 .selection-toast {
   position: fixed; z-index: 1601; bottom: 24px; left: 50%; transform: translateX(-50%);
   display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 12px;
-  background: var(--bg-canvas); color: var(--text-primary); border: 1px solid var(--border-default);
+  background: var(--bg-canvas); color: var(--text-primary); border: var(--border-width) solid var(--border-default);
   box-shadow: var(--card-shadow); font-size: 13px; max-width: min(90vw, 580px); overflow-wrap: anywhere;
 }
 
@@ -561,9 +552,9 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 8px 10px;
+  padding: 7px 10px 9px;
   border-radius: var(--sidebar-card-radius);
-  border: 1px solid transparent;
+  border: var(--border-width) solid transparent;
   background: transparent;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
@@ -595,13 +586,14 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
-  margin-bottom: 2px;
+  margin-bottom: 4px;
 }
 
 .proj-name-row strong {
   min-width: 0;
   /* Ellipsis clips vertically too; allow room for descenders in fallback fonts. */
   padding-block: 2px;
+  margin-block: -2px;
   font-size: 13px;
   line-height: 18px;
   font-weight: 500;
@@ -698,7 +690,7 @@
   background: var(--bg-surface, #ffffff);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  border: 1px solid var(--border-default, rgba(0, 0, 0, 0.12));
+  border: var(--border-width) solid var(--border-default, rgba(0, 0, 0, 0.12));
   border-radius: var(--radius-compact);
   box-shadow: var(--floating-card-shadow);
   padding: 4px;
@@ -795,7 +787,7 @@
 }
 
 .context-menu-divider {
-  height: 1px;
+  height: var(--border-width);
   background: var(--border-default);
   margin: 4px 2px;
 }
@@ -837,7 +829,7 @@
   overflow: hidden;
   pointer-events: none;
   padding: 8px 10px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: 8px;
   background: var(--bg-surface);
   box-shadow: var(--floating-card-shadow);

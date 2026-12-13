@@ -415,11 +415,15 @@ static COMMANDS: &[Command] = &[
     json("pi_extensions", Primary, BOUNDED, extensions).operations(&[
         ("catalog", READ),
         ("mcp_catalog", READ),
+        ("fast_status", READ),
         ("web_search_settings", READ),
     ]),
     json("extension_command", Primary, WRITE, extension_command).operations(&[("catalog", READ)]),
     json("ambient_hook_draft", Primary, BOUNDED, |r| {
         Ok(ambient_hooks::draft(&r.body, r.service)?)
+    }),
+    json("ambient_hook_pause", Primary, BOUNDED, |r| {
+        Ok(ambient_hooks::artifacts::set_paused(&r.body, r.service)?)
     }),
     json("ambient_hook_runs", Primary, READ, |r| {
         Ok(ambient_hooks::runs(&r.body, r.service)?)

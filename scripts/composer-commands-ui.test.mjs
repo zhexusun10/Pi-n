@@ -460,6 +460,76 @@ test("standalone commands follow the home model and show only the extension noti
   } finally { await page.close(); }
 });
 
+test('Fast bolt follows the OpenAI/Codex model, extension, draft and active Run', async () => {
+  const page = await browser.newPage();
+  try {
+    let enabled = true;
+    const modes = new Map([['run-b', 'ultra']]);
+    const models = ['openai', 'openai-codex', 'other'].map(provider => ({
+      provider, id: 'gpt', name: 'GPT', api: 'mock', available: true, contextWindow: 1000,
+      thinkingLevels: ['low', 'high'], thinkingLevelFallbacks: {},
+    }));
+    await page.route('**/api/*', async route => {
+      const url = route.request().url();
+      const body = route.request().postDataJSON();
+      let result = {};
+      if (url.endsWith('/provider_auth')) result = { models, providers: [], warning: null };
+      if (url.endsWith('/pi_extensions')) {
+        if (body.operation === 'set_enabled') {
+          enabled = false;
+          result = { extensions: [{ id: 'pi-n:fast', enabled }] };
+        } else {
+          assert.equal(body.operation, 'fast_status');
+          result = { mode: enabled ? modes.get(body.runId ?? body.draftId) ?? 'off' : null };
+        }
+      }
+      if (url.endsWith('/extension_command') || url.endsWith('/composer_command')) {
+        const home = url.endsWith('/extension_command');
+        if (body.operation === 'catalog') result = {
+          instance: home ? 'home:draft' : 'live', draftId: home ? 'home:draft' : undefined,
+          commands: ['fast', 'ultra'].map(name => ({ name, source: 'extension' })),
+        };
+        if (body.operation === 'execute') modes.set(body.runId ?? body.draftId, body.text === '/fast off' ? 'off' : body.text.slice(1));
+        if (body.operation === 'poll') result = home ? { status: 'complete', events: [] } : [];
+      }
+      await route.fulfill({ json: { result } });
+    });
+    const base = `http://127.0.0.1:${server.httpServer.address().port}/__commands`;
+    const composer = page.locator('textarea').first();
+    const pill = page.getByTestId('composer-model-selector');
+    const bolt = pill.locator('.prompt-box-model-trigger-fast');
+    const submit = async text => {
+      await composer.fill(text);
+      await composer.press('Escape');
+      await composer.press('Enter');
+      await expect(composer).toHaveValue('');
+    };
+    await page.goto(base);
+    await submit('/model openai/gpt');
+    await expect(bolt).toHaveCSS('fill', 'none');
+    await expect(bolt).toHaveCSS('stroke', 'rgb(0, 0, 0)');
+    assert.ok(await bolt.evaluate(el => el.getBoundingClientRect().left >= el.previousElementSibling.getBoundingClientRect().right));
+    await submit('/fast');
+    await expect(bolt).toHaveCSS('fill', 'rgb(0, 0, 0)');
+    await submit('/model other/gpt');
+    await expect(bolt).toHaveCount(0);
+    await submit('/model openai-codex/gpt');
+    await expect(bolt).toHaveCSS('fill', 'rgb(0, 0, 0)');
+    await submit('/fast off');
+    await expect(bolt).toHaveCSS('fill', 'none');
+    await page.goto(`${base}?run`);
+    await submit('/model openai-codex/gpt');
+    await expect(bolt).toHaveCSS('fill', 'none');
+    await page.getByRole('button', { name: 'Switch run' }).click();
+    await expect(pill).toHaveAttribute('aria-description', 'Ultra Fast');
+    await expect(bolt).toHaveCSS('fill', 'rgb(0, 0, 0)');
+    await submit('/fast off');
+    await expect(bolt).toHaveCSS('fill', 'none');
+    await page.getByRole('button', { name: 'Disable fixture extension' }).click();
+    await expect(bolt).toHaveCount(0);
+  } finally { await page.close(); }
+});
+
 test('Fast in an idle Compile composer targets its Run and never sends a model prompt', async () => {
   const page = await browser.newPage();
   try {
@@ -1347,20 +1417,17 @@ test("ambienthook slash and toolbar submit identical localized instructions with
       const description = "When a test fails, record the cause.\nKeep @@TARGET@@ and $1. Mention /ambienthook.";
       await input.fill(alias);
       await input.press("Tab");
-      await expect(idea).toBeFocused();
-      await expect(idea).toHaveValue("");
-      assert.equal(prepared.length, 0);
-      await idea.press("Escape");
+      await expect(input).toHaveValue(`${alias} `);
+      await expect(input).toBeFocused();
+      await input.press("Enter");
+      await expect(input).toBeEnabled();
+      await expect(input).toHaveValue(`${alias} `);
       await expect(dialog).toHaveCount(0);
-      await expect(input).toHaveValue(alias);
+      assert.equal(prepared.length, 0);
       await input.fill(`${alias} ${description}`);
       await input.press("Enter");
-      await expect(idea).toHaveValue(description);
-      assert.equal(prepared.length, 0);
-      assert.doesNotMatch(await dialog.innerText(), /PI_N_|hook\.json|connection\.json/);
-      await idea.press("Control+Enter");
-      await expect(dialog).toHaveCount(0);
       await expect(input).toHaveValue("");
+      await expect(dialog).toHaveCount(0);
       const submissions = async () => JSON.parse(await page.locator("output").textContent()).calls;
       const template = (await submissions())[0].author;
       assert.ok(template.startsWith(`Ambient Hook · ${description}\n\n---\n\n`));
@@ -1405,6 +1472,9 @@ test("ambienthook slash and toolbar submit identical localized instructions with
       assert.match(template, /run-a/);
       assert.equal(prepared.length, 1);
       await page.locator(".ambient-hook-trigger").click();
+      await expect(dialog.locator("form")).toBeFocused();
+      await expect(idea).toHaveValue("");
+      assert.doesNotMatch(await dialog.innerText(), /PI_N_|hook\.json|connection\.json/);
       await idea.fill(description);
       await dialog.locator('button[type="submit"]').click();
       await expect(dialog).toHaveCount(0);
@@ -1421,7 +1491,7 @@ test("ambienthook slash and toolbar submit identical localized instructions with
   }
 });
 
-test("ambienthook completion preserves edits made while loading the project context", async () => {
+test("ambienthook does not send or clear a new conversation's draft when the project context arrives late", async () => {
   const page = await browser.newPage();
   let release;
   const hold = new Promise(resolve => { release = resolve; });
@@ -1437,12 +1507,11 @@ test("ambienthook completion preserves edits made while loading the project cont
     });
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1`);
     const input = page.locator("textarea").first();
-    await input.fill("/ambient hook");
-    await input.press("Tab");
-    await page.getByRole("dialog").getByRole("textbox").fill("When CI fails, tell me.");
+    await input.fill("/ambienthook When CI fails, tell me.");
     const pending = page.waitForRequest("**/api/ambient_hook_draft");
-    await page.getByRole("dialog").locator('button[type="submit"]').click();
+    await input.press("Enter");
     await pending;
+    await page.getByRole("button", { name: "Switch run" }).click();
     await input.fill("A different draft");
     const response = page.waitForResponse("**/api/ambient_hook_draft");
     release();

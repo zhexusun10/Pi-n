@@ -3,7 +3,7 @@ import test, { after, before } from "node:test";
 import { createServer } from "vite";
 import { connectOrLaunchBrowser } from "./fixtures/ui-browser.mjs";
 
-let server, browser, origin;
+let server, defaultBrowser, rasterBrowser, origin;
 
 before(async () => {
   server = await createServer({
@@ -28,16 +28,23 @@ before(async () => {
   });
   await server.listen();
   origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await connectOrLaunchBrowser();
 });
 
 after(async () => {
-  await browser?.close();
+  await Promise.all([defaultBrowser?.close(), rasterBrowser?.close()]);
   server?.httpServer?.closeAllConnections?.();
   await server?.close();
 });
 
-async function fixture(height = 760, deviceScaleFactor = 1) {
+async function fixture(height = 760, deviceScaleFactor = 1, { softwareRaster = false } = {}) {
+  if (softwareRaster) {
+    // GPU tiles can round icon and inline-code edges differently after a layer
+    // handoff at fractional DPI. Keep exact pixel comparisons on a stable rasterizer.
+    rasterBrowser ??= await connectOrLaunchBrowser({ shared: false, args: ["--disable-gpu-rasterization"] });
+  } else {
+    defaultBrowser ??= await connectOrLaunchBrowser();
+  }
+  const browser = softwareRaster ? rasterBrowser : defaultBrowser;
   const context = await browser.newContext({ viewport: { width: 1280, height }, deviceScaleFactor, reducedMotion: "no-preference" });
   await context.addInitScript(() => {
     localStorage.setItem("pi_n_language_v1", "en");
@@ -109,7 +116,7 @@ test("card header icons paint in place when a summary finishes expanding or the 
 });
 
 test("card interiors and reply text stay aligned at desktop display scaling", async () => {
-  const { page, context } = await fixture(535, 1.5);
+  const { page, context } = await fixture(535, 1.5, { softwareRaster: true });
   try {
     await page.setViewportSize({ width: 1281, height: 535 });
     await page.getByRole("separator").first().press("Enter");
@@ -161,7 +168,7 @@ test("card interiors and reply text stay aligned at desktop display scaling", as
 });
 
 test("footer toggles preserve the painted spacing of a bottom rich-text reply at fractional DPI", async () => {
-  const { page, context } = await fixture(800, 1.25);
+  const { page, context } = await fixture(800, 1.25, { softwareRaster: true });
   try {
     // Emulated DPR alone leaves borders at whole CSS pixels. Reproduce the
     // fractional card heights of a scaled desktop, including offscreen rows.
@@ -198,7 +205,7 @@ test("footer toggles preserve the painted spacing of a bottom rich-text reply at
 });
 
 test("summary label and icon paint in place during both footer toggles at fractional DPI", async () => {
-  const { page, context } = await fixture(900, 1.25);
+  const { page, context } = await fixture(900, 1.25, { softwareRaster: true });
   try {
     await page.setViewportSize({ width: 1281, height: 900 });
     await page.getByRole("separator").first().press("Enter");

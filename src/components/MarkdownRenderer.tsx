@@ -11,21 +11,72 @@ import { ImageContextMenu } from "./ui/ImageContextMenu";
 import type { ContextMenuAnchor } from "./ui/context-menu";
 import type { ImageActionTarget } from "../services/imageActions";
 
-function syncCodeBlockOverflow(container: HTMLElement): void {
-  const wrappers = container.querySelectorAll<HTMLElement>(".code-block-wrapper");
-  if (!wrappers.length) return;
+function syncBlockOverflow(container: HTMLElement): void {
+  const wrappers = container.querySelectorAll<HTMLElement>(".code-block-wrapper, .markdown-table-scroll");
   const updates: Array<[HTMLElement, boolean]> = [];
   for (const wrapper of wrappers) {
-    const pre = wrapper.querySelector<HTMLElement>("pre");
-    if (!pre) continue;
-    const overflows = pre.clientWidth > 0 && pre.scrollWidth > pre.clientWidth + 1;
+    const scroller = wrapper.classList.contains("markdown-table-scroll") ? wrapper : wrapper.querySelector("pre");
+    if (!scroller) continue;
+    const overflows = scroller.clientWidth > 0 && scroller.scrollWidth > scroller.clientWidth + 1;
     const had = wrapper.getAttribute("data-overflow-x") === "true";
     if (overflows !== had) updates.push([wrapper, overflows]);
   }
   for (const [wrapper, overflows] of updates) {
     if (overflows) wrapper.setAttribute("data-overflow-x", "true");
     else wrapper.removeAttribute("data-overflow-x");
+    if (!wrapper.classList.contains("markdown-table-scroll")) continue;
+    // Only add a keyboard stop when there are off-screen columns to reach.
+    if (overflows) {
+      wrapper.tabIndex = 0;
+      wrapper.setAttribute("role", "group");
+      wrapper.setAttribute("aria-label", t("可横向滚动的表格"));
+    } else {
+      wrapper.removeAttribute("tabindex");
+      wrapper.removeAttribute("role");
+      wrapper.removeAttribute("aria-label");
+    }
   }
+}
+
+// Keep short measurements together, including signs, grouped digits and units
+// separated by spaces. Long IDs, paths and explanations must still wrap.
+const TABLE_MEASURE = /^[~≈<>≤≥±+−$€¥£-]?\s*\d[\d.,]*(?:e[+-]?\d+)?(?:\s*[%％‰×°µμ\p{L}/²³]{1,8})?$/iu;
+
+function prepareReadingLayout(fragment: DocumentFragment): void {
+  // Inspect only new cells, including values wrapped in code or emphasis.
+  for (const cell of fragment.querySelectorAll("td")) {
+    const value = cell.textContent.trim();
+    if (value.length <= 24 && TABLE_MEASURE.test(value)) cell.classList.add("markdown-table-measure");
+    else if (value.length > 12) cell.classList.add("markdown-table-detail");
+  }
+  // Prefer wrapping long inline paths at directories. <wbr> adds no characters
+  // to a selection, unlike zero-width spaces. Never split markup or block code.
+  for (const code of fragment.querySelectorAll("code:not(pre code)")) {
+    if (code.childElementCount) continue;
+    const text = code.textContent;
+    if (text.length < 24 || text.length > 2048 || /\s/.test(text)) continue;
+    const parts = text.match(/[^\\/]*[\\/]+|[^\\/]+/g);
+    if (!parts || parts.length < 2) continue;
+    code.replaceChildren(parts[0]);
+    for (let i = 1; i < parts.length; i++) code.append(document.createElement("wbr"), parts[i]);
+  }
+}
+
+function commitMarkdownTail(container: HTMLElement, keep: number, fragment: DocumentFragment): void {
+  prepareReadingLayout(fragment);
+  // Appending a row changes the entire GFM block. Keep the scroll viewport
+  // mounted while that table grows so focus and the reader's column survive.
+  const current = container.childNodes[keep];
+  const next = fragment.firstChild;
+  if (current instanceof HTMLElement && current.classList.contains("markdown-table-scroll") &&
+      next instanceof HTMLElement && next.classList.contains("markdown-table-scroll") &&
+      current.querySelector("thead")?.isEqualNode(next.querySelector("thead"))) {
+    current.replaceChildren(...next.childNodes);
+    next.remove();
+    keep++;
+  }
+  while (container.childNodes.length > keep) container.removeChild(container.lastChild!);
+  container.appendChild(fragment);
 }
 
 function syncMarkdownDom(container: HTMLElement, html: string, prevKeys: string[]): string[] {
@@ -40,12 +91,9 @@ function syncMarkdownDom(container: HTMLElement, html: string, prevKeys: string[
   let prefix = 0;
   const limit = Math.min(prevKeys.length, nextKeys.length, container.childNodes.length);
   while (prefix < limit && prevKeys[prefix] === nextKeys[prefix]) prefix++;
-  while (container.childNodes.length > prefix) container.removeChild(container.lastChild!);
-  if (prefix < incoming.length) {
-    const fragment = document.createDocumentFragment();
-    for (let i = prefix; i < incoming.length; i++) fragment.appendChild(incoming[i]);
-    container.appendChild(fragment);
-  }
+  const fragment = document.createDocumentFragment();
+  for (let i = prefix; i < incoming.length; i++) fragment.appendChild(incoming[i]);
+  commitMarkdownTail(container, prefix, fragment);
   return nextKeys;
 }
 
@@ -71,24 +119,21 @@ function syncMarkdownBlocks(
     prefix = 0;
     keepNodes = 0;
   }
-  while (container.childNodes.length > keepNodes) {
-    container.removeChild(container.lastChild!);
-  }
   const counts = prevCounts.slice(0, prefix);
+  const fragment = document.createDocumentFragment();
   if (prefix < nextBlocks.length) {
     const template = document.createElement("template");
-    const fragment = document.createDocumentFragment();
     for (let i = prefix; i < nextBlocks.length; i++) {
       template.innerHTML = nextBlocks[i];
       counts.push(template.content.childNodes.length);
       fragment.appendChild(template.content);
     }
-    container.appendChild(fragment);
   }
+  commitMarkdownTail(container, keepNodes, fragment);
   return { mode: "blocks", blocks: nextBlocks, counts };
 }
 
-const STREAMING_CURSOR_TAG_RE = /<\/(?:p|li|code|h[1-6]|blockquote|td)>/i;
+const STREAMING_CURSOR_TAG_RE = /<\/(?:p|li|code|h[1-6]|blockquote|td|th)>/i;
 
 function injectCursorIntoBlocks(blocks: string[], cursorHtml: string): string[] {
   if (blocks.length === 0) return [cursorHtml];
@@ -117,7 +162,7 @@ interface MarkdownRendererProps {
 
 export function injectStreamingCursor(html: string, cursorHtml: string): string {
   if (!html) return cursorHtml;
-  const regex = /<\/(?:p|li|code|h[1-6]|blockquote|td)>/gi;
+  const regex = new RegExp(STREAMING_CURSOR_TAG_RE, "gi");
   let lastMatch: RegExpExecArray | null = null;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(html)) !== null) {
@@ -142,7 +187,7 @@ const MarkdownHtmlBlocks: React.FC<MarkdownHtmlBlocksProps> = React.memo(({ bloc
   const hostRef = useRef<HTMLDivElement>(null);
   const domSyncRef = useRef<DomSyncState>({ mode: "blocks", blocks: [], counts: [] });
   const lastContainerRef = useRef<HTMLDivElement | null>(null);
-  const hasCodeBlocks = html.includes("code-block-wrapper");
+  const hasScrollableBlocks = html.includes("code-block-wrapper") || html.includes("markdown-table-scroll");
 
   useLayoutEffect(() => {
     const container = hostRef.current;
@@ -157,15 +202,15 @@ const MarkdownHtmlBlocks: React.FC<MarkdownHtmlBlocksProps> = React.memo(({ bloc
       const prevKeys = domSyncRef.current.mode === "raw" ? domSyncRef.current.keys : [];
       domSyncRef.current = { mode: "raw", keys: syncMarkdownDom(container, html, prevKeys) };
     }
-    if (hasCodeBlocks) syncCodeBlockOverflow(container);
-  }, [blocks, html, hasCodeBlocks]);
+    if (hasScrollableBlocks) syncBlockOverflow(container);
+  }, [blocks, html, hasScrollableBlocks]);
 
   useEffect(() => {
-    if (!hasCodeBlocks) return;
+    if (!hasScrollableBlocks) return;
     const container = hostRef.current;
     if (!container) return;
-    return observeElementResize(container, () => syncCodeBlockOverflow(container));
-  }, [hasCodeBlocks]);
+    return observeElementResize(container, () => syncBlockOverflow(container));
+  }, [hasScrollableBlocks]);
 
   const ssrHtml = typeof document === "undefined" ? { dangerouslySetInnerHTML: { __html: html } } : {};
   return <div ref={hostRef} className="markdown-blocks-host" {...ssrHtml} />;
@@ -179,7 +224,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
     const cache = useRef<StreamingMarkdownCache | null>(null);
     const copyTimers = useRef(new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>());
     const copyLabel = t("复制到剪贴板");
-    const decoratedCodeBlocksRef = useRef<{ label: string; map: Map<string, string> }>({
+    const decoratedBlocksRef = useRef<{ label: string; map: Map<string, string> }>({
       label: "",
       map: new Map(),
     });
@@ -197,25 +242,25 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
           const withCursor = isStreaming && streamingCursor
             ? injectCursorIntoBlocks(blocks, cursorHtml)
             : blocks;
-          const prevMap = decoratedCodeBlocksRef.current.label === copyLabel
-            ? decoratedCodeBlocksRef.current.map
+          const prevMap = decoratedBlocksRef.current.label === copyLabel
+            ? decoratedBlocksRef.current.map
             : null;
           const nextMap = new Map<string, string>();
           const decoratedBlocks = withCursor.map(block => {
-            if (!block.includes("<pre")) return block;
+            if (!block.includes("<pre") && !block.includes("<table>")) return block;
             const cached = prevMap?.get(block);
-            const decorated = cached ?? addCodeCopyButtons(block, copyLabel);
+            const decorated = cached ?? decorateMarkdownBlock(block, copyLabel);
             nextMap.set(block, decorated);
             return decorated;
           });
-          decoratedCodeBlocksRef.current = { label: copyLabel, map: nextMap };
+          decoratedBlocksRef.current = { label: copyLabel, map: nextMap };
           return { html: decoratedBlocks.join(""), blocks: decoratedBlocks };
         }
-        decoratedCodeBlocksRef.current = { label: copyLabel, map: new Map() };
+        decoratedBlocksRef.current = { label: copyLabel, map: new Map() };
         const html = isStreaming && streamingCursor
           ? injectStreamingCursor(rendered, cursorHtml)
           : rendered;
-        return { html: addCodeCopyButtons(html, copyLabel), blocks: null };
+        return { html: decorateMarkdownBlock(html, copyLabel), blocks: null };
       } catch (err) {
         console.error("Markdown parse error:", err);
         const fallback = `<p>${escapeHtml(content)}</p>`;
@@ -389,7 +434,14 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
 
 MarkdownRenderer.displayName = "MarkdownRenderer";
 
-function addCodeCopyButtons(html: string, label: string): string {
+function decorateMarkdownBlock(html: string, label: string): string {
+  // The allowlist normalizes all table tags and strips their attributes. Wrap
+  // them afterwards so raw HTML and GFM retain native table layout/semantics.
+  if (html.includes("<table>")) {
+    html = html.replaceAll("<table>", '<div class="markdown-table-scroll"><table>')
+      .replaceAll("</table>", "</table></div>");
+  }
+  if (!html.includes("<pre")) return html;
   const escapedLabel = escapeHtml(label);
   // Decorate parsed block code only; leave inline code and cached Markdown HTML unchanged.
   return html.replace(/<pre\b[^>]*>\s*<code\b[^>]*>[\s\S]*?<\/code>\s*<\/pre>/gi, block =>

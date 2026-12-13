@@ -62,23 +62,48 @@ pub(in crate::server) fn list(body: &Value, service: &Arc<Service>) -> Result<Va
     let db = open_database(&root, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let project = crate::path_identity::path_key(Path::new(&repository));
     let mut registered = db
-        .prepare("SELECT 1 FROM hooks JOIN file_hooks USING(id) WHERE project=?1 AND id=?2")
+        .prepare(
+            "SELECT s.name, CASE WHEN s.paused=1 THEN 'paused'
+                WHEN s.status='invalid' THEN 'invalid'
+                WHEN f.active_definition IS NOT NULL THEN s.status END, s.error
+         FROM hooks h JOIN file_hooks f USING(id) LEFT JOIN hook_state s USING(id)
+         WHERE h.project=?1 AND h.id=?2",
+        )
+        .map_err(|e| e.to_string())?;
+    // Newest claims first, including quiet decisions. Never return event payloads,
+    // script output or the worker instance identifier. Older receipts have no date.
+    let mut activity = db
+        .prepare(
+            "SELECT d.received_at, d.status, r.run_id,
+                CASE WHEN json_valid(d.body) THEN substr(json_extract(d.body,'$.type'),1,96) END
+         FROM deliveries d LEFT JOIN hook_runs r ON d.status='submitted'
+            AND r.project=?1 AND r.run_id=d.run_id
+         WHERE d.hook=?2 ORDER BY d.received_at DESC,d.rowid DESC LIMIT 6",
+        )
         .map_err(|e| e.to_string())?;
     let mut groups = Vec::new();
     // Bound work even if a script installs dependencies or creates a large directory tree.
     const MAX_HOOKS: usize = 32;
     let mut remaining = 512;
     for id in ids.iter().take(MAX_HOOKS) {
-        if !registered
-            .exists(params![project, id])
+        let Some((name, status, error)) = registered
+            .query_row(params![project, id], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .optional()
             .map_err(|e| e.to_string())?
-        {
+        else {
             continue;
-        }
+        };
         let dir = hook_directory(&root, &project, id)?;
         let mut files = Vec::new();
         let manifest = dir.join("hook.json");
-        if real_child_path(&root, &manifest, true)?.is_some() {
+        let has_manifest = real_child_path(&root, &manifest, true)?.is_some();
+        if has_manifest {
             files.push(host_path(&manifest));
         }
         let scripts = dir.join("scripts");
@@ -88,7 +113,22 @@ pub(in crate::server) fn list(body: &Value, service: &Arc<Service>) -> Result<Va
             truncated = collect_scripts(scripts, &mut files, &mut remaining)?;
             files[start..].sort();
         }
-        groups.push(json!({"directory":host_path(&dir), "files":files, "truncated":truncated}));
+        let status = match status.as_deref() {
+            Some("paused") => "paused",
+            _ if !has_manifest => "inactive",
+            Some(value @ ("invalid" | "degraded" | "active")) => value,
+            _ => "pending",
+        };
+        let recent = activity.query_map(params![project, id], |row| {
+            let status: String = row.get(1)?;
+            Ok(json!({"at":row.get::<_, Option<i64>>(0)?, "status":receipt_status(&status),
+                "runId":row.get::<_, Option<String>>(2)?, "event":row.get::<_, Option<String>>(3)?}))
+        }).and_then(|rows| rows.collect::<Result<Vec<_>, _>>()).map_err(|e| e.to_string())?;
+        groups.push(
+            json!({"directory":host_path(&dir), "files":files, "truncated":truncated,
+            "id":id, "name":name, "status":status, "activity":recent,
+            "error":error.filter(|_| matches!(status,"invalid" | "degraded"))}),
+        );
     }
     if ids.len() > MAX_HOOKS {
         if let Some(last) = groups.last_mut() {
@@ -96,6 +136,31 @@ pub(in crate::server) fn list(body: &Value, service: &Arc<Service>) -> Result<Va
         }
     }
     Ok(Value::Array(groups))
+}
+
+pub(in crate::server) fn set_paused(body: &Value, service: &Arc<Service>) -> Result<Value, String> {
+    let repository: String = argument(body, "repository")?;
+    let id: String = argument(body, "hookId")?;
+    let paused: bool = argument(body, "paused")?;
+    let project = crate::path_identity::path_key(Path::new(&repository));
+    let root = service_data_root(service)?;
+    let db = database(&root)?;
+    // Never rename or edit user files. The watcher owns listener shutdown and
+    // re-validates the current manifest before allowing new events on resume.
+    let changed = db
+        .execute(
+            "INSERT INTO hook_state(id, paused)
+             SELECT id, ?3 FROM hooks JOIN file_hooks USING(id) WHERE project=?1 AND id=?2
+             ON CONFLICT(id) DO UPDATE SET paused=excluded.paused",
+            params![project, id, paused],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("Hook unavailable in this project".into());
+    }
+    changes::refresh(&root, id.clone());
+    sse::notify_hook_activity(&id);
+    Ok(json!({"paused":paused}))
 }
 
 fn collect_scripts(

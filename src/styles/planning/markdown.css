@@ -34,7 +34,7 @@
   inset: 0;
   border-radius: 14px;
   background: var(--bg-canvas, #FFFFFF);
-  border: 1px solid rgba(15, 23, 42, 0.1);
+  border: var(--border-width) solid rgba(15, 23, 42, 0.1);
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06), 0 10px 26px -8px rgba(15, 23, 42, 0.14);
   overflow: hidden;
   transform-origin: 50% 62%;
@@ -185,7 +185,7 @@
   background: rgba(15, 23, 42, 0.72);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: var(--border-width) solid rgba(255, 255, 255, 0.16);
   color: #FFFFFF;
   font-size: 11px;
   font-weight: 600;
@@ -209,7 +209,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  border: var(--border-width) solid rgba(255, 255, 255, 0.2);
   background: rgba(15, 23, 42, 0.7);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -386,14 +386,11 @@
   border-radius: 2px;
 }
 
-.markdown-content h1,
-.markdown-content h2,
-.markdown-content h3,
-.markdown-content h4 {
+.markdown-content :is(h1, h2, h3, h4, h5, h6) {
   font-weight: 600;
   color: var(--text-primary);
   letter-spacing: -0.01em;
-  margin: 18px 0 8px;
+  margin: var(--markdown-heading-gap, 18px) 0 8px;
 }
 
 .markdown-content h1 {
@@ -414,6 +411,12 @@
 .markdown-content h4 {
   font-size: 1.03em;
   line-height: 24px;
+}
+
+.markdown-content :is(h5, h6) {
+  font-size: 1em;
+  line-height: inherit;
+  letter-spacing: normal;
 }
 
 .markdown-content ul,
@@ -437,7 +440,7 @@
 
 .markdown-content code:not(pre code) {
   font-family: var(--font-mono, monospace);
-  font-size: 13px;
+  font-size: var(--markdown-inline-code-size, 13px);
   line-height: 18px;
   background: var(--inline-code-bg);
   color: var(--text-primary);
@@ -454,7 +457,7 @@
   padding: 10px 12px;
   background: #0b0f17;
   border-radius: var(--radius-compact);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   overflow-x: auto;
   overflow-y: hidden;
 }
@@ -478,10 +481,10 @@
 .markdown-content .code-block-wrapper {
   position: relative;
   min-width: 0;
-  margin: 10px 0;
+  margin: var(--markdown-block-gap, 10px) 0;
   padding-right: 36px;
   background: #0b0f17;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-compact);
   overflow: hidden;
 }
@@ -500,7 +503,8 @@
    outside the card and jumps inside on the next relayout. Switching overflowing
    blocks to `overflow-x: scroll` synchronously before paint reserves the track
    inside the wrapper from the first frame while keeping short blocks compact. */
-.markdown-content .code-block-wrapper[data-overflow-x="true"] pre {
+.markdown-content .code-block-wrapper[data-overflow-x="true"] pre,
+.markdown-content .markdown-table-scroll[data-overflow-x="true"] {
   overflow-x: scroll;
 }
 
@@ -568,7 +572,7 @@
 }
 
 .markdown-content blockquote {
-  margin: 10px 0;
+  margin: var(--markdown-block-gap, 10px) 0;
   padding: 6px 12px;
   border-left: 3px solid var(--text-primary);
   color: var(--text-secondary);
@@ -576,23 +580,68 @@
   border-radius: 0 6px 6px 0;
 }
 
+/* A table keeps its native column sizing and semantics. Only its viewport
+   scrolls when the minimum readable columns no longer fit the pane. */
+.markdown-content .markdown-table-scroll {
+  max-width: 100%;
+  margin: var(--markdown-block-gap, 10px) 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  --scrollbar-thumb: color-mix(in srgb, var(--text-primary) 25%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--text-primary) 40%, transparent);
+  --scrollbar-thumb-active: color-mix(in srgb, var(--text-primary) 55%, transparent);
+}
+
+.markdown-content .markdown-table-scroll:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
 .markdown-content table {
   width: 100%;
   border-collapse: collapse;
-  margin: 10px 0;
-  font-size: 13px;
+  font-size: min(1em, 14px);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  word-break: normal;
+  /* Unlike anywhere, break-word respects natural word and path boundaries
+     during column sizing. Bound the contribution of long unbroken IDs. */
+  overflow-wrap: break-word;
 }
 
-.markdown-content th,
-.markdown-content td {
+.markdown-content :is(th, td) {
+  min-width: 4em;
+  max-width: 18em;
   padding: 6px 10px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--black-accent-card-border);
   background: var(--bg-canvas);
   text-align: left;
+  vertical-align: top;
 }
 
+/* Keep the header neutral in both accent themes. */
 .markdown-content th {
   font-weight: 600;
+  word-break: keep-all;
+  color: var(--black-accent-color);
+  background: color-mix(in srgb, var(--bg-canvas) 96%, var(--black-accent-color));
+}
+
+.markdown-content :is(th, td)[align="center" i] {
+  text-align: center;
+}
+
+.markdown-content :is(th, td)[align="right" i] {
+  text-align: right;
+}
+
+.markdown-content .markdown-table-measure {
+  white-space: nowrap;
+}
+
+.markdown-content .markdown-table-detail {
+  min-width: 11em;
 }
 
 /* The table grid already groups values; inline code needs no nested chip. */

@@ -254,19 +254,49 @@ function displayHref(href: string): string {
 // the suffix never looks like a typo in either script.
 const cjkText = /[\u2e80-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 
+// In CJK prose punctuation can touch both the emphasis and the next word:
+// **结论：**建议… or 请**「确认」**后…. Only change Marked's delimiter mask,
+// never the source. It already hides escapes, code spans, tags and link URLs.
+// Keep the same UTF-16 offsets, including for supplementary symbols.
+function maskCjkStrongEnd(mask: string): string {
+  if (!mask.includes("**")) return mask;
+  return mask.replace(/((?!\*)[\p{P}\p{S}])(\*{2,3})([\p{L}\p{N}])/gu, (match, punctuation, stars, next, index) => {
+    if (!cjkText.test(match) && !cjkText.test(mask[index - 1] ?? "")) return match;
+    // Model a space after the closing run. For a single character between
+    // delimiters (：**好**), keep it intact and mask the punctuation instead.
+    return mask[index + match.length] === "*"
+      ? "a".repeat(punctuation.length) + stars + next
+      : punctuation + stars + " ".repeat(next.length);
+  });
+}
+
 function pathSuffix(text: string, path: string): string {
   const [open, close] = cjkText.test(text) || cjkText.test(path) ? ["（", "）"] : ["(", ")"];
   return `${open}${escapeLinkText(path)}${close}`;
 }
 
 marked.use({
+  hooks: { emStrongMask: maskCjkStrongEnd },
+  tokenizer: {
+    emStrong(src, maskedSrc, prevChar) {
+      if (!prevChar || !src.startsWith("**") || !cjkText.test(prevChar + src.slice(2, 3))) return false;
+      // Treat the CJK boundary as a word break for an opening **. Delegate
+      // nesting and matching to Marked; leave identifiers and single * alone.
+      return marked.Tokenizer.prototype.emStrong.call(this, src, maskedSrc, "");
+    },
+  },
   renderer: {
-    link(this: { parser: { parseInline(tokens: Token[]): string } }, token: Tokens.Link): string | false {
+    link(token) {
       if (isNavigableHref(token.href)) return false;
       const text = token.autolink ? escapeLinkText(token.text) : this.parser.parseInline(token.tokens);
-      return token.href ? text + pathSuffix(token.text, displayHref(token.href)) : text;
+      if (!token.href) return text;
+      // Compare the visible label (including `path` and **path**), not HTML.
+      // Keep distinct targets, including parent directories and line anchors.
+      const path = displayHref(token.href);
+      const label = this.parser.parseInline(token.tokens, this.parser.textRenderer);
+      return label === path || label === token.href ? text : text + pathSuffix(token.text, path);
     },
-  } as any,
+  },
 });
 
 // Marked's GFM autolink consumes every non-space character. In Chinese prose

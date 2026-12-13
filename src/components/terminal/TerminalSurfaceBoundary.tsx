@@ -1,5 +1,4 @@
 import { Component, lazy, Suspense, type ComponentProps } from "react";
-import { t } from "../../i18n";
 import type { XtermSurface } from "./XtermSurface";
 
 type Props = ComponentProps<typeof XtermSurface> & { onFailure: () => void };
@@ -20,7 +19,7 @@ export class TerminalSurfaceBoundary extends Component<Props> {
     if (this.state.failed) return null;
     const { onFailure, ...props } = this.props;
     return (
-      <Suspense fallback={<div className="workspace-terminal-loading">{t("正在启动终端…")}</div>}>
+      <Suspense fallback={null}>
         <this.Surface {...props} />
       </Suspense>
     );

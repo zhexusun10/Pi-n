@@ -178,6 +178,13 @@ pub(super) fn notify_planning_output(run_id: &str, planning_id: &str) {
     });
 }
 
+pub(super) fn notify_hook_activity(id: &str) {
+    if ACTIVE_SSE_CLIENTS.load(Ordering::Acquire) != 0 {
+        let data = serde_json::json!({"hookId":id});
+        broadcast_sse_bytes(format!("event: hook_activity\ndata: {data}\n\n").as_bytes());
+    }
+}
+
 pub(super) fn notify_hook_runs_changed() {
     broadcast_sse_bytes(b"event: hook_runs_changed\ndata: {}\n\n");
 }

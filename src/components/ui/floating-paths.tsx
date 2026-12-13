@@ -2,7 +2,10 @@
 
 import React from "react";
 import { cn } from "@/lib/utils";
-import type { LandingBackground } from "@/services/displayPreferences";
+import type { CustomLandingBackground, LandingBackground } from "@/services/displayPreferences";
+import { backgroundSandbox, buildCustomCodeBackgroundDocument } from "@/services/customBackground";
+import { isTauriDesktop } from "@/services/apiBase";
+import { GlslShaderCanvas } from "./GlslShaderCanvas";
 import "./floating-paths.css";
 
 interface PathData {
@@ -44,12 +47,14 @@ export function FloatingPathsBackground({
   position,
   active,
   background = "paths",
+  customBackground = null,
   children,
   className,
 }: {
   position: number;
   active: boolean;
   background?: LandingBackground;
+  customBackground?: CustomLandingBackground | null;
   className?: string;
   children: React.ReactNode;
 }) {
@@ -68,10 +73,47 @@ export function FloatingPathsBackground({
     };
   }), [position]);
 
+  const customCodeDocument = React.useMemo(
+    () => (background === "custom" && customBackground?.kind === "code" && customBackground.language !== "glsl"
+      ? buildCustomCodeBackgroundDocument(customBackground)
+      : null),
+    [background, customBackground],
+  );
+
+  const desktop = isTauriDesktop();
+  const showCustom = background === "custom" && customBackground !== null &&
+    !(desktop && customBackground.kind === "code" && customBackground.language === "js");
+  const showCustomGlsl = showCustom && customBackground.kind === "code" && customBackground.language === "glsl";
+  const showGrid = background === "grid" || (background === "custom" && !showCustom);
+
   return (
     <div className={cn("w-full relative", className)}>
       <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
-        {background === "grid" && <div className="landing-page-grid w-full h-full" />}
+        {showGrid && <div className="landing-page-grid w-full h-full" />}
+        {showCustom && customBackground.kind === "image" && (
+          <img
+            className="landing-page-custom-image w-full h-full"
+            src={customBackground.dataUrl}
+            alt=""
+            draggable={false}
+          />
+        )}
+        {showCustomGlsl && (
+          <GlslShaderCanvas
+            className="landing-page-custom-code w-full h-full"
+            code={customBackground.code}
+            active={active}
+          />
+        )}
+        {active && showCustom && customBackground.kind === "code" && customCodeDocument !== null && (
+          <iframe
+            className="landing-page-custom-code w-full h-full"
+            title=""
+            sandbox={backgroundSandbox(customBackground.language, desktop)}
+            srcDoc={customCodeDocument}
+            tabIndex={-1}
+          />
+        )}
         {background === "paths" && (
           <svg
             className="w-full h-full text-slate-950 dark:text-white"

@@ -3,6 +3,7 @@ import { ChevronRight, FileDiff, Loader2, X } from "lucide-react";
 import { t } from "../../i18n";
 import { runtimeService } from "../../services/runtime";
 import type { FileChangeItem, FileChangeSummary, FileDiffResult } from "../../types";
+import { edgeScrollbarProps } from "../ui/edgeScrollbar";
 import { ChangeDiffStats } from "./ChangeDiffStats";
 import { ChangedFileRow } from "./ChangedFileRow";
 import "./WorkspaceChanges.css";
@@ -251,6 +252,7 @@ export const WorkspaceChangesPane = React.memo(function WorkspaceChangesPane({
       </div>
 
       <div
+        {...edgeScrollbarProps}
         id={id}
         className="changes-pane-body"
         data-testid="workspace-changes-panel"

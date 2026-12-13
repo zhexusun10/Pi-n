@@ -123,6 +123,57 @@ test("Workspace paths degrade to readable text and raw-HTML paths stay inert", (
   assert.equal(sanitizeHtml('<a href="docs/x.md">x</a>'), '<span>x</span>');
 });
 
+test("Chinese bold punctuation survives streaming, nested formatting and adjacent labels", () => {
+  const cache = new StreamingMarkdownCache();
+  const source = [
+    "**结论：**建议保留，**风险（高）**需要确认。",
+    "问题是**「权限不足」**导致的。请检查**`src/app.ts`**和**[说明](docs/a.md)**后重试。",
+    "- **状态：**API 正常\n- **包含 *斜体*：**测试成功\n- 结果：**好**，**完成🎉**继续。",
+  ].join("\n\n");
+  for (let i = 1; i < source.length; i++) cache.render(source.slice(0, i), true);
+  for (const streaming of [true, false]) {
+    const html = cache.render(source, streaming);
+    assert.ok(html.includes("<strong>结论：</strong>建议保留，<strong>风险（高）</strong>需要确认。"));
+    assert.ok(html.includes("问题是<strong>「权限不足」</strong>导致的。"));
+    assert.ok(html.includes("<strong><code>src/app.ts</code></strong>和<strong>说明（docs/a.md）</strong>后重试。"));
+    assert.ok(html.includes("<strong>状态：</strong>API 正常"));
+    assert.ok(html.includes("<strong>包含 <em>斜体</em>：</strong>测试成功"));
+    assert.ok(html.includes("结果：<strong>好</strong>，<strong>完成🎉</strong>继续。"));
+    assert.doesNotMatch(html, /\*\*/);
+  }
+});
+
+test("Chinese emphasis does not rewrite escapes, code, link targets or Latin punctuation", () => {
+  const cache = new StreamingMarkdownCache();
+  const source = [String.raw`\*\*结论：\*\*建议`, "`**结论：**建议`", "```md\n**结论：**建议\n```",
+    "中文 **Note:**word", "x**(test)**y", "a__b__c, 匹配*.ts和*.js。", "[文档](https://example.org/**a**)", "**未结束："].join("\n\n");
+  for (const streaming of [true, false]) {
+    const html = cache.render(source, streaming);
+    assert.doesNotMatch(html, /<(?:strong|em)>/);
+    assert.ok(html.includes("<p>**结论：**建议</p>"));
+    assert.ok(html.includes("<code>**结论：**建议</code>"));
+    assert.ok(html.includes("<code class=\"language-md\">**结论：**建议\n</code>"));
+    assert.ok(html.includes('href="https://example.org/**a**"'));
+  }
+});
+
+test("local link labels show matching paths once without losing formatting or distinct destinations", () => {
+  const cache = new StreamingMarkdownCache();
+  const source = ["[src/App.tsx](src/App.tsx)", "[`docs/版本 1.md`](docs/%E7%89%88%E6%9C%AC%201.md)",
+    "[**README.md**](README.md)", "[src/a.ts](src/a.ts#L24)", "[说明](../docs/guide.md)",
+    "[https://example.org](https://example.org)"].join("\n\n");
+  for (const streaming of [true, false]) {
+    const html = cache.render(source, streaming);
+    assert.ok(html.includes("<p>src/App.tsx</p>"));
+    assert.ok(html.includes("<p><code>docs/版本 1.md</code></p>"));
+    assert.ok(html.includes("<p><strong>README.md</strong></p>"));
+    assert.ok(html.includes("src/a.ts(src/a.ts#L24)"));
+    assert.ok(html.includes("说明（../docs/guide.md）"));
+    assert.equal(html.match(/<a /g)?.length, 1);
+    assert.ok(html.includes('<a href="https://example.org" target="_blank" rel="noopener noreferrer">https://example.org</a>'));
+  }
+});
+
 test("GFM autolinks stop before Chinese punctuation and prose while keeping raw URL paths", () => {
   const cache = new StreamingMarkdownCache();
   const output = cache.render("参考 https://example.com/path。下一句，详见https://example.com/a即可使用\n\n"

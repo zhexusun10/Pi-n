@@ -26,8 +26,8 @@ function ViewportStrokeScale() {
       if (!domNode || (domNode === lastDomNode && zoom === lastZoom)) return;
       lastDomNode = domNode;
       lastZoom = zoom;
-      const { borderWidth, selectedRingWidth } = taskNodeStrokeMetrics(zoom);
-      domNode.style.setProperty("--task-node-border-width", borderWidth);
+      const { borderScale, selectedRingWidth } = taskNodeStrokeMetrics(zoom);
+      domNode.style.setProperty("--task-node-border-scale", String(borderScale));
       domNode.style.setProperty("--task-node-ring-width", selectedRingWidth);
     };
     const initial = store.getState();

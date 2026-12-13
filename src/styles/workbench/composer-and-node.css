@@ -8,7 +8,7 @@
   right: 0;
   max-height: 320px;
   background: var(--bg-canvas);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: inherit;
   box-shadow: inherit;
   display: flex;
@@ -25,7 +25,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 7px 14px;
-  border-bottom: 1px solid var(--border-default);
+  border-bottom: var(--border-width) solid var(--border-default);
   background: var(--bg-surface);
   font-size: 12px;
   color: var(--text-secondary);
@@ -76,7 +76,7 @@
   gap: 1px;
   height: 18px;
   padding: 0 5px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: 4px;
   background: var(--bg-canvas);
   color: var(--text-secondary);
@@ -227,13 +227,13 @@
 .suggestion-item-badge.skill {
   background: var(--status-warning-subtle);
   color: var(--status-warning-text);
-  border: 1px solid var(--status-warning-border);
+  border: var(--border-width) solid var(--status-warning-border);
 }
 
 .suggestion-item-badge.file {
   background: var(--bg-surface);
   color: var(--text-secondary);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
 }
 
 .prompt-box-suggestions-empty {
@@ -254,7 +254,7 @@
   padding: 5px 10px;
   margin-bottom: 6px;
   background: #ffffff;
-  border: 1px solid var(--composer-banner-border);
+  border: var(--border-width) solid var(--composer-banner-border);
   box-shadow: var(--composer-banner-shadow);
   border-radius: var(--radius-compact);
   font-size: 12px;
@@ -318,10 +318,14 @@
      Keep block layout on the scroller itself: WebKit flexbox subtracts both
      gutters from the width without offsetting children from the left edge. */
   scrollbar-gutter: stable both-edges;
-  padding: 24px 18px calc(var(--composer-height, 100px) + 16px);
+  padding: 18px 18px calc(var(--composer-height, 100px) + 16px);
   display: block;
   box-sizing: border-box;
   min-height: 0;
+}
+
+.conversation-pane .initial-query-view > .conversation-heading + .initial-query-scroll {
+  padding-top: 24px;
 }
 
 /* WebView2 can use a clicked scroll surface as the focus host. Layout
@@ -410,7 +414,7 @@
   max-width: 55%;
   overflow-wrap: anywhere;
   background: var(--bg-surface);
-  border: 1px dashed var(--border-default);
+  border: var(--border-width) dashed var(--border-default);
   border-radius: 8px;
   padding: 8px 12px;
   pointer-events: none;
@@ -450,7 +454,7 @@
   width: 100%;
   box-sizing: border-box;
   background: var(--bg-canvas);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-surface);
   padding: 12px 14px;
   display: flex;

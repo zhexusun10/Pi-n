@@ -2,17 +2,14 @@ import { getViewportForBounds, type FitViewOptions, type ReactFlowInstance, type
 
 export const graphFitOptions = { padding: 0.1, minZoom: 0.3, maxZoom: 1.6 } satisfies FitViewOptions;
 
-/**
- * Compensate sub-1x viewport scaling so card borders remain crisp (~1px on screen)
- * instead of collapsing into subpixel hairlines that fade or get occluded at minZoom.
- */
-export function taskNodeStrokeMetrics(zoom: number): { borderWidth: string; selectedRingWidth: string } {
+/** Compensate for zooming out without hard-coding the theme's card border width. */
+export function taskNodeStrokeMetrics(zoom: number): { borderScale: number; selectedRingWidth: string } {
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const clamped = Math.min(1, Math.max(0.2, safeZoom));
-  const borderPx = Math.round((1 / clamped) * 1000) / 1000;
+  const borderScale = Math.round((1 / clamped) * 1000) / 1000;
   const ringPx = Math.round(Math.max(3, 2 / clamped) * 1000) / 1000;
   return {
-    borderWidth: `${borderPx}px`,
+    borderScale,
     selectedRingWidth: `${ringPx}px`,
   };
 }

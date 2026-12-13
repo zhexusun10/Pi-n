@@ -106,7 +106,7 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 
 - **Real Shell, Right Where You Code** — Pop open an `xterm.js` PTY terminal in your project directory (or home directory before binding a workspace) straight from the composer. Resize, maximize, or minimize while keeping dev servers and test watchers running.
 - **Inline Model Picker & `/` Command Palette** — Switch models and thinking levels directly from the composer (or via `/model` and `/thinking`), curate global model pickers via `/scoped-models`, run `/compact`, `/session`, `/copy`, or `/name`, adjust shell timeouts via `/timeout`, inspect `/pi-trim`, manage `/mcp` servers, and trigger `/skill:...` inline.
-- **Thoughtful Desktop Craft** — Pick from **Tri-color grid**, **Animated paths**, or a **custom background** (images or HTML, CSS, SVG, JS Canvas, and GLSL code) and **Blue** (default), **Black**, or **Custom Hex** accent themes (primary and card-tint colors), switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
+- **Thoughtful Desktop Craft** — Pick from **Tri-color grid**, **Animated paths**, or a **custom background** (images, static HTML, CSS, SVG, or GLSL shaders) and **Blue** (default), **Black**, or **Custom Hex** accent themes (primary and card-tint colors), switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
 
 <details>
 <summary><strong>Customize the composer</strong></summary>
@@ -121,7 +121,7 @@ In **Settings → Appearance**, turn on **Hide Compile mode** to start new conve
 <details>
 <summary><strong>Customize accent color &amp; home background</strong></summary>
 
-In **Settings → Appearance**, switch between **Blue**, **Black**, or **Custom** Hex accent colors (with primary and auto-derived or custom card-tint colors), and pick **Tri-color grid**, **Animated paths**, or **Custom** (uploaded images or HTML, CSS, SVG, JS Canvas, and GLSL backgrounds).
+In **Settings → Appearance**, switch between **Blue**, **Black**, or **Custom** Hex accent colors (with primary and auto-derived or custom card-tint colors), and pick **Tri-color grid**, **Animated paths**, or **Custom** (uploaded images, static HTML, CSS, SVG, or GLSL shaders). The browser version also supports JavaScript Canvas backgrounds.
 
 <p align="center">
   <img src="assets/readme-appearance.png" width="650" alt="Appearance settings showing Blue, Black, and Custom Hex accent color options (Main and Card hex pickers) above Tri-color grid, Animated paths, and Custom image or code home background options.">

@@ -270,6 +270,39 @@ fn retry_publication_rejects_concurrent_running_merger_and_stale_node_merger_is_
 }
 
 #[test]
+fn node_merger_rejects_repair_after_a_new_attempt_fails_in_the_same_workspace() {
+    let (_temp, service, run, previous, _source) = setup("merge:task");
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        // A normal retry need not change the graph revision or invoke another Merger.
+        let retry = Execution {
+            id: Uuid::new_v4().to_string(),
+            node: "task".into(),
+            revision: runtime.state.nodes["task"].revision,
+            attempt: 2,
+            ..previous.clone()
+        };
+        runtime
+            .emit(EventKind::Started {
+                execution: retry.clone(),
+                message_sequences: Some(vec![]),
+                fresh_restart: true,
+            })
+            .unwrap();
+        runtime
+            .finish(&retry, Err("provider failed".into()))
+            .unwrap();
+        assert_eq!(runtime.state.nodes["task"].status, "failed");
+    }
+    let result = continue_with(&service, &run, &previous, "repair the old conflict".into());
+    wait_for_worker(&service);
+    assert!(result.unwrap_err().contains("no longer needs merge repair"));
+    let runtime = service.runtime.lock().unwrap();
+    assert_eq!(runtime.state.mergers.len(), 1);
+    assert_eq!(runtime.state.nodes["task"].status, "failed");
+}
+
+#[test]
 fn continue_merger_rejects_while_planning_and_rejects_settled_or_superseded_publication_merger() {
     let (_temp, service, run, previous, _source) = setup("merger");
     // 1. Concurrent Planner turn blocks continue_merger.

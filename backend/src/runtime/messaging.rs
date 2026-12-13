@@ -887,7 +887,7 @@ impl Runtime {
 
     pub fn resolved(&mut self, node: &str) -> Result<(), String> {
         self.require_current_file_contract()?;
-        resolve_repository(
+        let repository = resolve_repository(
             &self.root,
             self.state.config.as_ref().ok_or("Missing config")?,
         )?;
@@ -902,27 +902,29 @@ impl Runtime {
             .iter()
             .rev()
             .find(|execution| execution.node == node)
-            .cloned()
-            .ok_or("No workspace to resolve")?;
+            .filter(|execution| {
+                execution.status == "failed" && !self.state.stale_node_attempt(execution)
+            })
+            .ok_or("No current failed workspace to resolve")?;
         let path = Path::new(&execution.worktree);
-        let repository = resolve_repository(
-            &self.root,
-            self.state.config.as_ref().ok_or("Missing config")?,
-        )?;
         if Self::same_workspace_path(path, &repository) {
             return Err("Source-native nodes have no private Git composition to resolve; retry the node instead".into());
+        }
+        // Even a recorded preparation head may still be an ancestor in a
+        // reused slot. Check ownership before staging any manual edits.
+        if self
+            .planner_workspace_owner(execution)
+            .is_none_or(|owner| owner.id != execution.id)
+        {
+            return Err("Cannot resolve workspace: its private directory was reassigned".into());
         }
         // Lazy source materialization updates the worker's Job before the
         // durable Prepared event. A composition failure can therefore retain an
         // empty `before`; the owned slot's pinned base is its recovery evidence.
         // Never substitute that ref for a nonempty recorded preparation head.
         let base = if execution.before.is_empty() {
-            if !workspace::has_private_git(path)
-                || self
-                    .planner_workspace_owner(&execution)
-                    .is_none_or(|owner| owner.id != execution.id)
-            {
-                return Err("Cannot resolve workspace: its private preparation evidence is missing or reassigned".into());
+            if !workspace::has_private_git(path) {
+                return Err("Cannot resolve workspace: its private preparation evidence is missing".into());
             }
             workspace::git(path, &["rev-parse", "--verify", "refs/pi-n/base^{commit}"]).map_err(
                 |error| {
@@ -960,7 +962,7 @@ impl Runtime {
         // This was a preparation failure, not a completed node task. Commit
         // the resolved inputs without emitting a fictitious Finished event.
         self.emit(EventKind::WorkspaceResolved {
-            execution_id: execution.id,
+            execution_id: execution.id.clone(),
             head,
             nodes: downstream(&self.state.graph, node).into_iter().collect(),
         })

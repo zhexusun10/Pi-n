@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowLeft, Check } from "lucide-react";
 import { t } from "../../i18n";
 import type { ManualNodeConfirmation, ManualNodeRequest, Snapshot } from "../../types";
 import type { ConfirmModalState } from "../modals/ConfirmModal";
+import { edgeScrollbarProps } from "../ui/edgeScrollbar";
 
 type Field = "id" | "task" | "from" | "to";
 
@@ -110,7 +111,7 @@ export function CreateNodeForm({ state, feedbackEnabled = state.config?.feedback
         <ArrowLeft size={16} />
       </button>
     </div>
-    <form className="create-node-form" onSubmit={submit} noValidate>
+    <form {...edgeScrollbarProps} className="create-node-form" onSubmit={submit} noValidate>
       <p className="create-node-description">{t("添加节点并选择它的前驱和后继；留空表示不连接。")}</p>
       <label className="form-field"><span>{t("标识 (id)")}</span>
         <input {...fieldProps('id')} value={id} onChange={event => setId(event.target.value)} autoFocus required disabled={busy} />

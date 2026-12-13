@@ -16,6 +16,7 @@ fn expired_home_handles_do_not_silently_create_new_sessions() {
                 touched: Instant::now() - DRAFT_IDLE_TTL,
                 host: None,
                 commands: vec![],
+                fast_mode: None,
                 job: None,
             }),
         }),
@@ -50,6 +51,11 @@ fn same_live_session_reaches_direct_and_planner_first_requests() {
                 "models":[{"id":"first"},{"id":"second"}]
             }}})
             .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            agent.join("extensions.json"),
+            r#"{"overrides":{"pi-n:fast":true}}"#,
         )
         .unwrap();
         fs::write(agent.join("extensions/home.ts"), r#"export default function(pi) {
@@ -92,6 +98,7 @@ fn same_live_session_reaches_direct_and_planner_first_requests() {
                 touched: Instant::now(),
                 host: None,
                 commands: vec![],
+                fast_mode: None,
                 job: None,
             }),
         });
@@ -193,6 +200,28 @@ fn same_live_session_reaches_direct_and_planner_first_requests() {
             }
             dispatch(&fields("cancel")).unwrap();
         }
+        let speed = Uuid::new_v4().to_string();
+        let fast = |op: &str| {
+            json!({"operation":op, "instance":id, "repository":repository,
+            "commandId":speed, "text":"/fast on"})
+        };
+        dispatch(&fast("execute")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let poll = dispatch(&fast("poll")).unwrap();
+            assert!(!poll["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["statusKey"] == "pi-n:fast"));
+            if poll["status"] == "complete" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{poll}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fast_mode(Some(&id), None).as_deref(), Some("fast"));
+        assert!(!agent.join("fast-sessions").exists());
         assert!(!session_dir.exists() && !agent.join("sessions").exists());
         assert!(server.try_recv().unwrap().is_none());
         let mut foreign = catalog.clone();
@@ -210,6 +239,7 @@ fn same_live_session_reaches_direct_and_planner_first_requests() {
         assert!(!is_bound(&session));
         reservation.commit();
         assert!(is_bound(&session));
+        assert_eq!(fast_mode(None, Some(&session)).as_deref(), Some("fast"));
         assert!(reserve(&id, &config, Some(mode)).is_err());
         let incoming = thread::spawn(move || {
             let mut req = server
@@ -277,6 +307,7 @@ fn same_live_session_reaches_direct_and_planner_first_requests() {
         let body = incoming.join().unwrap();
         assert_eq!(body["probe"], format!("{pid}:{session}:1:2:second"));
         assert_eq!(body["model"], "second");
+        assert_eq!(body["service_tier"], "priority");
         if planner {
             assert!(!body["messages"].to_string().contains("not a turn"));
             let bash = body["tools"]

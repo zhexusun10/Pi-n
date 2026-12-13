@@ -64,6 +64,7 @@
 
 .chat-message-row.user {
   justify-content: flex-end;
+  margin-bottom: 6px;
 }
 
 .chat-user-message-card-wrapper {
@@ -108,7 +109,7 @@
   cursor: default;
   user-select: text;
   background: #ffffff;
-  border: 1px solid var(--border-default, #E2E8F0);
+  border: var(--border-width) solid var(--border-default, #E2E8F0);
   max-width: min(360px, 100%);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
@@ -141,7 +142,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   width: 26px;
   height: 26px;
   border-radius: var(--radius-compact);
-  border: 1px solid var(--border-default, #E2E8F0);
+  border: var(--border-width) solid var(--border-default, #E2E8F0);
   background: var(--bg-surface);
   color: var(--text-secondary, #64748B);
   display: inline-flex;
@@ -225,16 +226,19 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 
 .chat-bubble-user {
   max-width: 100%;
-  padding: 10px 14px;
+  /* Keep an integer 46px single-line box so the first user message's
+     centerline (18 + 23 = 41px) aligns with the sidebar toggle button
+     (28 + 13 = 41px) without subpixel border rounding drift across DPRs. */
+  padding: 11px 15px;
   background: var(--user-bubble-bg);
-  border: 1px solid var(--user-bubble-border);
+  border: 0;
   border-radius: var(--radius-composer);
   color: var(--text-primary);
   font-size: 15px;
   line-height: 24px;
   word-break: break-word;
   white-space: pre-wrap;
-  box-shadow: var(--user-bubble-shadow);
+  box-shadow: inset 0 0 0 var(--border-width) var(--user-bubble-border);
 }
 
 .chat-bubble-user-expand-bar {
@@ -303,9 +307,8 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   flex-direction: column;
   position: relative;
   background: var(--bg-surface, #F8FAFC);
-  border-color: var(--user-bubble-edit-border);
-  box-shadow: var(--user-bubble-edit-shadow);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+  box-shadow: inset 0 0 0 var(--border-width) var(--user-bubble-edit-border), var(--user-bubble-edit-shadow);
+  transition: box-shadow 0.15s ease, background 0.15s ease;
 }
 
 /* Sent-image previews use the image's intrinsic ratio within a compact row. */
@@ -330,7 +333,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   appearance: none;
   border-radius: var(--radius-compact);
   overflow: hidden;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.15));
+  border: var(--border-width) solid var(--border-subtle, rgba(255, 255, 255, 0.15));
   background: var(--bg-surface);
   cursor: pointer;
   transition: border-color 0.15s ease;
@@ -480,7 +483,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   /* Even integer pixel line-height (divisible by 2 and 4) keeps line wraps on
      exact device pixels at 100% / 125% / 150% / 200% scaling without bouncing
      older rich text, cards, or the bottom-pinned footer. */
-  line-height: 28px;
+  line-height: 24px;
   display: block;
   word-break: break-word;
 }
@@ -492,30 +495,28 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   border: none;
 }
 
-.chat-bubble-assistant .markdown-content,
-.chat-message-assistant .markdown-content {
+/* All reply blocks use the same centered column as sent messages. */
+:is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-content {
+  --markdown-block-gap: 12px;
+  --markdown-heading-gap: 20px;
+  --markdown-inline-code-size: 13.5px;
   font-size: 15px;
-  line-height: 28px;
+  line-height: 24px;
   color: var(--text-primary);
 }
 
-.chat-bubble-assistant .markdown-content p,
-.chat-message-assistant .markdown-content p {
-  margin: 0 0 10px;
+/* A semibold fallback font can add a pixel to a mixed CJK/Latin line. Let
+   the 24px parent line box provide the leading, not the bold run. */
+:is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-content :is(p, li) strong {
+  line-height: 1.4;
 }
 
-.chat-bubble-assistant .markdown-content p:last-child,
-.chat-message-assistant .markdown-content p:last-child {
-  margin-bottom: 0;
+:is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-blocks-host img {
+  max-width: 100%;
+  max-height: 540px;
 }
 
-.chat-bubble-assistant .markdown-content code:not(pre code),
-.chat-message-assistant .markdown-content code:not(pre code) {
-  font-size: 13px;
-}
-
-.chat-bubble-assistant .markdown-content pre code,
-.chat-message-assistant .markdown-content pre code {
+:is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-content pre code {
   font-size: 13.5px;
   line-height: 20px;
 }
@@ -607,12 +608,11 @@ button.session-label-toggle:focus-visible {
 /* 执行拓扑概览卡片 */
 .plan-summary-card {
   width: 100%;
-  max-width: var(--conversation-content-max-width, 860px);
   margin-left: auto;
   margin-right: auto;
   box-sizing: border-box;
   background: var(--bg-canvas);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-surface);
   padding: 16px 18px;
 }
@@ -631,7 +631,7 @@ button.session-label-toggle:focus-visible {
 .plan-summary-header + .plan-nodes-list {
   margin-top: 12px;
   padding-top: 12px;
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
 }
 
 .plan-summary-header + .plan-nodes-list:has(.plan-batches-list) {
@@ -682,7 +682,7 @@ button.session-label-toggle:focus-visible {
   grid-template-columns: max-content minmax(0, 1fr);
 }
 
-/* Follow the shared label column with the same 1px border as the row rules. */
+/* Follow the shared label column with the same stroke as the row rules. */
 .plan-batches-list::before {
   content: "";
   position: absolute;
@@ -691,8 +691,8 @@ button.session-label-toggle:focus-visible {
   grid-column: 2;
   left: 0;
   box-sizing: border-box;
-  width: 1px;
-  border-left: 1px solid var(--border-subtle);
+  width: 0;
+  border-left: var(--border-width) solid var(--border-subtle);
   pointer-events: none;
 }
 
@@ -704,7 +704,7 @@ button.session-label-toggle:focus-visible {
 }
 
 .plan-batch-row + .plan-batch-row {
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
 }
 
 .plan-batch-label {
@@ -742,7 +742,7 @@ button.session-label-toggle:focus-visible {
   gap: 6px;
   padding: 4px 9px;
   background: var(--bg-surface);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-compact);
   font-size: 12px;
   color: var(--text-primary);

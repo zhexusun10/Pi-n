@@ -437,7 +437,7 @@ for (const mode of ["serial", "graph"]) {
       // 30px margin + the 10px list gap keeps the same 40px above the turn as
       // the 28px margin + 12px conversation gap used outside the transcript.
       assert.equal(metrics.marginTop, "30px");
-      assert.equal(metrics.marginBottom, "10px");
+      assert.equal(metrics.marginBottom, "16px");
       assert.equal(metrics.listGap, "10px");
       assert.deepEqual(errors, []);
     } finally { await context.close(); }

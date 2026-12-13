@@ -962,10 +962,9 @@ test("a node displays waiting while its node-composition merger is running", () 
 });
 
 test("taskNodeStrokeMetrics keeps node strokes crisp below 1x zoom and unchanged at or above 1x", () => {
-  assert.deepEqual(taskNodeStrokeMetrics(1.6), { borderWidth: "1px", selectedRingWidth: "3px" });
-  assert.deepEqual(taskNodeStrokeMetrics(1), { borderWidth: "1px", selectedRingWidth: "3px" });
-  assert.deepEqual(taskNodeStrokeMetrics(0.5), { borderWidth: "2px", selectedRingWidth: "4px" });
-  assert.deepEqual(taskNodeStrokeMetrics(0.3), { borderWidth: "3.333px", selectedRingWidth: "6.667px" });
-  assert.deepEqual(taskNodeStrokeMetrics(0), { borderWidth: "1px", selectedRingWidth: "3px" });
-  assert.deepEqual(taskNodeStrokeMetrics(Number.NaN), { borderWidth: "1px", selectedRingWidth: "3px" });
+  for (const zoom of [1.6, 1, 0, Number.NaN]) {
+    assert.deepEqual(taskNodeStrokeMetrics(zoom), { borderScale: 1, selectedRingWidth: "3px" });
+  }
+  assert.deepEqual(taskNodeStrokeMetrics(0.5), { borderScale: 2, selectedRingWidth: "4px" });
+  assert.deepEqual(taskNodeStrokeMetrics(0.3), { borderScale: 3.333, selectedRingWidth: "6.667px" });
 });

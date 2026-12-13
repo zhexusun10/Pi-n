@@ -450,10 +450,74 @@ fn ambient_hook_artifacts_list_only_the_writers_registered_files() {
     fs::write(&manifest, "{}").unwrap();
     assert_eq!(
         list(project.path()),
-        json!([{"directory":dir, "files":[manifest, helper, listener], "truncated":false}])
+        json!([{"directory":dir, "files":[manifest, helper, listener], "truncated":false,
+            "id":id, "status":"pending", "name":null, "error":null, "activity":[]}])
     );
     assert_eq!(list(other.path()), json!([]));
     crate::path_safety::remove_directory_link(&link);
+}
+
+#[test]
+fn ambient_hook_artifacts_track_activation_pause_and_scoped_receipts() {
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let service = service(data.path());
+    let draft = ambient_hooks::draft(&json!({"repository":project.path()}), &service).unwrap();
+    let path = PathBuf::from(draft["definitionPath"].as_str().unwrap());
+    let id = path.parent().unwrap().file_name().unwrap().to_str().unwrap();
+    let read = || ambient_hooks::artifacts::list(
+        &json!({"repository":project.path(),"hookIds":[id]}), &service,
+    ).unwrap()[0].clone();
+    let pause = |repo: &std::path::Path, paused: bool| ambient_hooks::artifacts::set_paused(
+        &json!({"repository":repo,"hookId":id,"paused":paused}), &service,
+    );
+    // Pausing and resuming must work even before the watcher has written a hook_state row.
+    assert!(pause(other.path(), true).is_err());
+    pause(project.path(), true).unwrap();
+    assert_eq!(read()["status"], "paused");
+    pause(project.path(), false).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    ambient_hooks::watch(&service, data.path(), 1234, stop.clone()).unwrap();
+    let wait = |status: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let card = read();
+            if card["status"] == status { return card; }
+            assert!(std::time::Instant::now() < deadline, "expected {status}: {card}");
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    };
+    let manifest = json!({"name":"CI", "on":"build", "prompt":"Review changes"}).to_string();
+    fs::write(&path, &manifest).unwrap();
+    assert_eq!(wait("active")["name"], "CI");
+    let db = rusqlite::Connection::open(data.path().join("ambient-hooks.sqlite")).unwrap();
+    for n in 0..8 {
+        db.execute("INSERT INTO deliveries(hook,event,body,run_id,status,error,received_at)
+            VALUES(?1,?2,?3,'private-run',?4,'private-error',?2)", rusqlite::params![id, n,
+            json!({"type":"build", "payload":{"private":true}}).to_string(),
+            if n == 7 { api_transport::instance() } else { "completed" }]).unwrap();
+    }
+    let card = read();
+    assert_eq!(card["activity"].as_array().unwrap().len(), 6);
+    assert_eq!(card["activity"][0], json!({"event":"build","at":7,"status":"accepted","runId":null}));
+    assert!(!card["activity"].to_string().contains("private"));
+    assert!(pause(other.path(), true).is_err());
+    pause(project.path(), true).unwrap();
+    wait("paused");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while db.query_row("SELECT active_definition IS NOT NULL FROM file_hooks WHERE id=?1", [id], |r| r.get::<_,bool>(0)).unwrap() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), manifest);
+    fs::write(&path, "{}").unwrap();
+    assert_eq!(read()["status"], "paused");
+    pause(project.path(), false).unwrap();
+    assert!(wait("invalid")["error"].is_string());
+    fs::write(&path, manifest).unwrap();
+    wait("active");
+    stop.store(true, Ordering::Release);
 }
 
 #[test]
@@ -732,6 +796,16 @@ process.exitCode = event.payload.exitCode || 0;"#,
         .unwrap();
     let event = json!({"id":"one","type":"build","payload":{"status":"failed","branch":"main"}});
     assert_eq!(post(events, "wrong", &event).0, 403);
+    let pause = |paused| post("/api/ambient_hook_pause", "", &json!({
+        "repository":other.path(), "hookId":dir.file_name().unwrap().to_str().unwrap(), "paused":paused,
+    }));
+    assert_eq!(pause(true).0, 200);
+    // Even before the managed listener is torn down, claims must be blocked.
+    assert_eq!(post(events, token, &event).0, 409);
+    wait_for(|| public_status()["status"] == "paused");
+    assert_eq!(post(events, token, &event).0, 409);
+    assert_eq!(pause(false).0, 200);
+    wait_for(|| public_status() == expected_status);
     let mut skipped = event.clone();
     skipped["type"] = json!("other");
     assert_eq!(post(events, token, &skipped).1["status"], "ignored");

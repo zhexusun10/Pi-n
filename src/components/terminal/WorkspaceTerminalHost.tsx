@@ -408,19 +408,14 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
             {dock.tabs.map(tab => (
               <div key={tab.instanceId} className={`workspace-terminal-panel${entry === tab ? " is-selected" : ""}`} role="group"
                 tabIndex={-1} ref={tab === entry ? selectedPanelRef : undefined} id={`terminal-panel-${tab.instanceId}`}
-                aria-label={tab.shell || t("终端")} hidden={tab.group !== entry.group}
+                aria-label={tab.shell || t("终端")} aria-busy={tab.status === "starting"} hidden={tab.group !== entry.group}
                 onPointerDownCapture={() => onSelect(tab)} onFocusCapture={() => onSelect(tab)}>
                 {tab.status !== "error" && tab.error && (
                   <div className="workspace-terminal-input-error" role="alert">{tab.error}</div>
                 )}
                 {tab.status === "error" ? (
-                  <div className="workspace-terminal-error" role="alert">
-                    <p className="workspace-terminal-error-title">{t("无法启动终端")}</p>
-                    <p>{tab.error}</p>
-                  </div>
-                ) : tab.status === "starting" ? (
-                  <div className="workspace-terminal-loading" role="status">{t("正在启动终端…")}</div>
-                ) : (
+                  <span role="alert" className="sr-only">{t("无法启动终端")} {tab.error}</span>
+                ) : tab.status === "starting" ? null : (
                   <TerminalSurfaceBoundary
                     instanceId={tab.instanceId}
                     ptyBackend={tab.ptyBackend}

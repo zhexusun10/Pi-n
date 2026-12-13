@@ -8,13 +8,12 @@
 #include <string.h>
 #include <math.h>
 
-// Match Apple's modern macOS 26+ 14x14pt traffic light diameter inside the 32pt
-// transparent overlay titlebar even when UIDesignRequiresCompatibility is active
-// (where AppKit defaults to classic 12x12pt buttons inside a 28pt titlebar).
+// Center both native 14pt and enlarged classic 12pt lights in the 30pt
+// overlay from DesktopTitlebar.tsx, leaving 8pt above and below.
 static const CGFloat kPiNTargetTrafficLightDiameter = 14.0;
 static const CGFloat kPiNTrafficLightLeftMargin = 12.0;
 static const CGFloat kPiNTrafficLightPitch = 22.0;
-static const CGFloat kPiNTrafficLightCenterYFromTop = 16.0;
+static const CGFloat kPiNTrafficLightCenterYFromTop = 15.0;
 
 static char kPiNTrafficLightControllerKey;
 
@@ -214,7 +213,7 @@ static char kPiNTrafficLightControllerKey;
     if (window == nil || !self.hasOrigGeometry || self.isApplying) {
         return;
     }
-    if (self.nativeVisualDiameter >= kPiNTargetTrafficLightDiameter - 0.1) {
+    if (self.nativeVisualDiameter > kPiNTargetTrafficLightDiameter) {
         return;
     }
 
@@ -268,7 +267,7 @@ static char kPiNTrafficLightControllerKey;
     }
 
     if (self.nativeVisualDiameter <= 0.0 ||
-        self.nativeVisualDiameter >= kPiNTargetTrafficLightDiameter - 0.1) {
+        self.nativeVisualDiameter > kPiNTargetTrafficLightDiameter) {
         return;
     }
 
@@ -300,7 +299,8 @@ static char kPiNTrafficLightControllerKey;
     for (int i = 0; i < 3; i++) {
         NSButton *btn = buttons[i];
         CGFloat centerX = firstCenterX + kPiNTrafficLightPitch * i;
-        CGFloat frameX = centerX - scaledFrameSize.width * 0.5;
+        // Native-size buttons only need the vertical adjustment.
+        CGFloat frameX = scale > 1.0 ? centerX - scaledFrameSize.width * 0.5 : NSMinX(btn.frame);
         NSRect targetFrame = NSMakeRect(frameX, frameY, scaledFrameSize.width, scaledFrameSize.height);
         [btn setFrame:targetFrame];
         [btn setBoundsSize:self.origBoundsSize];

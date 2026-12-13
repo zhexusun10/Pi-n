@@ -74,7 +74,7 @@
 /* 按钮基础通用规范 */
 .secondary {
   min-height: 34px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-compact);
   padding: 7px 14px;
   background: var(--bg-canvas);
@@ -94,7 +94,7 @@
   min-height: 34px;
   background: var(--brand-default);
   color: var(--text-inverse);
-  border: 1px solid var(--brand-default);
+  border: var(--border-width) solid var(--brand-default);
   border-radius: var(--radius-compact);
   padding: 7px 14px;
   font-size: 12.5px;
@@ -137,13 +137,6 @@
   padding-top: max(0px, calc(var(--landing-padding-top) - var(--shell-gap)));
 }
 
-/* Let the title-anchored dots reach the canvas behind the sidebar, while the
-   app shell clips them to the viewport. Keep workbench clipping intact. */
-.app-shell.landing-active.dots-active .main,
-.app-shell.landing-active.dots-active .landing-screen {
-  overflow: visible;
-}
-
 .landing-center-content {
   width: 100%;
   min-height: 0;
@@ -173,9 +166,8 @@
   position: relative;
   z-index: 2;
   isolation: isolate;
-  /* Keep the composer in its own compositing layer above the title-anchored
-     dot pattern (which overflows .landing-title-space's size container while
-     the welcome copy animates in WKWebView). */
+  /* Keep the composer in its own compositing layer while the welcome copy
+     animates in WKWebView. */
   transform: translateZ(0);
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
@@ -191,23 +183,6 @@
   width: max-content;
   max-width: 100%;
   transition: transform 0.2s ease;
-}
-
-/* Keep the fade centered on the title as the sidebar and viewport move it. */
-.landing-title-dot-pattern {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 200vw;
-  height: 200vh;
-  transform: translate3d(-50%, -50%, 0);
-  pointer-events: none;
-  z-index: -1;
-}
-
-.landing-title-dot-pattern svg {
-  -webkit-mask-image: radial-gradient(ellipse 50% 50% at center, white 0%, rgba(255, 255, 255, 0.72) 30%, rgba(255, 255, 255, 0.34) 65%, rgba(255, 255, 255, 0.24) 100%, transparent 145%);
-  mask-image: radial-gradient(ellipse 50% 50% at center, white 0%, rgba(255, 255, 255, 0.72) 30%, rgba(255, 255, 255, 0.34) 65%, rgba(255, 255, 255, 0.24) 100%, transparent 145%);
 }
 
 /* Three-colour notebook grid in the icon palette. A yellow vertical and a
@@ -245,10 +220,29 @@
   background-repeat: repeat-x, repeat-x, repeat-x, repeat-y, repeat-y, repeat-y;
 }
 
+.landing-page-custom-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  user-select: none;
+  pointer-events: none;
+}
+
+.landing-page-custom-code {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+
 /* Keep the full-bleed grid centered on the cards when the macOS overlay
    replaces their top gap and leaves the bottom gap in place. */
 .has-desktop-titlebar>.desktop-titlebar.is-macos~* .landing-page-grid {
-  --grid-offset-y: calc((var(--desktop-titlebar-inset, 32px) - var(--shell-gap)) / 2);
+  --grid-offset-y: calc((var(--desktop-titlebar-inset) - var(--shell-gap)) / 2);
 }
 
 /* Copy fade/exit motion must not overwrite the responsive horizontal placement. */
@@ -289,7 +283,7 @@
 }
 
 /* An extremely short free region cannot fit readable copy. Keep the editor
-   usable and the decorative dots mounted; restore the copy as space returns.
+   usable; restore the copy as space returns.
    This also overrides Motion's inline visibility during an editor collapse. */
 @container landing-title (max-height: 110px) {
   .landing-title-copy {

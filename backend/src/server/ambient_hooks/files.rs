@@ -47,6 +47,7 @@ struct Version {
 enum Seen {
     // A deleted manifest cancels even a turn still crossing from events.sqlite.
     Missing,
+    Paused,
     // The previous sidecar left work for this registration. A missing file on
     // the very first scan must cancel it even if connection.json is also gone.
     Pending,
@@ -74,7 +75,32 @@ fn default_target(def: &Definition, current: Option<&str>) -> Option<&'static st
     })
 }
 
-fn write_invalid(root: &Path, directory: &Path, error: &str) -> Result<(), String> {
+// Publish a bounded projection for the UI. Never read back connection.json or
+// trust an agent-editable file to report activation or delivery outcomes.
+fn record_status(
+    db: &Connection,
+    id: &str,
+    name: Option<&str>,
+    status: &str,
+    error: Option<&str>,
+) -> Result<(), String> {
+    db.execute(
+        "INSERT INTO hook_state(id,name,status,error) VALUES(?1,substr(?2,1,160),?3,substr(?4,1,512))
+         ON CONFLICT(id) DO UPDATE SET name=coalesce(excluded.name,name),status=excluded.status,error=excluded.error",
+        params![id, name, status, error],
+    ).map_err(|e| e.to_string())?;
+    sse::notify_hook_activity(id);
+    Ok(())
+}
+
+fn write_invalid(
+    db: &Connection,
+    hook: &FileHook,
+    root: &Path,
+    directory: &Path,
+    error: &str,
+) -> Result<(), String> {
+    record_status(db, &hook.id, None, "invalid", Some(error))?;
     write_status(
         root,
         directory,
@@ -164,6 +190,7 @@ fn activate(
 }
 
 fn publish_status(
+    db: &Connection,
     root: &Path,
     port: u16,
     hook: &FileHook,
@@ -185,11 +212,19 @@ fn publish_status(
         ));
         status["token"] = json!(hook.token);
     }
+    let error = status["error"].as_str().map(str::to_owned);
     write_status(
         root,
         directory,
         status,
         default_target(&active.definition, hook.current.as_deref()),
+    )?;
+    record_status(
+        db,
+        &hook.id,
+        Some(&active.definition.name),
+        if missing_trigger { "degraded" } else { "active" },
+        error.as_deref(),
     )
 }
 
@@ -222,6 +257,24 @@ fn sync_one(
     let replaced = work.replaced.contains(&hook.id);
     let notified =
         replaced || work.all || !watches.available() || work.manifests.contains(&hook.id);
+    let paused = db
+        .prepare_cached("SELECT 1 FROM hook_state WHERE id=?1 AND paused=1")
+        .and_then(|mut stmt| stmt.exists([&hook.id]))
+        .map_err(|e| e.to_string())?;
+    if paused {
+        watches.manifest(&hook.id, &dir);
+        watches.scripts(&hook.id, []);
+        if !matches!(hook.seen, Some(Seen::Paused)) || replaced || missing_status(&dir) {
+            deactivate(db, hook, &dir, false)?;
+            changes::subscription(root, &hook.id, None);
+            hook.manifest = None;
+            if dir.is_dir() {
+                write_status(root, &dir, json!({"status":"paused"}), None)?;
+            }
+            hook.seen = Some(Seen::Paused);
+        }
+        return Ok(());
+    }
     let candidate = (|| -> Result<Option<(ActiveHook, Version, bool)>, String> {
         watches.manifest(&hook.id, &dir);
         let Some(file) = crate::path_safety::real_child_path(root, &dir.join("hook.json"), true)?
@@ -324,6 +377,7 @@ fn sync_one(
             {
                 deactivate(db, hook, &dir, true)?;
                 changes::subscription(root, &hook.id, None);
+                record_status(db, &hook.id, None, "inactive", None)?;
                 for file in RECEIVER_FILES {
                     if let Some(path) =
                         crate::path_safety::real_child_path(root, &dir.join(file), true)?
@@ -339,7 +393,7 @@ fn sync_one(
             match previous {
                 Some(Seen::Active(last, was_missing)) if last == &version && !replaced => {
                     if *was_missing != missing || missing_status(&dir) {
-                        publish_status(root, port, hook, &dir, &active, missing)?;
+                        publish_status(db, root, port, hook, &dir, &active, missing)?;
                         hook.seen = Some(Seen::Active(version, missing));
                     }
                     return Ok(());
@@ -352,14 +406,14 @@ fn sync_one(
                         && time.elapsed() < RECONCILE =>
                 {
                     if missing_status(&dir) {
-                        write_invalid(root, &dir, error)?;
+                        write_invalid(db, hook, root, &dir, error)?;
                     }
                     return Ok(());
                 }
                 _ => {}
             }
             match activate(db, service, root, port, hook, &dir, &active, &version)
-                .and_then(|_| publish_status(root, port, hook, &dir, &active, missing))
+                .and_then(|_| publish_status(db, root, port, hook, &dir, &active, missing))
             {
                 Ok(()) => {
                     if previous.is_some() || matches!(active.definition.source, Source::Internal {})
@@ -375,7 +429,7 @@ fn sync_one(
         Err(error) => {
             if matches!(previous, Some(Seen::Failed(None,last,_)) if *last == error) {
                 if missing_status(&dir) {
-                    write_invalid(root, &dir, &error)?;
+                    write_invalid(db, hook, root, &dir, &error)?;
                 }
                 return Ok(());
             }
@@ -386,7 +440,7 @@ fn sync_one(
     changes::subscription(root, &hook.id, None);
     // Never leave the old Active cache behind if publishing the error fails.
     hook.seen = Some(Seen::Failed(failed_version, error.clone(), Instant::now()));
-    write_invalid(root, &dir, &error)?;
+    write_invalid(db, hook, root, &dir, &error)?;
     Ok(())
 }
 

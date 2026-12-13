@@ -2,7 +2,7 @@
 .plan-publication-details {
   margin-top: 14px;
   padding-top: 14px;
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
   min-width: 0;
   color: var(--text-primary);
 }
@@ -18,7 +18,7 @@
   flex-direction: column;
   gap: 8px;
   background: var(--bg-surface);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-compact);
   padding: 10px 12px;
 }
@@ -57,7 +57,7 @@
   color: var(--text-primary);
   padding: 2px 6px;
   border-radius: 4px;
-  border: 1px solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-subtle);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -73,7 +73,7 @@
   border-radius: 4px;
   color: var(--text-secondary);
   background: transparent;
-  border: 1px solid transparent;
+  border: var(--border-width) solid transparent;
   transition: all 0.15s ease;
   flex-shrink: 0;
 }
@@ -96,7 +96,7 @@
 
 /* Merger 现场记录折叠面板 */
 .pub-card-mergers {
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-compact);
   background: var(--bg-surface);
   padding: 8px 12px;
@@ -120,7 +120,7 @@
 .pub-card-mergers-body {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -138,7 +138,7 @@
   padding: 2px 6px;
   font-size: 12px;
   border-radius: 4px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
   color: var(--text-primary);
 }
@@ -154,7 +154,7 @@
 .pub-card-merger-commits code {
   font-family: var(--font-mono, monospace);
   background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-subtle);
   padding: 1px 4px;
   border-radius: 3px;
   color: var(--text-primary);
@@ -164,7 +164,7 @@
   margin-top: 4px;
   max-height: 200px;
   overflow: auto;
-  border: 1px solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-subtle);
   border-radius: var(--radius-compact);
   background: var(--bg-canvas);
 }

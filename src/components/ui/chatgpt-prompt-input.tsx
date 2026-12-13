@@ -91,6 +91,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       repository,
       runId,
       node,
+      nodeSessionId,
       conversationModel,
       isMerger = false,
       ...restProps
@@ -195,7 +196,6 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const mountedRef = useRef(true);
     const [attachmentError, setAttachmentError] = useState("");
     const [commandError, setCommandError] = useState("");
-    const [hookCommand, setHookCommand] = useState<{ key: string; text: string; description: string }>();
     const [dismissedTrigger, setDismissedTrigger] = useState<{ mode: "@" | "/"; start: number; query?: string } | null>(null);
     useEffect(() => {
       mountedRef.current = true;
@@ -211,7 +211,6 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       submittingRef.current = false;
       setPreviewIndex(null);
       setIsWithdrawing(false);
-      setHookCommand(undefined);
       setAttachmentError("");
       setCommandError("");
       setDismissedTrigger(null);
@@ -275,20 +274,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     textRef.current = currentText;
     const commands = useComposerCommands({ text: currentText, repository, runId, node, planMode,
       conversationModel, extensionDraftIds: drafts.extensionDraftIds, draftKey: extensionKey, setText: setCommandText,
-      openHook: description => {
-        dismissSuggestions();
-        setHookCommand({ key, text: currentText, description });
-      },
     });
-    const commandGeneration = attachmentGenerationRef.current;
-    const acknowledgeHook = () => {
-      // A separate Hook author can replace the composer before its Direct gets an ID.
-      if (mountedRef.current && commandGeneration === attachmentGenerationRef.current) {
-        if (textRef.current === currentText) setCommandText("");
-      } else if (runId) {
-        drafts.clearSubmitted(key, currentText, restoredImages);
-      }
-    };
 
     const {
       triggerMode,
@@ -303,7 +289,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       activeItemRef,
       suggestionsListRef,
       keyboardNavRef,
-      applySuggestion: insertSuggestion,
+      applySuggestion,
     } = usePromptSuggestions({
       repository,
       draftText,
@@ -321,17 +307,6 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       internalTextareaRef,
       animateSendArrowRef,
     });
-
-    const applySuggestion: typeof insertSuggestion = (item) => {
-      if (item.type !== "command" || item.value !== "/ambient hook") return insertSuggestion(item);
-      const generation = attachmentGenerationRef.current;
-      setCommandError("");
-      void commands.execute(item.value, { hasAttachment }).catch(error => {
-        if (mountedRef.current && generation === attachmentGenerationRef.current) {
-          setCommandError(error instanceof Error ? error.message : String(error));
-        }
-      });
-    };
 
     usePromptLayoutMotion({
       compact,
@@ -473,9 +448,14 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         commands.clearNotice();
         let promptCommand = false;
         try {
-          const result = await commands.execute(trimmed, { hasAttachment });
+          const isDraftCurrent = () => isCurrent() && textRef.current === currentText;
+          const result = await commands.execute(trimmed, { hasAttachment, isDraftCurrent });
           promptCommand = result === "prompt";
-          if (result === "handled" && isCurrent()) setCommandText("");
+          if (result === "handled" && slash.name === "ambienthook") {
+            // Compile may have switched to a separate Direct before acknowledgement.
+            if (isDraftCurrent()) setCommandText("");
+            else if (!isCurrent() && runId) submitDrafts.clearSubmitted(submitKey, currentText, restoredImages);
+          } else if (result === "handled" && isCurrent()) setCommandText("");
         } catch (error) {
           if (isCurrent()) setCommandError(error instanceof Error ? error.message : String(error));
         } finally {
@@ -978,9 +958,6 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
             )}
             {(!node || conversationModel) && <AmbientHookButton key={key} repository={repository} runId={runId}
               showButton={buttons.ambientHook} iconSize={leftActionIconSize + 2}
-              command={hookCommand?.key === key && hookCommand.text === currentText ? hookCommand : undefined}
-              onCommandClose={() => setHookCommand(active => active === hookCommand ? undefined : active)}
-              onCommandAccepted={acknowledgeHook}
               direct={!!runId && planMode === "serial"}
               disabled={disabled || isBusy || isPreparing || isSubmitting || isVerifyingModel} />}
           </div>
@@ -990,6 +967,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
             <ComposerModelSelector
               runId={runId}
               node={node}
+              nodeSessionId={nodeSessionId}
+              extensionDraftId={!runId && !node ? drafts.extensionDraftIds.get(extensionKey) : undefined}
+              fastRevision={commands.fastRevision}
+              isWorking={isWorking}
               planMode={planMode}
               conversationModel={conversationModel}
               isMerger={isMerger}

@@ -31,7 +31,7 @@
   gap: 12px;
   max-width: min(680px, calc(100% - 32px));
   padding: 10px 16px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-compact);
   background: var(--bg-surface);
   color: var(--text-secondary);
@@ -56,7 +56,7 @@
 .desktop-backend-retry {
   flex-shrink: 0;
   padding: 4px 10px;
-  border: 1px solid var(--status-danger-border);
+  border: var(--border-width) solid var(--status-danger-border);
   border-radius: 6px;
   background: transparent;
   color: inherit;
@@ -80,7 +80,7 @@
   min-width: min(320px, calc(100% - 32px));
   padding: 10px 16px;
   background: #ffffff;
-  border: 1px solid rgba(239, 68, 68, 0.35);
+  border: var(--border-width) solid rgba(239, 68, 68, 0.35);
   border-radius: var(--radius-compact);
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12), 0 4px 12px rgba(239, 68, 68, 0.08);
   color: #991b1b;
@@ -99,7 +99,7 @@
   height: 26px;
   border-radius: var(--radius-compact);
   background: var(--status-danger-subtle, #fef2f2);
-  border: 1px solid var(--status-danger-border, #fecaca);
+  border: var(--border-width) solid var(--status-danger-border, #fecaca);
   color: #ef4444;
   flex-shrink: 0;
 }
@@ -329,12 +329,11 @@ div:has(> .activity-summary-row:last-child:not(.expanded):not(.expanding):not(.c
 
 .planning-error-notice {
   margin: 10px auto;
-  max-width: var(--conversation-content-max-width, 860px);
   width: 100%;
   box-sizing: border-box;
   padding: 10px 12px;
   background: var(--status-danger-subtle);
-  border: 1px solid var(--status-danger-border);
+  border: var(--border-width) solid var(--status-danger-border);
   border-radius: var(--radius-compact);
   color: var(--status-danger-text);
   font-size: 12.5px;
@@ -357,7 +356,7 @@ div:has(> .activity-summary-row:last-child:not(.expanded):not(.expanding):not(.c
   line-height: 20px;
   color: var(--status-danger-text);
   background: var(--status-danger-subtle);
-  border: 1px solid var(--status-danger-border);
+  border: var(--border-width) solid var(--status-danger-border);
   border-radius: var(--radius-compact);
   padding: 10px 12px;
   margin: 8px 0;

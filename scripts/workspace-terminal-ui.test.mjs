@@ -468,7 +468,7 @@ test("desktop terminal recovers when registering an exit listener fails", { time
   const { context, page, pageErrors } = await setupDesktopPage({ platform: "windows", failExitListener: true });
   try {
     await page.getByTestId("composer-terminal-toggle").click();
-    await page.locator(".workspace-terminal-error").waitFor({ timeout: 3_000 });
+    await visiblePanes(page).getByRole("alert").waitFor({ timeout: 3_000 });
     await page.waitForFunction(() => window.__terminalTest.listenerCount("pi-n://terminal-output") === 0);
     assert.equal(await page.evaluate(() => window.__terminalTest.calls.length), 0);
     await page.getByRole("button", { name: "Restart terminal", exact: true }).click();
@@ -569,7 +569,8 @@ test("terminal sidebar opens optimistically and isolates cancelled, failed and r
     await add.click();
     await page.waitForFunction(() => window.__terminalTest.pendingStarts.size === 2);
     assert.equal(await sessions.nth(2).getAttribute("aria-pressed"), "true");
-    assert.equal(await visiblePanes(page).innerText(), "Starting terminal…");
+    assert.equal(await visiblePanes(page).getAttribute("aria-busy"), "true");
+    assert.equal(await visiblePanes(page).innerText(), "");
     assert.equal(await page.getByTestId("workspace-terminal-dock").getAttribute("data-terminal-mode"), "maximized");
     const thirdRow = sidebar.locator(".workspace-terminal-row").nth(2);
     await thirdRow.hover();
@@ -587,7 +588,9 @@ test("terminal sidebar opens optimistically and isolates cancelled, failed and r
     await page.waitForFunction(() => window.__terminalTest.calls.some(c => c.cmd === "terminal_kill" && c.args.sessionId === "pty-3"));
     assert.equal(await sessions.first().getAttribute("aria-pressed"), "true", "late replies must not steal selection");
     await sessions.nth(1).click();
-    await page.getByRole("alert").filter({ hasText: "No shell available" }).waitFor();
+    const failure = visiblePanes(page).getByRole("alert").filter({ hasText: "No shell available" });
+    await failure.waitFor();
+    assert.equal(await failure.evaluate(el => getComputedStyle(el).width), "1px");
     await page.getByRole("button", { name: "Restart terminal" }).click();
     await visiblePanes(page).getByText(/welcome:/).first().waitFor();
     await page.keyboard.type("x");
@@ -711,7 +714,7 @@ test("terminal sidebar splits the targeted shell side by side and deletes only t
     await rows.first().getByRole("button", { name: "Split terminal" }).click();
     await page.waitForFunction(() => window.__terminalTest.pendingStarts.has("pty-3"));
     assert.equal(await panes.count(), 2);
-    assert.match(await panes.nth(1).innerText(), /Starting terminal/);
+    assert.equal(await panes.nth(1).innerText(), "");
     const left = await panes.first().boundingBox(), right = await panes.nth(1).boundingBox();
     assert.ok(left.x + left.width <= right.x + 1 && right.x + right.width <= (await sidebar.boundingBox()).x + 1);
     await panes.first().locator(".xterm").click();
@@ -802,8 +805,8 @@ for (const platform of ["macos", "windows"]) {
       const wbCardBox = await card.boundingBox();
       assert.ok(Math.abs(wbCardBox.x - workbenchBox.x) <= 1, "terminal left edge aligns with workbench");
       assert.ok(Math.abs(wbCardBox.width - workbenchBox.width) <= 1, "terminal width aligns with workbench");
-      assert.ok(Math.abs(wbCardBox.y - (workbenchBox.y + workbenchBox.height) - 10) <= 1,
-        "docked terminal sits 10px below the workbench");
+      assert.ok(Math.abs(wbCardBox.y - (workbenchBox.y + workbenchBox.height) - 8) <= 1,
+        "docked terminal sits 8px below the workbench");
 
       // Switch to Conversation 2: terminal stays open with the same single PTY session.
       await page.locator(`[data-run-id="${runA2.runId}"]`).click();
@@ -1037,6 +1040,20 @@ test("desktop terminal animates open, maximize, restore, minimize, and close wit
   });
   try {
     // 1. Open plays a live Web Animation on the dock and settles cleanly.
+    // Freeze the opening dock animation at its final frame before it can finish
+    // while lazy terminal chunks load under heavy CPU.
+    await page.evaluate(() => {
+      const orig = Element.prototype.animate;
+      Element.prototype.animate = function (...args) {
+        const anim = orig.apply(this, args);
+        if (this.dataset?.testid === "workspace-terminal-dock") {
+          Element.prototype.animate = orig;
+          anim.pause();
+          anim.currentTime = anim.effect.getComputedTiming().endTime;
+        }
+        return anim;
+      };
+    });
     await page.locator('[data-testid="composer-terminal-toggle"]').click();
     const dock = page.locator('[data-testid="workspace-terminal-dock"]');
     const card = page.locator('[data-testid="workspace-terminal-card"]');
@@ -1044,8 +1061,6 @@ test("desktop terminal animates open, maximize, restore, minimize, and close wit
     const shadowClip = await dock.evaluate(el => {
       const [opening] = el.getAnimations();
       if (!opening) return null;
-      opening.pause();
-      opening.currentTime = opening.effect.getComputedTiming().endTime;
       const { left, top, height } = el.getBoundingClientRect();
       return { x: Math.floor(left) - 7, y: Math.floor(top + height / 2), width: 6, height: 16 };
     });

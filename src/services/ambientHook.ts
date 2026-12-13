@@ -17,7 +17,20 @@ export interface HookDestination {
   modelCatalogPath?: string;
 }
 
+export interface HookActivity {
+  at: number | null;
+  status: "accepted" | "unknown" | "ignored" | "completed" | "submitted" | "failed";
+  event: string | null;
+  runId: string | null;
+}
+
 export interface HookArtifacts {
+  // Older sidecars only return files. Never infer activation from those paths.
+  id?: string;
+  name?: string | null;
+  status?: "inactive" | "pending" | "active" | "degraded" | "invalid" | "paused";
+  error?: string | null;
+  activity?: HookActivity[];
   directory: string;
   files: string[];
   truncated: boolean;

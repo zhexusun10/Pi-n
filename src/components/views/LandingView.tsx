@@ -1,10 +1,9 @@
 import React, { useState } from "react";
 import { motion, useIsPresent, useReducedMotion } from "motion/react";
 import { PromptBox, type PromptBoxSubmitOptions } from "../ui/chatgpt-prompt-input";
-import { DotPattern } from "../ui/dot-pattern";
 import { PiBrandMark } from "../ui/PiBrandMark";
 import type { ComposerDrafts } from "../../services/composerDrafts";
-import { useCompileModeHidden, type LandingBackground } from "../../services/displayPreferences";
+import { useCompileModeHidden } from "../../services/displayPreferences";
 import type { PlanMode } from "../../types";
 
 interface LandingViewProps {
@@ -17,7 +16,6 @@ interface LandingViewProps {
   isWorking?: boolean;
   onInterrupt?: () => void;
   repository?: string;
-  background?: LandingBackground;
   draftStore?: ComposerDrafts;
   draftKey?: string;
 }
@@ -36,7 +34,6 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
   isWorking,
   onInterrupt,
   repository,
-  background = "paths",
   draftStore,
   draftKey,
 }) => {
@@ -54,18 +51,6 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
       <div className="landing-center-content">
         <div className="landing-title-space">
           <div className="landing-title-container">
-            {background === "dots" && (
-              <motion.div
-                className="landing-title-dot-pattern"
-                aria-hidden="true"
-                initial={reduceMotion ? false : { opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ duration: reduceMotion ? 0 : TITLE_ENTER_DURATION, ease: TITLE_ENTER_EASE }}
-              >
-                {/* Wide spacing keeps the dots as a quiet texture rather than a grid. */}
-                <DotPattern width={24} height={24} cr={1} />
-              </motion.div>
-            )}
             <motion.div
               className="landing-title-copy"
               initial={false}

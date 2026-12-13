@@ -3,7 +3,7 @@
   --surface-card-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
   --shell-card-shadow: 0 0 4px rgba(15, 23, 42, 0.03);
   --floating-card-shadow: 0 0 8px rgba(15, 23, 42, 0.04);
-  --shell-gap: 10px;
+  --shell-gap: 8px;
   font-family: "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   color: var(--text-primary);
   background: var(--bg-canvas);
@@ -70,6 +70,44 @@
   }
 }
 
+/* Animate only the thumb paint, not the gutter or the scroller's descendants. */
+@property --edge-scrollbar-color {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+
+[data-edge-scrollbar] {
+  --scrollbar-fade: --edge-scrollbar-color 160ms ease;
+}
+
+@media (hover: hover) and (forced-colors: none) {
+  [data-edge-scrollbar] {
+    --edge-scrollbar-color: transparent;
+  }
+
+  [data-edge-scrollbar][data-scrollbar-hover] {
+    --edge-scrollbar-color: var(--scrollbar-thumb);
+  }
+
+  :where([data-edge-scrollbar])::-webkit-scrollbar-thumb {
+    --edge-scrollbar-color: inherit;
+    background-color: var(--edge-scrollbar-color);
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    [data-edge-scrollbar] {
+      scrollbar-color: var(--edge-scrollbar-color) transparent;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-edge-scrollbar] {
+      transition: var(--scrollbar-fade);
+    }
+  }
+}
+
 html,
 body,
 #root {
@@ -131,11 +169,9 @@ select {
 }
 
 button:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
 select:focus-visible {
-  outline: 2px solid var(--border-focus);
-  outline-offset: 3px;
+  outline: 1.5px solid color-mix(in srgb, var(--text-secondary) 45%, transparent);
+  outline-offset: 2px;
 }
 
 button svg {
@@ -173,8 +209,8 @@ h3 {
    it stays in flex flow above the background/app-shell. Collapses automatically
    in fullscreen; browser mode is unaffected. */
 .desktop-titlebar {
-  flex: 0 0 var(--desktop-titlebar-inset, 32px);
-  height: var(--desktop-titlebar-inset, 32px);
+  flex: 0 0 var(--desktop-titlebar-inset);
+  height: var(--desktop-titlebar-inset);
   width: 100%;
   display: flex;
   align-items: stretch;
@@ -197,7 +233,7 @@ h3 {
 
 .desktop-titlebar.is-windows {
   background: #FFFFFF;
-  border-bottom: 1px solid var(--border-default);
+  border-bottom: var(--border-width) solid var(--border-default);
 }
 
 .desktop-titlebar-drag-region {
@@ -294,7 +330,7 @@ h3 {
    full-bleed landing backgrounds extend to the top edge while the sidebar and
    workspace remain below the traffic lights. */
 .has-desktop-titlebar .app-shell.is-tauri-macos {
-  padding-top: var(--desktop-titlebar-inset, 32px);
+  padding-top: var(--desktop-titlebar-inset);
   box-sizing: border-box;
 }
 

@@ -1,12 +1,13 @@
 import { useContext, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
-import { ArrowRight, Folder, LoaderCircle, MessageSquarePlus, Radio, Reply, SlidersHorizontal, Sparkles, SquareTerminal, Workflow, X } from "lucide-react";
+import { ArrowRight, Folder, LoaderCircle, Radio, X } from "lucide-react";
+import { HookConversationPicker } from "./HookConversationPicker";
+import { HookTargetMenu, type HookTarget } from "./HookTargetMenu";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { t } from "../../i18n";
 import type { HookDestination } from "../../services/ambientHook";
 import { ComposerModels } from "../../services/composerCommands";
-import { useCompileModeHidden } from "../../services/displayPreferences";
 import { runtimeService } from "../../services/runtime";
 import { dialogVeilMotion, largeDialogMotion } from "../modals/dialogMotion";
 import { ComposerActionButton } from "../ui/prompt-input/shared";
@@ -15,19 +16,15 @@ import "./ambient-hook.css";
 interface EntryProps {
   showButton: boolean;
   iconSize: number;
-  command?: { description: string };
-  onCommandClose: () => void;
-  onCommandAccepted: () => void;
   repository?: string;
   runId?: string;
   direct: boolean;
   disabled: boolean;
 }
 
-export function AmbientHookButton({ showButton, iconSize, repository, runId, direct, disabled, command, onCommandClose, onCommandAccepted }: EntryProps) {
+export function AmbientHookButton({ showButton, iconSize, repository, runId, direct, disabled }: EntryProps) {
   const context = useContext(ComposerModels);
-  const [toolbarOpen, setToolbarOpen] = useState(false);
-  const open = toolbarOpen || !!command;
+  const [open, setOpen] = useState(false);
   const present = useIsPresent();
   const author = context?.authorHook;
   if (!context?.supportsAmbientHooks || !author) return null;
@@ -38,28 +35,19 @@ export function AmbientHookButton({ showButton, iconSize, repository, runId, dir
       aria-label={label} aria-haspopup="dialog" aria-expanded={open}
       aria-description={project ? undefined : t("请先在左侧工作区选择工作文件夹")}
       disabled={disabled || !project || runId?.startsWith("pending-")}
-      onClick={event => { event.stopPropagation(); setToolbarOpen(true); }}>
+      onClick={event => { event.stopPropagation(); setOpen(true); }}>
       <Radio size={iconSize} aria-hidden="true" /><span>Ambient Hook</span>
     </ComposerActionButton>
     <AnimatePresence>
-      {open && present && project && <AmbientHookDialog repository={project} runId={runId}
-        direct={direct} initialDescription={command?.description ?? ""}
-        onSend={async (prompt, continueCurrent) => {
-          const accepted = await author(prompt, runId, { continueCurrent, preserveLandingDraft: !command || !!runId });
-          if (accepted && command) onCommandAccepted();
-          return accepted;
-        }}
-        onClose={command ? onCommandClose : () => setToolbarOpen(false)} />}
+      {open && present && project && <AmbientHookDialog repository={project} runId={runId} direct={direct}
+        onSend={(prompt, continueCurrent) => author(prompt, runId, { continueCurrent, preserveLandingDraft: true })}
+        onClose={() => setOpen(false)} />}
     </AnimatePresence>
   </>;
 }
 
-const targetIcons = { auto: Sparkles, direct: MessageSquarePlus, compile: Workflow, current: Reply, local: SquareTerminal, custom: SlidersHorizontal };
-type Target = keyof typeof targetIcons;
-
-function AmbientHookDialog({ repository, runId, direct, initialDescription, onSend, onClose }: {
+function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
   repository: string;
-  initialDescription: string;
   runId?: string;
   direct: boolean;
   onSend: (prompt: string, continueCurrent: boolean) => boolean | Promise<boolean>;
@@ -68,25 +56,26 @@ function AmbientHookDialog({ repository, runId, direct, initialDescription, onSe
   const present = useIsPresent();
   const reduceMotion = useReducedMotion();
   const titleId = useId();
-  const [description, setDescription] = useState(initialDescription);
-  const [target, setTarget] = useState<Target>("auto");
-  const hideCompileMode = useCompileModeHidden();
-  const [custom, setCustom] = useState("");
+  const [description, setDescription] = useState("");
+  const [target, setTarget] = useState<HookTarget>("auto");
+  const [existing, setExisting] = useState("");
+  const index = useContext(ComposerModels)?.hookIndex;
   const destination = useRef<HookDestination | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
   const close = () => { if (!pending.current) onClose(); };
-  const dialogRef = useDialogFocus<HTMLElement>({ open: true, onClose: close, initialFocus: "textarea" });
-  const targets: Record<Target, string> = {
+  const dialogRef = useDialogFocus<HTMLElement>({ open: true, onClose: close, initialFocus: "form" });
+  const targets: Record<HookTarget, string> = {
     auto: t("按描述决定"), direct: t("新建 Direct"), compile: t("新建 Compile"),
     current: direct ? t("续接当前 Direct") : t("续接当前 Compile"),
-    local: t("仅运行脚本"), custom: t("自定义"),
+    existing: t("选择已有对话"), local: t("仅运行脚本"),
   };
-  const targetText = target === "auto" ? "" : target === "custom" ? custom.trim()
+  const targetText = target === "auto" ? ""
+    : target === "existing" ? (existing && t("续接已有对话（ID：{0}）", existing))
     : target === "local" ? t("仅运行脚本，不唤醒 Agent。") : targets[target];
   const form = { description: description.trim(), target: targetText, continueCurrent: target === "current" };
-  const valid = !!form.description && (target !== "custom" || !!form.target);
+  const valid = !!form.description && (target === "auto" || !!form.target);
 
   const submit = async () => {
     if (pending.current || !valid || !present) return;
@@ -125,7 +114,7 @@ function AmbientHookDialog({ repository, runId, direct, initialDescription, onSe
           </div>
           <button type="button" className="icon-button" aria-label={t("关闭弹窗")} disabled={busy} onClick={close}><X size={18} /></button>
         </header>
-        <form onSubmit={event => { event.preventDefault(); event.stopPropagation(); void submit(); }}
+        <form tabIndex={-1} onSubmit={event => { event.preventDefault(); event.stopPropagation(); void submit(); }}
           onKeyDown={event => {
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault();
@@ -134,32 +123,18 @@ function AmbientHookDialog({ repository, runId, direct, initialDescription, onSe
             }
           }}>
           <fieldset className="ambient-hook-fields" disabled={busy}>
-            <label htmlFor={`${titleId}-description`}>{t("你的想法")}</label>
+            <label htmlFor={`${titleId}-description`}>{t("你希望 Pi 在什么时候做什么？")}</label>
             <textarea id={`${titleId}-description`} rows={5}
-              placeholder={t("例如：有人邀请我审查 PR 时，帮我总结改动，指出潜在风险和需要补的测试，然后直接用 GitHub CLI 在该 PR 下回复。")}
+              placeholder={t("例如：有人邀请我审查 PR 时，帮我检查改动。只有发现潜在风险或缺少测试时才通知我。")}
               value={description} onChange={event => setDescription(event.target.value)} />
-            <fieldset>
-              <legend>{t("目标对话")}</legend>
-              <div className="ambient-hook-targets">
-                {(Object.keys(targets) as Target[]).map(key => {
-                  if (key === "current" && !runId) return null;
-                  if (key === "compile" && hideCompileMode) return null;
-                  const Icon = targetIcons[key];
-                  return <label key={key}>
-                    <input type="radio" name="target" checked={target === key} onChange={() => setTarget(key)} />
-                    <Icon size={15} aria-hidden="true" />{targets[key]}
-                  </label>;
-                })}
-              </div>
-              {target === "custom" && <textarea rows={2} aria-label={t("自定义目标对话")}
-                placeholder={t("粘贴同一项目的对话 ID，或描述如何选择对话和模型。")}
-                value={custom} onChange={event => setCustom(event.target.value)} />}
-            </fieldset>
+            <HookTargetMenu value={target} labels={targets} current={!!runId} existing={!!index} onChange={setTarget} />
+            {target === "existing" && index && <HookConversationPicker index={index} repository={repository}
+              runId={runId} selected={existing} onChange={setExisting} />}
           </fieldset>
           {error && <p role="alert">{error}</p>}
           <footer>
-            <p aria-live="polite">{form.continueCurrent ? t("由新 Direct 编写，触发后续接当前对话。")
-              : direct ? t("由当前 Direct 对话编写。") : t("由新 Direct 对话编写。")}</p>
+            <p aria-live="polite">{form.continueCurrent ? t("由新 Direct 编写，触发后续接当前对话")
+              : direct ? t("由当前 Direct 对话编写") : t("由新 Direct 对话编写")}</p>
             <button type="submit" className="primary" disabled={busy || !valid}>
               {t("创建 Hook")}{busy ? <LoaderCircle size={14} className="spin" /> : <ArrowRight size={14} />}
             </button>

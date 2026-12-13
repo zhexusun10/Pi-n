@@ -1,0 +1,144 @@
+import { useContext, useRef, useState, type ReactNode } from "react";
+import { ArrowUp, ArrowUpRight, CircleAlert, Files, History, LoaderCircle, Pause, Pencil, Play, Radio } from "lucide-react";
+import { locale, t } from "../../i18n";
+import type { HookActivity, HookArtifacts } from "../../services/ambientHook";
+import { HOOK_GUIDE_SEPARATOR, HOOK_MESSAGE_PREFIX } from "../../services/ambientHookMessage";
+import { ComposerModels } from "../../services/composerCommands";
+import { runtimeService } from "../../services/runtime";
+
+interface Props {
+  group: HookArtifacts;
+  repository: string;
+  runId: string;
+  working: boolean;
+  locked: boolean;
+  stale: boolean;
+  refresh: () => void;
+  children: ReactNode;
+}
+
+const statusLabels = {
+  active: "已启用", degraded: "部分功能异常", paused: "已暂停", invalid: "配置有误",
+  inactive: "未启用", pending: "等待激活", creating: "正在创建", stale: "状态未知",
+};
+const outcomes = {
+  accepted: "处理中", submitted: "已发送至对话", ignored: "已跳过，未唤醒 Agent",
+  completed: "脚本已完成", failed: "处理失败", unknown: "结果未知",
+};
+
+function Activity({ item, openRun }: { item: HookActivity; openRun?: (id: string) => void }) {
+  const time = item.at != null ? new Date(item.at * 1000) : null;
+  const text = t(outcomes[item.status] ?? outcomes.unknown);
+  const id = item.runId;
+  return <div className="ambient-hook-receipt" data-outcome={item.status}>
+    {time && <time dateTime={time.toISOString()} title={time.toLocaleString(locale)}>
+      {time.toLocaleString(locale, { year: time.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+        month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+    </time>}
+    {id && openRun && item.status === "submitted"
+      ? <button type="button" onClick={() => openRun(id)}>{text}<ArrowUpRight size={13} /></button>
+      : <span>{text}</span>}
+  </div>;
+}
+
+export function HookStatusCard({ group, repository, runId, working, locked, stale, refresh, children }: Props) {
+  const context = useContext(ComposerModels);
+  const { id, name, activity = [], files, status } = group;
+  const [panel, setPanel] = useState<"activity" | "files" | "edit" | null>(status ? null : "files");
+  const [busy, setBusy] = useState<"edit" | "pause" | null>(null);
+  const [error, setError] = useState("");
+  const [change, setChange] = useState("");
+  const editButton = useRef<HTMLButtonElement>(null);
+  const paused = status === "paused";
+  const badge = stale ? "stale" : status === "inactive" && working ? "creating" : status;
+  const title = name || (status ? "Ambient Hook" : t("Ambient Hook 产物"));
+  const definition = files.find(path => path.slice(group.directory.length + 1) === "hook.json");
+  const toggle = (next: NonNullable<typeof panel>) => {
+    setError("");
+    setPanel(value => value === next ? null : next);
+  };
+  const togglePause = async () => {
+    if (!id || busy) return;
+    setBusy("pause");
+    setError("");
+    try {
+      await runtimeService.setAmbientHookPaused(repository, id, !paused);
+      refresh();
+    } catch {
+      setError(t("未能更新 Hook 状态，请重试。"));
+    } finally { setBusy(null); }
+  };
+  const edit = async () => {
+    if (locked || busy || working || !change.trim() || !definition || !context?.authorHook) return;
+    setBusy("edit");
+    setError("");
+    try {
+      // Send a follow-up to the writer, not a fresh draft. Keep the selected
+      // definition unambiguous even when this conversation owns multiple Hooks.
+      const prompt = HOOK_MESSAGE_PREFIX + t("修改规则：{0}", change.trim()) + HOOK_GUIDE_SEPARATOR
+        + t("仅修改以下现有 Hook 及其脚本，保留其他规则。不要新建 Hook、读取 connection.json 或发送测试事件。")
+        + `\nhook.json: ${definition}`;
+      const accepted = await context.authorHook(prompt, runId, { preserveLandingDraft: true, continueCurrent: false });
+      if (!accepted) { setError(t("未能发送修改请求，请重试。")); return; }
+      setChange("");
+      setPanel(null);
+    } catch { setError(t("未能发送修改请求，请重试。")); }
+    finally { setBusy(null); }
+  };
+
+  return <section className="ambient-artifacts" aria-label={name ? `${t("Ambient Hook 产物")} · ${name}` : t("Ambient Hook 产物")}>
+    <div className="ambient-hook-summary">
+      <span className="ambient-hook-mark"><Radio size={18} /></span>
+      <div className="ambient-hook-overview">
+        <div className="ambient-hook-title">
+          <strong title={title} dir="auto">{title}</strong>
+          {badge && <span className="ambient-hook-status" data-status={badge} role="status">
+            {badge === "invalid" || badge === "degraded" ? <CircleAlert size={12} /> : <i />}
+            {t(statusLabels[badge])}
+          </span>}
+        </div>
+        {group.error ? <p className="ambient-hook-problem">{group.error}</p>
+          : activity.length ? <Activity item={activity[0]} openRun={context?.openHookRun} />
+          : status && <p>{paused ? t("已停止接收新事件。") : status === "active" ? t("暂无触发记录")
+            : badge === "creating" ? t("等待写入文件…") : status === "pending" ? t("正在检查配置…") : t("尚未生成配置文件。")}</p>}
+      </div>
+    </div>
+    <div className="ambient-hook-actions">
+      {activity.length > 0 && <button type="button" aria-expanded={panel === "activity"} disabled={!!busy} onClick={() => toggle("activity")}>
+        <History size={14} />{t("最近活动")}
+      </button>}
+      <button type="button" aria-expanded={panel === "files"} disabled={!!busy} onClick={() => toggle("files")}>
+        <Files size={14} />{files.length === 1 ? t("1 个文件") : t("{0} 个文件", files.length)}
+      </button>
+      <div className="ambient-hook-controls">
+        {id && definition && context?.authorHook && <button type="button" ref={editButton} aria-expanded={panel === "edit"}
+          disabled={locked || !!busy || working} onClick={() => toggle("edit")}><Pencil size={14} />{t("修改规则")}</button>}
+        {id && (status === "active" || status === "degraded" || paused) && <button type="button" disabled={locked || !!busy}
+          onClick={togglePause} title={paused ? t("恢复接收新事件") : t("停止接收新事件，不中断已开始的任务")}>
+          {busy === "pause" ? <LoaderCircle size={14} className="spin" /> : paused ? <Play size={14} /> : <Pause size={14} />}
+          {paused ? t("恢复") : t("暂停")}
+        </button>}
+      </div>
+    </div>
+    {panel === "files" && children}
+    {panel === "activity" && <ol className="ambient-hook-history">
+      {activity.map((item, i) => <li key={i}>
+        <code title={item.event ?? undefined}>{item.event}</code>
+        <Activity item={item} openRun={context?.openHookRun} />
+      </li>)}
+    </ol>}
+    {panel === "edit" && definition && <form className="ambient-hook-edit" onSubmit={event => { event.preventDefault(); void edit(); }}>
+      <textarea rows={2} autoFocus aria-label={t("修改规则")} placeholder={t("例如：只在工作日通知我。")}
+        value={change} onChange={event => setChange(event.target.value)} disabled={!!busy}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Escape") { event.stopPropagation(); toggle("edit"); editButton.current?.focus(); }
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void edit(); }
+        }} />
+      <button type="submit" className="primary" aria-label={t("发送修改请求")} disabled={locked || !!busy || working || !change.trim()}>
+        {busy === "edit" ? <LoaderCircle size={15} className="spin" /> : <ArrowUp size={16} />}
+      </button>
+    </form>}
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}

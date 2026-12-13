@@ -64,7 +64,8 @@ export default function fastExtension(pi: ExtensionAPI) {
   const drafts = new WeakMap<object, Selection>();
   pi.on('session_start', (_event, ctx) => { drafts.delete(ctx.sessionManager); });
 
-  function selection(manager: { getHeader(): unknown }): { mode: Selection; set(next: Selection): void } | undefined {
+  function selection(manager: { getHeader(): unknown }, onDraftChange?: (mode: Selection) => void):
+    { mode: Selection; set(next: Selection): void } | undefined {
     const directory = process.env.PI_CODING_AGENT_DIR;
     const settings = directory && readExtensionPreferences(directory);
     if (settings && settings.overrides?.[fastId] !== true) return;
@@ -79,7 +80,11 @@ export default function fastExtension(pi: ExtensionAPI) {
       if (standalone) return;
       return {
         mode: draft ?? (settings?.fastScope === 'global' ? 'fast' : 'off'),
-        set(next: Selection) { drafts.set(manager, next); },
+        set(next: Selection) {
+          drafts.set(manager, next);
+          // Home has no on-disk selection until the first provider request.
+          onDraftChange?.(next);
+        },
       };
     }
     if (!validId(run)) return;
@@ -138,7 +143,7 @@ export default function fastExtension(pi: ExtensionAPI) {
         if (action && !['on', 'off', 'status'].includes(action)) {
           return ctx.ui.notify(`Usage: /${name} [on|off|status]`, 'warning');
         }
-        const state = selection(ctx.sessionManager);
+        const state = selection(ctx.sessionManager, mode => ctx.ui.setStatus?.(fastId, mode));
         if (!state || !ctx.model) {
           return ctx.ui.notify('Choose a Fast scope in Settings and select a project or an active session.', 'warning');
         }

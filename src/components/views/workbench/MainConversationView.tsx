@@ -10,6 +10,7 @@ import type { PlannerEdit } from "../../../lib/plannerOutput";
 import type { ViewScrollState } from "../../../services/conversationScroll";
 import type { PlannerStreamState } from "../../../services/plannerStream";
 import { PromptBox, type PromptBoxSubmitOptions } from "../../ui/chatgpt-prompt-input";
+import { edgeScrollbarProps } from "../../ui/edgeScrollbar";
 import { MarkdownRenderer } from "../../MarkdownRenderer";
 import { EditableUserBubble, StreamingAssistantBubble } from "../ChatBubbles";
 import { ThinkingCard } from "../../ThinkingCard";
@@ -303,6 +304,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
       className={`initial-query-scroll ${isConversationReady ? "conversation-ready" : "conversation-preparing"}`}
       data-transcript-preparing={(!isConversationReady || initialFillPending) && !isUserScrolledUpRef.current ? "true" : undefined}
       data-transcript-following={!isUnrunNode && !isUserScrolledUpRef.current ? "true" : undefined}
+      {...edgeScrollbarProps}
       ref={chatScrollRef}
       onScroll={handleChatScroll}
       style={conversationRevealStyle}
@@ -351,7 +353,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                     return (
                       <React.Fragment key={exec.id}>
                         {/* Pending steers share the conversation column so they keep the
-                            same 40px/20px rhythm as follow-up turns, whether they are
+                            same spacing as follow-up turns, whether they are
                             waiting above or below the transcript they steer. */}
                         {fallbackSteers.filter(item => item.position === "before").map(item => renderSteerBubble(item.steer))}
                         <div className="serial-execution-panel">
@@ -392,7 +394,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
               );
             })}
 
-            <AmbientHookArtifacts key={currentRunKey} turns={serialTurns}
+            <AmbientHookArtifacts key={currentRunKey} turns={serialTurns} runId={state.runId} locked={locked}
               repository={state.config?.repository || config.repository} working={isMainViewWorking} />
             <WorkspaceDetailsPanel
               key={`${currentRunKey}:serial`}

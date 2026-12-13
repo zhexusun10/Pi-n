@@ -30,6 +30,8 @@ async function openSettings(page) {
 
 const paths = page => page.locator(".app-background-root > .relative > .absolute .floating-path");
 const grid = page => page.locator(".app-background-root .landing-page-grid");
+const customImage = page => page.locator(".app-background-root .landing-page-custom-image");
+const customCode = page => page.locator(".app-background-root .landing-page-custom-code");
 
 test("Harness defaults keep Feedback opt-in and saved choices survive reload", { timeout: 90_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
@@ -277,6 +279,7 @@ test("home background saves only after acceptance, persists, and preserves the a
   let failSave = true;
   const errors = [], saves = [];
   await context.addInitScript(({ repository, config }) => {
+    if (window !== window.top) return;
     localStorage.setItem("pi_n_language_v1", "en");
     localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Background", lastOpened: 1 }]));
     localStorage.setItem("pi_n_data_path", "/mock");
@@ -316,9 +319,10 @@ test("home background saves only after acceptance, persists, and preserves the a
     const backgroundOptions = uiCard.getByRole("group", { name: "Home background", exact: true });
     const animated = backgroundOptions.getByRole("radio", { name: /Animated paths/ });
     const pattern = backgroundOptions.getByRole("radio", { name: /Tri-color grid/ });
-    const dotOption = backgroundOptions.getByRole("radio", { name: /Dot pattern/ });
+    const addCustom = backgroundOptions.getByRole("button", { name: "Upload custom background", exact: true });
     assert.equal(await pattern.isChecked(), true);
-    assert.deepEqual(await page.locator('input[name="landing-background"]').evaluateAll(inputs => inputs.map(input => input.value)), ["grid", "dots", "paths"], "the default option appears first");
+    assert.equal(await addCustom.isVisible(), true, "the third slot is a plus upload card before any custom background is added");
+    assert.deepEqual(await page.locator('input[name="landing-background"]').evaluateAll(inputs => inputs.map(input => input.value)), ["grid", "paths"], "the default option appears first");
     const optionTops = await page.locator(".settings-background-option").evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
     assert.equal(new Set(optionTops).size, 1, "the three background options share one row");
     const radioBorder = radio => radio.evaluate(input => getComputedStyle(input).borderColor);
@@ -378,13 +382,89 @@ test("home background saves only after acceptance, persists, and preserves the a
     assert.ok(radioBox && radioBox.x >= 0 && radioBox.x + radioBox.width <= 390, "options remain reachable on narrow screens");
     await pattern.focus();
     await page.keyboard.press("ArrowRight");
-    assert.equal(await dotOption.isChecked(), true, "native radio options support keyboard navigation");
-    await page.keyboard.press("ArrowRight");
     assert.equal(await animated.isChecked(), true, "native radio options support keyboard navigation");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await paths(page).first().waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_landing_background_v1")), "paths");
+
+    // Open the inline custom background editor: test invalid file, direct code paste (CSS/JS/GLSL), image upload, and removal.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openSettings(page);
+    await addCustom.click();
+    const editor = uiCard.getByRole("region", { name: "Custom background editor", exact: true });
+    await editor.waitFor();
+    const imageInput = uiCard.locator('input[type="file"][aria-label="Upload image background"]');
+    const codeInput = uiCard.locator('input[type="file"][aria-label="Import code background file"]');
+    await codeInput.setInputFiles({ name: "readme.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
+    await uiCard.getByRole("alert").filter({ hasText: /Only images/ }).waitFor();
+
+    // Direct paste of a CSS class snippet works without saving a file first.
+    await editor.getByRole("tab", { name: "Code", exact: true }).click();
+    const codeTextarea = editor.getByRole("textbox", { name: "Custom background code", exact: true });
+    await codeTextarea.fill(".pattern { background: linear-gradient(135deg, #f8fafc, #e2e8f0); }");
+    const customRadio = backgroundOptions.getByRole("radio", { name: /Custom/ });
+    await customRadio.waitFor();
+    assert.equal(await customRadio.isChecked(), true, "pasting custom code selects Custom in the draft");
+    assert.equal(await customCode(page).count(), 0, "the draft does not change the live background before save");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    assert.equal(await customCode(page).count(), 0);
+
+    // Import an HTML file, save, and verify it persists across reload.
+    await openSettings(page);
+    await addCustom.click();
+    await editor.getByRole("tab", { name: "Code", exact: true }).click();
+    await codeInput.setInputFiles({
+      name: "aurora.html",
+      mimeType: "text/html",
+      buffer: Buffer.from("<style>body{background:radial-gradient(circle,#dbeafe,#ffffff)}</style>"),
+    });
+    await backgroundOptions.getByRole("radio", { name: /Custom/ }).waitFor();
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    await customCode(page).waitFor();
+    assert.equal(await grid(page).count(), 0);
+    assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_landing_background_v1")), "custom");
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await customCode(page).waitFor();
+
+    // Edit to a GLSL fragment shader (rendered via WebGL canvas without eval) and verify live mount.
+    await openSettings(page);
+    await backgroundOptions.getByRole("button", { name: "Edit custom background", exact: true }).click();
+    await editor.waitFor();
+    await editor.getByRole("textbox", { name: "Custom background code", exact: true }).fill(
+      "void mainImage(out vec4 fragColor, in vec2 fragCoord) { vec2 uv = fragCoord / iResolution.xy; fragColor = vec4(uv.x, uv.y, 0.9, 1.0); }",
+    );
+    await editor.getByRole("combobox", { name: "Code format", exact: true }).selectOption("glsl");
+    await page.locator(".settings-background-preview-canvas").waitFor();
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    await page.locator("canvas.landing-page-custom-code").waitFor();
+
+    // Replace with an SVG image background, save, then remove back to the plus button.
+    await openSettings(page);
+    await imageInput.setInputFiles({
+      name: "mesh.svg",
+      mimeType: "image/svg+xml",
+      buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#eef2ff"/></svg>'),
+    });
+    await page.locator(".settings-background-preview-image").waitFor();
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    await customImage(page).waitFor();
+    assert.equal(await customCode(page).count(), 0);
+
+    await openSettings(page);
+    await backgroundOptions.getByRole("button", { name: "Remove custom background", exact: true }).click();
+    await addCustom.waitFor();
+    assert.equal(await pattern.isChecked(), true, "removing the selected custom background falls back to tri-color grid");
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    await grid(page).waitFor();
+    assert.equal(await customImage(page).count(), 0);
+    assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_custom_landing_background_v1")), null);
 
     assert.deepEqual(errors, []);
   } finally {
@@ -428,7 +508,7 @@ test("Graph status labels and sidebar logo keep their colors when display prefer
     const runningLabel = page.locator('.task-node[data-node-id="task"] .status.running');
     const completedLabel = page.locator('.task-node[data-node-id="done"] .status.completed');
     const assertStatusColors = async () => {
-      assert.equal(await runningLabel.evaluate(element => getComputedStyle(element).color), "rgb(49, 104, 223)");
+      assert.equal(await runningLabel.evaluate(element => getComputedStyle(element).color), "rgb(43, 102, 229)");
       assert.equal(await completedLabel.evaluate(element => getComputedStyle(element).color), "rgb(16, 185, 129)");
       assert.equal(await page.locator(".chip-dot.completed").evaluate(element => getComputedStyle(element).backgroundColor), "rgb(16, 185, 129)");
     };
@@ -438,7 +518,7 @@ test("Graph status labels and sidebar logo keep their colors when display prefer
     const palette = await logoFills();
     assert.equal(new Set(palette).size, 4);
 
-    for (const [accent, background] of [["blue", "dots"], ["black", "paths"]]) {
+    for (const [accent, background] of [["blue", "grid"], ["black", "paths"]]) {
       await openSettings(page);
       await page.locator(`input[name="accent-color"][value="${accent}"]`).check();
       await page.locator(`input[name="landing-background"][value="${background}"]`).check();
@@ -1066,27 +1146,25 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     assert.equal(await blueOption.isChecked(), true);
     assert.deepEqual(
       await accentGroup.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)),
-      ["blue", "black"],
-      "the default Blue option appears first",
+      ["blue", "black", "custom"],
+      "the default Blue option appears first alongside Black and Custom hex",
     );
     const accentTops = await page.locator(".settings-accent-option").evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
-    assert.equal(new Set(accentTops).size, 1, "the two accent options share one row");
-    const bluePreview = await accentGroup.locator(".settings-accent-preview.is-blue").evaluate(preview => {
+    assert.equal(new Set(accentTops).size, 1, "the three accent options share one row");
+    const readPreview = accent => accentGroup.locator(`.settings-accent-preview.is-${accent}`).evaluate(preview => {
       const bubble = getComputedStyle(preview.querySelector(".settings-accent-preview-bubble"));
       return {
+        sidebarBg: getComputedStyle(preview.querySelector(".settings-accent-preview-card")).backgroundColor,
         bubbleBg: bubble.backgroundColor,
         bubbleBorder: bubble.borderTopColor,
         sendBg: getComputedStyle(preview.querySelector(".settings-accent-preview-send")).backgroundColor,
       };
     });
-    const blackPreview = await accentGroup.locator(".settings-accent-preview.is-black").evaluate(preview => {
-      const bubble = getComputedStyle(preview.querySelector(".settings-accent-preview-bubble"));
-      return {
-        bubbleBg: bubble.backgroundColor,
-        bubbleBorder: bubble.borderTopColor,
-        sendBg: getComputedStyle(preview.querySelector(".settings-accent-preview-send")).backgroundColor,
-      };
-    });
+    const bluePreview = await readPreview("blue");
+    const blackPreview = await readPreview("black");
+    assert.equal(bluePreview.sidebarBg, bluePreview.bubbleBg);
+    assert.equal(blackPreview.sidebarBg, blackPreview.bubbleBg);
+    assert.equal(bluePreview.bubbleBg, "rgb(239, 246, 255)");
     await blackOption.check();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
@@ -1109,16 +1187,16 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       const pulse = document.querySelector(".run-dot.running-pulse");
       return ws && send && pill && pulse
         && getComputedStyle(ws).backgroundColor === previewBg
-        && getComputedStyle(send).backgroundColor === "rgb(49, 104, 223)"
-        && getComputedStyle(pill).backgroundColor === "rgb(49, 104, 223)"
-        && getComputedStyle(pulse).backgroundColor === "rgb(49, 104, 223)";
-    }, bluePreview.bubbleBg);
+        && getComputedStyle(send).backgroundColor === "rgb(43, 102, 229)"
+        && getComputedStyle(pill).backgroundColor === "rgb(43, 102, 229)"
+        && getComputedStyle(pulse).backgroundColor === "rgb(43, 102, 229)";
+    }, bluePreview.sidebarBg);
     const blueStyles = await readHomeAccentStyles();
     assert.equal(blueStyles.attr, "blue");
-    assert.equal(blueStyles.wsBg, bluePreview.bubbleBg);
+    assert.equal(blueStyles.wsBg, bluePreview.sidebarBg);
     assert.equal(blueStyles.sendBg, bluePreview.sendBg);
 
-    // Open the conversation and verify that the user bubble, chosen sidebar card, Latest button and running tool card match Blue.
+    // The selected sidebar card and the conversation both use the blue accent.
     const runCard = page.locator('.run-item[data-run-id="accent-run"]');
     await runCard.click();
     await page.locator(".chat-bubble-user").waitFor();
@@ -1129,9 +1207,12 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       return chosen && runningTool && getComputedStyle(chosen).backgroundColor === previewBg
         && getComputedStyle(runningTool).borderTopColor === "rgba(59, 130, 246, 0.42)"
         && runningTool.getAnimations().length === 0;
-    }, bluePreview.bubbleBg);
+    }, bluePreview.sidebarBg);
     const blueConv = await page.evaluate(() => {
       const bubble = getComputedStyle(document.querySelector(".chat-bubble-user"));
+      const bubbleBorder = bubble.borderTopWidth === "0px"
+        ? bubble.boxShadow.match(/rgba?\([^)]+\)/)?.[0] ?? null
+        : bubble.borderTopColor;
       const chosen = document.querySelector(".run-item.chosen");
       const latest = document.querySelector(".scroll-to-bottom-btn");
       const runningTool = document.querySelector(".tool-call-card.running");
@@ -1139,7 +1220,7 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       return {
         attr: document.documentElement.dataset.accentColor,
         bubbleBg: bubble.backgroundColor,
-        bubbleBorder: bubble.borderTopColor,
+        bubbleBorder,
         chosenBg: chosen ? getComputedStyle(chosen).backgroundColor : null,
         latestBg: latest ? getComputedStyle(latest).backgroundColor : null,
         runningToolBorder: runningTool ? getComputedStyle(runningTool).borderTopColor : null,
@@ -1150,8 +1231,8 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     assert.equal(blueConv.attr, "blue");
     assert.equal(blueConv.bubbleBg, bluePreview.bubbleBg);
     assert.equal(blueConv.bubbleBorder, bluePreview.bubbleBorder);
-    assert.equal(blueConv.chosenBg, bluePreview.bubbleBg);
-    assert.equal(blueConv.latestBg, "rgb(49, 104, 223)");
+    assert.equal(blueConv.chosenBg, bluePreview.sidebarBg);
+    assert.equal(blueConv.latestBg, "rgb(43, 102, 229)");
     assert.equal(blueConv.runningToolBorder, "rgba(59, 130, 246, 0.42)");
     assert.equal(blueConv.runningToolShadow, "rgba(59, 130, 246, 0.09) 0px 0px 14px 0px, rgba(59, 130, 246, 0.11) 0px 1px 0px 0px inset");
     assert.equal(blueConv.runningStatusColor, "rgb(59, 130, 246)");
@@ -1172,9 +1253,12 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       const runningTool = document.querySelector(".tool-call-card.running");
       return chosen && runningTool && getComputedStyle(chosen).backgroundColor === previewBg
         && getComputedStyle(runningTool).borderTopColor === "rgba(24, 24, 24, 0.42)";
-    }, blackPreview.bubbleBg);
+    }, blackPreview.sidebarBg);
     const blackConv = await page.evaluate(() => {
       const bubble = getComputedStyle(document.querySelector(".chat-bubble-user"));
+      const bubbleBorder = bubble.borderTopWidth === "0px"
+        ? bubble.boxShadow.match(/rgba?\([^)]+\)/)?.[0] ?? null
+        : bubble.borderTopColor;
       const chosen = document.querySelector(".run-item.chosen");
       const latest = document.querySelector(".scroll-to-bottom-btn");
       const runningTool = document.querySelector(".tool-call-card.running");
@@ -1182,7 +1266,7 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
       return {
         attr: document.documentElement.dataset.accentColor,
         bubbleBg: bubble.backgroundColor,
-        bubbleBorder: bubble.borderTopColor,
+        bubbleBorder,
         bubbleText: bubble.color,
         chosenBg: chosen ? getComputedStyle(chosen).backgroundColor : null,
         latestBg: latest ? getComputedStyle(latest).backgroundColor : null,
@@ -1197,7 +1281,7 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     assert.equal(blackConv.bubbleBorder, "rgb(231, 231, 231)");
     assert.equal(blackConv.bubbleBorder, blackPreview.bubbleBorder);
     assert.equal(blackConv.bubbleText, "rgb(24, 24, 24)");
-    assert.equal(blackConv.chosenBg, blackPreview.bubbleBg);
+    assert.equal(blackConv.chosenBg, blackPreview.sidebarBg);
     assert.equal(blackConv.latestBg, "rgb(24, 24, 24)");
     assert.equal(blackConv.runningToolBorder, "rgba(24, 24, 24, 0.42)");
     assert.equal(blackConv.runningToolShadow, "rgba(24, 24, 24, 0.09) 0px 0px 14px 0px, rgba(24, 24, 24, 0.11) 0px 1px 0px 0px inset");
@@ -1205,6 +1289,128 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator(".project-workspace-item.active").waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.accentColor), "black");
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test("custom hex accent color validates input, updates preview, applies on save, and persists", { timeout: 90_000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
+  const errors = [];
+  const runningConversation = {
+    ...conversation,
+    runId: "custom-accent-run",
+    phase: "running",
+    graph: { originalGoal: "Custom hex accent", nodes: [{ id: "step", task: "Work" }], edges: [] },
+    nodes: { step: { status: "running", revision: 1, head: null, instruction: "", error: null } },
+  };
+  await context.addInitScript(({ repository, config }) => {
+    if (window !== window.top) return;
+    localStorage.setItem("pi_n_language_v1", "en");
+    localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Custom Accent", lastOpened: 1 }]));
+    localStorage.setItem("pi_n_data_path", "/mock");
+    localStorage.setItem("pi-n-format-1:/mock:pi_n_config", JSON.stringify(config));
+  }, { repository, config });
+  await context.route("**/api/*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    const body = route.request().postDataJSON();
+    const defaults = {
+      bootstrap: { ...bootstrap, runs: [runningConversation.runId], conversations: fixtureSummaries([runningConversation]) },
+      save_config: { ...bootstrap, config: body?.config ?? config },
+      history: runningConversation,
+      snapshot: runningConversation,
+      load_run: runningConversation,
+      get_file_changes: fixtureFileChanges(body),
+      extension_command: { instance: "standalone", commands: [] },
+      snapshot_if_changed: { version: "fixed", snapshot: null },
+      repository_status: { repository, valid: true, error: null },
+      list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
+      pi_extensions: { globalDirectory: "mock", extensions: [] },
+      environment_capabilities: { platform: "macos", arch: "arm64", nativeWorkspace: true },
+    };
+    return route.fulfill({ json: { result: defaults[command] ?? null } });
+  });
+
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  page.on("pageerror", error => errors.push(String(error)));
+
+  try {
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.locator(".run-dot.running-pulse").waitFor();
+    await openSettings(page);
+
+    const accentGroup = page.getByRole("group", { name: "Accent color", exact: true });
+    assert.deepEqual(
+      await accentGroup.getByRole("radio").evaluateAll(inputs => inputs.map(input => input.value)),
+      ["blue", "black", "custom"],
+      "Blue, Black, and Custom hex appear in order",
+    );
+    const accentTops = await page.locator(".settings-accent-option").evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)));
+    assert.equal(new Set(accentTops).size, 1, "the three accent options share one row");
+
+    const hexInput = accentGroup.getByRole("textbox", { name: "Custom accent hex color", exact: true });
+    const secondaryHexInput = accentGroup.getByRole("textbox", { name: "Custom secondary accent hex color", exact: true });
+    await hexInput.fill("#zzzzzz");
+    await page.locator(".save-config-btn").click();
+    await page.getByRole("alert").filter({ hasText: /hex color/i }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.accentColor), "blue");
+
+    await hexInput.fill("#e11d48");
+    await hexInput.blur();
+    assert.equal(await hexInput.inputValue(), "#E11D48");
+    assert.equal(await secondaryHexInput.inputValue(), "#FDEDF0", "secondary hex auto-derives a soft tint when not overridden");
+    assert.equal(await accentGroup.getByRole("radio", { name: /Custom/ }).isChecked(), true);
+    assert.equal(
+      await accentGroup.locator(".settings-accent-preview.is-custom .settings-accent-preview-send").evaluate(el => getComputedStyle(el).backgroundColor),
+      "rgb(225, 29, 72)",
+      "preview updates live while editing primary hex",
+    );
+    assert.equal(
+      await accentGroup.locator(".settings-accent-preview.is-custom .settings-accent-preview-card").evaluate(el => getComputedStyle(el).backgroundColor),
+      "rgb(253, 237, 240)",
+      "preview card uses the auto-derived secondary tint",
+    );
+
+    // Explicitly customizing the secondary hex overrides the card background while keeping reset-to-auto available.
+    await secondaryHexInput.fill("#f1f5f9");
+    await secondaryHexInput.blur();
+    assert.equal(await secondaryHexInput.inputValue(), "#F1F5F9");
+    assert.equal(
+      await accentGroup.locator(".settings-accent-preview.is-custom .settings-accent-preview-card").evaluate(el => getComputedStyle(el).backgroundColor),
+      "rgb(241, 245, 249)",
+      "preview card reflects the custom secondary hex",
+    );
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.accentColor), "blue", "draft does not apply before save");
+
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.documentElement.dataset.accentColor === "custom"
+      && getComputedStyle(document.querySelector(".run-dot.running-pulse")).backgroundColor === "rgb(225, 29, 72)"
+      && getComputedStyle(document.querySelector(".project-workspace-item.active")).backgroundColor === "rgb(241, 245, 249)");
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".run-dot.running-pulse").waitFor();
+    assert.deepEqual(
+      await page.evaluate(() => ({
+        attr: document.documentElement.dataset.accentColor,
+        hex: localStorage.getItem("pi_n_custom_accent_hex_v1"),
+        secondary: localStorage.getItem("pi_n_custom_accent_secondary_hex_v1"),
+        pulse: getComputedStyle(document.querySelector(".run-dot.running-pulse")).backgroundColor,
+        wsBg: getComputedStyle(document.querySelector(".project-workspace-item.active")).backgroundColor,
+      })),
+      { attr: "custom", hex: "#E11D48", secondary: "#F1F5F9", pulse: "rgb(225, 29, 72)", wsBg: "rgb(241, 245, 249)" },
+    );
+
+    // Resetting secondary to auto restores the auto-derived tint and clears the manual override.
+    await openSettings(page);
+    await accentGroup.getByRole("button", { name: "Reset secondary accent to auto", exact: true }).click();
+    assert.equal(await secondaryHexInput.inputValue(), "#FDEDF0");
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    await page.waitForFunction(() => getComputedStyle(document.querySelector(".project-workspace-item.active")).backgroundColor === "rgb(253, 237, 240)");
+    assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_custom_accent_secondary_hex_v1")), null);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

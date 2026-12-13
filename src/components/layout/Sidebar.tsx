@@ -17,6 +17,7 @@ import { ListChecks } from "lucide-react";
 import { RunHoverPreview } from "./RunHoverPreview";
 import { ContextMenu, ContextMenuSubmenu, contextMenuAnchor, type ContextMenuAnchor } from "../ui/context-menu";
 import { PiBrandMark } from "../ui/PiBrandMark";
+import { edgeScrollbarProps } from "../ui/edgeScrollbar";
 import { branchAheadBehind, useWorkspaceBranchStatus } from "../../hooks/useWorkspaceBranchStatus";
 import { WorkspaceBranchMenuSection } from "./WorkspaceBranchMenuSection";
 
@@ -291,12 +292,6 @@ function useTodayStart() {
     return () => { window.clearTimeout(timer); window.removeEventListener("focus", sync); };
   }, [today]);
   return today;
-}
-
-function renderRunTitle(label: string) {
-  // Keep an adjoining URL with its preceding CJK character, not the whole clause.
-  return label.split(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]https?:\/\/)/giu)
-    .map((part, index) => index % 2 ? <span key={index} className="run-title-url-prefix">{part}</span> : part);
 }
 
 function pinColorLabel(color: PinDotColor): string {
@@ -586,8 +581,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       .map(project => ({ project, key: workspaceKey(project.path) })),
     [projects, showArchivedProjects],
   );
-  // Follow the active binding, independent of which workspace cards are visible.
-  const activeBranch = useWorkspaceBranchStatus(activeRepo || null);
+  // Wait for bootstrap to restore the active workspace before fetching its upstream.
+  const activeBranch = useWorkspaceBranchStatus(isReady && activeRepo ? activeRepo : null);
   const refreshBranch = activeBranch.refreshLocal;
   const visibleProjectKeys = React.useMemo(() => new Set(visibleProjects.map(({ key }) => key)), [visibleProjects]);
   const today = useTodayStart();
@@ -1066,7 +1061,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             key={isThisRunActive ? "active" : "idle"}
             className={`run-title-text ${isResolvingLabel ? "is-resolving" : ""}`}
           >
-            {renderRunTitle(displayLabel)}
+            {displayLabel}
           </span>
         </span>
         {selection && (
@@ -1182,6 +1177,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
       <div className={`sidebar-list-disclosure projects-list-disclosure${projectsCollapsed ? " is-folded" : ""}`}>
         <div
+          {...edgeScrollbarProps}
           ref={projectsListRef}
           id={projectsListId}
           className={`projects-list${projectExitActive ? " is-removing" : ""}`}
@@ -1256,6 +1252,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       <div className="runs-list-slot">
         <div className={`sidebar-list-disclosure runs-list-disclosure${runsCollapsed ? " is-folded" : ""}`}>
           <div
+            {...edgeScrollbarProps}
             ref={runsListRef}
             id={runsListId}
             className="runs-list"

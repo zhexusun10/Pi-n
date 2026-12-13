@@ -9,7 +9,7 @@
   min-height: 0;
   min-width: 0;
   margin: var(--shell-gap) 0;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
   border-radius: var(--radius-surface);
   overflow: hidden;
@@ -45,7 +45,6 @@
   flex-shrink: 0;
   min-width: 0;
   max-width: 80%;
-  border-right: 1px solid var(--border-default);
   display: flex;
   flex-direction: column;
   background: var(--bg-surface);
@@ -79,6 +78,16 @@
   transition: background 0.15s;
   flex-shrink: 0;
   touch-action: none;
+}
+
+/* Paint the divider at the split without taking width from just the right
+   side of the conversation, even while the pane is opening or closing. */
+.workbench-resizer::before {
+  content: "";
+  position: absolute;
+  inset: 0 50% 0 auto;
+  border-right: var(--border-width) solid var(--border-default);
+  pointer-events: none;
 }
 
 .workbench-resizer:focus-visible {
@@ -118,7 +127,7 @@
   padding: 0 18px;
   flex-shrink: 0;
   background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-default);
+  border-bottom: var(--border-width) solid var(--border-default);
 }
 
 .conversation-heading h2 {
@@ -181,7 +190,7 @@
 
 .intervention {
   margin: 16px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: 7px;
   background: var(--bg-canvas);
   flex-shrink: 0;
@@ -297,7 +306,7 @@
   width: 30px;
   height: 44px;
   padding: 0;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-right: none;
   border-radius: var(--radius-compact) 0 0 var(--radius-compact);
   background: var(--bg-surface);
@@ -321,7 +330,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--border-default);
+  border-bottom: var(--border-width) solid var(--border-default);
   padding: 0 17px;
   flex-shrink: 0;
   background: var(--bg-surface);
@@ -357,7 +366,7 @@
   font-size: 11px;
   border-radius: 4px;
   background: var(--bg-surface);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   color: var(--text-secondary);
   padding: 3px 6px;
   margin-left: 4px;
@@ -420,10 +429,8 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-canvas);
-  background-clip: padding-box;
-  /* Keep 1px transparent border for stable layout geometry; ::after draws the
-     zoom-compensated stroke above the surface so sub-1x scaling cannot wash out
-     or clip the outline. */
+  /* Reserve 1px for layout only. Paint the surface under the thinner,
+     zoom-compensated ::after stroke so there is no gap around the card. */
   border: 1px solid transparent;
   border-radius: var(--radius-surface);
   --task-node-border-color: var(--border-default);
@@ -437,7 +444,7 @@
   position: absolute;
   inset: -1px;
   border-radius: inherit;
-  border: var(--task-node-border-width, 1px) solid var(--task-node-border-color, var(--border-default));
+  border: calc(var(--border-width) * var(--task-node-border-scale, 1)) solid var(--task-node-border-color);
   pointer-events: none;
   box-sizing: border-box;
   transition: border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1);
@@ -521,7 +528,7 @@
 
 .node-footer {
   margin-top: auto;
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
   padding-top: 12px;
   display: flex;
   align-items: center;
@@ -596,7 +603,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 4px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: 8px;
   color: var(--text-primary);
   background: var(--bg-canvas);
@@ -673,7 +680,7 @@
   width: 6px;
   height: 6px;
   background: var(--text-tertiary, #94A3B8);
-  border: 1px solid var(--bg-canvas);
+  border: var(--border-width) solid var(--bg-canvas);
   border-radius: 50%;
   min-width: 6px;
   min-height: 6px;
@@ -759,7 +766,7 @@
 
 .react-flow__panel.react-flow__controls {
   box-shadow: none;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--graph-control-radius);
   overflow: hidden;
   margin: var(--graph-control-margin);
@@ -819,7 +826,7 @@
 
   .react-flow__controls-button {
     border-bottom: none;
-    border-right: 1px solid var(--border-default);
+    border-right: var(--border-width) solid var(--border-default);
   }
 
   .react-flow__controls-button:last-child {
@@ -862,7 +869,7 @@
 .graph-bottom {
   padding: 14px 18px 16px;
   background: var(--bg-surface);
-  border-top: 1px solid var(--border-default);
+  border-top: var(--border-width) solid var(--border-default);
   flex-shrink: 0;
 }
 

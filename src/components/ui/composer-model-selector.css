@@ -12,12 +12,12 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 30px;
+  height: var(--prompt-action-size);
   max-width: 100%;
   min-width: 0;
   padding: 0 10px;
   border-radius: 9999px;
-  border: 1px solid transparent;
+  border: var(--border-width) solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
@@ -32,7 +32,6 @@
 }
 
 .prompt-box-container.compact .prompt-box-model-trigger {
-  height: 26px;
   padding: 0 8px;
   font-size: 12px;
 }
@@ -81,13 +80,18 @@
   white-space: nowrap;
 }
 
+.prompt-box-model-trigger-fast {
+  flex-shrink: 0;
+  color: #000;
+}
+
 /* Match the input box corner radius and resting shadow. */
 .composer-model-menu,
 .composer-thinking-submenu {
   position: fixed;
   box-sizing: border-box;
   background: var(--bg-canvas, #ffffff);
-  border: 1px solid var(--border-default, #e2e8f0);
+  border: var(--border-width) solid var(--border-default, #e2e8f0);
   border-radius: var(--radius-composer);
   box-shadow: var(--shell-card-shadow, 0 0 16px rgba(15, 23, 42, 0.04));
   overflow: hidden;
@@ -196,7 +200,7 @@
 }
 
 .composer-model-divider {
-  height: 1px;
+  height: var(--border-width);
   background: var(--border-subtle, #f1f5f9);
   margin: 4px 10px;
 }
@@ -323,7 +327,7 @@
 .composer-model-empty-action {
   padding: 4px 12px;
   border-radius: 9999px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
   font-family: inherit;

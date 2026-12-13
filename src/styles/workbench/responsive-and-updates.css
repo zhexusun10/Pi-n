@@ -17,7 +17,7 @@
     height: 48px;
     flex: 0 0 48px;
     padding: 6px 12px;
-    border-bottom: 1px solid var(--border-default);
+    border-bottom: var(--border-width) solid var(--border-default);
     background: var(--bg-surface);
   }
 
@@ -171,7 +171,7 @@
 
 .autostart-settings > .settings-toggle-row {
   background: var(--bg-surface);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: 13px;
 }
 
@@ -211,7 +211,7 @@
   font-weight: 500;
   color: var(--text-secondary);
   background: var(--bg-surface);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: 6px;
   padding: 2px 7px;
   line-height: 1.4;
@@ -227,7 +227,7 @@
   font-size: 12px;
   font-weight: 500;
   border-radius: 9px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
   cursor: pointer;
@@ -262,7 +262,7 @@
   font-size: 12.5px;
   line-height: 1.5;
   margin-bottom: 12px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
 }
@@ -315,7 +315,7 @@
 }
 
 .update-settings-panel {
-  border: 1px solid var(--brand-border);
+  border: var(--border-width) solid var(--brand-border);
   background: var(--brand-subtle);
   border-radius: 12px;
   padding: 12px 14px;
@@ -347,7 +347,7 @@
   padding: 1px 6px;
   border-radius: 6px;
   background: var(--bg-canvas);
-  border: 1px solid var(--brand-border);
+  border: var(--border-width) solid var(--brand-border);
   color: var(--brand-hover);
 }
 
@@ -375,7 +375,7 @@
   overflow-y: auto;
   border-radius: var(--radius-compact);
   background: var(--bg-canvas);
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   font-size: 12px;
   line-height: 1.55;
   color: var(--text-primary);
@@ -451,7 +451,7 @@
 }
 
 .update-settings-primary-btn {
-  border: 1px solid var(--brand-default);
+  border: var(--border-width) solid var(--brand-default);
   background: var(--brand-default);
   color: var(--text-inverse);
 }
@@ -462,7 +462,7 @@
 }
 
 .update-settings-secondary-btn {
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
   color: var(--text-primary);
 }
@@ -503,7 +503,7 @@
   padding: 8px 10px 8px 12px;
   border-radius: 12px;
   background: var(--bg-canvas);
-  border: 1px solid var(--brand-border);
+  border: var(--border-width) solid var(--brand-border);
   box-shadow: 0 10px 24px -6px rgba(15, 23, 42, 0.14), 0 2px 6px -1px rgba(15, 23, 42, 0.06);
   color: var(--text-primary);
   font-size: 12.5px;
@@ -563,7 +563,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
   transition: background-color 140ms ease, border-color 140ms ease;

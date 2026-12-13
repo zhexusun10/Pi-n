@@ -195,6 +195,9 @@ pub(super) fn changes_graph(event: &Event) -> bool {
             | EventKind::GraphRevised { .. }
             | EventKind::ManualGraphRevised { .. }
             | EventKind::NodeTaskUpdated { .. }
+            // Editing the opening turn rewrites the node task or original goal.
+            | EventKind::ConversationEdited { first_turn: true, .. }
+            | EventKind::PlannerConversationEdited { first_turn: true, .. }
             | EventKind::DraftEdited { .. }
     )
 }
@@ -265,4 +268,75 @@ fn retained_draft(
         session_id,
         graph,
     })
+}
+
+#[test]
+fn planner_continuation_detects_graph_changes_from_opening_message_edits() {
+    let planning = PlanningSummary {
+        planning_id: "interrupted".into(),
+        status: Some("failed".into()),
+        plan_type: Some("graph".into()),
+        ..Default::default()
+    };
+    let request = TurnRequest {
+        goal: "continue".into(),
+        config: serde_json::from_value(serde_json::json!({
+            "repository": "project", "model": "mock/model"
+        }))
+        .unwrap(),
+        mode: "graph",
+        images: None,
+        revision_run_id: Some("run".into()),
+        background_review: false,
+        continue_planning_id: Some(planning.planning_id.clone()),
+    };
+    let mut state = Snapshot {
+        planning: Some(planning.clone()),
+        events: vec![Event {
+            sequence: 1,
+            timestamp: 1,
+            kind: EventKind::PlannerTurnAborted {
+                planning: planning.clone(),
+            },
+        }],
+        ..Default::default()
+    };
+    for first_turn in [false, true] {
+        for kind in [
+            EventKind::ConversationEdited {
+                nodes: vec!["worker".into()],
+                target: "worker".into(),
+                instruction: "new task".into(),
+                images: None,
+                from_execution_id: "attempt".into(),
+                from_event_sequence: 0,
+                from_output_offset: None,
+                old_instruction: "old task".into(),
+                first_turn,
+                selected_version: None,
+                source_direct: false,
+            },
+            EventKind::PlannerConversationEdited {
+                old_instruction: "old goal".into(),
+                instruction: "new goal".into(),
+                first_turn,
+                selected_version: None,
+                from_message_timestamp: None,
+                from_occurrence: None,
+            },
+        ] {
+            state.events.push(Event {
+                sequence: 2,
+                timestamp: 2,
+                kind,
+            });
+            let result = validate_continuation(&state, &request, &planning.planning_id);
+            if first_turn {
+                assert_eq!(result.unwrap_err().code, ErrorCode::Conflict);
+            } else {
+                result.unwrap();
+            }
+            state.events.pop();
+        }
+    }
 }

@@ -1,7 +1,7 @@
 .prompt-command-ui, .prompt-command-notice {
   margin: 8px 12px;
   padding: 10px;
-  border: 1px solid var(--border-subtle, #e2e8f0);
+  border: var(--border-width) solid var(--border-subtle, #e2e8f0);
   border-radius: var(--radius-compact);
   background: var(--bg-canvas);
   color: var(--text-primary);
@@ -17,7 +17,7 @@
 .prompt-command-popover {
   position: absolute; bottom: calc(100% + 10px); left: 0; right: 0; z-index: 60;
   margin: 0; padding: 10px 12px 10px 14px; max-height: min(280px, 45vh);
-  border: 1px solid var(--border-default, #e2e8f0); border-radius: 12px;
+  border: var(--border-width) solid var(--border-default, #e2e8f0); border-radius: 12px;
   background: var(--bg-canvas, #fff); box-shadow: var(--composer-shadow);
   transition: box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -33,7 +33,7 @@
 .prompt-command-popover a { color: inherit; text-decoration: underline; }
 .prompt-command-ui button, .prompt-command-notice button {
   padding: 5px 10px; margin: 6px 6px 0 0; border-radius: 6px;
-  border: 1px solid var(--border-subtle, #e2e8f0); background: var(--bg-canvas); color: inherit; cursor: pointer;
+  border: var(--border-width) solid var(--border-subtle, #e2e8f0); background: var(--bg-canvas); color: inherit; cursor: pointer;
 }
 .prompt-command-notice .prompt-command-notice-close {
   display: inline-flex; align-items: center; justify-content: center;
@@ -57,7 +57,7 @@
   width: 100%;
   margin-top: 8px;
   padding: 6px 8px;
-  border: 1px solid var(--border-subtle, #e2e8f0);
+  border: var(--border-width) solid var(--border-subtle, #e2e8f0);
   border-radius: 6px;
   background: var(--bg-canvas);
   color: inherit;

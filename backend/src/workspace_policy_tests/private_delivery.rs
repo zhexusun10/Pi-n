@@ -525,12 +525,12 @@ fn resolved_private_inputs_wait_for_task_success_before_batch_delivery_across_re
 #[cfg(feature = "fixture")]
 #[test]
 fn resolved_rejects_missing_or_rewritten_preparation_evidence() {
-    for damage in ["missing", "non-commit", "rewritten", "recorded"] {
+    for damage in ["missing", "non-commit", "rewritten", "recorded", "reassigned"] {
         let (_temp, source, mut runtime) =
             adaptive(true, graph(&["a", "b", "c", "d"], &[]), true, 0);
         let mut target = None;
         for mut job in runtime.jobs().unwrap() {
-            if damage == "recorded" && job.execution.node == "a" {
+            if matches!(damage, "recorded" | "reassigned") && job.execution.node == "a" {
                 prepare_private(&mut runtime, &mut job);
             } else {
                 attach(&mut runtime, &mut job);
@@ -552,6 +552,24 @@ fn resolved_rejects_missing_or_rewritten_preparation_evidence() {
         let target = target.unwrap();
         let path = Path::new(&target.worktree);
         match damage {
+            "reassigned" => {
+                // A valid recorded base is not proof that this is still a's directory.
+                let occupant = Execution {
+                    id: Uuid::new_v4().to_string(),
+                    node: "b".into(),
+                    ..target.clone()
+                };
+                runtime
+                    .emit(EventKind::Started {
+                        execution: occupant.clone(),
+                        message_sequences: Some(vec![]),
+                        fresh_restart: false,
+                    })
+                    .unwrap();
+                runtime
+                    .finish(&occupant, Err("provider failed".into()))
+                    .unwrap();
+            }
             "missing" => {
                 workspace::git(path, &["update-ref", "-d", "refs/pi-n/base"]).unwrap();
             }
@@ -578,7 +596,9 @@ fn resolved_rejects_missing_or_rewritten_preparation_evidence() {
         runtime.state = runtime.store.load(&runtime.state.run_id).unwrap();
         let error = runtime.resolved("a").unwrap_err();
         assert!(
-            error.contains("preparation base") || error.contains("prepared Git history"),
+            error.contains("preparation base")
+                || error.contains("prepared Git history")
+                || (damage == "reassigned" && error.contains("reassigned")),
             "{damage}: {error}"
         );
         assert_eq!(runtime.state.nodes["a"].status, "blocked");
@@ -856,6 +876,80 @@ fn batch_conflict_blocks_next_batch_until_publication_retry_resolves_it() {
         fs::read_to_string(source.join("conflict.txt")).unwrap(),
         "resolved together"
     );
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn private_feedback_waits_for_unrelated_batch_members_before_repair() {
+    let mut plan = graph(
+        &["owner", "gate", "review", "peer", "a", "b", "affected", "last"],
+        &[
+            ("owner", "review"),
+            ("gate", "review"),
+            ("gate", "peer"),
+            ("gate", "a"),
+            ("gate", "b"),
+            ("owner", "affected"),
+            ("gate", "last"),
+        ],
+    );
+    plan.edges.push(Edge {
+        from: "review".into(),
+        to: "owner".into(),
+        feedback: true,
+    });
+    let (_temp, source, mut runtime) = adaptive(false, plan, true, 4);
+    for job in runtime.jobs().unwrap() {
+        finish_shared(&mut runtime, &job, "done");
+    }
+    let mut batch = runtime.jobs().unwrap();
+    assert_eq!(batch.len(), 4);
+    for job in &mut batch {
+        prepare_private(&mut runtime, job);
+        match job.execution.node.as_str() {
+            "review" => {
+                finish_private(&mut runtime, job, "review.txt", "read review.txt\n<FEEDBACK>")
+            }
+            "peer" => {
+                runtime
+                    .finish(&job.execution, Err("provider failed".into()))
+                    .unwrap();
+            }
+            name => finish_private(&mut runtime, job, &format!("{name}.txt"), "done"),
+        }
+    }
+    let mut rest = runtime.jobs().unwrap();
+    assert_eq!(rest.len(), 1, "unrelated work must still fill private slots");
+    assert_eq!(rest[0].execution.node, "last");
+    assert_eq!(runtime.state.nodes["affected"].status, "waiting");
+    assert_eq!(runtime.state.pending_feedback.len(), 1);
+    prepare_private(&mut runtime, &mut rest[0]);
+    finish_private(&mut runtime, &rest[0], "last.txt", "done");
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.phase, "needs_attention");
+    assert!(runtime.state.publication.is_none());
+
+    let root = runtime.root.clone();
+    drop(runtime);
+    let mut runtime = Runtime::open(&root).unwrap();
+    runtime.resume_node("peer").unwrap();
+    let mut retry = runtime.jobs().unwrap().remove(0);
+    assert_eq!(retry.execution.node, "peer");
+    prepare_private(&mut runtime, &mut retry);
+    assert!(!source.join("review.txt").exists());
+    finish_private(&mut runtime, &retry, "peer.txt", "done");
+    assert!(
+        runtime.jobs().unwrap().is_empty(),
+        "deliver the review before repair"
+    );
+    deliver_batch(&mut runtime);
+    let repair = runtime.jobs().unwrap().remove(0);
+    assert_eq!(repair.execution.node, "owner");
+    assert!(repair.source_direct && repair.task.contains("read review.txt"));
+    assert_eq!(runtime.state.feedback_counts["review->owner"], 1);
+    for name in ["review", "peer", "a", "b", "last"] {
+        assert!(source.join(format!("{name}.txt")).is_file());
+    }
 }
 
 #[cfg(feature = "fixture")]

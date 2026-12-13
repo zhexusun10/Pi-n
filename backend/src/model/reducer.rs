@@ -421,7 +421,6 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                 .into();
                 node.error = None;
                 node.failure_kind = None;
-                node.baseline_head = None;
                 node.continuation = continuation;
                 node.source_direct_recovery = continuation && source_direct_nodes.contains(name);
             }
@@ -794,10 +793,11 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                 .is_some_and(|id| state.superseded_execution_ids.contains(id));
             if !superseded {
                 let node = state.nodes.get_mut(node).unwrap();
+                // Keep baseline_head through failure and recovery. Only a
+                // successful retry can tell whether descendants must rerun.
                 node.status = "failed".into();
                 node.failure_kind = Some(error.kind());
                 node.error = Some(error.as_str().into());
-                node.baseline_head = None;
             }
             if let Some(execution) = state
                 .executions

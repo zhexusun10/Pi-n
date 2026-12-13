@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence } from "motion/react";
+import { Zap } from "lucide-react";
 import { t } from "../../i18n";
 import {
   normalizeModelThinkingLevels,
@@ -8,6 +9,7 @@ import {
   updateRoleModelConfig,
 } from "../../modelConfig";
 import { ComposerModels } from "../../services/composerCommands";
+import { piExtensions, type FastMode } from "../../services/piExtensions";
 import { providerAuth } from "../../services/providerAuth";
 import type { ModelRole, PlanMode, RoleModelConfig, ThinkingLevel } from "../../types";
 import ComposerModelMenu from "./ComposerModelMenu";
@@ -16,6 +18,10 @@ import "./composer-model-selector.css";
 interface ComposerModelSelectorProps {
   runId?: string;
   node?: string;
+  nodeSessionId?: string;
+  extensionDraftId?: string;
+  fastRevision: number;
+  isWorking?: boolean;
   planMode?: PlanMode;
   conversationModel?: boolean;
   isMerger?: boolean;
@@ -27,19 +33,45 @@ interface ComposerModelSelectorProps {
   onPendingVerificationChange?: (pending: boolean) => void;
 }
 
-export function ComposerModelSelector({
-  runId,
-  node,
-  planMode,
-  conversationModel,
-  isMerger = false,
-  compact = false,
-  disabled = false,
-  onOpenScopedModels,
-  onError,
-  onNoticeClear,
-  onPendingVerificationChange,
+function useFastMode(eligible: boolean, {
+  fastRevision, isWorking, runId, nodeSessionId: sessionId, extensionDraftId: draftId,
 }: ComposerModelSelectorProps) {
+  const scope = eligible ? JSON.stringify([runId, sessionId, draftId]) : null;
+  const [status, setStatus] = useState<{ scope: string; mode: FastMode } | null>(null);
+  // A promoted draft writes its choice on the first provider request, after
+  // run_started. Reconcile once when a composer opened mid-turn goes idle.
+  const [openedWorking, setOpenedWorking] = useState(isWorking);
+  useEffect(() => {
+    if (openedWorking && !isWorking) setOpenedWorking(false);
+  }, [openedWorking, isWorking]);
+  useEffect(() => {
+    if (!scope) return;
+    const controller = new AbortController();
+    void piExtensions.fastStatus(runId, sessionId, draftId, controller.signal).then(({ mode }) => {
+      if (controller.signal.aborted) return;
+      setStatus(mode === "fast" || mode === "ultra" || mode === "off" ? { scope, mode } : null);
+    }).catch(() => {
+      if (!controller.signal.aborted) setStatus(null);
+    });
+    return () => controller.abort();
+  }, [scope, fastRevision, runId, sessionId, draftId, openedWorking]);
+  return status?.scope === scope ? status.mode : null;
+}
+
+export function ComposerModelSelector(props: ComposerModelSelectorProps) {
+  const {
+    runId,
+    node,
+    planMode,
+    conversationModel,
+    isMerger = false,
+    compact = false,
+    disabled = false,
+    onOpenScopedModels,
+    onError,
+    onNoticeClear,
+    onPendingVerificationChange,
+  } = props;
   const context = useContext(ComposerModels);
   const catalog = useSyncExternalStore(
     providerAuth.subscribeCatalog,
@@ -118,6 +150,12 @@ export function ComposerModelSelector({
     () => catalog?.models.find(item => `${item.provider}/${item.id}` === settings.model),
     [catalog, settings.model],
   );
+  const providerId = currentCatalogModel?.provider ?? providerIdForModel(settings.model, catalog?.providers ?? []);
+  const fastMode = useFastMode(
+    !isMerger && !isProvisionalRun && (providerId === "openai" || providerId === "openai-codex"),
+    props,
+  );
+  const fastLabel = fastMode ? { off: t("加速已关闭"), fast: "Fast", ultra: "Ultra Fast" }[fastMode] : undefined;
   const isCurrentHidden = Boolean(
     settings.model && (
       catalog?.hiddenModels?.includes(settings.model) ||
@@ -164,7 +202,6 @@ export function ComposerModelSelector({
   const displayName = (() => {
     if (currentCatalogModel) return currentCatalogModel.name || currentCatalogModel.id;
     if (settings.model) {
-      const providerId = providerIdForModel(settings.model, catalog?.providers ?? []);
       if (providerId && settings.model.startsWith(`${providerId}/`)) {
         return settings.model.slice(providerId.length + 1) || settings.model;
       }
@@ -205,7 +242,8 @@ export function ComposerModelSelector({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-busy={pendingVerification || undefined}
-        title={pendingVerification ? t("正在确认模型选择…") : undefined}
+        title={pendingVerification ? t("正在确认模型选择…") : fastLabel}
+        aria-description={fastLabel}
         aria-controls={open ? menuId : undefined}
         aria-label={triggerAriaLabel}
         disabled={effectiveDisabled}
@@ -237,6 +275,10 @@ export function ComposerModelSelector({
             <span className="prompt-box-model-trigger-sep" aria-hidden="true">·</span>
             <span className="prompt-box-model-trigger-level">{settings.thinkingLevel}</span>
           </>
+        )}
+        {fastMode && (
+          <Zap className="prompt-box-model-trigger-fast" size={14} strokeWidth={1.8}
+            fill={fastMode === "off" ? "none" : "currentColor"} aria-hidden="true" />
         )}
       </button>
 

@@ -142,7 +142,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       return [sidebar.left, sidebar.top, innerHeight - sidebar.bottom, workbench.top,
         innerHeight - workbench.bottom, workbench.left - sidebar.right, innerWidth - workbench.right];
     });
-    assert.deepEqual(gutters, Array(7).fill(10), "the sidebar and workbench share a 10px gap and outer inset");
+    assert.deepEqual(gutters, Array(7).fill(8), "the sidebar and workbench share an 8px gap and outer inset");
     const singleWorkspaceGap = await page.locator(".projects-list").evaluate(list => {
       const cards = [...list.querySelectorAll(".project-workspace-item")];
       const extra = cards.slice(1);
@@ -218,7 +218,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       const publication = nodeList.nextElementSibling;
       return {
         continuous: rule.position === "absolute" && rule.top === "0px" && rule.bottom === "0px"
-          && rule.width === "1px" && Math.abs(parseFloat(rule.height) - bounds.height) < 1,
+          && rule.width === rule.borderLeftWidth && Math.abs(parseFloat(rule.height) - bounds.height) < 1,
         aligned: rule.gridColumnStart === "2" && rule.left === "0px" && rows.every(row => {
           const label = row.querySelector(".plan-batch-label").getBoundingClientRect();
           const chips = row.querySelector(".nodes-chips").getBoundingClientRect();
@@ -229,13 +229,13 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
           const rect = row.getBoundingClientRect();
           return Math.abs(rect.top - rows[index].getBoundingClientRect().bottom) < 1
             && rect.left === bounds.left && rect.right === bounds.right
-            && getComputedStyle(row).borderTopWidth === "1px";
+            && getComputedStyle(row).borderTopWidth === rule.borderLeftWidth;
         }),
         joinsHeader: Math.abs(bounds.top - nodeList.getBoundingClientRect().top
           - parseFloat(getComputedStyle(nodeList).borderTopWidth)) < 1,
         joinsPublication: Math.abs(publication.getBoundingClientRect().top - bounds.bottom) < 1,
         nonInteractive: rule.pointerEvents === "none",
-        uniformStroke: rule.borderLeftWidth === "1px" && rule.borderLeftStyle === "solid"
+        uniformStroke: parseFloat(rule.borderLeftWidth) > 0 && rule.borderLeftStyle === "solid"
           && [nodeList, ...rows.slice(1), publication].every(element => {
             const horizontal = getComputedStyle(element);
             return horizontal.borderTopWidth === rule.borderLeftWidth
@@ -269,7 +269,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
             separated: cells.every(cell => cell.gap >= 11.5),
             aligned: cells.every(cell => Math.abs(cell.left - cells[0].left) < 1),
             fits: cells.every(cell => cell.fits),
-            uniformStroke: vertical.borderLeftWidth === "1px" && vertical.borderLeftStyle === "solid"
+            uniformStroke: parseFloat(vertical.borderLeftWidth) > 0 && vertical.borderLeftStyle === "solid"
               && vertical.borderLeftWidth === horizontal.borderTopWidth
               && vertical.borderLeftColor === horizontal.borderTopColor };
         });
@@ -355,6 +355,18 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     await page.locator(".graph-pane").waitFor({ state: "detached" });
     await page.setViewportSize({ width: 1600, height: 1000 });
     await expectConversationCentered(page, "full-width conversation");
+    const firstBubbleAlignment = await page.evaluate(() => {
+      const toggle = document.querySelector(".sidebar-toggle-btn").getBoundingClientRect();
+      const bubble = document.querySelector(".initial-query-scroll .chat-bubble-user").getBoundingClientRect();
+      return {
+        toggleCenter: (toggle.top + toggle.bottom) / 2,
+        bubbleCenter: (bubble.top + bubble.bottom) / 2,
+        bubbleHeight: bubble.height,
+        dy: Math.abs((bubble.top + bubble.bottom) / 2 - (toggle.top + toggle.bottom) / 2),
+      };
+    });
+    assert.equal(firstBubbleAlignment.dy, 0,
+      `first user message bubble centerline aligns exactly with sidebar toggle: ${JSON.stringify(firstBubbleAlignment)}`);
     const scroller = page.locator(".initial-query-scroll");
     assert.equal(await scroller.evaluate(element => element.scrollHeight > element.clientHeight), false,
       "short history fits without a scrollbar");
@@ -432,7 +444,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     await expect.poll(() => page.evaluate(() => {
       const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
       return { width: Math.round(sidebar.width), insets: [sidebar.top, innerHeight - sidebar.bottom, sidebar.left] };
-    }), { message: "the overlay keeps the same outer inset" }).toEqual({ width: 280, insets: [10, 10, 10] });
+    }), { message: "the overlay keeps the same outer inset" }).toEqual({ width: 280, insets: [8, 8, 8] });
     const overlayMain = await page.locator(".main").evaluate(element => element.getBoundingClientRect().width);
     assert.ok(overlayMain >= mainWidth, "opening the overlay must not squeeze the workspace");
     await page.getByRole("button", { name: "Collapse sidebar" }).click();

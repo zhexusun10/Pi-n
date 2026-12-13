@@ -105,6 +105,8 @@ export const runtimeService = {
     request<import("./ambientHook").HookDestination>("ambient_hook_draft", {
       repository, sourceRunId, modelCatalog: true, language: locale,
     }),
+  setAmbientHookPaused: (repository: string, hookId: string, paused: boolean) =>
+    request<{ paused: boolean }>("ambient_hook_pause", { repository, hookId, paused }),
   ambientHookRuns: (repository: string) =>
     request<{ runId: string; name: string }[]>("ambient_hook_runs", { repository }),
   ambientHookArtifacts: (repository: string, hookIds: string[], signal: AbortSignal) =>

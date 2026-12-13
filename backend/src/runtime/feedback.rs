@@ -215,6 +215,31 @@ impl Runtime {
         {
             return Ok(());
         }
+        // Applying feedback releases the private batch for delivery. Keep the
+        // verdict queued until unaffected peers finish, including capped or
+        // retrying peers. Independent verdicts must not wait on work that
+        // another queued verdict will invalidate.
+        if !doomed.is_empty() && !self.state.private_batch.is_empty() {
+            let mut rework = doomed;
+            for other in &self.state.pending_feedback {
+                if !other.accepted
+                    && other.to != pending.to
+                    && self.feedback_request_is_current(other)
+                {
+                    rework.extend(self.feedback_scope(&other.from));
+                }
+            }
+            if self.state.private_batch.iter().any(|id| {
+                !rework.contains(id)
+                    && self
+                        .state
+                        .nodes
+                        .get(id)
+                        .is_some_and(|node| node.status != "completed")
+            }) {
+                return Ok(());
+            }
+        }
         let mut events = Vec::new();
         let mut instructions = Vec::new();
         let mut sources = Vec::new();
@@ -403,6 +428,15 @@ impl Runtime {
         // Consumers of a pending review must not start on a stale verdict,
         // even if the target has no remaining feedback budget.
         let mut busy = children.reachable(pending.iter().copied());
+        // A private verdict can outlive its last running writer while an
+        // unrelated peer retries. Never refill its invalidated branch.
+        let held_targets: BTreeSet<_> = self
+            .state
+            .pending_feedback
+            .iter()
+            .filter(|item| !item.accepted)
+            .map(|item| item.to.as_str())
+            .collect();
         let mut checked = BTreeSet::new();
         for edge in self.state.graph.edges.iter().filter(|edge| edge.feedback) {
             let unresolved = pending.contains(edge.from.as_str())
@@ -412,7 +446,7 @@ impl Runtime {
             // Check budgets per sender, but walk a shared target only once.
             if unresolved && self.feedback_budget_available(edge) && checked.insert(&edge.to) {
                 let scope = children.reachable([edge.to.as_str()]);
-                if self.scope_has_running(&scope) {
+                if held_targets.contains(edge.to.as_str()) || self.scope_has_running(&scope) {
                     busy.extend(scope);
                 }
             }

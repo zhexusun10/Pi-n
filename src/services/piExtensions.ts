@@ -7,6 +7,7 @@ export const MCP_AUTO_CODEMODE_ID = 'pi-n:mcp-auto-codemode';
 export const COMPACT_BASH_OUTPUT_ID = 'pi-n:compact-bash-output';
 export const FAST_ID = 'pi-n:fast';
 export type FastScope = 'session' | 'global';
+export type FastMode = 'off' | 'fast' | 'ultra';
 
 export interface ProjectMcpCatalog {
   servers: Array<{ name: string; enabled: boolean; sources: Array<'global' | 'dedicated' | 'project'> }>;
@@ -100,6 +101,10 @@ const remember = (catalog: ExtensionCatalog, settled?: SelectionChange) => {
 };
 
 export const piExtensions = {
+  fastStatus: (runId: string | undefined, sessionId: string | undefined, draftId: string | undefined, signal: AbortSignal) =>
+    jsonRequest<{ mode: FastMode | null }>('pi_extensions', {
+      version: 1, operation: 'fast_status', runId, sessionId, draftId,
+    }, { signal, timeoutMs: 5_000 }),
   projectMcpCatalog: (repository: string, signal: AbortSignal) => jsonRequest<ProjectMcpCatalog>('pi_extensions', {
     version: 1, operation: 'mcp_catalog', repository,
   }, { signal, timeoutMs: 15_000 }),

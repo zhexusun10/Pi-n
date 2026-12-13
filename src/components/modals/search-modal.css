@@ -12,7 +12,7 @@
   flex-direction: column;
   overflow: hidden;
   border-radius: 14px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
   box-shadow: var(--shadow-modal);
 }
@@ -79,7 +79,7 @@
   height: 22px;
   padding: 0 6px;
   border-radius: 5px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-tertiary);
   font-family: var(--font-mono);
@@ -90,7 +90,7 @@
 }
 
 .workspace-search-results {
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;

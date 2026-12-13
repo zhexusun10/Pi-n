@@ -859,6 +859,7 @@ for (const viewportWidth of [1000, 1280]) test(`toggling File changes resizes th
         opacity: Number(getComputedStyle(scroll).opacity),
         bottomGap: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
         paraH: paragraph.getBoundingClientRect().height,
+        paraRight: paragraph.getBoundingClientRect().right,
         userW: bubble.getBoundingClientRect().width,
         userH: bubble.getBoundingClientRect().height,
         userRight: bubble.getBoundingClientRect().right,
@@ -883,11 +884,17 @@ for (const viewportWidth of [1000, 1280]) test(`toggling File changes resizes th
       assert.notEqual(before.userH, settled.userH, "the user message wraps differently in split and full width");
       const narrow = opening ? settled : before;
       const wide = opening ? before : settled;
+      assert.equal(wide.streamW, 800, "sent messages and replies share the narrower conversation column");
       const inset = narrow.paneW - narrow.streamW;
       assert.ok(frames.every(frame => Math.abs(frame.streamW - Math.min(wide.streamW, frame.paneW - inset)) <= 2),
         "the transcript follows the available pane width on every frame");
-      assert.ok(frames.every(frame => Math.abs(frame.streamLeft + frame.streamW / 2 - (frame.paneRight - frame.paneW / 2)) <= 2),
-        "the transcript stays centered throughout the transition");
+      for (const frame of [before, ...frames]) {
+        const left = frame.streamLeft - (frame.paneRight - frame.paneW);
+        const right = frame.paneRight - (frame.streamLeft + frame.streamW);
+        assert.ok(Math.abs(left - right) < 0.1, `uneven transcript margins: ${left}px vs ${right}px`);
+        assert.ok(Math.abs(frame.paraRight - frame.userRight) < 0.1,
+          `reply and user bubble must share the right edge: ${frame.paraRight} vs ${frame.userRight}`);
+      }
       assert.ok(frames.some(frame => frame.userW > narrow.userW + 2 && frame.userW < wide.userW - 2),
         "the user bubble also passes through intermediate widths");
       assert.ok(frames.every(frame => frame.userRight <= frame.paneRight + 1 && frame.opacity >= 0.99),

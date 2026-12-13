@@ -5,12 +5,29 @@ export const AUTO_EXPAND_COT_KEY = "pi_n_auto_expand_cot_v1";
 export const EXECUTION_OVERVIEW_KEY = "pi_n_execution_overview_v1";
 const COMPOSER_BUTTONS_KEY = "pi_n_composer_buttons_v1";
 export const LANDING_BACKGROUND_KEY = "pi_n_landing_background_v1";
+export const CUSTOM_LANDING_BACKGROUND_KEY = "pi_n_custom_landing_background_v1";
 export const ACCENT_COLOR_KEY = "pi_n_accent_color_v1";
+export const CUSTOM_ACCENT_HEX_KEY = "pi_n_custom_accent_hex_v1";
+export const CUSTOM_ACCENT_SECONDARY_HEX_KEY = "pi_n_custom_accent_secondary_hex_v1";
+export const DEFAULT_CUSTOM_ACCENT_HEX = "#10B981";
 export const COLLAPSE_CARDS_KEY = "pi_n_collapse_cards_v1";
 export const COMPLETION_NOTIFICATIONS_KEY = "pi_n_completion_notifications_v1";
 export const COMPLETION_NOTIFICATION_SOUND_KEY = "pi_n_completion_notification_sound_v1";
-export type LandingBackground = "paths" | "dots" | "grid";
-export type AccentColor = "black" | "blue";
+export type LandingBackground = "paths" | "grid" | "custom";
+export type CustomCodeLanguage = "html" | "css" | "svg" | "js" | "glsl";
+export type CustomLandingBackground =
+  | {
+      kind: "image";
+      name: string;
+      dataUrl: string;
+    }
+  | {
+      kind: "code";
+      name: string;
+      language: CustomCodeLanguage;
+      code: string;
+    };
+export type AccentColor = "black" | "blue" | "custom";
 
 type ReadableStorage = Pick<Storage, "getItem">;
 type WritableStorage = Pick<Storage, "setItem" | "removeItem">;
@@ -177,16 +194,51 @@ export function useExecutionOverview(): boolean {
   return useSyncExternalStore(subscribeToCompilePreferences, executionOverviewEnabled, executionOverviewEnabled);
 }
 
+const CUSTOM_CODE_LANGUAGES = new Set<string>(["html", "css", "svg", "js", "glsl"]);
+
+function isValidCustomLandingBackground(value: unknown): value is CustomLandingBackground {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.name !== "string") return false;
+  if (record.kind === "image") {
+    return typeof record.dataUrl === "string" && record.dataUrl.startsWith("data:image/");
+  }
+  if (record.kind === "code") {
+    return typeof record.language === "string"
+      && CUSTOM_CODE_LANGUAGES.has(record.language)
+      && typeof record.code === "string"
+      && record.code.trim().length > 0;
+  }
+  return false;
+}
+
+export function readCustomLandingBackground(storage?: ReadableStorage): CustomLandingBackground | null {
+  try {
+    const raw = readableStorage(storage)?.getItem(CUSTOM_LANDING_BACKGROUND_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isValidCustomLandingBackground(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The tri-colour grid is the default for new or invalid preferences. */
 export function readLandingBackground(storage?: ReadableStorage): LandingBackground {
   try {
-    const value = readableStorage(storage)?.getItem(LANDING_BACKGROUND_KEY);
-    return value === "paths" || value === "dots" ? value : "grid";
+    const store = readableStorage(storage);
+    const value = store?.getItem(LANDING_BACKGROUND_KEY);
+    if (value === "paths") return "paths";
+    if (value === "custom") {
+      return readCustomLandingBackground(store ?? undefined) ? "custom" : "grid";
+    }
+    return "grid";
   } catch {
     return "grid";
   }
 }
 
+let customLandingBackground: CustomLandingBackground | null = readCustomLandingBackground();
 let landingBackground = readLandingBackground();
 const backgroundListeners = new Set<() => void>();
 
@@ -194,10 +246,36 @@ export function currentLandingBackground(): LandingBackground {
   return landingBackground;
 }
 
-export function setLandingBackground(background: LandingBackground, storage?: WritableStorage): void {
-  landingBackground = background;
+export function currentCustomLandingBackground(): CustomLandingBackground | null {
+  return customLandingBackground;
+}
+
+export function setCustomLandingBackground(
+  custom: CustomLandingBackground | null,
+  storage?: WritableStorage,
+): void {
+  customLandingBackground = custom;
   try {
-    writableStorage(storage)?.setItem(LANDING_BACKGROUND_KEY, background);
+    const store = writableStorage(storage);
+    if (custom) store?.setItem(CUSTOM_LANDING_BACKGROUND_KEY, JSON.stringify(custom));
+    else store?.removeItem(CUSTOM_LANDING_BACKGROUND_KEY);
+  } catch {
+    // Keep the choice for this session even if browser storage is blocked or full.
+  }
+  if (!custom && landingBackground === "custom") {
+    landingBackground = "grid";
+    try {
+      writableStorage(storage)?.setItem(LANDING_BACKGROUND_KEY, "grid");
+    } catch { }
+  }
+  for (const listener of backgroundListeners) listener();
+}
+
+export function setLandingBackground(background: LandingBackground, storage?: WritableStorage): void {
+  const effective: LandingBackground = background === "custom" && !customLandingBackground ? "grid" : background;
+  landingBackground = effective;
+  try {
+    writableStorage(storage)?.setItem(LANDING_BACKGROUND_KEY, effective);
   } catch {
     // Keep the choice for this session even if browser storage is blocked.
   }
@@ -213,33 +291,173 @@ export function useLandingBackground(): LandingBackground {
   return useSyncExternalStore(subscribeToBackground, currentLandingBackground, currentLandingBackground);
 }
 
-/** Blue is the default; preserve a saved black accent. */
+export function useCustomLandingBackground(): CustomLandingBackground | null {
+  return useSyncExternalStore(subscribeToBackground, currentCustomLandingBackground, currentCustomLandingBackground);
+}
+
+/** Normalize a 3- or 6-digit hex color string (with or without leading `#`) to `#RRGGBB`. */
+export function normalizeHexColor(input: string): string | null {
+  const cleaned = input.trim().replace(/^#/, "");
+  if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+    const expanded = cleaned.split("").map((ch) => ch + ch).join("");
+    return `#${expanded.toUpperCase()}`;
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    return `#${cleaned.toUpperCase()}`;
+  }
+  return null;
+}
+
+export function hexToRgbTriplet(hex: string): string {
+  const normalized = normalizeHexColor(hex) ?? DEFAULT_CUSTOM_ACCENT_HEX;
+  const r = Number.parseInt(normalized.slice(1, 3), 16);
+  const g = Number.parseInt(normalized.slice(3, 5), 16);
+  const b = Number.parseInt(normalized.slice(5, 7), 16);
+  return `${r} ${g} ${b}`;
+}
+
+export function accentInverseTextColor(hex: string): string {
+  const normalized = normalizeHexColor(hex) ?? DEFAULT_CUSTOM_ACCENT_HEX;
+  const channels = [1, 3, 5].map((offset) => {
+    const s = Number.parseInt(normalized.slice(offset, offset + 2), 16) / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  return luminance > 0.55 ? "#0F172A" : "#FFFFFF";
+}
+
+/** Derive a soft card-tint secondary hex (8% primary mixed onto white) from a primary accent hex. */
+export function deriveSecondaryAccentHex(primaryHex: string): string {
+  const normalized = normalizeHexColor(primaryHex) ?? DEFAULT_CUSTOM_ACCENT_HEX;
+  const r = Math.round(Number.parseInt(normalized.slice(1, 3), 16) * 0.08 + 255 * 0.92);
+  const g = Math.round(Number.parseInt(normalized.slice(3, 5), 16) * 0.08 + 255 * 0.92);
+  const b = Math.round(Number.parseInt(normalized.slice(5, 7), 16) * 0.08 + 255 * 0.92);
+  const toHex = (value: number) => value.toString(16).padStart(2, "0").toUpperCase();
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+export function readCustomAccentHex(storage?: ReadableStorage): string {
+  try {
+    const value = readableStorage(storage)?.getItem(CUSTOM_ACCENT_HEX_KEY);
+    return (value && normalizeHexColor(value)) || DEFAULT_CUSTOM_ACCENT_HEX;
+  } catch {
+    return DEFAULT_CUSTOM_ACCENT_HEX;
+  }
+}
+
+export function readCustomAccentSecondaryHex(storage?: ReadableStorage): string | null {
+  try {
+    const value = readableStorage(storage)?.getItem(CUSTOM_ACCENT_SECONDARY_HEX_KEY);
+    return value ? normalizeHexColor(value) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Blue is the default; preserve a saved black or custom hex accent. */
 export function readAccentColor(storage?: ReadableStorage): AccentColor {
   try {
     const value = readableStorage(storage)?.getItem(ACCENT_COLOR_KEY);
-    return value === "black" ? "black" : "blue";
+    if (value === "black" || value === "custom") return value;
+    if (value && normalizeHexColor(value)) return "custom";
+    return "blue";
   } catch {
     return "blue";
   }
 }
 
-export function applyAccentColor(accent: AccentColor): void {
-  if (typeof document !== "undefined") {
-    document.documentElement.dataset.accentColor = accent;
+export function applyAccentColor(
+  accent: AccentColor,
+  customHex?: string,
+  customSecondaryHex?: string | null,
+): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.dataset.accentColor = accent;
+  if (accent === "custom") {
+    const resolved = normalizeHexColor(customHex ?? customAccentHex) ?? DEFAULT_CUSTOM_ACCENT_HEX;
+    const secondaryInput = customSecondaryHex === undefined ? customAccentSecondaryHex : customSecondaryHex;
+    const resolvedSecondary = (secondaryInput && normalizeHexColor(secondaryInput)) || deriveSecondaryAccentHex(resolved);
+    root.style.setProperty("--custom-accent-color", resolved);
+    root.style.setProperty("--custom-accent-rgb", hexToRgbTriplet(resolved));
+    root.style.setProperty("--custom-accent-inverse", accentInverseTextColor(resolved));
+    root.style.setProperty("--custom-accent-secondary-color", resolvedSecondary);
+  } else {
+    root.style.removeProperty("--custom-accent-color");
+    root.style.removeProperty("--custom-accent-rgb");
+    root.style.removeProperty("--custom-accent-inverse");
+    root.style.removeProperty("--custom-accent-secondary-color");
   }
 }
 
+let customAccentHex = (() => {
+  try {
+    const store = readableStorage();
+    const explicit = store?.getItem(CUSTOM_ACCENT_HEX_KEY);
+    if (explicit) {
+      const normalized = normalizeHexColor(explicit);
+      if (normalized) return normalized;
+    }
+    const rawAccent = store?.getItem(ACCENT_COLOR_KEY);
+    if (rawAccent) {
+      const normalized = normalizeHexColor(rawAccent);
+      if (normalized) return normalized;
+    }
+  } catch { }
+  return DEFAULT_CUSTOM_ACCENT_HEX;
+})();
+let customAccentSecondaryHex: string | null = readCustomAccentSecondaryHex();
 let accentColor = readAccentColor();
-applyAccentColor(accentColor);
+applyAccentColor(accentColor, customAccentHex, customAccentSecondaryHex);
 const accentColorListeners = new Set<() => void>();
 
 export function currentAccentColor(): AccentColor {
   return accentColor;
 }
 
+export function currentCustomAccentHex(): string {
+  return customAccentHex;
+}
+
+export function currentCustomAccentSecondaryHex(): string | null {
+  return customAccentSecondaryHex;
+}
+
+export function setCustomAccentHex(hex: string, storage?: WritableStorage): void {
+  const normalized = normalizeHexColor(hex);
+  if (!normalized) return;
+  customAccentHex = normalized;
+  if (accentColor === "custom") {
+    applyAccentColor("custom", normalized, customAccentSecondaryHex);
+  }
+  try {
+    writableStorage(storage)?.setItem(CUSTOM_ACCENT_HEX_KEY, normalized);
+  } catch {
+    // Keep the choice for this session even if browser storage is blocked.
+  }
+  for (const listener of accentColorListeners) listener();
+}
+
+export function setCustomAccentSecondaryHex(hex: string | null, storage?: WritableStorage): void {
+  const normalized = hex === null ? null : normalizeHexColor(hex);
+  if (hex !== null && !normalized) return;
+  customAccentSecondaryHex = normalized;
+  if (accentColor === "custom") {
+    applyAccentColor("custom", customAccentHex, normalized);
+  }
+  try {
+    const store = writableStorage(storage);
+    if (normalized) store?.setItem(CUSTOM_ACCENT_SECONDARY_HEX_KEY, normalized);
+    else store?.removeItem(CUSTOM_ACCENT_SECONDARY_HEX_KEY);
+  } catch {
+    // Keep the choice for this session even if browser storage is blocked.
+  }
+  for (const listener of accentColorListeners) listener();
+}
+
 export function setAccentColor(accent: AccentColor, storage?: WritableStorage): void {
   accentColor = accent;
-  applyAccentColor(accent);
+  applyAccentColor(accent, customAccentHex, customAccentSecondaryHex);
   try {
     writableStorage(storage)?.setItem(ACCENT_COLOR_KEY, accent);
   } catch {
@@ -255,6 +473,14 @@ function subscribeToAccentColor(listener: () => void): () => void {
 
 export function useAccentColor(): AccentColor {
   return useSyncExternalStore(subscribeToAccentColor, currentAccentColor, currentAccentColor);
+}
+
+export function useCustomAccentHex(): string {
+  return useSyncExternalStore(subscribeToAccentColor, currentCustomAccentHex, currentCustomAccentHex);
+}
+
+export function useCustomAccentSecondaryHex(): string | null {
+  return useSyncExternalStore(subscribeToAccentColor, currentCustomAccentSecondaryHex, currentCustomAccentSecondaryHex);
 }
 
 /** Transcript cards are expanded by default; collapsing is remembered across all conversations. */

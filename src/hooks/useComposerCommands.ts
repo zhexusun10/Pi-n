@@ -5,6 +5,7 @@ import type { ThinkingLevel } from "../types";
 import { providerAuth } from "../services/providerAuth";
 import { piExtensions } from "../services/piExtensions";
 import { runtimeService } from "../services/runtime";
+import type { HookDestination } from "../services/ambientHook";
 import { copyTextToClipboard } from "../services/externalLink";
 import { createUuid } from "../lib/uuid";
 import { blockedCommands, ComposerModels, mergeCommands, parseSlashCommand, type ExtensionUIRequest, type PiCommandCatalog } from "../services/composerCommands";
@@ -43,11 +44,10 @@ async function cancelDialogs(session: CommandSession, requests: ExtensionUIReque
   }).catch(() => {})));
 }
 
-export function useComposerCommands({ text, repository, runId, node, planMode, conversationModel, extensionDraftIds, draftKey, setText, openHook }: {
+export function useComposerCommands({ text, repository, runId, node, planMode, conversationModel, extensionDraftIds, draftKey, setText }: {
   text: string; repository?: string; runId?: string; node?: string; planMode?: string; conversationModel?: boolean;
   extensionDraftIds: Map<string, string>; draftKey: string;
   setText: (text: string) => void;
-  openHook: (description: string) => void;
 }) {
   const context = useContext(ComposerModels);
   const role = node || (planMode ?? context?.snapshot.planType) === "serial" ? "nodeAgent" : "planner";
@@ -56,7 +56,9 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   const scopeKey = JSON.stringify([commandRepository, runId, node, role, conversationModel]);
   const identity = useRef(scopeKey);
   identity.current = scopeKey;
-  const canAuthorHook = !!context?.supportsAmbientHooks && !!context.authorHook && !modelNode;
+  const authorHook = context?.supportsAmbientHooks && !modelNode ? context.authorHook : undefined;
+  const canAuthorHook = !!authorHook;
+  const hookRetry = useRef<{ text: string; draft: HookDestination } | null>(null);
   const catalog = useSyncExternalStore(providerAuth.subscribeCatalog, providerAuth.getCachedCatalog, () => null);
   const selectionRevision = useSyncExternalStore(piExtensions.subscribeSelection, piExtensions.getSelectionRevision, () => 0);
   const effectiveConfig = context && modelNode && context.snapshot.nodes[modelNode]?.modelOverride && context.snapshot.nodes[modelNode]?.modelConfig
@@ -70,6 +72,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   catalogIdentity.current = catalogKey;
   const [commandCatalog, setCommandCatalog] = useState<CommandCatalogState>({ key: catalogKey, revision: -1, loading: false, error: '' });
   const [refreshRevision, setRefreshRevision] = useState(0);
+  const [speedRevision, setSpeedRevision] = useState(0);
   const catalogRequest = useRef<{ key: string; task: Promise<CommandCatalog> } | null>(null);
   // Browsing '/' is not a commitment to use a process for the next send.
   // Only an actual extension invocation promotes this handle into the draft.
@@ -114,6 +117,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     setUI([]); clearNotice(); setScopedModelsOpen(false);
     return () => {
       generation.current++;
+      hookRetry.current = null;
       catalogRequest.current = null;
       const instance = menuDraft.current;
       menuDraft.current = undefined;
@@ -223,7 +227,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       title: `/${loginName}`, subtitle: t("配置网页搜索 API 密钥"), value: `/${loginName}`, score,
     });
     if (completeWebSearchLogin) return [loginSuggestion(1)];
-    if (completeAmbientHook && canAuthorHook) return [{ title: "/ambient hook", subtitle: t("编写项目事件 Hook"), value: "/ambient hook", score: 1 }];
+    if (completeAmbientHook && canAuthorHook) return [{ title: "/ambient hook", subtitle: t("编写项目事件 Hook"), value: "/ambient hook ", score: 1 }];
 
     const query = text.match(/^\/([^\s/]*)$/)?.[1].toLowerCase();
     if (query === undefined) return [];
@@ -231,7 +235,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
       .filter(command => (!modelNode || command.name !== "name") && (canAuthorHook || command.name !== "ambienthook"))
       .map(command => ({
         title: `/${command.name}`, subtitle: t(command.description ?? "Pi command"),
-        value: command.name === "ambienthook" ? "/ambient hook" : `/${command.name} `, score: scoreMatch(command.name, query),
+        value: `/${command.name} `, score: scoreMatch(command.name, query),
       }));
     if (hasWebSearch) matched.push(loginSuggestion(scoreMatch(loginName, query)));
     if (query) matched.sort((a, b) => b.score - a.score || a.title.length - b.title.length);
@@ -251,7 +255,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   };
 
   // Keep skills, templates, paths, and unrecognized slash text on the normal, durable prompt-submission path.
-  const execute = async (text: string, options?: { hasAttachment?: boolean }): Promise<"prompt" | "handled" | "menu"> => {
+  const execute = async (text: string, options?: { hasAttachment?: boolean; isDraftCurrent?: () => boolean }): Promise<"prompt" | "handled" | "menu"> => {
     const startedGeneration = generation.current;
     const isCurrent = () => generation.current === startedGeneration && identity.current === scopeKey;
     const command = parseSlashCommand(text);
@@ -266,12 +270,21 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     if (command.name === "ambienthook") {
       ensureNoAttachment();
       if (!commandRepository) throw new Error(t("请先在左侧工作区选择工作文件夹"));
-      if (!canAuthorHook) throw new Error(t("请在首页或主对话中创建 Ambient Hook。"));
+      if (!authorHook) throw new Error(t("请在首页或主对话中创建 Ambient Hook。"));
       if (runId?.startsWith("pending-")) throw new Error(t("Direct 会话正在启动，请稍后再提交 Hook。"));
-      // A slash command only opens the same dialog as the toolbar. No draft
-      // registration or generated instructions until the user confirms.
-      openHook(command.args);
-      return "menu";
+      if (!command.args) { setText(`${text} `); return "menu"; }
+      // Only a submitted description allocates a Hook. Keep the command prefix
+      // in the editable draft, never in the request sent to the writer.
+      const draft = hookRetry.current?.text === text ? hookRetry.current.draft
+        : await runtimeService.ambientHookDraft(commandRepository, runId);
+      const { ambientHookPrompt } = await import("../services/ambientHook");
+      if (!isCurrent() || options?.isDraftCurrent?.() === false) return "menu";
+      hookRetry.current = { text, draft };
+      const accepted = await authorHook(ambientHookPrompt(draft, { description: command.args }), runId,
+        { continueCurrent: false, preserveLandingDraft: !!runId });
+      if (!accepted) throw new Error(t("未能创建 Hook，请检查项目和模型设置。"));
+      if (isCurrent()) hookRetry.current = null;
+      return "handled";
     }
     if (command.name === "scoped-models") {
       ensureNoAttachment();
@@ -403,6 +416,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
           setUI([...session.requests]);
           if (state.status === 'failed') throw new Error(state.error);
           if (state.status !== 'pending') {
+            if (speedCommand && state.status === 'complete') setSpeedRevision(value => value + 1);
             if (command.name === "reload" && isCurrent()) setRefreshRevision(value => value + 1);
             return editorChanged ? 'menu' : 'handled';
           }
@@ -458,6 +472,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
         if (!copied) throw new Error(t("复制提示词失败，请检查剪贴板权限。"));
         if (isCurrent()) showNotice(t("已复制"), AUTO_DISMISS_NOTICE_MS);
       }
+      if (speedCommand && isCurrent()) setSpeedRevision(value => value + 1);
       if (command.name === "reload" && isCurrent()) setRefreshRevision(value => value + 1);
       return editorChanged || !isCurrent() ? "menu" : "handled";
     } finally {
@@ -467,6 +482,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     }
   };
   return { suggestions, argumentMode: !!argument || completeWebSearchLogin || completeAmbientHook, execute, ui: ui[0], respond, notice,
+    fastRevision: selectionRevision + speedRevision,
     commandsLoading: commandCatalog.key === catalogKey && commandCatalog.loading,
     commandsError: commandCatalog.key === catalogKey ? commandCatalog.error : '',
     refreshCommands: () => { void loadCommandCatalog(true).catch(() => {}); },

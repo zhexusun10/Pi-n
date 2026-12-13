@@ -18,6 +18,7 @@
   --radius-compact: 11px;
   --radius-surface: 16px;
   --radius-composer: 26px;
+  --border-width: 0.8px;
   --border-default: #E2E8F0;
   --border-hover: #CBD5E1;
   --border-subtle: #F1F5F9;
@@ -36,7 +37,7 @@
   --pi-blue: #4D9ABF;
   --pi-yellow: #F1BE58;
   --pi-ink: #262B34;
-  --blue-accent-rgb: 49 104 223; /* #3168DF */
+  --blue-accent-rgb: 43 102 229; /* #2B66E5 */
   --blue-accent-color: rgb(var(--blue-accent-rgb));
   --blue-accent-pulse-glow: rgb(var(--blue-accent-rgb) / 0.4);
   --brand-default: var(--blue-accent-color);
@@ -114,12 +115,12 @@
   /* 蓝色重点色：淡蓝色信息卡片与侧边栏卡片 + 蓝色输入框/呼吸灯/按钮 */
   --user-bubble-bg: var(--blue-card-bg);
   --user-bubble-border: var(--blue-card-border);
-  --user-bubble-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  --user-bubble-shadow: none;
   --user-bubble-edit-border: var(--brand-default);
-  --user-bubble-edit-shadow: 0 0 0 1px var(--brand-default), 0 4px 12px rgb(var(--blue-accent-rgb) / 0.08);
+  --user-bubble-edit-shadow: 0 0 0 var(--border-width) var(--brand-default), 0 4px 12px rgb(var(--blue-accent-rgb) / 0.08);
   --sidebar-active-bg: var(--blue-card-bg);
   --sidebar-active-border: var(--blue-card-border);
-  --sidebar-active-shadow: 0 1px 3px rgb(var(--blue-accent-rgb) / 0.06);
+  --sidebar-active-shadow: none;
   --composer-accent: var(--brand-default);
   --composer-accent-hover: var(--brand-hover);
   --composer-accent-subtle: var(--brand-subtle);
@@ -175,12 +176,12 @@
 
   --user-bubble-bg: var(--black-accent-card-bg);
   --user-bubble-border: var(--border-default);
-  --user-bubble-shadow: var(--card-shadow);
+  --user-bubble-shadow: none;
   --user-bubble-edit-border: var(--brand-default);
-  --user-bubble-edit-shadow: 0 0 0 1px var(--brand-default), 0 4px 12px rgb(var(--black-accent-rgb) / 0.08);
+  --user-bubble-edit-shadow: 0 0 0 var(--border-width) var(--brand-default), 0 4px 12px rgb(var(--black-accent-rgb) / 0.08);
   --sidebar-active-bg: var(--black-accent-card-bg);
   --sidebar-active-border: var(--border-default);
-  --sidebar-active-shadow: var(--card-shadow);
+  --sidebar-active-shadow: none;
   --composer-accent: var(--brand-default);
   --composer-accent-hover: var(--brand-hover);
   --composer-accent-subtle: var(--brand-subtle);
@@ -196,4 +197,44 @@
   --running-card-rgb: var(--black-accent-rgb);
   --running-status-color: var(--brand-default);
   --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) rgb(var(--black-accent-rgb) / 0.09), 0 4px 12px rgb(var(--black-accent-rgb) / 0.1);
+}
+
+/* 自定义 Hex 重点色：由 --custom-accent-color 与 --custom-accent-rgb 派生整套卡片与控件色板 */
+:root[data-accent-color="custom"] {
+  --brand-default: var(--custom-accent-color, var(--blue-accent-color));
+  --brand-hover: color-mix(in srgb, var(--brand-default) 85%, black);
+  --brand-active: color-mix(in srgb, var(--brand-default) 72%, black);
+  --brand-subtle: var(--custom-accent-secondary-color, color-mix(in srgb, var(--brand-default) 8%, #FFFFFF));
+  --brand-border: color-mix(in srgb, var(--brand-subtle) 86%, var(--brand-default));
+  --brand-tint: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.12);
+  --brand-tint-strong: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.14);
+  --brand-shadow-sm: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.2);
+  --brand-ring: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.12);
+  --accent: var(--brand-default);
+  --accent-color: var(--brand-default);
+  --text-inverse: var(--custom-accent-inverse, #FFFFFF);
+
+  --user-bubble-bg: var(--custom-accent-secondary-color, color-mix(in srgb, var(--brand-default) 8%, #FFFFFF));
+  --user-bubble-border: color-mix(in srgb, var(--user-bubble-bg) 88%, var(--brand-default));
+  --user-bubble-shadow: none;
+  --user-bubble-edit-border: var(--brand-default);
+  --user-bubble-edit-shadow: 0 0 0 var(--border-width) var(--brand-default), 0 4px 12px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.08);
+  --sidebar-active-bg: var(--user-bubble-bg);
+  --sidebar-active-border: var(--user-bubble-border);
+  --sidebar-active-shadow: none;
+  --composer-accent: var(--brand-default);
+  --composer-accent-hover: var(--brand-hover);
+  --composer-accent-subtle: var(--brand-subtle);
+  --composer-accent-border: var(--brand-border);
+  --composer-accent-shadow: 0 0 8px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.35);
+  --composer-accent-working-shadow: var(--composer-accent-shadow);
+  --composer-pill-shadow: 0 1px 3px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.35);
+  --composer-drag-shadow: 0 0 0 2px var(--brand-border), 0 0 24px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.15);
+  --composer-banner-border: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.25);
+  --composer-banner-shadow: 0 1px 4px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.08);
+  --running-pulse-color: var(--brand-default);
+  --running-pulse-glow: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.4);
+  --running-card-rgb: var(--custom-accent-rgb, var(--blue-accent-rgb));
+  --running-status-color: var(--brand-default);
+  --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) var(--brand-subtle), 0 4px 12px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.1);
 }

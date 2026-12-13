@@ -331,8 +331,8 @@ test("workspace and conversation list expansion states persist independently", {
   } finally { await context.close(); }
 });
 
-test("sidebar titles and composer multi-line CJK prose wrap cleanly", { timeout: 30_000 }, async () => {
-  const prose = "检查有没有问题，主要是侧边栏中文标题应该在用完这行剩余空间后才换行";
+test("sidebar titles truncate on one line while composer CJK prose wraps cleanly", { timeout: 30_000 }, async () => {
+  const prose = "检查有没有问题，主要是侧边栏中文标题应该在用完这行剩余空间后显示省略号";
   const url = "中https://example.com/a/very/long/path";
   const { context, page, errors } = await openApp(async (route, command) => {
     if (command !== "bootstrap") return false;
@@ -342,27 +342,20 @@ test("sidebar titles and composer multi-line CJK prose wrap cleanly", { timeout:
     return true;
   });
   try {
-    const onFirstTitleLine = (title, offset) => page.getByRole("button", { name: title, exact: true })
-      .locator(".run-title-text").evaluate((element, offset) => {
+    for (const title of [prose, url]) {
+      const label = page.getByRole("button", { name: title, exact: true }).locator(".run-title-text");
+      const layout = await label.evaluate(element => {
         element.style.width = "160px";
-        const topAt = index => {
-          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-            if (index < node.length) {
-              const range = new Range();
-              range.setStart(node, index);
-              range.setEnd(node, index + 1);
-              return Math.round(range.getBoundingClientRect().top);
-            }
-            index -= node.length;
-          }
-          throw new Error("Missing title character");
+        const style = getComputedStyle(element);
+        return {
+          overflows: element.scrollWidth > element.clientWidth,
+          whiteSpace: style.whiteSpace,
+          overflow: style.overflowX,
+          textOverflow: style.textOverflow,
         };
-        return topAt(0) === topAt(offset);
-      }, offset);
-    assert.ok(await onFirstTitleLine(prose, prose.indexOf("，") + 1),
-      "the title should keep using the remaining line space after a Chinese comma");
-    assert.ok(await onFirstTitleLine(url, 1), "the URL must not break away from its leading CJK character");
+      });
+      assert.deepEqual(layout, { overflows: true, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" });
+    }
 
     const composerLines = await page.evaluate(() => {
       const textarea = document.createElement("textarea");
@@ -396,6 +389,40 @@ test("sidebar titles and composer multi-line CJK prose wrap cleanly", { timeout:
   } finally { await context.close(); }
 });
 
+test("sidebar and workbench scrollbars reveal only over the right track", async () => {
+  const { context, page, errors } = await openApp(async () => false);
+  try {
+    await page.locator('.run-item[data-run-id="a"]').click();
+    await page.locator(".initial-query-scroll.conversation-ready").waitFor();
+    // Reserve the track even in Chromium's default headless --hide-scrollbars mode.
+    await page.addStyleTag({ content: `
+      .projects-list, .runs-list { scrollbar-gutter: stable; }
+      .projects-list-view, .runs-list-view, .chat-messages-stream { min-height: 2000px; }
+    ` });
+    for (const selector of [".projects-list", ".runs-list", ".initial-query-scroll"]) {
+      const scroller = page.locator(selector);
+      const { left, right, y, width, gutter } = await scroller.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2,
+          width: el.clientWidth, gutter: el.offsetWidth - el.clientWidth - el.clientLeft };
+      });
+      assert.ok(gutter > 0, `${selector} has a scrollbar track`);
+      const paint = () => scroller.evaluate(el => getComputedStyle(el).getPropertyValue("--edge-scrollbar-color"));
+      const hidden = "rgba(0, 0, 0, 0)";
+      await page.mouse.move(left + gutter / 2, y);
+      assert.equal(await paint(), hidden, `${selector} left edge`);
+      await page.mouse.move(right - gutter - 2, y);
+      assert.equal(await paint(), hidden, `${selector} content`);
+      await page.mouse.move(right - gutter / 2, y);
+      assert.notEqual(await paint(), hidden, `${selector} empty track`);
+      assert.equal(await scroller.evaluate(el => el.clientWidth), width, `${selector} keeps its width`);
+      await page.mouse.move(right - gutter - 2, y);
+      assert.equal(await paint(), hidden, `${selector} leaves track`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("dragging across the sidebar does not select its text", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await openApp(async () => false);
   try {
@@ -424,8 +451,19 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
     const bubble = page.locator(".chat-bubble-user").filter({ hasText: "Prompt a" });
     assert.equal(await radius(bubble), await radius(composer), "sent message bubble matches the input");
     assert.equal(await radius(page.locator(".sidebar")), "16px", "sidebar outer frame keeps its original radius");
-    assert.equal(await radius(page.locator(".sidebar .project-workspace-item")), "11px");
-    assert.equal(await radius(conversation), "11px");
+    const other = page.locator('.run-item[data-run-id="b"]');
+    await other.hover();
+    for (const card of [page.locator(".sidebar .project-workspace-item.active"), conversation, other]) {
+      assert.equal(await radius(card), "11px");
+      assert.ok(await card.evaluate(async element => {
+        await Promise.allSettled(element.getAnimations().map(animation => animation.finished));
+        const style = getComputedStyle(element);
+        // Browsers snap fractional borders to whole device pixels.
+        return style.getPropertyValue("--border-width").trim() === "0.8px"
+          && parseFloat(style.borderWidth) > 0 && style.borderWidth === getComputedStyle(document.querySelector(".sidebar")).borderWidth
+          && style.borderColor !== "rgba(0, 0, 0, 0)";
+      }), "selected and hovered sidebar cards match the sidebar's visible border width");
+    }
   } finally { await context.close(); }
 });
 
@@ -1213,6 +1251,7 @@ test("/name renames sidebar conversation cards in main Graph and Serial dialogs,
 
     // 3. Open Serial conversation "b" and rename it from the Serial main dialog.
     await page.locator('.run-item[data-run-id="b"]').click();
+    await page.locator(".chat-bubble-user").filter({ hasText: "Prompt b" }).waitFor();
     const serialInput = page.locator('.conversation-pane textarea').first();
     await serialInput.fill("/name Renamed Serial Card");
     await serialInput.press("Escape");
@@ -1335,11 +1374,10 @@ test("adding workspace and conversation cards opens space smoothly without opaci
       `Workspace 1 should glide down through intermediate positions instead of snapping: ${JSON.stringify(wsFramesWithBoth.map(f => f.cards.map(c => ({ id: c.id, top: c.top, h: c.height, op: c.opacity }))))}`);
     assert.ok(wsFramesWithBoth.every(frame => !frame.scrollable));
 
-    // 3. Adding a new conversation above existing ones (2 -> 3) opens smoothly (including 2-line titles) and settles cleanly.
+    // 3. A long title opens smoothly and settles at the same height as short titles.
     await page.locator('.run-item[data-run-id="conv-1"]').waitFor();
     const conv1BeforeTop = await page.locator('.run-item[data-run-id="conv-1"]').evaluate(el => el.getBoundingClientRect().top);
-    const twoLinePrompt = "A longer conversation title that wraps across two lines in the sidebar";
-    await page.locator(".landing-screen textarea").fill(twoLinePrompt);
+    await page.locator(".landing-screen textarea").fill("A long conversation title that exceeds the available sidebar width");
     await startSampling(".runs-list");
     await page.locator(".landing-screen textarea").press("Enter");
     await page.locator('.run-item[data-run-id^="pending-"]').waitFor();
@@ -1350,7 +1388,8 @@ test("adding workspace and conversation cards opens space smoothly without opaci
     const conv1SettledTop = convFramesWithThree.at(-1).cards[1].top;
     assert.ok(convFramesWithThree.some(frame => frame.cards[1].top > conv1BeforeTop + 2 && frame.cards[1].top < conv1SettledTop - 2),
       `Existing conversation card should glide down smoothly: ${JSON.stringify(convFramesWithThree.map(f => f.cards.map(c => ({ id: c.id, top: c.top, h: c.height, op: c.opacity }))))}`);
-    assert.ok(convFramesWithThree.at(-1).cards[0].height > 44, "two-line conversation card settles at its natural multi-line height");
+    const [longCard, shortCard] = convFramesWithThree.at(-1).cards;
+    assert.equal(longCard.height, shortCard.height, "long titles must not make conversation cards taller");
     releasePlanning();
     await page.locator('.run-item[data-run-id="conv-3"]').waitFor();
     await page.waitForFunction(() => {
@@ -1706,6 +1745,7 @@ test("accepted serial and graph follow-ups move conversations to the top without
     // Opening the Planner view leaves it in Yesterday until the turn starts.
     await page.locator('.run-item[data-run-id="conv-2"]').click();
     await page.locator('.run-item[data-run-id="conv-2"].chosen').waitFor();
+    await page.locator(".chat-bubble-user").filter({ hasText: "Graph conversation" }).waitFor();
     assert.deepEqual(await cardOrder(), ["conv-1", "conv-3", "conv-2"]);
     await page.locator(".pane-bottom-chat textarea").fill("Revise the graph plan");
     await Promise.all([
@@ -1777,7 +1817,7 @@ test("pinning the top running conversation keeps its title steady and remembers 
     const royalBlue = page.getByRole("menuitem", { name: "Royal Blue", exact: true });
     await royalBlue.hover();
     const swatchColor = await royalBlue.locator(".context-menu-pin-swatch").evaluate(el => getComputedStyle(el).backgroundColor);
-    assert.equal(swatchColor, "rgb(49, 104, 223)");
+    assert.equal(swatchColor, "rgb(43, 102, 229)");
 
     const titleDrift = await royalBlue.evaluate(async option => {
       const title = document.querySelector('.run-item[data-run-id="a"] .run-title-slot');
@@ -1822,7 +1862,7 @@ test("pinning the top running conversation keeps its title steady and remembers 
     await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).click();
     const rememberedDot = second.locator('.run-pin-dot[data-pin-color="royal-blue"]');
     await rememberedDot.waitFor();
-    assert.equal(await rememberedDot.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(49, 104, 223)");
+    assert.equal(await rememberedDot.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(43, 102, 229)");
     assert.ok(await titleWidth() < idleWidth, "the visible dot takes space from the title");
     await second.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).click();
@@ -1967,7 +2007,7 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     assert.equal(await c1Dot.getAttribute("data-pin-color"), "royal-blue");
     await page.waitForFunction(() => {
       const dot = document.querySelector('.run-item[data-run-id="c1"] .run-pin-dot');
-      return dot && getComputedStyle(dot).backgroundColor === "rgb(49, 104, 223)";
+      return dot && getComputedStyle(dot).backgroundColor === "rgb(43, 102, 229)";
     });
     assert.deepEqual(await cardOrder(), ["c2", "c1", "c3"], "changing color must not reorder pinned cards");
 
@@ -1998,6 +2038,7 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     // 5. A follow-up promotes an unpinned conversation, without disturbing the pins.
     await page.locator('.run-item[data-run-id="c3"]').click();
     await page.locator('.run-item[data-run-id="c3"].chosen').waitFor();
+    await page.locator(".chat-bubble-user").filter({ hasText: "Newest conversation" }).waitFor();
     await page.locator(".pane-bottom-chat textarea").fill("Follow up in c3");
     await Promise.all([
       page.waitForResponse(res => res.url().endsWith("/api/control") && res.status() === 200),
@@ -2006,6 +2047,7 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     await page.waitForFunction(() => [...document.querySelectorAll('.runs-list .run-item')].map(el => el.dataset.runId).join(',') === 'c2,c1,c3,fresh-1');
     await page.locator('.run-item[data-run-id="c1"]').click();
     await page.locator('.run-item[data-run-id="c1"].chosen').waitFor();
+    await page.locator(".chat-bubble-user").filter({ hasText: "Oldest conversation" }).waitFor();
     await page.locator(".pane-bottom-chat textarea").fill("Follow up in pinned c1");
     await Promise.all([
       page.waitForResponse(res => res.url().endsWith("/api/control") && res.status() === 200),
@@ -2073,11 +2115,12 @@ test("workspace and conversation cards can be reordered by dragging without acci
       const listRect = list.getBoundingClientRect();
       const sidebarRect = sidebar.getBoundingClientRect();
       const scrollportRight = listRect.left + list.clientWidth;
-      const sidebarInnerRight = sidebarRect.right - 1;
+      const sidebarInnerLeft = sidebarRect.left + sidebar.clientLeft;
+      const sidebarInnerRight = sidebarRect.right - sidebar.clientLeft;
       return {
         topHeadroom: cardRect.top - listRect.top,
         bottomHeadroom: listRect.bottom - cardRect.bottom,
-        leftHeadroom: cardRect.left - listRect.left,
+        leftHeadroom: cardRect.left - Math.max(listRect.left, sidebarInnerLeft),
         rightHeadroom: Math.min(scrollportRight, sidebarInnerRight) - cardRect.right,
         scrollportRightHeadroom: scrollportRight - cardRect.right,
         cardOffsetX: cardRect.left - sidebarRect.left,
@@ -2086,11 +2129,11 @@ test("workspace and conversation cards can be reordered by dragging without acci
       };
     });
     assert.ok(
-      dragMetrics.topHeadroom >= 11
-      && dragMetrics.bottomHeadroom >= 11
-      && dragMetrics.leftHeadroom >= 11
-      && dragMetrics.rightHeadroom >= 11,
-      `dragged card keeps symmetric shadow headroom inside its scroll container: ${JSON.stringify(dragMetrics)}`,
+      dragMetrics.topHeadroom >= 10
+      && dragMetrics.bottomHeadroom >= 10
+      && Math.abs(dragMetrics.leftHeadroom - 10) < 0.5
+      && Math.abs(dragMetrics.rightHeadroom - 10) < 0.5,
+      `dragged card keeps the full 10px gutter on both sides for its shadow: ${JSON.stringify(dragMetrics)}`,
     );
     assert.ok(
       Math.abs(dragMetrics.cardOffsetX - beforeCard.offsetX) < 1 && Math.abs(dragMetrics.cardWidth - beforeCard.width) < 1,
@@ -2281,7 +2324,7 @@ test("ambienthook toolbar starts Direct in one click and lists only generated ar
     assert.equal(icon.width, icon.height);
     const glyph = await hook.locator("svg").boundingBox();
     assert.equal(glyph.width, 20);
-    await expect(hook.locator("svg path").first()).toHaveCSS("stroke-width", "1.5px");
+    await expect(hook.locator("svg path").first()).toHaveCSS("stroke-width", "1.3px");
     await input.hover();
     await expect(label).toBeHidden();
     await hook.hover();
@@ -2293,9 +2336,10 @@ test("ambienthook toolbar starts Direct in one click and lists only generated ar
     await input.hover();
     await expect(label).toBeHidden();
     await hook.click();
-    const idea = page.getByRole("textbox", { name: "Your idea" });
+    const idea = page.getByRole("textbox", { name: "When should Pi act, and what should it do?" });
     await expect(page.getByRole("dialog").getByRole("textbox")).toHaveCount(1);
-    await expect(idea).toBeFocused();
+    await expect(page.getByRole("dialog").locator("form")).toBeFocused();
+    await expect(idea).not.toBeFocused();
     await expect(label).toBeVisible();
     assert.ok((await hook.boundingBox()).width > icon.width);
     await page.keyboard.press("Escape");
@@ -2309,13 +2353,54 @@ test("ambienthook toolbar starts Direct in one click and lists only generated ar
     await expect(button("Use an example")).toHaveCount(0);
     const create = button("Create Hook");
     await expect(create).toBeDisabled();
+    const restingBorder = await idea.evaluate(el => getComputedStyle(el).borderColor);
+    await idea.click();
+    await expect(idea).toBeFocused();
+    await expect(idea).toHaveCSS("border-color", restingBorder);
+    await expect(idea).toHaveCSS("outline-style", "none");
+    await expect(idea).toHaveCSS("box-shadow", "none");
     await idea.fill("  \n ");
     await expect(create).toBeDisabled();
     const description = "When a test fails:\nAppend @@TARGET@@ and $1 to a file";
     await idea.fill(description);
-    await page.getByRole("radio", { name: "Custom" }).check();
+    const target = page.getByRole("combobox", { name: "When triggered" });
+    await expect(target).toHaveText("Follow description");
+    await expect(page.getByRole("dialog").locator("select")).toHaveCount(0);
+    await target.click();
+    const list = page.getByRole("listbox", { name: "When triggered" });
+    await expect(list.getByRole("option", { selected: true })).toHaveText("Follow description");
+    await expect(list.getByRole("option", { name: /Continue this/ })).toHaveCount(0);
+    await expect(list.getByRole("option", { name: "Custom" })).toHaveCount(0);
+    await expect(target).toHaveCSS("outline-style", "none");
+    const menuBox = await list.boundingBox();
+    assert.ok(menuBox.y >= 0 && menuBox.y + menuBox.height <= page.viewportSize().height);
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await expect(target).toBeFocused();
+    await target.click();
+    await list.getByRole("option", { name: "Choose a conversation" }).click();
+    await expect(target).toHaveCSS("outline-style", "none");
     await expect(create).toBeDisabled();
-    await page.getByRole("radio", { name: "Script only" }).check();
+    const search = page.getByRole("searchbox");
+    await search.fill("not found");
+    await expect(search).toHaveCSS("outline-style", "none");
+    await expect(page.locator(".ambient-hook-picker")).toHaveCSS("box-shadow", "none");
+    await expect(page.getByText("No other conversations found.")).toBeVisible();
+    await search.fill("a");
+    await search.press("Enter");
+    await expect(create).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Change conversation: a" })).toBeVisible();
+    await target.click();
+    await idea.click();
+    await expect(list).toHaveCount(0);
+    await target.press("Home");
+    await page.keyboard.press("Enter");
+    await expect(target).toHaveText("Follow description");
+    await expect(create).toBeEnabled();
+    await target.press("Space");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await expect(target).toHaveText("Script only");
     assert.ok(!calls.some(c => ["ambient_hook_draft", "plan_goal_stream", "ambient_hook_artifacts"].includes(c.command)));
     await create.click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -2363,6 +2448,71 @@ test("ambienthook toolbar starts Direct in one click and lists only generated ar
   } finally { finishTurn(); await context.close(); }
 });
 
+test("ambienthook status, activity and edits stay with the selected Hook", async () => {
+  const directory = "/data/ambient-hooks/owner/hook-123";
+  const definition = `${directory}/hook.json`;
+  const goal = `Ambient Hook · Check CI\n\n---\n\nhook.json: ${definition}\nPI_N_LOCAL_DATA`;
+  const writer = { ...snapshot("b", goal), approved: true,
+    graph: { originalGoal: goal, nodes: [{ id: "task", task: goal }], edges: [] },
+    nodes: { task: { status: "completed", revision: 1, head: "h1", instruction: "", error: null } } };
+  const group = { id: "hook-123", name: "CI review", directory, files: [definition], status: "active", activity: [
+    { event: "ci.failed", at: 1705000000, status: "submitted", runId: "a" },
+    { event: "ci.changed", at: 1704000000, status: "ignored" },
+  ] };
+  const { context, page, calls } = await openApp(async (route, command, body) => {
+    let result;
+    if (command === "bootstrap") result = hookBootstrap;
+    else if (command === "ambient_hook_runs") result = [{ runId: "b", name: "Ambient Hook" }];
+    else if (command === "ambient_hook_artifacts") result = [group];
+    else if (command === "ambient_hook_pause") {
+      assert.equal(body.repository, repository);
+      assert.equal(body.hookId, group.id);
+      group.status = body.paused ? "paused" : "active";
+      result = { paused: body.paused };
+    } else if (["history", "snapshot", "load_run", "control"].includes(command) && body.runId === "b") {
+      if (body.action === "intervene") writer.events = [{ type: "invalidated", human: true, sequence: 3,
+        target: "task", request_id: body.requestId, instruction: body.instruction }];
+      result = writer;
+    } else return false;
+    await route.fulfill({ json: { result } });
+    return true;
+  });
+  try {
+    await page.locator('.run-item[data-run-id="b"]').click();
+    const card = page.getByRole("region", { name: "Ambient Hook artifacts" });
+    const action = name => card.getByRole("button", { name, exact: true });
+    await expect(card).toContainText("CI review");
+    await expect(card).toContainText("Enabled");
+    await expect(card).not.toContainText(directory);
+    await expect(action("Sent to conversation")).toBeVisible();
+    await action("Recent activity").click();
+    await expect(card).toContainText("Skipped without waking an agent");
+    await action("1 file").click();
+    await expect(card).toContainText(definition.split("/").at(-1));
+    await action("Pause").click();
+    await expect(card).toContainText("Paused");
+    await action("Resume").click();
+    await expect(card).toContainText("Enabled");
+    const draft = page.locator(".pane-bottom-chat textarea").first();
+    await draft.fill("Keep my message");
+    await action("Edit rule").click();
+    const edit = card.getByRole("textbox");
+    await expect(edit).toBeFocused();
+    await expect(edit).toHaveCSS("outline-style", "none");
+    await expect(edit).toHaveCSS("box-shadow", "none");
+    await edit.fill("Weekdays only");
+    await edit.press("Control+Enter");
+    await expect(edit).toHaveCount(0);
+    assert.ok(writer.events[0].instruction.includes(`hook.json: ${definition}`));
+    await expect(page.locator(".chat-bubble-user").last()).toContainText("Edit rule: Weekdays only");
+    await expect(page.locator(".chat-bubble-user").last()).not.toContainText(directory);
+    await expect(draft).toHaveValue("Keep my message");
+    assert.ok(!calls.some(c => c.command === "ambient_hook_draft"));
+    await action("Sent to conversation").click();
+    await expect(card).toHaveCount(0);
+  } finally { await context.close(); }
+});
+
 test("ambienthook Chinese Direct keeps its message draft and restores Windows artifacts from a follow-up", async () => {
   const directory = String.raw`D:\用户 数据\ambient-hooks\owner\hook-123`;
   const definitionPath = `${directory}\\hook.json`;
@@ -2390,13 +2540,14 @@ test("ambienthook Chinese Direct keeps its message draft and restores Windows ar
     await input.fill("保留消息");
     await page.getByRole("button", { name: "新建 Ambient Hook" }).click();
     const description = "收到 CI 结果时，只总结失败的测试。";
-    await page.getByLabel("你的想法").fill(description);
-    await page.getByRole("radio", { name: "新建 Direct" }).check();
+    await page.getByLabel("你希望 Pi 在什么时候做什么？").fill(description);
+    await page.getByRole("combobox", { name: "触发后" }).click();
+    await page.getByRole("option", { name: "新建 Direct" }).click();
     const create = page.getByRole("button", { name: "创建 Hook" });
     await page.route("**/api/control", route => route.fulfill({ status: 400, json: { error: "Rejected" } }), { times: 1 });
     await create.click();
     await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
-    await expect(page.getByLabel("你的想法")).toHaveValue(description);
+    await expect(page.getByLabel("你希望 Pi 在什么时候做什么？")).toHaveValue(description);
     await create.click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     assert.deepEqual(calls.filter(c => c.command === "ambient_hook_draft").map(c => c.body.sourceRunId), ["b"]);
@@ -2423,7 +2574,7 @@ test("ambienthook Chinese Direct keeps its message draft and restores Windows ar
   } finally { await context.close(); }
 });
 
-for (const [source, entry] of [["Compile", "slash"], ["Direct", "slash"], ["Direct", "toolbar"]]) {
+for (const [source, entry] of [["Compile", "slash"], ["Compile", "toolbar"], ["Direct", "toolbar"]]) {
   test(`ambienthook from ${source} via ${entry} keeps its binding while a new Direct writes the Hook`,
     () => verifyHookHandoff(source, entry));
 }
@@ -2460,36 +2611,41 @@ async function verifyHookHandoff(source, entry) {
     await page.locator('.run-item[data-run-id="b"]').click();
     const input = page.locator(".pane-bottom-chat textarea").first();
     const description = `Resume the selected ${source}.`;
+    const target = `续接当前 ${source}`;
+    const dialog = page.getByRole("dialog");
+    const create = page.getByRole("button", { name: "创建 Hook" });
     if (toolbar) {
       await input.fill("保留消息");
       await page.getByRole("button", { name: "新建 Ambient Hook" }).click();
-      await page.getByLabel("你的想法").fill(description);
-      await expect(page.getByRole("dialog")).toContainText("由当前 Direct 对话编写。");
+      await page.getByLabel("你希望 Pi 在什么时候做什么？").fill(description);
+      const note = dialog.locator("footer p");
+      await expect(note).toHaveText(source === "Direct" ? "由当前 Direct 对话编写" : "由新 Direct 对话编写");
+      await dialog.getByRole("combobox").click();
+      await page.getByRole("option", { name: target }).click();
+      await expect(note).toHaveText("由新 Direct 编写，触发后续接当前对话");
+      await page.route("**/api/ambient_hook_draft", route => route.fulfill({ json: { result: { ...hookDraft(source.toLowerCase()), currentRunId: "a" } } }), { times: 1 });
+      await create.click();
+      await expect(dialog.getByRole("alert")).toBeVisible();
+      assert.ok(!calls.some(call => call.command === "plan_goal_stream"));
     } else {
-      await input.fill(`${source === "Direct" ? "/ambienthook" : "/ambient hook"} ${description}`);
-      await input.press("Escape");
-      await input.press("Enter");
-      await expect(page.getByLabel("Your idea")).toHaveValue(description);
+      await input.fill(`/ambient hook ${description}`);
     }
     assert.ok(!calls.some(call => call.command === "ambient_hook_draft"));
-    const target = toolbar ? "续接当前 Direct" : `Continue this ${source}`;
-    await page.getByRole("radio", { name: target }).check();
-    await expect(page.getByRole("dialog")).toContainText(toolbar ? "由新 Direct 编写，触发后续接当前对话" : "A new Direct will write the Hook");
-    const create = page.getByRole("button", { name: toolbar ? "创建 Hook" : "Create Hook" });
-    if (toolbar) {
-      await page.route("**/api/ambient_hook_draft", route => route.fulfill({ json: { result: { ...hookDraft("direct"), currentRunId: "a" } } }), { times: 1 });
-      await create.click();
-      await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
-      assert.ok(!calls.some(call => call.command === "plan_goal_stream"));
-    }
     const request = page.waitForRequest(req => req.url().endsWith("/api/plan_goal_stream"));
-    await create.click();
+    if (toolbar) await create.click();
+    else await input.press("Enter");
     const body = (await request).postDataJSON();
     assert.equal(calls.find(call => call.command === "ambient_hook_draft").body.sourceRunId, "b");
     assert.equal(body.mode, "serial");
     assert.ok(!body.revisionRunId);
-    assert.ok(body.goal.includes(target) && body.goal.includes('"target":"current"'));
-    assert.ok(body.goal.includes(toolbar ? "打开草稿的 Direct（b），不是本次编写的 Direct" : `selected ${source} (b), not the writing Direct`));
+    assert.ok(body.goal.includes('"target":"current"'));
+    if (toolbar) assert.ok(body.goal.includes(target));
+    else {
+      await expect(dialog).toHaveCount(0);
+      assert.ok(body.goal.startsWith(`Ambient Hook · ${description}\n\n---\n\n`));
+      assert.doesNotMatch(body.goal, /\/ambient ?hook\b/);
+    }
+    assert.ok(body.goal.includes(toolbar ? `打开草稿的 ${source}（b），不是本次编写的 Direct` : `selected ${source} (b), not the writing Direct`));
     if (source === "Compile") assert.ok(body.goal.includes("PI_N_ACTIVE_RUN_ID"));
     else assert.match(body.goal, /defaultTarget (应为|is) current/);
     await expect(page.getByRole("region", { name: toolbar ? "Ambient Hook 产物" : "Ambient Hook artifacts" })).toContainText("hook.json");
@@ -2502,6 +2658,44 @@ async function verifyHookHandoff(source, entry) {
     await expect(page.locator(".chat-bubble-user").filter({ hasText: description })).toHaveCount(0);
   } finally { await context.close(); }
 }
+
+test("ambienthook home completion keeps typing inline and sends only the request and guide", async () => {
+  const { context, page, calls } = await openApp(async (route, command, body) => {
+    if (command === "plan_goal_stream") {
+      const complete = { snapshot: snapshot("author", body.goal) };
+      await route.fulfill({ contentType: "text/event-stream", body:
+        `event: run_started\ndata: {"runId":"author"}\n\nevent: complete\ndata: ${JSON.stringify(complete)}\n\n` });
+      return true;
+    }
+    const results = { bootstrap: hookBootstrap, ambient_hook_runs: [], ambient_hook_draft: hookDraft(),
+      ambient_hook_artifacts: [], extension_command: { instance: "home", commands: [] } };
+    if (!Object.hasOwn(results, command)) return false;
+    await route.fulfill({ json: { result: results[command] } });
+    return true;
+  });
+  try {
+    const input = page.locator(".landing-screen textarea");
+    await input.fill("/amb");
+    await page.getByText("/ambienthook", { exact: true }).click();
+    await expect(input).toHaveValue("/ambienthook ");
+    await expect(input).toBeFocused();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    assert.ok(!calls.some(c => c.command === "ambient_hook_draft"));
+    const request = "Only notify me when the build fails.";
+    await page.keyboard.insertText(request);
+    await input.press("Enter");
+    const bubble = page.locator(".chat-bubble-user").first();
+    await expect(bubble).toContainText(request);
+    await expect(bubble).not.toContainText("/ambienthook");
+    const plans = calls.filter(c => c.command === "plan_goal_stream");
+    assert.equal(plans.length, 1);
+    assert.equal(plans[0].body.mode, "serial");
+    assert.ok(plans[0].body.goal.startsWith(`Ambient Hook · ${request}\n\n---\n\n`));
+    assert.doesNotMatch(plans[0].body.goal, /\/ambient ?hook\b/);
+    await page.getByRole("button", { name: "New conversation", exact: true }).click();
+    await expect(input).toHaveValue("");
+  } finally { await context.close(); }
+});
 
 test("ambienthook authored in an existing Direct conversation stays in that conversation", async () => {
   const existing = { ...snapshot("b", "Existing Direct conversation"), approved: true,
@@ -2520,17 +2714,20 @@ test("ambienthook authored in an existing Direct conversation stays in that conv
   try {
     await page.locator('.run-item[data-run-id="b"]').click();
     const input = page.locator(".conversation-pane textarea").first();
-    await input.fill("/ambient hook For project /work/other. Use a managed listener and call scripts/process.py.");
-    await input.press("Escape");
+    const draft = "/ambienthook For project /work/other. Use a managed listener and call scripts/process.py.";
+    await input.fill(draft);
+    await page.route("**/api/control", route => route.fulfill({ status: 400, json: { error: "Rejected" } }), { times: 1 });
     await input.press("Enter");
-    await expect(page.getByLabel("Your idea")).toHaveValue(/For project \/work\/other/);
-    assert.doesNotMatch(await input.inputValue(), /hook\.json|PI_N_/);
-    assert.equal(calls.some(call => call.command === "control" && call.body.action === "intervene"), false);
+    await expect(page.locator(".prompt-command-notice.is-error")).toBeVisible();
+    await expect(input).toHaveValue(draft);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     const request = page.waitForRequest(req => req.url().endsWith("/api/control") && req.postDataJSON().action === "intervene");
-    await page.getByRole("button", { name: "Create Hook" }).click();
+    await input.press("Enter");
     const body = (await request).postDataJSON();
     assert.equal(body.runId, "b");
     assert.equal(body.node, "task");
+    assert.equal(calls.filter(c => c.command === "ambient_hook_draft").length, 1);
+    assert.doesNotMatch(body.instruction, /\/ambient ?hook\b/);
     assert.ok(body.instruction.startsWith("Ambient Hook · For project /work/other"));
     assert.ok(body.instruction.includes(hookDraft().definitionPath));
     await expect(input).toHaveValue("");

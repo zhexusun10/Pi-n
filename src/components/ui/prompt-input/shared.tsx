@@ -111,6 +111,7 @@ export interface PromptBoxProps
   repository?: string;
   runId?: string;
   node?: string;
+  nodeSessionId?: string;
   conversationModel?: boolean;
   isMerger?: boolean;
 }

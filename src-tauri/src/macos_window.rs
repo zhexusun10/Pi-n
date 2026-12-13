@@ -1,9 +1,8 @@
 //! Native macOS `NSWindow` chrome adjustments, system-locale detection, and
 //! window-modal native panel helpers (`NSOpenPanel` / `NSSavePanel`).
 //!
-//! Enlarges classic pre-Liquid-Glass `12×12pt` traffic light controls (shown on
-//! macOS 12–15 and on macOS 26/27 when `UIDesignRequiresCompatibility` is set)
-//! to `14×14pt` centered inside the `32px` transparent overlay titlebar, while
+//! Enlarges classic `12×12pt` traffic lights to `14×14pt` and centers both
+//! classic and modern controls inside the `30px` transparent overlay titlebar,
 //! preserving all native AppKit hover glyphs, green-button tiling menus, and
 //! fullscreen transitions. Also attaches WKWebView file-upload panels, folder
 //! pickers, and image save panels as window-modal sheets centered on the main

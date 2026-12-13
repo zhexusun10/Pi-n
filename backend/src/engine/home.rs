@@ -35,6 +35,7 @@ struct Draft {
     touched: Instant,
     host: Option<ParkedSerial>,
     commands: Vec<Value>,
+    fast_mode: Option<String>,
     job: Option<Job>,
 }
 struct Job {
@@ -300,6 +301,16 @@ impl Draft {
                         continue;
                     };
                     match event["type"].as_str() {
+                        Some("extension_ui_request")
+                            if event["method"] == "setStatus"
+                                && event["statusKey"] == "pi-n:fast" =>
+                        {
+                            // Display only: the extension owns the actual in-memory selection.
+                            self.fast_mode = event["statusText"]
+                                .as_str()
+                                .filter(|mode| matches!(*mode, "fast" | "ultra" | "off"))
+                                .map(str::to_owned);
+                        }
                         Some("extension_ui_request") => ui.push(event, sender),
                         Some("extension_error") => ui.push(
                             json!({"method":"notify","message":"An extension operation failed."}),
@@ -377,6 +388,7 @@ pub(crate) fn dispatch(body: &Value) -> Result<Value, String> {
                 touched: Instant::now(),
                 host: None,
                 commands: Vec::new(),
+                fast_mode: None,
                 job: None,
             }),
         });
@@ -489,6 +501,23 @@ pub(crate) fn reserve(
     draft.phase = Phase::Reserved;
     drop(draft);
     Ok(Reservation(slot))
+}
+
+/// Peek without allocating a host or extending the lifetime of a draft.
+pub(crate) fn fast_mode(draft_id: Option<&str>, run: Option<&str>) -> Option<String> {
+    let slot = {
+        let slots = slots().lock().ok()?;
+        match run {
+            Some(run) => slots.values().find(|slot| slot.session == run),
+            None => slots.get(draft_id?),
+        }?
+        .clone()
+    };
+    let draft = slot.inner.lock().ok()?;
+    if draft.host.as_ref()?.resource_generation != current_resource_generation() {
+        return None;
+    }
+    draft.fast_mode.clone()
 }
 
 pub(crate) fn is_bound(run: &str) -> bool {

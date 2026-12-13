@@ -765,7 +765,9 @@ test("first launch displays actionable Git / Xcode Command Line Tools diagnostic
 });
 
 test("macOS Tauri renders a transparent overlay titlebar over full-bleed background, Windows renders a bordered strip, both collapse in fullscreen, and modals stay below the safe area", async () => {
-  const shellGap = 10;
+  const shellGap = 8;
+  const trafficLightDiameter = 14;
+  const macTitlebarHeight = trafficLightDiameter + 2 * shellGap;
   const mac = await setupContext({
     tauriMode: true,
     platformOverride: {
@@ -794,7 +796,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
       const titleContainer = document.querySelector(".landing-title-container");
       const titleRect = titleContainer?.getBoundingClientRect();
       const barCs = bar ? getComputedStyle(bar) : null;
-      const topCenterHit = document.elementFromPoint(Math.floor(window.innerWidth / 2), 16);
+      const topCenterHit = document.elementFromPoint(Math.floor(window.innerWidth / 2), bar.getBoundingClientRect().height / 2);
       const parseGridCenterY = (el) => {
         if (!el) return null;
         const rect = el.getBoundingClientRect();
@@ -833,11 +835,11 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
         insetVar: getComputedStyle(document.documentElement).getPropertyValue("--desktop-titlebar-inset").trim(),
       };
     });
-    assert.equal(macLayout.barHeight, "32px");
+    assert.equal(macLayout.barHeight, `${macTitlebarHeight}px`);
     assert.equal(macLayout.barBorderBottomWidth, "0px");
     assert.equal(macLayout.barBackgroundColor, "rgba(0, 0, 0, 0)");
     assert.equal(macLayout.barTop, 0);
-    assert.equal(macLayout.barBottom, 32);
+    assert.equal(macLayout.barBottom, macTitlebarHeight);
     assert.equal(macLayout.bgStageTop, 0, "landing background extends to the top edge behind the transparent macOS titlebar");
     assert.equal(macLayout.gridTop, 0, "tri-color grid still extends through the transparent macOS titlebar");
     assert.equal(
@@ -847,20 +849,20 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     );
     const macCenterShift = (macLayout.barBottom - shellGap) / 2;
     assert.equal(macLayout.gridCenterY, macLayout.viewportHeight / 2 + macCenterShift);
-    assert.equal(macLayout.appShellTop, 0, "app shell extends to the top edge so dot-pattern backgrounds reach behind the transparent macOS titlebar");
-    assert.equal(macLayout.sidebarTop, 32, "macOS sidebar sits directly beneath the overlay titlebar without a redundant top margin");
+    assert.equal(macLayout.appShellTop, 0, "app shell extends to the top edge behind the transparent macOS titlebar");
+    assert.equal(macLayout.sidebarTop, macLayout.barBottom, "macOS sidebar sits one shell gap below the centered traffic lights");
     assert.equal(macLayout.sidebarMarginTop, "0px");
-    assert.equal(macLayout.mainTop, 32, "macOS workspace main area sits directly beneath the 32px overlay titlebar");
+    assert.equal(macLayout.mainTop, macLayout.sidebarTop, "macOS workspace aligns with the sidebar");
     assert.equal(macLayout.topCenterIsDragRegion, true, "transparent macOS titlebar remains hit-testable for window dragging");
-    assert.equal(macLayout.insetVar, "32px");
+    assert.equal(macLayout.insetVar, `${macTitlebarHeight}px`);
 
-    // Modal backdrop reserves top padding below the 32px titlebar safe area.
+    // Modal backdrop reserves top padding below the titlebar safe area.
     await mac.page.getByRole("button", { name: "Settings" }).click();
     await mac.page.locator(".modal-backdrop").waitFor({ state: "visible" });
     const modalTopPadding = await mac.page.evaluate(() =>
       Number.parseFloat(getComputedStyle(document.querySelector(".modal-backdrop")).paddingTop),
     );
-    assert.ok(modalTopPadding >= 48, `expected modal backdrop paddingTop >= 48px, got ${modalTopPadding}`);
+    assert.ok(modalTopPadding >= macTitlebarHeight + 16, `expected at least 16px below the titlebar, got ${modalTopPadding - macTitlebarHeight}px`);
     await mac.page.keyboard.press("Escape");
     await mac.page.locator(".modal-backdrop").waitFor({ state: "hidden" });
 
@@ -943,9 +945,9 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
       Math.abs(restoredLayout.sloganCenterY - macLayout.sloganCenterY) < 0.5,
       "leaving macOS fullscreen restores the compensated slogan vertical center",
     );
-    assert.equal(restoredLayout.sidebarTop, 32);
+    assert.equal(restoredLayout.sidebarTop, macLayout.sidebarTop);
     assert.equal(restoredLayout.sidebarMarginTop, "0px");
-    assert.equal(restoredLayout.insetVar, "32px");
+    assert.equal(restoredLayout.insetVar, macLayout.insetVar);
     assert.deepEqual(mac.pageErrors, []);
   } finally {
     await mac.context.close();

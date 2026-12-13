@@ -270,6 +270,122 @@ test("Markdown stacks more than two consecutive images and flips through them on
   } finally { await context.close(); }
 });
 
+test("agent prose shares the full conversation column with code and screenshots and fits split panes", async () => {
+  const { context, page, errors } = await fixture("markdownCopy");
+  try {
+    const path = "src/components/views/workbench/MainConversationView.tsx";
+    const markdown = ["## 验证结果", "**结论：**建议保留。", `查看 [\`${path}\`](${path})。`, "### 范围",
+      "- 第一项\n- 第二项", "1. 步骤一\n2. 步骤二", "> 说明", "##### 备选方案", "###### 注意事项",
+      "![Screenshot](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=)",
+      `\`\`\`text\n${path}\n\`\`\``].join("\n\n");
+    for (const streaming of [true, false]) {
+      await page.evaluate(({ markdown, streaming }) => {
+        const root = document.querySelector("#root");
+        root.className = streaming ? "chat-bubble-assistant" : "chat-message-assistant";
+        root.style.cssText = "width:800px; padding:0";
+        window.audit.setMarkdown(markdown, streaming);
+      }, { markdown, streaming });
+      await page.locator(`.markdown-content${streaming ? ".streaming" : ":not(.streaming)"} h6`).waitFor();
+      const metrics = await page.locator(".markdown-content").evaluate(root => {
+        const style = selector => getComputedStyle(root.querySelector(selector));
+        const code = root.querySelector("p code");
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        return {
+          widths: [...root.querySelectorAll(".markdown-blocks-host > :is(h2,h3,h5,h6,p:not(:has(img)),ul,ol,blockquote)")].map(el => el.offsetWidth),
+          image: root.querySelector("img").parentElement.offsetWidth,
+          block: root.querySelector(".code-block-wrapper").offsetWidth,
+          body: [style("p").fontSize, style("p").lineHeight, style("p").marginBottom, style("li").marginBottom],
+          headings: [style("h2").marginTop, style("h3").marginTop, style("h3").marginBottom, style("h5").fontSize, style("h6").fontWeight],
+          label: root.querySelector("p strong").textContent,
+          inline: [style("p code").fontSize, code.parentElement.textContent, range.toString()],
+          softBreaks: [!!code.querySelector("wbr"), !!root.querySelector("pre wbr")],
+        };
+      });
+      assert.deepEqual(metrics.widths, Array(9).fill(800));
+      assert.equal(metrics.image, 800);
+      assert.equal(metrics.block, 800);
+      assert.deepEqual(metrics.body, ["15px", "24px", "12px", "6px"]);
+      assert.deepEqual(metrics.headings, ["0px", "20px", "8px", "15px", "600"]);
+      assert.equal(metrics.label, "结论：");
+      assert.deepEqual(metrics.inline, ["13.5px", `查看 ${path}。`, path]);
+      assert.deepEqual(metrics.softBreaks, [true, false]);
+      const split = await page.locator(".markdown-content").evaluate(root => {
+        document.querySelector("#root").style.width = "360px";
+        return [root.querySelector("p").offsetWidth, root.scrollWidth, root.querySelector(".code-block-wrapper").offsetWidth];
+      });
+      assert.deepEqual(split, [360, 360, 360]);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("Markdown tables keep neutral headers, alignment, measurements and the reader's column while streaming", async () => {
+  const { context, page, errors } = await fixture("markdownCopy");
+  try {
+    const markdown = [
+      "| 变更范围 | 状态 | 成功率 | 耗时 | 大小 | 数据 | 说明 |",
+      "| :--- | :---: | ---: | ---: | ---: | ---: | --- |",
+      "| `src/components/views/workbench/MainConversationView.tsx` | 通过 | 98.6% | `123.4ms` | **1,024 MB** | -22.338 | 需要复核长文本在分屏下的表现 |",
+    ].join("\n");
+    await page.evaluate(markdown => {
+      const root = document.querySelector("#root");
+      root.className = "chat-message-assistant";
+      root.style.cssText = "width:360px; padding:0";
+      window.audit.setMarkdown(markdown, true);
+    }, markdown);
+    const region = page.locator(".markdown-table-scroll");
+    await page.getByRole("group", { name: "Horizontally scrollable table" }).waitFor();
+    const layout = await region.evaluate(wrapper => {
+      const table = wrapper.querySelector("table");
+      const data = table.rows[1].cells;
+      const lines = [2, 3, 4, 5].map(index => {
+        const range = document.createRange();
+        range.selectNodeContents(data[index].firstElementChild ?? data[index]);
+        return range.getClientRects().length;
+      });
+      return {
+        localOverflow: wrapper.scrollWidth > wrapper.clientWidth && wrapper.parentElement.scrollWidth === wrapper.clientWidth,
+        table: [getComputedStyle(table).display, getComputedStyle(table).fontSize, getComputedStyle(data[2]).fontVariantNumeric],
+        alignment: [...table.rows].map(row => [...row.cells].map(cell => getComputedStyle(cell).textAlign)),
+        lines, pathWidth: data[0].offsetWidth, explanationWidth: data[6].offsetWidth,
+      };
+    });
+    assert.ok(layout.localOverflow, "wide data must not widen the transcript");
+    assert.deepEqual(layout.table, ["table", "14px", "tabular-nums"]);
+    const alignment = ["left", "center", "right", "right", "right", "right", "left"];
+    assert.deepEqual(layout.alignment, [alignment, alignment]);
+    assert.deepEqual(layout.lines, [1, 1, 1, 1]);
+    assert.ok(layout.pathWidth >= 150 && layout.explanationWidth >= 150, "paths and prose should not become vertical strips");
+    for (const accent of ["blue", "black"]) {
+      const color = await region.locator("th").first().evaluate((header, accent) => {
+        document.documentElement.dataset.accentColor = accent;
+        const ctx = document.createElement("canvas").getContext("2d");
+        ctx.fillStyle = getComputedStyle(header).backgroundColor;
+        ctx.fillRect(0, 0, 1, 1);
+        return [...ctx.getImageData(0, 0, 1, 1).data];
+      }, accent);
+      assert.ok(color[0] === color[1] && color[1] === color[2] && color[0] > 235 && color[0] < 255 && color[3] === 255,
+        `${accent} accent: header should have a neutral light gray fill, got ${color}`);
+    }
+    assert.equal(await region.getAttribute("tabindex"), "0");
+    await region.focus();
+    await region.evaluate(el => { el.scrollLeft = 100; });
+    const updated = markdown + "\n| `App.tsx` | 警告 | 82.6% | 10.5 ms | 14 KB | 1,222.324 | 有 3 项需确认 |";
+    for (const streaming of [true, false]) {
+      await page.evaluate(({ updated, streaming }) => window.audit.setMarkdown(updated, streaming), { updated, streaming });
+      await page.locator(`.markdown-content${streaming ? ".streaming" : ":not(.streaming)"} tbody tr:nth-child(2)`).waitFor();
+      assert.deepEqual(await region.evaluate(el => [el.scrollLeft, el === document.activeElement]), [100, true]);
+    }
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => document.querySelector(".markdown-table-scroll").scrollLeft > 100);
+    await page.evaluate(() => { document.querySelector("#root").style.width = "800px"; });
+    await page.waitForFunction(() => !document.querySelector(".markdown-table-scroll").hasAttribute("tabindex"));
+    assert.deepEqual(await region.evaluate(el => [el.scrollWidth, el.clientWidth, el.querySelector("table").offsetWidth]), [800, 800, 800]);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("Markdown tables keep inline code unboxed without changing prose or fenced code", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await fixture("markdownCopy");
   try {

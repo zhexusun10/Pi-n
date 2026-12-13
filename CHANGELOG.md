@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- With `pi-n-fast` enabled, the OpenAI and Codex model pill shows a lightning bolt on the right: solid black for Fast or Ultra Fast, outlined when off.
+- Ambient Hook cards show activation, configuration errors and the six most recent event outcomes. Open a receiving conversation, edit a rule in natural language, or pause and resume new events without removing the Hook.
+
+### Changed
+
+- Workbench and sidebar scrollbars now fade in only when the pointer moves over the scrollbar track, not when hovering over the content.
+- Replaced **Dot pattern** with a **+** custom home background editor for images and self-contained HTML, CSS, SVG or GLSL. Background scripts, including JS Canvas, run only in the browser version.
+- Added a custom **Hex** accent color option in **Settings → Appearance → Accent color** supporting both primary and secondary (card) hex colors, with automatic secondary tint derivation and one-click reset to auto.
+- The composer no longer darkens its shadow on hover or focus.
+- The blue accent and Royal Blue conversation pins now use a slightly more saturated blue (`#2B66E5`).
+- The selected Direct or Compile pill now darkens by the same amount as the Send button on hover.
+- The composer’s model selector, mode selector and Send button are all 30px tall in both standard and compact layouts.
+- `/ambienthook` and `/ambient hook` now accept a request directly in the composer without opening a dialog. The command prefix is stripped before the request goes to the agent. The toolbar button still opens the dialog.
+- The Ambient Hook dialog opens without focusing the description field. The description, conversation search and rule editor keep their usual borders without a focus ring or shadow. The **When triggered** menu uses a gray highlight and a checkmark instead of the system picker and blue focus ring. Search for an existing conversation or use **Follow description** for routing and model preferences. The separate **Custom** option has been removed.
+- Composer left-action icons now use the same `1.3px` stroke weight as sidebar icons.
+- Agent replies use a 24px line height instead of 28px, 12px paragraph spacing, clearer headings and slightly larger inline code. Sent messages and rich-text replies share a centered column up to 800px wide (previously 860px), with aligned right edges and equal margins in full-width and split views.
+- Markdown tables have neutral gray headers, respect column alignment and keep short measurements together. Wide tables scroll independently with mouse or keyboard and retain the reader’s horizontal position as rows arrive.
+- User messages have 6px more space before the agent’s reply or collapsed activity summary.
+- Standard borders and dividers across the app are now 0.8px instead of 1px.
+- The sidebar, workbench and docked terminal now use 8px gaps and outer margins instead of 10px. The macOS titlebar also leaves 8px above the traffic lights and between them and the sidebar.
+- The expanded sidebar now has 10px of padding on each side instead of 14px, giving workspace paths and conversation titles 8px more room without widening the sidebar.
+- Sidebar conversation titles now stay on one line and end with an ellipsis when they don’t fit.
+- The expanded sidebar leaves more room for conversations on laptops, measuring 310px instead of 330px in a 1440px window. Its width is unchanged at 1920px and above.
+- When the app starts or returns from being hidden, the sidebar refreshes the active workspace’s Git status from its configured upstream without pulling changes.
+
+### Fixed
+
+- Compile keeps private review feedback queued while unrelated members of the batch finish or retry. Their files and the reviewer's evidence are written back together before rework starts.
+- Compile rejects stale conflict repairs after a node retries or another node takes over its workspace.
+- When a retried Compile follow-up changes an upstream result, dependent nodes now rerun before the private batch writes back to the project.
+- Resuming a failed Planner turn now detects edits to the opening node task or project goal, protecting those changes from an older draft.
+- Chinese bold labels next to punctuation now render correctly in live and replayed replies. Local file links no longer repeat an identical path, and long inline paths wrap preferentially at directory boundaries.
+- The sidebar Settings button now has equal spacing above and below it.
+- Balanced the spacing above and below the sidebar brand icon row and aligned the first workbench message with the logo.
+- Opening or splitting a terminal no longer shows startup messages. If startup fails, retry controls remain available and screen readers still announce the error.
+
 ## [2.4.1] - 2026-12-12
 
 ### Added

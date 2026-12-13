@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useStableCallback } from "./useStableCallback";
 import { localizeError } from "../i18n";
 import { runtimeService } from "../services/runtime";
 import { startVisibilityPolling } from "../services/visibilityPolling";
@@ -54,33 +55,7 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
   const action = useRef<AbortController | null>(null);
   const revision = useRef(0);
 
-  useEffect(() => {
-    setBusy(null);
-    setError("");
-    if (!repository) return;
-    const controller = new AbortController();
-    const polling = startVisibilityPolling(async () => {
-      const since = revision.current;
-      if (action.current) return POLL_INTERVAL_MS;
-      try {
-        const next = await readLocalStatus(repository, controller.signal);
-        if (!controller.signal.aborted && since === revision.current) setStatus(next);
-      } catch { /* Keep the last status and retry on the next visible poll. */ }
-      return POLL_INTERVAL_MS;
-    });
-    wake.current = polling.wake;
-    window.addEventListener("focus", polling.wake);
-    return () => {
-      window.removeEventListener("focus", polling.wake);
-      controller.abort();
-      action.current?.abort();
-      action.current = null;
-      polling();
-      wake.current = undefined;
-    };
-  }, [repository, setStatus]);
-
-  const sync = useCallback(async (operation: BranchSyncOperation) => {
+  const sync = useCallback(async (operation: BranchSyncOperation, background = false) => {
     if (!repository || action.current) return null;
     setError("");
     const controller = new AbortController();
@@ -105,7 +80,7 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
       return { status: next };
     } catch (cause) {
       if (controller.signal.aborted) return null;
-      setError(localizeError(cause));
+      if (!background) setError(localizeError(cause));
       wake.current?.();
       return null;
     } finally {
@@ -115,6 +90,46 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
       }
     }
   }, [repository, status, setStatus]);
+
+  // Consume one refresh on the first visible poll after launch or restore.
+  // Workspace switches, normal focus events and timer ticks stay local-only.
+  const refreshPending = useRef(true);
+  const refreshOnOpen = useStableCallback(() => sync("refresh", true));
+  useEffect(() => {
+    setBusy(null);
+    setError("");
+    if (!repository) return;
+    const controller = new AbortController();
+    const onVisibilityChange = () => {
+      if (!document.hidden && !action.current) refreshPending.current = true;
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const polling = startVisibilityPolling(async () => {
+      const since = revision.current;
+      if (action.current) return POLL_INTERVAL_MS;
+      if (refreshPending.current) {
+        refreshPending.current = false;
+        await refreshOnOpen();
+        return POLL_INTERVAL_MS;
+      }
+      try {
+        const next = await readLocalStatus(repository, controller.signal);
+        if (!controller.signal.aborted && since === revision.current) setStatus(next);
+      } catch { /* Keep the last status and retry on the next visible poll. */ }
+      return POLL_INTERVAL_MS;
+    });
+    wake.current = polling.wake;
+    window.addEventListener("focus", polling.wake);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", polling.wake);
+      controller.abort();
+      action.current?.abort();
+      action.current = null;
+      polling();
+      wake.current = undefined;
+    };
+  }, [repository, setStatus, refreshOnOpen]);
 
   return { status, busy, error, refreshLocal, sync };
 }

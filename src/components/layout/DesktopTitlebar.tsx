@@ -4,7 +4,8 @@ import { isMacosTauriDesktop, isWindowsTauriDesktop } from "../../services/apiBa
 
 export type DesktopTitlebarPlatform = "macos" | "windows" | null;
 
-export const DESKTOP_TITLEBAR_HEIGHT_PX = 32;
+// macos_window.m centers the 14pt traffic lights with 8pt above and below.
+const DESKTOP_TITLEBAR_HEIGHT_PX = { macos: 30, windows: 32 } as const;
 
 export interface DesktopTitlebarState {
   platform: DesktopTitlebarPlatform;
@@ -34,12 +35,12 @@ export function useDesktopTitlebar(): DesktopTitlebarState {
     const root = document.documentElement;
     root.style.setProperty(
       "--desktop-titlebar-inset",
-      visible ? `${DESKTOP_TITLEBAR_HEIGHT_PX}px` : "0px",
+      visible ? `${DESKTOP_TITLEBAR_HEIGHT_PX[platform]}px` : "0px",
     );
     return () => {
       root.style.setProperty("--desktop-titlebar-inset", "0px");
     };
-  }, [visible]);
+  }, [platform, visible]);
 
   useEffect(() => {
     if (platform !== "windows") return;

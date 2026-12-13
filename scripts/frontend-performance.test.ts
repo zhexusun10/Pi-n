@@ -199,6 +199,7 @@ test("graph cards share identities by ID through selection and insertions", () =
 
 const markdownCases = [
   "# Heading\n\nParagraph **bold**, *em*, ~~strike~~ and `code`.\nSecond line 中文🚀\n",
+  "**结论：**检查**「权限」**和[`src/app.ts`](src/app.ts)。\n\n| 结果 | 耗时 |\n| :--- | ---: |\n| **成功🎉**继续 | 123 ms |\n",
   "Heading\n===\n\n---\n\n> Quote\n>\n> - Nested **list**\n> - Item two\n",
   "- [x] task\n- [ ] task\n\n1. first\n\n   loose continuation\n2. second\n",
   "- [x] repeated task\n\n- [ ] repeated task\n\n  loose continuation\n\n",
