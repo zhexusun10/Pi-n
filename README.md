@@ -4,7 +4,8 @@
 
 <p align="center">
   A local-first AI coding workbench powered by <a href="https://github.com/earendil-works/pi">Pi</a>.<br>
-  Start with a lean context. Code with one Pi, or compile a task into many running in parallel.
+  <strong>Cut the harness tax.</strong> <a href="#why-pin">~15× less context</a> after <code>Hi</code> (Pi<sup>n</sup> 1.17k vs. Codex 18k).<br>
+  Code with one Pi, or compile a task into many running in parallel.
 </p>
 
 <p align="center">

@@ -4,7 +4,8 @@
 
 <p align="center">
   基于 <a href="https://github.com/earendil-works/pi">Pi</a> 打造的本地桌面端 AI 编程工作台。<br>
-  以精简的上下文起步：用一个 Pi 编码，也可把任务编译成多个 Pi 并行执行。
+  <strong>降低 Harness Tax。</strong> 同样一句 <code>Hi</code>，Pi<sup>n</sup> 的上下文占用约为 <a href="#为什么选择-pin">Codex 的 1/15</a>（1.17k 对 18k）。<br>
+  用一个 Pi 编码，也可把任务编译成多个 Pi 并行执行。
 </p>
 
 <p align="center">
