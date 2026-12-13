@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-13
+
 ### Added
 
 - With `pi-n-fast` enabled, click the lightning button to the left of the OpenAI or Codex model pill to turn Fast on or off without sending your draft. The bolt matches the model name’s font size. It is solid black for Fast or Ultra Fast and outlined when off. Hovering adds no background or tooltip, and the cursor stays a pointer while Fast switches.
