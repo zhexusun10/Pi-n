@@ -1030,6 +1030,21 @@ fn load_run_search_data(
                     });
                 }
             }
+            EventKind::ConversationBranched { execution_id, opening_timestamp, .. } => {
+                first_prompt_ts = opening_timestamp.or(first_prompt_ts);
+                // Imported follow-ups live only in the fork's immutable Pi transcript.
+                // Ordinary worker prompts must never become searchable human input.
+                visit_execution_lines(connection, run_id, execution_id, None, |line| {
+                    if !line.contains("\"user\"") { return; }
+                    let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else { return };
+                    let Some(text) = crate::session_branch::user_text(&entry) else { return };
+                    candidates.push(RawUserCandidate {
+                        sequence, text, node: Some("task".into()), execution_id: Some(execution_id.clone()),
+                        request_id: None, timestamp: entry["message"]["timestamp"].as_u64(),
+                        is_planner: false, is_edit: false,
+                    });
+                });
+            }
             EventKind::Started {
                 execution,
                 fresh_restart,
@@ -1536,16 +1551,23 @@ fn extract_execution_assistant_texts(
     execution_id: &str,
     end_offset: Option<usize>,
 ) -> Vec<String> {
+    let mut extractor = AssistantTextExtractor::default();
+    visit_execution_lines(connection, run_id, execution_id, end_offset, |line| extractor.push_line(line));
+    extractor.finish()
+}
+
+fn visit_execution_lines(
+    connection: &Connection,
+    run_id: &str,
+    execution_id: &str,
+    end_offset: Option<usize>,
+    mut visit: impl FnMut(&str),
+) {
     let Ok(mut statement) = connection.prepare_cached(
         "SELECT offset, text FROM execution_logs WHERE execution_id = ?1 AND run_id = ?2 ORDER BY offset ASC",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(mut rows) = statement.query(params![execution_id, run_id]) else {
-        return Vec::new();
-    };
+    ) else { return };
+    let Ok(mut rows) = statement.query(params![execution_id, run_id]) else { return };
 
-    let mut extractor = AssistantTextExtractor::default();
     let mut pending_line = String::new();
 
     while let Ok(Some(row)) = rows.next() {
@@ -1574,10 +1596,10 @@ fn extract_execution_assistant_texts(
         let mut start = 0;
         for (idx, _) in slice.match_indices('\n') {
             if pending_line.is_empty() {
-                extractor.push_line(&slice[start..idx]);
+                visit(&slice[start..idx]);
             } else {
                 pending_line.push_str(&slice[start..idx]);
-                extractor.push_line(&pending_line);
+                visit(&pending_line);
                 if pending_line.capacity() > MAX_RETAINED_LINE_BUF_BYTES {
                     pending_line = String::new();
                 } else {
@@ -1591,9 +1613,8 @@ fn extract_execution_assistant_texts(
         }
     }
     if !pending_line.is_empty() {
-        extractor.push_line(&pending_line);
+        visit(&pending_line);
     }
-    extractor.finish()
 }
 
 /// Stateful streaming extractor for agent plain-text replies from Pi JSONL

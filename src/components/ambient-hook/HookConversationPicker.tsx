@@ -14,6 +14,16 @@ interface Props {
   onChange: (id: string) => void;
 }
 
+function idHint(id: string, peers: string[]) {
+  if (peers.length === 1) return "";
+  let length = 8;
+  while (length <= 12 && length < id.length && peers.some(other => other !== id && other.startsWith(id.slice(0, length)))) length++;
+  if (length <= 12) return `ID ${id.slice(0, length)}`;
+  const suffix = id.slice(-8);
+  const same = peers.filter(peer => peer.endsWith(suffix));
+  return `ID …${suffix}${same.length > 1 ? ` · ${same.sort().indexOf(id) + 1}` : ""}`;
+}
+
 export function HookConversationPicker({ index, repository, runId, selected, onChange }: Props) {
   const { workspaceRuns, archivedRuns, runLabels, runModes } = useSyncExternalStore(index.subscribe, index.getSnapshot);
   const [query, setQuery] = useState("");
@@ -21,9 +31,19 @@ export function HookConversationPicker({ index, repository, runId, selected, onC
   const results = useRef<HTMLDivElement>(null);
   const conversations = useMemo(() => {
     const archived = new Set(archivedRuns);
+    // Count before searching or truncating so the same short ID remains visible
+    // when a title is narrowed to one match and after the user selects it.
+    const byTitle = new Map<string, string[]>();
     return (workspaceRuns[workspaceKey(repository)] ?? [])
       .filter(id => id !== runId && !id.startsWith("pending-") && !archived.has(id))
-      .map(id => ({ id, title: formatManagedAttachmentDisplayLabel(ambientHookSummary(runLabels[id] || id, true)) }));
+      .map(id => {
+        const title = formatManagedAttachmentDisplayLabel(ambientHookSummary(runLabels[id] || id, true));
+        const key = title.trim().replace(/\s+/g, " ").toLowerCase();
+        const peers = byTitle.get(key) ?? [];
+        peers.push(id);
+        byTitle.set(key, peers);
+        return { id, title, peers };
+      });
   }, [workspaceRuns, archivedRuns, runLabels, repository, runId]);
   const choice = conversations.find(item => item.id === selected);
   useEffect(() => { if (selected && !choice) onChange(""); }, [choice, selected, onChange]);
@@ -42,7 +62,10 @@ export function HookConversationPicker({ index, repository, runId, selected, onC
             results.current?.querySelector("button")?.focus();
           } else if (event.key === "Enter") {
             event.preventDefault();
-            results.current?.querySelector("button")?.click();
+            event.stopPropagation();
+            const first = results.current?.querySelector("button");
+            if (matches.length === 1) first?.click();
+            else first?.focus();
           }
         }} />
     </div>}
@@ -52,14 +75,17 @@ export function HookConversationPicker({ index, repository, runId, selected, onC
         : event.key === "ArrowUp" ? event.target.previousElementSibling ?? searchRef.current : null;
       if (next instanceof HTMLElement) { event.preventDefault(); next.focus(); }
     }}>
-      {matches.map(({ id, title }) => {
+      {matches.map(({ id, title, peers }) => {
         const Icon = runModes[id] === "graph" ? Workflow : MessageSquare;
-        return <button type="button" key={id} title={title} aria-label={choice ? t("更换对话：{0}", title) : title}
+        const hint = idHint(id, peers);
+        const label = hint ? `${title} · ${hint}` : title;
+        return <button type="button" key={id} title={label} aria-label={choice ? t("更换对话：{0}", label) : label}
           onClick={() => {
             onChange(choice ? "" : id);
             requestAnimationFrame(() => (choice ? searchRef.current : results.current?.querySelector("button"))?.focus());
           }}>
-          {choice ? <Check size={15} /> : <Icon size={15} />}<span>{title}</span>{choice && <X size={14} />}
+          {choice ? <Check size={15} /> : <Icon size={15} />}<span>{title}</span>
+          {hint && <code dir="ltr">{hint}</code>}{choice && <X size={14} />}
         </button>;
       })}
       {!matches.length && <p>{t("没有找到其他对话。")}</p>}

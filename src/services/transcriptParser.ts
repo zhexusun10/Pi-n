@@ -8,6 +8,7 @@ import {
   appendOrMergeNoticeItem,
   collectAssistantMessageNotices,
   collectCacheWarmNotice,
+  parseTimestampMs,
   resetNoticeCacheTracking,
   type NoticeTrackerState,
 } from "./transcriptNotices";
@@ -15,6 +16,7 @@ import { toolOutputPreview, truncateToolArgs } from "./toolOutput";
 import { findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { settleInterruptedItems } from "./transcriptSettle";
+import { markAssistantReply } from "./transcriptUpdates";
 
 function imageContent(content: unknown): ImageAttachment[] | undefined {
   if (!Array.isArray(content)) return undefined;
@@ -286,7 +288,10 @@ export function parseTranscriptChunkLines(
     if (toolCallId) pendingTools.delete(toolCallId);
   };
 
-  const pushSessionMessage = (message: any, entryId?: string, explicitOffset?: number, envelopeRawRange?: [number, number], isLeadingFragment = false) => {
+  const pushSessionMessage = (
+    message: any, entryId?: string, explicitOffset?: number, envelopeRawRange?: [number, number],
+    isLeadingFragment = false, entryTimestamp?: unknown,
+  ) => {
     if (!message || typeof message !== "object") return;
     if (message.role === "user") {
       settleTurn();
@@ -297,13 +302,20 @@ export function parseTranscriptChunkLines(
       }
       const steerId = plannerContentSteerId(message.content);
       const rawText = stripPiImageDimensionHints(stripPlannerContext(plannerContentText(message.content))).trim();
-      if (!rawText || (entryId && currentItems.some(item => item.id === `session_user_${entryId}`))) return;
+      if (entryId && currentItems.some(item => item.id === `session_user_${entryId}`)) return;
+      const images = imageContent(message.content);
       const text = matchRequestedUserTurn(rawText, options.userTurnTexts);
-      if (!text) return;
+      if (text === null || (!text && !images)) return;
       const first = !state.seenFirstUser;
       state.seenFirstUser = true;
       if (first && options.skipFirstUser) return;
-      currentItems.push({ id: steerId ? `msg-${steerId}` : `session_user_${entryId || rowId("user")}`, type: "text", role: "user", content: text, userTurnOffset: explicitOffset ?? lineOffset, images: imageContent(message.content), timestamp: Date.now() });
+      currentItems.push({
+        id: steerId ? `msg-${steerId}` : `session_user_${entryId || rowId("user")}`, type: "text", role: "user",
+        content: text, userTurnOffset: explicitOffset ?? lineOffset, images,
+        // Only Pi's own message timestamp identifies a turn for branching.
+        piMessageTimestamp: typeof message.timestamp === "number" ? message.timestamp : undefined,
+        timestamp: parseTimestampMs(message.timestamp) || parseTimestampMs(entryTimestamp),
+      });
       return;
     }
     if (message.role === "toolResult") {
@@ -346,10 +358,16 @@ export function parseTranscriptChunkLines(
         currentItems.push({ id: rowId("text"), type: "text", role: "assistant", content: part.text, timestamp: Date.now() });
       }
     });
-    retireFinalResponseCopy(message.content.filter((part: any) => part?.type === "text")
-      .map((part: any) => part.text || "").join(""));
+    const fullText = message.content.filter((part: any) => part?.type === "text")
+      .map((part: any) => part.text || "").join("");
+    retireFinalResponseCopy(fullText);
+    markAssistantReply(currentItems, state.assistantStartIndex, message, fullText, {
+      executionId: options.executionId, entryId, receivedAt: entryTimestamp,
+    });
     if (message.stopReason === "aborted" || message.stopReason === "error") settleTurn();
     appendNotices(collectAssistantMessageNotices(noticeTracker, message), message.timestamp);
+    // A session entry is already complete; a following RPC reply owns its own timing and checkpoint.
+    state.assistantStartIndex = currentItems.length;
   };
 
   for (const rawLine of lines) {
@@ -430,7 +448,7 @@ export function parseTranscriptChunkLines(
           id: piNRequestId ? `steer_${piNRequestId}` : steerId ? `msg-${steerId}` : messageId ? `user_${messageId}` : rowId("user"),
           type: "text", role: "user", content: display, userTurnOffset: effectiveOffset, steerRequestId: piNRequestId,
           piMessageTimestamp: typeof event.message.timestamp === "number" ? event.message.timestamp : undefined,
-          images: imageContent(content), timestamp: Date.now(),
+          images: imageContent(content), timestamp: parseTimestampMs(event.message.timestamp) || parseTimestampMs(event.timestamp),
         });
         continue;
       }
@@ -443,7 +461,7 @@ export function parseTranscriptChunkLines(
 
       if (event.type === "message") {
         const effectiveOffset = typeof event.piNByteOffset === "number" ? event.piNByteOffset : lineOffset;
-        pushSessionMessage(event.message, event.id, effectiveOffset, parseRawRange(event.piNRawRange), leadingFragment);
+        pushSessionMessage(event.message, event.id, effectiveOffset, parseRawRange(event.piNRawRange), leadingFragment, event.timestamp);
         continue;
       }
 
@@ -684,6 +702,9 @@ export function parseTranscriptChunkLines(
               });
             }
           }
+          markAssistantReply(currentItems, state.assistantStartIndex, message, fullText, {
+            executionId: options.executionId, receivedAt: event.piNReceivedAt ?? event.timestamp,
+          });
           message.content.forEach((part: any, contentIndex: number) => {
             if (part?.type === "toolCall") {
               addToolCall(part.id, part.name || "tool", part.arguments || {}, "running", !!part.argsTruncated, contentIndex, "pending", {

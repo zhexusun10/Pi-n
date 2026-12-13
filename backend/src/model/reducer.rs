@@ -318,6 +318,10 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             .into();
             // Planning identity and conversation history stay with this Run.
         }
+        EventKind::ConversationBranched { lineage, base_title, .. } => {
+            let prefix: String = lineage.iter().map(|p| format!("({})", p.ordinal)).collect();
+            state.title = Some(format!("{prefix} {base_title}"));
+        }
         EventKind::ConversationRenamed { title } => {
             let trimmed = title.trim();
             if !trimmed.is_empty() {

@@ -11,15 +11,93 @@ use std::{
 struct Listener {
     stop: mpsc::Sender<()>,
     sink: Option<Arc<stream::Sink>>,
+    observation: Arc<Observation>,
     thread: thread::JoinHandle<()>,
 }
 
+// Lives exactly as long as this listener group. Counters describe transport
+// only: a well-formed, filtered event is not evidence of business delivery.
+#[derive(Default)]
+struct State {
+    restarts: u64,
+    restarting: bool,
+    invalid_lines: u64,
+    rejected_events: u64,
+    issue: Option<&'static str>,
+}
+
+#[derive(Default)]
+pub(super) struct Observation(Mutex<State>);
+
+impl Observation {
+    fn update(&self, id: &str, change: impl FnOnce(&mut State)) {
+        let Ok(mut state) = self.0.lock() else { return };
+        let before = (state.restarting, state.issue);
+        change(&mut state);
+        let changed = before != (state.restarting, state.issue);
+        drop(state);
+        if changed {
+            sse::notify_hook_activity(id);
+        }
+    }
+
+    pub fn input(&self, id: &str, issue: Option<&'static str>) {
+        self.update(id, |s| {
+            match issue {
+                Some("invalid-line") => s.invalid_lines += 1,
+                Some("rejected" | "id-conflict" | "reserved") => s.rejected_events += 1,
+                _ => {}
+            }
+            // Keep the specific failure if stdout closes immediately afterwards.
+            if issue != Some("stdout-closed") || s.issue.is_none() {
+                s.issue = issue;
+            }
+        });
+    }
+}
+
+pub(super) fn observations(directory: &Path) -> Vec<Value> {
+    let Ok(registry) = registry().lock() else {
+        return Vec::new();
+    };
+    let Some(group) = registry.listeners.get(directory) else {
+        return Vec::new();
+    };
+    group.iter().take(12).enumerate().filter_map(|(index, listener)| {
+        let state = listener.observation.0.lock().ok()?;
+        let mut report = json!({"index":index,"restarts":state.restarts,
+            "state":if state.restarting {"restarting"} else {"running"}});
+        if listener.sink.is_some() {
+            report["invalidLines"] = json!(state.invalid_lines);
+            report["rejectedEvents"] = json!(state.rejected_events);
+        }
+        if let Some(issue) = state.issue {
+            report["issue"] = json!(issue);
+            report["hint"] = json!(match issue {
+                "invalid-line" => "Write one UTF-8 JSON object per line, at most 64 KiB. Flush each line and send diagnostics to stderr.",
+                "reserved" => "External event id and type cannot start with pi:.",
+                "id-conflict" => "Use a new id when the event changes. Reuse an id only for identical retries.",
+                "rejected" => "Check that id and type are nonempty strings and payload is an object.",
+                "restart-failed" => "Check that the listener program is still available to Pi-n.",
+                _ => "Keep stdout open while watching for events.",
+            });
+        } else if state.restarting {
+            report["hint"] = json!("The listener exited. Pi-n will retry. Check that it stays running while waiting for events.");
+        }
+        Some(report)
+    }).collect()
+}
+
 impl Listener {
-    fn stop(self) {
-        if let Some(sink) = self.sink {
+    fn request_stop(&self) {
+        if let Some(sink) = &self.sink {
             sink.stopped.store(true, Ordering::Release);
         }
         let _ = self.stop.send(());
+    }
+
+    fn stop(self) {
+        self.request_stop();
         let _ = self.thread.join();
     }
 }
@@ -59,15 +137,20 @@ fn supervise(
     stop: mpsc::Receiver<()>,
     name: PathBuf,
     sink: Option<Arc<stream::Sink>>,
+    observation: Arc<Observation>,
+    restart_delay: Duration,
 ) {
+    let id = name
+        .file_name()
+        .and_then(|id| id.to_str())
+        .unwrap_or_default();
     loop {
         // A fresh child has a fresh pipe. Read concurrently so neither a full
         // pipe nor a program waiting indefinitely for input blocks supervision.
-        let reader = child
-            .stdout
-            .take()
-            .zip(sink.clone())
-            .map(|(pipe, sink)| thread::spawn(move || sink.read(pipe)));
+        let reader = child.stdout.take().zip(sink.clone()).map(|(pipe, sink)| {
+            let observation = observation.clone();
+            thread::spawn(move || sink.read(pipe, &observation))
+        });
         let stopping = loop {
             if !matches!(
                 stop.recv_timeout(Duration::from_millis(150)),
@@ -93,8 +176,9 @@ fn supervise(
         if stopping {
             return;
         }
-        // Also bound retries for scripts that exit successfully instead of watching.
-        let mut delay = Duration::from_secs(2);
+        observation.update(id, |s| s.restarting = true);
+        // Stop, pause or replacement must interrupt even a long configured wait.
+        let mut delay = restart_delay;
         loop {
             if !matches!(
                 stop.recv_timeout(delay),
@@ -105,11 +189,33 @@ fn supervise(
             match spawn(&mut command) {
                 Ok(next) => {
                     (child, tree) = next;
+                    observation.update(id, |s| {
+                        s.restarting = false;
+                        s.restarts += 1;
+                        s.issue = None;
+                    });
                     break;
                 }
-                Err(error) => eprintln!("Cannot restart Hook listener {}: {error}", name.display()),
+                Err(error) => {
+                    observation.input(id, Some("restart-failed"));
+                    eprintln!("Cannot restart Hook listener {}: {error}", name.display());
+                }
             }
-            delay = (delay * 2).min(Duration::from_secs(30));
+            // A failed spawn must never shorten a deliberately longer delay.
+            delay = (delay * 2).min(Duration::from_secs(30).max(restart_delay));
+        }
+    }
+}
+
+// Interrupt long waits and fast restart loops immediately, without joining
+// our own reader. If publication still owns the registry, the queued watcher
+// refresh will stop the newly published group under the edit guard.
+pub(super) fn request_stop(directory: &Path) {
+    if let Ok(registry) = registry().try_lock() {
+        if let Some(group) = registry.listeners.get(directory) {
+            for listener in group {
+                listener.request_stop();
+            }
         }
     }
 }
@@ -135,6 +241,7 @@ pub(super) fn start_group(
     service: Weak<Service>,
     id: &str,
     active: &ActiveHook,
+    encoded: &str,
     url: &str,
     token: &str,
 ) -> Result<(), String> {
@@ -176,6 +283,7 @@ pub(super) fn start_group(
                 directory: directory.to_owned(),
                 id: id.to_owned(),
                 active: active.clone(),
+                snapshot: encoded.to_owned(),
                 stopped: AtomicBool::new(false),
             })
         });
@@ -185,8 +293,17 @@ pub(super) fn start_group(
         return Ok(());
     }
     let mut group = Vec::new();
+    let restart_delay = Duration::from_millis(active.definition.restart_delay_ms());
     for (command, sink) in commands {
-        match start(directory, &active.repository, url, token, command, sink) {
+        match start(
+            directory,
+            &active.repository,
+            url,
+            token,
+            command,
+            sink,
+            restart_delay,
+        ) {
             Ok(listener) => group.push(listener),
             Err(error) => {
                 for listener in group {
@@ -207,6 +324,7 @@ fn start(
     token: &str,
     mut command: Command,
     sink: Option<Arc<stream::Sink>>,
+    restart_delay: Duration,
 ) -> Result<Listener, String> {
     // A canonical draft directory can carry Windows' verbatim prefix. Keep
     // that identity in the registry, not in the interpreter's module argv.
@@ -239,12 +357,30 @@ fn start(
     let (stop, rx) = mpsc::channel();
     let name = directory.to_owned();
     let output = sink.clone();
+    let observation = Arc::new(Observation::default());
+    let monitor = observation.clone();
     let thread = thread::Builder::new()
         .name("pi-n-hook-listener".into())
-        .spawn(move || supervise(child, tree, command, rx, name, output))
+        .spawn(move || {
+            supervise(
+                child,
+                tree,
+                command,
+                rx,
+                name,
+                output,
+                monitor,
+                restart_delay,
+            )
+        })
         .inspect_err(|_| cleanup.terminate())
         .map_err(|e| e.to_string())?;
-    Ok(Listener { stop, sink, thread })
+    Ok(Listener {
+        stop,
+        sink,
+        observation,
+        thread,
+    })
 }
 
 pub(in crate::server) fn shutdown(root: &Path) {
@@ -270,10 +406,54 @@ pub(in crate::server) fn shutdown(root: &Path) {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn ambient_listener_restart_delay_applies_to_normal_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("test");
+        fs::create_dir(&dir).unwrap();
+        // Longer than the old two-second interval. Check only the lower bound
+        // so scheduling jitter or slow process startup cannot fail the test.
+        let delay = 2_700;
+        let manifest = json!({"on":"job", "prompt":"go", "restartDelayMs":delay,
+            "listen":{"program":"node","args":["-e","process.exit(0)"]}});
+        let active = ActiveHook {
+            repository: root.to_string_lossy().into_owned(),
+            definition: compact::parse(&serde_json::to_vec(&manifest).unwrap(), None).unwrap(),
+        };
+        let started = std::time::Instant::now();
+        {
+            let _edit = edit_guard().unwrap();
+            start_group(root, &dir, Weak::new(), "test", &active, "", "", "").unwrap();
+        }
+        let restarted = loop {
+            if observations(&dir)
+                .first()
+                .is_some_and(|r| r["restarts"] == 1)
+            {
+                break true;
+            }
+            if started.elapsed() > Duration::from_secs(10) {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(25));
+        };
+        let elapsed = started.elapsed();
+        {
+            let _edit = edit_guard().unwrap();
+            stop(&dir).unwrap();
+        }
+        assert!(
+            restarted && elapsed >= Duration::from_millis(delay),
+            "{elapsed:?}"
+        );
+    }
+
+    #[cfg(windows)]
     #[test]
     fn managed_relative_listener_launches_from_a_canonical_windows_hook_directory() {
         let tmp = tempfile::tempdir().unwrap();
@@ -299,7 +479,17 @@ mod tests {
             .unwrap();
             {
                 let _edit = edit_guard().unwrap();
-                start_group(&root, &dir, Weak::new(), "test", &active, "", "").unwrap();
+                start_group(
+                    &root,
+                    &dir,
+                    Weak::new(),
+                    "test",
+                    &active,
+                    &serde_json::to_string(&active).unwrap(),
+                    "",
+                    "",
+                )
+                .unwrap();
             }
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let record: Vec<String> = loop {

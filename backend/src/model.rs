@@ -203,11 +203,12 @@ pub struct Config {
     pub role_models: BTreeMap<String, RoleModelConfig>,
     #[serde(default = "default_max_parallel")]
     pub max_parallel: usize,
-    /// At idle boundaries, dispatch groups above three nodes use private workspaces.
-    /// Shared-source replenishment never changes a live writer's workspace.
-    /// False keeps all dispatches source-native regardless of group size.
+    /// Enable private workspaces for large graph batches, or all batches in strict mode.
     #[serde(default = "default_isolate_parallel_nodes")]
     pub isolate_parallel_nodes: bool,
+    /// Only effective when parallel node isolation is enabled.
+    #[serde(default)]
+    pub strict_workspace_isolation: bool,
     #[serde(default = "default_max_feedback")]
     pub max_feedback: usize,
     /// Opt-in Planner capability; persisted graph routes remain replayable.
@@ -721,6 +722,14 @@ impl NodeState {
     }
 }
 
+/// An inherited reply and the sibling number allocated at its fork.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BranchPoint {
+    pub parent: String,
+    pub ordinal: usize,
+    pub entry_id: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventKind {
@@ -930,6 +939,14 @@ pub enum EventKind {
         // Absent in historical reset-style edits; replay their original semantics.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invalidated: Option<Vec<String>>,
+    },
+    /// The initial completed execution is imported history, not a new agent run.
+    ConversationBranched {
+        execution_id: String,
+        lineage: Vec<BranchPoint>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opening_timestamp: Option<u64>,
+        base_title: String,
     },
     /// User-assigned display title for the sidebar conversation card.
     ConversationRenamed {

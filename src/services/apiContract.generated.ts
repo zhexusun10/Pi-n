@@ -31,6 +31,7 @@ export const COMMAND_POLICIES = {
   "ambient_hook_pause": {"":{"read":false,"bounded":true,"mutatesSnapshot":false}},
   "ambient_hook_runs": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
   "bootstrap": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},
+  "branch_conversation": {"":{"read":false,"bounded":false,"mutatesSnapshot":true}},
   "cancel_result": {"":{"read":false,"bounded":false,"mutatesSnapshot":false}},
   "clear_history": {"":{"read":false,"bounded":false,"mutatesSnapshot":true}},
   "compile_graph": {"":{"read":true,"bounded":true,"mutatesSnapshot":false}},

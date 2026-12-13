@@ -765,7 +765,7 @@ test("first launch displays actionable Git / Xcode Command Line Tools diagnostic
 });
 
 test("macOS Tauri renders a transparent overlay titlebar over full-bleed background, Windows renders a bordered strip, both collapse in fullscreen, and modals stay below the safe area", async () => {
-  const shellGap = 8;
+  const shellGap = 6;
   const trafficLightDiameter = 14;
   const macTitlebarHeight = trafficLightDiameter + 2 * shellGap;
   const mac = await setupContext({

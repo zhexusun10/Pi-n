@@ -32,7 +32,7 @@
 .thinking-card.streaming,
 .tool-call-card.running {
   border-color: rgb(var(--active-card-rgb) / 0.42);
-  box-shadow: 0 0 14px rgb(var(--active-card-rgb) / 0.09), inset 0 1px 0 rgb(var(--active-card-rgb) / 0.11);
+  box-shadow: 0 0 14px rgb(var(--shadow-rgb) / 0.09), inset 0 1px 0 rgb(var(--active-card-rgb) / 0.11);
 }
 
 .tool-call-card.error {

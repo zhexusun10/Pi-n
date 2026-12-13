@@ -132,14 +132,16 @@ export interface ComposerHandoffSnapshot {
   width: number;
   height: number;
   backgroundColor: string;
-  hasModeSelector: boolean;
+  selectorMode: PlanMode | undefined;
+  selectorOpacity: number;
+  modelGap: number | null;
   sendButton: SendButtonHandoffSnapshot | null;
   capturedAt: number;
 }
 
 export interface ActiveComposerRegistration {
   element: HTMLDivElement;
-  hasModeSelector: boolean;
+  selectorMode: PlanMode | undefined;
 }
 
 export const activeComposers = new Map<string, ActiveComposerRegistration>();
@@ -161,20 +163,25 @@ export function measureSendButtonSnapshot(
 
 export function measureComposerSnapshot(
   element: HTMLDivElement,
-  hasModeSelector: boolean
+  selectorMode: PlanMode | undefined
 ): ComposerHandoffSnapshot | null {
   const rect = element.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
+  const send = element.querySelector<HTMLButtonElement>(".prompt-box-send-btn");
+  const controls = element.querySelector(".prompt-box-model-controls");
+  const slot = element.querySelector(".prompt-box-mode-slot");
+  const selector = slot?.querySelector(".prompt-box-mode-selector");
   return {
     left: rect.left,
     bottom: rect.bottom,
     width: rect.width,
     height: rect.height,
     backgroundColor: getComputedStyle(element).backgroundColor,
-    hasModeSelector,
-    sendButton: measureSendButtonSnapshot(
-      element.querySelector<HTMLButtonElement>(".prompt-box-send-btn")
-    ),
+    selectorMode,
+    // A quick reversal can catch the selector entering or its slot fading out.
+    selectorOpacity: slot && selector ? Number(getComputedStyle(slot).opacity) * Number(getComputedStyle(selector).opacity) : 0,
+    modelGap: send && controls ? send.getBoundingClientRect().left - controls.getBoundingClientRect().right : null,
+    sendButton: measureSendButtonSnapshot(send),
     capturedAt: performance.now(),
   };
 }
@@ -206,8 +213,24 @@ export function ComposerActionButton({ visible, ...props }: HTMLMotionProps<"but
 
 // Collapse the slot, not its contents, to keep both labels and the sliding
 // indicator at their natural width throughout the transition.
-export function ModeSelectorSlot({ children, reduceMotion }: { children: React.ReactNode; reduceMotion: boolean | null }) {
+export function ModeSelectorSlot({ children, reduceMotion, handoffOpacity, onHandoffEnd }: {
+  children: React.ReactNode;
+  reduceMotion: boolean | null;
+  handoffOpacity?: number;
+  onHandoffEnd?: () => void;
+}) {
   const present = useIsPresent();
+  if (onHandoffEnd) {
+    return (
+      <motion.div className="prompt-box-mode-slot" inert
+        style={{ width: 0, justifyContent: "flex-end", overflow: "visible" }}
+        initial={{ opacity: handoffOpacity }} animate={{ opacity: 0 }}
+        transition={{ duration: 0.05, ease: "easeOut" }}
+        onAnimationComplete={onHandoffEnd}>
+        {children}
+      </motion.div>
+    );
+  }
   const collapsed = { width: 0, opacity: 0, scale: 0.92 };
   return (
     <motion.div className="prompt-box-mode-slot" inert={!present}
@@ -228,7 +251,7 @@ export const MODE_OPTIONS: Array<{ id: PlanMode; label: string }> = [
 export function PromptModeOption({ item, selected, onSelect, pillLayoutId, reduceMotion }: {
   item: (typeof MODE_OPTIONS)[number];
   selected: boolean;
-  onSelect: NonNullable<PromptBoxProps["onPlanModeChange"]>;
+  onSelect: PromptBoxProps["onPlanModeChange"];
   pillLayoutId: string;
   reduceMotion: boolean | null;
 }) {
@@ -241,7 +264,7 @@ export function PromptModeOption({ item, selected, onSelect, pillLayoutId, reduc
         data-label={item.label}
         onClick={(event) => {
           event.stopPropagation();
-          onSelect(item.id);
+          onSelect?.(item.id);
         }}
       >
         {selected && (

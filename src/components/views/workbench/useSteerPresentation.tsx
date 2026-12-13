@@ -15,7 +15,6 @@ import {
   nodeInstructionText, steerRollbackKey, type InlineUserTurnWindow, type LiveSteerMarker,
 } from "../../../lib/pendingSteers";
 import { EditableUserBubble } from "../ChatBubbles";
-import { steerShortcutHint } from "./workbenchLabels";
 
 export interface MessageActions {
   editingMessage?: ChatMessage | null;
@@ -156,19 +155,17 @@ export function useSteerPresentation({ state, sourceEvents, index, allExecutions
       : status === "accepted" ? t("Agent 已接收，等待处理") : undefined;
     const uncommitted = isUncommittedSteer(steer, windows);
     return <div key={steer.id} className="chat-message-row user planner-follow-up queued-steer-message">
-      <EditableUserBubble text={nodeInstructionText(steer.text)} images={steer.images} files={steer.files}
+      <EditableUserBubble text={nodeInstructionText(steer.text)} timestamp={steer.timestamp} images={steer.images} files={steer.files}
         editing={editingMessage?.id === steer.id} draft={editPrefillText ?? ""} onDraftChange={onEditPrefillTextChange ?? (() => {})}
         onEdit={onEditMessage && !label && !readOnly && (selectedMerger || steer.delivery !== "node_messaged") && !(running && uncommitted)
           ? () => { setEditingTaskNode(""); onEditMessage(steer); } : undefined}
+        queued={!label && status !== "consumed" && Boolean(queued || uncommitted)}
         onQueueAction={queued && onWithdrawMessages ? action => actOnQueuedMessage(queued.node, queued.id, action) : undefined}
         onCancel={() => onCancelEditMessage?.()}
         onSend={(value, images) => onEditMessageSubmit ? onEditMessageSubmit(steer, value, undefined, images) : onSendMessage(value)}
         disabled={locked} versions={steer.versions} currentVersionIndex={steer.currentVersionIndex}
         onSwitchVersion={idx => onSwitchMessageVersion?.(steer, idx)} />
-      {label ? <div className="planner-steer-state">{label}</div> :
-        status !== "consumed" && (queued || uncommitted) && <div className="planner-steer-state">
-          {t("已排队，等待当前步骤结束")} · {steerShortcutHint()}
-        </div>}
+      {label && <div className="planner-steer-state">{label}</div>}
     </div>;
   }
   function restoreUncommittedSteerDrafts(node?: string) {

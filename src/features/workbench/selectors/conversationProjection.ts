@@ -51,7 +51,7 @@ function recordedTurns({ state, index }: ProjectionInput, node: string, kind: Ki
     const edit = event.type === "conversation_edited";
     const versions = edit ? versionsForEdit(state, event, index) : undefined;
     return {
-      id: local?.id ?? `event-${event.sequence}`, parentId: null, role: "user",
+      id: local?.id ?? `event-${event.sequence}`, parentId: null, role: "user", timestamp: local?.timestamp ?? event.timestamp,
       text: event.instruction || "", images: event.images, files: local?.files, node, runId: state.runId,
       executionId: index.executionId(state.nodes, event), steerRequestId: event.request_id,
       pendingExecution: pending && pendingSequences.has(event.sequence),
@@ -119,7 +119,9 @@ export function projectSerialTurns(input: ProjectionInput, node: GraphNode | und
   let [opening, ...rest] = messages;
   if (initialEdit && !opening.versions) {
     const versions = versionsForEdit(state, initialEdit, index);
-    opening = { ...opening, images: opening.images ?? initialEdit.images ?? goal.images,
+    // An edit replaces all attachments. Missing images mean the user removed
+    // them; the original routed images must not reappear on replay or retry.
+    opening = { ...opening, timestamp: initialEdit.timestamp, images: initialEdit.images,
       versions, currentVersionIndex: versionIndexForEdit(state, initialEdit, versions) };
   } else if (!initialEdit && !opening.images?.length && goal.images?.length) {
     opening = { ...opening, images: goal.images };
@@ -133,7 +135,7 @@ export function projectSerialTurns(input: ProjectionInput, node: GraphNode | und
 export function retainedExecutionSteers(index: ExecutionEventIndex, execution: ConversationExecution) {
   // Retained, byte-bounded prefixes can only use their original durable rows.
   return numberSteers((index.steers.get(execution.id) ?? []).map(event => ({
-    id: `event-${event.sequence}`, role: "user", text: event.instruction ?? "", node: execution.node,
+    id: `event-${event.sequence}`, role: "user", text: event.instruction ?? "", node: execution.node, timestamp: event.timestamp,
     executionId: execution.id, images: event.images, delivery: "steered", steerRequestId: event.request_id,
   })));
 }

@@ -133,7 +133,7 @@ function WorkspaceFooterFixture() {
     setStatus("running");
   };
   audit.finish = () => {
-    setExecutions(previous => previous.map(item => ({ ...item, status: "completed", completedAt: 2 })));
+    setExecutions(previous => previous.map(item => item.id === "current" ? { ...item, status: "completed", completedAt: 2 } : item));
     setStatus("completed");
   };
   audit.setExecutions = (next: Execution[]) => setExecutions(next);

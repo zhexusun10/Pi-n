@@ -1,9 +1,11 @@
 import { localizeError, t } from "../../i18n";
 import React, { useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Copy, Pencil, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Clock, Copy, Pencil, X } from "lucide-react";
+import { isMacosPlatform } from "../../services/apiBase";
 import type { QueuedMessageAction } from "../../services/composerDrafts";
 import type { ChatMessageVersion, ImageAttachment, FileAttachment } from "../../types";
 import { MarkdownRenderer } from "../MarkdownRenderer";
+import { MessageTime } from "../MessageTime";
 import { useSmoothStreamText } from "../../hooks/useSmoothStreamText";
 import { parseMessageAttachmentsAndText, AttachmentCard } from "../../utils/attachmentUtils";
 import { ImagePreviewModal, type PreviewImageItem } from "../modals/ImagePreviewModal";
@@ -131,12 +133,14 @@ function computeUserBubblePreviewEnd(text: string): number {
 
 export function EditableUserBubble({
   text,
+  timestamp,
   images,
   files,
   editing,
   draft,
   onDraftChange,
   onEdit,
+  queued,
   onQueueAction,
   onCancel,
   onSend,
@@ -146,12 +150,14 @@ export function EditableUserBubble({
   onSwitchVersion: _onSwitchVersion,
 }: {
   text: string;
+  timestamp?: number;
   images?: ImageAttachment[];
   files?: FileAttachment[];
   editing: boolean;
   draft: string;
   onDraftChange: (value: string) => void;
   onEdit?: () => void;
+  queued?: boolean;
   onQueueAction?: (action: QueuedMessageAction) => Promise<void>;
   onCancel: () => void;
   onSend: (value: string, images?: ImageAttachment[]) => boolean | void | Promise<boolean | void>;
@@ -326,20 +332,8 @@ export function EditableUserBubble({
     editingRef.current = true;
   }, [showEditor, draft]);
 
-  const imagesChanged = useMemo(() => {
-    if (!editing) return false;
-    if (editImages.length !== allImages.length) return true;
-    for (let i = 0; i < editImages.length; i++) {
-      const item = editImages[i];
-      if (item.kind !== "existing" || item.image !== allImages[i]) return true;
-    }
-    return false;
-  }, [editing, editImages, allImages]);
-
-  const targetText = cleanText || text;
-  const effectiveDraftText = draft.trim() || (editing && editImages.length > 0 ? t("请查看附图。") : "");
-  const isChanged = effectiveDraftText !== targetText.trim() || imagesChanged;
-  const hasContent = Boolean(effectiveDraftText);
+  // Confirming the original message retries from the same conversation turn.
+  const hasContent = draft.trim().length > 0 || editImages.length > 0;
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     if (disabled || submittingRef.current) return;
@@ -453,7 +447,7 @@ export function EditableUserBubble({
     const trimmed = draft.trim();
     const currentEditImages = editImagesRef.current;
     const value = trimmed || (currentEditImages.length > 0 ? t("请查看附图。") : "");
-    if (!value || !isChanged || disabled || submittingRef.current) return;
+    if (!value || disabled || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setPasteError("");
@@ -519,6 +513,7 @@ export function EditableUserBubble({
     onDraftChange(cleanText);
     onEdit?.();
   };
+  const queueModifier = onQueueAction && (isMacosPlatform() ? "Option" : "Alt");
   const actOnQueue = async (action: QueuedMessageAction) => {
     if (!onQueueAction || disabled || submittingRef.current) return;
     submittingRef.current = true;
@@ -537,63 +532,6 @@ export function EditableUserBubble({
   return (
     <div className={`chat-user-message-card-wrapper${showEditor ? " inline-editing" : ""}`}>
       <div className="chat-bubble-body">
-        {previewingEdit ? null : showEditor ? (
-          <div className="chat-bubble-actions">
-            <button
-              type="button"
-              className="chat-bubble-action-btn"
-              onClick={onCancel}
-              disabled={submitting}
-              aria-label={t("取消修改")}
-            >
-              <X size={14} />
-            </button>
-            {/* Always visible while editing: a button that appears only after
-              the first keystroke reads as missing, and a hidden confirm next
-              to the occlusion-prone bubble edge left users stuck. */}
-            <button
-              type="button"
-              className="chat-bubble-action-btn send"
-              onClick={submit}
-              disabled={disabled || submitting || !isChanged || !hasContent}
-              aria-label={t("回退并重试")}
-            >
-              <ArrowUp size={14} />
-            </button>
-          </div>
-        ) : (
-          <div className="chat-bubble-left-tools">
-            <button
-              type="button"
-              className={`chat-message-copy-btn${copied ? " copied" : ""}`}
-              onClick={handleCopy}
-              onTransitionEnd={onCopyFadeEnd}
-              aria-label={showCopied ? t("已复制") : t("复制消息")}
-            >
-              {showCopied ? <Check size={14} /> : <Copy size={14} />}
-            </button>
-            {onEdit ? (
-              <button
-                type="button"
-                className="chat-message-edit-btn"
-                onClick={beginEdit}
-                disabled={disabled}
-                aria-label={t("修改消息并回退重试")}
-              >
-                <Pencil size={14} />
-              </button>
-            ) : null}
-            {onQueueAction && (["send", "withdraw"] as const).map(action => {
-              const label = action === "send" ? t("打断并发送此消息") : t("撤回此消息到输入框");
-              const Icon = action === "send" ? ArrowUp : ArrowDown;
-              return <button key={action} type="button" className="chat-message-queue-btn"
-                aria-label={label} title={label} disabled={disabled || submitting}
-                onClick={event => { event.stopPropagation(); void actOnQueue(action); }}>
-                <Icon size={14} />
-              </button>;
-            })}
-          </div>
-        )}
         <div className="chat-user-bubble-stack">
           {/* 附件卡片（完全复用与输入框一致的预览卡片） */}
           {attachments.length > 0 && (
@@ -763,6 +701,59 @@ export function EditableUserBubble({
             </div>
           ) : null}
         </div>
+      </div>
+      <div className="chat-bubble-tools">
+        {previewingEdit ? null : showEditor ? (
+          <>
+            <button type="button" className="chat-bubble-action-btn" onClick={onCancel}
+              disabled={submitting} aria-label={t("取消修改")}>
+              <X size={14} />
+            </button>
+            <button type="button" className="chat-bubble-action-btn send" onClick={submit}
+              disabled={disabled || submitting || !hasContent} aria-label={t("回退并重试")}>
+              <Check size={14} />
+            </button>
+          </>
+        ) : (
+          <>
+            <MessageTime timestamp={timestamp} />
+            <button
+              type="button"
+              className={`chat-message-copy-btn${copied ? " copied" : ""}`}
+              onClick={handleCopy}
+              onTransitionEnd={onCopyFadeEnd}
+              aria-label={showCopied ? t("已复制") : t("复制消息")}
+            >
+              {showCopied ? <Check size={14} /> : <Copy size={14} />}
+            </button>
+            {onEdit && !disabled && (
+              <button
+                type="button"
+                className="chat-message-edit-btn"
+                onClick={beginEdit}
+                aria-label={t("修改消息并回退重试")}
+              >
+                <Pencil size={14} />
+              </button>
+            )}
+            {onQueueAction && (["send", "withdraw"] as const).map(action => {
+              const label = action === "send" ? t("打断并发送此消息") : t("撤回此消息到输入框");
+              const hint = action === "send" ? t("打断工具并发送（{0} + S）", queueModifier) : t("撤回排队消息（{0} + Q）", queueModifier);
+              const Icon = action === "send" ? ArrowUp : ArrowDown;
+              return <button key={action} type="button" className="chat-message-queue-btn"
+                aria-label={label} title={hint} disabled={disabled || submitting}
+                onClick={event => { event.stopPropagation(); void actOnQueue(action); }}>
+                <Icon size={14} />
+              </button>;
+            })}
+            {queued && (
+              <span className="chat-message-queue-status" role="status" title={t("等待当前步骤结束")}>
+                <Clock size={12} aria-hidden="true" />
+                {t("已排队")}
+              </span>
+            )}
+          </>
+        )}
       </div>
       {(editing ? pasteError : onQueueAction && queueError) && (
         <div className="chat-bubble-edit-error" role="alert">{editing ? pasteError : queueError}</div>

@@ -1073,6 +1073,7 @@ fn stopping_a_concurrent_planner_does_not_stop_the_other_run() {
     let config = |script: &std::path::Path| Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         environment: None,
         repository: repository.to_string_lossy().into(),
         engine: "pi".into(),

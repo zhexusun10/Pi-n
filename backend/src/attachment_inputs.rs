@@ -242,44 +242,46 @@ fn is_managed_attachment_path(path: &str) -> bool {
 pub(crate) fn strip_leading_managed_mentions(mut text: &str) -> &str {
     loop {
         let trimmed = text.trim_start_matches([' ', '\t']);
-        let Some(after_at) = trimmed.strip_prefix('@') else {
-            return text;
-        };
-        let (candidate, rest) = if after_at.starts_with('"') {
-            let bytes = after_at.as_bytes();
-            let mut idx = 1;
-            let mut escaped = false;
-            let mut closed = None;
-            while idx < bytes.len() {
-                match bytes[idx] {
-                    b'\\' if !escaped => escaped = true,
-                    b'"' if !escaped => {
-                        closed = Some(idx);
-                        break;
-                    }
-                    b'\r' | b'\n' => break,
-                    _ => escaped = false,
-                }
-                idx += 1;
-            }
-            let Some(end) = closed else {
-                return text;
-            };
-            let Ok(decoded) = serde_json::from_str::<String>(&after_at[..=end]) else {
-                return text;
-            };
-            (decoded, &after_at[end + 1..])
-        } else {
-            let end = after_at
-                .find(char::is_whitespace)
-                .unwrap_or(after_at.len());
-            (after_at[..end].to_string(), &after_at[end..])
-        };
-        if !is_managed_attachment_path(&candidate) {
-            return text;
-        }
+        let Some((_, rest)) = managed_mention(trimmed) else { return text };
         text = rest.trim_start_matches([' ', '\t']);
     }
+}
+
+fn managed_mention(text: &str) -> Option<(String, &str)> {
+    let after_at = text.strip_prefix('@')?;
+    let (candidate, rest) = if after_at.starts_with('"') {
+        let mut values = serde_json::Deserializer::from_str(after_at).into_iter::<String>();
+        (values.next()?.ok()?, &after_at[values.byte_offset()..])
+    } else {
+        let end = after_at.find(char::is_whitespace).unwrap_or(after_at.len());
+        (after_at[..end].to_string(), &after_at[end..])
+    };
+    is_managed_attachment_path(&candidate).then_some((candidate, rest))
+}
+
+/// A fork must not mount the parent's entire attachment directory (it can
+/// contain later turns). Rebind only scoped mentions in retained user input.
+pub(crate) fn fork_mentions(root: &Path, source: &str, target: &str, text: &mut String) -> Result<(), String> {
+    if !text.contains(BUCKET) { return Ok(()); }
+    let mut copied = String::new();
+    let mut cursor = 0;
+    for (start, _) in text.match_indices('@') {
+        if start < cursor || (start > 0 && !text[..start].ends_with(char::is_whitespace)) { continue; }
+        let Some((path, rest)) = managed_mention(&text[start..]) else { continue };
+        let Ok(input) = verify_managed_path(root, &path, "Invalid attachment path") else { continue };
+        if input.scope_run.as_deref() != Some(source) { continue; }
+        let Some(file) = real_child_path(root, &input.expected, true)? else { continue };
+        let id = input.directory.file_name().and_then(|s| s.to_str()).ok_or("Invalid attachment ID")?;
+        let destination = store(root, Some(target), id, &input.name, &fs::read(file).map_err(|e| e.to_string())?)?;
+        copied.push_str(&text[cursor..start]);
+        copied.push_str(&format_mention(&destination));
+        cursor = text.len() - rest.len();
+    }
+    if cursor != 0 {
+        copied.push_str(&text[cursor..]);
+        *text = copied;
+    }
+    Ok(())
 }
 
 /// Persist an attachment immutably under `<root>/attachment-inputs/`.

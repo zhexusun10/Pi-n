@@ -243,6 +243,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
             planner_write_tools: true,
             feedback_enabled: false,
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
         };
         let runtime_root = temp.path().join("runtime");
         let mut events = Vec::new();
@@ -356,6 +357,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
         planner_write_tools: true,
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
     };
     let root = temp.path().join("runtime");
     let session_dir = root.join("mergers").join("publication-merger");

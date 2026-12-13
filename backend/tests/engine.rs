@@ -30,6 +30,7 @@ fn execute_script_in_mode(script: &str, mode: Option<&str>) -> (Result<String, S
         post_task_review: false,
         planner_write_tools: true,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         thinking_level: "medium".into(),
         role_models: Default::default(),
     };
@@ -132,6 +133,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
         thinking_level: "medium".into(),
         role_models: Default::default(),
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         post_task_review: false,
         feedback_enabled: false,
         planner_write_tools: true,
@@ -184,6 +186,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
         pi_command: "/bin/sh".into(),
         pi_args: vec![script_path.to_string_lossy().into()],
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         model: "test-model".into(),
         post_task_review: false,
         planner_write_tools: true,
@@ -248,6 +251,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
         feedback_enabled: true,
         planner_write_tools: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         ..config.clone()
     };
     let mut read_only_planner_out = String::new();
@@ -315,6 +319,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
         pi_command: "/bin/sh".into(),
         pi_args: vec![script.to_string_lossy().into()],
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         model: "test-model".into(),
         post_task_review: false,
         planner_write_tools: true,
@@ -394,6 +399,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
         pi_args: vec![script.to_string_lossy().into()],
         model: "test-model".into(),
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         thinking_level: "medium".into(),
         max_parallel: 2,
         max_feedback: 3,
@@ -463,6 +469,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
         pi_command: "/bin/sh".into(),
         pi_args: vec![script_path.to_string_lossy().into()],
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         model: "internal-pi-n-model".into(),
         role_models: Default::default(),
         thinking_level: "medium".into(),

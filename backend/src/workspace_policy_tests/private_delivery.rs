@@ -33,7 +33,11 @@ fn planner_keeps_published_parent_visible_after_private_handoff_and_removal() {
         prepare_private(&mut runtime, &mut job);
         finish_private(&mut runtime, &job, &format!("{}.txt", job.execution.node), "done");
     }
-    assert!(runtime.jobs().unwrap().is_empty());
+    // A live Planner turn limits admission to existing members, so this
+    // test can exercise a handoff whose parent is already published.
+    let mut jobs = Vec::new();
+    runtime.collect_jobs(DispatchMode::CurrentPrivateBatch, &[], &mut jobs).unwrap();
+    assert!(jobs.is_empty());
     deliver_batch(&mut runtime);
     let first_head = runtime.state.nodes["a"].head.clone();
     let mut next = runtime.jobs().unwrap();
@@ -262,6 +266,8 @@ fn private_topology_batch_refills_slots_and_delivers_all_peers_together_across_r
         )
         .unwrap();
         let mut next = runtime.jobs().unwrap();
+        // After reopening there is also a spare slot for a's child.
+        let child = restart.then(|| next.pop().unwrap());
         assert_eq!(
             next.iter()
                 .map(|j| j.execution.node.as_str())
@@ -269,7 +275,7 @@ fn private_topology_batch_refills_slots_and_delivers_all_peers_together_across_r
             ["overflow1", "overflow2"]
         );
         assert!(runtime.state.publication.is_none());
-        assert_eq!(runtime.state.nodes["child"].status, "waiting");
+        assert_eq!(runtime.state.nodes["child"].status, if restart { "running" } else { "waiting" });
         for job in &mut next {
             assert!(!job.source_direct && !job.materialize_source);
             assert_eq!(job.expected_source_head, baseline);
@@ -295,8 +301,15 @@ fn private_topology_batch_refills_slots_and_delivers_all_peers_together_across_r
             finish_private(&mut runtime, &first[2], "c.txt", "done");
             finish_private(&mut runtime, &first[3], "d.txt", "done");
         }
+        let mut child = child.unwrap_or_else(|| runtime.jobs().unwrap().remove(0));
+        assert_eq!(child.execution.node, "child");
+        assert!(child.inherit_workspace);
+        assert_eq!(child.execution.worktree, first[0].execution.worktree);
+        prepare_private(&mut runtime, &mut child);
+        assert!(!Path::new(&child.execution.worktree).join("external.txt").exists());
+        finish_private(&mut runtime, &child, "child.txt", "done");
         assert!(runtime.jobs().unwrap().is_empty());
-        assert_eq!(runtime.state.publication.as_ref().unwrap().heads.len(), 6);
+        assert_eq!(runtime.state.publication.as_ref().unwrap().heads.len(), 7);
         for name in &members {
             assert!(!source.join(format!("{name}.txt")).exists());
         }
@@ -314,12 +327,8 @@ fn private_topology_batch_refills_slots_and_delivers_all_peers_together_across_r
                 .count(),
             1
         );
-        let child = runtime.jobs().unwrap().remove(0);
-        assert_eq!(child.execution.node, "child");
-        assert!(
-            child.source_direct,
-            "shared/private selection for a new small group remains unchanged"
-        );
+        assert!(runtime.jobs().unwrap().is_empty());
+        assert!(source.join("child.txt").is_file());
     }
 }
 
@@ -757,13 +766,17 @@ fn private_pipeline_forks_ready_children_and_joins_before_unrelated_writer_drain
             "done",
         );
     }
+    let mut child = runtime.jobs().unwrap().remove(0);
+    assert_eq!(child.execution.node, "later");
+    assert!(child.inherit_workspace);
+    prepare_private(&mut runtime, &mut child);
+    assert!(!Path::new(&child.execution.worktree).join("join.txt").exists());
+    finish_private(&mut runtime, &child, "later.txt", "done");
     assert!(runtime.jobs().unwrap().is_empty());
     assert_eq!(runtime.state.phase, "publishing");
     deliver_batch(&mut runtime);
-    let child = runtime.jobs().unwrap().remove(0);
-    assert_eq!(child.execution.node, "later");
-    assert!(child.source_direct);
-    for file in ["fast.txt", "left.txt", "right.txt", "join.txt", "slow.txt", "external.txt"] {
+    assert!(runtime.jobs().unwrap().is_empty());
+    for file in ["fast.txt", "left.txt", "right.txt", "join.txt", "slow.txt", "later.txt", "external.txt"] {
         assert!(source.join(file).is_file(), "missing {file} after delivery");
     }
 }

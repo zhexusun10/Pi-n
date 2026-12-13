@@ -8,7 +8,7 @@ import { validateSnapshot } from "./snapshotDelta";
 import { createRunQueries } from "./runQueries";
 import { createRunControl } from "./runControls";
 import { RequestTimeoutError, withRequestTimeout } from "./requestTimeout";
-import type { Bootstrap, Config, GitBranchStatus, FileChangeSummary, Graph, HostPreflight, ManualNodeRequest, OpenWorkspaceFileRequest, Plan, PlanningSummary, WorkspaceDirectory, SkillItem, Snapshot } from "../types";
+import type { Bootstrap, Config, GitBranchStatus, FileChangeSummary, Graph, HostPreflight, ManualNodeRequest, OpenWorkspaceFileRequest, Plan, PlanningSummary, ReplyCheckpoint, WorkspaceDirectory, SkillItem, Snapshot } from "../types";
 
 const filesCache = new Map<string, string[]>();
 const skillsCache = new Map<string, SkillItem[]>();
@@ -177,6 +177,8 @@ export const runtimeService = {
       send ? t("Pi 指令请求超时，请确认执行结果后再重试。") : t("撤回请求超时，请重试以恢复已撤回的消息。"));
   },
   composerModels: (fields: Record<string, unknown>) => request<Snapshot>("composer_models", fields),
+  branchConversation: (runId: string, checkpoint?: ReplyCheckpoint) =>
+    request<Snapshot>("branch_conversation", { runId, checkpoint }),
   composerRename: (fields: { runId: string; title: string }) => request<Snapshot>("composer_rename", fields),
   extensionCommand: <T = unknown>(fields: Record<string, unknown>) => withRequestTimeout(
     signal => request<T>("extension_command", fields, signal, null), fields.operation === 'catalog' ? 35_000 : metadataTimeoutMs,

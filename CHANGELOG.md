@@ -7,10 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- An Ambient Hook can finish permanently after a final notification or end quietly. Completed Hooks retain their history across restarts. Set `restartDelayMs` to control how long listeners wait to restart after an ordinary exit.
+- Branch a conversation from the sidebar or a completed agent reply. Each numbered branch opens as an independent Direct conversation with the inherited history and a divider at the fork. Hover the lower-left third of a reply to see its completion time, copy its text or branch from that point.
+- Move one or more sidebar conversations into named sections below Pinned. Click a group heading to collapse or expand it. The **New section** dialog uses the same animation as Settings. The names Pinned, Today, Yesterday and Earlier are reserved in both English and Chinese.
+- Empty sections stay available until you delete them from the heading’s context menu or **…** menu. Deleting a section keeps its conversations.
+- Agent replies now show inline previews below local image links and image paths in parentheses, such as `截图（.tmp/preview.png）`.
+- New Ambient Hook drafts include `reference/history.md`, which points authors to local Pi^n history and marks it read-only.
+- **Strict workspace isolation** under **Settings → Compile mode settings → Isolate parallel node workspaces** keeps even single-node work in new Compile conversations outside the source directory. It defaults to off.
+
 ### Changed
 
+- Streaming replies now send the first nonblank thinking and answer fragments without waiting for the 50 ms batching window. Live transcript notifications also go out immediately after an idle period, while bursts still batch.
+- Unified default borders at `#E7E7E7` across accent themes.
+- Switched interface shadows to neutral gray across accent themes and reduced the sidebar and workbench shadow blur from 4px to 3px.
+- Refreshed the English and Chinese README screenshots to show the updated sidebar, workbench, and **Settings → UI** controls. The Pi^n context screenshots show the same recorded GPT-6 Luna `Hi` session (1.17k tokens) in the updated UI.
+- Pinned sidebar dots are slightly smaller and have a subtle matching glow when idle.
+- Ambient Hook checks now pinpoint configuration errors and suggest fixes. They show each trigger’s source, wildcard use and filter count without revealing filter keys or values. Active checks also explain how listeners deliver events and what happens when a handler returns no output.
+- Ambient Hook drafts now ask the writer to distinguish when to act, notify and stop, and to pass on the user's goal and key constraints. The [21-case benchmark](benchmark/ambient-hook/PROTOCOL.md) uses this guide as its baseline.
+- The Hook picker distinguishes conversations with the same title. Hook cards show listener restarts, malformed event output and safe failure summaries. You can check edits to a paused Hook without resuming it.
+- The session details bar now slides up as `Working…` fades out after a follow-up, and stays steady when the conversation is pinned to the bottom.
+- The conversation footer’s expand and collapse controls now reveal cards more gradually, especially for large groups.
+- Conversation messages, the composer, and sidebar workspace and conversation cards now use 14px text. Code and tables use 13px text. Including the gap, sidebar rows now take up 41px for conversations and 54px for workspaces.
+- Markdown table headers now match the conversation background (`#FCFCFC`).
+- Reduced the gap between a finished reply and the session details bar from 16px to 12px, keeping 16px above the composer.
+- Reduced the gap between the sidebar and workbench and their outer margins from 8px to 6px, including the space above and below the macOS traffic lights.
+- In the message editor, click ✓ or press Enter to rewind and retry from that turn even if the text and images are unchanged.
+- Hovering over a user message or focusing it with the keyboard reveals its send time and actions below the bubble without changing the bubble’s colors or border. The editor’s × and ✓ use the same row, with less space before the reply.
+- Queued messages keep the send and recall arrows visible next to a compact clock and **Queued** label. Hover over an arrow to see its shortcut.
+- Opening the Ambient Hook dialog in a conversation now defaults to continuing that conversation when triggered. A separate Direct writes the Hook and can consult the original context, even if you choose another destination. Home and slash command defaults are unchanged.
+- Ambient Hook authors still save scripts and `hook.json` directly, then run a single `--check-hook` command to verify the latest configuration and resolved conversation instead of polling a status file.
+- Deleting the current conversation now returns to Home instead of automatically opening another conversation.
+- The default Compile Planner prompt clarifies that nodes do not inherit the Planner conversation. It also asks the Planner to describe how the parts should work together and which behavior takes precedence if they conflict.
+- When Compile has more ready nodes than free workers, it preserves priority for reserved work and retries, then favors longer remaining dependency chains. Ties keep the existing order.
+- A failed or individually paused private node now lets independent branches continue. Its dependent nodes and the batch's write-back still wait for recovery.
+- Adaptive isolation limits concurrent source writers to three. When four or more ready nodes can run together, they wait for active source writers to finish before starting in private workspaces.
+- In both default and strict mode, a node with one private upstream node can take over its workspace if it is the only consumer. The handoff skips intermediate write-back even when all other nodes have finished.
+- Returning to a conversation or draft shows its last confirmed Fast lightning icon immediately, without replaying the fade. The button becomes clickable once its status is verified.
 - The Fast lightning icon is now 12px in standard and compact layouts. Its alignment, click target, and spacing are unchanged.
+- Completion notifications remain on by default, now without sound unless enabled. Saved preferences are unchanged. The **Appearance** sidebar item in Settings is now **UI**.
+- The custom accent in **Settings → UI** now starts with the thinking card’s coral (`#F09082`) instead of green. Saved colors are unchanged.
 - Both READMEs now lead with the one-turn `Hi` comparison and link to the context screenshots for Pi^n (1.17k tokens) and Codex (18k tokens).
+
+### Fixed
+
+- Correcting a conversation’s workspace no longer carries its previous section into the new workspace. The right arrow key now enters a submenu even when hover has already opened it.
+- Moving a conversation to a sidebar section with Enter no longer leaves a focus outline on the card. The section’s **…** icon aligns with **New conversation** even when the list scrolls.
+- Ambient Hooks reject mismatched draft bindings and new deliveries using superseded configurations. Rapid pause and resume now revalidates the saved rule. Failure receipts no longer echo private handler output.
+
+- The Ambient Hook dialog now has equal spacing above and below **When triggered**. Its icons use neutral gray and stay in place as the menu fades in.
+- Collapsed activity bars now show the icon for the activity with the highest count instead of always using the first label’s icon. On hover, only the text changes color; the icon and arrow keep their original colors.
+- Expanding or collapsing cards at the end of a conversation no longer shifts the last card by 4px.
+- Returning to Home now slides the model name left to make room for the Direct/Compile switch before it fades in. Opening a conversation slides the model name back toward Send as the switch fades out. The Fast lightning icon moves with the model name at full opacity to reduce ghosting.
+- Saving a Compile draft in the Graph IR editor or retrying a failed first Planner turn keeps the conversation’s workspace isolation settings, even if the global defaults changed.
+- Reopening a Direct conversation no longer restores images removed or replaced in an edit to the first message.
+- Opening-message retries and live Planner messages now show their recorded send times. Repeated saved Planner messages retain their individual edit targets.
+- Local image links in inline HTML code no longer trigger previews, and linked Markdown images no longer get a duplicate preview in the same paragraph.
+- If a conversation is deleted while switching to another one and the switch fails, Home restores the default model and keeps the navigation error visible.
 
 ## [2.4.2] - 2026-12-13
 

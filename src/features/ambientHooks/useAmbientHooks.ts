@@ -34,11 +34,10 @@ export function useAmbientHookRuns(repository: string, index: ConversationIndex,
 
 export function useAmbientHookAuthor(state: Snapshot, setError: RunOperations["setError"], routeType: PlanRouteType,
   startPlanGoal: ReturnType<typeof usePlannerLifecycle>["startPlanGoal"], send: (prompt: string) => boolean | Promise<boolean>) {
-  return useStableCallback((prompt: string, sourceRunId: string | undefined, { continueCurrent, preserveLandingDraft }: HookAuthorOptions) => {
+  return useStableCallback((prompt: string, sourceRunId: string | undefined, { separateWriter, preserveLandingDraft }: HookAuthorOptions) => {
     if (sourceRunId && sourceRunId !== state.runId) return false;
-    if (continueCurrent && !sourceRunId) return false;
-    // A Direct explicitly selected for delivery must not receive the authoring request.
-    if (sourceRunId && !continueCurrent && (state.planType ?? routeType) === "serial") {
+    // Only slash commands and edits reuse the current Direct. The dialog never does.
+    if (sourceRunId && !separateWriter && (state.planType ?? routeType) === "serial") {
       if (!state.graph.nodes.length || sourceRunId.startsWith("pending-")) {
         setError(t("Direct 会话正在启动，请稍后再提交 Hook。"));
         return false;
@@ -49,8 +48,7 @@ export function useAmbientHookAuthor(state: Snapshot, setError: RunOperations["s
       });
     }
     if (!sourceRunId) return startPlanGoal(prompt, { preserveLandingDraft, onRunStarted: notifyHookRunChanges }, "serial", undefined, true).accepted;
-    // Keep the source bound to the draft. Only acknowledge its slash command
-    // once the separate author has a durable Run ID.
+    // Keep the original binding until the separate writer has a durable Run ID.
     return new Promise<boolean>(resolve => {
       const { completion } = startPlanGoal(prompt, {
         preserveLandingDraft: true, onRunStarted: () => { notifyHookRunChanges(); resolve(true); },

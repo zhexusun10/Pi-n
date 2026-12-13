@@ -250,18 +250,19 @@ export function summarizeActivityGroup(
     }
   }
 
-  const segments: Array<{ icon: ActivitySummaryIcon; label: string }> = [];
+  const segments: Array<{ icon: ActivitySummaryIcon; count: number; label: string }> = [];
 
   if (listCount > 0) {
-    segments.push({ icon: "folder", label: tr("已列出文件") });
+    segments.push({ icon: "folder", count: listCount, label: tr("已列出文件") });
   }
   if (searchCount > 0) {
-    segments.push({ icon: "search", label: tr("已搜索代码") });
+    segments.push({ icon: "search", count: searchCount, label: tr("已搜索代码") });
   }
   if (readCount > 0) {
     const count = Math.max(1, readPaths.size + readWithoutPathCount);
     segments.push({
       icon: "read",
+      count,
       label: count === 1 ? tr("已浏览 1 个文件") : tr("已浏览 {0} 个文件", count),
     });
   }
@@ -269,6 +270,7 @@ export function summarizeActivityGroup(
   if (createdCount > 0) {
     segments.push({
       icon: "write",
+      count: createdCount,
       label: createdCount === 1 ? tr("已新建 1 个文件") : tr("已新建 {0} 个文件", createdCount),
     });
   }
@@ -277,18 +279,20 @@ export function summarizeActivityGroup(
     const label = writeRunning
       ? (count === 1 ? tr("正在写入 1 个文件") : tr("正在写入 {0} 个文件", count))
       : (count === 1 ? tr("已写入 1 个文件") : tr("已写入 {0} 个文件", count));
-    segments.push({ icon: "write", label });
+    segments.push({ icon: "write", count, label });
   }
   if (editCount > 0) {
     const count = Math.max(1, editPaths.size + editWithoutPathCount);
     segments.push({
       icon: "edit",
+      count,
       label: count === 1 ? tr("已修改 1 个文件") : tr("已修改 {0} 个文件", count),
     });
   }
   if (bashCount > 0) {
     segments.push({
       icon: "terminal",
+      count: bashCount,
       label: bashCount === 1
         ? (bashRunning ? tr("正在运行 1 条命令") : tr("已运行 1 条命令"))
         : tr("已运行 {0} 条命令", bashCount),
@@ -297,24 +301,27 @@ export function summarizeActivityGroup(
   if (webCount > 0) {
     segments.push({
       icon: "web",
+      count: webCount,
       label: webCount === 1 ? tr("已搜索网络") : tr("已搜索 {0} 次网络", webCount),
     });
   }
   if (readGraphCount > 0) {
-    segments.push({ icon: "graph", label: tr("已读取任务图") });
+    segments.push({ icon: "graph", count: readGraphCount, label: tr("已读取任务图") });
   }
   if (editGraphCount > 0) {
-    segments.push({ icon: "graph", label: tr("已更新任务图") });
+    segments.push({ icon: "graph", count: editGraphCount, label: tr("已更新任务图") });
   }
   if (otherToolCount > 0) {
     segments.push({
       icon: "tool",
+      count: otherToolCount,
       label: otherToolCount === 1 ? tr("调用了 1 个工具") : tr("调用了 {0} 个工具", otherToolCount),
     });
   }
   if (compactionCount > 0) {
     segments.push({
       icon: "compaction",
+      count: compactionCount,
       label: compactionCount === 1 ? tr("已压缩上下文") : tr("已压缩 {0} 次上下文", compactionCount),
     });
   }
@@ -328,11 +335,13 @@ export function summarizeActivityGroup(
       // when the single-line bar runs out of space.
       segments.push({
         icon: "error",
+        count: errorCount,
         label: errorCount === 1 ? tr("错误：{0}", leadingErrorPreview) : tr("发生 {0} 个错误：{1}", errorCount, leadingErrorPreview),
       });
     } else {
       segments.push({
         icon: "error",
+        count: errorCount,
         label: errorCount === 1 ? tr("发生 1 个错误") : tr("发生 {0} 个错误", errorCount),
       });
     }
@@ -348,8 +357,12 @@ export function summarizeActivityGroup(
     };
   }
 
+  // Keep label order as the tie-breaker. Only a leading error preview overrides activity.
+  const primary = segments.reduce((best, segment) =>
+    segment.icon !== "error" && segment.count > best.count ? segment : best,
+  );
   return {
-    icon: leadingErrorPreview ? "error" : segments[0].icon,
+    icon: leadingErrorPreview ? "error" : primary.icon,
     text: segments.map(segment => segment.label).join(" · "),
     isRunning,
     hasError,

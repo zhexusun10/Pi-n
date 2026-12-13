@@ -3,7 +3,7 @@ import { ambientHookSummary } from "../../services/ambientHookMessage";
 import { t } from "../../i18n";
 import React, { useState } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
-import { Plus, Settings2, Trash2, Copy, PanelLeftClose, PanelLeftOpen, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
+import { Plus, Settings2, Trash2, Copy, Split, PanelLeftClose, PanelLeftOpen, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
 import { DEFAULT_PIN_DOT_COLOR, isPinDotColor, PIN_DOT_COLORS, type PinDotColor, type ProjectItem } from "../../types";
 import { readStorageString, STORAGE_KEYS, writeStorageString } from "../../services/appStorage";
 import type { RunIndicator } from "../../services/runIndicators";
@@ -13,6 +13,8 @@ import { normalizeWorkspacePath, workspaceKey } from "../../services/workspaceCo
 import { copyTextToClipboard } from "../../services/externalLink";
 import { workspacePathDisplay } from "./workspacePathDisplay";
 import { RunSelectionBar } from "./RunSelectionBar";
+import { RunGroupHeading } from "./RunGroupHeading";
+import { NewSectionDialog, RunSectionAction } from "./RunSectionAction";
 import { ListChecks } from "lucide-react";
 import { RunHoverPreview } from "./RunHoverPreview";
 import { ContextMenu, ContextMenuSubmenu, contextMenuAnchor, type ContextMenuAnchor } from "../ui/context-menu";
@@ -371,13 +373,14 @@ const RunItem: React.FC<{
   onContextMenu: (event: React.MouseEvent<HTMLButtonElement> | React.KeyboardEvent<HTMLButtonElement>) => void;
   selected: boolean;
   checked?: boolean;
+  canOpenMenu: boolean;
   disabled: boolean;
   busy: boolean;
   menuOpen: boolean;
   previewEnabled: boolean;
   provisionalPrompt?: string;
   children: React.ReactNode;
-}> = ({ runId, index, reduceMotion, entranceMode, pinColor, className = "", onClick, onPointerDown, onContextMenu, selected, checked, disabled, busy, menuOpen, previewEnabled, provisionalPrompt, children }) => {
+}> = ({ runId, index, reduceMotion, entranceMode, pinColor, className = "", onClick, onPointerDown, onContextMenu, selected, checked, canOpenMenu, disabled, busy, menuOpen, previewEnabled, provisionalPrompt, children }) => {
   const ref = React.useRef<HTMLButtonElement | null>(null);
   const previewId = React.useId();
   const [previewAnchor, setPreviewAnchor] = useState<HTMLButtonElement | null>(null);
@@ -394,8 +397,9 @@ const RunItem: React.FC<{
         disabled={disabled}
         aria-pressed={checked}
         aria-busy={busy}
-        aria-haspopup={checked === undefined ? "menu" : undefined}
-        aria-expanded={checked === undefined ? menuOpen : undefined}
+        inert={!isPresent}
+        aria-haspopup={canOpenMenu ? "menu" : undefined}
+        aria-expanded={canOpenMenu ? menuOpen : undefined}
         aria-describedby={showPreview ? previewId : undefined}
         data-run-id={runId}
         data-pinned={pinColor ? "true" : undefined}
@@ -442,10 +446,17 @@ interface SidebarProps {
   archivedRunIds?: ReadonlySet<string>;
   hookRuns?: ReadonlySet<string>;
   pinnedRuns?: Readonly<Record<string, PinDotColor>>;
+  runSections: Readonly<Record<string, string>>;
+  workspaceSections?: readonly string[];
+  collapsedGroups?: readonly string[];
+  onMoveToSection: (ids: string[], name: string | null) => void;
+  onDeleteSection: (name: string) => void;
+  onSetGroupCollapsed: (key: string, collapsed: boolean) => void;
   currentRunId: string;
   runIndicators: Record<string, RunIndicator>;
   onLoadRun: (runId: string) => void;
   onCopyRunPrompt: (runId: string, provisionalPrompt?: string) => void;
+  onBranchRun?: (runId: string) => void;
   onCancelPendingPromptCopy: () => void;
   onPinRun?: (runId: string, color: PinDotColor) => void;
   onUnpinRun?: (runId: string) => void;
@@ -519,10 +530,17 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   archivedRunIds,
   hookRuns,
   pinnedRuns = {},
+  runSections,
+  workspaceSections,
+  collapsedGroups,
+  onMoveToSection,
+  onDeleteSection,
+  onSetGroupCollapsed,
   currentRunId,
   runIndicators,
   onLoadRun,
   onCopyRunPrompt,
+  onBranchRun,
   onCancelPendingPromptCopy,
   onPinRun,
   onUnpinRun,
@@ -586,11 +604,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const refreshBranch = activeBranch.refreshLocal;
   const visibleProjectKeys = React.useMemo(() => new Set(visibleProjects.map(({ key }) => key)), [visibleProjects]);
   const today = useTodayStart();
-  const runGroups = React.useMemo(() => groupSidebarRuns({
-    runs, archivedRunIds, showArchivedRuns, hookRuns, pinnedRuns, runCardKeys, runUpdatedAt, today,
-  }), [runs, archivedRunIds, showArchivedRuns, hookRuns, pinnedRuns, runCardKeys, runUpdatedAt, today]);
+  const { groups: runGroups, sectionNames } = React.useMemo(() => groupSidebarRuns({
+    runs, archivedRunIds, showArchivedRuns, hookRuns, pinnedRuns, runSections, workspaceSections,
+    collapsedGroups, runCardKeys, runUpdatedAt, today,
+  }), [runs, archivedRunIds, showArchivedRuns, hookRuns, pinnedRuns, runSections, workspaceSections,
+    collapsedGroups, runCardKeys, runUpdatedAt, today]);
   const visibleRuns = React.useMemo(() => runGroups.flatMap(group => group.ids), [runGroups]);
 
+  const [newSectionIds, setNewSectionIds] = useState<string[] | null>(null);
+  React.useLayoutEffect(() => { setNewSectionIds(null); }, [activeRepoKey, showArchivedRuns]);
   const [selection, setSelection] = useState<Set<string> | null>(null);
   React.useLayoutEffect(() => { setSelection(null); }, [activeRepoKey, showArchivedRuns, isCollapsed, runsCollapsed]);
   const selecting = selection !== null;
@@ -615,6 +637,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     return next;
   });
 
+  const moveToSection = (ids: string[], name: string | null) => {
+    onMoveToSection(ids, name);
+    setNewSectionIds(null);
+    setSelection(null);
+  };
+  const sectionAction = (ids: string[], toolbar = false) => (
+    <RunSectionAction toolbar={toolbar} names={sectionNames} ids={ids} runSections={runSections}
+      onCreate={setNewSectionIds} onMove={moveToSection} />
+  );
+
   const skipNextRunReorderAnimRef = React.useRef(false);
 
   const projectDrag = useSidebarCardDrag({
@@ -634,7 +666,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const runDrag = useSidebarCardDrag({
     listRef: runsListRef,
     viewSelector: ".runs-list-view",
-    cardSelector: ".run-item[data-run-id]",
+    cardSelector: ".run-item[data-run-id]:not([inert])",
     reduceMotion,
     onDragStart: () => {
       setProjectContextMenu(null);
@@ -709,10 +741,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     previousPendingRunsRef.current = nextPending;
     if (addedPending) {
       setRunsCollapsed(false);
+      onSetGroupCollapsed("今天", false);
       setArchivedRunsWorkspace(null);
       setRunContextMenu(null);
     }
-  }, [runs]);
+  }, [runs, onSetGroupCollapsed]);
 
   const toggleProjectsCollapsed = () => {
     setProjectsCollapsed(prev => !prev);
@@ -854,7 +887,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           if (oldTop === undefined || newTop === undefined) continue;
           const oldVisualY = oldTop - scrollTop;
           const newVisualY = newTop - scrollTop;
-          const cardHeight = card.offsetHeight || 40;
+          const cardHeight = card.offsetHeight || 37;
           if (listHeight > 0 && (oldVisualY + cardHeight < 0 || oldVisualY > listHeight) &&
             (newVisualY + cardHeight < 0 || newVisualY > listHeight)) {
             continue;
@@ -992,6 +1025,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const indicator = runIndicators[id];
     const isThisRunActive = Boolean(indicator?.working);
     const pinColor = !showArchivedRuns ? pinnedRuns[id] : undefined;
+    const canOpenMenu = !selection || (!showArchivedRuns && selection.has(id));
     const isChosen = (loadingRunId ?? currentRunId) === id;
     const isLoadingThisRun = loadingRunId === id && currentRunId !== id;
     let displayLabel = `Graph ${id.slice(0, 8)}`;
@@ -1012,6 +1046,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         pinColor={pinColor}
         className={`${!selection && isChosen ? "chosen" : ""} ${isLoadingThisRun ? "is-loading" : ""}`}
         checked={selection?.has(id)}
+        canOpenMenu={canOpenMenu}
         disabled={!!selection && id.startsWith("pending-")}
         onClick={() => selection ? toggleSelection(id) : onLoadRun(id)}
         onPointerDown={(event) => {
@@ -1022,11 +1057,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         selected={isChosen}
         busy={isLoadingThisRun}
         menuOpen={runContextMenu?.runId === id}
-        previewEnabled={!selection && !isCollapsed && !runsCollapsed && !runContextMenu && !projectContextMenu}
+        previewEnabled={!selection && !isCollapsed && !runsCollapsed && !runContextMenu && !projectContextMenu && !newSectionIds}
         provisionalPrompt={id.startsWith("pending-") ? labelText : undefined}
         onContextMenu={(e) => {
           const anchor = contextMenuAnchor(e);
-          if (!anchor || selection) return;
+          if (!anchor || !canOpenMenu) return;
           setProjectContextMenu(null);
           setRunContextMenu({
             ...anchor, runId: id,
@@ -1070,13 +1105,25 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </RunItem>
     );
   };
-  // "更早" alone needs no heading, but after any other group (including Pinned) it must be labelled.
-  const hasPrecedingGroup = runGroups.some(({ label }) => label !== "更早");
-  const runCards = runGroups.flatMap(({ label, ids, start }) => {
+  const runCards = runGroups.flatMap(({ key, label, isSection, collapsed, ids, start }) => {
     const bounds = { minIndex: start, maxIndex: start + ids.length - 1 };
+    const cards = ids.map((id, i) => renderRun(id, start + i, bounds));
+    // Earlier alone needs no heading unless it is the only way to reopen the group.
+    if (!isSection && label === "更早" && runGroups.length === 1 && !collapsed) return cards;
+    const toggleGroup = () => {
+      runDrag.cancelDrag();
+      setRunContextMenu(null);
+      if (selection && !collapsed) {
+        const next = new Set(selection);
+        for (const id of ids) next.delete(id);
+        setSelection(next);
+      }
+      onSetGroupCollapsed(key, !collapsed);
+    };
     return [
-      ...(label === "更早" && !hasPrecedingGroup ? [] : [<h3 key={`group:${label}`} className="run-group-heading">{t(label)}</h3>]),
-      ...ids.map((id, i) => renderRun(id, start + i, bounds)),
+      <RunGroupHeading key={`group:${activeRepoKey}:${key}`} label={isSection ? label : t(label)}
+        collapsed={collapsed} onToggle={toggleGroup} onDelete={isSection ? onDeleteSection : undefined} />,
+      ...cards,
     ];
   });
 
@@ -1101,7 +1148,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       {reduceMotion
         ? runCards
         : <AnimatePresence>{runCards}</AnimatePresence>}
-      {visibleRuns.length === 0 && (
+      {runGroups.length === 0 && (
         <div className="run-placeholder">
           <span>{showArchivedRuns ? t("暂无已归档对话") : t("暂无对话记录")}</span>
         </div>
@@ -1205,6 +1252,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </div>
 
       {selection && !isCollapsed && !runsCollapsed ? <RunSelectionBar ids={selectedIds} total={selectableIds.length}
+        moveAction={!showArchivedRuns && sectionAction(selectedIds, true)}
         onToggleAll={() => setSelection(new Set(selectedIds.length === selectableIds.length ? [] : selectableIds))}
         onDelete={onDeleteRuns} onCancel={() => setSelection(null)} /> : <SidebarSectionHeader
         title="Conversation"
@@ -1384,7 +1432,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         </ContextMenu>
       )}
 
-      {runContextMenu && (
+      <AnimatePresence>
+        {newSectionIds && (
+          <NewSectionDialog key="new-section" names={sectionNames} onClose={() => setNewSectionIds(null)}
+            onCreate={name => moveToSection(newSectionIds, name)} />
+        )}
+      </AnimatePresence>
+
+      {runContextMenu && selection && (
+        <ContextMenu anchor={runContextMenu} label={t("已选 {0} 项", selectedIds.length)} onClose={() => setRunContextMenu(null)}>
+          {sectionAction(selectedIds)}
+        </ContextMenu>
+      )}
+
+      {runContextMenu && !selection && (
         <ContextMenu
           anchor={runContextMenu}
           label={runLabels[runContextMenu.runId]
@@ -1421,6 +1482,23 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             <Copy size={14} />
             <span>{t("复制提示词")}</span>
           </button>
+          {onBranchRun && (
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="context-menu-item"
+              disabled={isMenuRunPending}
+              onClick={() => {
+                setRunContextMenu(null);
+                if (isMenuRunArchived) setArchivedRunsWorkspace(null);
+                onBranchRun(runContextMenu.runId);
+              }}
+            >
+              <Split size={14} className="conversation-branch-icon" />
+              <span>{t("创建分支")}</span>
+            </button>
+          )}
           {!isMenuRunArchived && onPinRun && onUnpinRun && (
             menuRunPinColor ? (
               <>
@@ -1499,6 +1577,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               </ContextMenuSubmenu>
             )
           )}
+          {!isMenuRunArchived && sectionAction([runContextMenu.runId])}
           <button
             type="button"
             role="menuitem"

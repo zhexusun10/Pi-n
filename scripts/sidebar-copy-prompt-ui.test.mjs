@@ -71,7 +71,8 @@ async function openApp(handler, language = "en", reducedMotion = "reduce") {
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
   page.on("pageerror", error => errors.push(String(error)));
-  await page.goto(origin, { waitUntil: "domcontentloaded" });
+  // The first navigation also pays for Vite's cold module transforms.
+  await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 20_000 });
   await page.locator('.run-item[data-run-id="a"]').waitFor();
   await page.locator('.run-item[data-run-id="b"]').waitFor();
   return { context, page, calls, errors };
@@ -201,6 +202,300 @@ test("conversation multi-select exports Markdown or traces and confirms a batch 
     await dialog.getByRole("button", { name: "Delete conversation" }).click();
     await card("a").waitFor({ state: "detached" }); await card("b").waitFor({ state: "detached" });
     assert.deepEqual(calls.filter(c => c.command === "delete_run").map(c => c.body.runId).sort(), ["a", "b"]);
+  } finally { await context.close(); }
+});
+
+test("sidebar sections support creation, folding, moving a selection and reload", { timeout: 30_000 }, async () => {
+  const conversations = ["a", "b", "c", "d"].map(runId => ({
+    runId, repository, title: runId, phase: "completed", planType: "serial", updatedAt: Date.now(),
+  }));
+  const { context, page, errors } = await openApp(async (route, command) => {
+    if (command !== "bootstrap") return false;
+    await route.fulfill({ json: { result: { config, snapshot: empty, runs: conversations.map(c => c.runId), conversations, dataPath: "/mock" } } });
+    return true;
+  });
+  try {
+    const button = name => page.getByRole("button", { name, exact: true });
+    const item = name => page.getByRole("menuitem", { name, exact: true });
+    const card = id => page.locator(`.run-item[data-run-id="${id}"]`);
+    const rows = () => page.locator(".runs-list-view > *").evaluateAll(items => items.map(el => el.dataset.runId ?? el.textContent));
+    const beginSelection = async () => {
+      await page.locator(".runs-label .sidebar-section-main").hover();
+      await button("Select conversations").click();
+    };
+    await card("a").click({ button: "right" });
+    await item("Pin conversation").click();
+    await card("b").click({ button: "right" });
+    await item("Move to section").click();
+    const name = page.getByRole("textbox", { name: "Section name" });
+    await expect(name).toBeFocused();
+    await name.fill("   ");
+    await expect(button("Create and move")).toBeDisabled();
+    await name.fill("  Work  ");
+    await name.press("Enter");
+    assert.deepEqual(await rows(), ["Pinned", "a", "Work", "b", "Today", "c", "d"]);
+    const expectNoCardOutline = async () => {
+      const outlined = await page.locator(".run-item").evaluateAll(cards => cards
+        .filter(card => getComputedStyle(card).outlineStyle !== "none").map(card => card.dataset.runId));
+      assert.deepEqual(outlined, [], "moving a conversation must not leave a focus ring on its card");
+    };
+    await expectNoCardOutline();
+    const chevron = button("Work").locator("svg");
+    await page.mouse.move(0, 0);
+    await expect(chevron).toHaveCSS("opacity", "0");
+    await button("Work").hover();
+    await expect(chevron).toHaveCSS("opacity", "1");
+    await button("Work").click();
+    await button("Pinned").click();
+    await expect(chevron).toHaveCSS("opacity", "1");
+    await button("Today").click();
+    assert.deepEqual(await rows(), ["Pinned", "Work", "Today"]);
+    assert.equal(await page.locator(".run-placeholder").count(), 0);
+    await button("Today").click();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await card("c").waitFor();
+    await expect(button("Work")).toHaveAttribute("aria-expanded", "false");
+    await beginSelection();
+    await expect(button("Move to section")).toBeDisabled();
+    await button("Select all").click();
+    await page.getByText("Selected: 2", { exact: true }).waitFor();
+    await button("Move to section").click();
+    await item("Work").click();
+    assert.deepEqual(await rows(), ["Pinned", "Work", "b", "c", "d"]);
+    await expect(page.locator(".run-selection-bar")).toHaveCount(0);
+    await expectNoCardOutline();
+    await expect(chevron).toHaveCSS("opacity", "0");
+    await card("c").click({ button: "right" });
+    await item("Move to section").hover();
+    await item("New section").click();
+    await name.fill("Work");
+    await expect(button("Create and move")).toBeDisabled();
+    for (const reserved of ["今天", " 昨天 ", "更早", "置顶", " TODAY ", "Yesterday", "Earlier", "Pinned"]) {
+      await name.fill(reserved);
+      await expect(page.getByRole("dialog").getByRole("alert")).toContainText("reserved");
+      await expect(button("Create and move")).toBeDisabled();
+    }
+    await name.press("Enter");
+    await expect(name).toBeVisible();
+    await name.fill("今天的任务");
+    await button("Create and move").click();
+    await expect(button("今天的任务")).toBeVisible();
+    await expectNoCardOutline();
+    await beginSelection();
+    await card("b").click();
+    await card("d").click();
+    await card("b").click({ button: "right" });
+    await item("Move to section").click();
+    await item("今天的任务").click();
+    await expectNoCardOutline();
+    await expect(button("Work")).toBeVisible();
+    assert.deepEqual((await rows()).filter(row => row !== "Work"), ["Pinned", "今天的任务", "b", "c", "d"]);
+    await card("c").click({ button: "right" });
+    await item("Move to section").click();
+    await item("Remove from section").click();
+    assert.deepEqual((await rows()).filter(row => row !== "Work"), ["Pinned", "今天的任务", "b", "d", "Today", "c"]);
+    await expectNoCardOutline();
+    await card("c").click({ button: "right" });
+    await item("Move to section").hover();
+    await item("Work").waitFor();
+    await item("Move to section").press("ArrowRight");
+    await expect(page.getByRole("menu", { name: "Move to section" }).getByRole("menuitem").first()).toBeFocused();
+    await item("Work").press("Enter");
+    await expectNoCardOutline();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("branch from a sidebar card or an exact reply and copy only its final text", { timeout: 30_000 }, async () => {
+  const answer = (id, timestamp, text) => ({ type: "message", id, message: { role: "assistant", timestamp, stopReason: "stop",
+    content: [{ type: "thinking", thinking: "private" }, { type: "text", text }] } });
+  const started = Date.UTC(2026, 0, 1, 9, 59, 30);
+  const first = answer("entry1", started, "**First** answer");
+  first.message.durationMs = 61_000;
+  const log = [first, { type: "message", id: "user2", message: { role: "user", content: "Follow up" } },
+    answer("entry2", 21, "Second answer")].map(JSON.stringify).join("\n") + "\n";
+  const history = { ...snapshot("fork", "Opening"), title: "(2) Old summary a", approved: true,
+    graph: { originalGoal: "Opening", nodes: [{ id: "task", task: "Opening" }], edges: [] },
+    nodes: { task: { status: "completed", revision: 1 } },
+    executions: [{ id: "import", node: "task", startedAt: 1, completedAt: 22, status: "completed", outputBytes: log.length }],
+    events: [{ type: "conversation_branched", execution_id: "import", sequence: 1, timestamp: 23, opening_timestamp: started - 5000,
+      lineage: [{ parent: "a", ordinal: 2, entry_id: "entry2" }] }] };
+  const { context, page, calls, errors } = await openApp(async (route, command, body) => {
+    let result;
+    if (command === "branch_conversation" && body.runId === "fork") result = { ...snapshot("earlier", "Opening"), title: "(3) Old summary a" };
+    else if (command === "branch_conversation" || (["snapshot", "history"].includes(command) && body.runId === "fork")) result = history;
+    else if (command === "snapshot" && body.runId === "earlier") result = { ...snapshot("earlier", "Opening"), title: "(3) Old summary a" };
+    else if (command === "get_execution_output") result = { runId: "fork", executionId: "import", content: log, startOffset: 0,
+      nextOffset: log.length, totalBytes: log.length, complete: true, running: false, status: "completed" };
+    else return false;
+    await route.fulfill({ json: { result } }); return true;
+  }, "zh-CN");
+  try {
+    await page.locator('.run-item[data-run-id="a"]').click({ button: "right" });
+    await page.getByRole("menuitem", { name: "创建分支" }).click();
+    await expect(page.locator('.run-item[data-run-id="fork"]')).toContainText("(2) Old summary a");
+    const stream = page.locator(".serial-turns-container");
+    await expect(stream).toContainText(/Opening.*First answer.*Follow up.*Second answer.*从这里开始被分支的新对话/s);
+    const row = stream.locator(".chat-bubble-assistant").filter({ hasText: "First answer" });
+    const copy = row.getByRole("button", { name: "复制", exact: true });
+    const time = row.locator(".reply-actions time");
+    const branch = row.getByRole("button", { name: "分支", exact: true });
+    await row.locator(".markdown-content").hover();
+    for (const control of [time, copy, branch]) await expect(control).toHaveCSS("opacity", "0");
+    await expect(stream.locator(".chat-message-row.user time").first()).toHaveAttribute("datetime", new Date(started - 5000).toISOString());
+    const band = await row.locator(".reply-actions").boundingBox();
+    const bubble = await row.boundingBox();
+    assert.ok(Math.abs(band.width - bubble.width / 3) < 1 && Math.abs(band.x - bubble.x) < 1);
+    await page.mouse.move(bubble.x + bubble.width / 2, band.y + band.height / 2);
+    await expect(copy).toHaveCSS("opacity", "0");
+    const last = stream.locator(".chat-bubble-assistant").filter({ hasText: "Second answer" });
+    const lastBand = await last.locator(".reply-actions").boundingBox();
+    await page.mouse.move(lastBand.x + 30, lastBand.y + lastBand.height + 2);
+    await expect(last.locator(".chat-message-copy-btn")).toHaveCSS("opacity", "0");
+    await page.mouse.move(band.x + 30, band.y + band.height + 2);
+    for (const control of [time, copy, branch]) await expect(control).toHaveCSS("opacity", "1");
+    const finished = new Date(started + first.message.durationMs);
+    await expect(time).toHaveAttribute("datetime", finished.toISOString());
+    await expect(time).toHaveText(finished.toTimeString().slice(0, 5));
+    await row.locator(".markdown-content").hover();
+    await expect(copy).toHaveCSS("opacity", "0");
+    await row.locator(".reply-actions").hover();
+    await copy.click();
+    assert.deepEqual(await page.evaluate(() => window.copiedTexts), ["**First** answer"]);
+    const download = page.waitForEvent("download");
+    await page.evaluate(async () => (await import("/src/services/conversationExport.ts")).exportConversation("fork", "markdown"));
+    const chunks = [];
+    for await (const chunk of await (await download).createReadStream()) chunks.push(chunk);
+    const markdown = Buffer.concat(chunks).toString();
+    assert.match(markdown, /Opening.*First.*Follow up.*Second answer/s);
+    assert.doesNotMatch(markdown, /private/);
+    await branch.hover();
+    await branch.click();
+    await expect(page.locator('.run-item[data-run-id="earlier"]')).toContainText("(3) Old summary a");
+    const branches = calls.filter(call => call.command === "branch_conversation");
+    assert.deepEqual(branches.map(call => [call.body.runId, call.body.checkpoint]), [
+      ["a", undefined], ["fork", { executionId: "import", entryId: "entry1", timestamp: started }],
+    ]);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("rapidly reopening a sidebar section restores its cards and folded cards stay out of multi-select", { timeout: 30_000 }, async () => {
+  const { context, page, calls, errors } = await openApp(async () => false, "en", "no-preference");
+  try {
+    const button = name => page.getByRole("button", { name, exact: true });
+    const card = id => page.locator(`.run-item[data-run-id="${id}"]`);
+    await card("a").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to section" }).click();
+    const input = page.getByRole("textbox", { name: "Section name" });
+    await input.fill("Test section");
+    await input.press("Enter");
+    await page.locator(".run-section-dialog").waitFor({ state: "detached" });
+    const heading = button("Test section");
+    const height = await card("a").evaluate(el => el.offsetHeight);
+    await heading.click();
+    await page.locator('.run-item[data-run-id="a"][inert]').waitFor({ state: "attached" });
+    await heading.evaluate(el => el.click());
+    await expect(card("a")).toHaveCSS("opacity", "1");
+    assert.equal(await card("a").evaluate(el => el.offsetHeight), height);
+    await page.locator(".runs-label .sidebar-section-main").hover();
+    await button("Select conversations").click();
+    await button("Select all").click();
+    await heading.click();
+    await expect(page.locator(".selection-count")).toHaveText("Selected: 1");
+    await button("Move to section").click();
+    await page.getByRole("menuitem", { name: "Test section" }).click();
+    await expect(heading).toHaveAttribute("aria-expanded", "true");
+    await expect(card("a")).toBeVisible();
+    await expect(card("b")).toBeVisible();
+    assert.equal(calls.some(call => call.command === "delete_run"), false);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("new sidebar section dialog animates its surface and veil and returns focus on dismissal", { timeout: 30_000 }, async () => {
+  const { context, page } = await openApp(async () => false, "en", "no-preference");
+  try {
+    const a = page.locator('.run-item[data-run-id="a"]');
+    await a.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to section" }).click();
+    await page.waitForFunction(() => {
+      const form = document.querySelector(".run-section-dialog");
+      const veil = form?.parentElement.querySelector(".modal-backdrop-tint");
+      if (!form || !veil) return false;
+      const surface = getComputedStyle(form);
+      const alpha = Number(getComputedStyle(veil).opacity);
+      return surface.transform !== "none" && Number(surface.opacity) > 0 && Number(surface.opacity) < 1 && alpha > 0 && alpha < 1;
+    });
+    const dialog = page.locator(".run-section-dialog");
+    await expect(dialog).toHaveCSS("opacity", "1");
+    await expect(dialog.getByRole("textbox")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(a).toBeFocused();
+    await dialog.waitFor({ state: "detached" });
+  } finally { await context.close(); }
+});
+
+test("empty sidebar sections stay in the heading and move menu until explicitly deleted", { timeout: 30_000 }, async () => {
+  const { context, page, calls, errors } = await openApp(async () => false);
+  try {
+    const button = name => page.getByRole("button", { name, exact: true });
+    const item = name => page.getByRole("menuitem", { name, exact: true });
+    const a = page.locator('.run-item[data-run-id="a"]');
+    const move = async () => {
+      await a.click({ button: "right" });
+      await item("Move to section").click();
+    };
+    await move();
+    const name = page.getByRole("textbox", { name: "Section name" });
+    await name.fill("Work");
+    await name.press("Enter");
+    await move();
+    await item("Remove from section").click();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(button("Work")).toBeVisible();
+    await move();
+    await item("Work").click();
+    await button("Work").click();
+    await expect(a).toHaveCount(0);
+    await button("Work").click({ button: "right" });
+    await item("Delete section").click();
+    const dialog = page.getByRole("alertdialog", { name: "Delete section" });
+    await expect(dialog).toContainText("not be deleted");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(button("Work")).toHaveAttribute("aria-expanded", "false");
+    await button("Work").press("Shift+F10");
+    await item("Delete section").click();
+    await dialog.getByRole("button", { name: "Delete section" }).click();
+    await expect(a).toBeVisible();
+    await expect(button("Work")).toHaveCount(0);
+    await move();
+    await name.fill("Work");
+    await name.press("Enter");
+    await move();
+    await item("Remove from section").click();
+    const more = button("More actions for section Work");
+    await page.mouse.move(0, 0);
+    await expect(more).toHaveCSS("opacity", "0");
+    await button("Work").hover();
+    await expect(more).toHaveCSS("opacity", "1");
+    const iconCenter = locator => locator.locator("svg").evaluate(svg => {
+      const rect = svg.getBoundingClientRect();
+      return rect.left + rect.width / 2;
+    });
+    const addCenter = await iconCenter(button("New conversation"));
+    assert.ok(Math.abs(await iconCenter(more) - addCenter) < 0.5);
+    await page.locator(".runs-list").evaluate(list => { list.style.maxHeight = "48px"; });
+    assert.ok(Math.abs(await iconCenter(more) - addCenter) < 0.5, "showing the scrollbar preserves icon alignment");
+    await more.click();
+    await item("Delete section").click();
+    await expect(button("Work")).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.locator(".run-item")).toHaveCount(2);
+    await expect(button("Work")).toHaveCount(0);
+    assert.equal(calls.some(call => call.command === "delete_run"), false);
+    assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
 
@@ -342,6 +637,8 @@ test("sidebar titles truncate on one line while composer CJK prose wraps cleanly
     return true;
   });
   try {
+    const pitch = await page.locator(".runs-list .run-item").evaluateAll(([first, second]) => second.offsetTop - first.offsetTop);
+    assert.equal(pitch, 41, "conversation rows including the gap occupy 41px");
     for (const title of [prose, url]) {
       const label = page.getByRole("button", { name: title, exact: true }).locator(".run-title-text");
       const layout = await label.evaluate(element => {
@@ -349,12 +646,13 @@ test("sidebar titles truncate on one line while composer CJK prose wraps cleanly
         const style = getComputedStyle(element);
         return {
           overflows: element.scrollWidth > element.clientWidth,
+          fontSize: style.fontSize,
           whiteSpace: style.whiteSpace,
           overflow: style.overflowX,
           textOverflow: style.textOverflow,
         };
       });
-      assert.deepEqual(layout, { overflows: true, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" });
+      assert.deepEqual(layout, { overflows: true, fontSize: "14px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" });
     }
 
     const composerLines = await page.evaluate(() => {
@@ -452,6 +750,13 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
     const composer = page.locator(".pane-bottom-chat .prompt-box-container");
     const bubble = page.locator(".chat-bubble-user").filter({ hasText: "Prompt a" });
     assert.equal(await radius(bubble), await radius(composer), "sent message bubble matches the input");
+    for (const text of [bubble, composer.locator(".prompt-box-textarea")]) {
+      assert.deepEqual(await text.evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.fontSize, style.lineHeight];
+      }), ["14px", "22px"]);
+    }
+    assert.equal(await bubble.evaluate(el => el.offsetHeight), 46, "single-line messages retain the sidebar toggle alignment");
     assert.equal(await radius(page.locator(".sidebar")), "16px", "sidebar outer frame keeps its original radius");
     const other = page.locator('.run-item[data-run-id="b"]');
     await other.hover();
@@ -513,11 +818,11 @@ test("sidebar cards and menus support keyboard navigation without opening conver
     const focused = () => items.evaluateAll(elements => elements.findIndex(item => item === document.activeElement));
     assert.equal(await focused(), 0);
     await page.keyboard.press("ArrowUp");
-    assert.equal(await focused(), 4);
+    assert.equal(await focused(), (await items.count()) - 1);
     await page.keyboard.press("ArrowDown");
     assert.equal(await focused(), 0);
     await page.keyboard.press("End");
-    assert.equal(await focused(), 4);
+    assert.equal(await focused(), (await items.count()) - 1);
     await page.keyboard.press("Home");
     assert.equal(await focused(), 0);
     await page.keyboard.press("Escape");
@@ -888,6 +1193,97 @@ test("a late snapshot cannot reopen a conversation deleted while it was loading"
     await context.close();
   }
 });
+
+test("saving a Compile draft keeps its strict isolation when global defaults differ", { timeout: 30_000 }, async () => {
+  const draft = { ...snapshot("b", "Compile draft"), planType: "graph", phase: "awaiting_approval",
+    config: { ...config, isolateParallelNodes: true, strictWorkspaceIsolation: true },
+    graph: { originalGoal: "Compile draft", nodes: [{ id: "worker", task: "Task" }], edges: [] },
+    nodes: { worker: { status: "waiting", revision: 0 } } };
+  const { context, page, calls, errors } = await openApp(async (route, command, body) => {
+    if (body.runId !== "b" || !["history", "snapshot", "save_graph"].includes(command)) return false;
+    await route.fulfill({ json: { result: draft } });
+    return true;
+  });
+  try {
+    await page.locator('.run-item[data-run-id="b"]').click();
+    await page.getByRole("button", { name: "Edit Graph IR" }).click();
+    await page.getByRole("button", { name: "Validate and apply" }).click();
+    await page.locator(".json-editor").waitFor({ state: "detached" });
+    const saved = calls.find(call => call.command === "save_graph").body;
+    assert.equal(saved.runId, "b");
+    assert.equal(saved.config.strictWorkspaceIsolation, true);
+    assert.equal(saved.config.isolateParallelNodes, true);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("deleting the current conversation returns home without opening the next one", { timeout: 30_000 }, async () => {
+  const { context, page, calls, errors } = await openApp(async (route, command, body) => {
+    if (command === "delete_run") { await route.fulfill({ json: { result: null } }); return true; }
+    if (command !== "snapshot" || body.runId !== "a") return false;
+    await route.fulfill({ json: { result: { ...snapshot("a", "Prompt a"), config: { ...config, model: "test/custom" } } } });
+    return true;
+  });
+  try {
+    await page.locator('.run-item[data-run-id="a"]').click();
+    const model = page.getByTestId("composer-model-selector").locator(".prompt-box-model-trigger-name");
+    await expect(model).toHaveText("custom");
+    await deleteHistory(page, "a");
+    await page.locator('.run-item[data-run-id="a"]').waitFor({ state: "detached" });
+    await expect(page.locator(".app-shell.landing-active")).toBeVisible();
+    await expect(model).toHaveText("model");
+    await expect(page.locator('.run-item[data-run-id="b"]')).toBeVisible();
+    assert.equal(calls.some(call => call.command === "snapshot" && call.body.runId === "b"), false);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+for (const first of ["delete", "navigation error"]) {
+  test(`deleting during a failed switch restores the Home model (${first} first)`, { timeout: 30_000 }, async () => {
+    await checkDeleteDuringFailedSwitch(first);
+  });
+}
+
+async function checkDeleteDuringFailedSwitch(first) {
+  const deleting = Promise.withResolvers(), deleted = Promise.withResolvers();
+  const opening = Promise.withResolvers(), failed = Promise.withResolvers();
+  const { context, page, errors } = await openApp(async (route, command, body) => {
+    if (command === "delete_run") {
+      deleting.resolve();
+      await deleted.promise;
+      await route.fulfill({ json: { result: null } });
+    } else if (command === "snapshot" && body.runId === "a") {
+      await route.fulfill({ json: { result: { ...snapshot("a", "Prompt a"), config: { ...config, model: "test/custom" } } } });
+    } else if (command === "snapshot" && body.runId === "b") {
+      opening.resolve();
+      await failed.promise;
+      await route.fulfill({ status: 503, json: { error: "Offline" } });
+    } else return false;
+    return true;
+  });
+  try {
+    const card = id => page.locator(`.run-item[data-run-id="${id}"]`);
+    const model = page.getByTestId("composer-model-selector").locator(".prompt-box-model-trigger-name");
+    await card("a").click();
+    await expect(model).toHaveText("custom");
+    await deleteHistory(page, "a");
+    await deleting.promise;
+    await card("b").click();
+    await opening.promise;
+    const offline = page.getByRole("alert").getByText("Offline", { exact: true });
+    if (first === "navigation error") {
+      failed.resolve();
+      await offline.waitFor();
+    }
+    deleted.resolve();
+    await card("a").waitFor({ state: "detached" });
+    failed.resolve();
+    await expect(offline).toBeVisible();
+    await expect(page.locator(".app-shell.landing-active")).toBeVisible();
+    await expect(model).toHaveText("model");
+    assert.deepEqual(errors, []);
+  } finally { deleted.resolve(); failed.resolve(); await context.close(); }
+}
 
 test("deleting the retained conversation preserves the reader's pending selection", { timeout: 30_000 }, async () => {
   const release = Promise.withResolvers(), requested = Promise.withResolvers();
@@ -2418,6 +2814,7 @@ test("ambienthook toolbar starts Direct in one click and lists only generated ar
     assert.equal(plans.length, 1);
     assert.equal(plans[0].body.mode, "serial");
     assert.ok(plans[0].body.goal.startsWith(`Ambient Hook · ${description}\nTarget conversation: Run the script only. Do not wake an agent.`));
+    assert.doesNotMatch(plans[0].body.goal, /that source conversation/);
     const bubble = page.locator(".chat-bubble-user").first();
     await expect(bubble).toContainText("Append @@TARGET@@ and $1 to a file");
     assert.ok(!(await bubble.innerText()).includes(directory));
@@ -2450,6 +2847,60 @@ test("ambienthook toolbar starts Direct in one click and lists only generated ar
   } finally { finishTurn(); await context.close(); }
 });
 
+test("ambienthook requires an explicit choice for matching conversation titles", async () => {
+  const ids = ["feedcafe-a123-4000-a000-000000000001", "feedcafe-b123-4000-a000-000000000002"];
+  const title = "Same title";
+  const extra = [...ids, "outside"].map(runId => ({ ...hookBootstrap.conversations[0], runId,
+    repository: runId === "outside" ? "/other" : repository, title }));
+  const { context, page, calls } = await openApp(async (route, command, body) => {
+    if (command === "plan_goal_stream") {
+      const complete = { snapshot: snapshot("author", body.goal) };
+      await route.fulfill({ contentType: "text/event-stream", body:
+        `event: run_started\ndata: {"runId":"author"}\n\nevent: complete\ndata: ${JSON.stringify(complete)}\n\n` });
+      return true;
+    }
+    const results = {
+      bootstrap: { ...hookBootstrap, runs: [...hookBootstrap.runs, ...extra.map(row => row.runId)],
+        conversations: [...hookBootstrap.conversations, ...extra] },
+      ambient_hook_runs: [], ambient_hook_draft: hookDraft(), ambient_hook_artifacts: [],
+    };
+    if (!Object.hasOwn(results, command)) return false;
+    await route.fulfill({ json: { result: results[command] } });
+    return true;
+  });
+  try {
+    await page.getByRole("button", { name: "New Ambient Hook" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox").fill("Notify on changes.");
+    await dialog.getByRole("combobox").click();
+    await page.getByRole("option", { name: "Choose a conversation" }).click();
+    const search = dialog.getByRole("searchbox");
+    const create = dialog.getByRole("button", { name: "Create Hook" });
+    await search.fill(title);
+    const options = dialog.getByRole("button", { name: /^Same title · ID / });
+    await expect(options).toHaveCount(2);
+    await expect(options.first()).toContainText("ID feedcafe-");
+    await expect(dialog).not.toContainText("outside");
+    await expect(dialog).not.toContainText(ids[1]);
+    await search.press("Enter");
+    await expect(options.first()).toBeFocused();
+    await expect(create).toBeDisabled();
+    assert.ok(!calls.some(c => c.command === "ambient_hook_draft"));
+    await dialog.getByRole("button", { name: "Same title · ID feedcafe-b", exact: true }).click();
+    const selected = dialog.getByRole("button", { name: "Change conversation: Same title · ID feedcafe-b", exact: true });
+    await expect(selected).toContainText("ID feedcafe-b");
+    await selected.click();
+    await search.fill(ids[1]);
+    await search.press("Enter");
+    await expect(selected).toBeVisible();
+    const request = page.waitForRequest("**/api/plan_goal_stream");
+    await create.click();
+    const { goal } = (await request).postDataJSON();
+    assert.ok(goal.includes(`Continue an existing conversation (ID: ${ids[1]})`));
+    assert.ok(!goal.includes(ids[0]));
+  } finally { await context.close(); }
+});
+
 test("ambienthook status, activity and edits stay with the selected Hook", async () => {
   const directory = "/data/ambient-hooks/owner/hook-123";
   const definition = `${directory}/hook.json`;
@@ -2457,9 +2908,14 @@ test("ambienthook status, activity and edits stay with the selected Hook", async
   const writer = { ...snapshot("b", goal), approved: true,
     graph: { originalGoal: goal, nodes: [{ id: "task", task: goal }], edges: [] },
     nodes: { task: { status: "completed", revision: 1, head: "h1", instruction: "", error: null } } };
-  const group = { id: "hook-123", name: "CI review", directory, files: [definition], status: "active", activity: [
+  const checkCommand = "'/Pi n/pi-n' --check-hook 12345 hook-123";
+  const group = { id: "hook-123", name: "CI review", directory, files: [definition], checkCommand, status: "active", activity: [
     { event: "ci.failed", at: 1705000000, status: "submitted", runId: "a" },
     { event: "ci.changed", at: 1704000000, status: "ignored" },
+    { event: "ci.done", at: 1703000000, status: "failed", error: "Script timed out" },
+  ], listenerRuntime: [
+    { index: 0, state: "restarting", restarts: 1 },
+    { index: 1, state: "running", issue: "invalid-line", invalidLines: 1, restarts: 0 },
   ] };
   const { context, page, calls } = await openApp(async (route, command, body) => {
     let result;
@@ -2470,9 +2926,10 @@ test("ambienthook status, activity and edits stay with the selected Hook", async
       assert.equal(body.repository, repository);
       assert.equal(body.hookId, group.id);
       group.status = body.paused ? "paused" : "active";
+      if (!body.paused) group.listenerRuntime = [];
       result = { paused: body.paused };
     } else if (["history", "snapshot", "load_run", "control"].includes(command) && body.runId === "b") {
-      if (body.action === "intervene") writer.events = [{ type: "invalidated", human: true, sequence: 3,
+      if (body.action === "intervene") writer.events = [...writer.events, { type: "invalidated", human: true, sequence: 3 + writer.events.length,
         target: "task", request_id: body.requestId, instruction: body.instruction }];
       result = writer;
     } else return false;
@@ -2485,16 +2942,29 @@ test("ambienthook status, activity and edits stay with the selected Hook", async
     const action = name => card.getByRole("button", { name, exact: true });
     await expect(card).toContainText("CI review");
     await expect(card).toContainText("Enabled");
+    await expect(card).toContainText("Listener 1: Process exited. Restarting.");
+    await expect(card).toContainText("Listener 2: Invalid output");
     await expect(card).not.toContainText(directory);
     await expect(action("Sent to conversation")).toBeVisible();
     await action("Recent activity").click();
     await expect(card).toContainText("Skipped without waking an agent");
+    await expect(card).toContainText("Script timed out");
     await action("1 file").click();
     await expect(card).toContainText(definition.split("/").at(-1));
     await action("Pause").click();
     await expect(card).toContainText("Paused");
+    await expect(card).not.toContainText("Listener 2");
+    await action("Edit rule").click();
+    await card.getByRole("textbox").fill("Keep it paused");
+    await card.getByRole("textbox").press("Control+Enter");
+    await expect(card.getByRole("textbox")).toHaveCount(0);
+    assert.ok(writer.events[0].instruction.includes("Keep the Hook paused"));
+    assert.ok(writer.events[0].instruction.includes("validation and hint"));
+    await expect(card).toContainText("Paused");
+    assert.equal(calls.filter(c => c.command === "ambient_hook_pause").length, 1);
     await action("Resume").click();
     await expect(card).toContainText("Enabled");
+    await expect(card).not.toContainText("Listener 1");
     const draft = page.locator(".pane-bottom-chat textarea").first();
     await draft.fill("Keep my message");
     await action("Edit rule").click();
@@ -2505,17 +2975,42 @@ test("ambienthook status, activity and edits stay with the selected Hook", async
     await edit.fill("Weekdays only");
     await edit.press("Control+Enter");
     await expect(edit).toHaveCount(0);
-    assert.ok(writer.events[0].instruction.includes(`hook.json: ${definition}`));
+    assert.equal(writer.events.length, 2);
+    assert.ok(writer.events[1].instruction.includes(`hook.json: ${definition}`));
+    assert.match(writer.events[1].instruction, /path and hint.*listener transports/);
+    assert.ok(!writer.events[1].instruction.includes("Keep the Hook paused"));
+    assert.ok(writer.events[1].instruction.endsWith(`\n${checkCommand}`));
+    await expect(page.locator(".chat-bubble-user").last()).not.toContainText("--check-hook");
     await expect(page.locator(".chat-bubble-user").last()).toContainText("Edit rule: Weekdays only");
     await expect(page.locator(".chat-bubble-user").last()).not.toContainText(directory);
     await expect(draft).toHaveValue("Keep my message");
     assert.ok(!calls.some(c => c.command === "ambient_hook_draft"));
+    // A Hook can finish while an edit form is open. The terminal state must
+    // supersede stale errors and controls while retaining files and receipts.
+    await action("Edit rule").click();
+    await edit.fill("Unsent change");
+    group.status = "finished";
+    group.listenerRuntime = [{ index: 0, state: "restarting", restarts: 1 }];
+    group.error = "Outdated warning";
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(card.getByRole("status")).toHaveText("Completed");
+    await expect(card).toContainText("This Hook no longer accepts events. Create a new Hook to run it again.");
+    await expect(card).not.toContainText("Outdated warning");
+    await expect(card).not.toContainText("Listener 1");
+    await expect(edit).toHaveCount(0);
+    for (const name of ["Edit rule", "Pause", "Resume"]) await expect(action(name)).toHaveCount(0);
+    assert.equal(writer.events.length, 2);
+    assert.equal(calls.filter(c => c.command === "ambient_hook_pause").length, 2);
+    await action("1 file").click();
+    await expect(card).toContainText("hook.json");
+    await action("Recent activity").click();
+    await expect(card).toContainText("ci.failed");
     await action("Sent to conversation").click();
     await expect(card).toHaveCount(0);
   } finally { await context.close(); }
 });
 
-test("ambienthook Chinese Direct keeps its message draft and restores Windows artifacts from a follow-up", async () => {
+test("ambienthook Chinese Direct slash command retries and restores Windows artifacts from a follow-up", async () => {
   const directory = String.raw`D:\用户 数据\ambient-hooks\owner\hook-123`;
   const definitionPath = `${directory}\\hook.json`;
   const existing = { ...snapshot("b", "Existing Direct"), approved: true,
@@ -2539,23 +3034,19 @@ test("ambienthook Chinese Direct keeps its message draft and restores Windows ar
     const openWriter = () => page.locator('.run-item[data-run-id="b"]').click();
     await openWriter();
     const input = page.locator(".pane-bottom-chat textarea").first();
-    await input.fill("保留消息");
-    await page.getByRole("button", { name: "新建 Ambient Hook" }).click();
-    const description = "收到 CI 结果时，只总结失败的测试。";
-    await page.getByLabel("你希望 Pi 在什么时候做什么？").fill(description);
-    await page.getByRole("combobox", { name: "触发后" }).click();
-    await page.getByRole("option", { name: "新建 Direct" }).click();
-    const create = page.getByRole("button", { name: "创建 Hook" });
+    const description = "收到 CI 结果时，新建 Direct，只总结失败的测试。";
+    const command = `/ambienthook ${description}`;
+    await input.fill(command);
     await page.route("**/api/control", route => route.fulfill({ status: 400, json: { error: "Rejected" } }), { times: 1 });
-    await create.click();
-    await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
-    await expect(page.getByLabel("你希望 Pi 在什么时候做什么？")).toHaveValue(description);
-    await create.click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await input.press("Enter");
+    await expect(page.locator(".prompt-command-notice.is-error")).toBeVisible();
+    await expect(input).toHaveValue(command);
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
     assert.deepEqual(calls.filter(c => c.command === "ambient_hook_draft").map(c => c.body.sourceRunId), ["b"]);
-    assert.ok(existing.events[0].instruction.startsWith(`Ambient Hook · ${description}\n目标对话：新建 Direct`));
+    assert.ok(existing.events[0].instruction.startsWith(`Ambient Hook · ${description}\n\n---`));
+    assert.doesNotMatch(existing.events[0].instruction, /该来源对话/);
     assert.ok(!calls.some(c => c.command === "plan_goal_stream"));
-    await expect(input).toHaveValue("保留消息");
     await expect(page.getByRole("heading", { name: "Ambient", exact: true })).toBeVisible();
     await page.reload();
     await expect(page.getByRole("heading", { name: "Ambient", exact: true })).toBeVisible();
@@ -2569,20 +3060,21 @@ test("ambienthook Chinese Direct keeps its message draft and restores Windows ar
     await message.hover();
     await message.getByRole('button', { name: '复制消息' }).click();
     await page.waitForFunction(() => window.copiedTexts.length === 2);
-    const summary = `Ambient Hook · ${description}\n目标对话：新建 Direct`;
+    const summary = `Ambient Hook · ${description}`;
     assert.equal(await page.evaluate(() => window.copiedTexts[1]), summary);
     await message.getByRole('button', { name: '修改消息并回退重试' }).click();
     await expect(page.locator('.chat-bubble-user textarea')).toHaveValue(summary);
   } finally { await context.close(); }
 });
 
-for (const [source, entry] of [["Compile", "slash"], ["Compile", "toolbar"], ["Direct", "toolbar"]]) {
+for (const [source, entry] of [["Compile", "slash"], ["Compile", "toolbar"], ["Direct", "toolbar"], ["Direct", "toolbar override"]]) {
   test(`ambienthook from ${source} via ${entry} keeps its binding while a new Direct writes the Hook`,
     () => verifyHookHandoff(source, entry));
 }
 
 async function verifyHookHandoff(source, entry) {
-  const toolbar = entry === "toolbar";
+  const toolbar = entry !== "slash";
+  const override = entry === "toolbar override";
   const existing = source === "Direct" ? { ...snapshot("b", "Existing Direct"), approved: true,
     graph: { originalGoal: "Existing Direct", nodes: [{ id: "task", task: "Existing Direct" }], edges: [] },
     nodes: { task: { status: "completed", revision: 1, head: "h1", instruction: "", error: null } } }
@@ -2612,26 +3104,32 @@ async function verifyHookHandoff(source, entry) {
     await home.fill("Unrelated home draft");
     await page.locator('.run-item[data-run-id="b"]').click();
     const input = page.locator(".pane-bottom-chat textarea").first();
-    const description = `Resume the selected ${source}.`;
+    const description = override ? "Send the CI results to a fresh Direct." : `Resume the selected ${source}.`;
     const target = `续接当前 ${source}`;
     const dialog = page.getByRole("dialog");
     const create = page.getByRole("button", { name: "创建 Hook" });
+    await page.route("**/api/ambient_hook_draft", route => route.fulfill({ json: { result: { ...hookDraft(source.toLowerCase()), currentRunId: "a" } } }), { times: 1 });
     if (toolbar) {
       await input.fill("保留消息");
       await page.getByRole("button", { name: "新建 Ambient Hook" }).click();
       await page.getByLabel("你希望 Pi 在什么时候做什么？").fill(description);
       const note = dialog.locator("footer p");
-      await expect(note).toHaveText(source === "Direct" ? "由当前 Direct 对话编写" : "由新 Direct 对话编写");
-      await dialog.getByRole("combobox").click();
-      await page.getByRole("option", { name: target }).click();
+      await expect(dialog.getByRole("combobox")).toHaveText(target);
       await expect(note).toHaveText("由新 Direct 编写，触发后续接当前对话");
-      await page.route("**/api/ambient_hook_draft", route => route.fulfill({ json: { result: { ...hookDraft(source.toLowerCase()), currentRunId: "a" } } }), { times: 1 });
+      if (override) {
+        await dialog.getByRole("combobox").click();
+        await page.getByRole("option", { name: "新建 Direct" }).click();
+        await expect(note).toHaveText("由新 Direct 对话编写");
+      }
       await create.click();
       await expect(dialog.getByRole("alert")).toBeVisible();
-      assert.ok(!calls.some(call => call.command === "plan_goal_stream"));
     } else {
       await input.fill(`/ambient hook ${description}`);
+      await input.press("Enter");
+      await expect(page.locator(".prompt-command-notice.is-error")).toContainText("The conversation changed");
+      await expect(input).toHaveValue(`/ambient hook ${description}`);
     }
+    assert.ok(!calls.some(call => call.command === "plan_goal_stream"));
     assert.ok(!calls.some(call => call.command === "ambient_hook_draft"));
     const request = page.waitForRequest(req => req.url().endsWith("/api/plan_goal_stream"));
     if (toolbar) await create.click();
@@ -2641,15 +3139,21 @@ async function verifyHookHandoff(source, entry) {
     assert.equal(body.mode, "serial");
     assert.ok(!body.revisionRunId);
     assert.ok(body.goal.includes('"target":"current"'));
-    if (toolbar) assert.ok(body.goal.includes(target));
-    else {
+    if (toolbar) {
+      assert.ok(body.goal.startsWith(`Ambient Hook · ${description}\n目标对话：${override ? "新建 Direct" : target}\n\n---`));
+      assert.ok(body.goal.includes("用户的需求可能与该来源对话有关，可按需通过 history.md 查阅其上下文"));
+    } else {
+      assert.ok(body.goal.includes("The request may refer to that source conversation."));
       await expect(dialog).toHaveCount(0);
       assert.ok(body.goal.startsWith(`Ambient Hook · ${description}\n\n---\n\n`));
       assert.doesNotMatch(body.goal, /\/ambient ?hook\b/);
     }
     assert.ok(body.goal.includes(toolbar ? `打开草稿的 ${source}（b），不是本次编写的 Direct` : `selected ${source} (b), not the writing Direct`));
-    if (source === "Compile") assert.ok(body.goal.includes("PI_N_ACTIVE_RUN_ID"));
-    else assert.match(body.goal, /defaultTarget (应为|is) current/);
+    if (toolbar && !override) assert.ok(body.goal.includes('写顶层 "target":"current"，核对 defaultTarget 应为 current'));
+    else {
+      assert.ok(body.goal.includes("PI_N_ACTIVE_RUN_ID"));
+      assert.doesNotMatch(body.goal, /写顶层 "target":"current"/);
+    }
     await expect(page.getByRole("region", { name: toolbar ? "Ambient Hook 产物" : "Ambient Hook artifacts" })).toContainText("hook.json");
     assert.equal(calls.filter(c => c.command === "plan_goal_stream").length, 1);
     assert.ok(!calls.some(c => c.command === "control" && c.body.runId === "b" && c.body.action === "intervene"));

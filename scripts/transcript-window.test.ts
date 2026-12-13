@@ -428,6 +428,20 @@ test("activity summaries preview a leading transcript error without waiting for 
   assert.match(summarize({ ...error, content: `HTTP 429 ${"detail ".repeat(100)}` }).text, /HTTP 429.{0,160}…$/);
 });
 
+test("summarizeActivityGroup picks the largest activity count without reordering labels", () => {
+  const zh = (key: string, ...values: unknown[]) => translate("zh-CN", key, ...values);
+  const read: TranscriptItem = { id: "r1", type: "tool_call", toolName: "read", args: { path: "a.ts" } };
+  const edits: TranscriptItem[] = ["a.ts", "b.ts", "c.ts", "d.ts"].map(path => ({
+    id: `edit-${path}`, type: "tool_call", toolName: "edit", args: { path },
+  }));
+  const summary = summarizeActivityGroup([read, ...edits, { id: "b1", type: "tool_call", toolName: "bash" }], zh);
+  assert.equal(summary.icon, "edit");
+  assert.equal(summary.text, "已浏览 1 个文件 · 已修改 4 个文件 · 已运行 1 条命令");
+
+  const tied = summarizeActivityGroup([read, edits[0], { ...edits[0], id: "repeat" }], zh);
+  assert.equal(tied.icon, "read", "repeated edits to one file tie with one viewed file");
+});
+
 test("summarizeActivityGroup formats Codex-style summaries in Chinese and English", () => {
   const zh = (key: string, ...values: unknown[]) => translate("zh-CN", key, ...values);
   const en = (key: string, ...values: unknown[]) => translate("en", key, ...values);
@@ -452,7 +466,7 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
     { id: "b2", type: "tool_call", toolName: "bash", args: { command: "pwd" }, status: "success" },
     { id: "c1", type: "tool_call", toolName: "mcp_query", args: {}, status: "success" },
   ], zh);
-  assert.equal(multiActions.icon, "read");
+  assert.equal(multiActions.icon, "terminal");
   assert.equal(multiActions.text, "已浏览 1 个文件 · 已运行 2 条命令 · 调用了 1 个工具");
   assert.equal(
     summarizeActivityGroup([
@@ -472,7 +486,7 @@ test("summarizeActivityGroup formats Codex-style summaries in Chinese and Englis
     { id: "c2", type: "tool_call", toolName: "custom_b", args: {}, status: "success" },
     { id: "c3", type: "tool_call", toolName: "custom_c", args: {}, status: "success" },
   ], zh);
-  assert.equal(listAndBash.icon, "folder");
+  assert.equal(listAndBash.icon, "tool");
   assert.equal(listAndBash.text, "已列出文件 · 已运行 2 条命令 · 调用了 3 个工具");
 
   const thinkingOnly = summarizeActivityGroup([

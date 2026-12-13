@@ -451,6 +451,7 @@ fn ambient_hook_artifacts_list_only_the_writers_registered_files() {
     assert_eq!(
         list(project.path()),
         json!([{"directory":dir, "files":[manifest, helper, listener], "truncated":false,
+            "checkCommand":draft["checkCommand"],
             "id":id, "status":"pending", "name":null, "error":null, "activity":[]}])
     );
     assert_eq!(list(other.path()), json!([]));
@@ -502,6 +503,11 @@ fn ambient_hook_artifacts_track_activation_pause_and_scoped_receipts() {
     assert_eq!(card["activity"].as_array().unwrap().len(), 6);
     assert_eq!(card["activity"][0], json!({"event":"build","at":7,"status":"accepted","runId":null}));
     assert!(!card["activity"].to_string().contains("private"));
+    db.execute("UPDATE deliveries SET status='failed', error='Script failed: PRIVATE_DETAIL'
+        WHERE hook=?1 AND received_at=7", [id]).unwrap();
+    let failed = read();
+    assert_eq!(failed["activity"][0]["error"], "Script failed");
+    assert!(!failed.to_string().contains("PRIVATE_DETAIL"));
     assert!(pause(other.path(), true).is_err());
     pause(project.path(), true).unwrap();
     wait("paused");
@@ -622,6 +628,16 @@ fn ambient_hook_draft_shows_only_the_selected_projects_existing_main_log() {
     assert!(unbound.get("currentRunId").is_none());
     assert!(unbound.get("currentMode").is_none());
     assert!(!events(&unbound).contains(result["sourceLogPath"].as_str().unwrap()));
+
+    let english = ambient_hooks::draft(&json!({"repository":project.path()}), &service).unwrap();
+    for (draft, rule) in [(&result, "不得修改"), (&english, "Do not modify")] {
+        let dir = PathBuf::from(draft["referenceDirectory"].as_str().unwrap());
+        let page = fs::read_to_string(dir.join("history.md")).unwrap();
+        for text in [rule, draft["dataRoot"].as_str().unwrap(), "events.sqlite", "sessions/", "planner-sessions/", "planning/"] {
+            assert!(page.contains(text), "missing {text}");
+        }
+        assert!(!page.contains(&id) && !page.contains("not included in draft"));
+    }
 }
 
 #[test]
@@ -688,11 +704,15 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
     let other = tempfile::tempdir().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     ambient_hooks::watch(&service, data.path(), addr.port(), stop.clone()).unwrap();
+    let check = |file: &std::path::Path| {
+        let hook = file.parent().unwrap().file_name().unwrap().to_str().unwrap();
+        check_hook(&[addr.port().to_string(), hook.to_owned()]).unwrap()
+    };
     let destination = |path: &std::path::Path| {
         let (status, body) = post("/api/ambient_hook_draft", "", &json!({"repository":path}));
         assert_eq!(status, 200, "{body}");
         let result = body["result"].as_object().unwrap();
-        assert_eq!(result.len(), 6);
+        assert_eq!(result.len(), 7);
         let reference = PathBuf::from(result["referenceDirectory"].as_str().unwrap());
         assert!(fs::read_to_string(reference.join("events.md")).unwrap().contains("Events and listeners"));
         assert!(reference.join("inputs.md").is_file() && reference.join("targets.md").is_file());
@@ -701,6 +721,9 @@ fn ambient_hook_http_validates_project_and_delivers_once_to_a_direct_conversatio
             json!(crate::native::host_path(data.path()))
         );
         let manifest = PathBuf::from(result["definitionPath"].as_str().unwrap());
+        let hook_id = manifest.parent().unwrap().file_name().unwrap().to_str().unwrap();
+        let command = result["checkCommand"].as_str().unwrap();
+        assert!(command.ends_with(&format!(" --check-hook {} {hook_id}", addr.port())));
         assert_eq!(result["statusPath"], json!(manifest.with_file_name("hook-status.json")));
         let scripts = PathBuf::from(result["scriptsDirectory"].as_str().unwrap());
         assert_eq!(scripts, manifest.with_file_name("scripts"));
@@ -762,7 +785,52 @@ process.exitCode = event.payload.exitCode || 0;"#,
     let public_status = || fs::read(&status_path).ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .unwrap_or_default();
+    let missing = check(&manifest);
+    assert_eq!(missing["status"], "inactive");
+    assert_eq!(missing["code"], "missing_manifest");
+    assert_eq!(missing["retryable"], false);
+    write_manifest(&json!({"listen":{"stdout":{"program":"node","args":["DO_NOT_ECHO"]}}}));
+    let incomplete = check(&manifest);
+    assert_eq!(incomplete["code"], "missing_on");
+    assert_eq!(incomplete["path"], "$.on");
+    assert!(!incomplete.to_string().contains("DO_NOT_ECHO"));
+    assert!(public_status()["error"].as_str().unwrap().contains("$.on"));
+    write_manifest(&json!({"on":"test","handler":"scripts/DO_NOT_ECHO"}));
+    let missing_handler = check(&manifest);
+    assert_eq!(missing_handler["code"], "missing_script");
+    assert_eq!(missing_handler["path"], "$.handler");
+    assert!(!missing_handler.to_string().contains("DO_NOT_ECHO"));
+    write_manifest(&json!({"on":"test","listen":[{"program":"node"},{"stdout":"scripts/DO_NOT_ECHO"}],"prompt":"go"}));
+    let missing_listener = check(&manifest);
+    assert_eq!(missing_listener["path"], "$.listen[1]");
+    assert_eq!(missing_listener["code"], "missing_script");
+    write_manifest(&json!({"on":["build.*",{"event":"build.*","PRIVATE_KEY":"DO_NOT_ECHO"},
+        {"event":"pi:*","status":"failed","runId":"PRIVATE_SOURCE"}],
+        "handler":"scripts/check build.cjs","prompt":"DO_NOT_ECHO"}));
+    let both = check(&manifest);
+    assert_eq!(both["events"], json!(["build.*","build.*","pi:*"]));
+    assert_eq!(both["triggerCount"], 3);
+    assert_eq!(both["triggerScope"], json!([
+        {"event":"build.*","source":"external","filterCount":0,"wildcard":true},
+        {"event":"build.*","source":"external","filterCount":1,"wildcard":true},
+        {"event":"pi:*","source":"internal","filterCount":2,"wildcard":true}
+    ]));
+    assert!(both.get("eventsTruncated").is_none());
+    assert!(!both.to_string().contains("PRIVATE_"));
+    assert_eq!(both["onEmptyHandlerOutput"], "use-default-prompt");
+    assert_eq!(both["listenerCount"], 0);
+    assert!(both.get("restartDelayMs").is_none());
+    assert_eq!(both["hasHandler"], true);
+    assert_eq!(both["hasPrompt"], true);
+    assert!(!both.to_string().contains("DO_NOT_ECHO"));
+    assert!(!repo.join("calls").exists() && !other.path().join("calls").exists());
     write_manifest(&definition);
+    let invalid = check(&manifest);
+    assert_eq!(invalid["status"], "invalid");
+    assert_eq!(invalid["code"], "invalid_target");
+    assert_eq!(invalid["path"], "$.targetRunId");
+    assert!(invalid["targetTitle"].is_null() && invalid["targetRunId"].is_null());
+    assert!(invalid["error"].is_string());
     wait_for(|| public_status()["status"] == "invalid");
     assert!(public_status()["error"].is_string());
     assert_eq!(public_status().as_object().unwrap().len(), 2);
@@ -770,6 +838,24 @@ process.exitCode = event.payload.exitCode || 0;"#,
     let mut disk = definition.clone();
     disk["projectPath"] = json!(repo);
     write_manifest(&disk);
+    let checked = check(&manifest);
+    assert_eq!(checked["status"], "active");
+    assert_eq!(checked["defaultTarget"], "existing");
+    assert_eq!(checked["format"], "legacy");
+    assert_eq!(checked["triggerScope"], json!([
+        {"event":"build","source":"external","filterCount":1,"wildcard":false}
+    ]));
+    assert_eq!(checked["hasCondition"], false);
+    assert_eq!(checked["listenerCount"], 0);
+    assert_eq!(checked["listenerTransports"], json!([]));
+    assert!(checked["externalEventHint"].is_string());
+    assert_eq!(checked["hasHandler"], false);
+    assert_eq!(checked["hasTriggerScript"], true);
+    assert_eq!(checked["hasPrompt"], true);
+    assert_eq!(checked["targetRunId"], id);
+    assert_eq!(checked["targetMode"], "direct");
+    assert!(checked.get("token").is_none() && checked.get("url").is_none());
+    assert!(!checked.to_string().contains("input-calls"));
     let expected_status = json!({"status":"active", "defaultTarget":"existing"});
     wait_for(|| public_status() == expected_status);
     let saved = connection(&manifest);
@@ -802,7 +888,34 @@ process.exitCode = event.payload.exitCode || 0;"#,
     assert_eq!(pause(true).0, 200);
     // Even before the managed listener is torn down, claims must be blocked.
     assert_eq!(post(events, token, &event).0, 409);
+    let paused = check(&manifest);
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["code"], "paused");
+    assert_eq!(paused["retryable"], false);
+    assert_eq!(paused["validation"], "valid");
+    assert_eq!(paused["scope"], "definition-and-scripts");
+    assert_eq!(paused["triggerScope"], checked["triggerScope"]);
     wait_for(|| public_status()["status"] == "paused");
+    write_manifest(&json!({"listen":{"stdout":"scripts/paused.cjs"}}));
+    let invalid_paused = check(&manifest);
+    assert_eq!(invalid_paused["status"],"paused");
+    assert_eq!(invalid_paused["validation"],"invalid");
+    assert!(invalid_paused.get("triggerScope").is_none());
+    assert_eq!(invalid_paused["path"],"$.on");
+    write_manifest(&json!({"on":"task","listen":{"stdout":"scripts/paused.cjs"},"prompt":"test"}));
+    assert_eq!(check(&manifest)["code"],"missing_script");
+    fs::write(dir.join("scripts/paused.cjs"),"require('node:fs').writeFileSync('unexpected-start','1')").unwrap();
+    let validated = check(&manifest);
+    assert_eq!(validated["status"],"paused");
+    assert_eq!(validated["restartDelayMs"], 2000);
+    assert_eq!(validated["triggerScope"], json!([
+        {"event":"task","source":"external","filterCount":0,"wildcard":false}
+    ]));
+    assert_eq!(validated["validation"],"valid");
+    assert!(validated.get("listenerRuntime").is_none());
+    assert!(!dir.join("unexpected-start").exists());
+    assert_eq!(public_status()["status"],"paused");
+    write_manifest(&disk);
     assert_eq!(post(events, token, &event).0, 409);
     assert_eq!(pause(false).0, 200);
     wait_for(|| public_status() == expected_status);
@@ -1014,12 +1127,28 @@ console.log(JSON.stringify(['positional','pi:conversation.turn.ended',{}]));
 emit('c','watch.c'); emit('c','watch.c');
 "#).unwrap();
     let manifest_body = json!({"name":"Mixed", "on":["pi:*", "watch.*", "request"],
+        "restartDelayMs": 400,
         "listen":["scripts/listen.cjs", {"program":"node", "args":["scripts/listen.cjs","b"]},
                   {"stdout":"scripts/pipe.cjs"}],
         "handler":"scripts/route.cjs"});
     fs::write(&path, manifest_body.to_string()).unwrap();
     wait_for(|| connection(&path)["status"] == "active");
     let mixed_conn = connection(&path);
+    let checked = check(&path);
+    assert_eq!(checked["events"], manifest_body["on"]);
+    assert_eq!(checked["listenerCount"], 3);
+    assert_eq!(checked["restartDelayMs"], 400);
+    assert!(checked["listenerExitHint"].as_str().unwrap().contains("normal exit"));
+    assert_eq!(checked["listenerTransports"],json!(["http","http","stdout"]));
+    assert_eq!(checked["scope"],"configuration");
+    assert_eq!(checked["hasHandler"],true);
+    assert_eq!(checked["hasPrompt"],false);
+    assert_eq!(checked["onEmptyHandlerOutput"], "finish");
+    assert!(checked["httpListenerHint"].is_string());
+    assert!(!checked.to_string().contains("scripts/"));
+    assert_eq!(checked["handlerCanOverrideTarget"], true);
+    assert_eq!(checked["defaultTarget"], "new-direct");
+    assert!(!checked.to_string().contains(mixed_conn["token"].as_str().unwrap()));
     wait_for(|| fs::read(path.with_file_name("hook-status.json")).ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .is_some_and(|v| v == json!({"status":"active", "defaultTarget":"new-direct"})));
@@ -1039,6 +1168,20 @@ emit('c','watch.c'); emit('c','watch.c');
         }
     }
     assert!(!state_dir.join("fake.txt").exists());
+    // Framing failures and rejected reserved events are transport diagnostics,
+    // not delivery failures. The listener's next good event still ran once.
+    let pipe_health = check(&path);
+    let observed = &pipe_health["listenerRuntime"][2];
+    assert_eq!(observed["index"], 2);
+    assert!(observed["invalidLines"].as_u64().unwrap() >= 3);
+    assert!(observed["rejectedEvents"].as_u64().unwrap() >= 2);
+    assert!(pipe_health["listenerRuntime"][0].get("invalidLines").is_none());
+    assert!(!observed.to_string().contains("malformed"));
+    let mixed_id = path.parent().unwrap().file_name().unwrap().to_str().unwrap();
+    let mixed_card = || ambient_hooks::artifacts::list(&json!({"repository":repo,"hookIds":[mixed_id]}),&service).unwrap();
+    let card = mixed_card();
+    assert!(card[0]["listenerRuntime"][2]["invalidLines"].as_u64().unwrap() >= 3);
+    assert!(!card.to_string().contains(mixed_conn["token"].as_str().unwrap()));
     assert_eq!(send_mixed("c", "watch.other").0, 409);
     for (key, status) in [("skip","ignored"),("go","submitted"),("big","submitted")] {
         let (code, receipt) = send_mixed(key,"request");
@@ -1067,10 +1210,31 @@ emit('c','watch.c'); emit('c','watch.c');
     }
     // A long-running producer must not buffer until exit, and replacing just
     // the watched script must replace the pipe without losing its first line.
+    wait_for(|| mixed_card()[0]["listenerRuntime"][2]["restarts"].as_u64().is_some_and(|n| n > 0));
+    let invalid = r#"console.log('PRIVATE_BAD_LINE');setInterval(()=>{},1000);"#;
+    crate::path_safety::write_file_no_follow(&scripts.join("pipe.cjs"), invalid.as_bytes()).unwrap();
+    // A restarted copy of the preceding script also prints malformed lines.
+    // Reconcile first and require counters from the replacement group.
+    assert_eq!(check(&path)["status"], "active");
+    wait_for(|| {
+        let card = mixed_card();
+        let listener = &card[0]["listenerRuntime"][2];
+        listener["restarts"] == 0 && listener["invalidLines"] == 1 && listener["issue"] == "invalid-line"
+    });
+    let unhealthy = check(&path);
+    assert_eq!(unhealthy["status"], "active");
+    assert_eq!(unhealthy["listenerRuntime"][2]["issue"], "invalid-line");
+    assert!(unhealthy["listenerRuntime"][2]["hint"].is_string());
+    assert!(!unhealthy.to_string().contains("PRIVATE_BAD_LINE"));
     let updated = r#"process.stdout.write(JSON.stringify({id:'reloaded',type:'watch.c',payload:{}})+'\r\n');setInterval(()=>{},1000);"#;
     crate::path_safety::write_file_no_follow(&scripts.join("pipe.cjs"), updated.as_bytes()).unwrap();
     wait_for(|| state_dir.join("reloaded.txt").is_file());
     wait_for(|| send_mixed("reloaded","watch.c").1["status"] == "completed");
+    let reset = check(&path);
+    assert_eq!(reset["listenerRuntime"][2]["state"],"running");
+    assert_eq!(reset["listenerRuntime"][2]["invalidLines"],0);
+    assert_eq!(reset["listenerRuntime"][2]["rejectedEvents"],0);
+    assert!(reset["listenerRuntime"][2].get("issue").is_none());
     assert_eq!(fs::read_to_string(state_dir.join("c.txt")).unwrap(),"watch.c\n");
     for key in ["fake", "positional", "unintended"] {
         assert!(!state_dir.join(format!("{key}.txt")).exists());
@@ -1084,6 +1248,100 @@ emit('c','watch.c'); emit('c','watch.c');
     assert_eq!(send_mixed("old-token","request").0,403);
     assert_eq!(fs::read_to_string(state_dir.join("go.txt")).unwrap(),"request\n");
     fs::remove_file(&path).unwrap();
+
+    // A final handoff must succeed before the registration is closed. Two
+    // parallel handlers can elect to finish, but only one can deliver it.
+    let once = destination(repo);
+    let once_dir = once.parent().unwrap();
+    let once_id = once_dir.file_name().unwrap().to_str().unwrap();
+    let unknown = uuid::Uuid::new_v4().to_string();
+    fs::write(once_dir.join("scripts/end.cjs"),format!(r#"
+const fs = require('node:fs'), path = require('node:path');
+const {{id}} = JSON.parse(fs.readFileSync(0, 'utf8'));
+if (id === 'bad') console.log(JSON.stringify({{finished:true,prompt:'bad',target:'{unknown}'}}));
+else if (id === 'data') console.log(JSON.stringify({{wake:false}}));
+else {{
+  const dir = process.env.PI_N_LOCAL_DATA;
+  fs.writeFileSync(path.join(dir,id), 'started');
+  const timer = setInterval(() => {{
+    if (!fs.existsSync(path.join(dir,'go'))) return;
+    clearInterval(timer);
+    console.log(JSON.stringify({{finished:true,prompt:'one last wake'}}));
+  }}, 20);
+  setTimeout(() => process.exit(1), 8000).unref();
+}}
+"#)).unwrap();
+    fs::write(&once,json!({"name":"Once","on":["once","pi:*"],"handler":"scripts/end.cjs","target":id}).to_string()).unwrap();
+    wait_for(|| connection(&once)["status"] == "active");
+    let one_conn = connection(&once);
+    let send_one = |key: &str| post(&format!("/ambient/{once_id}/events"),one_conn["token"].as_str().unwrap(),
+                                    &json!({"id":key,"type":"once","payload":{"finished":true}}));
+    assert_eq!(post(&format!("/ambient/{once_id}/events"),one_conn["token"].as_str().unwrap(),
+                    &json!({"finished":true})).0,400);
+    for (key,status) in [("data","ignored"),("bad","failed")] {
+        assert_eq!(send_one(key).0,202);
+        wait_for(|| send_one(key).1["status"] == status);
+        assert_eq!(check(&once)["status"],"active");
+    }
+    for key in ["alpha","beta"] {
+        assert_eq!(send_one(key).0,202);
+    }
+    wait_for(|| ["alpha","beta"].iter().all(|key|once_dir.join("localData").join(key).exists()));
+    fs::write(once_dir.join("localData/go"),"").unwrap();
+    wait_for(|| connection(&once)["status"] == "finished");
+    let terminal = check(&once);
+    assert_eq!(terminal["status"],"finished");
+    assert_eq!(terminal["retryable"],false);
+    assert!(connection(&once).get("token").is_none());
+    assert_eq!(send_one("later").0,409);
+    wait_for(|| ["alpha","beta"].iter().all(|key|send_one(key).1["status"] != "accepted"));
+    let receipts = [send_one("alpha"),send_one("beta")];
+    assert!(receipts.iter().all(|(code,_)| *code == 200));
+    assert_eq!(receipts.iter().filter(|(_,r)|r["status"]=="submitted" && r["runId"]==id).count(),1);
+    assert_eq!(receipts.iter().filter(|(_,r)|r["status"]=="ignored").count(),1);
+    assert_eq!(service.runtime.lock().unwrap().state.events.iter().filter(|e|
+        matches!(&e.kind, EventKind::NodeMessaged { instruction, .. } if instruction=="one last wake")).count(),1);
+    assert_eq!(ambient_hooks::artifacts::list(&json!({"repository":repo,"hookIds":[once_id]}),&service)
+        .unwrap()[0]["status"],"finished");
+    for paused in [true,false] {
+        assert!(ambient_hooks::artifacts::set_paused(&json!({"repository":repo,"hookId":once_id,"paused":paused}),&service).is_err());
+    }
+    fs::write(&once,"{}").unwrap();
+    assert_eq!(check(&once)["status"],"finished");
+
+    // A managed producer may end silently or tie the end to one matched
+    // event. Ignore a nonmatching final event and never restart on success.
+    for silent in [false,true] {
+        let once = destination(repo);
+        let dir = once.parent().unwrap();
+        let line = if silent { json!({"finished":true}) }
+            else { json!({"finished":true,"event":{"id":"last","type":"found","payload":{}}}) };
+        fs::write(dir.join("scripts/watch.cjs"),format!(r#"
+const fs = require('node:fs');
+fs.appendFileSync('starts','x');
+console.log(JSON.stringify({{finished:true,event:{{id:'early',type:'other',payload:{{}}}}}}));
+console.log(JSON.stringify({line}));
+"#)).unwrap();
+        let mut body = json!({"on":"found","listen":{"stdout":"scripts/watch.cjs"},"restartDelayMs":100,
+            "target":id,"prompt":"found it"});
+        if silent {
+            // The whole group must stop even when another listener is already
+            // waiting for a day-long restart delay.
+            body["restartDelayMs"] = json!(86400000);
+            body["listen"] = json!([
+                {"stdout":{"program":"node","args":["-e","require('node:fs').writeFileSync('exited','ok')"]}},
+                {"stdout":{"program":"node","args":["-e",
+                    "const t=setInterval(()=>{if(require('fs').existsSync('exited')){clearInterval(t);setTimeout(()=>require('./scripts/watch.cjs'),300)}},25)"]}}
+            ]);
+        }
+        fs::write(&once,body.to_string()).unwrap();
+        wait_for(|| connection(&once)["status"]=="finished");
+        assert_eq!(check(&once)["status"],"finished");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(fs::read_to_string(dir.join("starts")).unwrap(),"x");
+        assert_eq!(service.runtime.lock().unwrap().state.events.iter().filter(|e|
+            matches!(&e.kind, EventKind::NodeMessaged { instruction, .. } if instruction=="found it")).count(),1);
+    }
 
     // The managed script stays in the user's project, outside local data.
     let listener = repo.join("watch.cjs");

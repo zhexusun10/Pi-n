@@ -342,15 +342,15 @@ test("completion notifications persist locally and remain usable when storage wr
   }
 });
 
-test("completion notification sound defaults to on and explicit opt-outs disable it", () => {
-  for (const value of [null, "1", "true", "unknown", ""]) {
+test("completion notification sound defaults to off unless explicitly enabled", () => {
+  for (const value of ["1", "true"]) {
     assert.equal(readCompletionNotificationSound({ getItem: key => key === COMPLETION_NOTIFICATION_SOUND_KEY ? value : null }), true);
   }
-  for (const value of ["0", "false"]) {
+  for (const value of [null, "0", "false", "unknown", ""]) {
     assert.equal(readCompletionNotificationSound({ getItem: key => key === COMPLETION_NOTIFICATION_SOUND_KEY ? value : null }), false);
   }
-  assert.equal(readCompletionNotificationSound(), true, "unavailable storage uses the default");
-  assert.equal(readCompletionNotificationSound({ getItem: () => { throw new Error("blocked"); } }), true);
+  assert.equal(readCompletionNotificationSound(), false, "unavailable storage uses the default");
+  assert.equal(readCompletionNotificationSound({ getItem: () => { throw new Error("blocked"); } }), false);
 });
 
 test("completion notification sound persists locally and remains usable when storage writes fail", () => {

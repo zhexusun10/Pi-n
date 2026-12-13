@@ -139,6 +139,7 @@ fn bind_run(runtime: &Runtime, request: &mut TurnRequest) -> ApiResult<(TurnKind
         config.planner_write_tools = frozen.planner_write_tools;
         if !initial {
             config.isolate_parallel_nodes = frozen.isolate_parallel_nodes;
+            config.strict_workspace_isolation = frozen.strict_workspace_isolation;
         }
     }
     let kind = if initial {

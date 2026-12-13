@@ -1,0 +1,262 @@
+use super::*;
+use serde_json::{json, Value};
+
+fn line(entry: Value) -> String {
+    format!("{entry}\n")
+}
+
+fn reply(id: &str, parent: &str, time: u64, text: &str) -> String {
+    line(
+        json!({"id":id, "parentId":parent, "type":"message", "message":{
+            "role":"assistant", "timestamp":time, "stopReason":"stop", "content":[{"type":"text", "text":text}]
+        }}),
+    )
+}
+
+fn source() -> (tempfile::TempDir, Runtime, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("project");
+    fs::create_dir(&repo).unwrap();
+    let mut runtime = Runtime::open(&temp.path().join("data")).unwrap();
+    let config = serde_json::from_value(json!({"repository":repo, "model":"test/model"})).unwrap();
+    runtime
+        .create(
+            Graph {
+                original_goal: "Opening".into(),
+                nodes: vec![Node {
+                    id: "task".into(),
+                    task: "Opening".into(),
+                }],
+                edges: vec![],
+            },
+            config,
+        )
+        .unwrap();
+    runtime.set_route("graph").unwrap();
+    runtime
+        .emit(EventKind::ConversationRenamed {
+            title: "My title".into(),
+        })
+        .unwrap();
+    let run = &runtime.state.run_id;
+    let dir = runtime.root.join("planner-sessions").join(run);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("pi_{run}.jsonl"));
+    let records = line(
+        json!({"type":"session", "id":run, "piNRunId":run, "version":3, "piNFormat":1, "cwd":repo}),
+    ) + &line(
+        json!({"type":"message","id":"u1","parentId":null,"message":{"role":"user","timestamp":5,"content":[
+            {"type":"text","text":"Opening"},{"type":"image","mimeType":"image/png","data":"AAAA"}]}}),
+    ) + &reply("a1", "u1", 10, "same")
+        + &reply("old", "a1", 15, "abandoned")
+        + &line(
+            json!({"type":"message","id":"u2","parentId":"a1","message":{"role":"user","content":"Follow-up"}}),
+        )
+        + &reply("a2", "u2", 20, "same");
+    fs::write(&path, records).unwrap();
+    (temp, runtime, path)
+}
+
+#[test]
+fn checkpoint_import_replays_only_the_selected_path_and_resumes_independently() {
+    let (_temp, runtime, path) = source();
+    let original = fs::read(&path).unwrap();
+    let selected = Checkpoint {
+        execution_id: None,
+        timestamp: Some(10),
+        entry_id: None,
+    };
+    let fork = import(&runtime, Some(&selected)).unwrap();
+    let mut child = runtime.open_run(&fork.run_id).unwrap();
+    assert_eq!(child.state.title.as_deref(), Some("(2) My title"));
+    assert_eq!(child.state.graph.original_goal, "Opening");
+    assert_eq!(child.state.phase, "completed");
+    assert!(child.is_serial() && child.state.approved);
+    assert!(child.state.events.iter().any(|e| matches!(&e.kind,
+        EventKind::Routed {images:Some(images), ..} if images[0].data == "AAAA")));
+    let execution = child.state.executions[0].clone();
+    let page = runtime
+        .store
+        .execution_log_page(&fork.run_id, &execution.id, 0, 10000)
+        .unwrap();
+    assert_eq!(page.content, reply("a1", "u1", 10, "same"));
+    assert_eq!(execution.output_bytes, page.content.len());
+    let (file, session) = session_export::main_session_file(&child.root, &child.state)
+        .unwrap()
+        .unwrap();
+    assert_ne!(file, path);
+    assert_ne!(session, runtime.state.run_id);
+    let bytes = fs::read_to_string(&file).unwrap();
+    assert!(
+        bytes.contains("Opening") && !bytes.contains("Follow-up") && !bytes.contains("abandoned")
+    );
+    crate::session_branch::validate_session(
+        file.parent().unwrap(),
+        &session,
+        std::path::Path::new(&execution.worktree),
+    )
+    .unwrap();
+    child.intervene("task", "New direction").unwrap();
+    let job = child.jobs().unwrap().remove(0);
+    assert_eq!(job.resume_execution_id, Some(execution.id));
+    assert_eq!(job.execution.session_id, session);
+    assert_eq!(job.task, "New direction");
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn sidebar_repeats_create_siblings_until_the_fork_has_progress() {
+    let (_temp, runtime, _) = source();
+    let fork = import(&runtime, None).unwrap();
+    let child = runtime.open_run(&fork.run_id).unwrap();
+    let (file, _) = session_export::main_session_file(&child.root, &child.state)
+        .unwrap()
+        .unwrap();
+    let full = fs::read_to_string(&file).unwrap();
+    assert!(full.contains("Follow-up") && !full.contains("abandoned"));
+    assert_eq!(
+        import(&runtime, None).unwrap().title.as_deref(),
+        Some("(3) My title")
+    );
+    assert_eq!(
+        import(&child, None).unwrap().title.as_deref(),
+        Some("(4) My title")
+    );
+    fs::write(&file, full + &line(json!({"type":"message","id":"u3","parentId":"a2","message":{"role":"user","content":"More"}}))
+        + &reply("a3", "u3", 30, "Progress")).unwrap();
+    let nested = import(&child, None).unwrap();
+    assert_eq!(nested.title.as_deref(), Some("(2)(2) My title"));
+    let metadata = snapshot_metadata(&nested).unwrap();
+    let branch = metadata["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(branch["lineage"][0]["entry_id"], "a2");
+    assert_eq!(branch["lineage"][1]["entry_id"], "a3");
+    assert_eq!(branch["execution_id"], nested.executions[0].id);
+    assert_eq!(branch["opening_timestamp"], 5);
+    let earlier = Checkpoint {
+        execution_id: Some(fork.executions[0].id.clone()),
+        timestamp: Some(10),
+        entry_id: Some("a1".into()),
+    };
+    assert_eq!(
+        import(&child, Some(&earlier)).unwrap().title.as_deref(),
+        Some("(5) My title")
+    );
+}
+
+#[test]
+fn api_branch_keeps_followups_searchable_and_attachments_independent() {
+    let (_temp, runtime, path) = source();
+    let parent = runtime.state.run_id.clone();
+    let repo = runtime.state.config.as_ref().unwrap().repository.clone();
+    let root = runtime.root.clone();
+    let attach = |name: &str| {
+        crate::attachment_inputs::store(
+            &root,
+            Some(&parent),
+            &Uuid::new_v4().to_string(),
+            name,
+            name.as_bytes(),
+        )
+        .unwrap()
+    };
+    let kept = attach("keep me.txt");
+    let later = attach("later.txt");
+    let prompt = format!(
+        "{} Follow-up",
+        crate::attachment_inputs::format_mention(&kept)
+    );
+    let input = crate::engine::feedback_input::prompt(&prompt, Some(&Uuid::new_v4().to_string()));
+    let records = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"Follow-up\"", &json!(input).to_string());
+    fs::write(
+        &path,
+        records
+            + &line(
+                json!({"type":"message", "id":"u3", "parentId":"a2", "message":{
+        "role":"user", "content":crate::attachment_inputs::format_mention(&later) }}),
+            )
+            + &reply("a3", "u3", 30, "Later reply"),
+    )
+    .unwrap();
+    let service = Arc::new(Service {
+        runtime: Mutex::new(runtime),
+        driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()),
+        planning: AtomicBool::new(false),
+        extension: root.join("unused"),
+    });
+    let body = json!({"runId":parent, "checkpoint":{"timestamp":20}, "detail":"metadata"});
+    let owner = api_service(&service, "branch_conversation", &body).unwrap();
+    let response = dispatch(&owner, "branch_conversation", body).unwrap();
+    let child = response["runId"].as_str().unwrap();
+    assert_ne!(child, parent);
+    let search = dispatch(
+        &service,
+        "search_conversations",
+        json!({"repository":repo,"role":"user","query":"Follow-up"}),
+    )
+    .unwrap();
+    assert_eq!(search["matches"][0]["runId"], child, "{search}");
+    let mut runtime = service.runtime.lock().unwrap();
+    runtime.delete_run(&parent).unwrap();
+    let child = runtime.open_run(child).unwrap();
+    let (file, _) = session_export::main_session_file(&root, &child.state)
+        .unwrap()
+        .unwrap();
+    let saved = fs::read_to_string(file).unwrap();
+    let files = root
+        .join(crate::attachment_inputs::BUCKET)
+        .join(&child.state.run_id);
+    let copied = files
+        .join(kept.parent().unwrap().file_name().unwrap())
+        .join("keep me.txt");
+    assert_eq!(fs::read_to_string(&copied).unwrap(), "keep me.txt");
+    assert!(saved.contains(&crate::attachment_inputs::display_path(&copied)));
+    assert!(!saved.contains("later.txt") && !saved.contains("Later reply"));
+    assert_eq!(fs::read_dir(files).unwrap().count(), 1);
+    assert!(saved.contains("<pi-n-feedback-id>"));
+    let execution = &child.state.executions[0];
+    let log = child
+        .store
+        .execution_log_page(&child.state.run_id, &execution.id, 0, 10000)
+        .unwrap();
+    assert!(log.content.contains("Follow-up") && !log.content.contains("<pi-n-feedback-id>"));
+    let mut child = child;
+    child.intervene("task", "Continue in the branch").unwrap();
+    let next = child.jobs().unwrap().remove(0);
+    assert_eq!(
+        next.resume_execution_id.as_deref(),
+        Some(child.state.executions[0].id.as_str())
+    );
+}
+
+#[test]
+fn stale_or_ambiguous_checkpoints_do_not_create_runs() {
+    let (_temp, runtime, path) = source();
+    let original = fs::read_to_string(&path).unwrap();
+    let broken = original.replace("\"parentId\":\"u2\",", "");
+    assert_ne!(broken, original);
+    fs::write(&path, broken).unwrap();
+    assert!(
+        import(&runtime, None).is_err(),
+        "missing parentId is not an explicit root"
+    );
+    fs::write(&path, &original).unwrap();
+    let point = Checkpoint {
+        execution_id: None,
+        timestamp: Some(15),
+        entry_id: None,
+    };
+    assert!(import(&runtime, Some(&point)).is_err());
+    fs::write(path, original + &reply("collision", "a2", 10, "same")).unwrap();
+    let duplicate = Checkpoint {
+        timestamp: Some(10),
+        ..point
+    };
+    assert!(import(&runtime, Some(&duplicate)).is_err());
+    assert_eq!(
+        runtime.store.runs().unwrap(),
+        vec![runtime.state.run_id.clone()]
+    );
+}

@@ -16,6 +16,7 @@ pub(crate) mod outbox;
 #[cfg(test)]
 pub(crate) use conversations::forget_catalog;
 pub use conversations::{conversation_summaries, ConversationCatalog, ConversationSummary};
+pub(crate) use conversations::truncate_summary_title;
 pub use logs::LogPage;
 /// Breaking persisted-format boundary. Unversioned databases belong to older releases.
 pub(crate) const FORMAT_VERSION: i64 = 1;
@@ -89,6 +90,7 @@ fn event_kind_name(kind: &EventKind) -> &'static str {
         EventKind::NodeTaskUpdated { .. } => "node_task_updated",
         EventKind::DraftEdited { .. } => "draft_edited",
         EventKind::ConversationRenamed { .. } => "conversation_renamed",
+        EventKind::ConversationBranched { .. } => "conversation_branched",
         EventKind::Paused { .. } => "paused",
         EventKind::NodeModelOverrideUpdated { .. } => "node_model_override_updated",
         EventKind::ConversationModelsUpdated { .. } => "conversation_models_updated",
@@ -325,6 +327,8 @@ impl Store {
             CREATE INDEX IF NOT EXISTS events_planning_id ON events(planning_id) WHERE planning_id IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_nested_planning_id ON events(nested_planning_id) WHERE nested_planning_id IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_execution ON events(execution_id,kind);
+            CREATE INDEX IF NOT EXISTS events_branch_parent ON events(json_extract(payload,'$.lineage[#-1].parent'))
+              WHERE kind='conversation_branched';
             PRAGMA user_version=1;
             COMMIT;")
             .map_err(|error| error.to_string())?;

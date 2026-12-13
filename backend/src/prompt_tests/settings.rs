@@ -5,6 +5,7 @@ fn planning_preflight_checks_model_format() {
     let mut config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         environment: None,
         repository: "/tmp/fake".into(),
         post_task_review: false,
@@ -43,6 +44,7 @@ fn planning_preflight_fetches_catalog_only_once_for_both_roles() {
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         environment: None,
         repository: "/tmp/fake".into(),
         post_task_review: false,
@@ -290,6 +292,7 @@ fn save_config_updates_bootstrap_and_persists() {
         environment: None,
         repository: temp_dir.path().to_string_lossy().into(),
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         model: "openai/gpt-4o".into(),
         role_models: Default::default(),
         thinking_level: "high".into(),

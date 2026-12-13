@@ -17,6 +17,9 @@ def load():
 
 def verify(rows,plan,strict=False):
     expected=f.metadata()
+    if strict:
+        # Verify the original renderer for replay. Live sampling still checks the product.
+        expected['inputs']['src/services/ambientHook.ts']=f.life.lab.sha(f.HERE/'renderer.ts.txt')
     if any(plan.get(k)!=v for k,v in expected.items() if k!='inputs' or strict):
         raise ValueError('wrong inputs, profile or schedule')
     jobs=plan['jobs']

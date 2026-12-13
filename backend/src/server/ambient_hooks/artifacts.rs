@@ -64,7 +64,7 @@ pub(in crate::server) fn list(body: &Value, service: &Arc<Service>) -> Result<Va
     let mut registered = db
         .prepare(
             "SELECT s.name, CASE WHEN s.paused=1 THEN 'paused'
-                WHEN s.status='invalid' THEN 'invalid'
+                WHEN s.status IN ('invalid','finished') THEN s.status
                 WHEN f.active_definition IS NOT NULL THEN s.status END, s.error
          FROM hooks h JOIN file_hooks f USING(id) LEFT JOIN hook_state s USING(id)
          WHERE h.project=?1 AND h.id=?2",
@@ -75,7 +75,8 @@ pub(in crate::server) fn list(body: &Value, service: &Arc<Service>) -> Result<Va
     let mut activity = db
         .prepare(
             "SELECT d.received_at, d.status, r.run_id,
-                CASE WHEN json_valid(d.body) THEN substr(json_extract(d.body,'$.type'),1,96) END
+                CASE WHEN json_valid(d.body) THEN substr(json_extract(d.body,'$.type'),1,96) END,
+                CASE WHEN d.status='failed' THEN substr(d.error,1,256) END
          FROM deliveries d LEFT JOIN hook_runs r ON d.status='submitted'
             AND r.project=?1 AND r.run_id=d.run_id
          WHERE d.hook=?2 ORDER BY d.received_at DESC,d.rowid DESC LIMIT 6",
@@ -114,18 +115,29 @@ pub(in crate::server) fn list(body: &Value, service: &Arc<Service>) -> Result<Va
             files[start..].sort();
         }
         let status = match status.as_deref() {
-            Some("paused") => "paused",
+            Some(state @ ("paused" | "finished")) => state,
             _ if !has_manifest => "inactive",
             Some(value @ ("invalid" | "degraded" | "active")) => value,
             _ => "pending",
         };
         let recent = activity.query_map(params![project, id], |row| {
             let status: String = row.get(1)?;
-            Ok(json!({"at":row.get::<_, Option<i64>>(0)?, "status":receipt_status(&status),
-                "runId":row.get::<_, Option<String>>(2)?, "event":row.get::<_, Option<String>>(3)?}))
+            let mut item = json!({"at":row.get::<_, Option<i64>>(0)?, "status":receipt_status(&status),
+                "runId":row.get::<_, Option<String>>(2)?, "event":row.get::<_, Option<String>>(3)?});
+            if let Some(error) = row.get::<_, Option<String>>(4)? {
+                item["error"] = json!(delivery_error(&error));
+            }
+            Ok(item)
         }).and_then(|rows| rows.collect::<Result<Vec<_>, _>>()).map_err(|e| e.to_string())?;
+        let runtime = if matches!(status, "active" | "degraded") {
+            listeners::observations(&dir)
+        } else {
+            Vec::new()
+        };
         groups.push(
             json!({"directory":host_path(&dir), "files":files, "truncated":truncated,
+                "checkCommand":check::command(id)?,
+                "listenerRuntime": runtime,
             "id":id, "name":name, "status":status, "activity":recent,
             "error":error.filter(|_| matches!(status,"invalid" | "degraded"))}),
         );
@@ -144,21 +156,45 @@ pub(in crate::server) fn set_paused(body: &Value, service: &Arc<Service>) -> Res
     let paused: bool = argument(body, "paused")?;
     let project = crate::path_identity::path_key(Path::new(&repository));
     let root = service_data_root(service)?;
-    let db = database(&root)?;
-    // Never rename or edit user files. The watcher owns listener shutdown and
-    // re-validates the current manifest before allowing new events on resume.
-    let changed = db
+    let mut db = database(&root)?;
+    // Serialize invalidation with listener publication, but never wait for the
+    // watcher to observe a pause before rejecting new claims.
+    let _edit = listeners::edit_guard()?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let changed = tx
         .execute(
             "INSERT INTO hook_state(id, paused)
              SELECT id, ?3 FROM hooks JOIN file_hooks USING(id) WHERE project=?1 AND id=?2
-             ON CONFLICT(id) DO UPDATE SET paused=excluded.paused",
+             ON CONFLICT(id) DO UPDATE SET paused=excluded.paused,status=NULL,error=NULL
+             WHERE hook_state.status IS NOT 'finished' AND hook_state.paused<>excluded.paused",
             params![project, id, paused],
         )
         .map_err(|e| e.to_string())?;
     if changed == 0 {
-        return Err("Hook unavailable in this project".into());
+        let registered = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hooks JOIN file_hooks USING(id) WHERE project=?1 AND id=?2)",
+            params![project, id], |row| row.get::<_, bool>(0),
+        ).map_err(|e| e.to_string())?;
+        if !registered {
+            return Err("Hook unavailable in this project".into());
+        }
+        if completion::finished(&tx, &id).map_err(|e| e.to_string())? {
+            return Err("This Hook has finished. Create a new Hook to run it again.".into());
+        }
+        return Ok(json!({"paused":paused}));
     }
-    changes::refresh(&root, id.clone());
+    // Resume only requests revalidation. It must never expose an old receiver,
+    // even if pause and resume are coalesced into a single watcher batch.
+    tx.execute(
+        "UPDATE file_hooks SET active_definition=NULL WHERE id=?1",
+        [&id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    changes::subscription(&root, &id, None);
+    changes::pause_changed(&root, &id);
     sse::notify_hook_activity(&id);
     Ok(json!({"paused":paused}))
 }

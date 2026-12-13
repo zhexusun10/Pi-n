@@ -1749,7 +1749,9 @@ fn run_turn(
     let mut timed_out = false;
     let mut turn = host::TurnState::default();
     let mut allow_lru = false;
+    let trace = crate::runtime::trace_enabled();
     let mut first_delta = None;
+    let mut first_text_delta = None;
     let mut first_output_ms = None;
     let mut file_evidence = (rpc_agent && is_source_native_agent(request))
         .then(|| file_evidence::EvidenceBridge::new(request.cwd.to_owned()));
@@ -1852,9 +1854,18 @@ fn run_turn(
                                 == Some(Value::Bool(true));
                             turn.settle();
                         }
-                        "message_update" if first_delta.is_none() && matches!(
-                            event["assistantMessageEvent"]["type"].as_str(), Some("text_delta" | "thinking_delta")
-                        ) => first_delta = Some(binding.launch_started.elapsed().as_millis()),
+                        "message_update" if trace && first_text_delta.is_none() => {
+                            let text = event["assistantMessageEvent"]["type"] == "text_delta";
+                            if (first_delta.is_none() || text)
+                                && output_buffer::delta(event).is_some_and(|s| !s.trim().is_empty())
+                            {
+                                let elapsed = binding.launch_started.elapsed().as_millis();
+                                first_delta.get_or_insert(elapsed);
+                                if text {
+                                    first_text_delta = Some(elapsed);
+                                }
+                            }
+                        }
                         "extension_ui_request" | "extension_error" if rpc_agent => {
                             if let Some(sender) = &channels.rpc_sender {
                                 if let Ok(mut ui) = channels.rpc_ui.lock() {
@@ -2065,8 +2076,8 @@ fn run_turn(
     // Includes timeout/EOF paths without a final message: never lose the last
     // buffered thinking/text suffix, even if the child did not settle.
     output_buffer.flush(&mut *on_output)?;
-    if crate::runtime::trace_enabled() {
-        eprintln!("[Pi^n] [Turn] role={} first_model_delta_ms={first_delta:?} pipe_peak_bytes={}", request.role.name(), channels.receiver.peak_bytes());
+    if trace {
+        eprintln!("[Pi^n] [Turn] role={} first_model_delta_ms={first_delta:?} first_text_delta_ms={first_text_delta:?} pipe_peak_bytes={}", request.role.name(), channels.receiver.peak_bytes());
     }
     Ok(TurnOutcome {
         final_text,

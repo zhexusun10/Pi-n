@@ -73,7 +73,7 @@ fn project_message(message: &mut Value) {
     }
 }
 
-pub(super) fn project_event(event: &mut Value) {
+pub(crate) fn project_event(event: &mut Value) {
     if let Some(message) = event.get_mut("message") {
         project_message(message);
     }

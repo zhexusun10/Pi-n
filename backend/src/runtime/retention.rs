@@ -399,7 +399,7 @@ impl Runtime {
             })
             .map(|node| node.id.as_str())
             .collect();
-        if ready.len() > workspace_policy::SHARED_SOURCE_BATCH_LIMIT {
+        if config.isolates_batch(ready.len()) {
             ready.len()
         } else {
             ready

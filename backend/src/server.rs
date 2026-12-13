@@ -22,11 +22,13 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) mod ambient_hooks;
+pub use ambient_hooks::check::{check_hook, check_hook_report};
 #[cfg(test)]
 mod api_protocol_tests;
 mod api_transport;
 pub(crate) mod commands;
 mod composer;
+mod conversation_fork;
 mod controls;
 mod driver;
 mod graph_config;
@@ -545,6 +547,7 @@ fn bootstrap_projection(
             planner_write_tools: true,
             feedback_enabled: false,
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
             environment: None,
             #[cfg(feature = "fixture")]
             engine: "pi".into(),

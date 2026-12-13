@@ -1,0 +1,41 @@
+{
+  "hashes": {
+    "rows.jsonl": "db55be4619ca2c5dc95cdd94f3e9cf2720c2bbfbbd0a08dd5db7c1f1ced43404",
+    "meta.json": "cffb6055cba52e717c36053335798bc57bfe99b6626fe58e72fe73ddb9cd886e",
+    "votes.jsonl": "92abe3352593168fa6a046c6d0e1b122af0f627e4d5577fe30c43ddabbca626c"
+  },
+  "judge": {
+    "inputs": {
+      "benchmark/ambient-hook/astra_low/judge_astra.py": "92e65f859f808fd579449c024e8a9428c2073544c9f99ce70724211b90dfcbd2",
+      "benchmark/ambient-hook/astra_low/guard.ts": "383ded7156d9946796cba581f686f69236933b451bc8085feb09351ee1524439",
+      "benchmark/ambient-hook/astra_low/astra_profile.py": "f1f09aa535f5fbd3d410b0256dc07801babeb71224eacf757ba9787fda847e55",
+      "benchmark/ambient-hook/flex/judge.txt": "32fce71ccd34b32d4b352b36a0a9b85e3aceb44d6671240823b57a8dc0a7b3dc",
+      "benchmark/ambient-hook/flex/judge.py": "54e2c88d2fab08d8e8d87622280c39af982918ca6463d24816a1fc05c2aa259c",
+      "benchmark/ambient-hook/flex/results_flex.py": "ccf83e8554b3b60469de4c7088cb087c5148431284247222bda67c9669078c80",
+      "benchmark/ambient-hook/flex/challenges.py": "77922556e8ad8717fc5f447bd092f38924e3e8477b2d4694071238455ddb1765",
+      "benchmark/ambient-hook/adaptive_round/ballots.py": "f875551033c6a1d03279234345537af90f32236066064690049dc128e514fe7f",
+      "benchmark/ambient-hook/adaptive/suite.py": "c0e3f2f12b79c6b79ed37847fb23d1ed55d65509ad684ccff67d90baae04cae8",
+      "benchmark/ambient-hook/adaptive/relay.py": "410f3360f3a3adc71249d4b766bfdeda7790da781a7d723261e98b829dcfd87e",
+      "benchmark/ambient-hook/adaptive/authority.py": "6d1e8d93944bdb85f5c6aef2f0048e94b44bed50a3eb5cbe7d840ca1103be606"
+    },
+    "firstBase": {
+      "state": [
+        "dispatch",
+        "ambiguous",
+        "unresolved"
+      ],
+      "intent": [
+        "absent",
+        "museum",
+        "research",
+        "relay"
+      ]
+    },
+    "profile": {
+      "model": "openai/gpt-6.3-astra",
+      "thinkingLevel": "low"
+    },
+    "limit": 6
+  },
+  "excluded": []
+}

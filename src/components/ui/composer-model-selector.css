@@ -1,10 +1,14 @@
 /* Composer minimalist model selector trigger & two-level white menu cards */
 
+.prompt-box-model-controls,
 .prompt-box-model-picker {
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  max-width: min(220px, 100%);
+}
+
+.prompt-box-model-picker {
+  max-width: 220px;
   flex: 0 1 auto;
 }
 
@@ -90,8 +94,12 @@
 .prompt-box-right-actions .prompt-box-fast-toggle {
   width: var(--prompt-action-size);
   height: var(--prompt-action-size);
-  margin-right: calc(-1 * var(--action-gap));
   cursor: pointer;
+}
+
+/* A cached icon is read-only until verified, not a new button to fade in. */
+.prompt-box-fast-toggle[data-fast-preview] {
+  opacity: 1;
 }
 
 .prompt-box-right-actions .prompt-box-fast-toggle:hover:not(:disabled) {
@@ -113,9 +121,9 @@
   position: fixed;
   box-sizing: border-box;
   background: var(--bg-canvas, #ffffff);
-  border: var(--border-width) solid var(--border-default, #e2e8f0);
+  border: var(--border-width) solid var(--border-default, #E7E7E7);
   border-radius: var(--radius-composer);
-  box-shadow: var(--shell-card-shadow, 0 0 16px rgba(15, 23, 42, 0.04));
+  box-shadow: var(--shell-card-shadow, 0 0 16px rgb(var(--shadow-rgb) / 0.04));
   overflow: hidden;
   user-select: none;
 }
@@ -179,7 +187,19 @@
     transition-timing-function: ease-out, cubic-bezier(0.16, 1, 0.3, 1);
   }
 
+  .prompt-box-right-actions .prompt-box-fast-toggle {
+    transition: opacity 90ms ease-out;
+  }
+
+  .prompt-box-model-controls[data-gliding] .prompt-box-fast-toggle {
+    transition: none;
+  }
+
   @starting-style {
+    .prompt-box-model-controls:not([data-gliding]) .prompt-box-fast-toggle:not([data-fast-preview]) {
+      opacity: 0;
+    }
+
     .composer-model-menu,
     .composer-thinking-submenu {
       opacity: 0.25;

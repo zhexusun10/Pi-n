@@ -4,8 +4,8 @@ import { isMacosTauriDesktop, isWindowsTauriDesktop } from "../../services/apiBa
 
 export type DesktopTitlebarPlatform = "macos" | "windows" | null;
 
-// macos_window.m centers the 14pt traffic lights with 8pt above and below.
-const DESKTOP_TITLEBAR_HEIGHT_PX = { macos: 30, windows: 32 } as const;
+// macos_window.m centers the 14pt traffic lights with 6pt above and below.
+const DESKTOP_TITLEBAR_HEIGHT_PX = { macos: 26, windows: 32 } as const;
 
 export interface DesktopTitlebarState {
   platform: DesktopTitlebarPlatform;

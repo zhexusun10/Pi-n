@@ -2,7 +2,10 @@
 use super::*;
 pub(super) mod artifacts;
 mod changes;
+pub(super) mod check;
 mod compact;
+mod completion;
+mod diagnostic;
 mod files;
 mod guide;
 mod inputs;
@@ -14,6 +17,7 @@ mod prompt;
 mod stream;
 mod trigger_script;
 mod wake;
+use diagnostic::Problem;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -366,9 +370,14 @@ fn read_definition(
     file: &Path,
     metadata: &fs::Metadata,
     current: Option<&str>,
-) -> Result<Definition, String> {
+) -> Result<Definition, Problem> {
     if !metadata.is_file() || metadata.len() > 64 * 1024 {
-        return Err("Expected a regular hook.json file of at most 64 KiB".into());
+        return Err(Problem::new(
+            "invalid_file",
+            "$",
+            "Cannot read hook.json",
+            "Save a regular hook.json file of at most 64 KiB at the draft path.",
+        ));
     }
     let bytes = fs::read(file).map_err(|e| e.to_string())?;
     compact::parse(&bytes, current)
@@ -476,7 +485,6 @@ pub(super) fn draft(body: &Value, service: &Arc<Service>) -> Result<Value, Strin
         .map_err(|e| e.to_string())?;
     prepare_directory(&root, &directory)?;
     tx.commit().map_err(|e| e.to_string())?;
-    changes::refresh(&root, id);
     let mut destination = json!({
         "definitionPath": crate::native::host_path(&directory.join("hook.json")),
         "statusPath": crate::native::host_path(&directory.join(STATUS_FILE)),
@@ -484,6 +492,10 @@ pub(super) fn draft(body: &Value, service: &Arc<Service>) -> Result<Value, Strin
         "localData": crate::native::host_path(&directory.join("localData")),
         "dataRoot": crate::native::host_path(&root),
     });
+    if let Some(command) = check::command(&id)? {
+        destination["checkCommand"] = json!(command);
+    }
+    changes::refresh(&root, id);
     // A new conversation may not have a session file yet. Never substitute a
     // different Run's log if the sidebar changed while the draft was opening.
     if let Some(state) = selected {
@@ -514,7 +526,8 @@ fn validate_binding(
     catalog: Option<&Value>,
 ) -> Result<(), String> {
     if let Some(target) = &definition.target_run_id {
-        let state = history(target.clone(), service)?;
+        let state =
+            history(target.clone(), service).map_err(|_| "Target conversation unavailable")?;
         let mode = target_mode(repository, &state)?;
         if let Some(catalog) = catalog {
             let mut config = state
@@ -575,6 +588,92 @@ pub(super) fn runs(body: &Value, service: &Arc<Service>) -> Result<Value, String
 mod tests {
     use super::*;
     #[test]
+    fn ambient_external_snapshot_rejects_late_claims_and_keeps_receipts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let service = Arc::new(Service {
+            runtime: Mutex::new(Runtime::open_lazy(root).unwrap()),
+            driving: AtomicBool::new(false),
+            drive_signal: (Mutex::new(0), Condvar::new()),
+            planning: AtomicBool::new(false),
+            extension: root.join("unused"),
+        });
+        let db = initialize_database(root).unwrap();
+        for (hook, manifest) in [
+            ("compact", json!({"on":"build","handler":"missing.js"})),
+            (
+                "legacy",
+                json!({"name":"legacy","wakeEvent":"build","triggerScript":"missing.js"}),
+            ),
+        ] {
+            let active = ActiveHook {
+                repository: root.to_string_lossy().into_owned(),
+                definition: compact::parse(manifest.to_string().as_bytes(), None).unwrap(),
+            };
+            // Preserve the exact DB representation. Re-encoding the decoded
+            // object, even with identical semantics, loses this whitespace.
+            let original = serde_json::to_string_pretty(&active).unwrap();
+            let send = |event| {
+                receive_external(
+                    database(root).unwrap(),
+                    &service,
+                    hook,
+                    active.clone(),
+                    &original,
+                    root,
+                    json!({"id":event,"type":"build","payload":{}}),
+                    false,
+                )
+            };
+            db.execute("INSERT INTO file_hooks(id) VALUES(?1)", [hook])
+                .unwrap();
+            // Deletion or validation failure invalidated the definition after
+            // the HTTP header was read, but before the body was available.
+            assert_eq!(send("late").unwrap_err().0, 409);
+            let mut replacement = active.clone();
+            replacement.definition.name = "replacement".into();
+            db.execute(
+                "UPDATE file_hooks SET active_definition=?1 WHERE id=?2",
+                params![serde_json::to_string(&replacement).unwrap(), hook],
+            )
+            .unwrap();
+            assert_eq!(send("late").unwrap_err().0, 409);
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM deliveries WHERE hook=?1",
+                    [hook],
+                    |row| row.get::<_, usize>(0)
+                )
+                .unwrap(),
+                0
+            );
+            // The rejected event is retryable. Once admitted, a request still
+            // carrying the original snapshot can read its receipt after edits.
+            db.execute(
+                "UPDATE file_hooks SET active_definition=?1 WHERE id=?2",
+                params![original, hook],
+            )
+            .unwrap();
+            assert_eq!(send("late").unwrap().0, 202);
+            db.execute(
+                "UPDATE file_hooks SET active_definition=NULL WHERE id=?1",
+                [hook],
+            )
+            .unwrap();
+            let start = std::time::Instant::now();
+            loop {
+                let (code, receipt) = send("late").unwrap();
+                assert_eq!(code, 200);
+                if receipt["status"] == "failed" {
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(5));
+                thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+
+    #[test]
     fn ambient_watch_concurrent_claim_and_read_only_receipt_poll() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -595,8 +694,12 @@ mod tests {
                 connection,
                 &service,
                 "hook".into(),
-                "repo".into(),
-                definition,
+                ActiveHook {
+                    repository: "repo".into(),
+                    definition,
+                },
+                None,
+                false,
                 root,
                 json!({"id":kind,"type":kind,"payload":{}}),
                 internal::Origin::default(),
@@ -627,6 +730,78 @@ mod tests {
             assert_eq!(send(connection, kind).0, 200);
         }
         db.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn ambient_delivery_receipts_keep_handler_output_private() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let service = Arc::new(Service {
+            runtime: Mutex::new(Runtime::open_lazy(root).unwrap()),
+            driving: AtomicBool::new(false),
+            drive_signal: (Mutex::new(0), Condvar::new()),
+            planning: AtomicBool::new(false),
+            extension: root.join("unused"),
+        });
+        let db = initialize_database(root).unwrap();
+        let manifest = json!({"on":"build","handler":{"program":"node","args":["-e",
+            "require('fs').appendFileSync('calls','x');console.log(JSON.stringify({wake:'PRIVATE_MARKER'}))"]}});
+        let active = ActiveHook {
+            repository: root.to_string_lossy().into_owned(),
+            definition: compact::parse(manifest.to_string().as_bytes(), None).unwrap(),
+        };
+        let send = |body| {
+            receive(
+                database(root).unwrap(),
+                &service,
+                "hook".into(),
+                active.clone(),
+                None,
+                false,
+                root,
+                body,
+                internal::Origin::default(),
+            )
+        };
+        let invalid =
+            send(json!({"type":"build","id":"1","payload":"PRIVATE_MARKER"})).unwrap_err();
+        assert_eq!(invalid.0, 400);
+        assert!(!invalid.1.contains("PRIVATE_MARKER"));
+        let event = json!({"type":"build","id":"1","payload":{}});
+        assert_eq!(send(event.clone()).unwrap().0, 202);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let (code, receipt) = send(event.clone()).unwrap();
+            assert_eq!(code, 200);
+            assert!(receipt["runId"].is_null());
+            if receipt["status"] == "failed" {
+                assert_eq!(receipt["error"], compact::INVALID_REPLY);
+                break;
+            }
+            assert_eq!(receipt["status"], "accepted");
+            assert!(std::time::Instant::now() < until);
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let stored: String = db
+            .query_row("SELECT error FROM deliveries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, compact::INVALID_REPLY);
+        // Existing rows predate sanitization. Do not return their raw errors on replay.
+        db.execute(
+            "UPDATE deliveries SET error='Invalid handler response: PRIVATE_MARKER'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(send(event).unwrap().1["error"], compact::INVALID_REPLY);
+        assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "x");
+        for error in [
+            "inputs.PRIVATE_MARKER: missing",
+            "Model unavailable: PRIVATE_MARKER",
+            "Missing Hook field: payload.PRIVATE_MARKER",
+            "PRIVATE_MARKER",
+        ] {
+            assert!(!delivery_error(error).contains("PRIVATE_MARKER"));
+        }
     }
 
     #[test]
@@ -994,6 +1169,35 @@ fn internal(error: impl std::fmt::Display) -> HttpFailure {
     (500, error.to_string())
 }
 
+// Failures reach the HTTP sender, which need not be the author of the Hook.
+// Keep only public descriptions, both on write and when reading older receipts
+// that may contain raw handler output, input names, model settings or paths.
+fn delivery_error(reason: &str) -> &str {
+    match reason {
+        "Expected one handler JSON object or no stdout"
+        | "Empty handler prompt"
+        | "Handler requested wake without a prompt"
+        | "Expanded Hook prompt is empty"
+        | "Expected UTF-8 text"
+        | "Hook control JSON exceeds 8 MiB"
+        | "Trigger script is missing or is not a regular file"
+        | "Expected a conversation ID or current"
+        | "Target conversation unavailable"
+        | "Target conversation belongs to a different project"
+        | "An existing conversation keeps its mode; omit target.mode"
+        | "Planner model settings require a Compile conversation" => reason,
+        s if s.starts_with("Invalid handler response") => compact::INVALID_REPLY,
+        s if s.starts_with("Missing Hook field") => "Missing Hook field required by the prompt",
+        s if s.starts_with("Script timed out") => "Script timed out",
+        s if s.starts_with("Script failed") => "Script failed",
+        s if s.starts_with("condition") => "condition failed or did not return a boolean verdict",
+        s if s.starts_with("inputs.") || s.starts_with("Hook input") => "Hook input unavailable",
+        s if s.starts_with("Model unavailable") => "Model unavailable for the selected target",
+        s if s.starts_with("Thinking level") => "Thinking level unavailable for the selected model",
+        _ => "Hook delivery failed",
+    }
+}
+
 fn previous_receipt(
     db: &Connection,
     id: &str,
@@ -1013,6 +1217,7 @@ fn previous_receipt(
             return Err((409, "Event id reused with different content".into()));
         }
         let status = receipt_status(&status);
+        let error = error.as_deref().map(delivery_error);
         return Ok(Some(json!({"status":status,"runId":run,"error":error})));
     }
     Ok(None)
@@ -1033,14 +1238,24 @@ fn receive(
     mut db: Connection,
     service: &Arc<Service>,
     id: String,
-    repository: String,
-    definition: Definition,
+    active: ActiveHook,
+    snapshot: Option<&str>,
+    finish_after_event: bool,
     directory: &Path,
     body: Value,
     origin: internal::Origin,
 ) -> Result<(u16, Value), HttpFailure> {
+    let ActiveHook {
+        repository,
+        definition,
+    } = active;
     let encoded = body.to_string();
-    let event: HookEvent = serde_json::from_value(body).map_err(|e| (400, e.to_string()))?;
+    let event: HookEvent = serde_json::from_value(body).map_err(|_| {
+        (
+            400,
+            "Expected string id and type, and an object payload".into(),
+        )
+    })?;
     if event.id.trim().is_empty() || event.id.len() > 256 {
         return Err((400, "Invalid event id".into()));
     }
@@ -1051,13 +1266,20 @@ fn receive(
     if !definition.matches_event(&event) {
         return Ok((200, json!({"status":"ignored"})));
     }
+    let mut completion = if finish_after_event {
+        Some(completion::Permit::reserve(&id)?)
+    } else if completion::pending(&id) {
+        return Err((429, "Hook is finishing".into()));
+    } else {
+        None
+    };
     // A local decision may reject the event or replace both task and target.
     // Claim the receipt first. Only the winning worker may execute user code.
     let deferred = definition.condition.is_some() || definition.handler().is_some();
     let wake = if !deferred {
         definition
             .prepare_wake(&id, directory, &event, None)
-            .map_err(|e| (400, e))?
+            .map_err(|e| (400, delivery_error(&e).to_owned()))?
             .map(|task| definition.wake_target(task))
     } else {
         None
@@ -1068,25 +1290,45 @@ fn receive(
     // read above. A script-only receipt uses '' for the legacy NOT NULL run_id.
     let inserted = tx
         .execute(
-            // Check pause at the claim boundary, including workers that read an
-            // active definition before the file watcher stopped the listeners.
+            // HTTP can block on a request body and stdout can wait for a slot.
+            // Compare the exact receiver snapshot inside the claim, so an edit
+            // or deletion cannot deliver to the previous destination. Recheck
+            // internal turns in case of a concurrent pause or completion.
             "INSERT INTO deliveries(hook,event,body,run_id,status,received_at)
              SELECT ?1,?2,?3,?4,?5,unixepoch() WHERE NOT EXISTS
-                (SELECT 1 FROM hook_state WHERE id=?1 AND paused=1)
+                (SELECT 1 FROM hook_state WHERE id=?1 AND (paused=1 OR status='finished'))
+               AND (?6 IS NULL OR EXISTS
+                (SELECT 1 FROM file_hooks WHERE id=?1 AND active_definition=?6))
              ON CONFLICT(hook,event) DO NOTHING",
             params![
                 id,
                 event.id,
                 encoded,
                 run.unwrap_or_default(),
-                api_transport::instance()
+                api_transport::instance(),
+                snapshot,
             ],
         )
         .map_err(internal)?;
     if inserted == 0 {
-        let receipt = previous_receipt(&tx, &id, &event.id, &encoded)?
-            .ok_or_else(|| (409, "Hook is paused".into()))?;
-        return Ok((200, receipt));
+        if let Some(receipt) = previous_receipt(&tx, &id, &event.id, &encoded)? {
+            return Ok((200, receipt));
+        }
+        let paused = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM hook_state WHERE id=?1 AND paused=1)",
+                [&id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(internal)?;
+        return Err((
+            409,
+            if paused {
+                "Hook is paused".into()
+            } else {
+                "Hook definition changed or became inactive. Check the current definition before retrying.".into()
+            },
+        ));
     }
     // A busy result rolls the uncommitted claim back, so it remains retryable.
     let slot = WorkerSlot::acquire().ok_or((429, "Hook workers are busy".into()))?;
@@ -1104,6 +1346,8 @@ fn receive(
     let hook = id.clone();
     let delivery = event_id.clone();
     let root = service_data_root(&service).map_err(internal)?;
+    let receiver_root = root.clone();
+    let snapshot = snapshot.filter(|_| finish_after_event || definition.handler().is_some()).map(str::to_owned);
     let spawned = thread::Builder::new()
         .name("ambient-hook".into())
         .spawn(move || {
@@ -1117,7 +1361,16 @@ fn receive(
             let outcome = (|| -> Result<&'static str, String> {
                 let mut definition = definition;
                 let wake = if definition.handler().is_some() {
-                    match compact::handle(&mut definition, &hook, &event, &context)? {
+                    let (action, finish) = compact::handle(&mut definition, &hook, &event, &context)?;
+                    if finish && completion.is_none() {
+                        let Some(permit) = completion::Permit::after_handler(
+                            &db, &hook, snapshot.as_deref().ok_or("Missing Hook snapshot")?,
+                        )? else {
+                            return Ok("ignored");
+                        };
+                        completion = Some(permit);
+                    }
+                    match action {
                         compact::Decision::Skip => return Ok("ignored"),
                         compact::Decision::Done => return Ok("completed"),
                         compact::Decision::Wake(task) => Some(definition.wake_target(task)),
@@ -1189,12 +1442,18 @@ fn receive(
             })();
             let (status, error) = match outcome {
                 Ok(status) => (status, None),
-                Err(error) => ("failed", Some(error)),
+                Err(error) => ("failed", Some(delivery_error(&error).to_owned())),
             };
-            if let Err(e) = db.execute(
-                "UPDATE deliveries SET status=?1,error=?2 WHERE hook=?3 AND event=?4",
-                params![status, error, hook, delivery],
-            ) {
+            let finalized = match (completion.as_ref(), snapshot.as_deref(), error.as_ref()) {
+                (Some(permit), Some(encoded), None) => permit
+                    .commit(&mut db, &receiver_root, &directory, encoded, Some((&delivery, status)))
+                    .map(|_| ()),
+                _ => db.execute(
+                    "UPDATE deliveries SET status=?1,error=?2 WHERE hook=?3 AND event=?4",
+                    params![status, error, hook, delivery],
+                ).map(|_| ()),
+            };
+            if let Err(e) = finalized {
                 eprintln!("Cannot finalize Hook receipt: {e}");
             }
             sse::notify_hook_activity(&hook);
@@ -1222,8 +1481,10 @@ fn receive_external(
     service: &Arc<Service>,
     id: &str,
     active: ActiveHook,
+    snapshot: &str,
     directory: &Path,
     body: Value,
+    finish_after_event: bool,
 ) -> Result<(u16, Value), HttpFailure> {
     if !active.definition.accepts_external() {
         return Err((403, "Internal event source".into()));
@@ -1244,8 +1505,9 @@ fn receive_external(
         db,
         service,
         id.into(),
-        active.repository,
-        active.definition,
+        active,
+        Some(snapshot),
+        finish_after_event,
         directory,
         body,
         internal::Origin::default(),
@@ -1277,7 +1539,18 @@ pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<
                 return Err((403, "Local scripts only".into()));
             }
             let (id, op) = path.split_once('/').ok_or((404, "Unknown hook".into()))?;
-            if Uuid::parse_str(id).is_err() || op != "events" {
+            if Uuid::parse_str(id).is_err() {
+                return Err((404, "Unknown hook".into()));
+            }
+            if op == "check" {
+                let root = service_data_root(service).map_err(internal)?;
+                if !root.join("ambient-hooks.sqlite").is_file() {
+                    return Err((404, "Unknown hook".into()));
+                }
+                let report = check::inspect(service, &root, id).map_err(internal)?;
+                return Ok((200, report));
+            }
+            if op != "events" {
                 return Err((404, "Unknown hook".into()));
             }
             let mut auth = request
@@ -1301,7 +1574,21 @@ pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<
              WHERE h.id=?1 AND h.token=?2", params![id,token],
             |row| Ok((row.get(0)?,row.get(1)?)),
         ).optional().map_err(internal)?.ok_or((403,"Invalid hook token".into()))?;
-            let encoded = active.ok_or((409, "Hook definition is inactive".into()))?;
+            let Some(encoded) = active else {
+                // The last authenticated sender can still poll its exact receipt
+                // after the Hook has permanently closed to new events.
+                if completion::finished(&db, id).map_err(internal)? {
+                    let (_, body) = read_json_request_body(request.as_reader(), EXTERNAL_LIMIT);
+                    let body = body.map_err(|e| (400, e))?;
+                    if let Some(event) = body["id"].as_str().filter(|id| !id.starts_with("pi:")) {
+                        if let Some(receipt) = previous_receipt(&db, id, event, &body.to_string())? {
+                            return Ok((200, receipt));
+                        }
+                    }
+                    return Err((409, "Hook is finished".into()));
+                }
+                return Err((409, "Hook definition is inactive".into()));
+            };
             let active: ActiveHook = serde_json::from_str(&encoded).map_err(internal)?;
             if !active.definition.accepts_external() {
                 return Err((403, "Internal event source".into()));
@@ -1309,7 +1596,7 @@ pub(super) fn handle(mut request: tiny_http::Request, path: &str, service: &Arc<
             let (_, body) = read_json_request_body(request.as_reader(), EXTERNAL_LIMIT);
             let body = body.map_err(|e| (400, e))?;
             let directory = hook_directory(&root, &project, id).map_err(internal)?;
-            receive_external(db, service, id, active, &directory, body)
+            receive_external(db, service, id, active, &encoded, &directory, body, false)
         })();
     let (status, body) = result.unwrap_or_else(|(code, error)| (code, json!({"error":error})));
     respond_closed(

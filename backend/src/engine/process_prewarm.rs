@@ -359,6 +359,7 @@ mod tests {
             planner_write_tools: true,
             feedback_enabled: false,
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
             environment: None,
             role_models: Default::default(),
         };

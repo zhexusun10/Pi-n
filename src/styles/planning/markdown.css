@@ -35,7 +35,7 @@
   border-radius: 14px;
   background: var(--bg-canvas, #FFFFFF);
   border: var(--border-width) solid rgba(15, 23, 42, 0.1);
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06), 0 10px 26px -8px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 2px 6px rgb(var(--shadow-rgb) / 0.06), 0 10px 26px -8px rgb(var(--shadow-rgb) / 0.14);
   overflow: hidden;
   transform-origin: 50% 62%;
   will-change: transform, opacity;
@@ -118,7 +118,7 @@
 .markdown-image-stack.is-browse .markdown-image-stack-card[data-slot="0"] {
   transform: translate3d(0, -4px, 0) rotate(0deg) scale(1.012);
   opacity: 1;
-  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.08), 0 18px 40px -10px rgba(15, 23, 42, 0.22);
+  box-shadow: 0 4px 10px rgb(var(--shadow-rgb) / 0.08), 0 18px 40px -10px rgb(var(--shadow-rgb) / 0.22);
   cursor: grab;
   touch-action: pan-y;
 }
@@ -601,7 +601,7 @@
 .markdown-content table {
   width: 100%;
   border-collapse: collapse;
-  font-size: min(1em, 14px);
+  font-size: min(1em, var(--conversation-detail-size));
   line-height: 20px;
   font-variant-numeric: tabular-nums;
   word-break: normal;
@@ -614,7 +614,7 @@
   min-width: 4em;
   max-width: 18em;
   padding: 6px 10px;
-  border: var(--border-width) solid var(--black-accent-card-border);
+  border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
   text-align: left;
   vertical-align: top;
@@ -625,7 +625,7 @@
   font-weight: 600;
   word-break: keep-all;
   color: var(--black-accent-color);
-  background: color-mix(in srgb, var(--bg-canvas) 96%, var(--black-accent-color));
+  background: var(--bg-surface);
 }
 
 .markdown-content :is(th, td)[align="center" i] {
@@ -641,7 +641,7 @@
 }
 
 .markdown-content .markdown-table-detail {
-  min-width: 11em;
+  min-width: 12em;
 }
 
 /* The table grid already groups values; inline code needs no nested chip. */

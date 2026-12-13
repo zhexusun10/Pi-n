@@ -7,11 +7,13 @@ import type {
   RuntimeActivity, SessionContext, Snapshot, TokenUsage, TranscriptItem, WorkspaceDirectory,
 } from "../../../types";
 import type { PlannerEdit } from "../../../lib/plannerOutput";
+import { openingEditTime } from "../../../services/conversationBranch";
 import type { ViewScrollState } from "../../../services/conversationScroll";
 import type { PlannerStreamState } from "../../../services/plannerStream";
 import { PromptBox, type PromptBoxSubmitOptions } from "../../ui/chatgpt-prompt-input";
 import { edgeScrollbarProps } from "../../ui/edgeScrollbar";
 import { MarkdownRenderer } from "../../MarkdownRenderer";
+import { ConversationBranches } from "../../ReplyActions";
 import { EditableUserBubble, StreamingAssistantBubble } from "../ChatBubbles";
 import { ThinkingCard } from "../../ThinkingCard";
 import { ActivitySummaryRow, type CardsTransitionPhase } from "../../ActivitySummaryRow";
@@ -30,7 +32,7 @@ import type { SteersForExecution } from "../../../features/workbench/selectors/t
 import { WorkspaceDetailsPanel } from "./WorkspaceDetailsPanel";
 import { PlannerSessionDetails } from "./PlannerSessionDetails";
 import { ExecutionOverview } from "./ExecutionOverview";
-import { nodeCompletionStatusText, plannerSteerLabel, steerShortcutHint } from "./workbenchLabels";
+import { nodeCompletionStatusText, plannerSteerLabel } from "./workbenchLabels";
 
 export interface MainConversationViewProps {
   state: Snapshot;
@@ -288,6 +290,14 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   onContinuePlanner,
   mainComposerDisabled,
 }) => {
+  // A restored opening prompt may only have a run creation record, not a local message.
+  const inherited = React.useContext(ConversationBranches)?.inherited;
+  const firstEvent = state.events[0];
+  const plannerEditTime = React.useMemo(() => plannerEdits.length
+    ? openingEditTime(state.events, "planner_conversation_edited") : undefined, [plannerEdits, state.events]);
+  const openingTime = inherited?.opening_timestamp ?? firstEvent?.planning?.createdAt ??
+    (firstEvent && ["planning_started", "created", "routed"].includes(firstEvent.type)
+      ? firstEvent.timestamp : plannerTurnHistory[0]?.createdAt);
   const latestSerialTurn = serialTurns.at(-1);
   const latestFollowUp = latestSerialTurn && !latestSerialTurn.isInitial && latestSerialTurn.userMessage.delivery !== "steered"
     ? latestSerialTurn : undefined;
@@ -329,12 +339,14 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                     >
                       <EditableUserBubble
                         text={turn.userMessage.text.trim()}
+                        timestamp={turn.userMessage.timestamp ?? (turn.isInitial ? openingTime : undefined)}
                         images={turn.userMessage.images}
                         files={turn.userMessage.files}
                         editing={editingMessage?.id === turn.userMessage.id}
                         draft={editPrefillText ?? ""}
                         onDraftChange={onEditPrefillTextChange ?? (() => { })}
-                        onEdit={onEditMessage && turn.userMessage.delivery !== "node_messaged" ? () => onEditMessage(turn.userMessage!) : undefined}
+                        onEdit={onEditMessage && turn.userMessage.delivery !== "node_messaged" && !(turn.isInitial && inherited)
+                          ? () => onEditMessage(turn.userMessage!) : undefined}
                         onCancel={() => onCancelEditMessage?.()}
                         onSend={(value, nextImages) => onEditMessageSubmit ? onEditMessageSubmit(turn.userMessage!, value, undefined, nextImages) : onSendMessage(value)}
                         disabled={locked && !isPlanning}
@@ -435,6 +447,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                 {plannerMessages[0].role === "user" ? (
                   <EditableUserBubble
                     text={plannerMessages[0].text.trim()}
+                    timestamp={plannerEditTime ?? plannerMessages[0].timestamp ?? openingTime}
                     images={plannerMessages[0].images}
                     files={plannerMessages[0].files}
                     editing={editingMessage?.id === plannerMessages[0].id}
@@ -502,6 +515,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                 className="chat-message-row user planner-follow-up" key={msg.id}>
                 <EditableUserBubble
                   text={msg.text.trim()}
+                  timestamp={msg.timestamp}
                   images={msg.images}
                   files={msg.files}
                   editing={editingMessage?.id === msg.id}
@@ -584,18 +598,17 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
               <div className="planner-steer-list" aria-label={t("Planner 待处理消息")} aria-live="polite">
                 {pendingPlannerSteers.map(row => {
                   markUserTurnPresented(`msg-${row.id}`);
+                  const label = plannerSteerLabel(row);
                   return (
                     <div className={`planner-steer-entry ${row.status}`} key={row.id}>
                       <div className="chat-message-row user planner-steer-message">
-                        <EditableUserBubble text={row.message.text.trim()} images={row.message.images} files={row.message.files}
+                        <EditableUserBubble text={row.message.text.trim()} timestamp={row.message.timestamp}
+                          images={row.message.images} files={row.message.files} queued={row.status === "queued"}
                           onQueueAction={row.status === "queued" && onPlannerQueueAction
                             ? action => onPlannerQueueAction(row.id, action) : undefined}
                           editing={false} draft="" onDraftChange={() => {}} onCancel={() => {}} onSend={() => false} />
                       </div>
-                      <div className="planner-steer-state">
-                        <span>{plannerSteerLabel(row)}</span>
-                        {["submitted", "queued", "accepted"].includes(row.status) && <> · {steerShortcutHint()}</>}
-                      </div>
+                      {label && <div className="planner-steer-state">{label}</div>}
                     </div>
                   );
                 })}

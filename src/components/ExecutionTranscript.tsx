@@ -1,5 +1,6 @@
 import { t, localizeError } from "../i18n";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { BranchDivider, ConversationBranches, ExecutionEnd } from "./ReplyActions";
 import { flushSync } from "react-dom";
 import { Loader2 } from "lucide-react";
 import type { Execution, ImageAttachment } from "../types";
@@ -112,6 +113,7 @@ export const ExecutionTranscript = memo(function ExecutionTranscript(props: Prop
   prev.execution.id === next.execution.id &&
   prev.execution.node === next.execution.node &&
   prev.execution.status === next.execution.status &&
+  prev.execution.completedAt === next.execution.completedAt &&
   prev.execution.outputBytes === next.execution.outputBytes &&
   prev.endOffset === next.endOffset &&
   prev.loadInPlace === next.loadInPlace &&
@@ -215,6 +217,7 @@ function ExecutionHistory({
   onInitialOutputReady, onFinalOutputReady, onCompactingChange, inlineUserTurnTexts, inlineUserTurnRequestIds,
   onInlineUserTurnsChange, onEditUser, liveSteers, inlineSteerAttachments, cardsCollapsed = false, cardsTransition = "idle",
 }: Props & { deferredReveal?: boolean }) {
+  const inherited = useContext(ConversationBranches)?.inherited?.execution_id === execution.id;
   const fullCacheKey = `${runId}:${execution.id}${endOffset !== undefined ? `:${endOffset}` : ""}`;
   const cardsCacheKey = executionTranscriptKey(fullCacheKey, "cards");
   const summaryCacheKey = executionTranscriptKey(fullCacheKey, "summary");
@@ -714,13 +717,14 @@ function ExecutionHistory({
     {awaitingOutput && !window && showHistoryLoader ? <div key="loading" className="transcript-loading" style={deferredReveal ? { minHeight: 120 } : undefined} role="status" aria-label={t("正在加载历史记录…")}>
       <Loader2 size={14} className="spin" aria-hidden="true" />
     </div> : <div key="output" className="execution-transcript-content" style={{ opacity: showOutput ? 1 : 0 }}>
+      <ExecutionEnd.Provider value={inherited || endOffset !== undefined ? null : execution.completedAt}>
       <VirtualizedTranscript compact output={displayedText} startOffset={window?.start ?? 0} settled={settled} awaitingOutput={awaitingOutput}
       suppressInitialAppear={suppressInitialAppear}
       parseCacheKey={`${runId}:execution:${execution.id}:${endOffset ?? "full"}${activeProjection ? `:${activeProjection}` : ""}`}
       executionId={execution.id}
-      showUserTurns={!!inlineUserTurnTexts?.length || !!inlineUserTurnRequestIds?.length}
-      skipLeadingUserTurn
-      userTurnTexts={inlineUserTurnTexts}
+      showUserTurns={inherited || !!inlineUserTurnTexts?.length || !!inlineUserTurnRequestIds?.length}
+      skipLeadingUserTurn={!inherited}
+      userTurnTexts={inherited ? undefined : inlineUserTurnTexts}
       userTurnRequestIds={inlineUserTurnRequestIds}
       liveSteers={liveSteers}
       inlineSteerAttachments={inlineSteerAttachments}
@@ -733,11 +737,14 @@ function ExecutionHistory({
       outputEndOffset={window?.end}
       steerOffsets={window?.steerOffsets}
       steerOffsetsAuthoritative={window?.steerOffsetsAuthoritative}
-      onEditUser={onEditUser ? handleEditUser : undefined}
-      onInlineUserTurnsChange={notifyInlineUserTurns}
+      onEditUser={!inherited && onEditUser ? handleEditUser : undefined}
+      onInlineUserTurnsChange={inherited ? undefined : notifyInlineUserTurns}
       onReachTop={window?.start && !error ? () => { void loadOlder(); } : undefined}
       onUserResize={onUserResize}
       onCompactingChange={onCompactingChange ? notifyCompacting : undefined}
-      emptyText={execution.status === "running" || execution.status === "paused" ? "" : t("该节点没有产生日志输出")} /></div>}
+      emptyText={execution.status === "running" || execution.status === "paused" ? "" : t("该节点没有产生日志输出")} />
+      </ExecutionEnd.Provider>
+    </div>}
+    {inherited && endOffset === undefined && <BranchDivider />}
   </div>;
 }

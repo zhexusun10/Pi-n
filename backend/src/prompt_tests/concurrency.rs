@@ -39,6 +39,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
                     Config {
                         feedback_enabled: false,
                         isolate_parallel_nodes: true,
+                        strict_workspace_isolation: false,
                         post_task_review: false,
                         planner_write_tools: true,
                         environment: None,
@@ -263,6 +264,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
             max_feedback: 2,
             feedback_enabled: false,
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
             post_task_review: false,
             planner_write_tools: true,
             auto_approve: false,
@@ -495,6 +497,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
             max_feedback: 1,
             auto_approve: false,
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
             post_task_review: false,
             planner_write_tools: true,
         },

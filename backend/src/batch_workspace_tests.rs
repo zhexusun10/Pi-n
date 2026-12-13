@@ -225,6 +225,36 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
 }
 
 #[test]
+fn driver_strict_workspace_isolation_hands_off_a_managed_workspace_before_delivery() {
+    let (_temp, repo, service) = setup(true, true, false);
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        let mut graph = runtime.state.graph.clone();
+        graph.nodes.retain(|node| matches!(node.id.as_str(), "root" | "a"));
+        graph.edges.retain(|edge| edge.to == "a");
+        let mut config = runtime.state.config.clone().unwrap();
+        config.strict_workspace_isolation = true;
+        runtime.create(graph, config).unwrap();
+        runtime.set_route("graph").unwrap();
+        runtime.approve().unwrap();
+    }
+    drive(service.clone());
+    let state = wait_for_idle(&service);
+    assert_eq!(state.phase, "completed", "{:?}", state.nodes);
+    let [root, child] = state.executions.as_slice() else {
+        panic!("expected one attempt per node");
+    };
+    assert!(!crate::path_identity::same_path(Path::new(&root.worktree), &repo));
+    assert_eq!(root.worktree, child.worktree);
+    assert_ne!(root.session_id, child.session_id);
+    assert!(root.result.is_some() && child.input.is_some());
+    assert_eq!(state.events.iter().filter(|event| {
+        matches!(event.kind, EventKind::PublicationCompleted { .. })
+    }).count(), 1);
+    assert!(repo.join("root.txt").is_file() && repo.join("a.txt").is_file());
+}
+
+#[test]
 fn driver_delivers_private_batch_before_shared_join_without_leaking_environment() {
     for (managed, isolate) in [(false, true), (true, true), (true, false)] {
         let (temp, repo, service) = setup(managed, isolate, false);
@@ -1390,8 +1420,8 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
 }
 
 #[test]
-fn driver_private_pipeline_refills_after_single_resume_without_external_wakeup() {
-    let (temp, _repo, service) = setup(false, true, true);
+fn driver_private_pipeline_finishes_independent_child_before_unrelated_retry() {
+    let (temp, repo, service) = setup(false, true, true);
     let root = temp.path();
     fs::remove_file(root.join("fail-a")).unwrap();
     fs::write(root.join("hold-source-a"), "hold").unwrap();
@@ -1410,7 +1440,7 @@ fn driver_private_pipeline_refills_after_single_resume_without_external_wakeup()
         runtime.set_route("graph").unwrap();
         runtime.approve().unwrap();
     }
-    // Make b fail before a finishes so child is still waiting at resume.
+    // Make b fail before a finishes so the child becomes ready after the failure.
     drive(service.clone());
     let deadline = Instant::now() + Duration::from_secs(60);
     while service.runtime.lock().unwrap().state.nodes["b"].status != "failed"
@@ -1420,25 +1450,20 @@ fn driver_private_pipeline_refills_after_single_resume_without_external_wakeup()
     }
     fs::write(root.join("release-source-a"), "release").unwrap();
     let held = wait_for_idle(&service);
+    assert_eq!(held.phase, "needs_attention");
+    assert_eq!(held.nodes["b"].status, "failed");
     assert_eq!(held.nodes["a"].status, "completed");
-    assert_eq!(held.nodes["child"].status, "waiting");
+    assert_eq!(held.nodes["child"].status, "completed");
+    assert!(root.join("audit-child.json").exists());
+    assert!(held.publication.is_none() && !repo.join("child.txt").exists());
     fs::remove_file(root.join("fail-b")).unwrap();
     fs::write(root.join("recover-b"), "retry").unwrap();
-    fs::write(root.join("hold-b"), "hold").unwrap();
     service.runtime.lock().unwrap().resume_node("b").unwrap();
     drive(service.clone());
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline && service.driving.load(Ordering::SeqCst) {
-        if root.join("active-b").exists() && root.join("audit-child.json").exists() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    let overlapped = root.join("active-b").exists() && root.join("audit-child.json").exists();
-    fs::write(root.join("release-b"), "release").unwrap();
     let completed = wait_for_idle(&service);
-    assert!(overlapped, "child waited for the unrelated retry");
     assert_eq!(completed.phase, "completed", "{:?}", completed.nodes);
+    assert_eq!(completed.executions.iter().filter(|e| e.node == "child").count(), 1);
+    assert!(repo.join("child.txt").is_file() && repo.join("b.txt").is_file());
 }
 
 #[test]

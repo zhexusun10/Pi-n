@@ -8,6 +8,9 @@ export interface ConversationCache {
   runLastSentAt: Record<string, number>;
   archivedRuns: string[];
   pinnedRuns: Record<string, PinDotColor>;
+  runSections: Record<string, string>;
+  workspaceSections: Record<string, string[]>;
+  collapsedRunGroups: Record<string, string[]>;
   runLabels: Record<string, string>;
   runModes: Record<string, PlanMode>;
 }
@@ -18,6 +21,9 @@ export function readConversationPreferences() {
   return {
     archivedRuns: readStorageJson(STORAGE_KEYS.archivedRuns) ?? [],
     pinnedRuns: readStorageJson(STORAGE_KEYS.pinnedRuns) ?? {},
+    runSections: readStorageJson(STORAGE_KEYS.runSections) ?? {},
+    workspaceSections: readStorageJson(STORAGE_KEYS.workspaceSections) ?? {},
+    collapsedRunGroups: readStorageJson(STORAGE_KEYS.collapsedRunGroups) ?? {},
   };
 }
 
@@ -30,18 +36,23 @@ export function initialRunIds(repository: string, archived: ReadonlySet<string>)
 // Read after bootstrap has installed the authoritative data path. Only an
 // explicitly unavailable conversation may borrow its old owner and metadata.
 export function readConversationCache(retainUnavailable: boolean): ConversationCache {
+  const preferences = readConversationPreferences();
+  // For section members, the previous owner is only a check against carrying
+  // a workspace-local name across an ownership correction, never an override.
+  const checkOwners = retainUnavailable || Object.keys(preferences.runSections).length > 0;
   return {
-    workspaceRuns: retainUnavailable ? readStorageJson(STORAGE_KEYS.workspaceRuns) ?? {} : {},
+    workspaceRuns: checkOwners ? readStorageJson(STORAGE_KEYS.workspaceRuns) ?? {} : {},
     workspaceRunOrder: readStorageJson(STORAGE_KEYS.workspaceRunOrder) ?? {},
     runLastSentAt: readStorageJson(STORAGE_KEYS.runLastSentAt) ?? {},
-    ...readConversationPreferences(),
+    ...preferences,
     runLabels: retainUnavailable ? readStorageJson(STORAGE_KEYS.runLabels) ?? {} : {},
     runModes: retainUnavailable ? readStorageJson(STORAGE_KEYS.runModes) ?? {} : {},
   };
 }
 
 const persistedFields = [
-  "workspaceRuns", "workspaceRunOrder", "runLastSentAt", "archivedRuns", "pinnedRuns", "runLabels", "runModes",
+  "workspaceRuns", "workspaceRunOrder", "runLastSentAt", "archivedRuns", "pinnedRuns",
+  "runSections", "workspaceSections", "collapsedRunGroups", "runLabels", "runModes",
 ] as const;
 
 export function persistConversationChanges(previous: ConversationCache, next: ConversationCache) {

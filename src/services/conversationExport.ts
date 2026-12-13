@@ -65,19 +65,26 @@ async function renderConversation(id: string, trace: boolean) {
   const turns = trace ? [] : humanTurns(snapshot);
   const messages = turns.map(({ text, time }) => ({ role: "User", text: ambientHookSummary(text), time }));
   const remaining = [...turns];
+  const inheritedId = snapshot.events.find(event => event.type === "conversation_branched")?.execution_id;
   const logs: { kind: string; id: string; content: string }[] = [];
   const add = (kind: string, source: string, content: string, time: number) => {
     if (trace) { logs.push({ kind, id: source, content }); return; }
-    // Only persisted human prompts are user turns: worker logs may also contain
-    // generated instructions, extension context, stdout, tool results and reasoning.
+    // Imported history stores the retained turns inline, not as new input events.
+    // Ordinary worker logs still require a matching human prompt receipt.
+    const inherited = kind === "execution" && source === inheritedId;
     const { currentItems } = parseTranscriptChunkLines(content.split("\n"), [], new Map(), {
       source, byteOffset: 0, leadingFragment: false, inTagThinking: false, inFinalResponse: false,
       finalResponseSuppressed: false, seenFirstUser: false, pendingUserStart: false, assistantStartIndex: 0,
       userMessageStarts: new Set(), compacting: false,
-    }, { showUserTurns: true, skipFirstUser: false, userTurnTexts: turns.map(turn => turn.text), userTurnRequestIds: [] });
+    }, { showUserTurns: true, skipFirstUser: false, userTurnTexts: inherited ? undefined : turns.map(turn => turn.text), userTurnRequestIds: [] });
     for (const item of currentItems) {
       if (item.type !== "text" || !item.content?.trim() || item.rawOutput || item.isError) continue;
       if (item.role === "user") {
+        if (inherited) {
+          const text = stripLeadingAttachmentPrefix(item.content).trim();
+          if (text) messages.push({ role: "User", text: ambientHookSummary(text), time });
+          continue;
+        }
         const i = remaining.findIndex(turn => turn.text === item.content);
         if (i !== -1) time = Math.max(time, remaining.splice(i, 1)[0].time);
       } else if (item.role === "assistant") messages.push({ role: "Assistant", text: item.content, time });

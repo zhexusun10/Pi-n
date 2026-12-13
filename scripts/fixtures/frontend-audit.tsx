@@ -138,9 +138,9 @@ function ModePromptFixture({ compact = false }: { compact?: boolean }) {
 
 function UnchangedBubbleFixture() {
   const [draft, setDraft] = useState("Initial message");
-  audit.unchangedSends = 0;
+  audit.unchangedSends ??= [];
   return <EditableUserBubble text="Initial message" editing draft={draft} onDraftChange={setDraft}
-    onCancel={() => {}} onSend={() => { audit.unchangedSends += 1; return true; }} />;
+    onCancel={() => {}} onSend={value => { audit.unchangedSends.push(value); return true; }} />;
 }
 function InterruptPromptFixture() {
   const [value, setValue] = useState("");

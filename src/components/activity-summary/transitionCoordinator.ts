@@ -15,7 +15,6 @@ import {
   TAIL_ROOM,
   resolveCardsTransitionDuration,
   easeCardsTransition,
-  resolveTrailingDetailsGap,
   resolveRowCollapseGap,
   syncBodyClip,
   writeRowHeights,
@@ -325,18 +324,6 @@ function flushPendingTransitionRows(syncAnchor = true) {
     }
     const bodyHeight = item.bottomAlign ? clippedBodyHeight(item.fullBodyHeight, item.maxBodyHeight)
       : Math.min(item.fullBodyHeight, item.maxBodyHeight);
-    // For a trailing summary row above `.workspace-details`, absorb the CSS
-    // `-4px` collapsed footer pull into the summary's own header track instead
-    // of animating `.workspace-details`'s marginTop. Mutating the footer's top
-    // margin shifts every bottom-pinned card upward in discrete quantization
-    // steps (producing a visible secondary upward jump when `nextG` snaps to 0
-    // on the final frame); keeping `.workspace-details` at its settled margin
-    // throughout lets bottom-aligned cards stay completely stationary and lets
-    // expanding cards land in one smooth motion.
-    const trailingDetailsGap = item.entry.headerTrack && !item.entry.keepBodyOpen
-      ? resolveTrailingDetailsGap(item.entry.root)
-      : 0;
-    const effectiveHeaderHeight = Math.max(0, item.headerHeight - trailingDetailsGap);
     const { target: gapTargetEl, gap: collapseGap, side: gapSide } = item.entry.collapseGap && !item.entry.headerTrack
       ? resolveRowCollapseGap(item.entry.root)
       : { target: undefined, gap: 0, side: null };
@@ -355,8 +342,7 @@ function flushPendingTransitionRows(syncAnchor = true) {
       bodyClip: item.entry.bodyClip,
       bodyTrack: item.entry.bodyTrack,
       bodyInner: item.entry.bodyInner,
-      headerHeight: effectiveHeaderHeight,
-      trailingDetailsGap,
+      headerHeight: item.headerHeight,
       bodyHeight,
       liveTargetBodyHeight: bodyHeight,
       liveTargetStartHeight: bodyHeight,
@@ -720,7 +706,7 @@ function tickCardsTransition(now: number) {
         }
       }
     } else if (row.collapsing && row.headerInner) {
-      const liveHeaderH = Math.max(0, row.headerInner.getBoundingClientRect().height - row.trailingDetailsGap);
+      const liveHeaderH = row.headerInner.getBoundingClientRect().height;
       if (liveHeaderH > 0) row.headerHeight = liveHeaderH;
     }
   }

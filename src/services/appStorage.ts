@@ -10,6 +10,9 @@ export const STORAGE_KEYS = {
   runLastSentAt: "pi_n_run_last_sent_at",
   archivedRuns: "pi_n_archived_runs",
   pinnedRuns: "pi_n_pinned_runs",
+  runSections: "pi_n_run_sections_v1",
+  workspaceSections: "pi_n_workspace_sections_v1",
+  collapsedRunGroups: "pi_n_collapsed_run_groups_v1",
   lastPinColor: "pi_n_last_pin_color_v1",
   sidebarProjectsCollapsed: "pi_n_sidebar_projects_collapsed_v1",
   sidebarRunsCollapsed: "pi_n_sidebar_runs_collapsed_v1",
@@ -27,6 +30,9 @@ type StoredJson = {
   pi_n_run_last_sent_at: Record<string, number>;
   pi_n_archived_runs: string[];
   pi_n_pinned_runs: Record<string, PinDotColor>;
+  pi_n_run_sections_v1: Record<string, string>;
+  pi_n_workspace_sections_v1: Record<string, string[]>;
+  pi_n_collapsed_run_groups_v1: Record<string, string[]>;
   pi_n_run_labels: Record<string, string>;
   pi_n_run_modes: Record<string, PlanMode>;
   pi_n_config: Partial<Config>;
@@ -64,7 +70,7 @@ function config(value: unknown): Partial<Config> | null {
   for (const key of ["maxParallel", "maxFeedback"] as const) {
     if (typeof value[key] === "number" && Number.isFinite(value[key])) result[key] = value[key];
   }
-  for (const key of ["autoApprove", "postTaskReview", "plannerWriteTools", "isolateParallelNodes", "feedbackEnabled"] as const) {
+  for (const key of ["autoApprove", "postTaskReview", "plannerWriteTools", "isolateParallelNodes", "strictWorkspaceIsolation", "feedbackEnabled"] as const) {
     if (typeof value[key] === "boolean") result[key] = value[key];
   }
   if (record(value.roleModels)) {
@@ -79,6 +85,11 @@ function config(value: unknown): Partial<Config> | null {
     result.roleModels = roles;
   }
   return result;
+}
+
+function stringLists(value: unknown): Record<string, string[]> | null {
+  return record(value) ? Object.fromEntries(Object.entries(value)
+    .flatMap(([owner, keys]) => Array.isArray(keys) ? [[owner, keys.filter(key => typeof key === "string")]] : [])) : null;
 }
 
 const decoders: { [K in keyof StoredJson]: (value: unknown) => StoredJson[K] | null } = {
@@ -97,6 +108,11 @@ const decoders: { [K in keyof StoredJson]: (value: unknown) => StoredJson[K] | n
   pi_n_pinned_runs: value => record(value) ? Object.fromEntries(Object.entries(value)
     .map(([id, color]) => [id, color === "white" ? "royal-blue" : color] as const)
     .filter((entry): entry is [string, PinDotColor] => entry[0].length > 0 && !entry[0].startsWith("pending-") && isPinDotColor(entry[1]))) : null,
+  pi_n_run_sections_v1: value => record(value) ? Object.fromEntries(Object.entries(value)
+    .flatMap(([id, name]) => id && !id.startsWith("pending-") && typeof name === "string" && name.trim()
+      ? [[id, name.trim()]] : [])) : null,
+  pi_n_workspace_sections_v1: stringLists,
+  pi_n_collapsed_run_groups_v1: stringLists,
   pi_n_run_labels: value => record(value) ? Object.fromEntries(Object.entries(value)
     .filter((entry): entry is [string, string] => typeof entry[1] === "string")) : null,
   pi_n_run_modes: value => record(value) ? Object.fromEntries(Object.entries(value)
@@ -112,7 +128,9 @@ export function runStorageKey(key: string, dataPath: string): string {
 }
 
 export function storageJsonKey(key: string): string {
-  if ([STORAGE_KEYS.workspaceRuns, STORAGE_KEYS.workspaceRunOrder, STORAGE_KEYS.runLastSentAt, STORAGE_KEYS.archivedRuns, STORAGE_KEYS.pinnedRuns, STORAGE_KEYS.runLabels, STORAGE_KEYS.runModes, STORAGE_KEYS.config].includes(key as any)) {
+  if ([STORAGE_KEYS.workspaceRuns, STORAGE_KEYS.workspaceRunOrder, STORAGE_KEYS.runLastSentAt, STORAGE_KEYS.archivedRuns, STORAGE_KEYS.pinnedRuns,
+    STORAGE_KEYS.runSections, STORAGE_KEYS.workspaceSections, STORAGE_KEYS.collapsedRunGroups,
+    STORAGE_KEYS.runLabels, STORAGE_KEYS.runModes, STORAGE_KEYS.config].includes(key as any)) {
     return runStorageKey(key, readStorageString(STORAGE_KEYS.dataPath) ?? "");
   }
   return key;

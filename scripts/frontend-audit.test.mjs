@@ -137,19 +137,25 @@ test("inline message edits deduplicate click/Enter and preserve a rejected draft
   } finally { await context.close(); }
 });
 
-test("unchanged inline edit keeps the confirm visible but disabled until an actual change", { timeout: 30_000 }, async () => {
+test("unchanged inline edit can rewind by checkmark or Enter but an empty draft cannot", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await fixture("unchangedBubble");
   try {
-    // The confirm stays rendered (disabled) so the control never reads as missing.
-    assert.equal(await page.getByRole("button", { name: "Cancel edit" }).count(), 1);
+    const cancel = page.getByRole("button", { name: "Cancel edit" });
     const confirm = page.getByRole("button", { name: "Rewind and retry" });
-    assert.equal(await confirm.count(), 1);
+    const [bubble, left, right] = await Promise.all([page.locator(".chat-bubble-user"), cancel, confirm].map(el => el.boundingBox()));
+    assert.ok(left.y >= bubble.y + bubble.height && left.y === right.y && left.x < right.x);
+    assert.ok(right.x + right.width <= bubble.x + bubble.width);
+    assert.equal(await confirm.locator(".lucide-check").count(), 1);
+    assert.equal(await confirm.isEnabled(), true);
+    await confirm.click();
+    assert.deepEqual(await page.evaluate(() => window.audit.unchangedSends), ["Initial message"]);
+    const editor = page.locator("textarea");
+    await editor.press("Enter");
+    assert.deepEqual(await page.evaluate(() => window.audit.unchangedSends), ["Initial message", "Initial message"]);
+    await editor.fill("   ");
     assert.equal(await confirm.isDisabled(), true);
-    await page.locator("textarea").press("Enter");
-    assert.equal(await page.evaluate(() => window.audit.unchangedSends), 0);
-    await page.locator("textarea").fill("Changed message");
-    await confirm.waitFor();
-    assert.equal(await confirm.isDisabled(), false);
+    await editor.press("Enter");
+    assert.equal(await page.evaluate(() => window.audit.unchangedSends.length), 2);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

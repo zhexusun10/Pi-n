@@ -67,15 +67,18 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
   const defaultOnHarnessLabels = ["Auto approve Planner graphs", "Post-task Planner review",
     "Isolate parallel node workspaces", "Mount Planner write and edit tools"];
   const checkbox = name => harnessCard.getByRole("checkbox", { name, exact: true });
+  const strictIsolation = checkbox("Strict workspace isolation");
   const feedback = checkbox("Enable Feedback");
   const maxParallelInput = harnessCard.getByRole("spinbutton", { name: "Parallel agents", exact: true });
   const maxFeedbackInput = harnessCard.getByRole("spinbutton", { name: "Feedback rework budget", exact: true });
   try {
-    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await modes.filter({ hasText: "Compile" }).waitFor();
     assert.deepEqual(await modes.allTextContents(), ["Direct", "Compile"]);
     await openSettings(page);
     for (const label of defaultOnHarnessLabels) assert.equal(await checkbox(label).isChecked(), true, label);
+    assert.equal(await strictIsolation.isChecked(), false);
+    assert.equal(await strictIsolation.isEnabled(), true);
     assert.equal(await uiCard.getByRole("checkbox", { name: "Hide Auto mode", exact: true }).count(), 0);
     assert.equal(await feedback.isChecked(), false, "Feedback is opt-in when absent from saved settings");
     assert.equal(await harnessCard.getByText("Maximum number of automatic rework cycles Feedback can trigger per run (2–40, default 4).", { exact: true }).isVisible(), true);
@@ -95,9 +98,12 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
     assert.equal(saves[0].maxParallel, 20);
     assert.equal(saves[0].maxFeedback, 4);
     assert.equal(saves[0].feedbackEnabled, false);
+    assert.equal(saves[0].strictWorkspaceIsolation, false);
 
     await openSettings(page);
+    await strictIsolation.check();
     for (const label of defaultOnHarnessLabels) await checkbox(label).uncheck();
+    assert.equal(await strictIsolation.isDisabled(), true);
     await feedback.check();
     assert.equal(await maxFeedbackInput.isEnabled(), true);
     await maxParallelInput.fill("1");
@@ -122,10 +128,15 @@ test("Harness defaults keep Feedback opt-in and saved choices survive reload", {
     assert.equal(saves[1].maxParallel, 24);
     assert.equal(saves[1].maxFeedback, 16);
     assert.equal(saves[1].feedbackEnabled, true);
+    assert.equal(saves[1].strictWorkspaceIsolation, true);
     await page.reload({ waitUntil: "domcontentloaded" });
     await modes.filter({ hasText: "Compile" }).waitFor();
     await openSettings(page);
     for (const label of defaultOnHarnessLabels) assert.equal(await checkbox(label).isChecked(), false, label);
+    assert.equal(await strictIsolation.isDisabled(), true);
+    await checkbox("Isolate parallel node workspaces").check();
+    assert.equal(await strictIsolation.isEnabled(), true);
+    assert.equal(await strictIsolation.isChecked(), true);
     assert.equal(await feedback.isChecked(), true);
     assert.equal(await maxFeedbackInput.isEnabled(), true);
     assert.equal(await maxParallelInput.inputValue(), "24");
@@ -185,7 +196,7 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     const planningCard = page.getByRole("region", { name: "Compile mode settings", exact: true });
     assert.deepEqual(await planningCard.getByRole("checkbox").evaluateAll(inputs => inputs.map(input => input.getAttribute("aria-label"))), [
       "Auto approve Planner graphs", "Post-task Planner review",
-      "Isolate parallel node workspaces", "Mount Planner write and edit tools", "Enable Feedback",
+      "Isolate parallel node workspaces", "Strict workspace isolation", "Mount Planner write and edit tools", "Enable Feedback",
     ], "planning, approval, workspace and Planner file-tool options share one card");
     assert.deepEqual(await uiCard.getByRole("checkbox").evaluateAll(inputs => inputs.map(input => input.getAttribute("aria-label"))), [
       "Auto-expand chain of thought while running", "Hide Compile mode", "Show execution graph overview", "Completion notifications", "Notification sound",
@@ -783,7 +794,7 @@ test("completion notifications default to on, notify with agent final output whe
     assert.deepEqual(first, {
       title: "Refactor parser",
       body: "Parser refactor is complete. Would you like me to run benchmarks next?",
-      silent: false,
+      silent: true,
     });
 
     // Clicking the notification switches back from another workspace and opens
@@ -796,19 +807,19 @@ test("completion notifications default to on, notify with agent final output whe
     });
     await page.locator('[data-run-id="notify-run"][aria-current="true"]').waitFor();
 
-    // Open UI settings: verify Notification sound defaults to enabled, disable sound only, and verify silent notification.
+    // Verify silent defaults, then opt into sound.
     await openSettings(page);
     const uiCard = page.getByRole("region", { name: "UI settings", exact: true });
     const notifyToggle = uiCard.getByRole("checkbox", { name: "Completion notifications", exact: true });
     const soundToggle = uiCard.getByRole("checkbox", { name: "Notification sound", exact: true });
     assert.equal(await notifyToggle.isChecked(), true, "completion notifications default to enabled");
-    assert.equal(await soundToggle.isChecked(), true, "notification sound defaults to enabled");
-    await soundToggle.uncheck();
+    assert.equal(await soundToggle.isChecked(), false, "notification sound defaults to disabled");
+    await soundToggle.check();
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_completion_notification_sound_v1")), "0");
+    assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_completion_notification_sound_v1")), "1");
 
-    // Complete another running turn while unfocused: notification should now be silent.
+    // Complete another running turn while unfocused: notification should now allow sound.
     runPhase = "running";
     execStatus = "running";
     snapshotVersion = "v2b";
@@ -819,13 +830,13 @@ test("completion notifications default to on, notify with agent final output whe
     execStatus = "completed";
     snapshotVersion = "v2c";
     await page.waitForFunction(() => window.__sentNotifications.length === 1);
-    const silentNotif = await page.evaluate(() => window.__sentNotifications[0]);
-    assert.equal(silentNotif.silent, true, "disabling notification sound sends silent notifications");
+    const second = await page.evaluate(() => window.__sentNotifications[0]);
+    assert.equal(second.silent, false, "enabling notification sound allows audible notifications");
 
     // Now disable completion notifications altogether and verify sound toggle disables with it.
     await page.evaluate(() => { window.__unfocused = false; });
     await openSettings(page);
-    assert.equal(await soundToggle.isChecked(), false, "disabled sound preference persists across reload");
+    assert.equal(await soundToggle.isChecked(), true, "enabled sound preference persists across reload");
     await notifyToggle.uncheck();
     assert.equal(await soundToggle.isDisabled(), true, "sound toggle disables when notifications are off");
     await page.locator(".save-config-btn").click();
@@ -1352,6 +1363,8 @@ test("custom hex accent color validates input, updates preview, applies on save,
 
     const hexInput = accentGroup.getByRole("textbox", { name: "Custom accent hex color", exact: true });
     const secondaryHexInput = accentGroup.getByRole("textbox", { name: "Custom secondary accent hex color", exact: true });
+    assert.equal(await hexInput.inputValue(), "#F09082", "custom accent starts with the thinking card coral");
+    assert.equal(await secondaryHexInput.inputValue(), "#FEF6F5");
     await hexInput.fill("#zzzzzz");
     await page.locator(".save-config-btn").click();
     await page.getByRole("alert").filter({ hasText: /hex color/i }).waitFor();

@@ -111,6 +111,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const [postTaskReview, setPostTaskReview] = useState(config.postTaskReview ?? true);
   const [plannerWriteTools, setPlannerWriteTools] = useState(config.plannerWriteTools ?? true);
   const [isolateParallelNodes, setIsolateParallelNodes] = useState(config.isolateParallelNodes ?? true);
+  const [strictWorkspaceIsolation, setStrictWorkspaceIsolation] = useState(config.strictWorkspaceIsolation ?? false);
   const [maxParallelInput, setMaxParallelInput] = useState(() => String(normalizeMaxParallel(config.maxParallel)));
   const [maxFeedbackInput, setMaxFeedbackInput] = useState(() => String(normalizeMaxFeedback(config.maxFeedback)));
   const [feedbackEnabled, setFeedbackEnabled] = useState(config.feedbackEnabled ?? false);
@@ -190,6 +191,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     setPostTaskReview(config.postTaskReview ?? true);
     setPlannerWriteTools(config.plannerWriteTools ?? true);
     setIsolateParallelNodes(config.isolateParallelNodes ?? true);
+    setStrictWorkspaceIsolation(config.strictWorkspaceIsolation ?? false);
     setMaxParallelInput(String(normalizeMaxParallel(config.maxParallel)));
     setMaxFeedbackInput(String(normalizeMaxFeedback(config.maxFeedback)));
     setFeedbackEnabled(config.feedbackEnabled ?? false);
@@ -201,11 +203,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       ? normalizeHexColor(customAccentSecondaryHexInput)
       : null;
     if (accentColor === "custom" && !normalizedCustomAccentHex) {
-      setCustomAccentHexError(t("请输入有效的 3 位或 6 位 Hex 颜色，例如 #10B981。"));
+      setCustomAccentHexError(t("请输入有效的 3 位或 6 位 Hex 颜色，例如 {0}。", DEFAULT_CUSTOM_ACCENT_HEX));
       return;
     }
     if (accentColor === "custom" && customAccentSecondaryManual && !normalizedCustomSecondaryHex) {
-      setCustomAccentHexError(t("请输入有效的 3 位或 6 位次重点色 Hex 颜色，例如 #ECF9F5。"));
+      setCustomAccentHexError(t("请输入有效的 3 位或 6 位次重点色 Hex 颜色，例如 {0}。", deriveSecondaryAccentHex(previewCustomAccentHex)));
       return;
     }
     savingRef.current = true;
@@ -217,7 +219,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     setMaxParallelInput(String(maxParallel));
     setMaxFeedbackInput(String(maxFeedback));
     try {
-      const ok = await onSaveConfig({ ...normalizeModelThinkingLevels(draftConfig, catalog), autoApprove, postTaskReview, plannerWriteTools, isolateParallelNodes, maxParallel, maxFeedback, feedbackEnabled }, hideCompileDraft);
+      const ok = await onSaveConfig({
+        ...normalizeModelThinkingLevels(draftConfig, catalog), autoApprove, postTaskReview, plannerWriteTools,
+        isolateParallelNodes, strictWorkspaceIsolation, maxParallel, maxFeedback, feedbackEnabled,
+      }, hideCompileDraft);
       if (ok === false) {
         savingRef.current = false;
         setSaving(false);
@@ -455,6 +460,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setPostTaskReview(config.postTaskReview ?? true);
       setPlannerWriteTools(config.plannerWriteTools ?? true);
       setIsolateParallelNodes(config.isolateParallelNodes ?? true);
+      setStrictWorkspaceIsolation(config.strictWorkspaceIsolation ?? false);
       setMaxParallelInput(String(normalizeMaxParallel(config.maxParallel)));
       setMaxFeedbackInput(String(normalizeMaxFeedback(config.maxFeedback)));
       setFeedbackEnabled(config.feedbackEnabled ?? false);
@@ -646,7 +652,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     { id: "extension-settings-title", label: t("扩展"), icon: <Puzzle size={14} aria-hidden="true" />, group: "workspace" },
     { id: "harness-settings-title", label: "Harness", icon: <SlidersHorizontal size={14} aria-hidden="true" />, group: "workspace" },
     { id: "execution-planning-settings-title", label: "Compile", icon: <GitBranch size={14} aria-hidden="true" />, group: "workspace" },
-    { id: "ui-settings-title", label: t("外观"), icon: <Wallpaper size={14} aria-hidden="true" />, group: "system" },
+    { id: "ui-settings-title", label: "UI", icon: <Wallpaper size={14} aria-hidden="true" />, group: "system" },
     { id: "autostart-settings-title", label: t("桌面"), icon: <Power size={14} aria-hidden="true" />, group: "system" },
     { id: "update-settings-title", label: t("更新"), icon: <ArrowUpCircle size={14} aria-hidden="true" />, group: "system" },
     { id: "storage-settings-title", label: t("存储"), icon: <HardDrive size={14} aria-hidden="true" />, group: "system" },
@@ -783,7 +789,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
               <label className="settings-toggle-row">
                 <span>
                   <strong>{t("并行节点独立工作区")}</strong>
-                  <small>{t("多节点大规模并行时自动分配独立工作区，避免并发修改互相冲突。")}</small>
+                  <small>{t("默认在同批启动 4 个或更多节点时分配独立工作区，减少文件冲突。")}</small>
                 </span>
                 <input
                   type="checkbox"
@@ -791,6 +797,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   disabled={saving}
                   onChange={(event) => { markDirty(); setIsolateParallelNodes(event.target.checked); }}
                   aria-label={t("并行节点独立工作区")}
+                />
+              </label>
+              <label className={`settings-toggle-row is-suboption${!isolateParallelNodes ? " is-disabled" : ""}`}>
+                <span>
+                  <strong>{t("严格独立工作区")}</strong>
+                  <small>{t("所有节点都在独立工作区中运行，即使只有一个节点。")}</small>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={strictWorkspaceIsolation}
+                  disabled={saving || !isolateParallelNodes}
+                  onChange={(event) => { markDirty(); setStrictWorkspaceIsolation(event.target.checked); }}
+                  aria-label={t("严格独立工作区")}
                 />
               </label>
               <label className="settings-toggle-row">
@@ -1145,7 +1164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                             }
                             setCustomAccentHexError("");
                           } else if (accentColor === "custom") {
-                            setCustomAccentHexError(t("请输入有效的 3 位或 6 位 Hex 颜色，例如 #10B981。"));
+                            setCustomAccentHexError(t("请输入有效的 3 位或 6 位 Hex 颜色，例如 {0}。", DEFAULT_CUSTOM_ACCENT_HEX));
                           }
                         }}
                       />
@@ -1202,7 +1221,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                             setCustomAccentSecondaryHexInput(normalized);
                             setCustomAccentHexError("");
                           } else if (accentColor === "custom") {
-                            setCustomAccentHexError(t("请输入有效的 3 位或 6 位次重点色 Hex 颜色，例如 #ECF9F5。"));
+                            setCustomAccentHexError(t("请输入有效的 3 位或 6 位次重点色 Hex 颜色，例如 {0}。", deriveSecondaryAccentHex(previewCustomAccentHex)));
                           }
                         }}
                       />

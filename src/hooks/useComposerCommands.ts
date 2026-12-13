@@ -279,9 +279,10 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
         : await runtimeService.ambientHookDraft(commandRepository, runId);
       const { ambientHookPrompt } = await import("../services/ambientHook");
       if (!isCurrent() || options?.isDraftCurrent?.() === false) return "menu";
+      if ((draft.currentRunId ?? "") !== (runId ?? "")) throw new Error(t("会话已切换，请重试。"));
       hookRetry.current = { text, draft };
       const accepted = await authorHook(ambientHookPrompt(draft, { description: command.args }), runId,
-        { continueCurrent: false, preserveLandingDraft: !!runId });
+        { separateWriter: false, preserveLandingDraft: !!runId });
       if (!accepted) throw new Error(t("未能创建 Hook，请检查项目和模型设置。"));
       if (isCurrent()) hookRetry.current = null;
       return "handled";

@@ -275,6 +275,54 @@ function pathSuffix(text: string, path: string): string {
   return `${open}${escapeLinkText(path)}${close}`;
 }
 
+// A local Markdown link is displayed as label（path）, which agents also write
+// literally. Collect both forms before rendering so punctuation stays with the
+// caption and code samples never turn into previews.
+const parenthesizedPath = /（([^\s()（）<>"`]+)）|\(([^\s()（）<>"`]+)\)/g;
+const imageExtension = /\.(?:png|jpe?g|gif|webp|bmp|avif|ico|svg)$/i;
+
+function localImagePreviews(tokens: Token[]): string {
+  const previews = new Map<string, string>();
+  const explicit = new Set<string>();
+  function add(source: string, alt: string) {
+    const path = workspaceImagePath(source);
+    if (!path || !imageExtension.test(path)) return;
+    // Pass the original target to the sanitizer, just like an explicit image.
+    previews.set(path, `<img src="${escapeLinkText(source)}" alt="${escapeLinkText(alt)}">`);
+  }
+  // Marked still tokenizes links inside inline HTML <code> blocks. Track
+  // its raw-block flag across formatting boundaries, not only text.escaped.
+  let inRawBlock = false;
+  function collect(inline: Token[] = [], insideLink = false): boolean {
+    let hasImage = false;
+    for (const token of inline) {
+      if (token.type === "html" && "inRawBlock" in token) {
+        inRawBlock = token.inRawBlock;
+      } else if (token.type === "text" && !inRawBlock && !insideLink && !token.escaped) {
+        for (const match of token.text.matchAll(parenthesizedPath)) {
+          const path = match[1] ?? match[2];
+          add(path, path);
+        }
+      } else if (token.type === "link") {
+        const preview = !inRawBlock && !insideLink && !isNavigableHref(token.href);
+        const linkedImage = collect(token.tokens, true);
+        if (preview && !linkedImage) add(token.href, token.text);
+        hasImage ||= linkedImage;
+      } else if (token.type === "image") {
+        hasImage = true;
+        const path = workspaceImagePath(token.href);
+        if (path) explicit.add(path);
+      } else if (token.type === "strong" || token.type === "em" || token.type === "del") {
+        if (collect(token.tokens, insideLink)) hasImage = true;
+      }
+    }
+    return hasImage;
+  }
+  collect(tokens);
+  for (const path of explicit) previews.delete(path);
+  return [...previews.values()].join("");
+}
+
 marked.use({
   hooks: { emStrongMask: maskCjkStrongEnd },
   tokenizer: {
@@ -286,6 +334,15 @@ marked.use({
     },
   },
   renderer: {
+    paragraph({ tokens }) {
+      const previews = localImagePreviews(tokens);
+      return previews ? `<p>${this.parser.parseInline(tokens)}${previews}</p>\n` : false;
+    },
+    text(token) {
+      // Tight list items use a block text token instead of a paragraph.
+      if (!("tokens" in token) || !token.tokens) return false;
+      return this.parser.parseInline(token.tokens) + localImagePreviews(token.tokens);
+    },
     link(token) {
       if (isNavigableHref(token.href)) return false;
       const text = token.autolink ? escapeLinkText(token.text) : this.parser.parseInline(token.tokens);

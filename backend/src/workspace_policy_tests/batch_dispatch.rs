@@ -92,6 +92,50 @@ fn reclaimed_git_shadow_follows_revised_batch_size() {
 }
 
 #[test]
+fn capped_dispatch_prefers_longer_remaining_chains_across_ready_layers() {
+    let mut plan = graph(
+        &["short", "wide", "chain", "leaf1", "leaf2", "middle", "end"],
+        &[("wide", "leaf1"), ("wide", "leaf2"), ("chain", "middle"), ("middle", "end")],
+    );
+    plan.edges.push(Edge { from: "end".into(), to: "chain".into(), feedback: true });
+    let (_temp, _source, mut runtime) = adaptive(false, plan, true, 2);
+    let first = runtime.jobs().unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].execution.node, "chain");
+    assert_eq!(first[1].execution.node, "wide");
+    finish_shared(&mut runtime, &first[0], "done");
+    runtime.state = runtime.store.load(&runtime.state.run_id).unwrap();
+    let refill = runtime.jobs().unwrap();
+    assert_eq!(refill.len(), 1);
+    assert_eq!(refill[0].execution.node, "middle");
+    finish_shared(&mut runtime, &refill[0], "done");
+    // The two remaining ready nodes are leaves. Break the tie by topology.
+    assert_eq!(runtime.jobs().unwrap()[0].execution.node, "short");
+}
+
+#[cfg(feature = "fixture")]
+#[test]
+fn capped_dispatch_prioritizes_long_private_roots_and_preserves_reserved_peers() {
+    let (_temp, _source, mut runtime) = adaptive(
+        false,
+        graph(
+            &["a", "b", "c", "d", "chain", "middle", "end"],
+            &[("chain", "middle"), ("middle", "end")],
+        ),
+        true,
+        4,
+    );
+    let mut first = runtime.jobs().unwrap();
+    assert_eq!(first.len(), 4);
+    assert_eq!(first[0].execution.node, "chain");
+    prepare_private(&mut runtime, &mut first[0]);
+    finish_private(&mut runtime, &first[0], "chain.txt", "done");
+    let next = runtime.jobs().unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].execution.node, "d", "a reserved peer gets the next slot");
+}
+
+#[test]
 fn capped_dispatch_prioritizes_waiting_peers_without_blocking_ready_descendants() {
     // Deliberately put the child first: planner insertion order is not priority.
     let (_temp, _source, mut runtime) = adaptive(
@@ -150,6 +194,22 @@ fn disabled_isolation_and_worker_limit_apply_to_every_batch_including_revisions(
                 .isolated_workspaces,
             Some(false)
         );
+    }
+}
+
+#[test]
+fn strict_workspace_isolation_requires_graph_mode_and_parent_toggle() {
+    for (route, isolate) in [("serial", true), ("graph", false)] {
+        let (_temp, source, mut runtime) = setup(true, single());
+        let mut config = runtime.state.config.clone().unwrap();
+        config.isolate_parallel_nodes = isolate;
+        config.strict_workspace_isolation = true;
+        runtime.create(single(), config).unwrap();
+        runtime.set_route(route).unwrap();
+        runtime.approve().unwrap();
+        let job = runtime.jobs().unwrap().remove(0);
+        assert_eq!(Path::new(&job.execution.worktree), source);
+        assert!(runtime.state.private_batch.is_empty());
     }
 }
 

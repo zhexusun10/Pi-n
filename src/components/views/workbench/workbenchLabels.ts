@@ -1,18 +1,12 @@
 import { t, localizeError } from "../../../i18n";
 import type { RuntimeActivity } from "../../../types";
-import { isMacosPlatform } from "../../../services/apiBase";
 import type { PlannerSteerRow } from "../../../services/plannerSteers";
 
-export function steerShortcutHint(): string {
-  const modifier = isMacosPlatform() ? "Option" : "Alt";
-  return t("{0} + Q 撤回排队消息 · {0} + S 打断工具并发送", modifier);
-}
-
-export function plannerSteerLabel(row: PlannerSteerRow): string {
+export function plannerSteerLabel(row: PlannerSteerRow): string | undefined {
   switch (row.status) {
     case "submitting": return t("正在提交消息…");
     case "submitted": return t("已提交，等待 Planner 确认…");
-    case "queued": return t("已排队，等待当前步骤结束");
+    case "queued": return undefined; // The bubble toolbar owns the queued indicator.
     case "accepted": return t("Planner 已接收，等待处理");
     case "consumed": return t("Planner 已取出，正在显示对话…");
     case "handled": return t("已由扩展处理，未必进入对话");

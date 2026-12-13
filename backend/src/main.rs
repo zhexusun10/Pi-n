@@ -13,6 +13,14 @@ fn main() {
         std::process::exit(status);
     }
 
+    if std::env::args().nth(1).as_deref() == Some("--check-hook") {
+        let report = pi_n::server::check_hook_report(&std::env::args().skip(2).collect::<Vec<_>>());
+        println!("{report}");
+        if !matches!(report["status"].as_str(), Some("active" | "finished")) {
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--build-identity") {
         let revision = env!("PI_N_BUILD_COMMIT");
         if env!("PI_N_BUILD_DIRTY") == "0" {

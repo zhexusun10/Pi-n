@@ -15,6 +15,7 @@ fn config(source: &Path) -> Config {
         planner_write_tools: true,
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         #[cfg(feature = "fixture")]
         engine: "pi".into(),
         #[cfg(feature = "fixture")]

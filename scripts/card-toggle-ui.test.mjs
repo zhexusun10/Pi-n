@@ -57,6 +57,26 @@ async function fixture(height = 760, deviceScaleFactor = 1, { softwareRaster = f
   return { page, context };
 }
 
+test("only the summary label changes color on hover", async () => {
+  const { page, context } = await fixture();
+  try {
+    const header = page.getByTestId("activity-summary-trigger").first();
+    const colors = () => header.evaluate(button => ({
+      label: getComputedStyle(button.querySelector(".activity-summary-text")).color,
+      icon: getComputedStyle(button.querySelector(".activity-summary-icon")).stroke,
+      chevron: getComputedStyle(button.querySelector(".activity-summary-chevron")).stroke,
+    }));
+    const idle = await colors();
+    await header.hover();
+    const hovered = await colors();
+    assert.notEqual(hovered.label, idle.label);
+    assert.equal(hovered.icon, idle.icon);
+    assert.equal(hovered.chevron, idle.chevron);
+    await page.mouse.move(0, 0);
+    assert.deepEqual(await colors(), idle);
+  } finally { await context.close(); }
+});
+
 test("a long leading error does not clip the later activities in a collapsed summary", async () => {
   const { page, context } = await fixture();
   try {
@@ -1184,6 +1204,7 @@ test("expanding trailing working-state summary cards keeps bottom-pinned cards f
       collapseFrames.push(await page.evaluate(() => ({
         trans: document.querySelectorAll(".activity-summary-row[data-transition]").length,
         detailsTop: document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? null,
+        lastCardTop: [...document.querySelectorAll(".tool-call-card")].at(-1)?.getBoundingClientRect().top ?? null,
         summaryTextTop: document.querySelector(".activity-summary-text")?.getBoundingClientRect().top ?? null,
       })));
     }
@@ -1192,7 +1213,12 @@ test("expanding trailing working-state summary cards keeps bottom-pinned cards f
       detailsTop: document.querySelector(".workspace-details")?.getBoundingClientRect().top ?? null,
       summaryTextTop: document.querySelector(".activity-summary-text")?.getBoundingClientRect().top ?? null,
     }));
+    assert.ok(collapseFrames.some(frame => frame.trans && frame.lastCardTop !== null));
     for (const frame of collapseFrames) {
+      if (frame.lastCardTop !== null) {
+        assert.ok(Math.abs(frame.lastCardTop - settledLastCardTop) <= 0.5,
+          `trailing bottom-pinned card shifted during collapse: settled=${settledLastCardTop}, frame=${JSON.stringify(frame)}`);
+      }
       assert.ok(
         Math.abs(frame.detailsTop - before.detailsTop) <= 0.5,
         `workspace-details drifted during collapse: before=${before.detailsTop}, frame=${JSON.stringify(frame)}`,
@@ -1312,6 +1338,38 @@ test("expanding cards while streaming new cards or text below avoids secondary u
         Math.abs(detTop - textDetailsBefore) <= 0.5,
         `workspace-details dropped during streaming-text expand at frame ${i}: before=${textDetailsBefore}, now=${detTop}`,
       );
+    }
+  } finally { await context.close(); }
+});
+
+test("footer toggles ease into compact and tall card groups without a first-frame kick or a long stall", async () => {
+  const { page, context } = await fixture(900, 1.5);
+  try {
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+    for (const count of [4, 14]) {
+      await page.evaluate(count => window.changesAudit.setPlannerItems(Array.from({ length: count }, (_, i) => ({
+        id: `tool_${i}`, type: "tool_call", toolName: "bash", args: { command: `echo ${i}` }, result: "ok", status: "success",
+      }))), count);
+      await page.clock.runFor(400);
+      for (const action of ["expand", "collapse"]) {
+        await page.getByTestId("collapse-cards-trigger").evaluate(button => button.click());
+        const frames = [];
+        for (let i = 0; i < 22; i++) {
+          await page.clock.runFor(16);
+          const height = await page.evaluate(() => document.querySelector(".activity-summary-body-track")?.getBoundingClientRect().height);
+          if (height === undefined) break;
+          frames.push(height);
+        }
+        const motion = `${action} ${count} cards: ${frames.join(", ")}`;
+        assert.ok(frames.length >= 6 && frames.length < 22, motion);
+        const travel = Math.abs(frames.at(-1) - frames[0]);
+        const steps = frames.slice(1).map((height, i) => Math.abs(height - frames[i]));
+        assert.ok(steps[0] > 0 && steps[0] <= travel / 8, `start gently: ${motion}`);
+        assert.ok(Math.max(...steps) < travel / 6, `limit peak velocity: ${motion}`);
+        assert.ok(steps.slice(-3).some(step => step > 0), `finish without a stalled tail: ${motion}`);
+        await page.clock.runFor(80);
+      }
     }
   } finally { await context.close(); }
 });

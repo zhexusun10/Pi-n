@@ -2,7 +2,7 @@ import { createContext } from "react";
 import type { Config, ModelRole, PlanMode, RoleModelConfig, Snapshot } from "../types";
 
 export interface ComposerScope { runId?: string; node?: string; role: ModelRole }
-export interface HookAuthorOptions { preserveLandingDraft: boolean; continueCurrent: boolean }
+export interface HookAuthorOptions { preserveLandingDraft: boolean; separateWriter: boolean }
 export interface HookConversationIndex {
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => {

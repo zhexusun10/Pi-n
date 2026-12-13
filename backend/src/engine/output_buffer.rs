@@ -12,9 +12,11 @@ const READ_TIMEOUT: Duration = Duration::from_millis(100);
 pub(super) struct OutputBuffer {
     pending: Option<Value>,
     since: Option<Instant>,
+    seen_thinking: bool,
+    seen_text: bool,
 }
 
-fn delta(event: &Value) -> Option<&str> {
+pub(super) fn delta(event: &Value) -> Option<&str> {
     if event["type"] != "message_update" {
         return None;
     }
@@ -65,8 +67,27 @@ impl OutputBuffer {
         self.flush_due(output)?;
         let Some(text) = delta(&event) else {
             self.flush(output)?;
+            if matches!(
+                event["type"].as_str(),
+                Some("message_start" | "message_end")
+            ) {
+                self.seen_thinking = false;
+                self.seen_text = false;
+            }
             return emit(event, output);
         };
+        // Thinking can be hidden. Give the reply its own leading edge, even
+        // after a long reasoning block. Empty/whitespace frames don't spend it.
+        let seen = if event["assistantMessageEvent"]["type"] == "text_delta" {
+            &mut self.seen_text
+        } else {
+            &mut self.seen_thinking
+        };
+        if !*seen && !text.trim().is_empty() {
+            *seen = true;
+            self.flush(output)?;
+            return emit(event, output);
+        }
         if let Some(pending) = self.pending.as_mut() {
             let bytes = delta(pending).map_or(0, str::len);
             if compatible(pending, &event) && bytes.saturating_add(text.len()) <= DELTA_BYTES {
@@ -182,8 +203,46 @@ mod tests {
     }
 
     #[test]
+    fn output_buffer_immediately_emits_first_thinking_and_reply_per_message() {
+        let mut buffer = OutputBuffer::default();
+        let mut lines = Vec::new();
+        for _ in 0..2 {
+            for (kind, index) in [("thinking_delta", 0), ("text_delta", 1)] {
+                let first = frame(kind, index, "首🚀");
+                for event in [
+                    frame(kind, index, ""),
+                    frame(kind, index, "\n"),
+                    first.clone(),
+                ] {
+                    buffer.push(event, &mut |line| lines.push(line)).unwrap();
+                }
+                let last: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+                assert_eq!(last, first);
+                assert_eq!(buffer.wait_timeout(), READ_TIMEOUT);
+                let count = lines.len();
+                buffer
+                    .push(frame(kind, index, "尾"), &mut |line| lines.push(line))
+                    .unwrap();
+                assert_eq!(lines.len(), count, "subsequent tokens still batch");
+            }
+            buffer
+                .push(json!({"type":"message_end"}), &mut |line| lines.push(line))
+                .unwrap();
+        }
+        let text: String = lines
+            .iter()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter_map(|event| delta(&event).map(str::to_owned))
+            .collect();
+        assert_eq!(text, "\n首🚀尾".repeat(4));
+    }
+
+    #[test]
     fn output_buffer_flushes_idle_and_interrupted_tails_without_a_final_message() {
         let mut buffer = OutputBuffer::default();
+        buffer
+            .push(frame("text_delta", 0, "first"), &mut |_| {})
+            .unwrap();
         let mut lines = Vec::new();
         buffer
             .push(frame("text_delta", 0, "idle"), &mut |line| lines.push(line))
@@ -210,6 +269,9 @@ mod tests {
     #[test]
     fn output_buffer_flushes_before_external_output_and_on_exact_byte_budget() {
         let mut buffer = OutputBuffer::default();
+        buffer
+            .push(frame("text_delta", 0, "first"), &mut |_| {})
+            .unwrap();
         let mut lines = Vec::new();
         buffer
             .push(frame("text_delta", 0, "before stderr"), &mut |line| {

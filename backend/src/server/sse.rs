@@ -6,6 +6,7 @@ use std::{
         Arc, Condvar, Mutex, OnceLock,
     },
     thread,
+    time::{Duration, Instant},
 };
 
 enum RuntimeSignal {
@@ -68,6 +69,14 @@ impl Pending {
     }
 }
 
+// Rate-limit bursts from the previous dispatch, not from the arrival of
+// each new token. After a quiet model wait there is nothing to coalesce.
+const SSE_INTERVAL: Duration = Duration::from_millis(45);
+
+fn coalesce_delay(since_dispatch: Option<Duration>) -> Duration {
+    SSE_INTERVAL.saturating_sub(since_dispatch.unwrap_or(SSE_INTERVAL))
+}
+
 #[derive(Default)]
 struct SignalInbox {
     pending: Mutex<Pending>,
@@ -83,11 +92,12 @@ impl SignalInbox {
         if empty || (!urgent && batch.urgent) { self.ready.notify_one(); }
     }
 
-    fn take(&self) -> Pending {
+    fn take(&self, last_dispatch: Option<Instant>) -> Pending {
         let batch = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let batch = self.ready.wait_while(batch, |p| p.len() == 0).unwrap_or_else(|e| e.into_inner());
-        let (mut batch, _) = self.ready.wait_timeout_while(batch,
-            std::time::Duration::from_millis(45), |p| !p.urgent).unwrap_or_else(|e| e.into_inner());
+        let delay = coalesce_delay(last_dispatch.map(|at| at.elapsed()));
+        let (mut batch, _) = self.ready.wait_timeout_while(batch, delay, |p| !p.urgent)
+            .unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *batch)
     }
 }
@@ -112,8 +122,10 @@ fn enqueue(signal: RuntimeSignal) {
 }
 
 fn run_sse_coalescer(inbox: Arc<SignalInbox>) {
+    let mut last_dispatch = None;
     loop {
-        let Pending { snapshots, outputs, planning_outputs, overflow, .. } = inbox.take();
+        let Pending { snapshots, outputs, planning_outputs, overflow, .. } = inbox.take(last_dispatch);
+        last_dispatch = Some(Instant::now());
         if overflow {
             // Never acknowledge a partial batch. Reconnecting forces the same
             // durable reconciliation as a full per-client queue.
@@ -150,6 +162,15 @@ fn run_sse_coalescer(inbox: Arc<SignalInbox>) {
 
 #[cfg(test)]
 #[test]
+fn sse_inbox_dispatches_immediately_after_idle_and_limits_bursts() {
+    assert_eq!(coalesce_delay(None), Duration::ZERO);
+    assert_eq!(coalesce_delay(Some(SSE_INTERVAL * 2)), Duration::ZERO);
+    assert_eq!(coalesce_delay(Some(Duration::ZERO)), SSE_INTERVAL);
+    assert_eq!(coalesce_delay(Some(Duration::from_millis(40))), Duration::from_millis(5));
+}
+
+#[cfg(test)]
+#[test]
 fn sse_inbox_bounds_distinct_keys_and_keeps_terminal_high_water() {
     let inbox = SignalInbox::default();
     for n in 0..10_000 {
@@ -157,13 +178,13 @@ fn sse_inbox_bounds_distinct_keys_and_keeps_terminal_high_water() {
             run_id: "run".into(), execution_id: "exec".into(), total_bytes: 10_000 - n, settled: n == 1,
         });
     }
-    let batch = inbox.take();
+    let batch = inbox.take(Some(Instant::now()));
     assert_eq!(batch.len(), 1);
     assert_eq!(batch.outputs.values().next(), Some(&(10_000, true)));
     for n in 0..MAX_PENDING_KEYS * 2 {
         inbox.push(RuntimeSignal::SnapshotChanged { run_id: n.to_string(), version: "1".into() });
     }
-    let batch = inbox.take();
+    let batch = inbox.take(Some(Instant::now()));
     assert!(batch.overflow && batch.urgent && batch.len() <= MAX_PENDING_KEYS + 1);
     assert_eq!(inbox.pending.lock().unwrap().len(), 0);
 }

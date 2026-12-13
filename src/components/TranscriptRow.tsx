@@ -7,6 +7,7 @@ import { TranscriptErrorCard } from "./TranscriptErrorCard";
 import { ActivitySummaryRow, NoticeTransitionRow, type CardsTransitionPhase } from "./ActivitySummaryRow";
 import { EditableUserBubble, StreamingAssistantBubble } from "./views/ChatBubbles";
 import { AnimatedUserTurn } from "./AnimatedUserTurn";
+import { ReplyActions } from "./ReplyActions";
 
 function mergeImageMetadata(
   primary?: ImageAttachment[],
@@ -70,7 +71,8 @@ export const TranscriptRow = memo(function TranscriptRow({ item, expanded, cards
     const displayedText = (item.steerRequestId && steerAttachments?.text) ? steerAttachments.text : (item.content || "");
     const resolvedImages = mergeImageMetadata(item.images, steerAttachments?.images);
     return <AnimatedUserTurn id={item.steerRequestId ? `msg-${item.steerRequestId}` : item.id} animateAppear={item.animateAppear}
-    className="chat-message-row user planner-user-turn"><EditableUserBubble text={displayedText} images={resolvedImages} files={item.files ?? steerAttachments?.files}
+    className="chat-message-row user planner-user-turn"><EditableUserBubble text={displayedText} timestamp={item.timestamp}
+    images={resolvedImages} files={item.files ?? steerAttachments?.files}
     editing={editing} draft={draft} onDraftChange={onDraftChange}
     onEdit={onEditUser ? () => onStartEdit(item.id, displayedText) : undefined}
     onCancel={onCancelEdit} onSend={onEditUser ? (text, editedImages) => {
@@ -91,6 +93,9 @@ export const TranscriptRow = memo(function TranscriptRow({ item, expanded, cards
   return <div className="chat-message-row assistant">
     <div className="chat-bubble-assistant chat-message-assistant">
       <StreamingAssistantBubble content={item.content || ""} isStreaming={item.status === "running"} />
+      {item.reply ? <ReplyActions reply={item.reply} /> : item.finalResponseCopy && item.content?.trim() && (
+        <ReplyActions reply={{ text: item.content.trim() }} />
+      )}
     </div>
   </div>;
 });

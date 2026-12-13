@@ -30,7 +30,7 @@ function Fixture() {
     {["confirm", "editor", "approval", "settings"].map(kind =>
       <button key={kind} onClick={() => setOpen(kind)}>Open {kind}</button>)}
     <input aria-label="Background input" defaultValue="Retained draft" />
-    <EditableUserBubble text="Sent message" images={images} editing={false} draft=""
+    <EditableUserBubble text="Sent message" timestamp={new Date(2026, 0, 1, 19, 56).getTime()} images={images} editing={false} draft=""
       onDraftChange={() => {}} onEdit={() => {}} onCancel={() => {}} onSend={() => {}} />
     {/* Closed-but-mounted dialogs must not consume the page's Escape key. */}
     <ConfirmModal config={null} onClose={() => { audit.closedCallbacks += 1; }} />

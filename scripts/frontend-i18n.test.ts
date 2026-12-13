@@ -75,22 +75,11 @@ test("Chinese copy and existing English stay unchanged; interpolation preserves 
   assert.equal(translate("en", "图片 {0}", value), `Image ${value}`);
   assert.equal(translate("zh-CN", "{0}分{1}秒", 2, 5), "2分5秒");
   assert.equal(translate("en", "{0}分{1}秒", 2, 5), "2m 5s");
-  assert.equal(
-    translate("zh-CN", "{0} + Q 撤回排队消息 · {0} + S 打断工具并发送", "Option"),
-    "Option + Q 撤回排队消息 · Option + S 打断工具并发送",
-  );
-  assert.equal(
-    translate("en", "{0} + Q 撤回排队消息 · {0} + S 打断工具并发送", "Option"),
-    "Option + Q to restore queued messages · Option + S to interrupt tools and send",
-  );
-  assert.equal(
-    translate("zh-CN", "{0} + Q 撤回排队消息 · {0} + S 打断工具并发送", "Alt"),
-    "Alt + Q 撤回排队消息 · Alt + S 打断工具并发送",
-  );
-  assert.equal(
-    translate("en", "{0} + Q 撤回排队消息 · {0} + S 打断工具并发送", "Alt"),
-    "Alt + Q to restore queued messages · Alt + S to interrupt tools and send",
-  );
+  for (const modifier of ["Option", "Alt"]) {
+    assert.equal(translate("zh-CN", "{0} + Q · {0} + S", modifier), `${modifier} + Q · ${modifier} + S`);
+    assert.equal(translate("en", "撤回排队消息（{0} + Q）", modifier), `Recall queued messages (${modifier} + Q)`);
+    assert.equal(translate("en", "打断工具并发送（{0} + S）", modifier), `Interrupt tools and send (${modifier} + S)`);
+  }
 });
 
 test("all English translations contain no Chinese and preserve placeholders", () => {

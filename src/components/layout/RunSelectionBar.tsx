@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, Download, FileText, ListTree, Loader2, Terminal, Trash2, X } from "lucide-react";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
@@ -15,12 +15,13 @@ const formats = [
 interface Props {
   ids: string[];
   total: number;
+  moveAction?: ReactNode;
   onToggleAll: () => void;
   onCancel: () => void;
   onDelete: (ids: string[], confirmed: () => void) => void;
 }
 
-export function RunSelectionBar({ ids, total, onToggleAll, onCancel, onDelete }: Props) {
+export function RunSelectionBar({ ids, total, moveAction, onToggleAll, onCancel, onDelete }: Props) {
   const allSelected = total > 0 && ids.length === total;
   const [exportIds, setExportIds] = useState<string[] | null>(null);
   const [format, setFormat] = useState<ExportFormat>("markdown");
@@ -62,6 +63,7 @@ export function RunSelectionBar({ ids, total, onToggleAll, onCancel, onDelete }:
       <div className="section-actions">
         <button type="button" className="icon-tiny-btn selection-all" disabled={!total} onClick={onToggleAll}>
           {allSelected ? t("取消全选") : t("全选")}</button>
+        {moveAction}
         <button type="button" className="icon-tiny-btn" disabled={!ids.length} title={t("导出")} aria-label={t("导出")}
           onClick={() => { setFormat("markdown"); setError(""); setNotice(""); setExportIds(ids); }}><Download size={16} /></button>
         <button type="button" className="icon-tiny-btn selection-delete" disabled={!ids.length} title={t("删除对话")} aria-label={t("删除对话")}

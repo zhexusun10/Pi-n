@@ -13,6 +13,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         post_task_review: false,
         planner_write_tools: true,
         environment: None,
@@ -102,6 +103,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         post_task_review: false,
         planner_write_tools: true,
         environment: None,
@@ -210,6 +212,7 @@ fn manual_graph_edits_after_reject_create_approvable_graph_drafts() {
         pi_command: "/bin/sh".into(),
         pi_args: vec![],
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         post_task_review: false,
         planner_write_tools: true,
         model: "mock/model".into(),
@@ -327,6 +330,7 @@ esac
         role_models: Default::default(),
         thinking_level: "off".into(),
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         max_parallel: 1,
         feedback_enabled: false,
         max_feedback: 0,
@@ -394,6 +398,7 @@ fn planner_failure_persists_history_without_compiling_or_approving_a_run() {
         Config {
             feedback_enabled: false,
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
             environment: None,
             repository: repo.to_string_lossy().into(),
             engine: "pi".into(),
@@ -458,6 +463,7 @@ fn failed_planner_revision_keeps_graph_and_refreshes_source_for_later_nodes() {
         let config = Config {
             feedback_enabled: false,
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
             environment: None,
             repository: repository.to_string_lossy().into(),
             engine: "pi".into(),

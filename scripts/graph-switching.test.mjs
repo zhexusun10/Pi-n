@@ -111,6 +111,7 @@ for (const reducedMotion of ["no-preference"]) {
     const snapshots = {
       a: makeSnapshot("a", ["shared", "alpha"]), b: makeSnapshot("b", ["shared", "beta", "gamma"]),
       c: makeSnapshot("c", []), d: { ...makeSnapshot("d", ["task"]), planType: "serial", planningId: undefined,
+        config: { ...config, model: "openai/model" },
         executions: [{ id: "exec-d", node: "task", status: "completed", output: "", revision: 1, attempt: 1,
           startedAt: 1, completedAt: 2, sessionId: "session-d", worktree: repository, before: "", after: "" }] },
     };
@@ -170,6 +171,11 @@ for (const reducedMotion of ["no-preference"]) {
           case "list_files": result = { files: [] }; break;
           case "list_skills": result = { skills: [] }; break;
           case "provider_auth": result = { providers: [], models: [], warning: null }; break;
+          case "pi_extensions":
+            assert.equal(body.operation, "fast_status");
+            // Fast availability arrives after the model picker has begun moving.
+            await new Promise(resolve => setTimeout(resolve, 40));
+            result = { mode: "fast" }; break;
           default: errors.push(`Unexpected API: ${command}`); result = null;
         }
         try { await route.fulfill({ json: { result } }); } catch { /* Superseded navigation can abort a request. */ }
@@ -672,7 +678,12 @@ for (const reducedMotion of ["no-preference"]) {
             const sendRect = send.getBoundingClientRect();
             const painted = document.elementFromPoint(sendRect.x + sendRect.width / 2, sendRect.y + sendRect.height / 2);
             const modeSelector = box.querySelector(".prompt-box-mode-selector");
+            const picker = box.querySelector(".prompt-box-model-picker").getBoundingClientRect();
+            const mode = modeSelector?.getBoundingClientRect();
             window.homeComposerFrames.push({ x: rect.x, y: rect.y, width: rect.width, opacity,
+              pickerGap: sendRect.left - picker.right,
+              modeGap: mode && sendRect.left - mode.right,
+              clearance: mode && mode.left - picker.right,
               modeOpacity: modeSelector ? Number(getComputedStyle(modeSelector).opacity) : null,
               sendPainted: !!painted && send.contains(painted) });
           }
@@ -684,6 +695,7 @@ for (const reducedMotion of ["no-preference"]) {
       await page.locator(".graph-pane").waitFor({ state: "detached" });
       await assertHomeVisible();
       await waitForComposerSettled(page, ".landing-screen .prompt-box-container");
+      await page.waitForFunction(() => window.homeComposerFrames.at(-1)?.modeOpacity === 1);
       const homeFrames = await page.evaluate(() => { window.sampleHomeComposer = false; return window.homeComposerFrames; });
       const destinationComposer = await page.locator(".landing-screen .prompt-box-container").boundingBox();
       assert.ok(homeFrames.length > 0, "returning home samples the input from its first mounted frame");
@@ -702,9 +714,15 @@ for (const reducedMotion of ["no-preference"]) {
           assert.ok(homeFrames.some(frame => frame.width > minW + 1 && frame.width < maxW - 1),
             "returning home smoothly interpolates composer width instead of snapping on frame 0");
         }
-        assert.ok(homeFrames.some(frame => frame.modeOpacity !== null && frame.modeOpacity < 0.95) &&
-          homeFrames.at(-1).modeOpacity > 0.99,
+        const settled = homeFrames.at(-1);
+        assert.ok(homeFrames.some(frame => frame.pickerGap > settled.modeGap + 1 &&
+          frame.pickerGap < settled.pickerGap - 1 && frame.modeOpacity === 0),
+          "the model picker glides away from Send before the mode selector appears");
+        assert.ok(homeFrames.some(frame => frame.modeOpacity > 0 && frame.modeOpacity < 0.95),
           "returning home smoothly fades in the landing mode selector");
+        assert.ok(homeFrames.filter(frame => frame.modeOpacity > 0).every(frame =>
+          frame.clearance >= 0 && Math.abs(frame.modeGap - settled.modeGap) < 0.5),
+          "the selector stays anchored beside Send without overlapping the moving model picker");
       }
       assert.equal(await page.locator(".landing-screen textarea").inputValue(), "", "node draft does not leak into home");
       await page.locator('[data-run-id="b"]').click();
@@ -730,6 +748,7 @@ for (const reducedMotion of ["no-preference"]) {
       await assertHomeVisible();
       await waitForComposerSettled(page, ".landing-screen .prompt-box-container");
       const homeBox = await page.locator(".landing-screen .prompt-box-container").boundingBox();
+      const homeMode = await page.locator(".landing-screen .prompt-box-mode-btn.active").innerText();
 
       await page.evaluate(() => {
         window.homeToNoGraphFrames = [];
@@ -750,7 +769,20 @@ for (const reducedMotion of ["no-preference"]) {
               opacity *= Number(style.opacity);
               if (style.visibility === "hidden" || style.display === "none") opacity = 0;
             }
+            const slot = !homeActive && box.querySelector(".prompt-box-mode-slot");
+            const selector = slot && slot.querySelector(".prompt-box-mode-selector");
+            const sendLeft = box.querySelector(".prompt-box-send-btn").getBoundingClientRect().left;
+            const controls = box.querySelector(".prompt-box-model-controls");
+            const picker = box.querySelector(".prompt-box-model-picker").getBoundingClientRect();
+            const fast = box.querySelector(".prompt-box-fast-toggle");
             window.homeToNoGraphFrames.push({
+              pickerGap: sendLeft - picker.right,
+              pickerLayout: controls.offsetLeft + controls.offsetWidth,
+              fastGap: fast && picker.left - fast.getBoundingClientRect().right,
+              fastOpacity: fast?.checkVisibility({ checkVisibilityCSS: true }) ? Number(getComputedStyle(fast).opacity) : 0,
+              mode: slot ? { opacity: Number(getComputedStyle(slot).opacity), inert: slot.inert,
+                gap: sendLeft - selector.getBoundingClientRect().right,
+                selected: selector.querySelector(".prompt-box-mode-btn.active")?.innerText } : null,
               time: Math.round(performance.now() - start),
               x: rect.x, y: rect.y, width: rect.width, height: rect.height,
               visibleButtons: visibleSendButtons.length, opacity,
@@ -769,12 +801,35 @@ for (const reducedMotion of ["no-preference"]) {
         return stream && scroll && +getComputedStyle(stream).opacity > 0 && +getComputedStyle(scroll).opacity > 0;
       });
       await waitForComposerSettled(page, ".pane-bottom-chat .prompt-box-container");
+      await page.locator(".pane-bottom-chat .prompt-box-mode-slot").waitFor({ state: "detached", timeout: 2000 });
+      await page.waitForFunction(() => window.homeToNoGraphFrames.at(-1)?.fastOpacity === 1 &&
+        !document.querySelector(".pane-bottom-chat .prompt-box-model-controls").getAnimations().length);
 
       const switchFrames = await page.evaluate(() => {
         window.sampleHomeToNoGraph = false;
         return window.homeToNoGraphFrames;
       });
       assert.ok(switchFrames.length > 0, "frames captured during Home -> No-graph transition");
+      const modeFrames = switchFrames.map(frame => frame.mode).filter(Boolean);
+      if (reducedMotion === "no-preference") {
+        assert.ok(modeFrames.some(mode => mode.opacity > 0 && mode.opacity < 1),
+          "opening a conversation fades out the Home mode selector");
+        assert.ok(modeFrames.every(mode => mode.gap > 0 && Math.abs(mode.gap - modeFrames[0].gap) < 0.5),
+          "the switch fades in place without sliding its labels into the model picker");
+        const startGap = switchFrames[0].pickerGap;
+        assert.ok(switchFrames.some(frame => frame.mode?.opacity > 0 && frame.pickerGap < startGap - 0.5),
+          "the model picker starts moving before the switch finishes fading");
+        const settled = switchFrames.at(-1);
+        const glide = switchFrames.filter(frame => !frame.mode && frame.pickerGap < startGap - 1 &&
+          frame.pickerGap > settled.pickerGap + 1);
+        assert.ok(glide.length > 1 && glide.every(frame => frame.pickerLayout === settled.pickerLayout),
+          "the model name glides toward Send while its layout position stays fixed");
+        const movingFast = glide.filter(frame => frame.fastGap !== null);
+        assert.ok(movingFast.length > 0 && movingFast.every(frame => frame.fastOpacity === 1 &&
+          Math.abs(frame.fastGap) < 0.5), "Fast joins the moving model name at full opacity without a separate fade");
+        assert.ok(modeFrames.every(mode => mode.inert && mode.selected === homeMode),
+          "the outgoing selector preserves the Home selection without accepting input");
+      }
       const finalSwitchBox = switchFrames.at(-1);
       const homeBottom = homeBox.y + homeBox.height;
       const finalSwitchBottom = finalSwitchBox.y + finalSwitchBox.height;

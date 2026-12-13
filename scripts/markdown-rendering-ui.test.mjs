@@ -294,7 +294,7 @@ test("agent prose shares the full conversation column with code and screenshots 
         return {
           widths: [...root.querySelectorAll(".markdown-blocks-host > :is(h2,h3,h5,h6,p:not(:has(img)),ul,ol,blockquote)")].map(el => el.offsetWidth),
           image: root.querySelector("img").parentElement.offsetWidth,
-          block: root.querySelector(".code-block-wrapper").offsetWidth,
+          block: [root.querySelector(".code-block-wrapper").offsetWidth, style("pre code").fontSize],
           body: [style("p").fontSize, style("p").lineHeight, style("p").marginBottom, style("li").marginBottom],
           headings: [style("h2").marginTop, style("h3").marginTop, style("h3").marginBottom, style("h5").fontSize, style("h6").fontWeight],
           label: root.querySelector("p strong").textContent,
@@ -304,11 +304,11 @@ test("agent prose shares the full conversation column with code and screenshots 
       });
       assert.deepEqual(metrics.widths, Array(9).fill(800));
       assert.equal(metrics.image, 800);
-      assert.equal(metrics.block, 800);
-      assert.deepEqual(metrics.body, ["15px", "24px", "12px", "6px"]);
-      assert.deepEqual(metrics.headings, ["0px", "20px", "8px", "15px", "600"]);
+      assert.deepEqual(metrics.block, [800, "13px"]);
+      assert.deepEqual(metrics.body, ["14px", "22px", "12px", "6px"]);
+      assert.deepEqual(metrics.headings, ["0px", "20px", "8px", "14px", "600"]);
       assert.equal(metrics.label, "结论：");
-      assert.deepEqual(metrics.inline, ["13.5px", `查看 ${path}。`, path]);
+      assert.deepEqual(metrics.inline, ["13px", `查看 ${path}。`, path]);
       assert.deepEqual(metrics.softBreaks, [true, false]);
       const split = await page.locator(".markdown-content").evaluate(root => {
         document.querySelector("#root").style.width = "360px";
@@ -352,7 +352,7 @@ test("Markdown tables keep neutral headers, alignment, measurements and the read
       };
     });
     assert.ok(layout.localOverflow, "wide data must not widen the transcript");
-    assert.deepEqual(layout.table, ["table", "14px", "tabular-nums"]);
+    assert.deepEqual(layout.table, ["table", "13px", "tabular-nums"]);
     const alignment = ["left", "center", "right", "right", "right", "right", "left"];
     assert.deepEqual(layout.alignment, [alignment, alignment]);
     assert.deepEqual(layout.lines, [1, 1, 1, 1]);
@@ -360,13 +360,9 @@ test("Markdown tables keep neutral headers, alignment, measurements and the read
     for (const accent of ["blue", "black"]) {
       const color = await region.locator("th").first().evaluate((header, accent) => {
         document.documentElement.dataset.accentColor = accent;
-        const ctx = document.createElement("canvas").getContext("2d");
-        ctx.fillStyle = getComputedStyle(header).backgroundColor;
-        ctx.fillRect(0, 0, 1, 1);
-        return [...ctx.getImageData(0, 0, 1, 1).data];
+        return getComputedStyle(header).backgroundColor;
       }, accent);
-      assert.ok(color[0] === color[1] && color[1] === color[2] && color[0] > 235 && color[0] < 255 && color[3] === 255,
-        `${accent} accent: header should have a neutral light gray fill, got ${color}`);
+      assert.equal(color, "rgb(252, 252, 252)", `${accent} accent: table header should match the conversation surface`);
     }
     assert.equal(await region.getAttribute("tabindex"), "0");
     await region.focus();

@@ -6,7 +6,7 @@ import { extractLeadingAttachmentPrefix, prependAttachmentPrefix } from "../util
 import { runtimeService } from "../services/runtime";
 import {
   applySelectedVersionToEntries, branchEditedMessageEntries, executionIdForMessage,
-  executionIdForVersion, findBranchTargetIndex, nodeConversationExecutions,
+  executionIdForVersion, findBranchTargetIndex, nodeConversationExecutions, openingEditTime,
   sessionEntriesAfterNodeEdit, stripNodePrefix,
 } from "../services/conversationBranch";
 import { newExecutionSteer, withoutPlannerSteerIdentity } from "../services/plannerSteers";
@@ -15,25 +15,6 @@ import { createUuid } from "../lib/uuid";
 
 type PlannerInput = { displayText?: string; files?: FileAttachment[]; images?: ImageAttachment[] };
 
-function areImageAttachmentsEqual(
-  a?: readonly ImageAttachment[],
-  b?: readonly ImageAttachment[],
-): boolean {
-  const listA = a ?? [];
-  const listB = b ?? [];
-  if (listA.length !== listB.length) return false;
-  for (let i = 0; i < listA.length; i++) {
-    if (
-      listA[i].mimeType !== listB[i].mimeType ||
-      listA[i].data !== listB[i].data ||
-      listA[i].name !== listB[i].name ||
-      listA[i].originalPath !== listB[i].originalPath
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
 interface PlannerReplacement {
   runId: string;
   generation: number;
@@ -159,11 +140,6 @@ export function useConversationEdits({
     const nextImages = editedImages !== undefined
       ? (editedImages.length > 0 ? editedImages : undefined)
       : targetMsg.images;
-    const imagesChanged = editedImages !== undefined && !areImageAttachmentsEqual(parsedExisting.images, nextImages);
-    if (selectedVersion === undefined && cleanText === cleanExisting && !imagesChanged) {
-      cancelEdit();
-      return;
-    }
 
     const attachmentPrefix = extractLeadingAttachmentPrefix(targetMsg.text);
     const oldBackendText = prependAttachmentPrefix(attachmentPrefix, cleanExisting);
@@ -304,6 +280,16 @@ export function useConversationEdits({
       }
     }
 
+    const editedOpening = (receipt: Snapshot): ChatMessage => {
+      const type = routeType === "graph" ? "planner_conversation_edited" : "conversation_edited";
+      const timestamp = openingEditTime(receipt.events, type) ?? Date.now();
+      const versions = targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files,
+        images: targetMsg.images, timestamp: targetMsg.timestamp ?? timestamp }];
+      const replacement = { text: backendGoal, files: parsedExisting.attachments, images: nextImages, timestamp };
+      return { ...targetMsg, ...replacement, runId: state.runId,
+        versions: [...versions, { id: `v${timestamp}`, ...replacement }], currentVersionIndex: versions.length };
+    };
+
     if (isInitialGoal && routeType === "graph" && state.runId && state.planningId) {
       try {
         if (!await requireEditRepository()) return false;
@@ -311,11 +297,7 @@ export function useConversationEdits({
           runId: state.runId, oldText: oldBackendText, instruction: backendGoal,
         });
         if (!acceptReceipt(snap)) return false;
-        const updated: ChatMessage = { ...targetMsg, text: backendGoal, files: parsedExisting.attachments, images: nextImages, runId: state.runId,
-          versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, images: targetMsg.images, timestamp: Date.now() }]),
-            { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: nextImages, timestamp: Date.now() }],
-          currentVersionIndex: (targetMsg.versions?.length ?? 1),
-        };
+        const updated = editedOpening(snap);
         return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updated, () => {
           setSessionEntries([updated]);
           setGoal(cleanText);
@@ -379,11 +361,7 @@ export function useConversationEdits({
           });
           if (!acceptReceipt(snap)) return false;
           setGoal(cleanText);
-          setSessionEntries([{ ...targetMsg, id: "msg-initial-goal", node: undefined, text: backendGoal, files: parsedExisting.attachments, images: nextImages,
-            versions: [...(targetMsg.versions ?? [{ id: "v1", text: targetMsg.text, files: targetMsg.files, images: targetMsg.images, timestamp: Date.now() }]),
-              { id: `v${Date.now()}`, text: backendGoal, files: parsedExisting.attachments, images: nextImages, timestamp: Date.now() }],
-            currentVersionIndex: (targetMsg.versions?.length ?? 1),
-          }]);
+          setSessionEntries([{ ...editedOpening(snap), id: "msg-initial-goal", node: undefined }]);
           return finishAcceptedEdit(snap);
         });
       }

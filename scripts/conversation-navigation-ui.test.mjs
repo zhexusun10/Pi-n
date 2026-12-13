@@ -113,9 +113,9 @@ for (const [mode, turn] of [
   });
 }
 
-for (const mode of ["serial", "graph"]) {
-  test(`${mode}: ordinary follow-up keeps Working in place through a reply-first completion`, async () => {
-    const reply = assistant("Follow-up reply");
+for (const [mode, pinned] of [["serial", false], ["graph", false], ["serial", true]]) {
+  test(`${mode}: ordinary follow-up keeps Working in place through a reply-first completion (${pinned ? "pinned" : "short"})`, async () => {
+    const reply = assistant((pinned ? "Long response.\n\n".repeat(40) : "") + "Follow-up reply");
     const { context, page, errors } = await newPage(route => {
       const body = route.request().postDataJSON();
       const content = body.executionId === "previous" ? assistant("Earlier reply") : reply;
@@ -136,7 +136,12 @@ for (const mode of ["serial", "graph"]) {
         window.audit.frames = [];
         const sample = () => {
           const inner = document.querySelector(".working-indicator-inner");
-          if (inner) window.audit.frames.push(inner.getBoundingClientRect().top);
+          if (inner) window.audit.frames.push({
+            top: inner.getBoundingClientRect().top,
+            bar: document.querySelector(".workspace-details-summary").getBoundingClientRect().top,
+            height: inner.parentElement.getBoundingClientRect().height,
+            opacity: Number(getComputedStyle(inner).opacity),
+          });
           window.audit.sampleFrame = requestAnimationFrame(sample);
         };
         sample();
@@ -145,17 +150,29 @@ for (const mode of ["serial", "graph"]) {
       await page.waitForFunction(() => window.audit.frames.length >= 3 &&
         getComputedStyle(document.querySelector(".working-indicator-inner")).opacity === "1");
       if (mode === "graph") assert.equal(await page.getByText("Earlier reply", { exact: true }).count(), 0);
-      const waiting = await page.evaluate(() => window.audit.frames);
+      const waiting = await page.evaluate(() => window.audit.frames.map(frame => frame.top));
       assert.ok(Math.max(...waiting) - Math.min(...waiting) <= 1, `Working slid on entry: ${waiting}`);
 
       // The output endpoint can finish before the snapshot stops the execution.
       await page.evaluate(bytes => window.audit.startExecution(bytes), reply.length);
       await page.getByText("Follow-up reply", { exact: true }).waitFor();
       const replyTop = await working.evaluate(el => el.getBoundingClientRect().top);
+      const barTop = () => page.locator(".workspace-details-summary").evaluate(el => el.getBoundingClientRect().top);
+      const before = await barTop();
       await page.evaluate(() => { window.audit.frames = []; window.audit.finish(); });
       await working.waitFor({ state: "detached" });
       const exit = await page.evaluate(() => { cancelAnimationFrame(window.audit.sampleFrame); return window.audit.frames; });
-      assert.ok(exit.every(top => Math.abs(top - replyTop) <= 1), `Working slid back up on completion: ${exit}`);
+      const after = await barTop();
+      assert.ok(exit.every(frame => Math.abs(frame.top - replyTop) <= 1), `Working slid back up on completion: ${JSON.stringify(exit)}`);
+      const intermediate = exit.filter(frame => frame.height > 0 && frame.height < 30 && frame.opacity > 0 && frame.opacity < 1);
+      assert.ok(new Set(intermediate.map(frame => frame.height)).size >= 2, `status row snapped shut: ${JSON.stringify(exit)}`);
+      const tops = [before, ...exit.map(frame => frame.bar), after];
+      if (pinned) {
+        assert.ok(tops.every(top => Math.abs(top - before) <= 1), `pinned footer moved: ${tops}`);
+      } else {
+        assert.ok(Math.abs(before - after - 30) <= 1, `expected the footer to reclaim the status row: ${tops}`);
+        assert.ok(tops.every((top, i) => !i || top <= tops[i - 1] + 0.5), `footer reversed on exit: ${tops}`);
+      }
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

@@ -13,6 +13,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         environment: None,
         repository: repo.to_string_lossy().into(),
         engine: "pi".into(),
@@ -134,6 +135,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
             let config = Config {
                 feedback_enabled: false,
                 isolate_parallel_nodes: true,
+                strict_workspace_isolation: false,
                 post_task_review: false,
                 planner_write_tools: true,
                 environment: None,
@@ -247,6 +249,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
         let config = Config {
             feedback_enabled: false,
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
             post_task_review: false,
             planner_write_tools: true,
             environment: None,
@@ -324,6 +327,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
         let config = Config {
             feedback_enabled: false,
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
             post_task_review: false,
             planner_write_tools: true,
             environment: None,

@@ -12,6 +12,8 @@ pub(super) struct Batch {
     pub manifests: BTreeSet<String>,
     pub scripts: BTreeSet<String>,
     pub replaced: BTreeSet<String>,
+    pub pause_changed: BTreeSet<String>,
+    pub checks: HashMap<String, Vec<std::sync::mpsc::Sender<Result<Value, String>>>>,
 }
 
 impl Batch {
@@ -82,6 +84,41 @@ pub(super) fn refresh(root: &Path, id: String) {
     signal(root, |work| {
         work.ids.insert(id);
     });
+}
+
+pub(super) fn pause_changed(root: &Path, id: &str) {
+    signal(root, |work| {
+        work.ids.insert(id.into());
+        work.pause_changed.insert(id.into());
+    });
+}
+
+// The single watcher consumes batches sequentially. A new pause transition
+// queued while it validated a candidate supersedes that candidate.
+pub(super) fn pause_pending(root: &Path, id: &str) -> bool {
+    let inbox = inboxes().lock().unwrap().get(root).and_then(Weak::upgrade);
+    inbox.is_some_and(|i| i.batch.lock().unwrap().pause_changed.contains(id))
+}
+
+// Queue behind the same watcher that publishes activation, not the previous
+// status file. Force a fresh read even for same-size saves with coarse mtimes.
+pub(super) fn check(root: &Path, id: &str) -> Result<Value, String> {
+    use std::sync::mpsc;
+    let (tx, rx) = mpsc::channel();
+    signal(root, |work| {
+        work.ids.insert(id.into());
+        work.manifests.insert(id.into());
+        work.scripts.insert(id.into());
+        work.checks.entry(id.into()).or_default().push(tx);
+    });
+    match rx.recv_timeout(Duration::from_secs(8)) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => Ok(json!({
+            "status":"pending", "code":"receiver_pending", "retryable":true,
+            "error":"Waiting for the Hook receiver", "hint":"Retry the same check without changing the definition."
+        })),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("Hook receiver unavailable".into()),
+    }
 }
 
 pub(super) fn rescan(root: &Path) {

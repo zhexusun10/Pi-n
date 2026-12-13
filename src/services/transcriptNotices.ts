@@ -45,7 +45,7 @@ function finiteNonNegative(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
-function parseTimestampMs(value: unknown): number {
+export function parseTimestampMs(value: unknown): number {
   if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
   if (typeof value === "string") {
     const parsed = Date.parse(value);

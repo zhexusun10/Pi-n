@@ -19,12 +19,15 @@
   --radius-surface: 16px;
   --radius-composer: 26px;
   --border-width: 0.8px;
-  --border-default: #E2E8F0;
+  --border-default: #E7E7E7;
   --border-hover: #CBD5E1;
   --border-subtle: #F1F5F9;
   --border-focus: var(--brand-default);
 
   /* 文本与图标 */
+  --conversation-font-size: 14px;
+  --conversation-line-height: 22px;
+  --conversation-detail-size: 13px;
   --text-primary: #0F172A;
   --text-secondary: #64748B;
   --text-tertiary: #94A3B8;
@@ -47,7 +50,8 @@
   --brand-border: #CDE3FF;
   --brand-tint: rgba(59, 130, 246, 0.12);
   --brand-tint-strong: rgb(var(--blue-accent-rgb) / 0.14);
-  --brand-shadow-sm: rgb(var(--blue-accent-rgb) / 0.2);
+  --shadow-rgb: 24 24 24;
+  --brand-shadow-sm: rgb(var(--shadow-rgb) / 0.2);
   --brand-ring: rgb(var(--blue-accent-rgb) / 0.12);
   --accent: var(--blue-accent-color);
   --accent-color: var(--blue-accent-color);
@@ -57,8 +61,6 @@
   --black-accent-color: rgb(var(--black-accent-rgb));
   --black-accent-card-rgb: 240 240 240;
   --black-accent-card-bg: rgb(var(--black-accent-card-rgb));
-  --black-accent-card-border: #E7E7E7;
-  --black-accent-card-shadow: 0 1px 2px rgb(var(--black-accent-rgb) / 0.03), 0 1px 3px rgb(var(--black-accent-rgb) / 0.02);
 
   /* 危险与警告状态 */
   --status-danger: #EF4444;
@@ -91,12 +93,12 @@
   --status-waiting: #94A3B8;
 
   /* 遮罩与画布专用令牌 */
-  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 1px 3px rgba(15, 23, 42, 0.02);
+  --card-shadow: 0 1px 2px rgb(var(--shadow-rgb) / 0.03), 0 1px 3px rgb(var(--shadow-rgb) / 0.02);
   --bg-overlay: rgba(15, 23, 42, 0.45);
   /* 轻型弹窗遮罩（Settings / Graph IR 编辑 / 确认弹窗） */
   --bg-scrim: rgba(15, 23, 42, 0.12);
   /* 弹窗表面阴影：所有对话框共用同一层投影 */
-  --shadow-modal: 0 16px 36px -4px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.06);
+  --shadow-modal: 0 16px 36px -4px rgb(var(--shadow-rgb) / 0.16), 0 4px 12px -2px rgb(var(--shadow-rgb) / 0.06);
   --graph-edge-default: #94A3B8;
   --graph-edge-feedback: #8B5CF6;
   --graph-edge-feedback-bg: #F5F3FF;
@@ -110,14 +112,14 @@
   --graph-running-color: var(--blue-accent-color);
   --graph-running-subtle: var(--blue-card-bg);
   --graph-running-border: #C7DFFF;
-  --graph-running-shadow: 0 2px 10px rgb(var(--blue-accent-rgb) / 0.08);
+  --graph-running-shadow: 0 2px 10px rgb(var(--shadow-rgb) / 0.08);
 
   /* 蓝色重点色：淡蓝色信息卡片与侧边栏卡片 + 蓝色输入框/呼吸灯/按钮 */
   --user-bubble-bg: var(--blue-card-bg);
   --user-bubble-border: var(--blue-card-border);
   --user-bubble-shadow: none;
   --user-bubble-edit-border: var(--brand-default);
-  --user-bubble-edit-shadow: 0 0 0 var(--border-width) var(--brand-default), 0 4px 12px rgb(var(--blue-accent-rgb) / 0.08);
+  --user-bubble-edit-shadow: 0 0 0 var(--border-width) var(--brand-default), 0 4px 12px rgb(var(--shadow-rgb) / 0.08);
   --sidebar-active-bg: var(--blue-card-bg);
   --sidebar-active-border: var(--blue-card-border);
   --sidebar-active-shadow: none;
@@ -125,17 +127,17 @@
   --composer-accent-hover: var(--brand-hover);
   --composer-accent-subtle: var(--brand-subtle);
   --composer-accent-border: var(--brand-border);
-  --composer-accent-shadow: 0 0 8px rgb(var(--blue-accent-rgb) / 0.35);
-  --composer-accent-working-shadow: 0 0 8px rgba(99, 102, 241, 0.35);
-  --composer-pill-shadow: 0 1px 3px rgb(var(--blue-accent-rgb) / 0.35);
-  --composer-drag-shadow: 0 0 0 2px var(--brand-border), 0 0 24px rgb(var(--blue-accent-rgb) / 0.15);
+  --composer-accent-shadow: 0 0 8px rgb(var(--shadow-rgb) / 0.35);
+  --composer-accent-working-shadow: var(--composer-accent-shadow);
+  --composer-pill-shadow: 0 1px 3px rgb(var(--shadow-rgb) / 0.35);
+  --composer-drag-shadow: 0 0 0 2px var(--brand-border), 0 0 24px rgb(var(--shadow-rgb) / 0.15);
   --composer-banner-border: rgba(59, 130, 246, 0.25);
-  --composer-banner-shadow: 0 1px 4px rgba(59, 130, 246, 0.08);
+  --composer-banner-shadow: 0 1px 4px rgb(var(--shadow-rgb) / 0.08);
   --running-pulse-color: var(--brand-default);
   --running-pulse-glow: var(--blue-accent-pulse-glow);
   --running-card-rgb: 59 130 246;
   --running-status-color: #3B82F6;
-  --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) var(--brand-subtle), 0 4px 12px rgb(var(--blue-accent-rgb) / 0.1);
+  --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) var(--brand-subtle), 0 4px 12px rgb(var(--shadow-rgb) / 0.1);
 }
 
 /* 黑色重点色：灰色信息卡片与侧边栏卡片 + 黑色输入框/呼吸灯/按钮 */
@@ -143,7 +145,6 @@
   --bg-surface-hover: var(--black-accent-card-bg);
   --sidebar-hover-bg: rgb(var(--black-accent-card-rgb) / 50%);
   --code-chip-rgb: var(--black-accent-rgb);
-  --border-default: var(--black-accent-card-border);
   --border-hover: #D4D4D4;
   --border-subtle: #F4F4F4;
   --text-primary: var(--black-accent-color);
@@ -157,10 +158,8 @@
   --status-blocked-text: #545454;
   --status-waiting: var(--text-tertiary);
   --graph-edge-default: var(--text-tertiary);
-  --card-shadow: var(--black-accent-card-shadow);
   --bg-overlay: rgb(var(--black-accent-rgb) / 0.45);
   --bg-scrim: rgb(var(--black-accent-rgb) / 0.12);
-  --shadow-modal: 0 16px 36px -4px rgb(var(--black-accent-rgb) / 0.16), 0 4px 12px -2px rgb(var(--black-accent-rgb) / 0.06);
 
   --brand-default: var(--black-accent-color);
   --brand-hover: #272727;
@@ -169,7 +168,7 @@
   --brand-border: var(--border-hover);
   --brand-tint: rgb(var(--black-accent-rgb) / 0.1);
   --brand-tint-strong: rgb(var(--black-accent-rgb) / 0.14);
-  --brand-shadow-sm: rgb(var(--black-accent-rgb) / 0.18);
+  --brand-shadow-sm: rgb(var(--shadow-rgb) / 0.18);
   --brand-ring: var(--brand-tint);
   --accent: var(--brand-default);
   --accent-color: var(--brand-default);
@@ -178,7 +177,6 @@
   --user-bubble-border: var(--border-default);
   --user-bubble-shadow: none;
   --user-bubble-edit-border: var(--brand-default);
-  --user-bubble-edit-shadow: 0 0 0 var(--border-width) var(--brand-default), 0 4px 12px rgb(var(--black-accent-rgb) / 0.08);
   --sidebar-active-bg: var(--black-accent-card-bg);
   --sidebar-active-border: var(--border-default);
   --sidebar-active-shadow: none;
@@ -186,17 +184,17 @@
   --composer-accent-hover: var(--brand-hover);
   --composer-accent-subtle: var(--brand-subtle);
   --composer-accent-border: var(--brand-border);
-  --composer-accent-shadow: 0 0 8px rgb(var(--black-accent-rgb) / 0.3);
+  --composer-accent-shadow: 0 0 8px rgb(var(--shadow-rgb) / 0.3);
   --composer-accent-working-shadow: var(--composer-accent-shadow);
-  --composer-pill-shadow: 0 1px 3px rgb(var(--black-accent-rgb) / 0.25);
-  --composer-drag-shadow: 0 0 0 2px rgb(var(--black-accent-rgb) / 0.16), 0 0 24px rgb(var(--black-accent-rgb) / 0.1);
+  --composer-pill-shadow: 0 1px 3px rgb(var(--shadow-rgb) / 0.25);
+  --composer-drag-shadow: 0 0 0 2px rgb(var(--black-accent-rgb) / 0.16), 0 0 24px rgb(var(--shadow-rgb) / 0.1);
   --composer-banner-border: rgb(var(--black-accent-rgb) / 0.18);
-  --composer-banner-shadow: 0 1px 4px rgb(var(--black-accent-rgb) / 0.07);
+  --composer-banner-shadow: 0 1px 4px rgb(var(--shadow-rgb) / 0.07);
   --running-pulse-color: var(--brand-default);
   --running-pulse-glow: rgb(var(--black-accent-rgb) / 0.24);
   --running-card-rgb: var(--black-accent-rgb);
   --running-status-color: var(--brand-default);
-  --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) rgb(var(--black-accent-rgb) / 0.09), 0 4px 12px rgb(var(--black-accent-rgb) / 0.1);
+  --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) rgb(var(--black-accent-rgb) / 0.09), 0 4px 12px rgb(var(--shadow-rgb) / 0.1);
 }
 
 /* 自定义 Hex 重点色：由 --custom-accent-color 与 --custom-accent-rgb 派生整套卡片与控件色板 */
@@ -208,7 +206,6 @@
   --brand-border: color-mix(in srgb, var(--brand-subtle) 86%, var(--brand-default));
   --brand-tint: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.12);
   --brand-tint-strong: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.14);
-  --brand-shadow-sm: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.2);
   --brand-ring: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.12);
   --accent: var(--brand-default);
   --accent-color: var(--brand-default);
@@ -218,7 +215,6 @@
   --user-bubble-border: color-mix(in srgb, var(--user-bubble-bg) 88%, var(--brand-default));
   --user-bubble-shadow: none;
   --user-bubble-edit-border: var(--brand-default);
-  --user-bubble-edit-shadow: 0 0 0 var(--border-width) var(--brand-default), 0 4px 12px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.08);
   --sidebar-active-bg: var(--user-bubble-bg);
   --sidebar-active-border: var(--user-bubble-border);
   --sidebar-active-shadow: none;
@@ -226,15 +222,9 @@
   --composer-accent-hover: var(--brand-hover);
   --composer-accent-subtle: var(--brand-subtle);
   --composer-accent-border: var(--brand-border);
-  --composer-accent-shadow: 0 0 8px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.35);
-  --composer-accent-working-shadow: var(--composer-accent-shadow);
-  --composer-pill-shadow: 0 1px 3px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.35);
-  --composer-drag-shadow: 0 0 0 2px var(--brand-border), 0 0 24px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.15);
   --composer-banner-border: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.25);
-  --composer-banner-shadow: 0 1px 4px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.08);
   --running-pulse-color: var(--brand-default);
   --running-pulse-glow: rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.4);
   --running-card-rgb: var(--custom-accent-rgb, var(--blue-accent-rgb));
   --running-status-color: var(--brand-default);
-  --selected-node-shadow: 0 0 0 var(--task-node-ring-width, 3px) var(--brand-subtle), 0 4px 12px rgb(var(--custom-accent-rgb, var(--blue-accent-rgb)) / 0.1);
 }

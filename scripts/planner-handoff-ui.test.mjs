@@ -249,7 +249,8 @@ test("empty failed Planner composer resumes its own turn without adding a user m
   const config = { repository: "/mock/planner-resume", model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3, autoApprove: false };
   const summary = { planningId: "failed-plan", runId: "planner-resume-run", planType: "graph", status: "failed",
     goal: "Original goal", error: "interrupted", repository: config.repository, roles: { planner: {} }, createdAt: 1 };
-  const failed = { runId: summary.runId, config, planType: "graph", phase: "planning_failed", approved: false, paused: false,
+  const failed = { runId: summary.runId, config: { ...config, isolateParallelNodes: true, strictWorkspaceIsolation: true },
+    planType: "graph", phase: "planning_failed", approved: false, paused: false,
     planningId: summary.planningId, planning: summary, graph: { originalGoal: "Original goal", nodes: [], edges: [] },
     nodes: {}, plan: null, executions: [], events: [{ type: "planning_failed", sequence: 1, timestamp: 1, planning: summary }], base: "", feedbackCounts: {} };
   const complete = { ...failed, phase: "awaiting_approval", planningId: "continued-plan", planning: { ...summary, planningId: "continued-plan", status: "success", error: null },
@@ -295,6 +296,8 @@ test("empty failed Planner composer resumes its own turn without adding a user m
     await page.waitForTimeout(300);
     assert.equal(body?.revisionRunId, failed.runId);
     assert.equal(body?.continuePlanningId, summary.planningId);
+    assert.equal(body?.config.isolateParallelNodes, true);
+    assert.equal(body?.config.strictWorkspaceIsolation, true, "a failed first turn must retain its private workspaces on resume");
     assert.equal(body?.mode, "graph");
     assert.equal(await page.locator(".chat-bubble-user").count(), before, "continuation must not create an optimistic user bubble");
     assert.deepEqual(errors, []);
@@ -672,7 +675,11 @@ test("Planner shows generated tools immediately and moves a queued steer only wh
     await page.getByText("Preparing call…", { exact: true }).waitFor();
     assert.equal(await page.locator('[data-testid="tool-call-card"]').count(), 1);
     await input.fill("STEER WHILE TOOL RUNS"); await input.press("Enter");
-    await page.getByText("Queued; waiting for the current step to finish", { exact: true }).waitFor();
+    const tools = page.locator(".planner-steer-list .chat-bubble-tools");
+    await expect(tools.locator(".chat-message-queue-status")).toHaveText("Queued");
+    await expect(tools.locator(".chat-message-queue-btn")).toHaveCount(2);
+    for (const arrow of await tools.locator(".chat-message-queue-btn").all()) await expect(arrow).toHaveCSS("opacity", "1");
+    await expect(page.locator(".planner-steer-list .planner-steer-state")).toHaveCount(0);
     assert.equal(await page.locator(".planner-transcript .chat-bubble-user", { hasText: "STEER WHILE TOOL RUNS" }).count(), 0,
       "submission does not insert an unread message into the transcript");
     emit({ type: "message_update", assistantMessageEvent: { type: "toolcall_end", contentIndex: 0,
@@ -730,7 +737,8 @@ test("recovered Planner keeps repeated queued steers separate and marks unread d
   });
   try {
     await page.goto(`${origin}/__steer-recovery`, { waitUntil: "domcontentloaded" });
-    await page.getByText("Queued; waiting for the current step to finish", { exact: true }).waitFor();
+    const queued = page.locator(".planner-steer-list .chat-message-queue-status");
+    await expect(queued).toHaveText("Queued");
     await page.waitForFunction(() => document.querySelectorAll('.chat-bubble-user').length >= 3);
     assert.equal(await page.locator(".chat-bubble-user", { hasText: "REPEATED INSTRUCTION" }).count(), 2,
       "one consumed and one identical unread steer retain distinct identities");
@@ -746,7 +754,7 @@ test("recovered Planner keeps repeated queued steers separate and marks unread d
     output = Buffer.from(line({ type: "message_start", message: { role: "user", content: [{ type: "text", text: `REPEATED INSTRUCTION\n\n<pi-n-steer-id>${id}</pi-n-steer-id>` }] } }));
     running = true;
     await page.goto(`${origin}/__steer-recovery?sameGoal=true`, { waitUntil: "domcontentloaded" });
-    await page.getByText("Queued; waiting for the current step to finish", { exact: true }).waitFor();
+    await expect(queued).toHaveText("Queued");
     await page.locator(".planning-activity .chat-bubble-user", { hasText: "REPEATED INSTRUCTION" }).waitFor();
     assert.equal(await page.locator(".planning-activity .chat-bubble-user", { hasText: "REPEATED INSTRUCTION" }).count(), 1);
     assert.deepEqual(errors, []);

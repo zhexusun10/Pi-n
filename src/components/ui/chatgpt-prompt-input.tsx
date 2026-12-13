@@ -125,12 +125,9 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const resizeFromRef = useRef<number | null>(null);
     const resizeAnimationRef = useRef<Animation | null>(null);
     const handoffAnimationRef = useRef<Animation | null>(null);
-    const modeSelectorAnimationRef = useRef<Animation | null>(null);
     const sendButtonAnimationRef = useRef<Animation | null>(null);
     const hasMeasuredHeightRef = useRef(false);
-    const hasModeSelector = planMode !== undefined && Boolean(onPlanModeChange);
-    const hasModeSelectorRef = useRef(hasModeSelector);
-    hasModeSelectorRef.current = hasModeSelector;
+    const selectorMode = onPlanModeChange ? planMode : undefined;
     const reduceMotionRef = useRef(reduceMotion);
     reduceMotionRef.current = reduceMotion;
     const resizeTextareaRef = useRef<() => void>(() => {});
@@ -310,7 +307,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       animateSendArrowRef,
     });
 
-    usePromptLayoutMotion({
+    const { modeExit, finishModeExit } = usePromptLayoutMotion({
       compact,
       isExpanded,
       isAwaitingAcceptance,
@@ -318,8 +315,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       reduceMotion,
       expandDelay,
       layoutId,
-      hasModeSelector,
-      hasModeSelectorRef,
+      selectorMode,
       reduceMotionRef,
       containerRef,
       flowRef,
@@ -330,7 +326,6 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       resizeFromRef,
       resizeAnimationRef,
       handoffAnimationRef,
-      modeSelectorAnimationRef,
       sendButtonAnimationRef,
       hasMeasuredHeightRef,
       resizeTextareaRef,
@@ -1011,14 +1006,15 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
               }}
             />
             <AnimatePresence initial={false}>
-              {hasModeSelector && onPlanModeChange && (
-                <ModeSelectorSlot key="mode" reduceMotion={reduceMotion}>
+              {(selectorMode || modeExit) && (
+                <ModeSelectorSlot key="mode" reduceMotion={reduceMotion}
+                  handoffOpacity={modeExit?.opacity} onHandoffEnd={modeExit ? finishModeExit : undefined}>
                   <div ref={modeSelectorRef} className="prompt-box-mode-selector" role="group" aria-label={t("执行规划模式")}>
                     {MODE_OPTIONS.map(item => (
                       <PromptModeOption
                         key={item.id}
                         item={item}
-                        selected={planMode === item.id}
+                        selected={(selectorMode ?? modeExit?.mode) === item.id}
                         onSelect={onPlanModeChange}
                         pillLayoutId={pillLayoutId}
                         reduceMotion={reduceMotion}

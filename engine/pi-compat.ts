@@ -40,12 +40,27 @@ import { fileURLToPath } from 'node:url';
 import { withPiNSearchPreferences, withInheritedSearchCredentials } from './search-credentials.mjs';
 import { resolveAgentDir } from './agent-dir.mjs';
 
-export async function loadBundledSearchModules() {
-  // Reuse Pi's loader and SDK modules for the one bundled compatibility shim.
-  const [{ createJiti }, { VIRTUAL_MODULES }] = await Promise.all([
+function extensionLoaderModules() {
+  return Promise.all([
     import('../pi/packages/coding-agent/src/core/extensions/jiti-loader.ts'),
     import('../pi/packages/coding-agent/src/core/extensions/virtual-modules.ts'),
   ]);
+}
+
+// Direct spares can pay the SDK's module-loading cost before the first prompt.
+// Only import code: no client, model selection, credentials or extension factories.
+// A broken optional transport must not prevent a different provider from binding.
+export async function prepareDirectImports() {
+  await Promise.allSettled([
+    extensionLoaderModules(),
+    import('../pi/packages/ai/src/api/openai-completions.ts'),
+    import('../pi/packages/ai/src/api/openai-responses.ts'),
+  ]);
+}
+
+export async function loadBundledSearchModules() {
+  // Reuse Pi's loader and SDK modules for the one bundled compatibility shim.
+  const [{ createJiti }, { VIRTUAL_MODULES }] = await extensionLoaderModules();
   const credentialPath = fileURLToPath(new URL('../node_modules/pi-better-web-search/lib/credentials.ts', import.meta.url));
   const preferencesPath = fileURLToPath(new URL('../node_modules/pi-better-web-search/lib/preferences.ts', import.meta.url));
   const loader = createJiti(import.meta.url, { moduleCache: false, virtualModules: VIRTUAL_MODULES, tsconfigPaths: true });
@@ -149,10 +164,7 @@ export function createBashTimeoutBridge(deferredHost = false): BashTimeoutBridge
 }
 
 export async function loadBundledSimpleTimeout(bridge?: BashTimeoutBridge) {
-  const [{ createJiti }, { VIRTUAL_MODULES }] = await Promise.all([
-    import('../pi/packages/coding-agent/src/core/extensions/jiti-loader.ts'),
-    import('../pi/packages/coding-agent/src/core/extensions/virtual-modules.ts'),
-  ]);
+  const [{ createJiti }, { VIRTUAL_MODULES }] = await extensionLoaderModules();
   const bashTimeoutPath = fileURLToPath(new URL('../node_modules/pi-simple-timeout/lib/bash-timeout.ts', import.meta.url));
   const loader = createJiti(import.meta.url, { moduleCache: false, virtualModules: VIRTUAL_MODULES, tsconfigPaths: true });
   const originalBashTimeout = await loader.import<Record<string, any>>(bashTimeoutPath);
@@ -594,10 +606,7 @@ export async function runPiCommandCli(args: string[], options: MainOptions = {},
 export async function loadPlannerFactory(path: string) {
   // Use the same Pi virtual modules even when the embedded Planner is
   // materialized in the Run directory outside the installation tree.
-  const [{ createJiti }, { VIRTUAL_MODULES }] = await Promise.all([
-    import('../pi/packages/coding-agent/src/core/extensions/jiti-loader.ts'),
-    import('../pi/packages/coding-agent/src/core/extensions/virtual-modules.ts'),
-  ]);
+  const [{ createJiti }, { VIRTUAL_MODULES }] = await extensionLoaderModules();
   return createJiti(import.meta.url, { moduleCache: false, virtualModules: VIRTUAL_MODULES, tsconfigPaths: true })
     .import<import('../pi/packages/coding-agent/src/index.ts').ExtensionFactory>(path, { default: true });
 }

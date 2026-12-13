@@ -64,28 +64,28 @@
 
 .chat-message-row.user {
   justify-content: flex-end;
-  margin-bottom: 6px;
+  margin-bottom: 14px;
 }
 
 .chat-user-message-card-wrapper {
+  --bubble-tool-size: 26px;
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 6px;
-  max-width: 86%;
+  gap: 5px;
+  max-width: 72%;
 }
 
-.chat-user-message-card-wrapper.inline-editing {
-  max-width: min(calc(100% - 68px), 820px);
+/* The 14px margin and 12px column gap (16px + 10px in a transcript) already
+   fit the tools. Pending rows keep the toolbar in flow above delivery notices. */
+.chat-message-row.user:not(.queued-steer-message, .planner-steer-message) > .chat-user-message-card-wrapper {
+  margin-bottom: calc(-1 * var(--bubble-tool-size));
 }
 
 .chat-bubble-body {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .chat-user-bubble-stack {
@@ -109,114 +109,79 @@
   cursor: default;
   user-select: text;
   background: #ffffff;
-  border: var(--border-width) solid var(--border-default, #E2E8F0);
+  border: var(--border-width) solid var(--border-default, #E7E7E7);
   max-width: min(360px, 100%);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 1px 2px rgb(var(--shadow-rgb) / 0.04);
 }
 
-.chat-bubble-left-tools {
+.chat-bubble-tools {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+  height: var(--bubble-tool-size);
+  padding-right: 5px;
+  color: #888b8e;
+  user-select: none;
+}
+
+.chat-bubble-tools time {
+  margin-right: 5px;
+  color: #989a9d;
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-message-queue-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 6px 0 4px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.chat-bubble-tools > :is(button, time) {
+  transition: opacity 0.18s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.chat-user-message-card-wrapper:not(:hover, :has(:focus-visible)) .chat-bubble-tools > :is(time, .chat-message-copy-btn:not(.copied), .chat-message-edit-btn) {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* A modal can leave the underlying card hovered until the pointer moves. */
-body:has([aria-modal="true"]) .chat-bubble-left-tools {
+body:has([aria-modal="true"]) .chat-bubble-tools {
   visibility: hidden;
 }
 
-.chat-bubble-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.chat-message-copy-btn,
-.chat-message-edit-btn,
-.chat-message-queue-btn,
-.chat-bubble-action-btn {
-  opacity: 0;
-  pointer-events: none;
-  width: 26px;
-  height: 26px;
+.chat-bubble-tools button {
+  width: var(--bubble-tool-size);
+  height: 100%;
+  padding: 0;
   border-radius: var(--radius-compact);
-  border: var(--border-width) solid var(--border-default, #E2E8F0);
-  background: var(--bg-surface);
-  color: var(--text-secondary, #64748B);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: opacity 0.18s ease, transform 0.18s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
   flex-shrink: 0;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
 }
 
-.chat-user-message-card-wrapper:hover .chat-message-copy-btn:not(:disabled),
-.chat-user-message-card-wrapper:focus-within .chat-message-copy-btn:not(:disabled),
-.chat-user-message-card-wrapper:hover .chat-message-edit-btn:not(:disabled),
-.chat-user-message-card-wrapper:focus-within .chat-message-edit-btn:not(:disabled),
-.chat-user-message-card-wrapper:hover .chat-message-queue-btn,
-.chat-user-message-card-wrapper:focus-within .chat-message-queue-btn,
-.chat-message-copy-btn.copied {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateX(0);
+.chat-bubble-tools button:hover:not(:disabled, .copied) {
+  color: var(--text-primary);
+}
+
+.chat-message-copy-btn .lucide-copy {
+  transform: scaleX(-1);
 }
 
 .chat-message-copy-btn.copied {
-  background: var(--status-success-subtle, #ECFDF5);
-  border-color: var(--status-success-border, #A7F3D0);
-  color: var(--status-success, #10B981);
+  color: var(--status-success);
 }
 
-.chat-bubble-action-btn {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.chat-bubble-action-btn.send {
-  background: var(--composer-accent);
-  border-color: var(--composer-accent);
-  color: white;
-}
-
-.chat-bubble-action-btn:disabled,
-.chat-user-message-card-wrapper:hover .chat-message-queue-btn:disabled,
-.chat-user-message-card-wrapper:focus-within .chat-message-queue-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.chat-message-copy-btn:hover:not(:disabled),
-.chat-message-edit-btn:hover:not(:disabled),
-.chat-message-queue-btn:hover:not(:disabled),
-.chat-bubble-action-btn:hover:not(:disabled) {
-  background: var(--composer-accent-subtle);
-  border-color: var(--composer-accent-border);
+.chat-bubble-action-btn.send:not(:disabled) {
   color: var(--composer-accent);
-  transform: scale(1.08);
 }
 
-.chat-message-copy-btn.copied:hover {
-  background: var(--status-success-subtle, #ECFDF5);
-  border-color: var(--status-success-border, #A7F3D0);
-  color: var(--status-success, #10B981);
-  transform: scale(1.08);
-}
-
-.chat-bubble-action-btn.send:hover:not(:disabled) {
-  background: var(--composer-accent-hover);
-  border-color: var(--composer-accent-hover);
-  color: white;
-}
-
-.chat-message-copy-btn:active,
-.chat-message-edit-btn:active,
-.chat-message-queue-btn:active:not(:disabled),
-.chat-bubble-action-btn:active:not(:disabled) {
+.chat-bubble-tools button:active:not(:disabled) {
   transform: scale(0.95);
 }
 
@@ -229,13 +194,13 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   /* Keep an integer 46px single-line box so the first user message's
      centerline (18 + 23 = 41px) aligns with the sidebar toggle button
      (28 + 13 = 41px) without subpixel border rounding drift across DPRs. */
-  padding: 11px 15px;
+  padding: calc((46px - var(--conversation-line-height)) / 2) 18px;
   background: var(--user-bubble-bg);
   border: 0;
   border-radius: var(--radius-composer);
   color: var(--text-primary);
-  font-size: 15px;
-  line-height: 24px;
+  font-size: var(--conversation-font-size);
+  line-height: var(--conversation-line-height);
   word-break: break-word;
   white-space: pre-wrap;
   box-shadow: inset 0 0 0 var(--border-width) var(--user-bubble-border);
@@ -293,8 +258,8 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   gap: 4px;
 }
 
+.chat-message-row.user:is(.queued-steer-message, .planner-steer-message) { margin-bottom: 0; }
 .queued-steer-message { flex-direction: column; align-items: flex-end; gap: 4px; }
-.planner-steer-message { width: 100%; }
 .planner-steer-state { color: var(--text-secondary); font-size: 12px; text-align: right; }
 .planner-steer-entry.failed .planner-steer-state,
 .planner-steer-entry.unknown .planner-steer-state { color: var(--status-error, #dc2626); }
@@ -479,13 +444,72 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
   border-radius: 0;
   box-shadow: none;
   color: var(--text-primary);
-  font-size: 15px;
-  /* Even integer pixel line-height (divisible by 2 and 4) keeps line wraps on
-     exact device pixels at 100% / 125% / 150% / 200% scaling without bouncing
-     older rich text, cards, or the bottom-pinned footer. */
-  line-height: 24px;
+  font-size: var(--conversation-font-size);
+  line-height: var(--conversation-line-height);
   display: block;
   word-break: break-word;
+}
+
+.conversation-branch-icon {
+  transform: rotate(90deg);
+}
+
+.chat-bubble-assistant:has(> .reply-actions) {
+  position: relative;
+}
+
+/* Keep the toolbar in the gap below the text without changing the measured reply height. */
+.reply-actions {
+  --bubble-tool-size: 24px;
+  position: absolute;
+  left: 0;
+  width: calc(100% / 3);
+  display: flex;
+  height: 18px;
+  gap: 2px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.reply-actions time {
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  /* Only extend into the empty left side beside a following user turn.
+     Never cover the first pixels of the footer, a tool card or a divider. */
+  [data-transcript-id]:has(+ [data-transcript-id] > .chat-message-row.user) .reply-actions::after,
+  .serial-execution-panel:has(+ .chat-message-row.user) [data-transcript-id]:last-child .reply-actions::after {
+    content: "";
+    position: absolute;
+    inset: 100% 0 auto;
+    height: 4px;
+  }
+
+  .reply-actions:not(:hover, :has(:focus-visible), :has([role="status"])) > :is(time, button:not(.copied)) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+.conversation-branch-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.conversation-branch-divider::before,
+.conversation-branch-divider::after {
+  content: "";
+  flex: 1;
+  height: var(--border-width);
+  background: var(--border-default);
 }
 
 .chat-bubble-assistant.planning,
@@ -499,14 +523,14 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 :is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-content {
   --markdown-block-gap: 12px;
   --markdown-heading-gap: 20px;
-  --markdown-inline-code-size: 13.5px;
-  font-size: 15px;
-  line-height: 24px;
+  --markdown-inline-code-size: var(--conversation-detail-size);
+  font-size: var(--conversation-font-size);
+  line-height: var(--conversation-line-height);
   color: var(--text-primary);
 }
 
 /* A semibold fallback font can add a pixel to a mixed CJK/Latin line. Let
-   the 24px parent line box provide the leading, not the bold run. */
+   the parent line box provide the leading, not the bold run. */
 :is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-content :is(p, li) strong {
   line-height: 1.4;
 }
@@ -517,7 +541,7 @@ body:has([aria-modal="true"]) .chat-bubble-left-tools {
 }
 
 :is(.chat-bubble-assistant, .chat-message-assistant, .transcript-message-bubble) .markdown-content pre code {
-  font-size: 13.5px;
+  font-size: var(--conversation-detail-size);
   line-height: 20px;
 }
 

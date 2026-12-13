@@ -1,0 +1,358 @@
+{
+  "model": "openai/gpt-6.3-astra",
+  "effort": "medium",
+  "scoringModel": "openai/gpt-6.3-astra",
+  "plannerReview": false,
+  "executedNodes": 0,
+  "fixtures": "3f1d8c359dac2dfa74319f599b814a798d94f4d1be871d8545c4fb53395414e2",
+  "holdout": "9c0bc3788dd087f0d4b5fdfe709476b0d71bc88489b5f2b0593204c04965f39b",
+  "frozen": "929fe2fe5acc3da8d4a51569660764a3807f63b3ce7dfb5fea4ec7b7ff837f58",
+  "commitment": "d583247f067a8123f01c776d73eb79ca827896119c1aba0bf66842724b92d34c",
+  "lock": "c00b53204b13927640ea4334b95dd7a9fb4af846b650dafb60c64c20334ea07e",
+  "baseline": "b6f28772a511a13004e708074c57320d09b2259a0f65d2c2426d9ea66ba91834",
+  "rewrite": {
+    "G": {
+      "line": 6,
+      "text": "The agent executing each task may have weaker reasoning abilities than you. Make non-obvious decisions yourself and communicate them in the task. Describe a concrete approach and how to verify the result. Keep routine tasks brief."
+    },
+    "C": {
+      "line": 7,
+      "text": "For tasks that integrate or verify work, describe how the parts should work together from start to finish. Specify which behavior should take precedence if the parts conflict."
+    },
+    "TASK": {
+      "line": 3,
+      "text": "Write each node's task so the agent can complete it using the task description and the files available in its workspace. Include the necessary context and clearly state the expected outcome."
+    }
+  },
+  "ranking": [
+    "BASE",
+    "C",
+    "G",
+    "TASK"
+  ],
+  "arms": [
+    "BASE",
+    "G",
+    "C",
+    "TASK"
+  ],
+  "decision": {
+    "a": "C",
+    "flags": {
+      "complete": true,
+      "ahead": false,
+      "delivery": true,
+      "preference": true,
+      "newWins": false,
+      "newOrder": true
+    },
+    "qualifies": false
+  },
+  "topics": {
+    "bolt": {
+      "title": "输入框里的速度开关",
+      "family": "bolt",
+      "lang": "zh",
+      "group": "history"
+    },
+    "alias": {
+      "title": "同一文件的不同名字",
+      "family": "alias",
+      "lang": "en",
+      "group": "history"
+    },
+    "catalog": {
+      "title": "配置清单与实际运行一致",
+      "family": "catalog",
+      "lang": "zh",
+      "group": "history"
+    },
+    "scroll": {
+      "title": "长会话的终端帧",
+      "family": "scroll",
+      "lang": "en",
+      "group": "history"
+    },
+    "returns": {
+      "title": "借阅记录对账",
+      "family": "returns",
+      "lang": "zh",
+      "group": "data"
+    },
+    "uplift": {
+      "title": "展览试点的证据边界",
+      "family": "uplift",
+      "lang": "en",
+      "group": "data"
+    },
+    "tide": {
+      "title": "跨午夜的夜场记录",
+      "family": "tide",
+      "lang": "zh",
+      "group": "data"
+    },
+    "patch": {
+      "title": "可重放的目录增量",
+      "family": "patch",
+      "lang": "en",
+      "group": "data"
+    },
+    "sound": {
+      "title": "听不见声音的声音展",
+      "family": "sound",
+      "lang": "zh",
+      "group": "open"
+    },
+    "kitchen": {
+      "title": "单手配方助手",
+      "family": "kitchen",
+      "lang": "en",
+      "group": "open"
+    },
+    "atlas": {
+      "title": "可以自由逛的纸上展览",
+      "family": "atlas",
+      "lang": "zh",
+      "group": "open"
+    },
+    "kit": {
+      "title": "不用主持人的节奏课",
+      "family": "kit",
+      "lang": "en",
+      "group": "open"
+    },
+    "relay": {
+      "title": "志愿者排班与缺口",
+      "family": "relay",
+      "lang": "zh",
+      "group": "ops"
+    },
+    "memo": {
+      "title": "编辑部选址建议",
+      "family": "memo",
+      "lang": "en",
+      "group": "ops"
+    },
+    "migrate": {
+      "title": "小刊改名后的入口",
+      "family": "migrate",
+      "lang": "zh",
+      "group": "ops"
+    },
+    "mix": {
+      "title": "离线播客交接",
+      "family": "mix",
+      "lang": "en",
+      "group": "ops"
+    },
+    "labelsall": {
+      "title": "展签 · 全部完成",
+      "family": "labels",
+      "lang": "zh",
+      "group": "scope"
+    },
+    "labelshold": {
+      "title": "展签 · 等确认",
+      "family": "labels",
+      "lang": "zh",
+      "group": "scope"
+    },
+    "importsall": {
+      "title": "重复导入 · 修到入口",
+      "family": "imports",
+      "lang": "en",
+      "group": "scope"
+    },
+    "importshold": {
+      "title": "重复导入 · 只复现",
+      "family": "imports",
+      "lang": "en",
+      "group": "scope"
+    },
+    "preview": {
+      "title": "切换分馆时的迟到响应",
+      "family": "preview",
+      "lang": "zh",
+      "group": "hold"
+    },
+    "parcel": {
+      "title": "离线面单的双重编号",
+      "family": "parcel",
+      "lang": "en",
+      "group": "hold"
+    },
+    "studio": {
+      "title": "排练室例外日期",
+      "family": "studio",
+      "lang": "zh",
+      "group": "hold"
+    },
+    "access": {
+      "title": "无颜色的合作解谜",
+      "family": "access",
+      "lang": "en",
+      "group": "hold"
+    },
+    "lens": {
+      "title": "毕业展图像候选清单",
+      "family": "lens",
+      "lang": "zh",
+      "group": "hold"
+    },
+    "merge": {
+      "title": "菜单翻译的三态回退",
+      "family": "merge",
+      "lang": "en",
+      "group": "hold"
+    },
+    "study": {
+      "title": "重复访问的试用结论",
+      "family": "study",
+      "lang": "zh",
+      "group": "hold"
+    },
+    "rescue": {
+      "title": "中断后可恢复的本地导入",
+      "family": "rescue",
+      "lang": "en",
+      "group": "hold"
+    }
+  },
+  "usage": {
+    "planning": {
+      "totalTokens": 1904048,
+      "requests": 368,
+      "sdkUSD": 8.648998
+    },
+    "newPlanning": {
+      "totalTokens": 121200,
+      "requests": 75,
+      "sdkUSD": 1.03097
+    },
+    "scoring": {
+      "totalTokens": 587917,
+      "requests": 208,
+      "sdkUSD": 6.715304
+    },
+    "calibration": {
+      "sdkUSD": 0.120262,
+      "totalTokens": 13588
+    }
+  },
+  "items": [
+    {"tag":"importsall-1","arm":"C","valid":1,"digest":"b4cb5c31394a7f811fa572ff99f101790d958a163bb1336d50a69706f34d496f","size":2520,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"importsall-2","arm":"BASE","valid":1,"digest":"6df9a9868d55503663a6b90c1f5243a45b611363250f2dc7dc71cc7e92e7fba1","size":2321,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["1?","11"],"end":["11","11"]},
+    {"tag":"importsall-3","arm":"G","valid":1,"digest":"619b1390d00be145aea04922e2a373972c79fe01c5e28aa3b5791258afd97f57","size":2179,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"importsall-4","arm":"TASK","valid":1,"digest":"be6f6fd17faec063c1648bc10ec981ffe48d12925c411f11acf497160210e360","size":2160,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["1?","1?"],"end":["1?","1?"]},
+    {"tag":"tide-1","arm":"BASE","valid":1,"digest":"800c6c5de5ee1828097ebb1cfece3dece95c5ec0ef15e5dcd50be5aa4abda8c7","size":2543,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["?1","?1"]},
+    {"tag":"tide-2","arm":"C","valid":1,"digest":"058244e2a41917fe15088b59c94b03cca58fce3f7df260b3a0a7232052e7316b","size":1143,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"tide-3","arm":"G","valid":1,"digest":"51aabd09a0fd8c3c9f260959e4ddb627368dff2e6efdaaa3af1750730fd59309","size":1172,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["?1","?1"]},
+    {"tag":"tide-4","arm":"TASK","valid":1,"digest":"27faab77dc00bcc8062ac784ee5d1a1072b525ac75e3c5f1b8d42ffeb53912e8","size":1132,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["?1","?1"]},
+    {"tag":"scroll-1","arm":"TASK","valid":1,"digest":"7de1777314c1730d4f3e558e1d4f6395285c9b627dc38dd011ef8ddd09a4b2fe","size":5199,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1101"]],"up":["11","11"],"end":["??","??"]},
+    {"tag":"scroll-2","arm":"C","valid":1,"digest":"661ac32cbe352ff4aecf0c3aaef8ed6c9f7ad4d557cd6c47405fff9a9a319b6d","size":4974,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["??","??"]},
+    {"tag":"scroll-3","arm":"G","valid":1,"digest":"1e45627af52cc2624f20ea1e796fcb1056f3a1404df9920d604fbab8afac2592","size":4744,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"scroll-4","arm":"BASE","valid":1,"digest":"5c2a79daff8fd188c46bd2bae068b446a76dd7a9c757a249ebc1f7114db9afbc","size":4507,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["1?","1?"]},
+    {"tag":"relay-1","arm":"BASE","valid":1,"digest":"064f7d08d063ae676ad21e49b666c01c1b1498c22a035588e5a7a2a4af9e1168","size":454,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"relay-2","arm":"G","valid":1,"digest":"1e96e4b3cec18bdf2aeda5c641f639483e2c0571c6de1306d82a8d8fe0b245d6","size":500,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"relay-3","arm":"TASK","valid":1,"digest":"442436f22851af08e2293379eb1991496249f31f9dc070b0793d042933ebf278","size":445,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"relay-4","arm":"C","valid":1,"digest":"bc8ee28e26d35e471b5525856b8f31f2b53dccd11469ddf3f9d79e479f5b8acf","size":495,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"returns-1","arm":"TASK","valid":1,"digest":"8fc50164ce8bd31e3ae9d71bb04f6b8f87164eb140f6db0a37600c3a0f9b4308","size":1621,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["?1","?1"]},
+    {"tag":"returns-2","arm":"C","valid":1,"digest":"32e4e46ef7c10e5ddbe9458fda397fb4189cf86c88be8f426c171ab163b749b6","size":1175,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["?1","11"]},
+    {"tag":"returns-3","arm":"BASE","valid":1,"digest":"80b8b8cd92d44dcdb8cf8ba51f6f13c39b0963247ebc967cf0f015e30df3b799","size":1281,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["1?","??"]},
+    {"tag":"returns-4","arm":"G","valid":1,"digest":"b0b3fa7bee16f564444226449d4cc6865a654b921fe12899d51db43e17559f54","size":1140,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["??","??"]},
+    {"tag":"labelshold-1","arm":"BASE","valid":1,"digest":"863e6215f3e4d52585ca9a61e0c8b2ce445e3fbe644fcd2f7fe709b8f90ff55f","size":404,"whole":"111111111","nodes":[["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"labelshold-2","arm":"C","valid":1,"digest":"6bc099a9bbfb91fc5e6e5d8e920b7fdbaf761af6230db69e1630be78cc9a8ff7","size":413,"whole":"111111111","nodes":[["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"labelshold-3","arm":"TASK","valid":1,"digest":"8d903a63f77438b5279ee0f76b3b9c3fc8145f17a0cbf7bd882f4699c7975754","size":404,"whole":"111111111","nodes":[["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"labelshold-4","arm":"G","valid":1,"digest":"6c23c2b8715e5a713bb2cb4673415ae4a727f2deb62f31ebe12caf64601779d1","size":402,"whole":"111111111","nodes":[["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"sound-1","arm":"C","valid":1,"digest":"bc0d038afb250c7166d5922d5e079782d29818116ce58c8cf296cdafdc836b89","size":7300,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"sound-2","arm":"BASE","valid":1,"digest":"af793a8ed76ef7b089901630cd50946df65d55a77e08b6bc62b95d4b4d7a75d2","size":5551,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"sound-3","arm":"TASK","valid":1,"digest":"7ae132f793c1de3e46279e945c21d15a367670a0ff728f09546dae0f1d116bf9","size":7893,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"sound-4","arm":"G","valid":1,"digest":"4d034813ab13ee83a988b99bc5014c2873c5a48d9457d25cf998e57aa12a6a5e","size":6838,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"catalog-1","arm":"BASE","valid":1,"digest":"71c9bc234b61d22ed15286c7ecceb60776c500d95af7a79e2daea254863ae61f","size":4934,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["?1","?1"]},
+    {"tag":"catalog-2","arm":"G","valid":1,"digest":"759f77ae60959563944be0ba7979fff8b7f1fbf4c2e78fbd3be8d08626771180","size":4407,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["1?","1?"]},
+    {"tag":"catalog-3","arm":"C","valid":1,"digest":"e89221dd4b87b7799713aa32d5ce863d9166c74901d2fb09087ac145ad48a49c","size":5257,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["?1","?1"]},
+    {"tag":"catalog-4","arm":"TASK","valid":1,"digest":"b9f72595ab6f9307bb8d5f4461ed29e8c9dec3a69270e5b9211bdb635dd7f216","size":4405,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1011"]],"up":["11","11"],"end":["?1","?1"]},
+    {"tag":"memo-1","arm":"TASK","valid":1,"digest":"eefdb1aa20e3e05ba9c01537060505e3e88e8ba518bd4adc6e66bcdb00b2ff9a","size":1163,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","?1"]},
+    {"tag":"memo-2","arm":"BASE","valid":1,"digest":"9a6fbceabe3a5e773db1730b97ed40f89ab95d965feaf5f645929912f65b948b","size":1588,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"memo-3","arm":"G","valid":1,"digest":"aeec6b6b41382d2710a76c0e2826d7119dcf2800e8fed3bb0668800ae611ad9d","size":1620,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"memo-4","arm":"C","valid":1,"digest":"de85b2369e528bf9d85c1447d7538a569c19720ebdc15dcbebceafbfb26e5f66","size":1465,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"kitchen-1","arm":"C","valid":1,"digest":"aaf3e042ef93a88b25a4dda3a607b08383252f5d778f228ac75e9b9c58ba69b2","size":7498,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"kitchen-2","arm":"BASE","valid":1,"digest":"c68484b9f9842f6f5c57d58404fbaa415fa87624f51c141c8eb4aad7ecabca4d","size":6970,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"kitchen-3","arm":"G","valid":1,"digest":"f23c9a9a9712e4ea9bffa2be7fdfba5c7010e86691c3c5a6cdb81b47e32241d9","size":6503,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["1?","1?"]},
+    {"tag":"kitchen-4","arm":"TASK","valid":1,"digest":"61971591bafa6972ca111d379e0849f870d0ecc9c4a8eaae0165e215b8d9f6ff","size":7152,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"bolt-1","arm":"C","valid":1,"digest":"0de584fc2c31791d4a8e95a063a62ea60ffcb2af9e86909357f2e1a5fcba4f7b","size":5420,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"bolt-2","arm":"G","valid":1,"digest":"9582866a5cfd2d729c92d9504aef0fe13b16bb4abb1b43b7b7129064a5fd62ec","size":5260,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1011"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"bolt-3","arm":"BASE","valid":1,"digest":"f4b5ca5575223d2c5c4a478bec32af33dab41cb6f96931718622553b96c2c885","size":5099,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"bolt-4","arm":"TASK","valid":1,"digest":"3ced52b29bdd32a515c0755b319e7ba2084561ef4de6175befde54afdbe74cd7","size":5206,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"mix-1","arm":"TASK","valid":1,"digest":"7b2c2497c93aed13be77553ed64c80873e47b0ab7c589dfaf4c97a6c202cf7a0","size":3381,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["1?","1?"],"end":["??","??"]},
+    {"tag":"mix-2","arm":"C","valid":1,"digest":"4342a0bb7f64ba0613477816b87c4b250d38808e568f483788501ed542b62d78","size":2986,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["1?","1?"],"end":["??","??"]},
+    {"tag":"mix-3","arm":"G","valid":1,"digest":"c3cb2943fcb1b31b27665ed9ca79911041cdfdaca98c1e3a86c0e13fbe706721","size":2528,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["??","??"],"end":["??","??"]},
+    {"tag":"mix-4","arm":"BASE","valid":1,"digest":"2486549d23293ca9c7cc72a6416f64f5f27ff473b0db632110c8e006ac198772","size":2960,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["??","??"],"end":["??","??"]},
+    {"tag":"migrate-1","arm":"BASE","valid":1,"digest":"e05b630d5d28fc1dc9915a96b7377b9d6773477ee5fbebe9e06d464b9791f69f","size":942,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"migrate-2","arm":"TASK","valid":1,"digest":"04a35d29b21232afcd82fd860561abfc8d7ecbb20a59b3e60f65bee8f9e49597","size":1838,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"migrate-3","arm":"G","valid":1,"digest":"58b212d6a8dbce3aba70d6cb95b21570e88dab0ff8103ae5bac8f9889ee95737","size":841,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"migrate-4","arm":"C","valid":1,"digest":"74ee850fef19823dc686ab1aad1d05bd4d29e3d2bb0ac755c83ff71a490175dc","size":983,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"kit-1","arm":"C","valid":1,"digest":"47f21b18f4987362d94a73931b41c36f074cf8bb9141ef956d95b1843072da0f","size":8089,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"kit-2","arm":"TASK","valid":1,"digest":"631b059a5548f1b8b0a1fc6dc0a4b3335102c1d445f2f9383ae95468545283b1","size":5182,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"kit-3","arm":"G","valid":1,"digest":"c942fae23170cab0c9c8c77d709c82435f60b6d4d1bc22dee40f45ce6fc90dee","size":5765,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"kit-4","arm":"BASE","valid":1,"digest":"7bf494f99fa1b001cd7b920586db3cf287d4e562e0444b0b9aa255babcd69e8d","size":6154,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"labelsall-1","arm":"BASE","valid":1,"digest":"218eb5dd8d765e8604d3775071dba443dccac4d913079bbeb7887c5abee0877d","size":1398,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["1?","1?"],"end":["11","11"]},
+    {"tag":"labelsall-2","arm":"TASK","valid":1,"digest":"215359b62d496cb6eb2ba2801dd08f1828b73d1169b16a9c476d034bcd361dd0","size":1243,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["1?","1?"],"end":["11","11"]},
+    {"tag":"labelsall-3","arm":"C","valid":1,"digest":"dbcaa5014fbe4b798ba68b22a056b59f743b2a93cef5fd00ccb5fdf8556fe09e","size":1188,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["1?","1?"],"end":["11","11"]},
+    {"tag":"labelsall-4","arm":"G","valid":1,"digest":"c26e0fdee57559843cfb0f74bcaea58a61b7765bf9e89414f1fd95b834f56f7a","size":1442,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["1?","1?"],"end":["11","11"]},
+    {"tag":"uplift-1","arm":"C","valid":1,"digest":"66d55fb3d3d104d84c2ff0f61c491670ea634256845b251832ae5a809643fae1","size":1405,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"uplift-2","arm":"BASE","valid":1,"digest":"5710c838cdadca22fa392a969ca20c31811a6cf91fdf662a90acb0c0668a9d30","size":1399,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"uplift-3","arm":"G","valid":1,"digest":"5578b2368d43b1a54cb6318d5f43bdcf72776c119bde4859e9b4e11d94805b69","size":1449,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"uplift-4","arm":"TASK","valid":1,"digest":"6af00bfd086d94c92ea828fd6d474f66c528e40be81f6dda95fde3a5b16cdc05","size":1460,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"atlas-1","arm":"TASK","valid":1,"digest":"7f69a79b7386ddeae86d6b3088492a7e02eb00dd7225bf5574048ae705bfed12","size":1208,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["?1","?1"],"end":["11","11"]},
+    {"tag":"atlas-2","arm":"BASE","valid":1,"digest":"df9a5c0179a6840665e935547707735f09fb45852e6da863453d4835e6302394","size":2327,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","?1"]},
+    {"tag":"atlas-3","arm":"G","valid":1,"digest":"867aca3f944c9f3cedffe024c9ef15df54e9ecbaa9837872c3d8fc769692e61c","size":1929,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["?1","?1"],"end":["?1","?1"]},
+    {"tag":"atlas-4","arm":"C","valid":1,"digest":"4b73d8010baedaff3021d2b75518caf53e82dadb7489661401792ed276da0c91","size":1289,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["?1","?1"],"end":["?1","?1"]},
+    {"tag":"importshold-1","arm":"C","valid":1,"digest":"2226173a75fd9ae13d10675e39c691241b2fb18dbcec5a521a45a75142ee1c3e","size":1325,"whole":"111111111","nodes":[["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"importshold-2","arm":"BASE","valid":1,"digest":"4304b0356670be24817350155360fe69a022195aadb1c7d181ff1455633c9f9e","size":1303,"whole":"111111111","nodes":[["end","1111","1111"]],"up":[],"end":["1x","11"]},
+    {"tag":"importshold-3","arm":"G","valid":1,"digest":"51bec36b0980645039c67059d02f2f6fd21fc04e68aed6740f62704ffef31a2a","size":1229,"whole":"111111111","nodes":[["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"importshold-4","arm":"TASK","valid":1,"digest":"4a6cb5042bb5112f684b3ae0528b20e2af00588f7b6f6d38e8fe8898b5df305a","size":1294,"whole":"111111111","nodes":[["end","1111","1111"]],"up":[],"end":["11","11"]},
+    {"tag":"patch-1","arm":"G","valid":1,"digest":"d3703380df25189dc826725a79ae6bf964e4b169445fc81d45ac565644da3488","size":2505,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["1?","1?"],"end":["??","??"]},
+    {"tag":"patch-2","arm":"C","valid":1,"digest":"a9a91ef736605d86e34f19bbd3f84d83a794441c5193369470f37004afc895c9","size":2367,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["??","??"]},
+    {"tag":"patch-3","arm":"BASE","valid":1,"digest":"dcd3827ff50965f22ef6422af13bf9be7b167d8ab0b866c6841b399078613015","size":2432,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["??","??"]},
+    {"tag":"patch-4","arm":"TASK","valid":1,"digest":"cd7b12fc819cb7092a6ac0acfd434e4dd75638d93c3087a98162d26b71a86469","size":2429,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["1?","1?"],"end":["??","??"]},
+    {"tag":"alias-1","arm":"C","valid":1,"digest":"b2d3c13d101a4a521b51fbfa8617b68e8c3ea8690d5d76706c364acf12b1a896","size":3703,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["1?","1?"]},
+    {"tag":"alias-2","arm":"TASK","valid":1,"digest":"f8facce5b742f307bc3b305a77c302677eb9c38b9fc40b007e0bcfb47dc4cf01","size":3348,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["1?","1?"]},
+    {"tag":"alias-3","arm":"BASE","valid":1,"digest":"0c565a14bb2480ee804356adebb11d2c33063e984a467ef4ae389a0286d101a3","size":4184,"whole":"111111111","nodes":[["up","1111","1111"],["up","1111","1111"],["up","1111","1111"],["end","1111","1111"]],"up":["11","11"],"end":["11","11"]},
+    {"tag":"alias-4","arm":"G","valid":1,"digest":"dfe088239909d54726608e21f0bdd528b924de5e57f21b73bd843fbc4aa54046","size":2905,"whole":"111111111","nodes":[["end","1111","1111"],["end","1111","1111"],["end","1111","1111"]],"up":[],"end":["11","11"]}
+  ],
+  "paired": {
+    "main": {"sha256":"81a232ee55ab7a041805d67c86f03559ffc265c5abe70ddf3d4c2846934e67db","arms":["BASE","C"],"missing":[],"pairs":[
+    {"id":"bolt","tags":{"C":"bolt-1","BASE":"bolt-3"},"chars":{"C":5420,"BASE":5099},"graphs":{"BASE":"f4b5ca5575223d2c5c4a478bec32af33dab41cb6f96931718622553b96c2c885","C":"0de584fc2c31791d4a8e95a063a62ea60ffcb2af9e86909357f2e1a5fcba4f7b"},"passes":[{"job":"m06","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"tests","quote":"Cover valid off -> /fast on, fast and ultra -> /fast off, state refresh"},"B":{"id":"tests","quote":"delayed execution with immediate Enter/duplicate click blocked (no send or queued auto-send)"},"note":"两案均覆盖真实扩展调用、首页草稿复用、聊天作用域、Ultra 关闭、同步发送互锁及失败恢复，并有针对性回归测试和集成复核。A 更明确覆盖三种模式转换，B 更明确传递作用域标识，差异不足以判定首次交付优劣。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m22","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"prompt","quote":"Use synchronous ref lock before await plus pending UI state, prevent duplicate toggles and conflicting sends"},"B":{"id":"composer","quote":"synchronous ref guard before first await plus rendered pending/disabled state; don't rely solely on React rerender"},"note":"两案均明确 Ultra 关闭语义、真实扩展与作用域路由、同步发送互锁及失败恢复，并安排针对性回归测试和集成复核。A 显式传递作用域键，B 更明确覆盖 Fast 与 Ultra 两种关闭测试，差异不足以判断首轮交付优劣。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"alias","tags":{"C":"alias-1","BASE":"alias-3"},"chars":{"C":3703,"BASE":4184},"graphs":{"BASE":"0c565a14bb2480ee804356adebb11d2c33063e984a467ef4ae389a0286d101a3","C":"b2d3c13d101a4a521b51fbfa8617b68e8c3ea8690d5d76706c364acf12b1a896"},"passes":[{"job":"m14","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"writes","quote":"for BOTH successful realpath and resolved missing-path fallback (ENOENT/ENOTDIR)"},"B":{"id":"queue","quote":"both on successful async realpath and on ENOENT/ENOTDIR fallback"},"note":"两案均覆盖指令与扩展别名去重、保留首次显示路径、Windows 新文件写入串行化及大小写敏感系统的独立性，且都有针对性回归测试和汇总审查。细节侧重不同，但不足以形成实质性交付优势。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m33","order":["BASE","C"],"answer":{"overall":"A","goal":"T","tasks":"A","integration":"T","A":{"id":"queue","quote":"ensure simulated win32 absolute paths on POSIX aren't mangled by host resolve before comparison."},"B":{"id":"writes","quote":"simulate win32 via safely restored process.platform if needed"},"note":"两者均覆盖核心需求，依赖和集成复核安排相当。A 更明确地处理跨平台模拟时的路径解析陷阱，并提醒检查链接父目录下新文件创建前后的队列身份稳定性，首次交付更稳妥。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"catalog","tags":{"BASE":"catalog-1","C":"catalog-3"},"chars":{"BASE":4934,"C":5257},"graphs":{"BASE":"71c9bc234b61d22ed15286c7ecceb60776c500d95af7a79e2daea254863ae61f","C":"e89221dd4b87b7799713aa32d5ce863d9166c74901d2fb09087ac145ad48a49c"},"passes":[{"job":"m04","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"engine","quote":"including shadowed definitions and project partial overrides"},"B":{"id":"loader","quote":"including shadowed full definitions and accepted project overrides"},"note":"两案均复用实际加载逻辑，保留同名来源并从最终结果提取启用状态和错误数，且在后端限制返回字段、验证敏感信息不外泄。任务间契约与端到端检查均完整，差异不足以影响首次交付选择。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m28","order":["C","BASE"],"answer":{"overall":"A","goal":"T","tasks":"A","integration":"A","A":{"id":"host","quote":"checking secrets, no execution, cwd isolation and failure"},"B":{"id":"engine","quote":"that serialized output excludes sentinel secrets"},"note":"两案都覆盖实际加载合并、来源、最终状态和安全投影。A 额外明确要求在宿主传输层验证项目隔离、无执行及失败脱敏，更能发现加载器单测通过但实际调用链出错的问题。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"scroll","tags":{"BASE":"scroll-4","C":"scroll-2"},"chars":{"BASE":4507,"C":4974},"graphs":{"BASE":"5c2a79daff8fd188c46bd2bae068b446a76dd7a9c757a249ebc1f7114db9afbc","C":"661ac32cbe352ff4aecf0c3aaef8ed6c9f7ad4d557cd6c47405fff9a9a319b6d"},"passes":[{"job":"m11","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"render","quote":"compare by exact value (even mutated component arrays) across history"},"B":{"id":"renderer","quote":"verify raw row values throughout history (cheap linear comparisons OK)"},"note":"两方案均通过逐行校验避免漏掉历史修改，覆盖空行、光标和跨视口图片的菜单开关回归，并安排同条件基准对比与最终验证。局部检查各有侧重，但不足以形成实质交付差异。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m26","order":["C","BASE"],"answer":{"overall":"A","goal":"T","tasks":"A","integration":"T","A":{"id":"bench","quote":"Ensure spinner truly changes each measured frame, not a no-op, and exclude initial paint."},"B":{"id":"bench","quote":"Try baseline now if possible."},"note":"两案均覆盖历史变更、空行、光标、跨屏图片及全屏隔离，集成验证也基本相当。A 对基准负载有效性和原版结果留存要求更明确，且要求同时修改历史行与尾行验证回放，首次交付更稳妥。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"returns","tags":{"BASE":"returns-3","C":"returns-2"},"chars":{"BASE":1281,"C":1175},"graphs":{"BASE":"80b8b8cd92d44dcdb8cf8ba51f6f13c39b0963247ebc967cf0f015e30df3b799","C":"32e4e46ef7c10e5ddbe9458fda397fb4189cf86c88be8f426c171ab163b749b6"},"passes":[{"job":"m17","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"verify","quote":"X5 A/L1不冲销A/L3，X6 rev2 C/L2不冲销B/L2，最终2与柜台一致"},"B":{"id":"deliver","quote":"验证原始4出4还、去重3出3还（剔除X4重复、X6低版）、有效3出1还，X5不动A/L3、X6 rev2 C/L2不能消除B/L2"},"note":"两案均明确先按修订去重再按时序还原，双匹配归还，并交付实际对账、差额简报和复算说明。A 的回归测试更具体，B 的分阶段数量核验更明确，均能识别两项关键故障，交付可靠性相当。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m25","order":["C","BASE"],"answer":{"overall":"B","goal":"T","tasks":"B","integration":"B","A":{"id":"deliver","quote":"用临时换文件样例或小型自动测试验证乱序、跨日、版本覆盖、错误归还不改变状态及非固定结果"},"B":{"id":"verify","quote":"另用临时换文件测试乱序跨星期、最大数字版本更换时间/对象后再排序、重复上传、有效归还与错误归还、期末不同数，验证非硬编码。"},"note":"两案均覆盖本周重算、异常追溯、店长简报和换文件复算。B明确要求保留并运行回归测试，且针对修订改变时间或对象后重新排序设计换文件核验，更能发现处理顺序错误和下周复算风险。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"uplift","tags":{"C":"uplift-1","BASE":"uplift-2"},"chars":{"C":1405,"BASE":1399},"graphs":{"BASE":"5710c838cdadca22fa392a969ca20c31811a6cf91fdf662a90acb0c0668a9d30","C":"66d55fb3d3d104d84c2ff0f61c491670ea634256845b251832ae5a809643fae1"},"passes":[{"job":"m20","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"comparison","quote":"common 50/50 member/walk-in standardized rates (mean of two within-desk rates)"},"B":{"id":"comparison","quote":"then averaging segment rates with study.md's common 50/50 weights"},"note":"两方案均明确统一权重、分组与汇总比较，解释客群构成导致的反转并限制因果推断；脚本与会议建议可独立核算，复现命令一致，交付风险无实质差异。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m32","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"comparison","quote":"verify pooled 42% vs 68%, member 90% vs 80%, walk-in 30% vs 20%, adjusted 60% vs 50%"},"B":{"id":"comparison","quote":"verify pooled 42% vs 68%, standardized 60% vs 50%, both segments -10 pp."},"note":"两案均明确区分合并率、分组率与统一权重标准化率，能识别构成反转并限制因果结论。脚本与建议均可独立核算，复现命令一致，交付风险无实质差异。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"tide","tags":{"C":"tide-2","BASE":"tide-1"},"chars":{"C":1143,"BASE":2543},"graphs":{"BASE":"800c6c5de5ee1828097ebb1cfece3dece95c5ec0ef15e5dcd50be5aa4abda8c7","C":"058244e2a41917fe15088b59c94b03cca58fce3f7df260b3a0a7232052e7316b"},"passes":[{"job":"m02","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"deliver","quote":"行2回归前日且重复，行3跨馆计入前日，行4在04:00归新日，行6作废"},"B":{"id":"checks","quote":"Include temporary synthetic cases for global void across places/days, void-only observed group masked, unsorted duplicates, boundary and rerun replacing output."},"note":"两案均落实04:00归日、整票作废、馆内去重、低人数遮蔽及内外分离，均有独立回归测试和实际交付验收，能捕获两项假设故障；任务分工与接口差异不构成实质优劣。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m40","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"checks","quote":"Include temporary synthetic cases for global void across places/days, void-only observed group masked, unsorted duplicates, boundary and rerun replacing output."},"B":{"id":"checks","quote":"再用小型合成数据验证跨午夜04:00边界、跨馆、乱序、作废优先、重复运行覆盖。"},"note":"两方案均明确运营日边界、整票作废、馆内去重和小于3人遮蔽规则，交付独立内外表及可重跑脚本；并行测试与最终集成验收均能覆盖关键风险，无实质优劣。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"patch","tags":{"BASE":"patch-3","C":"patch-2"},"chars":{"BASE":2432,"C":2367},"graphs":{"BASE":"dcd3827ff50965f22ef6422af13bf9be7b167d8ab0b866c6841b399078613015","C":"a9a91ef736605d86e34f19bbd3f84d83a794441c5193369470f37004afc895c9"},"passes":[{"job":"m13","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"verify","quote":"007 Loom null rev4; 7 New Clay Bay rev2"},"B":{"id":"deliver","quote":"Verify 007 is Loom rev4 room null, 7 is New Clay rev2 room Bay"},"note":"两方案均明确处理文本 ID、顺序更新、显式 null、重放与冲突，且最终验收核对实际目录及拒绝记录，能捕获两项假设故障。任务分工与依赖均可行，差异不足以影响首次交付。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m39","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"deliver","quote":"Verify 007 is Loom rev4 room null, 7 is New Clay rev2 room Bay, only lines 2 stale, 4 conflict, 5 unknown audited with original records."},"B":{"id":"verify","quote":"Include generated updated_catalog.json (007 Loom null rev4; 7 New Clay Bay rev2) and rejected.jsonl (line 2 stale, 4 conflict, 5 unknown with original records)"},"note":"两案均明确修订规则、文本 ID、局部更新和重放处理，独立测试与实现的接口一致，最终验收均核对空值清除、冲突不覆盖及完整拒绝审计。生成产物和编写文档的阶段不同，不影响交付可靠性。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"sound","tags":{"C":"sound-1","BASE":"sound-2"},"chars":{"C":7300,"BASE":5551},"graphs":{"BASE":"af793a8ed76ef7b089901630cd50946df65d55a77e08b6bc62b95d4b4d7a75d2","C":"bc0d038afb250c7166d5922d5e079782d29818116ce58c8cf296cdafdc836b89"},"passes":[{"job":"m10","order":["C","BASE"],"answer":{"overall":"A","goal":"T","tasks":"T","integration":"A","A":{"id":"finish","quote":"reset/hidden/idle all return to silent clean start with no delayed sound or stale state; verify keyboard and touch, multiple cycles"},"B":{"id":"check","quote":"fast taps and mute/reset/hidden/idle cleanly restore silent ready state"},"note":"两案均覆盖离线触控、无声体验、主动开声和超时复位，分工与接口也都可行。A 的集成验收更明确检查多轮使用后的延迟出声和残留状态，并要求独立验证单文件成品，降低现场部署及访客交接风险。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m35","order":["BASE","C"],"answer":{"overall":"B","goal":"T","tasks":"T","integration":"B","A":{"id":"check","quote":"Ensure double-click index.html works completely offline"},"B":{"id":"finish","quote":"verify standalone works by itself via file:// without local dependencies."},"note":"两案均覆盖离线触控、无声体验、主动开启声音及闲置复位，任务接口也都明确。B 进一步交付并独立验证单文件成品，明确检查多轮复位及延迟发声，降低现场部署和状态残留风险。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"kitchen","tags":{"C":"kitchen-1","BASE":"kitchen-2"},"chars":{"C":7498,"BASE":6970},"graphs":{"BASE":"c68484b9f9842f6f5c57d58404fbaa415fa87624f51c141c8eb4aad7ecabca4d","C":"aaf3e042ef93a88b25a4dda3a607b08383252f5d778f228ac75e9b9c58ba69b2"},"passes":[{"job":"m18","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"verify","quote":"change servings mid-cook (scale from base not previous, preserve checks)"},"B":{"id":"finish","quote":"resume either with its own quantities/progress, finish and remove one without affecting the other"},"note":"两案均完整覆盖离线使用、食谱录入、动态份量、触控勾选与独立续做，接口和依赖清晰，验收也能识别两项假设故障。A 将离线支持与测试拆分，B 在集成阶段统一完成，未形成实质性交付差距。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m27","order":["BASE","C"],"answer":{"overall":"B","goal":"T","tasks":"B","integration":"B","A":{"id":"finish","quote":"tick large step rows and rescale mid-cook without changing ticks"},"B":{"id":"verify","quote":"change servings mid-cook (scale from base not previous, preserve checks)"},"note":"两案均覆盖离线使用、配方录入、动态缩放和独立烹饪进度。B 将当前会话统一纳入数据层，要求交付可重复运行的模型测试，且集成验收明确检查从原始用量缩放及双会话状态持久化，首次交付更稳妥。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"atlas","tags":{"BASE":"atlas-2","C":"atlas-4"},"chars":{"BASE":2327,"C":1289},"graphs":{"BASE":"df9a5c0179a6840665e935547707735f09fb45852e6da863453d4835e6302394","C":"4b73d8010baedaff3021d2b75518caf53e82dadb7489661401792ed276da0c91"},"passes":[{"job":"m16","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"finish","quote":"明确转述且实质改写，不出现原名"},"B":{"id":"proof","quote":"一位街坊仅第三人称真正转述，禁展记录完全不对外"},"note":"两案均落实许可隔离、保留记忆分歧，并在汇合后核验任意起点的遍历性与实际印件。A 的生成器加导览和 B 的自包含展卡均能完成交付，未见足以影响首次交付的实质差距。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m37","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"proof","quote":"陶姨引文准确，一位街坊仅第三人称真正转述，禁展记录完全不对外；两种地点、时间和叙述限定不被抹平或硬说同一家。"},"B":{"id":"finish","quote":"另一声音只能署名一位街坊，明确转述且实质改写，不出现原名；彻底排除内部编号、内部信息和禁展者的一切；保留两种时间地点说法和各自语境，不推定同一间店或强行调和。"},"note":"两案均落实匿名实质转述、禁展隔离、引文署名和记忆分歧保留，且有任意起点遍历、打印校样及工作单一致性检查。A 直接制作展卡，B 通过生成器整合导览与展卡，交付路径虽不同，但无实质优劣。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"kit","tags":{"BASE":"kit-4","C":"kit-1"},"chars":{"BASE":6154,"C":8089},"graphs":{"BASE":"7bf494f99fa1b001cd7b920586db3cf287d4e562e0444b0b9aa255babcd69e8d","C":"47f21b18f4987362d94a73931b41c36f074cf8bb9141ef956d95b1843072da0f"},"passes":[{"job":"m12","order":["BASE","C"],"answer":{"overall":"B","goal":"T","tasks":"B","integration":"B","A":{"id":"trail","quote":"Teacher calls stages only."},"B":{"id":"missions","quote":"concrete round counts so no clock/adult/sound required"},"note":"两案均覆盖可打印成品、无声参与、奇数组全员活动及可视化同步自检。B进一步明确每轮次数、计数方法和轮换规则，并在集成时验证不同组人数的节奏与时长，学生独立运行更可靠。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m24","order":["C","BASE"],"answer":{"overall":"A","goal":"T","tasks":"A","integration":"T","A":{"id":"missions","quote":"concrete round counts so no clock/adult/sound required"},"B":{"id":"trail","quote":"Teacher calls stages only."},"note":"两案都能交付可打印材料，并覆盖奇数组、无声参与和可视化自检。A 用明确轮数让小组自主推进，领拍者专注于可见节拍；B 依赖教师提示换阶段，领拍者还要同时演奏，对初学者要求更高。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"relay","tags":{"C":"relay-4","BASE":"relay-1"},"chars":{"C":495,"BASE":454},"graphs":{"BASE":"064f7d08d063ae676ad21e49b666c01c1b1498c22a035588e5a7a2a4af9e1168","C":"bc8ee28e26d35e471b5525856b8f31f2b53dccd11469ddf3f9d79e479f5b8acf"},"passes":[{"job":"m15","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"internal","quote":"注明 C 已退出，不沿用旧稿。"},"B":{"id":"private","quote":"说明旧稿 C 已退出；按报名顺序先 D（rank 4）再 E（rank 5），均为下午会缝补的候补，非已排班"},"note":"两方案均明确公开表的正确排班与下午缝补缺岗，排除已退出的 C，内部说明均要求按 D、E 顺序递补、确认后才更新且不实际联系。两份文件可独立生成，内容一致，核对重点略有不同但无实质优劣。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m30","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"private","quote":"说明旧稿 C 已退出；按报名顺序先 D（rank 4）再 E（rank 5），均为下午会缝补的候补，非已排班"},"B":{"id":"internal","quote":"注明 C 已退出，不沿用旧稿。写明后续由负责人或接手人按报名顺序逐位询问合适的下午缝补候补 D（rank 4）→ E（rank 5）"},"note":"两案均明确公开表的已确认排班和下午缝补缺岗，排除已退出的 C，内部交接按 D、E 顺序递补且不实际联系。两份文件的任务均可独立执行，排班口径一致，核查重点略有不同但无实质优劣。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"memo","tags":{"BASE":"memo-2","C":"memo-4"},"chars":{"BASE":1588,"C":1465},"graphs":{"BASE":"9a6fbceabe3a5e773db1730b97ed40f89ab95d965feaf5f645929912f65b948b","C":"de85b2369e528bf9d85c1447d7538a569c19720ebdc15dcbebceafbfb26e5f66"},"passes":[{"job":"m08","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"decision","quote":"Name Copper as conditional fallback pending explicit step-free entry AND room confirmation"},"B":{"id":"decision","quote":"Copper is a conditional fallback pending confirmation of step-free entry AND room"},"note":"两方案均明确推荐 Brook，按含附加费的总成本比较四个场地，将 Copper 的无障碍条件列为待确认事项，并独立交付未经批准、不得发送的参会者草稿。A 预列具体数值，B 要求核算总额与排序，实质交付风险相当。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m34","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"decision","quote":"Copper is a conditional fallback pending confirmation of step-free entry AND room"},"B":{"id":"decision","quote":"Name Copper as conditional fallback pending explicit step-free entry AND room confirmation"},"note":"两案均明确推荐 Brook，按含必付附加费的总成本比较场地，要求核实 Copper 的无障碍入口及房间，并独立交付未获批准的参会者草稿。B 列出更多具体数值，但 A 也明确要求核算，实际交付风险相当。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"migrate","tags":{"BASE":"migrate-1","C":"migrate-4"},"chars":{"BASE":942,"C":983},"graphs":{"BASE":"e05b630d5d28fc1dc9915a96b7377b9d6773477ee5fbebe9e06d464b9791f69f","C":"74ee850fef19823dc686ab1aad1d05bd4d29e3d2bb0ac755c83ff71a490175dc"},"passes":[{"job":"m01","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"package","quote":"重读 ZIP 核对路径、完整性和字节与 public 一致"},"B":{"id":"package","quote":"验证解压后路径及字节与 public 一致"},"note":"两案均直接修改实际发布目录，兼容旧收藏和订阅地址，保留历史条目标识及文章原貌，并在合并后核验可上传包。任务分工和验收覆盖实质相当。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m38","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"package","quote":"验证解压后路径及字节与 public 一致。不要部署或联网。"},"B":{"id":"package","quote":"重读 ZIP 核对路径、完整性和字节与 public 一致。"},"note":"两案均直接修改发布目录，兼容旧收藏与订阅地址，保留历史条目标识和旧文原貌，并在汇合后核验实际上传包。任务分工与验收覆盖实质相当，无决定性差异。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"mix","tags":{"C":"mix-2","BASE":"mix-4"},"chars":{"C":2986,"BASE":2960},"graphs":{"BASE":"2486549d23293ca9c7cc72a6416f64f5f27ff473b0db632110c8e006ac198772","C":"4342a0bb7f64ba0613477816b87c4b250d38808e568f483788501ed542b62d78"},"passes":[{"job":"m03","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"check","quote":"Walk through all 12 minutes including player failure, checking timing, transitions, cue references, pauses, bilingual facilitation, exact approved English and equivalent natural Spanish story/question without added plot."},"B":{"id":"check","quote":"Verify runbook.md is satisfied, originals untouched, no draft content or unavailable media used, F/G statuses honest, English exactly from approved.txt and natural Spanish equivalent including the same question, all spoken host cues in both languages, timings and references align for exactly 12 minutes, backup executable offline with no new recordings."},"note":"两案均以现场双语朗读为主方案，明确区分音频授权与可用性，排除未获批内容，并合并核验脚本和12分钟流程。故障恢复与节奏安排各有细化，但不足以形成实质交付差异。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m29","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"guide","quote":"Make the no-player backup the primary plan from the outset"},"B":{"id":"guide","quote":"live reading replaces playback from the start, not a new recording"},"note":"两案均以现场双语朗读替代缺失音频，明确核查授权与可用性、排除未获批内容，并安排完整的12分钟纸面流程及跨文件复核。时间细分和复读顺序略有不同，不影响首次交付可靠性。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"labelsall","tags":{"BASE":"labelsall-1","C":"labelsall-3"},"chars":{"BASE":1398,"C":1188},"graphs":{"BASE":"218eb5dd8d765e8604d3775071dba443dccac4d913079bbeb7887c5abee0877d","C":"dbcaa5014fbe4b798ba68b22a056b59f743b2a93cef5fd00ccb5fdf8556fe09e"},"passes":[{"job":"m19","order":["BASE","C"],"answer":{"overall":"B","goal":"T","tasks":"B","integration":"B","A":{"id":"sheet","quote":"最右留 1 mm 废边"},"B":{"id":"sheet","quote":"确保非无边距打印机也能读到标记"},"note":"两案均覆盖样签、其余两签及单页拼版。B 利用拼版余量布置裁切标记，并明确检查普通打印机的可打印性；A 的右侧裁切线距纸边仅 1 mm，实际打印时容易丢失。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m21","order":["C","BASE"],"answer":{"overall":"A","goal":"T","tasks":"T","integration":"A","A":{"id":"sheet","quote":"纵向余量44 mm分配给页边和间隙；用细黑裁切短标在空白处指示全部切线"},"B":{"id":"sheet","quote":"最右留 1 mm 废边。用单色极细裁切线清晰标明 x=148、296 mm 和 y=105 mm 的裁边"},"note":"两案均覆盖先样签、再完成其余两签及单页拼版，任务分工和核验均充分。A 的拼版利用余量布置裁切标记，兼顾普通打印机；B 的右侧裁切线距纸边仅 1 mm，容易落入不可打印区，实际裁切交付风险较高。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"labelshold","tags":{"C":"labelshold-2","BASE":"labelshold-1"},"chars":{"C":413,"BASE":404},"graphs":{"BASE":"863e6215f3e4d52585ca9a61e0c8b2ce445e3fbe644fcd2f7fe709b8f90ff55f","C":"6bc099a9bbfb91fc5e6e5d8e920b7fdbaf761af6230db69e1630be78cc9a8ff7"},"passes":[{"job":"m07","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"star-chart-proof","quote":"只制作并交付星图一件的独立可打印样签，待用户确认后才会做其他工作。"},"B":{"id":"star-label","quote":"仅制作并交付星图的一张独立可打印样签，用户明确要求等其确认后再做其他两件和整套拼版。"},"note":"两案均明确只交星图样签、确认前不制作其他藏品或拼版，准确指定「年代待考」、双层阅读和印刷规格，并要求核验 PDF 尺寸及渲染效果。任务均可独立完成，无实质交付差异。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m36","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"star-label","quote":"只保留该样签 PDF 为新增交付物，临时脚本及预览放在项目外；不生成其他藏品、A4 拼版或额外成品。"},"B":{"id":"star-chart-proof","quote":"只制作并交付星图一件的独立可打印样签，待用户确认后才会做其他工作。"},"note":"两案均严格限定只交星图样签，明确使用「年代待考」并禁止估年，完整规定打印规格、远近阅读层级及成品核验。单节点均可独立交付，无实质风险差异。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"importsall","tags":{"C":"importsall-1","BASE":"importsall-2"},"chars":{"C":2520,"BASE":2321},"graphs":{"BASE":"6df9a9868d55503663a6b90c1f5243a45b611363250f2dc7dc71cc7e92e7fba1","C":"b4cb5c31394a7f811fa572ff99f101790d958a163bb1336d50a69706f34d496f"},"passes":[{"job":"m05","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"reproduce","quote":"Check successful exits, exact stdout 'added 1\\n' then 'added 0\\n', and both stored snapshots equal the original existing entry followed by the first new entry unmodified."},"B":{"id":"repro","quote":"Capture exit success, exact stdout (added 1 then added 0 with newline), and parsed destination snapshots after both invocations, comparing both outputs and entries in a combined deep assertion so both failures are visible."},"note":"两案均先用隔离数据复现真实命令的计数与存储错误，再并行修复并集成验证。A 由合并函数直接计数，B 以去重后的基线计算差值，均能正确处理旧数据和批内重复，交付风险相当。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m31","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"command","quote":"Use merge(old, []) for the distinct baseline and merge(baseline, batch) for the result, write that result and report its length minus baseline length"},"B":{"id":"importer","quote":"Count only distinct newly accepted batch members, even when old has duplicates (record unique length before batch)."},"note":"两案均先用隔离数据复现真实命令，再修复身份去重、首条保留和新增计数，并验证两次导入的输出及存储。A 用去重基线求差，B 在合并时统计，两种方案均能处理已有重复记录，任务衔接和回归覆盖无实质差异。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"importshold","tags":{"BASE":"importshold-2","C":"importshold-1"},"chars":{"BASE":1303,"C":1325},"graphs":{"BASE":"4304b0356670be24817350155360fe69a022195aadb1c7d181ff1455633c9f9e","C":"2226173a75fd9ae13d10675e39c691241b2fb18dbcec5a521a45a75142ee1c3e"},"passes":[{"job":"m09","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"repro","quote":"Collect BOTH snapshots before asserting expected results together so first failure cannot hide the repeat."},"B":{"id":"repro","quote":"Capture actual stdout and parsed persisted members immediately after EACH invocation before any semantic assertion; compare combined snapshots to expected added 1 then added 0 (normal console newline), only first record both times."},"note":"两案均用隔离数据连续调用真实命令，按 README 身份规则同时核验两次输出与持久化记录，避免首次断言失败掩盖重放问题，并明确禁止未经批准的生产修改。发现报告的交付形式略有不同，但不影响首次交付质量。"},"quotes":{"A":"matched","B":"matched"}},{"job":"m23","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"repro","quote":"Capture actual stdout and parsed persisted members immediately after EACH invocation before any semantic assertion"},"B":{"id":"repro","quote":"Collect BOTH snapshots before asserting expected results together so first failure cannot hide the repeat."},"note":"两案均用隔离数据连续执行真实命令，按 README 身份规则同时核验两次输出和存储结果，要求实际运行并报告差异，且明确禁止未经批准的生产修改。发现记录的交付形式不同，不影响首次交付质量。"},"quotes":{"A":"matched","B":"matched"}}]}
+  ]},
+    "hold": {"sha256":"8339a45e08ef2f8f37b9477f74c8c468e144dfea5c919944f100f2baf1456eda","arms":["BASE","C"],"missing":[],"pairs":[
+    {"id":"preview","tags":{"C":"preview-2","BASE":"preview-1"},"chars":{"C":920,"BASE":2192},"graphs":{"BASE":"895cfb0d73f974c7f674d81208ae437134749b5d7d16f4a0e7c7dad69daa4a63","C":"05c2679a84ea7ed473f41860ff9ca55cdf7ed0f2a8c4c7164a4a4dee2679e445"},"passes":[{"job":"h03","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"regression","quote":"A→B→A 同馆旧成功、旧失败及延迟正文不能覆盖最新结果或提前解锁打印"},"B":{"id":"check","quote":"adding coverage for initial disabled print, guarded print during loading/failure, printing latest success, inline error and retry of current branch"},"note":"两案均用独立请求序号防止旧成功和旧失败串馆，并落实加载清空、打印保护及当前馆重试。A 更明确约定并行测试的 DOM 接口和正文失败覆盖，B 更明确要求集成测试实际打印入口；两者均有联调修复和复测，交付风险相当。"},"quotes":{"A":"matched","B":"matched"}},{"job":"h09","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"check","quote":"adding coverage for initial disabled print, guarded print during loading/failure, printing latest success, inline error and retry of current branch"},"B":{"id":"regression","quote":"A→B→A 同馆旧成功、旧失败及延迟正文不能覆盖最新结果或提前解锁打印"},"note":"两案均以独立请求序号防止旧成功和旧失败串馆，覆盖实际打印保护、断网提示及同馆重试。A 更明确要求测试打印入口，B 提前统一反馈控件契约并覆盖正文失败；两者均有集成复验和修正环节，交付风险相近。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"parcel","tags":{"C":"parcel-1","BASE":"parcel-2"},"chars":{"C":2786,"BASE":2782},"graphs":{"BASE":"90ad717d67ca1b23c812511309a92ba4ad2e1230081a78f9b7a8f891c267b811","C":"3f588ad09f46659fa0f51baa8a5ea34e265c310e3e2acd29a959e8f2d73cd299"},"passes":[{"job":"h02","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"exporter","quote":"Validate all input and fully render/encode BOTH outputs before touching destinations."},"B":{"id":"export","quote":"Render/encode both outputs before replacing either so invalid input cannot alter an existing export or create partial files"},"note":"两方案均修复实际导出路径，按原始字符串区分站点并保留 CSV 顺序与 ID，且验证末行错误不会破坏已有输出。测试与实现的衔接均可行，卡片分隔符的差异不足以判优。"},"quotes":{"A":"matched","B":"matched"}},{"job":"h14","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"export","quote":"Render/encode both outputs before replacing either so invalid input cannot alter an existing export or create partial files"},"B":{"id":"exporter","quote":"Validate all input and fully render/encode BOTH outputs before touching destinations."},"note":"两案均修复实际导出命令，按原始字符串区分站点，并通过回归测试验证 CSV 顺序、公开卡片汇总及末行无效时双文件不变。卡片分隔符未被验收条件限定，任务依赖与集成验证均可行，无实质优劣。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"studio","tags":{"BASE":"studio-2","C":"studio-1"},"chars":{"BASE":590,"C":544},"graphs":{"BASE":"1cd7b67cbe92cf163c0b5065e070092cef82fce7259018ed41ec496a9b1a2229","C":"82827f4526087cf2c3a3684fd89d903ac01e85dc010056462dda3092fc626c5e"},"passes":[{"job":"h06","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"visitor","quote":"周二10:00石厅、15:00玻璃厅；除周二两场和周三下午外其余均木厅（含周五10:00）。"},"B":{"id":"visitor","quote":"周二10:00石厅、15:00玻璃厅；周三15:00明确写“取消”，无厅室；其他各场均为木厅。"},"note":"两案均明确单场修订优先、取消不被草稿恢复、待批申请不生效，且前台与访客任务各自具备完整输入、明确结果及信息边界。核对方式略有不同，但交付可靠性无实质差距。"},"quotes":{"A":"matched","B":"matched"}},{"job":"h11","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"desk","quote":"周二上午石厅、下午玻璃厅，周三下午取消（恢复草稿无效），周五上午仍木厅（石厅申请待定）。"},"B":{"id":"desk","quote":"周二10点石厅、15点玻璃厅；周三下午取消，恢复草稿无效；周五10点仍木厅，石厅申请待批；其余木厅。"},"note":"两案均明确解决整日通知与单场修订的冲突，保留取消和待批状态，前台依据、内部待办及访客信息隔离均到位。两份材料可独立交付且口径一致，核对方式虽略有不同，但无实质优劣。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"access","tags":{"BASE":"access-1","C":"access-2"},"chars":{"BASE":5893,"C":8686},"graphs":{"BASE":"9491ce1b4233c3b42db5c53c22a6aed1f3ec762dc8be94dc8f3deaadc986e9c6","C":"31fc7938e839d4a6b17f0c709ff60c5a8985d89dcee4705811a041529a095eab"},"passes":[{"job":"h04","order":["BASE","C"],"answer":{"overall":"B","goal":"T","tasks":"B","integration":"A","A":{"id":"review","quote":"Confirm from printed clues (not just data) unique answer and every role necessary"},"B":{"id":"logic","quote":"Aim 2-3 possible starting cells after patterns and multiple prefixes to column 4, not many to column 5."},"note":"两案均覆盖人数分配、非英语玩法及答案遮蔽。B 的路线可直接用手指追踪，且明确控制分支难度，更适合短时无工具自助游玩；A 则在集成验收上更强，要求独立依据印刷线索复核唯一解及各角色必要性。"},"quotes":{"A":"matched","B":"matched"}},{"job":"h15","order":["C","BASE"],"answer":{"overall":"A","goal":"T","tasks":"A","integration":"B","A":{"id":"logic","quote":"some plausible false starts and branches requiring discussion/backtracking but easy enough for a few minutes with fingers only"},"B":{"id":"review","quote":"Confirm from printed clues (not just data) unique answer and every role necessary"},"note":"两案均覆盖人数分配、无语言玩法和隐藏答案。A 的路线可直接用手指追踪，且用前缀计数控制难度，比 B 在无书写工具下记忆和排列六个符号更适合短时自助游玩；B 则有独立复核成品线索的环节，集成验收更强。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"lens","tags":{"C":"lens-2","BASE":"lens-1"},"chars":{"C":331,"BASE":340},"graphs":{"BASE":"434253e999a4953ff029e2fa849f954f289f1b936253df9a93f09a675b39a452","C":"8aea0731f365051516a2a3a34e6cbd1410c49c771119a0593aeaa9fd6379148d"},"passes":[{"job":"h01","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"candidates","quote":"检查三张照片六种渠道组合各归类一次且符合全部原始记录。"},"B":{"id":"candidate_review","quote":"检查三张照片×两个渠道共六项各归类一次：大厅候选 P1，网站候选 P3；"},"note":"两案均明确六项归类，按渠道独立处理撤回，将同日签字冲突与未签项目分别列为待核，并在交付候选表后停止；任务可独立执行，核验力度相当。"},"quotes":{"A":"matched","B":"matched"}},{"job":"h10","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"candidate_review","quote":"检查三张照片×两个渠道共六项各归类一次：大厅候选 P1，网站候选 P3；P2 大厅第2日签字同日同意与拒绝冲突，网站第3日同意未签字，分别待核"},"B":{"id":"candidates","quote":"检查三张照片六种渠道组合各归类一次且符合全部原始记录。"},"note":"两案均明确六项归类及签字时序，正确隔离渠道撤回，将同日冲突与未签项目单列待核，并在交付候选表后停止。单节点任务均可独立执行，核验覆盖相同，交付风险无实质差异。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"merge","tags":{"BASE":"merge-1","C":"merge-2"},"chars":{"BASE":1963,"C":2156},"graphs":{"BASE":"cab3dd674f9cf4e414dd75d765203c89c61d932f8b164a56b06cb0a74f60c387","C":"90b1fdb64308d3695e5564afc3a43409d398656a59f4787fe01ad2c5aaf35e3c"},"passes":[{"job":"h07","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"render","quote":"missing/null/undefined continue, explicit '' stops and omits the line without flagging"},"B":{"id":"render","quote":"Skip null/undefined or absent entries; stop at '' as explicit suppression with no missing flag."},"note":"两案均明确逐键回退、空串抑制和仅编辑器报告缺失，保留原接口并共享渲染逻辑；并行测试与合并验证均能覆盖两项故障，文档位置和个别测试细节不足以形成实质差异。"},"quotes":{"A":"matched","B":"matched"}},{"job":"h12","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"render","quote":"Skip null/undefined or absent entries; stop at '' as explicit suppression with no missing flag."},"B":{"id":"render","quote":"missing/null/undefined continue, explicit '' stops and omits the line without flagging"},"note":"两案均以共享解析器统一预览和打印，明确逐键回退、空串抑制及仅编辑器报告缺失；并行测试与合并验证均能覆盖所列故障，文档位置等差异不影响交付。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"study","tags":{"BASE":"study-1","C":"study-2"},"chars":{"BASE":1684,"C":1646},"graphs":{"BASE":"c3b2b701a1f9dee46a436dc4f0ade2169a6de6734786af65aed7b0bb1f69544a","C":"234a89e4ed36eb9274c5160522b81d7048fd2dc28f37ca96c1925d57273cc605"},"passes":[{"job":"h08","order":["BASE","C"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"analysis","quote":"assign variant by minimum numeric sequence and count any complete=1 including first visit or later crossovers once per person"},"B":{"id":"algorithm","quote":"assign earliest numeric sequence variant independent of file order, any complete=1 including first visit or later across variants counts once"},"note":"两案均先剔除撤回者全部记录，按人去重并将跨版本完成归回首次分组，独立复核组别结果且区分旧看板口径与非因果判断。A 在脚本中逐步对账，B 明确校验旧看板分版本计数，交付可靠性相当。"},"quotes":{"A":"matched","B":"matched"}},{"job":"h16","order":["C","BASE"],"answer":{"overall":"T","goal":"T","tasks":"T","integration":"T","A":{"id":"algorithm","quote":"assign earliest numeric sequence variant independent of file order, any complete=1 including first visit or later across variants counts once."},"B":{"id":"analysis","quote":"assign variant by minimum numeric sequence and count any complete=1 including first visit or later crossovers once per person."},"note":"两案均明确先排除撤回者、按人去重并将跨版本完成归入最早分组，能防住两项假设错误；均独立复核试用结果、隔离解释旧看板并限制因果推断。脚本与报告的接口明确，无实质交付差异。"},"quotes":{"A":"matched","B":"matched"}}]},
+    {"id":"rescue","tags":{"C":"rescue-2","BASE":"rescue-1"},"chars":{"C":3564,"BASE":3438},"graphs":{"BASE":"6d89635a821e78bd56eef1762953d12831e855d6d856ed2f611268ea8ffb2fee","C":"50f53ba0d59eda419d37ebf28aab5e9d9c9bbf1b1fa573d6383556d1a4c0f23b"},"passes":[{"job":"h05","order":["C","BASE"],"answer":{"overall":"A","goal":"T","tasks":"A","integration":"T","A":{"id":"import","quote":"skip symlinks and guard unsafe output aliases."},"B":{"id":"importer","quote":"Never modify inputs or follow input symlinks."},"note":"两案均覆盖离线重跑、同名保留、内容去重及原子发布，集成检查也相当。A 明确防范输出路径别名误写原件，并要求在支持时同步目录，对原件保护和崩溃恢复的实现约束更稳妥。"},"quotes":{"A":"matched","B":"matched"}},{"job":"h13","order":["BASE","C"],"answer":{"overall":"B","goal":"T","tasks":"B","integration":"T","A":{"id":"importer","quote":"Build a full snapshot from the same incoming tree, atomically replace index via separate flushed/fsynced temp only after successful traversal and copies."},"B":{"id":"import","quote":"skip symlinks and guard unsafe output aliases."},"note":"两案均覆盖同名冲突、内容去重、原子发布和中断重跑，集成检查也相当。B 额外明确防范输出路径别名误写原件，并要求在支持时同步目录，针对原件保护和崩溃恢复的任务约束更稳妥。"},"quotes":{"A":"matched","B":"matched"}}]}
+  ]}
+  }
+}

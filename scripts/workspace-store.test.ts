@@ -13,9 +13,22 @@ test("sidebar group offsets preserve pin priority, provisional date and archive 
     runCardKeys: { new: `pending-${today}` }, runUpdatedAt: { early: today - 1 },
     archivedRunIds: new Set(["archived"]), hookRuns: new Set(["hook", "pin", "archived"]),
     pinnedRuns: { pin: DEFAULT_PIN_DOT_COLOR } };
-  const groups = groupSidebarRuns({ ...input, showArchivedRuns: false });
+  const { groups } = groupSidebarRuns({ ...input, showArchivedRuns: false });
   assert.deepEqual(groups.map(g => [g.start, ...g.ids]), [[0, "pin"], [1, "hook"], [2, "new"], [3, "early"]]);
-  assert.deepEqual(groupSidebarRuns({ ...input, showArchivedRuns: true }), [{ label: "更早", ids: ["archived"], start: 0 }]);
+  const archived = groupSidebarRuns({ ...input, showArchivedRuns: true, collapsedGroups: ["更早"], runSections: { archived: "Work" } });
+  assert.deepEqual(archived.groups.map(g => [g.label, g.start, ...g.ids]), [["更早", 0, "archived"]]);
+});
+
+test("sidebar sections have independent keys and folded groups consume no drag slots", () => {
+  const { groups, sectionNames } = groupSidebarRuns({
+    runs: ["pin", "a", "new", "hook", "b", "early"], pinnedRuns: { pin: DEFAULT_PIN_DOT_COLOR },
+    runSections: { a: "今天的任务", b: "今天的任务", pin: "今天的任务", other: "Elsewhere" }, collapsedGroups: ["置顶", "今天"],
+    showArchivedRuns: false, hookRuns: new Set(["hook", "b"]), runCardKeys: {}, runUpdatedAt: { new: Date.now() }, today: Date.now() - 1000,
+  });
+  assert.deepEqual(sectionNames, ["今天的任务"]);
+  assert.deepEqual(groups.map(g => [g.key, g.start, ...g.ids]), [
+    ["置顶", 0], ["section:今天的任务", 0, "a", "b"], ["Ambient", 2, "hook"], ["今天", 3], ["更早", 3, "early"],
+  ]);
 });
 
 function fixture(t: TestContext) {
@@ -64,6 +77,99 @@ test("bootstrap hydrates the validated data path and only retains unavailable hi
   assert.deepEqual(readStorageJson(STORAGE_KEYS.archivedRuns), ["current"]);
   writeStorageString(STORAGE_KEYS.dataPath, "/old");
   assert.deepEqual(readStorageJson(STORAGE_KEYS.pinnedRuns), { other: "coral" });
+});
+
+test("sidebar sections reject reserved headings on restore and batch moves without unpinning", t => {
+  const { index, snapshots } = fixture(t);
+  writeStorageJson(STORAGE_KEYS.runSections, { a: "昨天", b: "Today’s tasks" });
+  index.restore(["a", "b"].map(runId => ({ runId, repository: "/repo", title: runId, updatedAt: 10 })), [], snapshots.capture());
+  assert.deepEqual(index.getSnapshot().runSections, { b: "Today’s tasks" });
+  assert.deepEqual(index.getSnapshot().workspaceSections, { "/repo": ["Today’s tasks"] });
+  index.pin("a", "/repo", "blue");
+  const before = index.getSnapshot();
+  for (const name of ["今天", " 昨天 ", "更早", "置顶", "Today", "yesterday", "Earlier", " PINNED "]) {
+    index.moveToSection("/repo", ["a", "b"], name);
+    assert.equal(index.getSnapshot(), before);
+  }
+});
+
+test("sidebar section moves persist as a single workspace-scoped change and preserve the remaining pins", t => {
+  const { index, snapshots } = fixture(t);
+  const summaries = ["a", "b", "pin", "archived", "foreign"].map(runId => ({
+    runId, repository: runId === "foreign" ? "/other" : "/repo", title: runId, updatedAt: 10,
+  }));
+  index.restore(summaries, [], snapshots.capture());
+  index.pin("pin", "/repo", "blue");
+  index.pin("b", "/repo", "coral");
+  index.archive("archived", "/repo");
+  index.recordRunToWorkspace("pending-1", "/repo");
+  index.setGroupCollapsed("/repo", "section:Work", true);
+  index.setGroupCollapsed("/other", "section:Work", true);
+  let changes = 0;
+  index.subscribe(() => changes++);
+  const ids = ["pending-1", "b", "a", "archived", "foreign", "missing"];
+  index.moveToSection("/repo", ids, "   ");
+  index.moveToSection("/repo/", ids, " Work ");
+  assert.equal(changes, 1);
+  assert.deepEqual(index.getSnapshot().pinnedRuns, { pin: "blue" });
+  assert.equal(index.getSnapshot().workspaceRuns["/repo"][0], "pin");
+  assert.deepEqual(index.getSnapshot().runSections, { a: "Work", b: "Work" });
+  assert.deepEqual(index.getSnapshot().collapsedRunGroups, { "/repo": [], "/other": ["section:Work"] });
+  index.archive("a", "/repo");
+  const restored = new ConversationIndex(snapshots);
+  restored.restore(summaries, [], snapshots.capture());
+  restored.unarchive("a");
+  assert.deepEqual(restored.getSnapshot().runSections, { a: "Work", b: "Work" });
+  restored.moveToSection("/repo", ["a"], null);
+  restored.remove(new Set(["b"]));
+  assert.deepEqual(readStorageJson(STORAGE_KEYS.runSections), {});
+  assert.deepEqual(readStorageJson(STORAGE_KEYS.workspaceSections), { "/repo": ["Work"] });
+});
+
+test("sidebar sections never follow a conversation when its workspace ownership is corrected", t => {
+  const { index, snapshots } = fixture(t);
+  const ids = ["a", "b", "c"];
+  for (const id of ids) index.recordRunToWorkspace(id, "/old");
+  index.moveToSection("/old", ids, "Private");
+  index.recordRunToWorkspace("a", "/new");
+  index.recordHookRuns("/new", [{ runId: "b", name: "Hook" }]);
+  const live = index.getSnapshot();
+  const restored = new ConversationIndex(snapshots);
+  restored.restore(ids.map(runId => ({ runId, title: runId, repository: "/new", updatedAt: 10 })), [], snapshots.capture());
+  assert.deepEqual(live.runSections, { c: "Private" });
+  assert.deepEqual(restored.getSnapshot().runSections, {});
+  assert.deepEqual(restored.getSnapshot().workspaceSections, { "/old": ["Private"] });
+});
+
+test("empty sidebar sections survive reload and deletion only detaches members in their own workspace", t => {
+  const { index, snapshots } = fixture(t);
+  const summaries = ["a", "b", "other"].map(runId => ({
+    runId, repository: runId === "other" ? "/other" : "/repo", title: runId, updatedAt: 10,
+  }));
+  index.restore(summaries, [], snapshots.capture());
+  index.moveToSection("/repo", ["a", "b"], "First");
+  index.moveToSection("/repo", ["a", "b"], "Work");
+  index.moveToSection("/other", ["other"], "Work");
+  index.pin("a", "/repo", "blue");
+  index.archive("b", "/repo");
+  index.setGroupCollapsed("/repo", "section:Work", true);
+  const restored = new ConversationIndex(snapshots);
+  restored.restore(summaries, [], snapshots.capture());
+  const before = restored.getSnapshot();
+  assert.deepEqual(before.workspaceSections["/repo"], ["First", "Work"]);
+  restored.deleteSection("/repo/", "Work");
+  const after = restored.getSnapshot();
+  assert.deepEqual(after.workspaceSections, { "/repo": ["First"], "/other": ["Work"] });
+  assert.deepEqual(after.runSections, { other: "Work" });
+  assert.deepEqual(after.collapsedRunGroups["/repo"], []);
+  assert.deepEqual(after.pinnedRuns, { a: "blue" });
+  assert.deepEqual(after.archivedRuns, ["b"]);
+  assert.equal(after.workspaceRuns, before.workspaceRuns);
+  restored.remove(new Set(["a", "b"]));
+  restored.restore([summaries[2]], [], snapshots.capture());
+  assert.deepEqual(restored.getSnapshot().workspaceSections["/repo"], ["First"]);
+  restored.deleteSection("/repo", "First");
+  assert.deepEqual(readStorageJson(STORAGE_KEYS.workspaceSections)?.["/repo"], []);
 });
 
 test("a provisional card cannot overwrite a newer cached title from another window", t => {

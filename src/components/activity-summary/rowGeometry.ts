@@ -4,8 +4,8 @@ export type CardsTransitionPhase = "idle" | "collapsing" | "expanding";
 
 // Keep the footer toggle brief so the last few clipped pixels don't linger.
 export const CARDS_TRANSITION_DURATION_MS = 200;
-export const CARDS_TRANSITION_MAX_DURATION_MS = 250;
-const CARDS_COLLAPSE_MIN_DURATION_MS = 130;
+export const CARDS_TRANSITION_MAX_DURATION_MS = 270;
+const CARDS_COLLAPSE_MIN_DURATION_MS = 150;
 const CARDS_COLLAPSE_RAMP_START_PX = 48;
 export const LIVE_GROWTH_MIN_DURATION_MS = 80;
 export const LIVE_GROWTH_MAX_DURATION_MS = 180;
@@ -32,19 +32,14 @@ export function resolveCardsTransitionDuration(totalAnimatedPx: number, collapsi
   );
 }
 
-// Blend from crisp ease-out cubic (for compact reveals) toward a softer
-// curve (for viewport-scale multi-card reveals) so expanding many cards never
-// kicks a full screen of cards at 3x average velocity on frame 1.
+// Cubic Hermite: respond on the first frame, accelerate briefly, then settle
+// at zero velocity. Tall groups start at 60% of their average speed so the
+// first frame doesn't shove a screenful of content past the reader.
 export function easeCardsTransition(t: number, softness = 0): number {
   if (t <= 0) return 0;
   if (t >= 1) return 1;
-  const inv = 1 - t;
-  const cubicOut = 1 - inv * inv * inv;
-  if (softness <= 0) return cubicOut;
-  const quadOut = 1 - inv * inv;
-  const sineInOut = 0.5 * (1 - Math.cos(Math.PI * t));
-  const gentle = 0.45 * sineInOut + 0.55 * quadOut;
-  return cubicOut + (gentle - cubicOut) * Math.min(1, softness);
+  const initialSpeed = 1 - 0.4 * softness;
+  return t * t * (3 - 2 * t) + initialSpeed * t * (1 - t) ** 2;
 }
 
 export type PendingTransitionRow = {
@@ -68,7 +63,6 @@ export type ActiveTransitionRow = {
   bodyTrack: HTMLDivElement;
   bodyInner: HTMLDivElement;
   headerHeight: number;
-  trailingDetailsGap: number;
   bodyHeight: number;
   liveTargetBodyHeight: number;
   liveTargetStartHeight: number;
@@ -110,24 +104,9 @@ export const TAIL_ROOM = "--cards-transition-tail-room";
 // `overflow-clip-margin`, which Safari/WKWebView ignores.
 export const SHADOW_CLIP_PAD_PX = 16;
 export const COLLAPSE_SLIT_FADE_PX = 16;
-export const TRAILING_SUMMARY_DETAILS_GAP_PX = 4;
 
 export function noticeGapTarget(root: HTMLElement): HTMLElement {
   return root.parentElement?.hasAttribute("data-transcript-id") ? root.parentElement : root;
-}
-
-export function resolveTrailingDetailsGap(root?: HTMLElement): number {
-  if (!root) return 0;
-  const rowEl = noticeGapTarget(root);
-  if (rowEl.nextElementSibling) return 0;
-  const panel = rowEl === root
-    ? root.parentElement
-    : rowEl.closest<HTMLElement>(".serial-execution-panel, .planning-activity, .planner-transcript");
-  const next = panel?.nextElementSibling;
-  if (next instanceof HTMLElement && next.classList.contains("workspace-details")) {
-    return TRAILING_SUMMARY_DETAILS_GAP_PX;
-  }
-  return 0;
 }
 
 export function resolveRowCollapseGap(root?: HTMLElement): { target?: HTMLElement; gap: number; side: "top" | "bottom" | null } {

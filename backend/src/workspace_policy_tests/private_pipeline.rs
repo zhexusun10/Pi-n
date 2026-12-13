@@ -13,6 +13,276 @@ fn prepare_only(runtime: &mut Runtime, name: &str) -> Job {
     job
 }
 
+fn strict_run(plan: Graph) -> (TempDir, PathBuf, Runtime) {
+    let (temp, source, mut runtime) = setup(true, plan.clone());
+    let mut config = runtime.state.config.clone().unwrap();
+    config.strict_workspace_isolation = true;
+    runtime.create(plan, config).unwrap();
+    runtime.set_route("graph").unwrap();
+    runtime.approve().unwrap();
+    (temp, source, runtime)
+}
+
+#[test]
+fn strict_followup_after_cleanup_uses_current_source_and_leaves_child_completed() {
+    let (_temp, source, mut runtime) = strict_run(graph(&["root", "child"], &[("root", "child")]));
+    for id in ["root", "child"] {
+        let job = prepare_only(&mut runtime, id);
+        finish_file(&mut runtime, &job);
+    }
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert!(runtime.take_shared_workspace_review().unwrap().is_some());
+    runtime.cleanup_worktrees().unwrap();
+    runtime.reclaim_shadow(&source).unwrap();
+    fs::write(source.join("child.txt"), "external").unwrap();
+    runtime.intervene("root", "follow up").unwrap();
+    let next = prepare_only(&mut runtime, "root");
+    assert_eq!(
+        fs::read_to_string(Path::new(&next.execution.worktree).join("child.txt")).unwrap(),
+        "external"
+    );
+    finish_private(&mut runtime, &next, "followup.txt", "done");
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.phase, "completed");
+    assert!(runtime.take_shared_workspace_review().unwrap().is_none());
+    assert_eq!(
+        fs::read_to_string(source.join("child.txt")).unwrap(),
+        "external"
+    );
+    assert!(source.join("followup.txt").exists());
+}
+
+#[test]
+fn inherited_child_failure_retains_its_slot_during_unrelated_work_and_retry() {
+    let (_temp, source, mut runtime) = strict_run(graph(
+        &["a", "b", "child", "sibling"],
+        &[("a", "child"), ("b", "sibling")],
+    ));
+    let mut roots = runtime.jobs().unwrap();
+    for root in &mut roots {
+        prepare_private(&mut runtime, root);
+    }
+    finish_file(&mut runtime, &roots[0]);
+    let child = prepare_only(&mut runtime, "child");
+    let path = Path::new(&child.execution.worktree);
+    assert_eq!(child.execution.worktree, roots[0].execution.worktree);
+    fs::write(path.join("partial.txt"), "partial").unwrap();
+    runtime
+        .finish(&child.execution, Err("failed".into()))
+        .unwrap();
+    finish_file(&mut runtime, &roots[1]);
+    let sibling = prepare_only(&mut runtime, "sibling");
+    assert!(!Path::new(&sibling.execution.worktree)
+        .join("partial.txt")
+        .exists());
+    finish_file(&mut runtime, &sibling);
+    assert!(runtime.jobs().unwrap().is_empty());
+    runtime.state = runtime.store.load(&runtime.state.run_id).unwrap();
+    runtime.resume_node("child").unwrap();
+    let retry = prepare_only(&mut runtime, "child");
+    assert_eq!(retry.execution.worktree, child.execution.worktree);
+    assert!(path.join("partial.txt").is_file());
+    finish_file(&mut runtime, &retry);
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.phase, "completed");
+    assert!(source.join("child.txt").is_file() && source.join("sibling.txt").is_file());
+}
+
+#[test]
+fn strict_workspace_isolation_keeps_independent_work_moving_during_node_stop() {
+    let (_temp, source, mut runtime) = strict_run(graph(
+        &["slow", "fast", "blocked", "child"],
+        &[("slow", "blocked"), ("fast", "child")],
+    ));
+    let mut roots = runtime.jobs().unwrap();
+    for job in &mut roots {
+        prepare_private(&mut runtime, job);
+    }
+    finish_file(&mut runtime, &roots[1]);
+    runtime.pause(true).unwrap();
+    assert!(
+        runtime.jobs().unwrap().is_empty(),
+        "global pause must hold every branch"
+    );
+    runtime.resume_scheduling().unwrap();
+    runtime.request_execution_stop(Some("slow")).unwrap();
+    let child = prepare_only(&mut runtime, "child");
+    assert!(child.inherit_workspace);
+    assert_eq!(runtime.state.nodes["slow"].status, "running");
+    finish_file(&mut runtime, &child);
+    runtime
+        .finish(&roots[0].execution, Err("stopped".into()))
+        .unwrap();
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.nodes["blocked"].status, "blocked");
+    assert_eq!(runtime.state.phase, "needs_attention");
+    assert!(runtime.state.publication.is_none() && !source.join("child.txt").exists());
+}
+
+#[test]
+fn adaptive_seven_independent_chains_skip_intermediate_delivery() {
+    for last_parent_alone in [false, true] {
+        let plan = graph(
+            &[
+                "a", "b", "c", "d", "e", "f", "g", "aa", "bb", "cc", "dd", "ee", "ff", "gg",
+            ],
+            &[
+                ("a", "aa"),
+                ("b", "bb"),
+                ("c", "cc"),
+                ("d", "dd"),
+                ("e", "ee"),
+                ("f", "ff"),
+                ("g", "gg"),
+            ],
+        );
+        let (_temp, source, mut runtime) = adaptive(false, plan, true, 0);
+        let parents = runtime.jobs().unwrap();
+        assert_eq!(parents.len(), 7);
+        let mut pending = Vec::new();
+        for mut parent in parents {
+            prepare_private(&mut runtime, &mut parent);
+            finish_file(&mut runtime, &parent);
+            let mut jobs = runtime.jobs().unwrap();
+            assert!(
+                runtime.state.publication.is_none(),
+                "published after {} with {} children running",
+                parent.execution.node,
+                pending.len()
+            );
+            assert_eq!(jobs.len(), 1);
+            let mut child = jobs.remove(0);
+            assert_eq!(child.execution.node, parent.execution.node.repeat(2));
+            assert!(child.inherit_workspace && child.require_parent_heads);
+            assert_eq!(child.execution.worktree, parent.execution.worktree);
+            prepare_private(&mut runtime, &mut child);
+            let path = Path::new(&child.execution.worktree);
+            assert!(path
+                .join(format!("{}.txt", parent.execution.node))
+                .is_file());
+            if parent.execution.node != "a" {
+                assert!(!path.join("a.txt").exists());
+            }
+            if last_parent_alone {
+                finish_file(&mut runtime, &child);
+                assert!(runtime.jobs().unwrap().is_empty());
+            } else {
+                pending.push(child);
+            }
+        }
+        for child in pending {
+            finish_file(&mut runtime, &child);
+        }
+        assert!(runtime.jobs().unwrap().is_empty());
+        assert!(!source.join("a.txt").exists());
+        deliver_batch(&mut runtime);
+        assert!(runtime.jobs().unwrap().is_empty());
+        assert_eq!(runtime.state.phase, "completed");
+        for node in &runtime.state.graph.nodes {
+            assert!(source.join(format!("{}.txt", node.id)).is_file());
+        }
+    }
+}
+
+#[test]
+fn strict_workspace_isolation_inherits_then_forks_and_joins_before_one_delivery() {
+    let (_temp, source, mut runtime) = strict_run(graph(
+        &["root", "next", "a", "b", "join"],
+        &[
+            ("root", "next"),
+            ("next", "a"),
+            ("next", "b"),
+            ("a", "join"),
+            ("b", "join"),
+        ],
+    ));
+    let root = prepare_only(&mut runtime, "root");
+    finish_file(&mut runtime, &root);
+    runtime.state = runtime.store.load(&runtime.state.run_id).unwrap();
+    let next = prepare_only(&mut runtime, "next");
+    assert!(next.inherit_workspace && next.require_parent_heads);
+    assert_eq!(next.execution.worktree, root.execution.worktree);
+    assert!(Path::new(&next.execution.worktree)
+        .join("root.txt")
+        .is_file());
+    finish_file(&mut runtime, &next);
+
+    let mut branches = runtime.jobs().unwrap();
+    assert_eq!(branches.len(), 2);
+    assert_ne!(
+        branches[0].execution.worktree,
+        branches[1].execution.worktree
+    );
+    for job in &mut branches {
+        assert_ne!(job.execution.worktree, next.execution.worktree);
+        prepare_private(&mut runtime, job);
+        let path = Path::new(&job.execution.worktree);
+        assert!(path.join("next.txt").is_file());
+        assert!(!path.join("a.txt").exists() && !path.join("b.txt").exists());
+        finish_file(&mut runtime, job);
+    }
+    let join = prepare_only(&mut runtime, "join");
+    for file in ["root.txt", "next.txt", "a.txt", "b.txt"] {
+        assert!(Path::new(&join.execution.worktree).join(file).is_file());
+        assert!(!source.join(file).exists());
+    }
+    finish_file(&mut runtime, &join);
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.phase, "completed");
+    for file in ["root.txt", "next.txt", "a.txt", "b.txt", "join.txt"] {
+        assert!(source.join(file).is_file());
+    }
+}
+
+#[test]
+fn strict_workspace_isolation_delivers_before_a_feedback_sender_runs() {
+    let mut plan = graph(&["a", "review"], &[("a", "review")]);
+    plan.edges.push(Edge {
+        from: "review".into(),
+        to: "a".into(),
+        feedback: true,
+    });
+    let (_temp, source, mut runtime) = strict_run(plan);
+    let a = prepare_only(&mut runtime, "a");
+    finish_file(&mut runtime, &a);
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    assert!(source.join("a.txt").is_file());
+    let review = prepare_only(&mut runtime, "review");
+    assert!(Path::new(&review.execution.worktree)
+        .join("a.txt")
+        .is_file());
+    finish_private(&mut runtime, &review, "review.txt", "fix it\n<FEEDBACK>");
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    let repair = prepare_only(&mut runtime, "a");
+    assert!(repair.task.contains("fix it"));
+    assert!(Path::new(&repair.execution.worktree)
+        .join("review.txt")
+        .is_file());
+    finish_private(&mut runtime, &repair, "repair.txt", "fixed");
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    let recheck = prepare_only(&mut runtime, "review");
+    assert!(Path::new(&recheck.execution.worktree)
+        .join("repair.txt")
+        .is_file());
+    finish_private(&mut runtime, &recheck, "accepted.txt", "<ACCEPT>");
+    assert!(runtime.jobs().unwrap().is_empty());
+    deliver_batch(&mut runtime);
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.phase, "completed");
+    assert!(source.join("accepted.txt").is_file());
+}
+
 #[test]
 fn ancestor_followup_does_not_publish_stale_grandchild() {
     let (_temp, source, mut runtime) = adaptive(

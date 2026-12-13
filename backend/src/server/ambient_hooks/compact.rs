@@ -3,7 +3,26 @@
 use super::*;
 use std::time::Duration;
 
+mod explain;
+
 const BUILTIN: &str = "pi:";
+pub(super) const DEFAULT_RESTART_DELAY_MS: u64 = 2_000;
+
+fn default_restart_delay_ms() -> u64 {
+    DEFAULT_RESTART_DELAY_MS
+}
+
+fn is_default_restart_delay(ms: &u64) -> bool {
+    *ms == DEFAULT_RESTART_DELAY_MS
+}
+
+impl Definition {
+    pub(super) fn restart_delay_ms(&self) -> u64 {
+        self.compact
+            .as_ref()
+            .map_or(DEFAULT_RESTART_DELAY_MS, |plan| plan.restart_delay_ms)
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -178,6 +197,8 @@ struct Manifest {
     project: Option<String>,
     on: Many<Selector>,
     listen: Option<Many<Listener>>,
+    #[serde(rename = "restartDelayMs", default, deserialize_with = "present")]
+    restart_delay_ms: Option<u64>,
     handler: Option<Program>,
     prompt: Option<Message>,
     target: Option<Target>,
@@ -188,11 +209,37 @@ struct Manifest {
 pub(super) struct Plan {
     selectors: Vec<Selector>,
     pub listeners: Vec<Listener>,
+    // Pending deliveries are bound to the serialized snapshot. Preserve its
+    // original bytes for existing Hooks and explicitly selected defaults.
+    #[serde(
+        default = "default_restart_delay_ms",
+        skip_serializing_if = "is_default_restart_delay"
+    )]
+    pub restart_delay_ms: u64,
     pub handler: Option<Program>,
     current: Option<String>,
 }
 
 impl Plan {
+    // Only expose the number of equality tests, never payload keys or values.
+    pub(super) fn event_scopes(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&str, &'static str, usize)> {
+        self.selectors.iter().map(|selector| {
+            let pattern = selector.pattern();
+            let source = if pattern.starts_with(BUILTIN) {
+                "internal"
+            } else {
+                "external"
+            };
+            let filters = match selector {
+                Selector::Type(_) => 0,
+                Selector::Filter { fields, .. } => fields.len(),
+            };
+            (pattern, source, filters)
+        })
+    }
+
     pub fn external(&self) -> bool {
         self.selectors
             .iter()
@@ -203,40 +250,96 @@ impl Plan {
     }
 }
 
-pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, String> {
-    let value: Value =
-        serde_json::from_slice(bytes).map_err(|e| format!("Invalid hook.json: {e}"))?;
+pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, Problem> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| {
+        Problem::new(
+            "invalid_json",
+            "$",
+            format!(
+                "Invalid hook.json at line {}, column {}",
+                e.line(),
+                e.column()
+            ),
+            "Fix the JSON syntax and save a single object.",
+        )
+    })?;
+    if !value.is_object() {
+        return Err(Problem::new(
+            "invalid_json",
+            "$",
+            "Expected an object",
+            "Use one JSON object as the Hook definition.",
+        ));
+    }
     if value.get("on").is_none() {
         if value.get("compact").is_some() {
-            return Err("Unknown hook.json field: compact".into());
+            return Err(Problem::new(
+                "unknown_field",
+                "$.compact",
+                "Reserved field compact",
+                "Use on, listen, handler, prompt and target directly at the top level.",
+            ));
         }
-        let def: Definition =
-            serde_json::from_slice(bytes).map_err(|e| format!("Invalid hook.json: {e}"))?;
-        def.validate()?;
+        // A missing selector must not send new authors to the legacy schema.
+        // All valid legacy definitions have wakeEvent and no compact-only keys.
+        if value.get("wakeEvent").is_none()
+            || [
+                "listen",
+                "restartDelayMs",
+                "handler",
+                "prompt",
+                "target",
+                "project",
+            ]
+            .iter()
+            .any(|k| value.get(*k).is_some())
+        {
+            return Err(Problem::missing_on(
+                !value["listen"].is_null(),
+                !value["prompt"].is_null() || !value["handler"].is_null(),
+            ));
+        }
+        let legacy = || {
+            Problem::new("invalid_legacy","$","Invalid legacy Hook definition",
+            "Check wakeEvent, name and dynamicPrompt or triggerScript. For the current format use on with handler or prompt.")
+        };
+        let def: Definition = serde_json::from_slice(bytes).map_err(|_| legacy())?;
+        def.validate().map_err(|_| legacy())?;
         return Ok(def);
     }
+    // Keep the original parser (including duplicate-key rejection) authoritative.
     let manifest: Manifest =
-        serde_json::from_slice(bytes).map_err(|e| format!("Invalid hook.json: {e}"))?;
+        serde_json::from_slice(bytes).map_err(|e| explain::manifest(&value, e))?;
     let mut selectors = manifest.on.items();
     if selectors.is_empty() {
-        return Err("on cannot be empty".into());
+        return Err(explain::selector("$.on"));
     }
     let mut internal = false;
-    for rule in &mut selectors {
+    for (i, rule) in selectors.iter_mut().enumerate() {
+        let path = || explain::at(&value, "on", i);
         let pattern = rule.pattern();
         if pattern.trim().is_empty() {
-            return Err("Empty on pattern".into());
+            return Err(explain::selector(path()));
         }
         if let Some(kind) = pattern.strip_prefix(BUILTIN) {
             if !wake::matches(kind, internal::EVENT) {
-                return Err(format!("Unknown Pi event {pattern}"));
+                return Err(Problem::new("invalid_on",path(),"Unknown Pi event","Use a pattern matching pi:conversation.turn.ended for internal events. External types cannot start with pi:."));
             }
             internal = true;
             if let Selector::Filter { fields, .. } = rule {
                 if fields.get("runId").is_some_and(|v| v == "current") {
-                    fields.insert("runId".into(), json!(resolve_run("current", current)?));
+                    let run = resolve_run("current", current).map_err(|_| {
+                        Problem::new(
+                            "invalid_on",
+                            format!("{}.runId", path()),
+                            "No current conversation is bound",
+                            "Use the intended source conversation ID for this filter.",
+                        )
+                    })?;
+                    fields.insert("runId".into(), json!(run));
                 }
-                internal::validate_filters(fields)?;
+                internal::validate_filters(fields).map_err(|_| Problem::new("invalid_on",path(),
+                    "Invalid internal event filter","Only runId and status are available. Use a nonempty runId and a status of completed, failed or stopped."))?;
             }
         }
     }
@@ -246,22 +349,45 @@ pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, S
     let plan = Plan {
         selectors,
         listeners: manifest.listen.map(Many::items).unwrap_or_default(),
+        restart_delay_ms: manifest
+            .restart_delay_ms
+            .unwrap_or(DEFAULT_RESTART_DELAY_MS),
         handler: manifest.handler,
         current: current.map(str::to_owned),
     };
-    if !plan.listeners.is_empty() && !plan.external() {
-        return Err("listen needs an external event in on".into());
+    if manifest.restart_delay_ms.is_some() && plan.listeners.is_empty() {
+        return Err(Problem::new(
+            "invalid_restart_delay",
+            "$.restartDelayMs",
+            "No listener to restart",
+            "Omit restartDelayMs unless listen defines at least one managed listener.",
+        ));
     }
-    for program in plan
-        .listeners
-        .iter()
-        .map(Listener::program)
-        .chain(plan.handler.iter())
-    {
-        program.validate()?;
+    if !(100..=86_400_000).contains(&plan.restart_delay_ms) {
+        return Err(explain::restart_delay());
+    }
+    if !plan.listeners.is_empty() && !plan.external() {
+        return Err(Problem::new(
+            "invalid_on",
+            "$.on",
+            "listen needs an external event in on",
+            "Match the type emitted by the listener. Only Pi-n can produce pi: events.",
+        ));
+    }
+    for (i, listener) in plan.listeners.iter().enumerate() {
+        listener
+            .program()
+            .validate()
+            .map_err(|_| explain::listener(&value, i))?;
+    }
+    if let Some(handler) = &plan.handler {
+        handler
+            .validate()
+            .map_err(|_| explain::program("$.handler", &value["handler"]))?;
     }
     if manifest.prompt.is_none() && plan.handler.is_none() {
-        return Err("Supply prompt or handler".into());
+        return Err(Problem::new("missing_action", "$","Supply prompt or handler",
+            "Set handler for local processing, prompt for a default message, or both. A handler with no default prompt can finish without waking a conversation."));
     }
     let (dynamic_prompt, inputs) = match manifest.prompt {
         None => (None, inputs::Inputs::new()),
@@ -293,14 +419,16 @@ pub(super) fn parse(bytes: &[u8], current: Option<&str>) -> Result<Definition, S
         compact: Some(plan),
     };
     if let Some(target) = manifest.target {
-        target.apply(&mut def, current)?;
+        target
+            .apply(&mut def, current)
+            .map_err(|reason| Problem::target(&reason))?;
     }
-    def.validate()?;
+    def.validate().map_err(Problem::definition)?;
     Ok(def)
 }
 
-// Omitted control fields inherit defaults; explicit null must not accidentally
-// fall through to a configured wake or destination on a buggy handler response.
+// Omitted fields inherit defaults. Explicit null must not silently select a
+// default restart delay, wake or destination.
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Option<T>, D::Error> {
@@ -310,6 +438,8 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
+    #[serde(default)]
+    finished: bool,
     #[serde(default, deserialize_with = "present")]
     wake: Option<bool>,
     #[serde(default, deserialize_with = "present")]
@@ -325,6 +455,9 @@ pub(super) enum Decision {
     Wake(prompt::Prompt),
 }
 
+pub(super) const INVALID_REPLY: &str =
+    "Invalid handler response. Use one JSON object with optional wake and finished (booleans), prompt (string), target or data.";
+
 /// Only a trusted local handler may make a routing decision. Its final message
 /// is literal, not a new template; never interpret event data as instructions to
 /// the receiver. No stdout means local work only unless a default prompt exists.
@@ -333,7 +466,7 @@ pub(super) fn handle(
     id: &str,
     event: &HookEvent,
     context: &trigger_script::Context<'_>,
-) -> Result<Decision, String> {
+) -> Result<(Decision, bool), String> {
     let plan = def.compact.as_ref().ok_or("No handler plan")?;
     let output = match plan.handler.as_ref().ok_or("Missing handler")? {
         Program::Script(path) => context.script_output(path)?,
@@ -350,9 +483,10 @@ pub(super) fn handle(
     } else {
         &output
     })
-    .map_err(|e| format!("Invalid handler response: {e}"))?;
+    // Serde can quote a rejected value or field name from the handler's private output.
+    .map_err(|_| INVALID_REPLY.to_owned())?;
     if reply.wake == Some(false) {
-        return Ok(Decision::Skip);
+        return Ok((Decision::Skip, reply.finished));
     }
     if let Some(target) = reply.target {
         // A dynamic target replaces the complete static target, including model
@@ -368,15 +502,18 @@ pub(super) fn handle(
         if message.trim().is_empty() {
             return Err("Empty handler prompt".into());
         }
-        return Ok(Decision::Wake(prompt::Prompt::literal(message)));
+        return Ok((
+            Decision::Wake(prompt::Prompt::literal(message)),
+            reply.finished,
+        ));
     }
     if let Some(task) = def.prepare_wake(id, context.directory, event, reply.data.as_ref())? {
-        return Ok(Decision::Wake(task));
+        return Ok((Decision::Wake(task), reply.finished));
     }
     if reply.wake == Some(true) {
         return Err("Handler requested wake without a prompt".into());
     }
-    Ok(Decision::Done)
+    Ok((Decision::Done, reply.finished))
 }
 
 #[cfg(test)]
@@ -432,6 +569,43 @@ mod tests {
         ] {
             assert!(parse(bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn ambient_listener_restart_delay_checks_inputs_and_preserves_snapshots() {
+        let parse = |body: &Value| super::parse(&serde_json::to_vec(body).unwrap(), None);
+        let mut body = json!({"on":"job","listen":["a.js",{"stdout":"b.js"}],"prompt":"go"});
+        let original = parse(&body).unwrap();
+        let snapshot = serde_json::to_string(&original).unwrap();
+        assert!(!snapshot.contains("restart_delay_ms"));
+        let restored: Definition = serde_json::from_str(&snapshot).unwrap();
+        assert_eq!(restored.restart_delay_ms(), 2_000);
+        body["restartDelayMs"] = json!(2_000);
+        assert_eq!(
+            serde_json::to_string(&parse(&body).unwrap()).unwrap(),
+            snapshot
+        );
+        for ms in [100, 301, 86_400_000] {
+            body["restartDelayMs"] = json!(ms);
+            let parsed = parse(&body).unwrap();
+            let restored: Definition = serde_json::from_value(json!(parsed)).unwrap();
+            assert_eq!(restored.restart_delay_ms(), ms);
+        }
+        let invalid = |body: &Value| {
+            let report = parse(body).err().unwrap().report("invalid");
+            assert_eq!(report["code"], "invalid_restart_delay");
+            assert_eq!(report["path"], "$.restartDelayMs");
+            assert!(!report.to_string().contains("DO_NOT_ECHO"));
+        };
+        for ms in json!([0, 99, -1, 100.5, 86400001, "DO_NOT_ECHO", null, true])
+            .as_array()
+            .unwrap()
+        {
+            body["restartDelayMs"] = ms.clone();
+            invalid(&body);
+        }
+        invalid(&json!({"on":"job","restartDelayMs":2000,"prompt":"go"}));
+        invalid(&json!({"on":"job","listen":[],"restartDelayMs":300,"prompt":"go"}));
     }
 
     #[test]
@@ -520,12 +694,22 @@ mod tests {
         };
         let decide = |reply: &str, template: Option<&str>| {
             let manifest = json!({"on":"ci", "target":{"mode":"compile","planner":{"model":"p/m"}}, "handler":{"program":"node","args":["-e",format!("process.stdout.write({})",json!(reply))]},"prompt":template});
-            let mut def = parse(manifest.to_string().as_bytes(), Some(&run))?;
-            let decision = handle(&mut def, "h", &event, &context)?;
-            Ok::<_, String>((def, decision))
+            let mut def =
+                parse(manifest.to_string().as_bytes(), Some(&run)).map_err(|e| e.summary())?;
+            let (decision, finished) = handle(&mut def, "h", &event, &context)?;
+            Ok::<_, String>((def, decision, finished))
         };
         assert!(matches!(decide("", None).unwrap().1, Decision::Done));
-        let (_, Decision::Wake(default)) = decide("", Some("default {{event.id}}")).unwrap() else {
+        assert!(matches!(
+            decide(r#"{"finished":true}"#, None).unwrap(),
+            (_, Decision::Done, true)
+        ));
+        assert!(matches!(
+            decide(r#"{"finished":true,"wake":false}"#, Some("unused")).unwrap(),
+            (_, Decision::Skip, true)
+        ));
+        let (_, Decision::Wake(default), false) = decide("", Some("default {{event.id}}")).unwrap()
+        else {
             panic!()
         };
         assert_eq!(
@@ -539,7 +723,7 @@ mod tests {
                 .1,
             Decision::Skip
         ));
-        let (_, Decision::Wake(t)) = decide(
+        let (_, Decision::Wake(t), false) = decide(
             r#"{"data":{"result":"{{event.id}}"}}"#,
             Some("{{data.result}} {{payload.result}}"),
         )
@@ -550,8 +734,8 @@ mod tests {
             t.finish(None, |_| unreachable!()).unwrap(),
             "{{event.id}} ok"
         );
-        let (def, Decision::Wake(t)) = decide(
-            r#"{"target":"current","prompt":"literal {{payload.result}}"}"#,
+        let (def, Decision::Wake(t), true) = decide(
+            r#"{"target":"current","prompt":"literal {{payload.result}}","finished":true}"#,
             Some("default"),
         )
         .unwrap() else {
@@ -569,6 +753,8 @@ mod tests {
             r#"{"prompt":" "}"#,
             r#"{"wake":"false"}"#,
             r#"{"wake":null}"#,
+            r#"{"finished":"true"}"#,
+            r#"{"finished":null}"#,
             r#"{"target":null}"#,
             r#"{"promt":"typo"}"#,
         ] {

@@ -112,7 +112,7 @@
 <details>
 <summary><strong>自定义输入框</strong></summary>
 
-在 **Settings → 外观** 中开启**隐藏 Compile 模式**，新对话就只用 Direct，也不再预热 Compile。在**输入框按钮**中，可以分别选择是否显示附件、终端和 Ambient Hook。即使隐藏 Ambient Hook 按钮，仍可用 `/ambienthook` 创建 Hook。
+在 **Settings → UI** 中开启**隐藏 Compile 模式**，新对话就只用 Direct，也不再预热 Compile。在**输入框按钮**中，可以分别选择是否显示附件、终端和 Ambient Hook。即使隐藏 Ambient Hook 按钮，仍可用 `/ambienthook` 创建 Hook。
 
 <p align="center">
   <img src="assets/readme-composer-zh.png" width="650" alt="UI 设置中已隐藏 Compile 模式，执行拓扑概览不可用，输入框保留附件、终端和 Ambient Hook 按钮。">
@@ -122,7 +122,7 @@
 <details>
 <summary><strong>自定义重点色与首页背景</strong></summary>
 
-在 **Settings → 外观** 中可选择**蓝色**、**黑色**或**自定义** Hex 重点色（支持主色与自动派生/自定义卡片次色），并可在**三色格子**、**动态线条**或**自定义**（上传图片或粘贴静态 HTML、CSS、SVG、GLSL 代码）之间切换首页背景。浏览器版还支持 JavaScript Canvas 背景。
+在 **Settings → UI** 中可选择**蓝色**、**黑色**或**自定义** Hex 重点色（支持主色与自动派生/自定义卡片次色），并可在**三色格子**、**动态线条**或**自定义**（上传图片或粘贴静态 HTML、CSS、SVG、GLSL 代码）之间切换首页背景。浏览器版还支持 JavaScript Canvas 背景。
 
 <p align="center">
   <img src="assets/readme-appearance-zh.png" width="650" alt="外观设置展示蓝色、黑色与自定义 Hex 重点色（主色与次色选择器），以及三色格子、动态线条和自定义图片或代码首页背景选项。">
@@ -206,7 +206,7 @@
 | **最佳场景** | 日常编码、Bug 修复、强耦合线性改动 | 多条独立工作流并行（数据库 + API + 前端 + Worker + E2E） |
 | **Coding Agent** | 单个增强版 Pi Agent（+ 默认插件） | 多节点执行图（DAG + 可选有界反馈） |
 | **规划与审批** | 立即执行 | 编译执行图；默认开启自动批准与任务后 Planner 复盘 |
-| **工作区策略** | 直接操作源项目 | 自适应：≤3 派发节点共享源目录；>3 节点启用独立隔离工作区 |
+| **工作区策略** | 直接操作源项目 | 新批次默认在 ≤3 个节点时共享源目录，超过 3 个时使用独立工作区。开启「严格独立工作区」后，单个节点也会隔离。 |
 | **调度引擎** | 顺序执行 | Rust 依赖感知、有界并发调度（2–40 并发） |
 
 > **提示：** 在 **Settings → Compile模式设置** 中开启 **启用 Feedback** 可解锁有界返工边。
@@ -236,13 +236,13 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
   <img src="assets/readme-ambient-hook-zh.png" width="650" alt="新建 Ambient Hook 时选择「按描述决定」：用 oasdiff 在本地比对 OpenAPI 规范，兼容改动只记日志，不调用模型。遇到破坏性变更才新开 Compile，并行检查前端和 SDK，修复受影响的调用并运行契约测试。">
 </p>
 
-如果选择「续接当前 Direct」或「续接当前 Compile」，点击「创建 Hook」会另开一个 Direct 编写 Hook，原对话只在需要时接收任务。以后想改规则，在侧栏 **Ambient** 分组找到编写对话，直接告诉 Pi 要改什么。
+弹窗始终另开一个 Direct 编写 Hook。在已有对话中打开时，触发后默认续接原 Direct 或 Compile；在首页打开时，默认「按描述决定」。编写者可以按需查阅来源对话的上下文。以后想改规则，在侧栏 **Ambient** 分组找到编写对话，直接告诉 Pi 要改什么。
 
 例如，在已登录 GitHub CLI（`gh`）的 GitHub 项目中输入：
 
 > `/ambient hook` 每 5 分钟用 gh 检查一次这个仓库。每当有人邀请我审查新的 PR，就新开一个对话，列出最值得我看的改动和还缺的测试。不要在 GitHub 上发表评论。
 
-在「触发后」中可搜索并选择同一项目的已有对话。编写对话底部的卡片会显示启用状态和最近活动，可以直接修改规则、暂停或恢复，也可以展开文件列表复制路径。「已发送至对话」不代表任务已完成，点击即可查看目标对话。[查看 Ambient Hook 使用指南 →](docs/user-guide.md#ambient-hooks)
+在「触发后」中可搜索并选择同一项目的已有对话。编写 Agent 也可以按需查阅本机历史记录，内置的 `history.md` 只标明数据位置和只读要求。编写对话底部的卡片会显示启用状态和最近活动，可以直接修改规则、暂停或恢复，也可以展开文件列表复制路径。「已发送至对话」不代表任务已完成，点击即可查看目标对话。[查看 Ambient Hook 使用指南 →](docs/user-guide.md#ambient-hooks)
 
 ---
 

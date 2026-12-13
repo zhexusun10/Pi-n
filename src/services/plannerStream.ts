@@ -7,13 +7,14 @@ import {
   appendOrMergeNoticeItem,
   collectAssistantMessageNotices,
   collectCacheWarmNotice,
+  parseTimestampMs,
   resetNoticeCacheTracking,
   type NoticeTrackerState,
 } from "./transcriptNotices";
 import { settleInterruptedItems } from "./transcriptSettle";
 import { upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
-import { appendItemDelta } from "./transcriptUpdates";
+import { appendItemDelta, markAssistantReply } from "./transcriptUpdates";
 import { extensionErrorText } from "./extensionErrors";
 
 export interface PlannerStreamState {
@@ -163,6 +164,7 @@ export function applyPlannerUserMessageStart(
   prev: PlannerStreamState,
   content: unknown,
   steerId: string | undefined,
+  timestamp?: unknown,
 ): PlannerStreamState {
   if (steerId && prev.items.some(item => item.id === `msg-${steerId}`)) return prev;
   prev = settlePlannerTurn(prev);
@@ -178,7 +180,7 @@ export function applyPlannerUserMessageStart(
         role: "user",
         content: stripPlannerContext(plannerContentText(content)).trim(),
         images: images.length ? images : undefined,
-        timestamp: Date.now(),
+        timestamp: parseTimestampMs(timestamp),
         animateAppear: true,
       },
     ],
@@ -245,6 +247,7 @@ export function applyPlannerTextDelta(
 export function applyPlannerAssistantMessageEnd(
   prev: PlannerStreamState,
   message: any,
+  receivedAt?: number | string,
 ): PlannerStreamState {
   const failureStopReason = message?.stopReason;
   const failureMessage = message?.errorMessage;
@@ -262,6 +265,11 @@ export function applyPlannerAssistantMessageEnd(
       }, prev.plannerMessageStart);
     }
   });
+  const replyText = content.filter((part: any) => part?.type === "text").map((part: any) => part.text ?? "").join("");
+  if (replyText) {
+    if (items === prev.items) items = items.slice();
+    markAssistantReply(items, prev.plannerMessageStart, message, replyText, { receivedAt });
+  }
   if (failureStopReason === "error" || failureStopReason === "aborted") {
     items = settleInterruptedItems(items);
     if (failureMessage) items = appendErrorItem(items, failureMessage);

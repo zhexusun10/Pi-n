@@ -229,7 +229,9 @@ fn enqueue(
         };
         let path = serde_json::to_string(&origin).map_err(|e| e.to_string())?;
         queued |= tx.execute(
-                "INSERT OR IGNORE INTO internal_pending(hook,event,definition,body,path) VALUES(?1,?2,?3,?4,?5)",
+                "INSERT OR IGNORE INTO internal_pending(hook,event,definition,body,path)
+                 SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS
+                    (SELECT 1 FROM hook_state WHERE id=?1 AND status='finished')",
                 params![id, event.id, encoded, json!(event).to_string(), path],
             ).map_err(|e| e.to_string())? != 0;
     }
@@ -299,8 +301,9 @@ pub(super) fn drain(
                 database(root)?,
                 service,
                 id.clone(),
-                active.repository,
-                active.definition,
+                active,
+                Some(&encoded),
+                false,
                 &directory,
                 serde_json::from_str(&body).map_err(|e| e.to_string())?,
                 Origin::from_queue(&path)?,

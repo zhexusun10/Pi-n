@@ -9,7 +9,7 @@ import type { RunSnapshotStore } from "../services/runSnapshotStore";
 import { workspaceKey } from "../services/workspaceConversations";
 
 type Props = Omit<ComponentProps<typeof Sidebar>,
-  "projects" | "runs" | "archivedRunIds" | "hookRuns" | "pinnedRuns" | "runLabels" |
+  "projects" | "runs" | "archivedRunIds" | "hookRuns" | "pinnedRuns" | "runSections" | "workspaceSections" | "collapsedGroups" | "runLabels" |
   "runUpdatedAt" | "runCardKeys" | "initialRunIds" | "runIndicators"> & {
   workspace: WorkspaceStore;
   index: ConversationIndex;
@@ -21,15 +21,18 @@ export const SidebarContainer = memo(function SidebarContainer({
   workspace, index, snapshots, ambientHooksReady, ...props
 }: Props) {
   const projects = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
-  const { workspaceRuns, archivedRuns, pinnedRuns, runLabels, runUpdatedAt, runCardKeys } =
+  const { workspaceRuns, archivedRuns, pinnedRuns, runSections, workspaceSections, collapsedRunGroups, runLabels, runUpdatedAt, runCardKeys } =
     useSyncExternalStore(index.subscribe, index.getSnapshot);
   const { runIndicators } = useRunIndicators(snapshots);
   const hookRuns = useAmbientHookRuns(props.activeRepo, index, ambientHooksReady);
   const archivedRunIds = useMemo(() => new Set(archivedRuns), [archivedRuns]);
   const [initialIds] = useState(() => initialRunIds(props.activeRepo, archivedRunIds));
-  const runs = useMemo(() => workspaceRuns[workspaceKey(props.activeRepo)] ?? [], [workspaceRuns, props.activeRepo]);
+  const owner = workspaceKey(props.activeRepo);
+  const runs = useMemo(() => workspaceRuns[owner] ?? [], [workspaceRuns, owner]);
 
   return <Sidebar {...props} projects={projects} runs={runs} archivedRunIds={archivedRunIds}
-    hookRuns={hookRuns} pinnedRuns={pinnedRuns} runLabels={runLabels} runUpdatedAt={runUpdatedAt}
+    hookRuns={hookRuns} pinnedRuns={pinnedRuns} runSections={runSections}
+    workspaceSections={workspaceSections[owner]} collapsedGroups={collapsedRunGroups[owner]}
+    runLabels={runLabels} runUpdatedAt={runUpdatedAt}
     runCardKeys={runCardKeys} initialRunIds={initialIds} runIndicators={runIndicators} />;
 });

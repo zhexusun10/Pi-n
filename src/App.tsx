@@ -13,6 +13,7 @@ import { landingDraftKey } from "./services/landingDraft";
 import { applyAccentColor, useAccentColor, useCustomAccentHex, useCustomAccentSecondaryHex, useCustomLandingBackground, useLandingBackground } from "./services/displayPreferences";
 import { DesktopTitlebar, useDesktopTitlebar } from "./components/layout/DesktopTitlebar";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { ConversationBranches } from "./components/ReplyActions";
 import { LandingView } from "./components/views/LandingView";
 import { FloatingPathsBackground } from "./components/ui/floating-paths";
 import { TerminalDockBoundary } from "./components/terminal/TerminalDockBoundary";
@@ -108,6 +109,9 @@ export default function App() {
   const workbench = useWorkbenchLoading(isLandingView, navigationPending);
   const { Workbench, workbenchLoadFailed, waitingForConversation, showLandingView, showWorkbenchLoadStatus } = workbench;
   const conversation = useConversationActions({ state, operations, session, planner, settings, workspace, workbench });
+  const inherited = useMemo(() => state.events.find(event => event.type === "conversation_branched"), [state.events]);
+  const branches = useMemo(() => ({ runId: state.runId, inherited, branch: conversation.branchRun }),
+    [state.runId, inherited, conversation.branchRun]);
   const graph = useGraphActions(state, planner, operations);
   const { startPlanGoal, handlePlanGoal, continuePlanner } = usePlannerLifecycle({
     state, operations, planner, session, isBootstrapReady, envOverrides,
@@ -198,10 +202,14 @@ export default function App() {
             loadingRunId={loadingRunId}
             onLoadRun={conversation.handleLoadRun}
             onCopyRunPrompt={conversation.copyRunPrompt}
+            onBranchRun={conversation.branchRun}
             onCancelPendingPromptCopy={conversation.cancelPromptCopy}
             onPinRun={conversation.pinRun}
             onUnpinRun={conversation.unpinRun}
             onReorderRuns={conversation.reorderRuns}
+            onMoveToSection={conversation.moveToSection}
+            onDeleteSection={conversation.deleteSection}
+            onSetGroupCollapsed={conversation.setGroupCollapsed}
             onArchiveRun={conversation.archiveRun}
             onUnarchiveRun={conversation.unarchiveRun}
             onDeleteRun={conversation.deleteRun}
@@ -377,6 +385,7 @@ export default function App() {
                   inert={navigationPending ? true : undefined}
                   aria-busy={navigationPending || undefined}
                 >
+                  <ConversationBranches.Provider value={branches}>
                   <Workbench
                     key={session.workbenchKey}
                     state={state}
@@ -422,6 +431,7 @@ export default function App() {
                     publishing={planner.publishing}
                     publicationFailed={planner.publicationFailed}
                   />
+                  </ConversationBranches.Provider>
                 </div>
               )}
             </div>

@@ -220,6 +220,11 @@ const APP_ERRORS_ZH: Record<string, string> = {
   "Pause or wait for affected running nodes before adding this node": "请先暂停或等待受影响的运行中节点结束，再添加此节点。",
   "Wait for the Planner to finish before adding a node": "请等待 Planner 完成后再添加节点。",
   "Run changed while adding the node": "当前运行已切换，请重新打开对话后再添加节点。",
+  "There is no completed reply to branch from yet": "还没有可供创建分支的完整回复。",
+  "This reply is no longer on the active conversation branch": "这条回复已不在当前对话中，请刷新后重试。",
+  "Ambiguous Pi reply checkpoint": "无法唯一确定这条回复的位置，请刷新后重试。",
+  "Pi session is busy; try again after setup finishes": "会话正在初始化，请稍后再创建分支。",
+  "Incomplete Pi session; try again after the turn finishes": "会话记录正在写入，请在本轮结束后重试。",
 };
 
 /** Localize application errors, never conversation content or tool/model output. */

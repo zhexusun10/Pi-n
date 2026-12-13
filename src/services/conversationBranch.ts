@@ -3,6 +3,13 @@ import { nodeInstructionText } from "../lib/pendingSteers";
 import { withoutPlannerSteerIdentity } from "./plannerSteers";
 import { indexExecutionEvents } from "./executionIndex";
 
+export function openingEditTime(events: readonly GraphEvent[], type: "conversation_edited" | "planner_conversation_edited") {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (event.type === type && event.first_turn) return event.timestamp;
+  }
+}
+
 export function stripNodePrefix(text: string): string {
   return text.replace(/^\[@[^\]]+\]\s*/, "").trim();
 }

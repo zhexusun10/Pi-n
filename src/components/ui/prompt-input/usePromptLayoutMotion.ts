@@ -1,4 +1,5 @@
-import { useCallback, useLayoutEffect, type MutableRefObject } from "react";
+import { useCallback, useLayoutEffect, useState, type MutableRefObject } from "react";
+import type { PlanMode } from "../../../types";
 import { COMPOSER_HEIGHT_SYNC_EVENT } from "../../../services/transcriptScroll";
 import {
   activeComposers,
@@ -18,8 +19,7 @@ interface UsePromptLayoutMotionParams {
   reduceMotion: boolean | null;
   expandDelay: number;
   layoutId?: string;
-  hasModeSelector: boolean;
-  hasModeSelectorRef: MutableRefObject<boolean>;
+  selectorMode: PlanMode | undefined;
   reduceMotionRef: MutableRefObject<boolean | null>;
   containerRef: MutableRefObject<HTMLDivElement | null>;
   flowRef: MutableRefObject<HTMLDivElement | null>;
@@ -30,7 +30,6 @@ interface UsePromptLayoutMotionParams {
   resizeFromRef: MutableRefObject<number | null>;
   resizeAnimationRef: MutableRefObject<Animation | null>;
   handoffAnimationRef: MutableRefObject<Animation | null>;
-  modeSelectorAnimationRef: MutableRefObject<Animation | null>;
   sendButtonAnimationRef: MutableRefObject<Animation | null>;
   hasMeasuredHeightRef: MutableRefObject<boolean>;
   resizeTextareaRef: MutableRefObject<() => void>;
@@ -47,8 +46,7 @@ export function usePromptLayoutMotion({
   reduceMotion,
   expandDelay,
   layoutId,
-  hasModeSelector,
-  hasModeSelectorRef,
+  selectorMode,
   reduceMotionRef,
   containerRef,
   flowRef,
@@ -59,7 +57,6 @@ export function usePromptLayoutMotion({
   resizeFromRef,
   resizeAnimationRef,
   handoffAnimationRef,
-  modeSelectorAnimationRef,
   sendButtonAnimationRef,
   hasMeasuredHeightRef,
   resizeTextareaRef,
@@ -160,14 +157,15 @@ export function usePromptLayoutMotion({
     resizeTextarea();
   }, [currentText, resizeTextarea]);
 
-  // Keep the active composer registry aligned if the mode selector toggles
-  // without changing `layoutId`.
+  const [modeExit, setModeExit] = useState<{ mode: PlanMode; opacity: number }>();
+
+  // Keep the handoff snapshot aligned with mode changes on Home.
   useLayoutEffect(() => {
     const box = containerRef.current;
     if (!layoutId || !box) return;
     const current = activeComposers.get(layoutId);
-    if (current?.element === box) current.hasModeSelector = hasModeSelector;
-  }, [layoutId, hasModeSelector]);
+    if (current?.element === box) current.selectorMode = selectorMode;
+  }, [layoutId, selectorMode]);
 
   // Smoothly morph width, height, surface tint, and landing mode selector
   // across shared-composer navigation handoffs instead of snapping them on
@@ -187,7 +185,7 @@ export function usePromptLayoutMotion({
     let prev: ComposerHandoffSnapshot | null = null;
     const existing = activeComposers.get(layoutId);
     if (existing && existing.element !== box && existing.element.isConnected) {
-      prev = measureComposerSnapshot(existing.element, existing.hasModeSelector);
+      prev = measureComposerSnapshot(existing.element, existing.selectorMode);
     } else {
       const departed = departingComposerSnapshots.get(layoutId);
       if (departed && performance.now() - departed.capturedAt <= HANDOFF_SNAPSHOT_TTL_MS) {
@@ -195,8 +193,9 @@ export function usePromptLayoutMotion({
       }
     }
     departingComposerSnapshots.delete(layoutId);
-    activeComposers.set(layoutId, { element: box, hasModeSelector: hasModeSelectorRef.current });
+    activeComposers.set(layoutId, { element: box, selectorMode });
 
+    const modeAnimations: Animation[] = [];
     if (prev && !reduceMotionRef.current && typeof box.animate === "function") {
       const targetRect = box.getBoundingClientRect();
       const targetBg = getComputedStyle(box).backgroundColor;
@@ -242,6 +241,54 @@ export function usePromptLayoutMotion({
         animateBox = true;
       }
 
+      const sendButton = sendButtonRef.current;
+      if (Boolean(prev.selectorMode) !== Boolean(selectorMode)) {
+        // Measure against Send before the box moves. The group's right edge
+        // stays stable even if Fast arrives or the model name changes mid-glide.
+        const controls = box.querySelector(".prompt-box-model-controls");
+        const entering = Boolean(selectorMode);
+        let shift = 0;
+        if (controls && sendButton && prev.modelGap !== null) {
+          const gap = sendButton.getBoundingClientRect().left - controls.getBoundingClientRect().right;
+          shift = gap - prev.modelGap;
+          if (Math.abs(shift) >= 1) {
+            // Fast can mount mid-glide. Let it share the group's transform
+            // without running a separate opacity transition on the moving icon.
+            controls.setAttribute("data-gliding", "");
+            const glide = controls.animate([
+              { transform: `translate3d(${shift}px, 0, 0)` },
+              { transform: "translate3d(0, 0, 0)" },
+            ], {
+              duration: entering ? 280 : 200,
+              easing: entering ? "cubic-bezier(0.25, 0.85, 0.28, 1)" : "cubic-bezier(0.25, 0.03, 0.6, 0.48)",
+              fill: "backwards",
+            });
+            glide.onfinish = glide.oncancel = () => controls.removeAttribute("data-gliding");
+            modeAnimations.push(glide);
+          }
+        }
+
+        const selector = modeSelectorRef.current;
+        if (prev.selectorMode && prev.selectorOpacity > 0) {
+          // Home unmounts with its AnimatePresence. Keep the outgoing choice
+          // visible in a zero-width slot without displacing the model again.
+          setModeExit({ mode: prev.selectorMode, opacity: prev.selectorOpacity });
+        } else if (selector && entering) {
+          // Let the picker clear the labels first. Grow from the Send edge
+          // without clipping either label or intercepting clicks while hidden.
+          const opacity = prev.selectorOpacity;
+          modeAnimations.push(selector.animate([
+            { opacity, visibility: opacity ? "visible" : "hidden", transform: `scale(${0.92 + opacity * 0.08})` },
+            { opacity: 1, visibility: "visible", transform: "scale(1)" },
+          ], {
+            duration: 180,
+            delay: shift > 1 && !opacity ? 120 : 0,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+            fill: "backwards",
+          }));
+        }
+      }
+
       if (animateBox) {
         // Lock the flow placeholder to the settled target height so animated
         // box heights do not shift centered landing layouts during handoff.
@@ -276,36 +323,6 @@ export function usePromptLayoutMotion({
         animation.oncancel = () => cleanup(false);
       }
 
-      const modeSelector = modeSelectorRef.current;
-      if (
-        !prev.hasModeSelector &&
-        hasModeSelectorRef.current &&
-        modeSelector &&
-        typeof modeSelector.animate === "function"
-      ) {
-        const modeAnim = modeSelector.animate(
-          [
-            { opacity: 0, transform: "translateX(8px) scale(0.96)" },
-            { opacity: 1, transform: "translateX(0px) scale(1)" },
-          ],
-          {
-            duration: 240,
-            delay: animateBox ? 40 : 0,
-            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-            fill: "backwards",
-          }
-        );
-        modeSelectorAnimationRef.current = modeAnim;
-        const cleanupMode = () => {
-          if (modeSelectorAnimationRef.current === modeAnim) {
-            modeSelectorAnimationRef.current = null;
-          }
-        };
-        modeAnim.onfinish = cleanupMode;
-        modeAnim.oncancel = cleanupMode;
-      }
-
-      const sendButton = sendButtonRef.current;
       const targetSendButton = measureSendButtonSnapshot(sendButton);
       if (
         prev.sendButton &&
@@ -354,15 +371,14 @@ export function usePromptLayoutMotion({
     return () => {
       const current = activeComposers.get(layoutId);
       if (current?.element === box) {
-        const snapshot = measureComposerSnapshot(box, current.hasModeSelector);
+        const snapshot = measureComposerSnapshot(box, current.selectorMode);
         if (snapshot) departingComposerSnapshots.set(layoutId, snapshot);
         activeComposers.delete(layoutId);
       }
       handoffAnimationRef.current?.cancel();
       handoffAnimationRef.current = null;
       if (!resizeAnimationRef.current) box.removeAttribute("data-resizing");
-      modeSelectorAnimationRef.current?.cancel();
-      modeSelectorAnimationRef.current = null;
+      for (const animation of modeAnimations) animation.cancel();
       sendButtonAnimationRef.current?.cancel();
       sendButtonAnimationRef.current = null;
     };
@@ -417,5 +433,5 @@ export function usePromptLayoutMotion({
     };
   }, []);
 
-  return { resizeTextarea };
+  return { modeExit, finishModeExit: () => setModeExit(undefined) };
 }

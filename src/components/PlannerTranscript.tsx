@@ -11,6 +11,7 @@ import { ActivitySummaryRow, NoticeTransitionRow, type CardsTransitionPhase } fr
 import { markCardsPresented } from "../services/cardAnimations";
 import { EditableUserBubble, StreamingAssistantBubble } from "./views/ChatBubbles";
 import { AnimatedUserTurn } from "./AnimatedUserTurn";
+import { ReplyActions } from "./ReplyActions";
 
 type Props = {
   items: TranscriptItem[]; isPlanning: boolean; locked: boolean;
@@ -39,7 +40,8 @@ const PlannerRow = memo(function PlannerRow({ item, streaming, locked, editing, 
   const expand = useCallback((value: boolean, card?: HTMLElement) => onExpandedChange(item.id, value, card), [item.id, onExpandedChange]);
   if (item.role === "user") return <AnimatedUserTurn id={item.id} animateAppear={item.animateAppear}
     className="chat-message-row user planner-user-turn">
-    <EditableUserBubble text={stripPlannerContext(item.content || "")} images={item.images} files={item.files} editing={editing} draft={draft} onDraftChange={onDraftChange}
+    <EditableUserBubble text={stripPlannerContext(item.content || "")} timestamp={item.timestamp} images={item.images} files={item.files}
+      editing={editing} draft={draft} onDraftChange={onDraftChange}
       onEdit={onEditMessage ? () => onEditMessage({ id: item.id, parentId: null, role: "user", text: stripPlannerContext(item.content || "") }) : undefined}
       onCancel={() => onCancelEdit?.()}
       onSend={(value, nextImages) => onEditSubmit ? onEditSubmit({ id: item.id, parentId: null, role: "user", text: stripPlannerContext(item.content || ""), images: item.images, files: item.files }, value, undefined, nextImages) : onSendMessage(value)}
@@ -73,7 +75,10 @@ const PlannerRow = memo(function PlannerRow({ item, streaming, locked, editing, 
       </div>;
     }
     return <div className="chat-message-row assistant">
-      <div className="chat-bubble-assistant chat-message-assistant"><StreamingAssistantBubble content={item.content || ""} isStreaming={streaming} /></div>
+      <div className="chat-bubble-assistant chat-message-assistant">
+        <StreamingAssistantBubble content={item.content || ""} isStreaming={streaming} />
+        {item.reply && <ReplyActions reply={item.reply} />}
+      </div>
     </div>;
   }
   return null;

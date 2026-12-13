@@ -128,6 +128,7 @@ print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[
         model: "mock/model".into(),
         thinking_level: "medium".into(),
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         post_task_review: false,
         planner_write_tools: true,
         max_parallel: 1,
@@ -245,6 +246,7 @@ fn serial_node_prewarm_reuses_session_and_rejects_modified_history() {
         environment: None,
         repository: repository.to_string_lossy().into(),
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         model: "openai-codex/gpt-6-sol".into(),
         post_task_review: false,
         planner_write_tools: true,
@@ -426,6 +428,7 @@ sys.stdin.read()
         post_task_review: false,
         planner_write_tools: true,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
     };
     let mut output = String::new();
     let result = run_pi(
@@ -581,6 +584,7 @@ fn finish_turn_parks_a_settled_serial_shell() {
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         repository: temp.path().to_string_lossy().into(),
         model: "mock/model".into(),
         thinking_level: "medium".into(),
@@ -773,6 +777,7 @@ fn parked_serial_switches_model_and_thinking_in_place_via_rpc() {
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         repository: temp.path().to_string_lossy().into(),
         model: "openai/gpt-5".into(),
         thinking_level: "medium".into(),
@@ -1106,6 +1111,7 @@ fn assert_settled_service_handoff(role: PiRole) {
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         repository: temp.path().to_string_lossy().into(),
         model: "mock/model".into(),
         thinking_level: "medium".into(),
@@ -1387,6 +1393,7 @@ sys.exit(2) # No message_end/agent_settled: the partial text must still survive.
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         environment: None,
         engine: "pi".into(),
         pi_command: test_python(),
@@ -1456,6 +1463,7 @@ time.sleep(10)
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         environment: None,
         engine: "pi".into(),
         pi_command: test_python(),
@@ -1515,6 +1523,7 @@ sys.stdin.read() # RPC shutdown is requested by closing stdin.
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         environment: None,
         engine: "pi".into(),
         pi_command: test_python(),
@@ -1567,6 +1576,7 @@ sys.exit(3)  # Windows fail-fast teardown cannot be represented portably; any no
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         environment: None,
         engine: "pi".into(),
         pi_command: test_python(),
@@ -1643,6 +1653,7 @@ sys.stdin.read()
         post_task_review: false,
         planner_write_tools: true,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
     };
     let session = temp.path().join("planning-1").join("planner-session");
     let (ready_tx, ready_rx) = mpsc::channel();
@@ -1722,6 +1733,7 @@ sys.stdin.read()
         post_task_review: false,
         planner_write_tools: true,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
     };
     // Both the first-attempt layout and manual Graph revisions must keep
     // independent RPC channels. Manual revisions share the parent directory
@@ -1807,6 +1819,7 @@ sys.stdin.read()
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         post_task_review: false,
         planner_write_tools: true,
         environment: None,
@@ -1901,6 +1914,7 @@ sys.stdin.read()
     let config = Config {
         feedback_enabled: false,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         post_task_review: false,
         planner_write_tools: true,
         environment: None,
@@ -1989,6 +2003,7 @@ sys.stdin.read()
         post_task_review: false,
         planner_write_tools: true,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
     };
     let result = run_pi_with_timeout(
         PiRequest {
@@ -2027,6 +2042,7 @@ fn timeout_settles_silent_and_streaming_children() {
             pi_command: "/bin/sh".into(),
             pi_args: vec!["-c".into(), script.into()],
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
             repository: temp.path().to_string_lossy().into(),
             model: "mock/model".into(),
             role_models: Default::default(),
@@ -2087,7 +2103,7 @@ fn node_agent_has_no_deadline_even_if_timeout_env_is_set() {
             model: "mock/model".into(),
             thinking_level: "medium".into(),
             max_parallel: 1,
-            max_feedback: 0, isolate_parallel_nodes: true, auto_approve: false, post_task_review: false, planner_write_tools: true,
+            max_feedback: 0, isolate_parallel_nodes: true, strict_workspace_isolation: false, auto_approve: false, post_task_review: false, planner_write_tools: true,
             role_models: Default::default(),
         };
     let result = run_pi(
@@ -2123,6 +2139,7 @@ fn other_roles_ignore_legacy_timeout_environment() {
             feedback_enabled: false,
             post_task_review: false, planner_write_tools: true,
             isolate_parallel_nodes: true,
+            strict_workspace_isolation: false,
             environment: None,
             engine: "pi".into(),
             pi_command: "/bin/sh".into(),
@@ -2175,6 +2192,7 @@ fn planner_budget_is_explicit_and_overridable() {
         environment: None,
         repository: "/tmp/fake".into(),
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         model: "mock/model".into(),
         thinking_level: "medium".into(),
         max_parallel: 1,
@@ -2394,6 +2412,7 @@ print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[
         post_task_review: false,
         planner_write_tools: true,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
     };
     let initial = run_pi(
         PiRequest {

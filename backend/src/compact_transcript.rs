@@ -468,6 +468,7 @@ fn compact_assistant_message(
         "provider",
         "model",
         "timestamp",
+        "durationMs",
     ] {
         if let Some(val) = msg.get(key) {
             out.insert(key.into(), val.clone());
@@ -1152,6 +1153,11 @@ fn compact_json_line(
                     out.insert("type".into(), Value::String(kind.to_string()));
                     if let Some(id) = obj.get("id") {
                         out.insert("id".into(), id.clone());
+                    }
+                    // Keep the completion receipt separate from the Pi message's
+                    // start timestamp, which also identifies the branch checkpoint.
+                    if let Some(time) = obj.get("piNReceivedAt").or_else(|| obj.get("timestamp")) {
+                        out.insert("timestamp".into(), time.clone());
                     }
                     if summary.has_raw_range {
                         out.insert(
@@ -2189,6 +2195,7 @@ mod tests {
 
         assert_eq!(start, 0);
         assert!(compacted.contains("Before giant line"));
+        assert!(compacted.contains(r#""timestamp":1000"#));
         assert!(compacted.contains("Clean final summary"));
         assert!(!compacted.contains("QAUAFAB"));
         assert!(!compacted.contains("piNReceivedAt"));
@@ -2237,6 +2244,7 @@ mod tests {
                 "provider": "openai",
                 "model": "gpt-6.2-sol",
                 "timestamp": 1700000000000_u64,
+                "durationMs": 61000,
                 "content": [{ "type": "text", "text": "Done." }],
                 "usage": {
                     "input": 64000,
@@ -2279,6 +2287,7 @@ mod tests {
         let compacted = compact_transcript_chunk(&chunk, 0, false);
         assert!(compacted.contains(r#""provider":"openai""#));
         assert!(compacted.contains(r#""model":"gpt-6.2-sol""#));
+        assert!(compacted.contains(r#""durationMs":61000"#));
         assert!(compacted.contains(r#""input":64000"#));
         assert!(compacted.contains(r#""openai_input_transformations""#));
         assert!(compacted.contains(r#""prefix_mismatch""#));

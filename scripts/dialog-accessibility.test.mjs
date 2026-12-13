@@ -41,7 +41,7 @@ async function fixture(t, options = {}) {
   const page = await context.newPage();
   page.on("pageerror", error => errors.push(String(error)));
   page.setDefaultTimeout(10_000);
-  await page.goto(`${origin}/__dialogs`);
+  await page.goto(`${origin}/__dialogs`, { timeout: 20_000 });
   await page.getByRole("button", { name: "Open confirm", exact: true }).waitFor();
   return page;
 }
@@ -77,6 +77,43 @@ for (const reducedMotion of ["reduce", "no-preference"]) {
     assert.equal(await page.evaluate(() => window.dialogs.closedCallbacks), 0);
   });
 }
+
+test("user message hover shows the local time and actions below the bubble without reflow", { timeout: 30_000 }, async t => {
+  const page = await fixture(t);
+  const message = page.getByText("Sent message", { exact: true });
+  const time = page.locator(".chat-bubble-tools time");
+  const copy = page.locator(".chat-message-copy-btn");
+  const edit = page.locator(".chat-message-edit-btn");
+  const bubbleStyle = () => message.evaluate(element => {
+    const { backgroundColor, color, boxShadow } = getComputedStyle(element);
+    return { backgroundColor, color, boxShadow };
+  });
+  const originalStyle = await bubbleStyle();
+  const before = await message.boundingBox();
+  await expect(time).toHaveCSS("opacity", "0");
+  await message.hover();
+  await expect(time).toHaveText("19:56");
+  await expect(time).toHaveCSS("opacity", "1");
+  for (const button of [copy, edit]) {
+    await expect(button).toHaveCSS("border-top-width", "0px");
+    await expect(button).toHaveCSS("box-shadow", "none");
+  }
+  assert.deepEqual(await message.boundingBox(), before);
+  assert.deepEqual(await bubbleStyle(), originalStyle);
+  const [clock, left, right] = await Promise.all([time, copy, edit].map(element => element.boundingBox()));
+  assert.ok(left.y >= before.y + before.height && left.y === right.y);
+  assert.ok(clock.x + clock.width < left.x && left.x + left.width < right.x);
+  assert.ok(right.x + right.width <= before.x + before.width);
+  await edit.hover();
+  await expect(time).toHaveCSS("opacity", "1");
+  await page.mouse.move(0, 0);
+  await expect(time).toHaveCSS("opacity", "0");
+  await page.getByRole("button", { name: "Preview image", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(copy).toBeFocused();
+  await expect(time).toHaveCSS("opacity", "1");
+  assert.deepEqual(await bubbleStyle(), originalStyle);
+});
 
 test("user message hover actions hide while Settings or an image preview is open", { timeout: 30_000 }, async t => {
   const page = await fixture(t);

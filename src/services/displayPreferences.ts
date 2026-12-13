@@ -9,7 +9,7 @@ export const CUSTOM_LANDING_BACKGROUND_KEY = "pi_n_custom_landing_background_v1"
 export const ACCENT_COLOR_KEY = "pi_n_accent_color_v1";
 export const CUSTOM_ACCENT_HEX_KEY = "pi_n_custom_accent_hex_v1";
 export const CUSTOM_ACCENT_SECONDARY_HEX_KEY = "pi_n_custom_accent_secondary_hex_v1";
-export const DEFAULT_CUSTOM_ACCENT_HEX = "#10B981";
+export const DEFAULT_CUSTOM_ACCENT_HEX = "#F09082"; // Thinking card coral (--pi-coral).
 export const COLLAPSE_CARDS_KEY = "pi_n_collapse_cards_v1";
 export const COMPLETION_NOTIFICATIONS_KEY = "pi_n_completion_notifications_v1";
 export const COMPLETION_NOTIFICATION_SOUND_KEY = "pi_n_completion_notification_sound_v1";
@@ -560,14 +560,13 @@ export function useCompletionNotifications(): boolean {
   );
 }
 
-/** Completion notification sound is enabled by default; opt-out via Settings. */
+/** Completion notifications are silent unless sound is explicitly enabled. */
 export function readCompletionNotificationSound(storage?: ReadableStorage): boolean {
   try {
     const value = readableStorage(storage)?.getItem(COMPLETION_NOTIFICATION_SOUND_KEY);
-    if (value === null || value === undefined) return true;
-    return value !== "0" && value !== "false";
+    return value === "1" || value === "true";
   } catch {
-    return true;
+    return false;
   }
 }
 

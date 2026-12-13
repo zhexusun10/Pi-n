@@ -60,7 +60,18 @@ impl Store {
                 .connection
                 .unchecked_transaction()
                 .map_err(|e| e.to_string())?;
-            for kind in kinds {
+            for mut kind in kinds {
+                // Allocate inside the same write transaction as the new Run. Two
+                // windows can branch the same parent through different children.
+                if let EventKind::ConversationBranched { lineage, .. } = &mut kind {
+                    let point = lineage.last_mut().ok_or("Missing branch point")?;
+                    point.ordinal = tx.query_row(
+                        "SELECT COALESCE(MAX(json_extract(payload, '$.lineage[#-1].ordinal')), 1) + 1
+                         FROM events WHERE kind = 'conversation_branched'
+                         AND json_extract(payload, '$.lineage[#-1].parent') = ?1",
+                        [&point.parent], |row| row.get(0),
+                    ).map_err(|error| error.to_string())?;
+                }
                 let timestamp = now();
                 if let EventKind::Output { execution_id, text } = &kind {
                     let offset = match offsets

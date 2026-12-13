@@ -126,6 +126,7 @@ fn harness_settings_default_on_and_preserve_explicit_opt_outs() {
     assert!(legacy.planner_write_tools);
     assert!(legacy.post_task_review);
     assert!(legacy.isolate_parallel_nodes);
+    assert!(!legacy.strict_workspace_isolation);
     assert!(!legacy.feedback_enabled);
     let missing_defaults: Config = serde_json::from_value(serde_json::json!({
         "repository": "repo", "model": "provider/model"
@@ -151,7 +152,8 @@ fn harness_settings_default_on_and_preserve_explicit_opt_outs() {
     let disabled: Config = serde_json::from_value(serde_json::json!({
         "repository": "repo", "model": "provider/model", "maxParallel": 1,
         "autoApprove": false, "plannerWriteTools": false,
-        "postTaskReview": false, "isolateParallelNodes": false, "feedbackEnabled": true
+        "postTaskReview": false, "isolateParallelNodes": false, "strictWorkspaceIsolation": true,
+        "feedbackEnabled": true
     }))
     .unwrap();
     let restored: Config = serde_json::from_value(serde_json::to_value(disabled).unwrap()).unwrap();
@@ -159,6 +161,7 @@ fn harness_settings_default_on_and_preserve_explicit_opt_outs() {
     assert!(!restored.planner_write_tools);
     assert!(!restored.post_task_review);
     assert!(!restored.isolate_parallel_nodes);
+    assert!(restored.strict_workspace_isolation);
     assert!(restored.feedback_enabled);
 }
 

@@ -208,7 +208,7 @@ test("follow-up send and completion keep the bottom session-details bar free of 
   const repoInfo = { path: repository, name: "Footer", branch: "main", head: "abc", clean: true };
   const empty = { runId: "", config: null, graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {},
     plan: null, executions: [], events: [], approved: false, paused: false, phase: "draft", base: "", feedbackCounts: {} };
-  const assistant = text => JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }) + "\n";
+  const assistant = text => JSON.stringify({ type: "message_end", message: { role: "assistant", timestamp: Date.now(), content: [{ type: "text", text }] } }) + "\n";
   const longReply = Array.from({ length: 28 }, (_, i) => `Paragraph ${i + 1}: Enough content to keep the conversation pinned to the bottom.`).join("\n\n");
   const exec1 = { id: "exec-1", node: "task", status: "completed", revision: 1, attempt: 1,
     startedAt: 1, completedAt: 2, sessionId: "s1", worktree: repository, before: "", after: "h1",
@@ -378,6 +378,24 @@ test("follow-up send and completion keep the bottom session-details bar free of 
       window.__recordingFooter = false;
       return window.__footerSamples;
     });
+    const measureGaps = () => page.locator(".workspace-details-summary").evaluate(summary => {
+      const bar = summary.getBoundingClientRect();
+      const reply = document.querySelector('[data-execution-id="exec-2"]');
+      const content = reply.querySelector(".markdown-content").getBoundingClientRect();
+      const tools = reply.querySelector(".reply-actions").getBoundingClientRect();
+      const composer = document.querySelector(".pane-bottom-chat .prompt-box-container").getBoundingClientRect();
+      return { above: bar.top - reply.getBoundingClientRect().bottom, below: composer.top - bar.bottom,
+        textGap: bar.top - content.bottom, fits: tools.top >= content.bottom - 0.5 && tools.bottom <= bar.top + 0.5 };
+    });
+    const gaps = await measureGaps();
+    const actions = page.locator('[data-execution-id="exec-2"] .reply-actions');
+    await actions.hover();
+    assert.equal(await actions.locator("time").getAttribute("datetime"), new Date(current.executions[1].completedAt).toISOString());
+    assert.deepEqual(await measureGaps(), gaps, "hovering the reply footer must not move the session bar");
+    assert.ok(gaps.fits && Math.abs(gaps.textGap - 20) <= 1,
+      `reply tools must fit inside the text-to-footer gap: ${JSON.stringify(gaps)}`);
+    assert.ok(Math.abs(gaps.above - 14) <= 1 && Math.abs(gaps.below - 16) <= 1,
+      `finished reply should leave 14px above and 16px below session details: ${JSON.stringify(gaps)}`);
     const replyFrames = samples.filter(frame => frame.followTop !== null);
     assert.ok(replyFrames.every(frame => frame.innerGap !== null || frame.replyVisible),
       `the waiting row disappeared before the reply was visible: ${JSON.stringify(replyFrames)}`);
@@ -388,9 +406,9 @@ test("follow-up send and completion keep the bottom session-details bar free of 
       `bottom session-details bar drifted by ${maxDrift.toFixed(3)}px during follow-up send/completion: ${JSON.stringify(samples.filter(s => Math.abs(s.top - baselineTop) >= 0.1))}`);
     const innerGapSamples = samples.filter(sample => sample.innerGap !== null);
     assert.ok(innerGapSamples.length > 0, "working indicator inner row should be sampled during follow-up");
-    const maxInnerGapDrift = Math.max(...innerGapSamples.map(sample => Math.abs(sample.innerGap - 6)));
+    const maxInnerGapDrift = Math.max(...innerGapSamples.map(sample => Math.abs(sample.innerGap - 8)));
     assert.ok(maxInnerGapDrift < 0.5,
-      `working indicator text drifted vertically relative to footer by ${maxInnerGapDrift.toFixed(3)}px: ${JSON.stringify(innerGapSamples.filter(s => Math.abs(s.innerGap - 6) >= 0.5))}`);
+      `working indicator text drifted vertically relative to footer by ${maxInnerGapDrift.toFixed(3)}px: ${JSON.stringify(innerGapSamples.filter(s => Math.abs(s.innerGap - 8) >= 0.5))}`);
 
     // Multi-line + image attachment follow-up must collapse the composer before
     // Working… reveals so the follow-up bubble and Working… never bounce up and down.
@@ -579,7 +597,9 @@ test("working indicator and footer controls follow the message stream bottom ins
     const menu = page.getByRole('menu', { name: 'FixedFooter' });
     const pull = menu.getByRole('menuitem', { name: 'Pull', exact: true });
     const refresh = menu.getByRole('menuitem', { name: '刷新Git状态', exact: true });
-    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 54);
+    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 50);
+    assert.deepEqual(await card.evaluate(el => ['.proj-name-row strong', '.proj-path-text', '.proj-branch-name', '.proj-branch-detail']
+      .map(selector => getComputedStyle(el.querySelector(selector)).fontSize)), Array(4).fill('14px'));
     await card.click({ button: 'right' });
     await menu.getByRole('status').waitFor();
     assert.equal(await pull.count(), 0);
@@ -596,7 +616,7 @@ test("working indicator and footer controls follow the message stream bottom ins
     await pull.waitFor();
     assert.deepEqual(branchOperations, ['fetch', 'fetch']);
     assert.match(await chip.textContent(), /main\s*1↓/);
-    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 54);
+    assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 50);
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
     assert.ok(await card.evaluate(el => document.activeElement === el));

@@ -10,7 +10,7 @@ import { prefetchFileChangeSummary } from "../../services/fileChanges";
 import { initialPlannerStream } from "../../services/plannerStream";
 import { runtimeService } from "../../services/runtime";
 import { invalidateTranscriptCaches } from "../../services/transcriptCache";
-import { emptySnapshot, type PinDotColor, type ProjectItem, type Snapshot } from "../../types";
+import { emptySnapshot, type PinDotColor, type ProjectItem, type ReplyCheckpoint, type Snapshot } from "../../types";
 import type { PlannerSession } from "../planner/usePlannerSession";
 import type { Settings } from "../settings/useSettings";
 import type { useWorkspaceActions } from "../workspace/useWorkspaceActions";
@@ -35,7 +35,7 @@ export function useConversationActions({ state, operations, session, planner, se
   const currentRepoPath = workspaceKey(config.repository);
   const { findProject, selectProjectIdentity } = workspace;
   const { beginNavigation, beginNewConversation } = workbench;
-  const { plannerRunId, setPlannerStream, planningRecovery, isPlanning, recoveredPlanning, setRouteType, setGoal, setSelected } = planner;
+  const { plannerRunId, setPlannerStream, isPlanning, recoveredPlanning, setRouteType, setGoal, setSelected } = planner;
   const { forgetRuns, detachForeground, showHome, restoreConversationEntries } = session;
   const { clearRunUnread } = snapshots.indicators;
   const setState = snapshots.updateView;
@@ -68,27 +68,15 @@ export function useConversationActions({ state, operations, session, planner, se
     for (const runIdToDelete of ordered) {
       await runtimeService.deleteRun(runIdToDelete);
       const viewed = snapshots.getView().runId === runIdToDelete;
-      // Capture archive membership before forgetRuns removes the card.
-      const { archivedRuns, workspaceRuns } = index.getSnapshot();
       forgetRuns(new Set([runIdToDelete]));
-      if (!viewed || generation !== foregroundGeneration.current) continue;
-      showHome(config.repository);
+      if (!viewed) continue;
+      // Removing the retained view also resets Home's model and draft. A newer
+      // navigation still owns its request and any error it may have reported.
+      if (generation === foregroundGeneration.current && runNavigation.pendingId === null) {
+        detachForeground(config.repository);
+      }
       selectConversation();
-      // Removing the retained view must not replace a reader's outstanding
-      // explicit selection with an automatic post-delete selection.
-      if (runNavigation.pendingId !== null) continue;
-      const scope = detachForeground(config.repository);
-      const archived = new Set(archivedRuns);
-      const nextId = !archived.has(runIdToDelete) && workspaceRuns[currentRepoPath]?.find(id => !selected.has(id) && !archived.has(id));
-      if (nextId) await runNavigation.open(nextId, {
-        repository: config.repository,
-        stillRelevant: () => planningRecovery.current(scope),
-        onError: setError,
-        onSelect(snapshot, switched) {
-          showSelectedRun(snapshot, switched);
-          void planningRecovery.restore(scope, snapshot);
-        },
-      });
+      showHome(config.repository, { preserveError: true });
     }
   });
 
@@ -107,6 +95,18 @@ export function useConversationActions({ state, operations, session, planner, se
       onConfirm: () => handleDeleteRuns([runId]),
     });
   };
+
+  const deleteSection = useStableCallback((name: string) => {
+    const { workspaceRuns, runSections } = index.getSnapshot();
+    const remove = () => index.deleteSection(currentRepoPath, name);
+    if (!workspaceRuns[currentRepoPath]?.some(id => runSections[id] === name)) return remove();
+    setConfirmModal({
+      title: t("删除分区"),
+      message: t("确定删除分区「{0}」吗？", name),
+      detail: t("对话会回到默认分组，不会被删除。置顶和归档状态不变。"),
+      confirmText: t("删除分区"), danger: true, onConfirm: remove,
+    });
+  });
 
   const handleBatchDeleteConfirm = (ids: string[], confirmed: () => void) => {
     const runs = index.getSnapshot().workspaceRuns[currentRepoPath] ?? [];
@@ -181,6 +181,28 @@ export function useConversationActions({ state, operations, session, planner, se
     });
   });
 
+  const branching = useRef(false);
+  const branchRun = useStableCallback(async (id: string, checkpoint?: ReplyCheckpoint) => {
+    if (branching.current || !id || id.startsWith("pending-") || snapshots.isDeleted(id)) return;
+    branching.current = true;
+    const generation = foregroundGeneration.current;
+    try {
+      await run(async () => {
+        const fork = await runtimeService.branchConversation(id, checkpoint);
+        const repository = fork.config?.repository || config.repository;
+        index.recordRunToWorkspace(fork.runId, repository, fork.title || fork.graph.originalGoal, "serial");
+        index.noteRunMessage(fork.runId, repository, false);
+        // A later navigation owns the foreground, but the new card still belongs to its project.
+        if (generation === foregroundGeneration.current && workspaceKey(repository) === currentRepoPath) {
+          index.setGroupCollapsed(repository, "今天", false);
+          handleLoadRun(fork.runId);
+        }
+      });
+    } finally {
+      branching.current = false;
+    }
+  });
+
   const handleOpenNotificationRun = useStableCallback((id: string) => handleLoadRun(id.trim(), "notification"));
 
   const archiveRun = useStableCallback((id: string) => {
@@ -209,8 +231,10 @@ export function useConversationActions({ state, operations, session, planner, se
   }, [isBootstrapReady, currentRepoPath, foregroundGeneration, handleLoadRun]);
 
   return {
-    ...copy, handleLoadRun, handleOpenNotificationRun, handleSelectSearchMatch, renameComposerConversation,
-    archiveRun, unarchiveRun: index.unarchive, pinRun, unpinRun, reorderRuns,
+    ...copy, branchRun, handleLoadRun, handleOpenNotificationRun, handleSelectSearchMatch, renameComposerConversation,
+    archiveRun, unarchiveRun: index.unarchive, pinRun, unpinRun, reorderRuns, deleteSection,
+    moveToSection: useStableCallback((ids: string[], name: string | null) => index.moveToSection(config.repository, ids, name)),
+    setGroupCollapsed: useStableCallback((key: string, collapsed: boolean) => index.setGroupCollapsed(config.repository, key, collapsed)),
     deleteRun: useStableCallback(handleDeleteRunConfirm), deleteRuns: useStableCallback(handleBatchDeleteConfirm),
     newConversation: useStableCallback(handleNewConversation),
   };

@@ -1,0 +1,47 @@
+{
+  "hashes": {
+    "judge.py": "54e2c88d2fab08d8e8d87622280c39af982918ca6463d24816a1fc05c2aa259c",
+    "judge_guard.ts": "a7301c72445f70daa838cf1706d166a058812aa2c40dbce0fe4ae096c162de23",
+    "judge.txt": "32fce71ccd34b32d4b352b36a0a9b85e3aceb44d6671240823b57a8dc0a7b3dc",
+    "luna.meta.json": "639675f7a49adb9e0cf69ef57bf9012e8496c3ed9233584f10f1b3b8545d8308",
+    "luna.jsonl": "502e096353929715778c4ec1352a88d2aa720b1dcf760fec47665d68ea223dca",
+    "votes.jsonl": "39e51abedfd6f4a404fc0c2d5cdcbfddb78f2cb1bb072d6488b47453c807f96e",
+    "supplement.jsonl": "de74a70d362aa3b926de8c18ad13bf694f1185a0b3010125e12cf45ad7d7d85f",
+    "cross.py": "55fce7216bf78f1e39913af0668ee92c755307b809fdcd2278325de39a8dfb9c",
+    "retry_format.py": "bbb2e9eb75a2beca20ba702dd452d6135ce627f47fd1e61a92db6c51d62d54be"
+  },
+  "supplement": {
+    "script": "55fce7216bf78f1e39913af0668ee92c755307b809fdcd2278325de39a8dfb9c",
+    "judge": "416382a9ae6a491a9464ef9bab27cfbbff80845ff47d6be0c1b8e4774ad8930e",
+    "seed": 817313,
+    "scope": "all eligible pairs in open cases with no passing base, separate from selection"
+  },
+  "excluded": [
+    {
+      "group": "named-1",
+      "rows": 5,
+      "requests": 0,
+      "tokens": 0,
+      "failures": [
+        "KeyError:other",
+        "KeyError:other",
+        "KeyError:other",
+        "KeyError:other",
+        "KeyError:other"
+      ]
+    },
+    {
+      "group": "rescue-1",
+      "rows": 5,
+      "requests": 0,
+      "tokens": 0,
+      "failures": [
+        "KeyError:other",
+        "KeyError:other",
+        "KeyError:other",
+        "KeyError:other",
+        "KeyError:other"
+      ]
+    }
+  ]
+}

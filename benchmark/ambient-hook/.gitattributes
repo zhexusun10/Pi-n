@@ -2,3 +2,17 @@
 *.py text eol=lf
 *.mjs text eol=lf
 *.txt text eol=lf
+# Both archived Astra runs hashed the Windows checkout of these translations.
+frozen/*.ts.txt text eol=crlf
+*.js text eol=lf
+PROTOCOL.md text eol=lf
+flex/*.json text eol=lf
+flex/*.jsonl text eol=lf
+flex/*.ts text eol=lf
+astra_low/*.json text eol=lf
+astra_low/*.jsonl text eol=lf
+astra_low/*.ts text eol=lf
+astra_low/PROTOCOL.md text eol=lf
+adaptive_round/*.json text eol=lf
+adaptive_round/*.jsonl text eol=lf
+adaptive_round/PROTOCOL.md text eol=lf

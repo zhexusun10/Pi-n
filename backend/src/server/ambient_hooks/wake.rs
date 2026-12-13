@@ -13,7 +13,7 @@ pub(super) enum Events {
 }
 
 impl Events {
-    fn patterns(&self) -> &[String] {
+    pub(super) fn patterns(&self) -> &[String] {
         match self {
             Self::One(pattern) => std::slice::from_ref(pattern),
             Self::Any(patterns) => patterns,

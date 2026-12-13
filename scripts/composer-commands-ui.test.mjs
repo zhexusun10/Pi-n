@@ -467,6 +467,8 @@ test('Fast bolt toggles independently to the left of OpenAI/Codex models without
     const modes = new Map([['run-b', 'ultra']]);
     const executions = [];
     let firstToggle;
+    let holdStatus = false;
+    let pendingStatus;
     const models = ['openai', 'openai-codex', 'other'].map(provider => ({
       provider, id: 'gpt', name: 'GPT', api: 'mock', available: true, contextWindow: 1000,
       thinkingLevels: ['low', 'high'], thinkingLevelFallbacks: {},
@@ -482,6 +484,7 @@ test('Fast bolt toggles independently to the left of OpenAI/Codex models without
           result = { extensions: [{ id: 'pi-n:fast', enabled }] };
         } else {
           assert.equal(body.operation, 'fast_status');
+          if (holdStatus) { pendingStatus = route; return; }
           result = { mode: enabled ? modes.get(body.runId ?? body.draftId) ?? 'off' : null };
         }
       }
@@ -573,6 +576,31 @@ test('Fast bolt toggles independently to the left of OpenAI/Codex models without
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
     assert.deepEqual(executions.at(-1), ['run-b', '/fast on']);
+    await expect(toggle).toBeEnabled();
+
+    // Hold verification across a remount and an in-place scope change. Each
+    // preview must use its own last mode, without dimming or accepting clicks.
+    holdStatus = true;
+    const remount = page.getByRole('button', { name: 'Toggle composer' });
+    await remount.click();
+    await remount.click();
+    const checkPreview = async (run, pressed, confirmed) => {
+      await expect.poll(() => pendingStatus?.request().postDataJSON().runId).toBe(run);
+      await expect(toggle).toHaveAttribute('aria-pressed', String(pressed));
+      await expect(toggle).toBeDisabled();
+      const preview = await toggle.elementHandle();
+      assert.equal(await preview.evaluate(el => getComputedStyle(el).opacity), '1');
+      await pendingStatus.fulfill({ json: { result: { mode: confirmed } } });
+      pendingStatus = undefined;
+      await expect(toggle).toBeEnabled();
+      await expect(toggle).toHaveAttribute('aria-pressed', String(confirmed !== 'off'));
+      assert.ok(await preview.evaluate(el => el.isConnected), 'verification keeps the same lightning button');
+    };
+    await checkPreview('run-b', true, 'fast');
+    await page.getByRole('button', { name: 'Switch run' }).click();
+    await checkPreview('run-a', false, 'ultra');
+    await expect(toggle).toHaveAccessibleName('Ultra Fast');
+    holdStatus = false;
     await page.getByRole('button', { name: 'Disable fixture extension' }).click();
     await expect(toggle).toHaveCount(0);
     await expect(pill).toBeVisible();
@@ -1428,7 +1456,7 @@ test("inline composer model selector uses white rounded cards with a thinking-le
   }
 });
 
-test("ambienthook slash and toolbar submit identical localized instructions without exposing the guide", async () => {
+test("ambienthook slash stays inline and the toolbar passes localized context to a separate writer", async () => {
   for (const locale of ["en-US", "zh-CN"]) {
     const page = await browser.newPage({ locale });
     try {
@@ -1438,6 +1466,7 @@ test("ambienthook slash and toolbar submit identical localized instructions with
       const hookDirectory = [dataRoot, "ambient-hooks", "3e471a", "unique-draft"].join(separator);
       const definitionPath = hookDirectory + separator + "hook.json";
       const statusPath = hookDirectory + separator + "hook-status.json";
+      const checkCommand = "'/应用 目录/$1/@@CURRENT@@/pi-n' --check-hook 12345 unique-draft";
       const scriptsDirectory = hookDirectory + separator + "scripts";
       const localData = hookDirectory + separator + "localData";
       const modelCatalogPath = hookDirectory + separator + "models.jsonl";
@@ -1448,7 +1477,7 @@ test("ambienthook slash and toolbar submit identical localized instructions with
         let result = [];
         if (route.request().url().endsWith("/ambient_hook_draft")) {
           prepared.push(route.request().postDataJSON());
-          result = { definitionPath, statusPath, scriptsDirectory, localData, dataRoot, sourceLogPath, currentRunId: "run-a", currentMode: "direct", modelCatalogPath, referenceDirectory };
+          result = { definitionPath, statusPath, checkCommand, scriptsDirectory, localData, dataRoot, sourceLogPath, currentRunId: "run-a", currentMode: "direct", modelCatalogPath, referenceDirectory };
         } else if (route.request().url().endsWith("/provider_auth")) {
           result = { providers: [], warning: null, models: [
             { ...model, id: "a", thinkingLevels: ["off", "high"] },
@@ -1459,6 +1488,7 @@ test("ambienthook slash and toolbar submit identical localized instructions with
         await route.fulfill({ json: { result } });
       });
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1`);
+      await page.getByRole("button", { name: "Switch mode" }).click();
       const input = page.locator("textarea").first();
       const alias = locale === "zh-CN" ? "/ambient hook" : "/ambienthook";
       const dialog = page.getByRole("dialog");
@@ -1482,7 +1512,8 @@ test("ambienthook slash and toolbar submit identical localized instructions with
       assert.ok(template.startsWith(`Ambient Hook · ${description}\n\n---\n\n`));
       assert.ok(!template.startsWith("/ambient") && !template.includes("@@QUESTIONS@@"));
       assert.ok(template.split("\n").some(line => line.endsWith(definitionPath)));
-      assert.ok(template.split("\n").some(line => line.endsWith(statusPath)));
+      assert.equal(template.split("\n").filter(line => line === checkCommand).length, 1);
+      assert.doesNotMatch(template, /hook-status\.json|验收路径|验收文件|@@CHECK@@|Use read to check/);
       assert.ok(template.split("\n").some(line => line.endsWith(scriptsDirectory)));
       assert.ok(template.split("\n").some(line => line.includes(referenceDirectory) && line.includes("events.md")));
       assert.equal(prepared[0].language, locale === "zh-CN" ? "zh-CN" : "en");
@@ -1497,11 +1528,13 @@ test("ambienthook slash and toolbar submit identical localized instructions with
       assert.match(template, /Compile/);
       assert.doesNotMatch(template, /构建失败|failed build|build\.finished|脚本需求|Scripts \(optional\)/i);
       assert.doesNotMatch(template, /projectPath|wakeEvent|matchFields|triggerScript|dynamicPrompt|targetRunId|plannerThinkingLevel/);
-      assert.ok(template.includes('"listen":{"stdout":"scripts/watch.py"}'));
+      assert.ok(template.includes(locale === "zh-CN" ? '"listen":{"stdout":"监听脚本路径"}' : '"listen":{"stdout":"path to listener script"}'));
+      assert.doesNotMatch(template, /scripts\/(?:main|watch)\.py/);
       assert.doesNotMatch(template, /prepare_ambient_hook|ambient_hook_draft|contextId|\/definition|注册接口|编辑令牌|editor token/i);
       assert.ok(template.includes('"target":"current"') && template.includes('defaultTarget'));
       assert.match(template, locale === "zh-CN" ? /不要读取含令牌的 connection\.json/ : /Never open connection\.json/);
-      assert.match(template, locale === "zh-CN" ? /hook\.json 由你创建，Pi-n 读取定义后才会生成验收文件/ : /you create hook\.json, and Pi-n generates the status file only after reading it/);
+      assert.match(template, locale === "zh-CN" ? /先保存程序/ : /save the programs first/);
+      assert.match(template, locale === "zh-CN" ? /写完后运行以下命令检查配置/ : /After saving, run this command/);
       assert.doesNotMatch(template, /report\.ready|最小例子/);
       const headings = locale === "zh-CN" ? ["事件从哪里来", "收到事件后", "对话收到什么"]
         : ["Where events come from", "When an event matches", "What the conversation receives"];
@@ -1529,7 +1562,14 @@ test("ambienthook slash and toolbar submit identical localized instructions with
       await expect(dialog).toHaveCount(0);
       const calls = await submissions();
       assert.equal(calls.length, 2);
-      assert.deepEqual(calls[1], calls[0]);
+      assert.equal(calls[1].sourceRunId, "run-a");
+      const handoff = calls[1].author;
+      const target = locale === "zh-CN" ? "目标对话：续接当前 Direct" : "Target conversation: Continue this Direct";
+      assert.ok(handoff.startsWith(`Ambient Hook · ${description}\n${target}\n\n---\n\n`));
+      assert.ok(handoff.includes(locale === "zh-CN" ? "打开草稿的 Direct（run-a）" : "selected Direct (run-a)"));
+      assert.match(handoff, locale === "zh-CN" ? /来源对话有关，可按需通过 events\.md/ : /source conversation\. Consult events\.md/);
+      assert.ok(!handoff.includes(sourceLogPath) && handoff.includes(checkCommand));
+      assert.doesNotMatch(template, /用户的需求可能与该来源对话有关|The request may refer to that source conversation/);
       assert.equal(calls[0].sourceRunId, "run-a");
       assert.match(calls[0].author, /defaultTarget (应为|is) current/);
       assert.doesNotMatch(calls[0].author, /\/private\/Billing|\/project/);

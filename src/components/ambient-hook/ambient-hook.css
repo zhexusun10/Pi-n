@@ -49,6 +49,7 @@
 
 .modal-backdrop.ambient-hook-backdrop { z-index: 1500; padding-inline: clamp(12px, 4vw, 30px); }
 .modal.ambient-hook-dialog {
+  --hook-row-gap: 16px;
   width: min(570px, 100%);
   max-height: calc(100dvh - var(--desktop-titlebar-inset, 0px) - 48px);
   overflow-y: auto;
@@ -96,7 +97,8 @@
   box-shadow: none;
   caret-color: var(--brand-default);
 }
-.ambient-hook-routing { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
+.ambient-hook-routing, .ambient-hook-picker, .modal.ambient-hook-dialog footer { margin-top: var(--hook-row-gap); }
+.ambient-hook-routing { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .ambient-hook-routing label { flex: none; }
 .ambient-hook-select {
   min-width: 0;
@@ -110,8 +112,7 @@
   border-radius: 9px;
 }
 .ambient-hook-select span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ambient-hook-select svg { color: var(--text-secondary); }
-.ambient-hook-select svg:first-child { color: var(--brand-default); }
+.ambient-hook-select svg, .ambient-hook-menu svg { color: rgb(var(--black-accent-rgb) / 65%); }
 .ambient-hook-select:is(:hover:enabled, :focus-visible, [aria-expanded="true"]) { background: var(--bg-surface-hover); filter: none; }
 .ambient-hook-select:focus-visible { outline: none; }
 .ambient-hook-select[aria-expanded="false"]:focus-visible { border-color: rgb(var(--black-accent-rgb) / 50%); }
@@ -129,7 +130,7 @@
   background: var(--bg-canvas);
   border: var(--border-width) solid var(--border-default);
   border-radius: 13px;
-  box-shadow: 0 10px 28px rgb(15 23 42 / 12%), 0 2px 6px rgb(15 23 42 / 5%);
+  box-shadow: 0 10px 28px rgb(var(--shadow-rgb) / 12%), 0 2px 6px rgb(var(--shadow-rgb) / 5%);
   color: var(--text-primary);
   font-size: 13px;
   user-select: none;
@@ -146,7 +147,6 @@
 }
 .ambient-hook-menu [role="option"] > span { flex: 1; padding-right: 18px; }
 .ambient-hook-menu [aria-selected="true"] > svg:last-child { position: absolute; right: 10px; }
-.ambient-hook-menu [role="option"] > svg:first-child { color: var(--text-secondary); }
 .ambient-hook-menu [aria-selected="true"] { font-weight: 550; }
 .ambient-hook-menu [data-active="true"] { background: var(--bg-surface-hover); }
 .ambient-hook-menu [data-group-start="true"] { margin-top: 9px; }
@@ -160,9 +160,9 @@
 @media (prefers-reduced-motion: no-preference) {
   .ambient-hook-select svg:last-child { transition: transform 150ms ease; }
   .ambient-hook-menu { animation: ambient-menu-enter 130ms ease-out; }
-  @keyframes ambient-menu-enter { from { opacity: 0; transform: scale(.98); } }
+  @keyframes ambient-menu-enter { from { opacity: 0; } }
 }
-.ambient-hook-picker { margin-top: 10px; border: var(--border-width) solid var(--border-default); border-radius: var(--radius-compact); font-size: 13px; }
+.ambient-hook-picker { border: var(--border-width) solid var(--border-default); border-radius: var(--radius-compact); font-size: 13px; }
 .ambient-hook-search, .ambient-hook-matches button { display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--text-secondary); }
 .ambient-hook-search { border-bottom: var(--border-width) solid var(--border-subtle); }
 .ambient-hook-search input { flex: 1; min-width: 0; height: 36px; border: 0; background: transparent; color: var(--text-primary); }
@@ -170,16 +170,16 @@
 .ambient-hook-matches button { width: 100%; height: 32px; border-radius: 7px; padding-inline: 6px; outline-offset: -2px; }
 .ambient-hook-matches button:hover { background: var(--bg-surface-hover); }
 .ambient-hook-matches span { flex: 1; text-align: left; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; color: var(--text-primary); }
+.ambient-hook-matches code { font-size: 11px; white-space: nowrap; }
 .ambient-hook-matches p { padding: 8px; text-align: center; }
 .ambient-hook-dialog [role="alert"] { color: var(--status-danger-strong); margin-top: 12px; overflow-wrap: anywhere; }
-.ambient-hook-dialog footer { align-items: center; gap: 12px; padding-top: 16px; border-top: var(--border-width) solid var(--border-subtle); }
+.ambient-hook-dialog footer { align-items: center; gap: 12px; padding-top: var(--hook-row-gap); border-top: var(--border-width) solid var(--border-subtle); }
 .ambient-hook-dialog footer p { flex: 1 1 180px; margin-right: auto; }
 .ambient-hook-dialog footer button { flex: none; min-height: 36px; }
 @media (max-height: 680px) {
   .modal.ambient-hook-dialog > header { margin-bottom: 12px; padding-bottom: 10px; }
   .ambient-hook-fields > textarea { height: 92px; }
-  .ambient-hook-routing { margin-top: 10px; }
-  .ambient-hook-dialog footer { margin-top: 12px; padding-top: 10px; }
+  .modal.ambient-hook-dialog { --hook-row-gap: 10px; }
 }
 @media (max-width: 540px) {
   .ambient-hook-select { font-size: 12px; padding-inline: 8px 6px; gap: 6px; }
@@ -224,6 +224,7 @@
 .ambient-hook-status:is([data-status="pending"], [data-status="creating"]) { background: var(--brand-subtle); color: var(--brand-active); }
 .ambient-hook-overview > :nth-child(2) { font-size: 12px; line-height: 18px; color: var(--text-secondary); margin-top: 4px; overflow-wrap: anywhere; }
 .ambient-hook-overview p.ambient-hook-problem, .ambient-hook-receipt[data-outcome="failed"] span { color: var(--status-danger-strong); }
+.ambient-hook-overview p.ambient-hook-warning { color: var(--status-warning-text); font-size: 12px; line-height: 18px; margin: 4px 0 0; overflow-wrap: anywhere; }
 .ambient-hook-receipt { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: center; font-size: 12px; }
 .ambient-hook-receipt time { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .ambient-hook-receipt button, .ambient-hook-read-error button { gap: 2px; padding: 0; color: var(--brand-active); }

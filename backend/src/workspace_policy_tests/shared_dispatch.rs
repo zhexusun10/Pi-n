@@ -281,8 +281,53 @@ fn shared_dispatch_keeps_historical_environment_evidence_inert_after_replay() {
 }
 
 #[test]
-fn shared_replenishment_pins_source_and_respects_available_worker_slots() {
-    for limit in [0, 2, 3, 4] {
+fn shared_replenishment_waits_for_idle_before_isolating_seven_children() {
+    for limit in [0, 4] {
+        for fast_first in [false, true] {
+            let names = ["fast", "slow", "a", "b", "c", "d", "e", "f", "g"];
+            let edges: Vec<_> = names[2..].iter().map(|&id| ("fast", id)).collect();
+            let (_temp, source, mut runtime) = adaptive(false, graph(&names, &edges), true, limit);
+            let roots = runtime.jobs().unwrap();
+            let first = usize::from(!fast_first);
+            finish_shared(&mut runtime, &roots[first], "done");
+            assert!(runtime.jobs().unwrap().is_empty());
+            assert_eq!(runtime.state.isolated_workspaces, Some(false));
+            assert!(runtime.state.environment_baseline.is_none());
+            assert!(!runtime.run_workspace_root().exists());
+            runtime.state = runtime.store.load(&runtime.state.run_id).unwrap();
+            finish_shared(&mut runtime, &roots[1 - first], "done");
+            let children = runtime.jobs().unwrap();
+            assert_eq!(children.len(), if limit == 0 { 7 } else { limit });
+            assert_eq!(runtime.state.private_batch.len(), 7);
+            assert!(children.iter().all(|job| !job.source_direct
+                && Path::new(&job.execution.worktree) != source));
+        }
+    }
+}
+
+#[test]
+fn shared_replenishment_bounds_total_source_writers() {
+    let (_temp, _source, mut runtime) = adaptive(
+        false,
+        graph(&["a", "b", "x", "y", "z"], &[("a", "x"), ("a", "y"), ("a", "z")]),
+        true,
+        8,
+    );
+    let roots = runtime.jobs().unwrap();
+    finish_shared(&mut runtime, &roots[0], "done");
+    let next = runtime.jobs().unwrap();
+    assert_eq!(next.len(), 2);
+    assert!(next.iter().all(|job| job.source_direct));
+    assert!(runtime.jobs().unwrap().is_empty());
+    finish_shared(&mut runtime, &roots[1], "done");
+    let last = runtime.jobs().unwrap();
+    assert_eq!(last.len(), 1);
+    assert!(last[0].source_direct);
+}
+
+#[test]
+fn shared_replenishment_respects_small_limits_and_disabled_isolation() {
+    for (isolate, limit) in [(false, 0), (true, 2), (true, 3), (false, 4)] {
         // Keep at least one queued child beyond the available slots regardless
         // of the configured default; the assertion tests capacity, not 8 names.
         let children: Vec<_> = (0..DEFAULT_MAX_PARALLEL.max(limit))
@@ -296,7 +341,7 @@ fn shared_replenishment_pins_source_and_respects_available_worker_slots() {
             .iter()
             .map(|name| ("fast", name.as_str()))
             .collect();
-        let (_temp, source, mut runtime) = adaptive(false, graph(&names, &edges), true, limit);
+        let (_temp, source, mut runtime) = adaptive(false, graph(&names, &edges), isolate, limit);
         let first = runtime.jobs().unwrap();
         assert_eq!(first.len(), 2);
         finish_shared(
@@ -317,11 +362,7 @@ fn shared_replenishment_pins_source_and_respects_available_worker_slots() {
         assert!(next.iter().all(|job| job.source_direct
             && Path::new(&job.execution.worktree) == source
             && !job.materialize_source));
-        assert_eq!(
-            runtime.state.isolated_workspaces,
-            Some(false),
-            "even a replenishment larger than three cannot switch live source writers to private"
-        );
+        assert_eq!(runtime.state.isolated_workspaces, Some(false));
         assert!(runtime.state.environment_baseline.is_none());
         assert!(runtime.jobs().unwrap().is_empty());
         finish_shared(
@@ -627,6 +668,38 @@ fn shared_replenishment_respects_pending_feedback_scope() {
     assert_eq!(consumer.len(), 1);
     assert_eq!(consumer[0].execution.node, "consumer");
     assert_eq!(runtime.state.nodes["after-other"].status, "running");
+}
+
+#[test]
+fn shared_replenishment_resumes_interrupted_work_before_longer_new_chains() {
+    let (_temp, _source, mut runtime) = adaptive(
+        false,
+        graph(
+            &["a", "b", "left", "right", "left-end", "right-end"],
+            &[
+                ("b", "left"),
+                ("b", "right"),
+                ("left", "left-end"),
+                ("right", "right-end"),
+            ],
+        ),
+        true,
+        2,
+    );
+    let first = runtime.jobs().unwrap();
+    runtime.request_execution_stop(Some("a")).unwrap();
+    runtime
+        .finish(&first[0].execution, Err("stopped".into()))
+        .unwrap();
+    finish_shared(&mut runtime, &first[1], "done");
+    runtime.resume_node("a").unwrap();
+    runtime.state = runtime.store.load(&runtime.state.run_id).unwrap();
+    let jobs = runtime.jobs().unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].execution.node, "a");
+    assert_eq!(jobs[0].execution.session_id, first[0].execution.session_id);
+    assert!(jobs[0].source_direct);
+    assert_eq!(jobs[1].execution.node, "left");
 }
 
 #[test]

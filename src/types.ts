@@ -15,7 +15,7 @@ export interface Plan { executionBatches: string[][]; rootNodes: string[]; termi
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ModelRole = "planner" | "nodeAgent";
 export interface RoleModelConfig { model: string; thinkingLevel?: ThinkingLevel }
-export interface Config { repository: string; model: string; thinkingLevel: ThinkingLevel; roleModels?: Partial<Record<ModelRole, RoleModelConfig>>; maxParallel: number; isolateParallelNodes?: boolean; maxFeedback: number; feedbackEnabled?: boolean; autoApprove: boolean; postTaskReview?: boolean; plannerWriteTools?: boolean }
+export interface Config { repository: string; model: string; thinkingLevel: ThinkingLevel; roleModels?: Partial<Record<ModelRole, RoleModelConfig>>; maxParallel: number; isolateParallelNodes?: boolean; strictWorkspaceIsolation?: boolean; maxFeedback: number; feedbackEnabled?: boolean; autoApprove: boolean; postTaskReview?: boolean; plannerWriteTools?: boolean }
 export interface ConversationModelConfig { model: string; thinkingLevel: ThinkingLevel; roleModels?: Partial<Record<ModelRole, RoleModelConfig>> }
 export interface NodeState { status: Status; revision: number; head: string | null; instruction: string; error: string | null;
   feedbackContinuation?: { target: string; sender: boolean; dispatched: boolean };
@@ -132,7 +132,13 @@ export interface FileDiffRequest {
 
 export type { Execution, Snapshot, RuntimeActivity } from "./services/apiContract.generated";
 import type { Execution, Snapshot } from "./services/apiContract.generated";
-export interface GraphEvent { sequence: number; timestamp: number; type: string; node?: string; nodes?: string[]; heads?: string[]; from?: string; to?: string; accepted?: boolean; count?: number; limit?: number; error?: string; execution?: Pick<Execution, "id" | "node">; instruction?: string; images?: ImageAttachment[]; target?: string; execution_id?: string; execution_ids?: string[]; requested_node?: string; actual_node?: string; reason?: string; queued?: boolean; message_sequences?: number[]; from_execution_id?: string; from_event_sequence?: number; from_output_offset?: number; old_instruction?: string; from_message_timestamp?: number; from_occurrence?: number; first_turn?: boolean; fresh_restart?: boolean; selected_version?: number; human?: boolean; planning_id?: string; request_id?: string; status?: string; planning?: PlanningSummary; plan_type?: string }
+export interface ReplyCheckpoint {
+  executionId?: string;
+  entryId?: string;
+  timestamp?: number;
+}
+
+export interface GraphEvent { opening_timestamp?: number; lineage?: { parent: string; ordinal: number; entry_id: string }[]; sequence: number; timestamp: number; type: string; node?: string; nodes?: string[]; heads?: string[]; from?: string; to?: string; accepted?: boolean; count?: number; limit?: number; error?: string; execution?: Pick<Execution, "id" | "node">; instruction?: string; images?: ImageAttachment[]; target?: string; execution_id?: string; execution_ids?: string[]; requested_node?: string; actual_node?: string; reason?: string; queued?: boolean; message_sequences?: number[]; from_execution_id?: string; from_event_sequence?: number; from_output_offset?: number; old_instruction?: string; from_message_timestamp?: number; from_occurrence?: number; first_turn?: boolean; fresh_restart?: boolean; selected_version?: number; human?: boolean; planning_id?: string; request_id?: string; status?: string; planning?: PlanningSummary; plan_type?: string }
 export interface Publication { repository: string; heads: string[]; status: "publishing" | "merging" | "completed" | "failed"; head: string | null; error: string | null; startedAt: number; completedAt: number | null }
 export interface TokenUsage {
   input: number;
@@ -273,7 +279,7 @@ export function normalizeMaxFeedback(value: unknown): number {
 }
 
 export const emptyGraph: Graph = { originalGoal: "", nodes: [], edges: [] };
-export const defaultConfig: Config = { repository: "", model: "", thinkingLevel: "low", maxParallel: DEFAULT_MAX_PARALLEL, isolateParallelNodes: true, maxFeedback: DEFAULT_MAX_FEEDBACK, feedbackEnabled: false, autoApprove: true, postTaskReview: true, plannerWriteTools: true };
+export const defaultConfig: Config = { repository: "", model: "", thinkingLevel: "low", maxParallel: DEFAULT_MAX_PARALLEL, isolateParallelNodes: true, strictWorkspaceIsolation: false, maxFeedback: DEFAULT_MAX_FEEDBACK, feedbackEnabled: false, autoApprove: true, postTaskReview: true, plannerWriteTools: true };
 export const emptySnapshot: Snapshot = {
   runId: "", graph: emptyGraph, config: null, plan: null,
   nodes: {}, executions: [], events: [], approved: false, paused: false, phase: "draft", base: "", feedbackCounts: {},
@@ -374,7 +380,8 @@ type PlannerAssistantUpdate =
 export type PlannerAgentEvent =
   | { type: "extension_error"; extensionPath?: unknown; event?: unknown; error?: unknown }
   | { type: "agent_end" | "agent_settled" }
-  | { type: "message_start" | "message_end"; message?: { role: string; content?: unknown; [key: string]: unknown } }
+  | { type: "message_start" | "message_end"; piNReceivedAt?: number; timestamp?: number | string;
+      message?: { role: string; content?: unknown; [key: string]: unknown } }
   | { type: "message_update"; assistantMessageEvent?: PlannerAssistantUpdate }
   | { type: "tool_execution_start" | "tool_execution_end"; toolCallId?: string; toolName: string;
       args?: Record<string, unknown>; argsTruncated?: boolean; durationMs?: number; isError?: boolean;
@@ -448,6 +455,8 @@ export interface TranscriptItem {
   thinkingContentIndex?: number;
   // Raw stdout is displayed as text but is not assistant RPC stream content.
   rawOutput?: boolean;
+  /** Text-only payload of a completed Pi reply, attached to its last text row. */
+  reply?: { text: string; completedAt?: number; checkpoint?: ReplyCheckpoint };
   // Runtime's plain-text final-response fallback, not a second model message.
   // Absolute provenance lets older-page parsing retire only its matching copy.
   finalResponseCopy?: { source: string; offset: number };

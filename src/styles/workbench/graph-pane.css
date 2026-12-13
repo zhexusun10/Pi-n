@@ -13,7 +13,7 @@
   background: var(--bg-canvas);
   border-radius: var(--radius-surface);
   overflow: hidden;
-  box-shadow: var(--shell-card-shadow);
+  box-shadow: var(--shell-panel-shadow);
   position: relative;
   isolation: isolate;
   /* Keep the workbench and its overflowing outer shadow on their own
@@ -416,7 +416,7 @@
   100% {
     opacity: 1;
     transform: scale(1) translateY(0);
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+    box-shadow: 0 2px 6px rgb(var(--shadow-rgb) / 0.04);
   }
 }
 
@@ -434,7 +434,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-surface);
   --task-node-border-color: var(--border-default);
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 2px 6px rgb(var(--shadow-rgb) / 0.04);
   cursor: pointer;
   transition: box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -452,7 +452,7 @@
 
 .task-node:hover {
   --task-node-border-color: var(--border-hover, var(--brand-border, #93c5fd));
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 4px 12px rgb(var(--shadow-rgb) / 0.06);
 }
 
 .react-flow__node.node-entering .task-node {
@@ -607,7 +607,7 @@
   border-radius: 8px;
   color: var(--text-primary);
   background: var(--bg-canvas);
-  box-shadow: 0 4px 14px rgb(15 23 42 / 10%);
+  box-shadow: 0 4px 14px rgb(var(--shadow-rgb) / 10%);
   visibility: hidden;
   pointer-events: none;
   opacity: 0;
@@ -761,7 +761,7 @@
 }
 
 .react-flow__edge-textbg {
-  filter: drop-shadow(0 1px 3px rgba(15, 23, 42, 0.12));
+  filter: drop-shadow(0 1px 3px rgb(var(--shadow-rgb) / 0.12));
 }
 
 .react-flow__panel.react-flow__controls {
@@ -964,11 +964,11 @@
 
 /* Give the topology's persistent Continue/Pause control a subtle, neutral lift. */
 .graph-execution-control {
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 6px rgb(var(--shadow-rgb) / 0.12);
 }
 
 .graph-execution-control:not(:disabled):hover {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 2px 8px rgb(var(--shadow-rgb) / 0.16);
 }
 
 /* Write-back failures surface under the topology footer instead of a banner. */

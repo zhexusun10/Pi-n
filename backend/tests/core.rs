@@ -51,6 +51,7 @@ fn config() -> Config {
         planner_write_tools: true,
         feedback_enabled: true,
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         role_models: Default::default(),
     }
 }

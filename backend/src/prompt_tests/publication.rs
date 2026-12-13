@@ -39,6 +39,7 @@ fn completed_graph_is_published_by_driver() {
         engine: "fixture".into(),
         pi_command: String::new(),
         isolate_parallel_nodes: true,
+        strict_workspace_isolation: false,
         post_task_review: false,
         planner_write_tools: true,
         pi_args: Vec::new(),

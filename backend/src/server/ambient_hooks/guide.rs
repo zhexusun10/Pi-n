@@ -31,6 +31,12 @@ pub(super) fn write(
                 "modelCatalogPath",
                 "可用模型与思考等级（按模型 ID grep）：",
             ),
+            (
+                "history.md",
+                include_str!("../../../resources/ambient-hook/zh/history.md"),
+                "dataRoot",
+                "以上路径相对于数据目录：",
+            ),
         ]
     } else {
         [
@@ -51,6 +57,12 @@ pub(super) fn write(
                 include_str!("../../../resources/ambient-hook/en/targets.md"),
                 "modelCatalogPath",
                 "Available models and thinking levels (grep by model ID): ",
+            ),
+            (
+                "history.md",
+                include_str!("../../../resources/ambient-hook/en/history.md"),
+                "dataRoot",
+                "Paths above are relative to the data directory: ",
             ),
         ]
     };

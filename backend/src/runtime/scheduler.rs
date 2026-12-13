@@ -92,6 +92,19 @@ pub(super) fn decide(
         })
         .cloned()
         .collect();
+    // An invalidated writer still occupies its slot until it drains.
+    let occupied = running.max(live.len());
+    let limit = if !serial
+        && occupied > 0
+        && state.isolated_workspaces == Some(false)
+        && state.private_batch.is_empty()
+    {
+        state.config.as_ref().map_or(limit, |config| {
+            config.shared_refill_limit(ready.len(), limit)
+        })
+    } else {
+        limit
+    };
     if let Some(plan) = &state.plan {
         let mut ranks = BTreeMap::new();
         for (rank, layer) in plan.execution_batches.iter().enumerate() {
@@ -118,9 +131,41 @@ pub(super) fn decide(
         parents,
         blocked,
         ready,
-        // An invalidated writer still occupies its slot until it drains.
-        slots: limit.saturating_sub(running.max(live.len())),
+        slots: limit.saturating_sub(occupied),
     }
+}
+
+/// Only rank work competing for the same slots, after workspace and recovery
+/// filters. A reverse topological pass counts unfinished nodes on the longest
+/// path. Keep reserved peers and explicit recovery ahead of new work.
+/// Stable ties retain the existing layer and graph order.
+pub(super) fn prioritize(state: &Snapshot, ready: &mut [Node], slots: usize) {
+    if slots == 0 || ready.len() <= slots {
+        return;
+    }
+    let Some(plan) = &state.plan else { return };
+    let children = DependencyIndex::children(&state.graph);
+    let mut lengths = std::collections::HashMap::with_capacity(state.nodes.len());
+    for id in plan.execution_batches.iter().rev().flatten() {
+        let remaining = children
+            .neighbors(id)
+            .iter()
+            .filter_map(|child| lengths.get(child).copied())
+            .max()
+            .unwrap_or(0);
+        lengths.insert(
+            id.as_str(),
+            remaining + usize::from(state.nodes[id].status != "completed"),
+        );
+    }
+    let members: BTreeSet<_> = state.private_batch.iter().collect();
+    ready.sort_by_cached_key(|node| {
+        (
+            !members.contains(&node.id),
+            !state.nodes[&node.id].continuation,
+            std::cmp::Reverse(lengths.get(node.id.as_str()).copied().unwrap_or(0)),
+        )
+    });
 }
 
 #[cfg(test)]

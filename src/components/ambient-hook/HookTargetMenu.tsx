@@ -44,7 +44,6 @@ export function HookTargetMenu({ value, labels, current, existing, onChange }: P
     const right = Math.max(10, window.innerWidth - rect.right - 1);
     menu.style.right = `${Math.min(window.innerWidth - menu.offsetWidth - 10, right)}px`;
     menu.style.top = `${up ? rect.top - menu.offsetHeight - 6 : rect.bottom + 6}px`;
-    menu.style.transformOrigin = up ? "bottom right" : "top right";
 
     const close = () => setActive(null);
     const outside = (event: PointerEvent) => {

@@ -92,7 +92,9 @@ for (const mode of ["serial", "graph"]) {
       events = await page.evaluate(() => window.steerAudit.events);
       assert.equal(new Set(events.map(event => event.request_id)).size, 2);
       const expectedModifier = platform === "macOS" ? "Option" : "Alt";
-      await expect(page.getByText(`${expectedModifier} + Q to restore queued messages · ${expectedModifier} + S to interrupt tools and send`).first()).toBeVisible();
+      const actions = page.locator(".queued-steer-message .chat-bubble-tools").first();
+      await expect(actions.getByRole("button", { name: "Recall this message to the composer" })).toHaveAttribute("title", `Recall queued messages (${expectedModifier} + Q)`);
+      await expect(actions.getByRole("button", { name: "Interrupt and send this message" })).toHaveAttribute("title", `Interrupt tools and send (${expectedModifier} + S)`);
       await page.evaluate(() => window.steerAudit.consume("SAME"));
       await page.getByText("OUTPUT AFTER STEER", { exact: true }).waitFor();
       await input.fill("EXISTING DRAFT");
@@ -224,7 +226,7 @@ for (const mode of ["serial", "graph"]) {
     } finally { await context.close(); }
   });
 
-  test(`${mode}: hover actions target one queued message without replacing the draft`, { timeout: 30_000 }, async () => {
+  test(`${mode}: always-visible queue actions target one message without replacing the draft`, { timeout: 30_000 }, async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
     await context.addInitScript(() => localStorage.setItem("pi_n_language_v1", "en"));
     const page = await fixturePage(context);
@@ -256,13 +258,25 @@ for (const mode of ["serial", "graph"]) {
       await input.fill("KEEP MY DRAFT");
       const target = bubbles.nth(1);
       const send = target.getByRole("button", { name: "Interrupt and send this message" });
-      await expect(send).toHaveCSS("opacity", "0");
-      await target.locator(".chat-bubble-user").hover();
-      await expect(send).toHaveCSS("opacity", "1");
+      const recall = target.getByRole("button", { name: "Recall this message to the composer" });
+      const bubble = target.locator(".chat-bubble-user");
+      const status = target.locator(".chat-message-queue-status");
+      const copy = target.locator(".chat-message-copy-btn");
+      await page.mouse.move(0, 0);
+      await expect(copy).toHaveCSS("opacity", "0");
+      for (const control of [send, recall, status]) await expect(control).toHaveCSS("opacity", "1");
+      await expect(status).toHaveText("Queued");
+      await expect(status.locator("svg")).toBeVisible();
+      await expect(target.locator(".planner-steer-state")).toHaveCount(0);
+      const [message, left, right, clock] = await Promise.all([bubble, send, recall, status].map(el => el.boundingBox()));
+      assert.ok(left.y >= message.y + message.height && left.y === right.y && left.x < right.x);
+      assert.ok(right.x + right.width <= clock.x && Math.abs(right.y + right.height / 2 - clock.y - clock.height / 2) < 1);
+      await bubble.hover();
+      await expect(copy).toHaveCSS("opacity", "1");
+      assert.deepEqual(await status.boundingBox(), clock, "hover does not shift the queue status");
       await send.click();
       await expect(bubbles).toHaveCount(2);
       await expect(input).toHaveValue("KEEP MY DRAFT");
-      await bubbles.first().locator(".chat-bubble-user").hover();
       await bubbles.first().getByRole("button", { name: "Recall this message to the composer" }).click();
       await expect(input).toHaveValue("KEEP MY DRAFT\n\nSAME");
       await expect(bubbles).toHaveCount(1);
@@ -439,6 +453,13 @@ for (const mode of ["serial", "graph"]) {
       assert.equal(metrics.marginTop, "30px");
       assert.equal(metrics.marginBottom, "16px");
       assert.equal(metrics.listGap, "10px");
+      const reply = page.locator(".chat-message-assistant", { hasText: "OUTPUT AFTER STEER" });
+      const before = await reply.boundingBox();
+      await bubble.hover();
+      const [message, tools, after] = await Promise.all([bubble, row.locator(".chat-bubble-tools"), reply].map(el => el.boundingBox()));
+      assert.equal(after.y, before.y, "revealing actions must not move the reply");
+      assert.ok(tools.y + tools.height <= after.y + 1, "actions must not overlap the reply");
+      assert.ok(after.y - message.y - message.height <= 32, "the toolbar shares the existing gap before the reply");
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });
@@ -668,29 +689,25 @@ test("queued steer shortcut hint shows Option on macOS and Alt on non-macOS plat
       platform: "MacIntel",
       userAgentPlatform: "macOS",
       language: "zh-CN",
-      expected: "Option + Q 撤回排队消息 · Option + S 打断工具并发送",
-      forbidden: "Alt + S",
+      modifier: "Option",
     },
     {
       platform: "MacIntel",
       userAgentPlatform: "macOS",
       language: "en",
-      expected: "Option + Q to restore queued messages · Option + S to interrupt tools and send",
-      forbidden: "Alt + S",
+      modifier: "Option",
     },
     {
       platform: "Win32",
       userAgentPlatform: "Windows",
       language: "zh-CN",
-      expected: "Alt + Q 撤回排队消息 · Alt + S 打断工具并发送",
-      forbidden: "Option + S",
+      modifier: "Alt",
     },
     {
       platform: "Win32",
       userAgentPlatform: "Windows",
       language: "en",
-      expected: "Alt + Q to restore queued messages · Alt + S to interrupt tools and send",
-      forbidden: "Option + S",
+      modifier: "Alt",
     },
   ];
   for (const item of cases) {
@@ -708,9 +725,15 @@ test("queued steer shortcut hint shows Option on macOS and Alt on non-macOS plat
       const input = page.locator(".pane-bottom-chat textarea").first();
       await input.fill("CHECK HINT");
       await input.press("Enter");
-      const hint = page.locator(".planner-steer-state").first();
-      await expect(hint).toContainText(item.expected);
-      assert.equal((await hint.textContent())?.includes(item.forbidden), false);
+      const tools = page.locator(".queued-steer-message .chat-bubble-tools");
+      const status = tools.locator(".chat-message-queue-status");
+      const zh = item.language === "zh-CN";
+      await expect(status).toHaveText(zh ? "已排队" : "Queued");
+      await expect(status).toHaveAttribute("title", zh ? "等待当前步骤结束" : "Waiting for the current step to finish");
+      await expect(tools).not.toContainText(item.modifier);
+      const arrows = tools.locator(".chat-message-queue-btn");
+      await expect(arrows.first()).toHaveAttribute("title", zh ? `打断工具并发送（${item.modifier} + S）` : `Interrupt tools and send (${item.modifier} + S)`);
+      await expect(arrows.last()).toHaveAttribute("title", zh ? `撤回排队消息（${item.modifier} + Q）` : `Recall queued messages (${item.modifier} + Q)`);
     } finally {
       await context.close();
     }

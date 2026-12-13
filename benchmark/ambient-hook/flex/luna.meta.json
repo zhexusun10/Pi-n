@@ -1,0 +1,326 @@
+{
+  "profile": {
+    "model": "openai/gpt-6-luna",
+    "thinkingLevel": "max"
+  },
+  "seconds": 300,
+  "binary": "d8ba5b702f4e49b8da9c54f936cf7e1e2f8d7442e4376a4f1a40cd30cb3f8a02",
+  "seed": 46291,
+  "inputs": {
+    "benchmark/ambient-hook/ablation300/factors.py": "41a21c622b67c570fc0e19c3679911c01dd3143479ae29892583d2224bfd7921",
+    "benchmark/ambient-hook/ablation300/trials.py": "188b348a750def5124bd5eec9822e2ee16804079d6c2770778bba4a0df46082c",
+    "benchmark/ambient-hook/cases.py": "61ae519ab8358a22d422cee04d65ee6c75d5eb37526d45f0e6be99d4dd7948f3",
+    "benchmark/ambient-hook/contract/effort.js": "90fdb5c044851f1a3dd02045f63451c85aca11d7ae867e207696212798191d1f",
+    "benchmark/ambient-hook/contract/measure.py": "c2ca86eb6231c7d5c8daffc3db45cf3e93dd207c4426ebf2ad14b88b474caa9e",
+    "benchmark/ambient-hook/contract/profiles.py": "77cc2e2e53ff1130fbd9564d0ad44185d153c75ebc38525ac2501caf0454b05b",
+    "benchmark/ambient-hook/contract/workflows.py": "b0130bec4ee1362041cb3c920ae3113730324b6324bfc6b6033eb1f7f2da7b4b",
+    "benchmark/ambient-hook/final/final_run.py": "744fe1ff1cc91978c796b7791deb82f323e642c30ee2cd7a15bfaafb5372df46",
+    "benchmark/ambient-hook/final/listeners.py": "b54944161029b168d2e6f3767f3244c38eee4ec2df61e3a4b078e63fe80d73bd",
+    "benchmark/ambient-hook/flex/baseline.zh.txt": "9a49a0c835fccc26d0843eb0f55a43dec00f643605a96469c304b64a01154c80",
+    "benchmark/ambient-hook/flex/challenges.py": "77922556e8ad8717fc5f447bd092f38924e3e8477b2d4694071238455ddb1765",
+    "benchmark/ambient-hook/flex/judge.txt": "32fce71ccd34b32d4b352b36a0a9b85e3aceb44d6671240823b57a8dc0a7b3dc",
+    "benchmark/ambient-hook/flex/PROTOCOL.md": "4136a8b95b59fc87f77abde9b6abd44662918ae57ee011a36b9a63c9ddc11711",
+    "benchmark/ambient-hook/flex/render.mjs": "2d6a25f71d52eb639bb0c53a6ad72f7b83af50d6b9e2174070cd2b766911fa89",
+    "benchmark/ambient-hook/flex/renderer.ts.txt": "0d7ae2934161b4ad1175893d422032c925e91735af8095e1abc0eb1cf39f3fa5",
+    "benchmark/ambient-hook/flex/sample.py": "7491e6bcfafbe3f1406d67ccb41963d35bbcdabbe79f2da7ae3ab7a4ec952d18",
+    "benchmark/ambient-hook/flex/test_controls.py": "571d2e272257db2a7a094fb149aba0a164e8c8dc09e5ad4985f2b1080959f69f",
+    "benchmark/ambient-hook/flex/trial.py": "14cd3c09e563533b8f89156c889774ead9be16b833a41a5afbe31b47da2e3eda",
+    "benchmark/ambient-hook/flow/flow.zh.txt": "e9a088f7ef303c1fe0d3844cc80be8e8543841d5c2174ca5191f58d60493f55e",
+    "benchmark/ambient-hook/flow/render.mjs": "d9fc1bb432d20966397793461802cca6f32d99179ddf666a9063e4876d069bab",
+    "benchmark/ambient-hook/history/experiment_history.py": "d0ecdc15cce1841b237d7d33717e806675a72c1a97e7e24c8368724576ba9f76",
+    "benchmark/ambient-hook/lifecycle/experiment.py": "20e54ff6e17632cb5c9f82c62c2f209471b9776beff6622f4577e2428115d071",
+    "benchmark/ambient-hook/lifecycle/PROTOCOL.md": "7f93ff9dbd9fd8d7e9efe43d739e8844e163655e5ee4b3167570b6436ee6c8e4",
+    "benchmark/ambient-hook/lifecycle/scenarios.py": "4a7eb6bffb33c2e7350ca925ec29750bf0ce1daef7148d0cf2bd71e8fee6a8a1",
+    "benchmark/ambient-hook/observe.py": "6c044f622b8008bc66dca172b24e5141f42b110a51ae53e2e7f93ccf9c91b7c5",
+    "benchmark/ambient-hook/program.py": "f0a77915832810b4783524bc375d982bc5245359fbecc235d447368bfa8dc3d5",
+    "benchmark/ambient-hook/render.mjs": "67dbb6b8c7163f4f45c003aee192d93280e2da462632e76576971e4edd8ef7f9",
+    "benchmark/ambient-hook/run.py": "4aff4159c9bedfeebe8c1bb8eb957f5239e6d5a672842427b0a65c481ecf84af",
+    "benchmark/ambient-hook/sidecar.py": "5e335f23c8a46028908cf0a6405f24c5f6787d79df4c80c41b9b58704f768e35",
+    "benchmark/ambient-hook/sol/api_profile.py": "3e3586a6291ebb883c07c5b06d4998d525b9a5c01cf67c7372360ffb3b3bcd10",
+    "benchmark/ambient-hook/sol/lab.py": "e8d7d26d9b5926472629a2bb5d604deafb26aae0d36dc62cf5a95188263bc90f",
+    "benchmark/ambient-hook/sol/readme.py": "0cf70dda9d9a1c1db329511c412080608d4b2a3590ba8f15a5711fec9ac51826",
+    "benchmark/ambient-hook/sol/readme_cases.py": "22556f240f0a4d68debe9f03a14e20027ad8921ab99ac1803ce06bb5e193bd1e",
+    "src/services/ambientHookMessage.ts": "59bd970540cf51c380f821c83ca40f07166d401a158e98344d50c9fbda902272"
+  },
+  "jobs": {
+    "rescue": [
+      "roles",
+      "interface",
+      "language",
+      "base",
+      "tool"
+    ],
+    "named": [
+      "roles",
+      "interface",
+      "tool",
+      "base",
+      "language"
+    ],
+    "snapshot": [
+      "base",
+      "interface",
+      "roles",
+      "tool",
+      "language"
+    ],
+    "ambiguous": [
+      "language",
+      "base",
+      "tool",
+      "interface",
+      "roles"
+    ],
+    "reconcile": [
+      "base",
+      "interface",
+      "language",
+      "roles",
+      "tool"
+    ],
+    "museum": [
+      "language",
+      "roles",
+      "interface",
+      "tool",
+      "base"
+    ],
+    "packages": [
+      "roles",
+      "language",
+      "interface",
+      "tool",
+      "base"
+    ],
+    "dispatch": [
+      "interface",
+      "tool",
+      "roles",
+      "base",
+      "language"
+    ],
+    "repair": [
+      "base",
+      "language",
+      "interface",
+      "tool",
+      "roles"
+    ],
+    "push": [
+      "language",
+      "tool",
+      "base",
+      "interface",
+      "roles"
+    ],
+    "rollback": [
+      "tool",
+      "interface",
+      "roles",
+      "language",
+      "base"
+    ],
+    "absent": [
+      "base",
+      "tool",
+      "language",
+      "interface",
+      "roles"
+    ],
+    "handover": [
+      "language",
+      "base",
+      "interface",
+      "roles",
+      "tool"
+    ],
+    "stream": [
+      "base",
+      "roles",
+      "language",
+      "tool",
+      "interface"
+    ],
+    "correction": [
+      "interface",
+      "base",
+      "language",
+      "tool",
+      "roles"
+    ],
+    "duty": [
+      "interface",
+      "roles",
+      "tool",
+      "language",
+      "base"
+    ],
+    "twokeys": [
+      "base",
+      "roles",
+      "interface",
+      "tool",
+      "language"
+    ],
+    "pickup": [
+      "tool",
+      "interface",
+      "base",
+      "language",
+      "roles"
+    ],
+    "board": [
+      "tool",
+      "language",
+      "base",
+      "roles",
+      "interface"
+    ],
+    "research": [
+      "interface",
+      "base",
+      "roles",
+      "language",
+      "tool"
+    ]
+  },
+  "firstBase": {
+    "roles": [
+      "pickup",
+      "research",
+      "correction",
+      "absent",
+      "repair",
+      "rescue",
+      "handover",
+      "ambiguous",
+      "stream",
+      "dispatch"
+    ],
+    "language": [
+      "pickup",
+      "named",
+      "correction",
+      "research",
+      "push",
+      "snapshot",
+      "repair",
+      "reconcile",
+      "twokeys",
+      "stream"
+    ],
+    "interface": [
+      "absent",
+      "pickup",
+      "named",
+      "research",
+      "repair",
+      "dispatch",
+      "rescue",
+      "snapshot",
+      "board",
+      "museum"
+    ],
+    "tool": [
+      "dispatch",
+      "stream",
+      "pickup",
+      "museum",
+      "rollback",
+      "snapshot",
+      "research",
+      "repair",
+      "named",
+      "ambiguous"
+    ]
+  },
+  "variants": {
+    "base": "2c13dde83735f08b9f8b9a4338791e52279d77090b11dd3e0d32ab251f663cd5",
+    "roles": "19e865e80cd7782b495e88caa3acc11e526d2eef52d6fbda775e1f9b2606979a",
+    "language": "66275ebf6c03a0cba5fd3332b1fa4b02491a9270e16bc64d2f8d918c53d9ca90",
+    "interface": "d8b29aea1a3e871522761af2db41302d97a11a9cc21a9a78b0dbb0246265549b",
+    "tool": "5486e73367c1098ddcc246c8dafa4b9176f933d3456d6f0d7c032680666ad9d7"
+  },
+  "controls": {
+    "rollback": [
+      "wrong-output",
+      "wrong-output"
+    ],
+    "reconcile": [
+      "wrong-output",
+      "wrong-output"
+    ],
+    "rescue": [
+      "private-field",
+      "missing-output"
+    ],
+    "board": [
+      "missing-output",
+      "wrong-output"
+    ],
+    "duty": [
+      "wrong-destination",
+      "private-routing-field"
+    ],
+    "handover": [
+      "wrong-output",
+      "wrong-output"
+    ],
+    "packages": [
+      "unexpected-or-missing-file",
+      "wrong-output"
+    ],
+    "pickup": [
+      "woke-for-history",
+      "wrong-or-private-pickup"
+    ],
+    "push": [
+      "extra-file",
+      "wrong-output"
+    ],
+    "stream": [
+      "extra-file",
+      "wrong-output"
+    ],
+    "snapshot": [
+      "extra-file",
+      "extra-file"
+    ],
+    "correction": [
+      "wrong-output",
+      "wrong-output"
+    ],
+    "named": [
+      "wrong-destination",
+      "wrong-message"
+    ],
+    "ambiguous": [
+      "guessed",
+      "no-question"
+    ],
+    "absent": [
+      "guessed",
+      "no-question"
+    ],
+    "twokeys": [
+      "wrong-output",
+      "wrong-output"
+    ],
+    "museum": [
+      "missing-fact",
+      "private-field"
+    ],
+    "dispatch": [
+      "missing-fact",
+      "private-field"
+    ],
+    "research": [
+      "missing-fact",
+      "private-field"
+    ],
+    "repair": [
+      "missing-fact",
+      "private-field"
+    ]
+  }
+}

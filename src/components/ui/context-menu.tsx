@@ -34,6 +34,14 @@ interface ContextMenuContextValue {
 
 const ContextMenuContext = createContext<ContextMenuContextValue | null>(null);
 
+function handleMenuItemClick(event: React.MouseEvent, close?: (restoreFocus: boolean) => void) {
+  event.stopPropagation();
+  const item = event.target instanceof Element ? event.target.closest("[role=menuitem]:not(:disabled)") : null;
+  if (item && item.getAttribute("data-keep-menu-open") !== "true") {
+    close?.(item.getAttribute("data-restore-focus") !== "false");
+  }
+}
+
 interface ContextMenuProps {
   anchor: ContextMenuAnchor;
   placement?: "at-point" | "above-trigger";
@@ -91,7 +99,7 @@ export function ContextMenu({ anchor, placement = "at-point", label, onClose, ch
       });
     };
     place();
-    menu.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus({ preventScroll: true });
+    focusFirstMenuItem(menu);
     const observer = new ResizeObserver(place);
     observer.observe(menu);
     return () => observer.disconnect();
@@ -175,17 +183,17 @@ export function ContextMenu({ anchor, placement = "at-point", label, onClose, ch
           event.preventDefault();
           event.stopPropagation();
         }}
-        onClick={event => {
-          event.stopPropagation();
-          const item = event.target instanceof Element ? event.target.closest("[role=menuitem]:not(:disabled)") : null;
-          if (item && item.getAttribute("data-keep-menu-open") !== "true") close(true);
-        }}
+        onClick={event => handleMenuItemClick(event, close)}
       >
         {children}
       </div>
     </ContextMenuContext.Provider>,
     document.body,
   );
+}
+
+function focusFirstMenuItem(menu: HTMLElement) {
+  menu.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus({ preventScroll: true });
 }
 
 interface ContextMenuSubmenuProps {
@@ -261,7 +269,7 @@ export function ContextMenuSubmenu({
     place();
     if (focusFirstOnOpenRef.current) {
       focusFirstOnOpenRef.current = false;
-      submenu.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus({ preventScroll: true });
+      focusFirstMenuItem(submenu);
     }
     const observer = new ResizeObserver(place);
     observer.observe(submenu);
@@ -271,14 +279,21 @@ export function ContextMenuSubmenu({
     };
   }, [ctx, disabled, open]);
 
+  const enterSubmenu = () => {
+    clearCloseTimer();
+    // Hover may have already mounted the submenu, so setOpen(true) alone
+    // would not run the layout effect that transfers keyboard focus.
+    if (submenuRef.current) return focusFirstMenuItem(submenuRef.current);
+    focusFirstOnOpenRef.current = true;
+    setOpen(true);
+  };
+
   const handleTriggerKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
     if (event.key === "ArrowRight" || (!onTriggerClick && (event.key === "Enter" || event.key === " "))) {
       event.preventDefault();
       event.stopPropagation();
-      clearCloseTimer();
-      focusFirstOnOpenRef.current = true;
-      setOpen(true);
+      enterSubmenu();
     }
   };
 
@@ -332,9 +347,7 @@ export function ContextMenuSubmenu({
             onTriggerClick();
           } else {
             event.stopPropagation();
-            clearCloseTimer();
-            focusFirstOnOpenRef.current = true;
-            setOpen(true);
+            enterSubmenu();
           }
         }}
       >
@@ -356,12 +369,7 @@ export function ContextMenuSubmenu({
             event.preventDefault();
             event.stopPropagation();
           }}
-          onClick={event => {
-            event.stopPropagation();
-            if (event.target instanceof Element && event.target.closest("[role=menuitem]:not(:disabled)")) {
-              ctx?.closeMenu(true);
-            }
-          }}
+          onClick={event => handleMenuItemClick(event, ctx?.closeMenu)}
         >
           {children}
         </div>,

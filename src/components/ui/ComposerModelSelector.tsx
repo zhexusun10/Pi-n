@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, us
 import { AnimatePresence } from "motion/react";
 import { Zap } from "lucide-react";
 import { t } from "../../i18n";
+import { BoundedLruCache } from "../../lib/BoundedLruCache";
 import {
   normalizeModelThinkingLevels,
   providerIdForModel,
@@ -35,12 +36,24 @@ interface ComposerModelSelectorProps {
   onPendingVerificationChange?: (pending: boolean) => void;
 }
 
+// Page-local paint hints only. A remounted toggle must verify its own scope
+// before a click can turn the last known mode into a command.
+const fastModeHints = new BoundedLruCache<string, FastMode>(() => 1, 64);
+
 function useFastMode(eligible: boolean, {
   fastRevision, isWorking, runId, nodeSessionId: sessionId, extensionDraftKey, extensionDraftId: draftId,
 }: ComposerModelSelectorProps) {
-  // The first click allocates a draft ID. Refresh its status without removing the button under the pointer.
-  const scope = eligible ? JSON.stringify([runId, sessionId, extensionDraftKey]) : null;
-  const [status, setStatus] = useState<{ scope: string; mode: FastMode; revision: number } | null>(null);
+  // A quick A → B → A needs a new verification even if B never replied.
+  const selectionRevision = piExtensions.getSelectionRevision();
+  const target = useMemo(() => {
+    if (!eligible) return null;
+    const scope = JSON.stringify([runId, sessionId, extensionDraftKey, selectionRevision]);
+    const key = JSON.stringify([scope, draftId]);
+    return { scope, key, draftId, hint: fastModeHints.get(key) };
+  }, [eligible, runId, sessionId, extensionDraftKey, selectionRevision, draftId]);
+  const [status, setStatus] = useState<{
+    target: NonNullable<typeof target>; mode: FastMode | null; revision: number;
+  } | null>(null);
   // A promoted draft writes its choice on the first provider request, after
   // run_started. Reconcile once when a composer opened mid-turn goes idle.
   const [openedWorking, setOpenedWorking] = useState(isWorking);
@@ -48,17 +61,27 @@ function useFastMode(eligible: boolean, {
     if (openedWorking && !isWorking) setOpenedWorking(false);
   }, [openedWorking, isWorking]);
   useEffect(() => {
-    if (!scope) return;
+    if (!target) return;
     const controller = new AbortController();
-    void piExtensions.fastStatus(runId, sessionId, draftId, controller.signal).then(({ mode }) => {
+    const resolve = (mode: FastMode | null) => {
       if (controller.signal.aborted) return;
-      setStatus(mode === "fast" || mode === "ultra" || mode === "off" ? { scope, mode, revision: fastRevision } : null);
-    }).catch(() => {
-      if (!controller.signal.aborted) setStatus(null);
-    });
+      if (mode) fastModeHints.set(target.key, mode);
+      else fastModeHints.delete(target.key);
+      setStatus({ target, mode, revision: fastRevision });
+    };
+    void piExtensions.fastStatus(runId, sessionId, draftId, controller.signal).then(({ mode }) => {
+      resolve(mode === "fast" || mode === "ultra" || mode === "off" ? mode : null);
+    }, () => resolve(null));
     return () => controller.abort();
-  }, [scope, fastRevision, runId, sessionId, draftId, openedWorking]);
-  return status?.scope === scope ? status : null;
+  }, [target, fastRevision, runId, sessionId, draftId, openedWorking]);
+
+  if (!target) return null;
+  if (status?.target === target) return status.mode ? status : null;
+  // The first click allocates a draft ID. Keep the existing button under the
+  // pointer during that handoff, but never reuse a different draft's choice.
+  const allocatingDraft = draftId && status?.target.scope === target.scope && !status.target.draftId;
+  const mode = target.hint ?? (allocatingDraft ? status.mode : null);
+  return mode ? { mode, revision: null } : null;
 }
 
 export function ComposerModelSelector(props: ComposerModelSelectorProps) {
@@ -317,12 +340,13 @@ export function ComposerModelSelector(props: ComposerModelSelectorProps) {
   );
 
   const fastEnabled = !!fast && fast.mode !== "off";
-  return <>
+  return <div className="prompt-box-model-controls">
     {fast && (
       <button
         type="button"
         className="prompt-box-icon-btn prompt-box-fast-toggle"
         data-testid="composer-fast-toggle"
+        data-fast-preview={fast.revision === null || undefined}
         aria-label={fast.mode === "ultra" ? "Ultra Fast" : "Fast"}
         aria-pressed={fastEnabled}
         aria-description={fast.mode === "off" ? t("开启 Fast") : fast.mode === "ultra" ? t("关闭 Ultra Fast") : t("关闭 Fast")}
@@ -337,5 +361,5 @@ export function ComposerModelSelector(props: ComposerModelSelectorProps) {
       </button>
     )}
     {picker}
-  </>;
+  </div>;
 }

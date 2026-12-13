@@ -37,25 +37,42 @@ If Pi^n also has its own `models.json`, local Pi definitions win on conflicts an
 
 ## Customize the home screen
 
-In **Settings → Appearance**, choose **Tri-color grid** (the default), **Animated paths** or **+** to upload a custom background. You can import an image or use self-contained HTML, CSS, SVG or GLSL. Only the browser version runs background scripts, including JavaScript Canvas. Use code you trust.
+In **Settings → UI**, choose **Tri-color grid** (the default), **Animated paths** or **+** to upload a custom background. You can import an image or use self-contained HTML, CSS, SVG or GLSL. Only the browser version runs background scripts, including JavaScript Canvas. Use code you trust.
 
 Under **Accent color**, choose **Blue** (the default), **Black** or **Custom**. Enter a hex color and either use the suggested card tint or choose a second color, then save. In the same card you can also configure **Auto-expand chain of thought while running**, **Show execution graph overview** (off by default), **Completion notifications** (system alerts when a background task finishes, with a desktop OS permission button when needed), and **Notification sound**. These preferences are stored in the current browser and do not change a conversation or backend settings.
 
 ## Choose node workspace isolation
 
 **Settings → Compile mode settings → Isolate parallel node workspaces** applies to new
-conversations. When no nodes are running, dispatching up to three ready nodes
-shares your source directory; larger groups use independent workspaces. While
-source-native nodes run, newly ready work fills free slots without waiting for
-unrelated siblings and keeps sharing source, even above three concurrent nodes.
+Compile conversations. Turn on **Strict workspace isolation** underneath it to
+run even a single node in a private workspace. Turning off the parent setting
+disables strict isolation and remembers your choice.
+
+By default, strict isolation is off. Up to three nodes can share your source
+directory at once. If four or more nodes are ready and the worker limit allows
+them to run together, they wait for active source writers to finish. Pi^n then
+captures a fresh snapshot and starts them in independent workspaces. Smaller
+groups can fill free slots while keeping the number of source writers at three
+or fewer.
 The overview's **batches** (when **Settings → UI settings → Show execution graph overview** is enabled; off by default) describe topology layers, not mandatory waits between layers.
-While a private batch is running, remaining peers and retries have priority.
-Free workers can then start a downstream node as soon as all its parents finish,
-without waiting for unrelated workers. For example, if A and B are running and
-C depends only on A, C can start from A's saved snapshot while B is still busy.
-C gets its own workspace and joins the current write-back, so the private batch
-count can grow. A live Planner turn, pending feedback, a failed or paused member,
-or an incompatible workspace can defer this early start.
+
+In both modes, if B depends only on A and A has no other consumer, B can take
+over A's private workspace without writing to the source directory first.
+This works even if all other nodes have finished. In strict mode, branches
+and joins can also continue from saved snapshots at that point. Each branch
+gets a separate workspace, and a join combines its parents' results.
+
+Existing members of a private batch get the first available slots. In both
+shared and private workspaces, resumed nodes take priority over new work.
+When slots are limited, Pi^n favors the longest remaining dependency chain
+within each priority group. It counts unfinished nodes and ignores feedback
+edges. Ties keep the existing layer and graph order.
+
+Free workers can start a downstream node as soon as all its parents finish,
+even if an unrelated private node failed or was paused. These nodes join the
+current batch. Pausing the entire run still stops dispatch. A live Planner
+turn, a feedback check or an incompatible workspace can defer a handoff or
+require an earlier write-back.
 The source project receives the batch only after all members succeed. Once the
 workers drain and the results are delivered, the next group chooses its workspace
 mode again. Planner review runs in the source project after delivery.
@@ -64,7 +81,7 @@ claiming completion. Manually resolved private inputs stay private until their
 node task succeeds; successful managed result runs also deliver their new files
 before another result launch.
 
-Turn the option off to always share source, reducing environment setup and merge
+Turn off **Isolate parallel node workspaces** to always share source, reducing environment setup and merge
 cost and making intermediate files visible immediately. Shared agents have no
 per-node filesystem isolation: concurrent edits can overwrite each other, failed
 work remains in source, and there is no automatic file rollback. Your external
@@ -87,9 +104,9 @@ Start with a disposable project and keep an independent backup of important work
 
 Each Compile node gets its own task and works with project files. Ordinary dependencies make upstream workspace results available, not the upstream agents’ instructions or conversations. This applies even when nodes share your source directory.
 
-The [default Planner](../backend/resources/prompts/planner.md) keeps routine tasks brief. For harder work it spells out key decisions, suggests a concrete approach and explains how to check the result. For integration or verification, look for the expected behavior across components and a rule for resolving disagreements.
+The [default Planner](../backend/resources/prompts/planner.md) keeps routine tasks brief. For harder work it spells out key decisions, suggests a concrete approach and explains how to check the result. For integration or verification, look for how the parts should work together from start to finish and which behavior takes precedence if they conflict.
 
-For example, “check sidebar order” leaves the agent guessing whether recency or pinning wins. “Pin a conversation, create another in the same project, then reopen the app. The pinned conversation must stay above the new one” gives the agent a test and the expected result. If a key decision is missing, ask the Planner to revise the task before approval. [How we compared Planner prompts](../benchmark/planner/carry/REPORT.md).
+For example, “check sidebar order” leaves the agent guessing whether recency or pinning wins. “Pin a conversation, create another in the same project, then reopen the app. The pinned conversation must stay above the new one” gives the agent a test and the expected result. If a key decision is missing, ask the Planner to revise the task before approval. [How we compared Planner prompts](../benchmark/README.md#compile-planner).
 
 ## Follow and steer the work
 
@@ -207,24 +224,30 @@ Under **When triggered**, choose where the task should go, then click **Create H
 | **New Direct** or **New Compile** | Each wake starts a new conversation in that mode. |
 | **Script only** | A local program handles events without waking an agent. Creating the Hook still uses a Direct. |
 
-Except for explicit continuation, an existing Direct writes the Hook itself. Home and Compile always start a new Direct to write it. Keep the Pi^n backend running for listeners and event delivery. To change a rule, return to the authoring conversation under **Ambient** in the sidebar.
+The dialog always opens a separate Direct to write the Hook, regardless of the delivery choice. In a conversation, **When triggered** defaults to continuing that Direct or Compile. The writer is told which conversation the request came from and can consult its context if needed. On Home, the default is **Follow description**. Keep the Pi^n backend running for listeners and event delivery. To change a rule, return to the authoring conversation under **Ambient** in the sidebar.
 
-Each Hook has a card at the bottom of its authoring conversation. **Enabled** means the configuration is active, not that a task has run. Expand the file count to copy the directory, `hook.json` or a script’s full path.
+When two conversations have the same title, use the short ID in the picker to distinguish them. With multiple matches, Enter focuses the first result so you can confirm the intended conversation.
 
-- **Recent activity** shows up to six recorded events, including local work, skipped events and delivery failures. Earlier records may not have timestamps. **Sent to conversation** confirms delivery, not task completion. For a conversation in this project, follow the link to check the result.
+Each Hook has a card at the bottom of its authoring conversation. **Enabled** confirms registration. A separate warning identifies a listener that is restarting or producing unusable events. Expand the file count to copy the directory, `hook.json` or a script’s full path.
+
+- **Recent activity** shows up to six recorded events, including local work, skipped events and delivery failures. A listener can check for changes without emitting an event, so quiet checks have no entry here. Earlier records may not have timestamps. **Sent to conversation** confirms delivery, not task completion. For a conversation in this project, follow the link to check the result.
 - **Edit rule** sends your instructions to the original writer for that specific Hook. It does not create a new Hook or replace a draft in the main composer.
-- **Pause** stops listeners and blocks new events without cancelling work already started. The pause survives restarts. **Resume** checks the current configuration before starting the listeners again.
+- **Pause** stops listeners and blocks new events without cancelling work already started. The pause survives restarts. While paused, the check command validates the definition and referenced script files without running them. Inspect `validation` even when `status` is `paused`. **Resume** rechecks the configuration, including the target and model settings, before starting listeners again.
 
-To skip the dialog, type `/ambienthook` or `/ambient hook` followed by your request in the composer. For example: `/ambienthook When a project turn fails, append its conversation ID to a local file. Do not wake an agent.` Completing the command leaves the cursor in the composer. Send a nonempty request, including multiple lines if needed, to create the Hook using **Follow description**. Pi removes the leading command before sending the request to the writer. The editor and chat show the request rather than the internal authoring instructions; raw session and trace exports still contain the original instructions.
+To skip the dialog, type `/ambienthook` or `/ambient hook` followed by your request in the composer. For example: `/ambienthook When a project turn fails, append its conversation ID to a local file. Do not wake an agent.` Completing the command leaves the cursor in the composer. Send a nonempty request, including multiple lines if needed, to create the Hook using **Follow description**. A slash command in a Direct uses that Direct as the writer. Home and Compile start a new Direct. Pi removes the leading command before sending the request to the writer. The editor and chat show the request rather than the internal authoring instructions; raw session and trace exports still contain the original instructions.
 
 ### Check a new Hook
 
-1. **Draft:** Pi^n creates the directories, including `scripts/` and the Hook's private, persistent `localData/`. The supplied `hook.json` and `hook-status.json` paths are destinations, not files to read yet.
+1. **Draft:** Pi^n creates the directories, including `scripts/` and the Hook's private, persistent `localData/`. The supplied `hook.json` path is where the author creates the definition, not a file to read yet.
 2. **Definition:** The author saves any programs first, then creates `hook.json`. Pi^n watches that file and applies valid changes automatically.
-3. **Activation:** After reading the definition, Pi^n writes **`hook-status.json`**. If it hasn't appeared yet, wait briefly and recheck. For `invalid`, correct the reported `error` and save again. `active` means enabled, not that the task has run. Never open the sender's `connection.json` in the agent or send a test event just to check activation.
+3. **Activation:** After saving, the author runs the supplied one-line `--check-hook` command. It asks the running Pi^n receiver to check the latest files and returns JSON, including the default destination and, for a fixed conversation, its actual ID, mode and any explicit title. Correct an `invalid` configuration and check again. Retry `pending`. A `paused` Hook stays paused. Both `active` and `finished` exit successfully. A one-time Hook can finish before its first check. Never open the sender's `connection.json` in the agent or send test events to verify activation. The legacy `hook-status.json` remains available for compatibility.
 4. **Delivery:** Check the actual target conversation or output file after a matching event. `defaultTarget` shows the fallback (`new-direct`, `new-compile`, `current` or `existing`), even for a handler without a static message. It does not promise a wake or show a handler's per-event override.
 
-Removing `hook.json` disables the Hook and stops its listeners without deleting saved state. The draft's optional `reference/` notes cover event filters, logs and listeners (`events.md`), message inputs (`inputs.md`) and conversation or model choices (`targets.md`). These notes are not attached to a wake.
+For valid configurations, including paused edits, `--check-hook` returns `triggerScope` in the same order as `events`. Each entry shows the event pattern, its internal or external source, whether it uses a wildcard, and the number of exact payload field matches (`filterCount`). It omits field names, values and any logic inside programs. `triggerCount` gives the total. `eventsTruncated` flags either more than 12 entries or a pattern longer than 100 characters.
+
+Removing `hook.json` disables the Hook and stops its listeners without deleting saved state. The draft's optional `reference/` notes cover event filters, logs and listeners (`events.md`), message inputs (`inputs.md`), conversation or model choices (`targets.md`) and local history lookup (`history.md`). These notes are not attached to a wake.
+
+`history.md` gives the author the local data directory and the locations of the conversation database, sessions and planning logs. It tells the author not to modify history. This is an instruction, not a database sandbox. It does not prescribe a tool or workflow.
 
 ### Choose when an ambient Hook runs
 
@@ -243,6 +266,7 @@ The smallest Hook needs **`on` and either `prompt` or `handler`**. For example, 
 | `project` | Owning project. Defaults to the draft project. An absolute path or a path relative to that project changes where work runs, not where the Hook is stored. |
 | `on` | Event name, filter object, or nonempty array of either. Any matching entry admits the event once. |
 | `listen` | One supervised program or an array of programs that produce external events. Not needed for built-in events or an existing sender. |
+| `restartDelayMs` | Optional delay after a listener exits, including a normal exit. Applies to all listeners in this Hook. Requires `listen`. Use an integer from 100 to 86,400,000 milliseconds. The default is 2,000. |
 | `handler` | Local program that can act, filter, save state, choose a destination or write the final message. |
 | `prompt` | Fixed text, a template or a `{text, inputs}` object. Used unless the handler skips or supplies its own message. |
 | `target` | Omit for a new Direct conversation. Use an existing ID, `"current"` when bound, or a settings object. |
@@ -280,7 +304,7 @@ fs.appendFileSync(path.join(process.env.PI_N_LOCAL_DATA, 'failed.txt'), payload.
 This handler exits successfully without writing stdout. With no `prompt` it does not create or resume a Run or call a model. `PI_N_LOCAL_DATA` survives edits and restarts. Use it for cursors, deduplication keys or a small database. Distinct events can run concurrently; use atomic updates or transactions for shared state.
 
 - `handler` runs in the project and receives `{id,type,payload}` as JSON on stdin. Use ordinary code for conditions and actions. For a program that sometimes needs help, **omit the top-level `prompt`** and emit `{"prompt":"the actual task"}` only when needed. This makes an early return with no stdout safe. If you also set a static `prompt`, silence means **send that prompt**, not skip it.
-- `listen` runs in the Hook directory. Listeners are long-running; the backend restarts exited listeners. Keep them in the foreground.
+- `listen` runs in the Hook directory. Keep listeners in the foreground. The backend restarts listeners that exit. The check command reports the first 12 listeners in configuration order under `listenerRuntime`, with zero-based indices and restart counts. For stdout listeners it also reports malformed lines and rejected events. Counters reset when the listener group is replaced, including on resume. Consult **Recent activity** to check individual deliveries.
 - Both accept an absolute or Hook-relative script path, or `{"program":"node","args":["path/to/worker.cjs"]}`. Script paths select an interpreter by extension (Node, Python, sh, Bash, PowerShell) or run an executable directly. Program objects use literal arguments, no implicit shell, and their process working directory. `PI_N_PROJECT` and `PI_N_HOOK_DIR` identify both directories.
 - `reference/events.md` includes the selected conversation's main JSONL path when available. Read, grep or watch this file for content changes. For an actual built-in event, the handler and input commands can read the source Direct or Planner JSONL at `PI_N_SOURCE_LOG`. Read **at most the first `PI_N_SOURCE_LOG_BYTES` bytes** to exclude later appends. Both variables are absent without a source log. A listener watching a specific file should use that file's path, not assume it is the source of every event. To extract a final answer, filter JSONL entries by `type: "message"`, `message.role: "assistant"` and `message.stopReason: "stop"`. Select `text` from `message.content` blocks of type `text`. Avoid loading whole sessions into a prompt.
 
@@ -307,6 +331,21 @@ For a polling source, decide whether the first snapshot is history or work to pr
 Use one complete UTF-8 JSON object per line, up to 64 KiB before the newline. Flush each line; put diagnostics on stderr. Malformed, oversized, unterminated or reserved `pi:` events are rejected. The receiver shares filtering and deduplication with HTTP and pauses the pipe when workers are full. There is no per-line acknowledgment. Use HTTP if you need to check receipts or recover after interruption.
 
 A command such as `{"stdout":{"program":"node","args":["scripts/watch.cjs","inbox"]}}` works too. Combine multiple entries in an array. Plain script paths and unwrapped command objects keep their existing HTTP behavior: printing JSON in their logs will **not** trigger an event.
+
+### Finish a Hook permanently
+
+An ordinary handler exit completes one event. A listener that exits restarts after the configured delay. For a one-time reminder, a deadline or a finite task, the local program can explicitly end the whole Hook.
+
+| Program output | Effect |
+| --- | --- |
+| Handler returns `{"finished":true,"prompt":"The file is ready."}` | Send the final message and finish after successful handoff. |
+| Handler returns `{"finished":true,"wake":false}` | Finish quietly, even with a default prompt. Using `finished` alone preserves the normal default prompt behavior. |
+| A `listen.stdout` line contains `{"finished":true}` | Stop immediately without an event. |
+| A `listen.stdout` line contains `{"finished":true,"event":{"id":"ready-1","type":"file.ready","payload":{}}}` | Finish only if this new event matches and processing succeeds, including any required handoff. |
+
+Put the final event and the finish signal on the same line to make completion depend on that event. A failed handoff leaves the Hook active. Event IDs still deduplicate failed receipts. A new attempt needs a new ID. HTTP senders and ordinary event payloads cannot mark a Hook finished.
+
+**Completed** stops all listeners and subscriptions for this Hook and persists across restarts. Work already under way may finish. The card retains files and recent activity. Create a new Hook to run it again. `--check-hook` reports `finished` once the Hook has ended. This confirms the end of the automation. Check the destination for work delegated to a conversation.
 
 ### Decide whether and where to wake an agent
 

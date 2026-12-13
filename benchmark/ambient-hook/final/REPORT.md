@@ -1,6 +1,6 @@
 # Ambient Hook 编写指南：最终选版
 
-**产品采用 C-Example + Life（EL）。** 中文和英文指南都按事件来源、事件处理、消息交付组织。保留常用字段和局部例子，移除开头的完整最小 JSON 示例，并说明新草稿中的文件什么时候出现。英文是对应翻译；模型对照只使用中文。产品仍标记为 Experimental。
+**本轮选定 C-Example + Life（EL）。** 后续又调整了[历史检索](../history/REPORT.md)和[配置验收](../PROTOCOL.md)，以下结果不代表当前版本。 中文和英文指南都按事件来源、事件处理、消息交付组织。保留常用字段和局部例子，移除开头的完整最小 JSON 示例，并说明新草稿中的文件什么时候出现。英文是对应翻译；模型对照只使用中文。产品仍标记为 Experimental。
 
 [选版规则](PROTOCOL.md) · [冻结输入](luna.meta.json) · [逐次脱敏记录](luna.jsonl) · [中文产品指南](../../../src/services/ambientHook.zh.txt) · [英文产品指南](../../../src/services/ambientHook.en.txt)
 
@@ -59,4 +59,4 @@ python -B benchmark/ambient-hook/final/results_final.py --check-inputs
 python -B benchmark/ambient-hook/final/test_final.py
 ```
 
-第一条核验本次采样输入和原始记录。候选由冻结的 C 和两处已登记改动导出，不依赖更新后的产品正文。第二条还使用 Node 和 Vite 逐字比对产品中文实发消息，包括首页、原 Direct 编写、分离编写和 Compile 来源。`test_listeners.py` 是使用本地 sidecar 的无模型传输与夹具控制，不替代真实唤醒验收。
+第一条用[采样时的表单](renderer.ts.txt)核对登记哈希，候选由冻结的 C 和两处已登记改动导出。第二条校验胜出正文只加历史索引就得到下一轮基线，并用 Node 和 Vite 检查首页、原 Direct、分离编写和 Compile 的请求与路径。它不要求当前产品逐字等于 EL。`test_listeners.py` 是使用本地 sidecar 的无模型传输与夹具控制，不替代真实唤醒验收。

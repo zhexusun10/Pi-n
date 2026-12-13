@@ -1,3 +1,0 @@
-# Frozen measurement inputs are hashed as bytes.
-*.js text eol=lf
-*.md text eol=lf

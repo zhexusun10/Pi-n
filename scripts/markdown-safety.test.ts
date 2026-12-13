@@ -96,6 +96,45 @@ test("Workspace and local Markdown images stay inert until resolved by their con
   assert.equal(sanitizeHtml('<img data-workspace-path="forged.png" alt="preview">'), '<span>preview</span>');
 });
 
+test("Local image links and parenthesized paths preview below the original prose", () => {
+  const path = ".tmp/user-bubble-hover-final.png";
+  const caption = `查看实际效果截图（${path}）`;
+  for (const source of [caption, `[查看实际效果截图](${path})`]) {
+    const cache = new StreamingMarkdownCache();
+    assert.doesNotMatch(cache.render(source.slice(0, -1), true), /<img/);
+    for (const streaming of [true, false]) {
+      const html = cache.render(`${source}。`, streaming);
+      assert.ok(html.includes(`${caption}。<img`));
+      assert.ok(html.includes(`data-workspace-path="${path}"`));
+      assert.doesNotMatch(html, /\s(?:src|href)=/);
+    }
+  }
+  const cache = new StreamingMarkdownCache();
+  const list = cache.render('- Screenshot (./shots/one.PNG)\n- [Second](<shots/中文 two.webp>)', false);
+  assert.match(list, /data-workspace-path="shots\/one.PNG"/);
+  assert.match(list, /data-workspace-path="shots\/中文 two.webp"/);
+  for (const source of [
+    `[![截图](${path})](${path})`,
+    `[截图](${path}) [![截图](${path})](https://example.org/)`,
+    `[**![截图](${path})**](${path})`,
+  ]) assert.equal(cache.render(source, false).match(/<img/g)?.length, 1, source);
+});
+
+test("Image mentions leave code, ordinary paths, web links and rejected targets alone", () => {
+  const cache = new StreamingMarkdownCache();
+  const html = cache.render([
+    '`截图（.tmp/a.png）`', '```md\n[截图](.tmp/a.png)\n```', '<code>截图（.tmp/a.png）</code>',
+    '<code>[截图](.tmp/a.png)</code>', '<code>**[截图](.tmp/a.png)**</code>',
+    '说明（docs/file.md）', '[remote](https://example.org/a.png)', '截图（//host/a.png）',
+    '[hidden](.git/a.png)', '截图（/api/a.png）', '截图（javascript:a.png）',
+  ].join('\n\n'), false);
+  assert.doesNotMatch(html, /<img|data-workspace-path/);
+  assert.ok(html.includes('href="https://example.org/a.png"'));
+  const mixed = cache.render('<code>[sample](ignored.png)</code> [preview](visible.png)', false);
+  assert.doesNotMatch(mixed, /data-workspace-path="ignored.png"/);
+  assert.match(mixed, /data-workspace-path="visible.png"/);
+});
+
 test("Markdown links open outside the app and cannot be retargeted by model HTML", () => {
   const cache = new StreamingMarkdownCache();
   const output = cache.render('[文档](https://example.com/docs "标题") and [local](/workspace/file.md)', false);

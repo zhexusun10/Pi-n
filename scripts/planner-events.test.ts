@@ -78,6 +78,14 @@ test("rejected Planner drafts recover attachments once, never displacing a newer
   assert.equal(drafts.extensionDraftIds.has(extension), false);
 });
 
+test("live Planner steers use the recorded message time, not the time of rendering", () => {
+  const run = request();
+  const id = "12345678-1234-4234-8234-123456789abc";
+  const content = `change direction\n\n<pi-n-steer-id>${id}</pi-n-steer-id>`;
+  run.agent({ type: "message_start", message: { role: "user", content, timestamp: 1700000000123 } });
+  assert.equal(run.stream().items.at(-1)?.timestamp, 1700000000123);
+});
+
 test("a terminal Planner event fences late frames and duplicate completion", () => {
   const run = request();
   run.send({ type: "complete", snapshot });

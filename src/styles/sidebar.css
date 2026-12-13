@@ -22,7 +22,7 @@
   border-radius: var(--radius-surface);
   border: var(--border-width) solid var(--border-default);
   background: var(--bg-surface);
-  box-shadow: var(--shell-card-shadow);
+  box-shadow: var(--shell-panel-shadow);
   padding: 28px var(--sidebar-padding-x) 10px;
   display: flex;
   flex-direction: column;
@@ -474,7 +474,13 @@
   transition: grid-template-rows var(--sidebar-width-duration) var(--sidebar-anim-ease);
 }
 
-.selection-count { padding-inline-start: var(--sidebar-heading-inset); font-variant-numeric: tabular-nums; }
+.sidebar .run-selection-bar { font-size: 12px; letter-spacing: normal; padding-inline-end: 0; }
+.sidebar .run-selection-bar .icon-tiny-btn { width: 24px; }
+.selection-count {
+  padding-inline-start: var(--sidebar-heading-inset);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .sidebar .run-selection-bar .selection-all { width: auto; padding-inline: 6px; font: inherit; text-transform: none; white-space: nowrap; }
 .selection-divider { width: var(--border-width); height: 13px; margin-inline: 4px; background: var(--border-default); }
 .run-selection-bar .selection-delete:hover:not(:disabled) { color: var(--status-danger-strong); background: var(--status-danger-subtle); }
@@ -513,16 +519,21 @@
 .projects-list {
   /* Keep the viewport aligned to whole cards, including the gaps between them.
      Reserve room for the conversation and pinned footer in short windows. */
-  --workspace-card-height: 54px;
+  --workspace-card-height: 50px;
   --workspace-card-gap: 4px;
+  --workspace-card-step: calc(var(--workspace-card-height) + var(--workspace-card-gap));
+  --workspace-viewport: 100vh;
+  --workspace-list-limit: min(
+    4 * var(--workspace-card-step) - var(--workspace-card-gap),
+    0.3 * var(--workspace-viewport),
+    max(var(--workspace-card-height), var(--workspace-viewport) - 310px)
+  );
   display: flex;
   flex-direction: column;
   gap: var(--workspace-card-gap);
   overflow-y: auto;
   overflow-x: hidden;
-  max-height: min(228px, 30vh, max(54px, 100vh - 310px));
-  max-height: min(228px, 30dvh, max(54px, 100dvh - 310px));
-  max-height: max(0px, calc(round(down, calc(min(228px, 30dvh, max(54px, 100dvh - 310px)) + var(--workspace-card-gap)), calc(var(--workspace-card-height) + var(--workspace-card-gap))) - var(--workspace-card-gap)));
+  max-height: calc(var(--workspace-list-height, var(--workspace-list-limit)) + 2 * var(--drag-shadow-bleed, 0px));
   flex-shrink: 1;
   min-height: 0;
   margin-bottom: 12px;
@@ -531,6 +542,17 @@
   width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px));
   min-width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px));
   box-sizing: border-box;
+}
+
+@supports (height: 1dvh) {
+  .projects-list { --workspace-viewport: 100dvh; }
+}
+
+@supports (height: round(down, 1px, 1px)) {
+  .projects-list {
+    --workspace-list-height: max(0px,
+      round(down, var(--workspace-list-limit) + var(--workspace-card-gap), var(--workspace-card-step)) - var(--workspace-card-gap));
+  }
 }
 
 .projects-list.is-removing {
@@ -547,12 +569,17 @@
   min-width: 0;
 }
 
+.project-workspace-item,
+.run-item {
+  font-size: 14px;
+}
+
 .project-workspace-item {
   text-align: left;
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 7px 10px 9px;
+  padding: 4px 10px 6px;
   border-radius: var(--sidebar-card-radius);
   border: var(--border-width) solid transparent;
   background: transparent;
@@ -580,13 +607,14 @@
 .proj-details {
   flex: 1;
   min-width: 0;
+  line-height: 18px;
 }
 
 .proj-name-row {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .proj-name-row strong {
@@ -594,8 +622,6 @@
   /* Ellipsis clips vertically too; allow room for descenders in fallback fonts. */
   padding-block: 2px;
   margin-block: -2px;
-  font-size: 13px;
-  line-height: 18px;
   font-weight: 500;
   color: var(--text-primary);
   white-space: nowrap;
@@ -605,15 +631,14 @@
 
 .proj-path-text {
   display: block;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: inherit;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* Branch chip on the workspace card; fits in the existing 54px card height. */
+/* Branch chip shares the workspace title row. */
 .proj-branch {
   display: inline-flex;
   align-items: center;
@@ -621,8 +646,6 @@
   flex: 0 1 auto;
   min-width: 0;
   max-width: 45%;
-  font-size: 11px;
-  line-height: 16px;
   color: var(--text-secondary);
   white-space: nowrap;
 }

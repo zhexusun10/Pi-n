@@ -192,12 +192,25 @@ impl Runtime {
         if !publishing && batch_workspaces {
             if !self.state.private_batch.is_empty() {
                 let pipeline = available > 0 && self.can_pipeline_private(mode);
+                // An unfinished batch cannot deliver yet. Keep admitting
+                // independent branches from completed private inputs.
+                let allow_forks_and_joins = self
+                    .state
+                    .config
+                    .as_ref()
+                    .is_some_and(Config::strict_isolation_enabled)
+                    || self.state.private_batch.iter().any(|id| {
+                        self.state.nodes[id].status != "completed"
+                    });
                 ready.retain(|node| {
                     self.state.private_batch.contains(&node.id)
                         || self.retained_private_continuation(&node.id).is_some()
                         || (pipeline
                             && dependencies.get(&node.id).is_some_and(|parents| {
-                                self.private_pipeline_candidate(&node.id, parents)
+                                let linear = matches!(parents.as_slice(),
+                                    [parent] if self.has_single_consumer(parent));
+                                (linear || allow_forks_and_joins)
+                                    && self.private_pipeline_candidate(&node.id, parents)
                             }))
                 });
                 // A held batch may need an earlier source-native parent to
@@ -226,6 +239,7 @@ impl Runtime {
                 }
             }
         }
+        scheduler::prioritize(&self.state, &mut ready, available);
         ready.truncate(available);
         let undelivered_feedback_turns = match self.prepare_feedback_continuations(&ready) {
             Ok(pending) => pending,
@@ -274,6 +288,16 @@ impl Runtime {
             && !self.active()
             && !matches!(self.state.phase.as_str(), "completed" | "needs_attention")
         {
+            // A private batch can drain just as every optional downstream
+            // admission is declined (e.g. a fixed environment layout). Run
+            // the usual delivery checks before retrying from a new batch.
+            if !self.state.private_batch.is_empty()
+                && self
+                    .prepare_execution_batch(&[], mode, &mut BatchPreflight::inline())?
+                    .is_none()
+            {
+                return Ok(());
+            }
             // Source edits are already delivered. Private admission returns
             // early until its handoff completes; never publish terminals twice.
             self.emit(EventKind::Settled)?;
@@ -700,9 +724,11 @@ impl Runtime {
                     .map(|path| path.to_string_lossy().into())
                     .unwrap_or_else(fresh_path)
             }
-        } else if request.pipelined {
-            // A fresh or revised pipeline task composes sealed commits. A
-            // retained retry above still owns its original partial workspace.
+        } else if request.pipelined
+            && (parent_names.len() != 1 || !self.private_pipeline_candidate(&node.id, parent_names))
+        {
+            // Fresh single-input tasks can use the exclusive parent handoff
+            // below. Other pipeline tasks compose their parents' sealed commits.
             self.idle_workspace_path()
                 .map(|path| path.to_string_lossy().into())
                 .unwrap_or_else(fresh_path)

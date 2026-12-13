@@ -161,7 +161,7 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
     return planner.detach(repository);
   };
 
-  const showHome = (repository: string) => {
+  const showHome = (repository: string, { preserveError = false } = {}) => {
     resetSessionMessages();
     setState(emptySnapshot);
     setPlannerStream(initialPlannerStream);
@@ -170,7 +170,7 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
     setLandingGoal(openLandingDraft(repository, landingComposerDraftsRef.current));
     setGoal("");
     setSelected("");
-    setError("");
+    if (!preserveError) setError("");
   };
 
   const restoreConversationEntries = (id: string) => {

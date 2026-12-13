@@ -13,6 +13,9 @@ import { dialogVeilMotion, largeDialogMotion } from "../modals/dialogMotion";
 import { ComposerActionButton } from "../ui/prompt-input/shared";
 import "./ambient-hook.css";
 
+// Delivery is chosen in the dialog; authoring always has its own Direct.
+const dialogWriter = { separateWriter: true, preserveLandingDraft: true };
+
 interface EntryProps {
   showButton: boolean;
   iconSize: number;
@@ -40,7 +43,7 @@ export function AmbientHookButton({ showButton, iconSize, repository, runId, dir
     </ComposerActionButton>
     <AnimatePresence>
       {open && present && project && <AmbientHookDialog repository={project} runId={runId} direct={direct}
-        onSend={(prompt, continueCurrent) => author(prompt, runId, { continueCurrent, preserveLandingDraft: true })}
+        onSend={prompt => author(prompt, runId, dialogWriter)}
         onClose={() => setOpen(false)} />}
     </AnimatePresence>
   </>;
@@ -50,14 +53,14 @@ function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
   repository: string;
   runId?: string;
   direct: boolean;
-  onSend: (prompt: string, continueCurrent: boolean) => boolean | Promise<boolean>;
+  onSend: (prompt: string) => boolean | Promise<boolean>;
   onClose: () => void;
 }) {
   const present = useIsPresent();
   const reduceMotion = useReducedMotion();
   const titleId = useId();
   const [description, setDescription] = useState("");
-  const [target, setTarget] = useState<HookTarget>("auto");
+  const [target, setTarget] = useState<HookTarget>(runId ? "current" : "auto");
   const [existing, setExisting] = useState("");
   const index = useContext(ComposerModels)?.hookIndex;
   const destination = useRef<HookDestination | null>(null);
@@ -74,7 +77,10 @@ function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
   const targetText = target === "auto" ? ""
     : target === "existing" ? (existing && t("续接已有对话（ID：{0}）", existing))
     : target === "local" ? t("仅运行脚本，不唤醒 Agent。") : targets[target];
-  const form = { description: description.trim(), target: targetText, continueCurrent: target === "current" };
+  const form = {
+    description: description.trim(), target: targetText, continueCurrent: target === "current",
+    separateWriter: dialogWriter.separateWriter,
+  };
   const valid = !!form.description && (target === "auto" || !!form.target);
 
   const submit = async () => {
@@ -85,11 +91,11 @@ function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
     try {
       // Reuse the allocated Hook if Direct rejects the request and the user retries.
       const draft = destination.current ?? await runtimeService.ambientHookDraft(repository, runId);
-      if (form.continueCurrent && (!runId || draft.currentRunId !== runId)) throw new Error(t("会话已切换，请重试。"));
+      if ((draft.currentRunId ?? "") !== (runId ?? "")) throw new Error(t("会话已切换，请重试。"));
       destination.current = draft;
       const { ambientHookPrompt } = await import("../../services/ambientHook");
       if (!dialogRef.current || dialogRef.current.inert) return;
-      if (await onSend(ambientHookPrompt(draft, form), form.continueCurrent)) onClose();
+      if (await onSend(ambientHookPrompt(draft, form))) onClose();
       else setError(t("未能创建 Hook，请检查项目和模型设置。"));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -134,7 +140,7 @@ function AmbientHookDialog({ repository, runId, direct, onSend, onClose }: {
           {error && <p role="alert">{error}</p>}
           <footer>
             <p aria-live="polite">{form.continueCurrent ? t("由新 Direct 编写，触发后续接当前对话")
-              : direct ? t("由当前 Direct 对话编写") : t("由新 Direct 对话编写")}</p>
+              : t("由新 Direct 对话编写")}</p>
             <button type="submit" className="primary" disabled={busy || !valid}>
               {t("创建 Hook")}{busy ? <LoaderCircle size={14} className="spin" /> : <ArrowRight size={14} />}
             </button>

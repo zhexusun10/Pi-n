@@ -360,6 +360,37 @@ const releaseAnswer = (marker: string) => [
   "```json", '{"next_state":{"offline_wire_contract_fixed":true,"paper_candidates":[]}}', "```", "", marker,
 ].join("\n");
 
+test("reply end times survive replay without changing checkpoint identities", () => {
+  const message = { role: "assistant", timestamp: 10, content: [{ type: "text", text: "Answer" }] };
+  const items = parseHistory([
+    { type: "message_end", message: { ...message, durationMs: 42 }, piNReceivedAt: 60 },
+    { type: "message_end", message, piNReceivedAt: 70 },
+    { type: "message", id: "record", message, timestamp: new Date(80).toISOString() },
+    { type: "message_end", message },
+  ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
+  assert.deepEqual(items.map(item => item.reply?.completedAt), [52, 70, 80, undefined]);
+  assert.ok(items.every(item => item.reply?.checkpoint?.timestamp === 10));
+});
+
+test("copying a completed reply never includes its inline reasoning", () => {
+  const answer = "<think>not the answer</think>**Only this**";
+  const delta = JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: answer } });
+  const items = parseHistory(delta + "\n" + assistantEnd(answer));
+  assert.deepEqual(items.filter(item => item.reply).map(item => item.reply!.text), ["**Only this**"]);
+  const example = "Example: `<think>literal</think>`";
+  assert.equal(parseHistory(assistantEnd(example))[0].reply?.text, example);
+});
+
+test("reply checkpoints distinguish repeated RPC answers and exclude tool preambles and reasoning", () => {
+  const end = (timestamp: number, stopReason = "stop") => JSON.stringify({ type: "message_end", message: {
+    role: "assistant", timestamp, stopReason, content: [{ type: "thinking", thinking: "not part of the answer" },
+      { type: "text", text: "**same**" }, { type: "text", text: " answer" }],
+  } }) + "\n";
+  const items = parseHistory(end(10, "toolUse") + end(20) + end(30) + end(40, "aborted"));
+  assert.deepEqual(items.filter(item => item.reply).map(item => [item.reply!.text, item.reply!.checkpoint?.timestamp]),
+    [["**same** answer", 20], ["**same** answer", 30]]);
+});
+
 test("JSON in a final-response copy cannot escape duplicate suppression or expose feedback markers", () => {
   for (const marker of ["<ACCEPT>", "<FEEDBACK>"]) {
     const answer = releaseAnswer(marker);
@@ -447,6 +478,23 @@ test("repeated user rows retain distinct absolute UTF-8 cursors in full and page
       ? [utf8Bytes(prefix), utf8Bytes(prefix + first)] : [offset]);
     assert.ok(rows.every(row => row.images?.length === 1 && row.images[0].data === image.data), 'retained prefix rows keep their image payloads');
   }
+});
+
+test("replayed user bubbles use the recorded send time, never the replay time", () => {
+  const sent = new Date(2026, 0, 1, 9, 5);
+  const output = [
+    { type: "message_start", message: { role: "user", content: "Live", timestamp: sent.getTime() } },
+    { type: "message", id: "saved", timestamp: sent.toISOString(), message: { role: "user", content: "Saved" } },
+    { type: "message", id: "repeat", message: { role: "user", content: "Saved", timestamp: sent.getTime() + 60000 } },
+    { type: "message", id: "unknown", message: { role: "user", content: "Unknown" } },
+  ].map(event => JSON.stringify(event)).join("\n") + "\n";
+  const html = renderToStaticMarkup(createElement(VirtualizedTranscript, { output, inline: true, showUserTurns: true, skipFirstUser: false }));
+  assert.match(html, /Unknown/);
+  assert.deepEqual([...html.matchAll(/<time [^>]*>([^<]*)<\/time>/g)].map(match => match[1]), ["09:05", "09:05", "09:06"]);
+  const state = freshSegmentState({ source: "planner", startOffset: 0, text: output });
+  const rows = parseTranscriptChunkLines(output.trimEnd().split("\n"), [], new Map(), state,
+    { showUserTurns: true, skipFirstUser: false }).currentItems;
+  assert.deepEqual(rows.map(row => row.piMessageTimestamp), [sent.getTime(), undefined, sent.getTime() + 60000, undefined]);
 });
 
 test("only requested user turns render inline without replaying the task turn", () => {

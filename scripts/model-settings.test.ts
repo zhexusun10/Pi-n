@@ -370,6 +370,7 @@ test('Harness settings preserve defaults and explicit selections, with feedback 
   assert.equal(defaultConfig.postTaskReview, true);
   assert.equal(defaultConfig.plannerWriteTools, true);
   assert.equal(defaultConfig.isolateParallelNodes, true);
+  assert.equal(defaultConfig.strictWorkspaceIsolation, false);
   assert.equal(defaultConfig.maxParallel, 20);
   assert.equal(defaultConfig.maxFeedback, 4);
   assert.equal(defaultConfig.feedbackEnabled, false);
@@ -420,6 +421,11 @@ test('Harness settings preserve defaults and explicit selections, with feedback 
       assert.match(checkbox(legacy as Config, label), /checked=""/, `${label} defaults on when absent`);
       assert.doesNotMatch(checkbox({ ...defaultConfig, [key]: false }, label), /checked=""/, `${label} preserves opt-outs`);
     }
+    const strict = '严格独立工作区';
+    assert.doesNotMatch(checkbox(defaultConfig, strict), /checked=""|disabled=""/);
+    assert.doesNotMatch(checkbox({ ...defaultConfig, strictWorkspaceIsolation: undefined }, strict), /checked=""/);
+    assert.match(checkbox({ ...defaultConfig, strictWorkspaceIsolation: true }, strict), /checked=""/);
+    assert.match(checkbox({ ...defaultConfig, isolateParallelNodes: false }, strict), /disabled=""/);
     assert.doesNotMatch(checkbox(defaultConfig, '启用 Feedback'), /checked=""/);
     assert.doesNotMatch(checkbox({ ...defaultConfig, feedbackEnabled: undefined }, '启用 Feedback'), /checked=""/);
     assert.match(checkbox({ ...defaultConfig, feedbackEnabled: true }, '启用 Feedback'), /checked=""/);
@@ -443,12 +449,13 @@ test('Harness settings preserve defaults and explicit selections, with feedback 
       'the Harness settings card sits above UI settings and the language selector');
     const planningCard = markup.match(/<section\b[^>]*aria-labelledby="execution-planning-settings-title"[^>]*>([\s\S]*?)<\/section>/)?.[1];
     assert.ok(planningCard, 'the combined execution planning card is present');
-    assert.equal(planningCard.match(/type="checkbox"/g)?.length, 5);
+    assert.equal(planningCard.match(/type="checkbox"/g)?.length, 6);
     for (const label of ['Auto Approve Planner 图纸', '任务后 Planner 复盘', '并行节点独立工作区', '挂载 Planner write 和 edit 工具']) {
       assert.ok(planningCard.includes(`aria-label="${t(label)}"`), `${label} is inside the combined card`);
       assert.match(checkbox(defaultConfig, label), /checked=""/, `${label} is checked by default`);
     }
-    assert.ok(planningCard.includes(t('多节点大规模并行时自动分配独立工作区，避免并发修改互相冲突。')));
+    assert.ok(planningCard.includes(t('默认在同批启动 4 个或更多节点时分配独立工作区，减少文件冲突。')));
+    assert.ok(planningCard.includes(`<label class="settings-toggle-row is-suboption"><span><strong>${t(strict)}</strong>`));
     const maxParallelMarkup = (config: Config) => {
       const rendered = renderToStaticMarkup(React.createElement(SettingsModal, {
         isOpen: true, onClose() {}, config, dataPath: '', onSaveConfig() {},

@@ -124,6 +124,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       assert.equal(workspace.scrollable, true, "additional workspaces remain scrollable");
       if (height === 800) {
         assert.equal(workspace.visible, 4, "four workspaces fit at desktop height");
+        assert.equal(workspace.height, 212, "four 50px cards with three 4px gaps");
         const exactFit = await page.locator(".projects-list").evaluate(list => {
           const extra = [...list.querySelectorAll(".project-workspace-item")].slice(4);
           extra.forEach(card => { card.style.display = "none"; });
@@ -142,7 +143,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       return [sidebar.left, sidebar.top, innerHeight - sidebar.bottom, workbench.top,
         innerHeight - workbench.bottom, workbench.left - sidebar.right, innerWidth - workbench.right];
     });
-    assert.deepEqual(gutters, Array(7).fill(8), "the sidebar and workbench share an 8px gap and outer inset");
+    assert.deepEqual(gutters, Array(7).fill(6), "the sidebar and workbench share a 6px gap and outer inset");
     const singleWorkspaceGap = await page.locator(".projects-list").evaluate(list => {
       const cards = [...list.querySelectorAll(".project-workspace-item")];
       const extra = cards.slice(1);
@@ -159,6 +160,8 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     // position. Descenders must survive the overflow needed for ellipsis.
     const card = page.locator(".project-workspace-item").first();
     const title = card.locator(".proj-name-row strong");
+    assert.equal(await card.evaluate(el => el.querySelector(".proj-path-text").getBoundingClientRect().top
+      - el.querySelector(".proj-name-row").getBoundingClientRect().bottom), 2, "workspace title and path have a 2px gap");
     await title.evaluate(element => {
       element.textContent = "RSI-Agent";
       // Exercise a taller font as well as the platform's default font metrics.
@@ -174,11 +177,17 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       return { x, y, width: Math.ceil(glyph.right) - x, height: Math.ceil(box.bottom) - y + 2 };
     });
     const clipped = await page.screenshot({ clip: glyphClip, animations: "disabled" });
-    await title.evaluate(element => { element.style.overflow = "visible"; });
+    // Keep the same overflow mode: Chromium can change horizontal glyph
+    // antialiasing with overflow: visible. Expand only the vertical clip.
+    await title.evaluate(element => {
+      element.style.paddingBlock = "6px";
+      element.style.marginBlock = "-6px";
+    });
     const unclipped = await page.screenshot({ clip: glyphClip, animations: "disabled" });
     assert.ok(clipped.equals(unclipped), "workspace title descenders are not clipped by the ellipsis box");
     await title.evaluate(element => {
-      element.style.removeProperty("overflow");
+      element.style.removeProperty("padding-block");
+      element.style.removeProperty("margin-block");
       element.style.removeProperty("font-size");
       element.textContent = "A very long workspace title with descenders gyp ".repeat(3);
     });
@@ -444,7 +453,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     await expect.poll(() => page.evaluate(() => {
       const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
       return { width: Math.round(sidebar.width), insets: [sidebar.top, innerHeight - sidebar.bottom, sidebar.left] };
-    }), { message: "the overlay keeps the same outer inset" }).toEqual({ width: 280, insets: [8, 8, 8] });
+    }), { message: "the overlay keeps the same outer inset" }).toEqual({ width: 280, insets: [6, 6, 6] });
     const overlayMain = await page.locator(".main").evaluate(element => element.getBoundingClientRect().width);
     assert.ok(overlayMain >= mainWidth, "opening the overlay must not squeeze the workspace");
     await page.getByRole("button", { name: "Collapse sidebar" }).click();

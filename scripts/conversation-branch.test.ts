@@ -28,6 +28,7 @@ test('Direct and node projections share message claims and transcript identity w
   assert.deepEqual(turns[1].executions, [attempt]);
   assert.deepEqual(turns[1].steerMessages, messages.slice(1));
   assert.deepEqual(messages.map(m => m.id), ['event-1', 'event-3', 'local']);
+  assert.deepEqual(messages.map(m => m.timestamp), [1, 3, 4]);
   assert.equal(input.effectiveMessages[0], local);
   const marker = { key: inlineSteerKey(local)!, requestId: 'b', executionId: 'work', text: 'same', afterOffset: 0, occurrence: 1 };
   const project = indexTranscriptSteers(input.index, turns, [marker]);
@@ -46,6 +47,21 @@ test('Direct and node projections share message claims and transcript identity w
     'the Direct projection cannot adopt a same-named Merger receipt as a follow-up');
   const optimistic: ChatMessage = { ...local, id: 'merger-only', conversationKind: 'merger', executionId: 'publish', text: 'local merger' };
   assert.deepEqual(projectSerialTurns({ ...input, effectiveMessages: [local, optimistic] }, node, state.executions), turns);
+});
+
+test('replaying a Direct opening retry never restores removed or replaced images', () => {
+  const node = { id: 'task', task: 'same' };
+  const image = { type: 'image' as const, mimeType: 'image/png', data: 'AAAA' };
+  for (const images of [undefined, [{ ...image, data: 'BBBB' }]]) {
+    const state: Snapshot = { ...emptySnapshot, runId: 'run', graph: { originalGoal: 'same', nodes: [node], edges: [] }, events: [
+      { sequence: 1, timestamp: 1, type: 'routed', plan_type: 'serial', images: [image] },
+      { sequence: 2, timestamp: 2, type: 'conversation_edited', target: node.id, first_turn: true, instruction: 'same', images },
+    ] };
+    const input = { state, index: indexExecutionEvents(state.events), effectiveMessages: [], rolledBackSteerKeys: new Set<string>() };
+    const [turn] = projectSerialTurns(input, node, []);
+    assert.deepEqual(turn.userMessage.images, images);
+    assert.equal(turn.userMessage.timestamp, 2);
+  }
 });
 
 test('event index keeps claims scoped to a node and pending edits unbound across output-only snapshots', () => {

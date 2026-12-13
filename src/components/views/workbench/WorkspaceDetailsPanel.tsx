@@ -2,7 +2,7 @@ import { t } from "../../../i18n";
 import React, { useRef, useEffect, useLayoutEffect, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useReducedMotion } from "motion/react";
-import { notifyTranscriptContentGrowth } from "../../../services/transcriptScroll";
+import { isTranscriptPinned, notifyTranscriptContentGrowth } from "../../../services/transcriptScroll";
 import { quantizeTransitionStep, scrollPixelStep } from "../../../services/pixelQuantization";
 import { AnimatedDisclosure } from "../../AnimatedDisclosure";
 
@@ -17,7 +17,7 @@ function easeOutCubic(t: number): number {
 }
 
 /** Clip the outer container to a device-pixel-quantized height while keeping
- * the inner indicator fixed-height and bottom-anchored (`justify-content: flex-end`),
+ * the inner indicator fixed-height and anchored to the stationary edge,
  * so text never drifts across a two-stage height/margin inflection and the
  * outer layout box never toggles a compositor layer on animation end. */
 function applyWorkingIndicatorFrame(
@@ -37,6 +37,7 @@ function applyWorkingIndicatorFrame(
 function clearWorkingIndicatorStyles(element: HTMLDivElement, inner: HTMLDivElement | null) {
   element.style.height = "";
   element.style.overflow = "";
+  element.style.justifyContent = "";
   if (inner) {
     inner.style.opacity = "";
     inner.style.transform = "";
@@ -101,12 +102,19 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       ? displayedWorkingText.slice(0, -3)
       : null;
 
-  const instantHideWorking = !working && (Boolean(reduceMotion) || workingInPlace);
-  if (working && !renderedWorking) {
-    setRenderedWorking(true);
-  } else if (instantHideWorking && renderedWorking) {
-    setRenderedWorking(false);
-  }
+  if (working && !renderedWorking) setRenderedWorking(true);
+
+  // A final reply can replace the waiting row in the same paint. Measure the
+  // last laid-out position in the column, independent of viewport scrolling.
+  const waitingTopRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!working || reduceMotion || !panel?.parentElement) return;
+    waitingTopRef.current = null;
+    const observer = new ResizeObserver(() => { waitingTopRef.current = panel.offsetTop; });
+    observer.observe(panel.parentElement);
+    return () => observer.disconnect();
+  }, [working, reduceMotion]);
 
   useEffect(() => () => {
     if (workingRafRef.current !== null) {
@@ -116,41 +124,41 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
   }, []);
 
   useLayoutEffect(() => {
-    const cancel = () => {
-      if (workingRafRef.current !== null) {
-        cancelAnimationFrame(workingRafRef.current);
-        workingRafRef.current = null;
-      }
-    };
-    // The reply may reach the layout before or after the completion snapshot.
-    // In either order, release a follow-up row in one paint once it is done.
-    if (reduceMotion || instantHideWorking) {
-      cancel();
-      prevWorkingRef.current = working;
-      workingProgressRef.current = working ? 1 : 0;
-      workingTotalRef.current = working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0;
-      if (workingRef.current) clearWorkingIndicatorStyles(workingRef.current, workingInnerRef.current);
-      if (!working) setRenderedWorking(false);
-      return;
+    if (!reduceMotion && working === prevWorkingRef.current) return;
+    if (workingRafRef.current !== null) {
+      cancelAnimationFrame(workingRafRef.current);
+      workingRafRef.current = null;
     }
-    if (working === prevWorkingRef.current) return;
-    cancel();
     prevWorkingRef.current = working;
 
     const element = workingRef.current;
-    if (!element) {
-      workingProgressRef.current = working ? 1 : 0;
-      workingTotalRef.current = working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0;
+    const targetProgress = working ? 1 : 0;
+    const targetTotal = working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0;
+    if (reduceMotion || !element) {
+      workingProgressRef.current = targetProgress;
+      workingTotalRef.current = targetTotal;
+      if (element) clearWorkingIndicatorStyles(element, workingInnerRef.current);
       if (!working) setRenderedWorking(false);
       return;
     }
 
-    const startProgress = workingProgressRef.current;
-    const targetProgress = working ? 1 : 0;
-    const targetTotal = working ? WORKING_INDICATOR_TOTAL_HEIGHT : 0;
     const inPlaceReveal = working && workingInPlace;
-    const startTotal = inPlaceReveal ? targetTotal : workingTotalRef.current;
+    // Only animate space the reply didn't already take. Otherwise the footer
+    // overshoots, or a bottom-pinned transcript pulls the reply back down.
+    const panel = panelRef.current;
+    const growth = !working && panel && waitingTopRef.current !== null
+      ? Math.max(0, panel.offsetTop - waitingTopRef.current) : 0;
+    const startTotal = inPlaceReveal ? targetTotal : Math.max(0, workingTotalRef.current - growth);
     workingTotalRef.current = startTotal;
+    if (!working && startTotal === 0) {
+      workingProgressRef.current = 0;
+      setRenderedWorking(false);
+      return;
+    }
+    const scroll = scrollContainerRef?.current;
+    const pinned = !working && scroll && isTranscriptPinned(scroll) && scroll.scrollHeight > scroll.clientHeight;
+    element.style.justifyContent = working || pinned ? "" : "flex-start";
+    const startProgress = growth > 0 && startTotal < WORKING_INDICATOR_HEIGHT ? 0 : workingProgressRef.current;
     const distance = inPlaceReveal ? 1 - startProgress : Math.abs(targetTotal - startTotal) / WORKING_INDICATOR_TOTAL_HEIGHT;
     const duration = Math.max(60, Math.round(WORKING_INDICATOR_DURATION_MS * distance));
     applyWorkingIndicatorFrame(element, workingInnerRef.current, startTotal, startProgress);
@@ -162,9 +170,11 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       const t = duration > 0 ? Math.min(1, Math.max(0, now - startTime) / duration) : 1;
       const eased = easeOutCubic(t);
       const progress = startProgress + (targetProgress - startProgress) * eased;
+      // Fade the label ahead of the closing edge so it isn't visibly cut off.
+      const heightProgress = working ? eased : t * t * (3 - 2 * t);
       const total = inPlaceReveal || t >= 1
         ? targetTotal
-        : Math.max(0, Math.round(startTotal + quantizeTransitionStep(targetTotal - startTotal, eased, scrollPixelStep(), !working)));
+        : Math.max(0, Math.round(startTotal + quantizeTransitionStep(targetTotal - startTotal, heightProgress, scrollPixelStep(), !working)));
       const totalChanged = total !== workingTotalRef.current;
       workingProgressRef.current = progress;
       workingTotalRef.current = total;
@@ -185,7 +195,7 @@ export const WorkspaceDetailsPanel: React.FC<WorkspaceDetailsPanelProps> = ({
       }
     };
     workingRafRef.current = requestAnimationFrame(step);
-  }, [working, instantHideWorking, reduceMotion, workingInPlace]);
+  }, [working, reduceMotion, workingInPlace, scrollContainerRef]);
 
   return (
     <div ref={panelRef} className={`workspace-details ${open ? "open" : ""}`}>

@@ -112,7 +112,7 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 <details>
 <summary><strong>Customize the composer</strong></summary>
 
-In **Settings → Appearance**, turn on **Hide Compile mode** to start new conversations in Direct without prewarming Compile. Under **Composer buttons**, choose whether to show Attachments, Terminal, and Ambient Hook. You can still use `/ambienthook` if you hide the button.
+In **Settings → UI**, turn on **Hide Compile mode** to start new conversations in Direct without prewarming Compile. Under **Composer buttons**, choose whether to show Attachments, Terminal, and Ambient Hook. You can still use `/ambienthook` if you hide the button.
 
 <p align="center">
   <img src="assets/readme-composer.png" width="650" alt="UI settings with Compile hidden, the graph overview disabled, and the attachment, terminal, and Ambient Hook buttons selected.">
@@ -122,7 +122,7 @@ In **Settings → Appearance**, turn on **Hide Compile mode** to start new conve
 <details>
 <summary><strong>Customize accent color &amp; home background</strong></summary>
 
-In **Settings → Appearance**, switch between **Blue**, **Black**, or **Custom** Hex accent colors (with primary and auto-derived or custom card-tint colors), and pick **Tri-color grid**, **Animated paths**, or **Custom** (uploaded images, static HTML, CSS, SVG, or GLSL shaders). The browser version also supports JavaScript Canvas backgrounds.
+In **Settings → UI**, switch between **Blue**, **Black**, or **Custom** Hex accent colors (with primary and auto-derived or custom card-tint colors), and pick **Tri-color grid**, **Animated paths**, or **Custom** (uploaded images, static HTML, CSS, SVG, or GLSL shaders). The browser version also supports JavaScript Canvas backgrounds.
 
 <p align="center">
   <img src="assets/readme-appearance.png" width="650" alt="Appearance settings showing Blue, Black, and Custom Hex accent color options (Main and Card hex pickers) above Tri-color grid, Animated paths, and Custom image or code home background options.">
@@ -205,7 +205,7 @@ Coding goal
 | **Best for** | Everyday coding, bug fixes, tightly coupled changes | Parallel workstreams (DB + API + UI + workers + E2E tests) |
 | **Agents** | Single upgraded Pi agent (+ default plugins) | Multi-node execution graph (DAG + optional bounded feedback) |
 | **Planning & approval** | Starts immediately | Compiled graph; Auto Approve & Post-task review on by default |
-| **Workspace** | Direct in your project | Adaptive: shared source for ≤3 nodes; isolated workspaces for >3 |
+| **Workspace** | Direct in your project | New batches of ≤3 nodes share source by default. Enable **Strict workspace isolation** to isolate every node. |
 | **Scheduling** | Sequential | Dependency-aware, bounded parallelism (2–40 workers) in Rust |
 
 > **Tip:** Unlock bounded rework edges under **Settings → Compile mode settings → Enable Feedback**.
@@ -235,13 +235,13 @@ Connect any event you can listen for, inside or outside Pi, to any action Pi or 
   <img src="assets/readme-ambient-hook.png" width="650" alt="Ambient Hook with Follow description selected. A local oasdiff check logs compatible OpenAPI changes without calling a model. Only breaking changes start a Compile to update the frontend and SDK in parallel and run contract tests.">
 </p>
 
-If you choose **Continue this Direct** or **Continue this Compile**, clicking **Create Hook** opens a separate Direct to write the Hook. The original conversation receives only the task when needed. To change a rule later, find the authoring conversation under **Ambient** in the sidebar and tell Pi what to change.
+The dialog always opens a separate Direct to write the Hook. From a conversation, delivery defaults to continuing the original Direct or Compile. From Home, the default is **Follow description**. The writer can consult the source conversation for context if needed. To change a rule later, find the authoring conversation under **Ambient** in the sidebar and tell Pi what to change.
 
 If you’re signed in to the GitHub CLI (`gh`), try this in a GitHub project:
 
 > `/ambient hook` Check this repo every five minutes with gh. Whenever someone requests my review on a new PR, open a conversation highlighting the changes most worth my attention and any missing tests. Don’t post comments on GitHub.
 
-Use **When triggered** to search for another conversation in the same project. The card in the authoring conversation shows activation and recent activity. Edit the rule, pause or resume the Hook, or expand the files to copy their paths. **Sent to conversation** confirms delivery, not task completion. Click the link to see the result. [Explore Ambient Hook →](docs/user-guide.md#ambient-hooks)
+Use **When triggered** to search for another conversation in the same project. The author can also consult local history as needed. The bundled `history.md` lists only the data locations and the read-only requirement. The card in the authoring conversation shows activation and recent activity. Edit the rule, pause or resume the Hook, or expand the files to copy their paths. **Sent to conversation** confirms delivery, not task completion. Click the link to see the result. [Explore Ambient Hook →](docs/user-guide.md#ambient-hooks)
 
 ---
 

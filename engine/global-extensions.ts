@@ -45,7 +45,6 @@ export const globalAgentDir = () => {
   const path = toHostInput(process.env.PI_N_GLOBAL_PI_AGENT_DIR || join(homedir(), '.pi', 'agent'));
   return resolve(path === '~' || /^~[\\/]/.test(path) ? homedir() + path.slice(1) : path);
 };
-const identity = (path: string) => pathKey(path);
 const keyCase = (value: string, path: string) =>
   isCaseInsensitive(dirname(path)) ? value.toLowerCase() : value;
 type PackageNameCache = Map<string, string | undefined>;
@@ -59,19 +58,34 @@ function readPackageJsonName(packageRoot: string, cache?: PackageNameCache): str
   cache?.set(packageRoot, name);
   return name;
 }
-function isBundled(resource: { path: string; metadata: { source: string; scope: string; baseDir?: string; packageRoot?: string } }, cache?: PackageNameCache) {
-  // The standalone user extension also registers /fast and reads an enabled
-  // default from disk. Leave the original and its settings intact for Pi.
-  const { scope, baseDir } = resource.metadata;
-  if (scope === 'user' && baseDir && keyCase(basename(resource.path), resource.path) === 'openai-fast.ts' &&
-    identity(resource.path) === identity(join(baseDir, 'extensions', 'openai-fast.ts'))) return true;
-  if (bundledExtensions.some(extension => resource.metadata.source === extension.id ||
-    resource.metadata.source.startsWith(`${extension.id}@`) || identity(resource.path) === identity(extension.path))) return true;
-  if (resource.metadata.packageRoot) {
-    const name = readPackageJsonName(resource.metadata.packageRoot, cache);
+// A discovery pass revisits the same paths for local precedence, bundled
+// exclusions and overrides. Never retain filesystem identities across reloads.
+function discoveryIndex() {
+  const pkgCache: PackageNameCache = new Map();
+  const paths = new Map<string, string>();
+  const identity = (path: string) => {
+    if (path.startsWith('builtin:')) return path;
+    const cached = paths.get(path);
+    if (cached !== undefined) return cached;
+    const id = pathKey(path);
+    paths.set(path, id);
+    return id;
+  };
+  let bundledPaths: Set<string> | undefined;
+  function isBundled(resource: { path: string; metadata: { source: string; scope: string; baseDir?: string; packageRoot?: string } }) {
+    if (resource.path.startsWith('builtin:')) return false;
+    const { scope, baseDir, source, packageRoot } = resource.metadata;
+    if (bundledExtensions.some(extension => source === extension.id || source.startsWith(`${extension.id}@`))) return true;
+    // The standalone user extension also registers /fast. Leave its settings intact for Pi.
+    if (scope === 'user' && baseDir && keyCase(basename(resource.path), resource.path) === 'openai-fast.ts' &&
+      identity(resource.path) === identity(join(baseDir, 'extensions', 'openai-fast.ts'))) return true;
+    bundledPaths ??= new Set(bundledExtensions.map(extension => identity(extension.path)));
+    if (bundledPaths.has(identity(resource.path))) return true;
+    if (!packageRoot) return false;
+    const name = readPackageJsonName(packageRoot, pkgCache);
     return name === '@hk-vk/pi-openai-fast' || bundledExtensions.some(extension => extension.name === name);
   }
-  return false;
+  return { pkgCache, identity, isBundled };
 }
 // Scoped packages must keep their full identity (including the directory name
 // fallback) or @a/tools and @b/tools would shadow each other's skills.
@@ -193,13 +207,13 @@ export async function extensionCatalog(directory: string) {
   const persisted = readExtensionState(directory);
   const state = persisted.overrides;
   const resources = await resolveGlobal();
-  const pkgCache: PackageNameCache = new Map();
+  const { identity, isBundled, pkgCache } = discoveryIndex();
   const extensions: PiExtension[] = bundledExtensions.map(({ defaultEnabled, ...extension }) => ({ ...extension, source: extension.id,
     ...(extension.id === fastId ? { fastScope: persisted.fastScope ?? 'session' } : {}),
     enabled: extension.required || (getOverride(state, extension.id) ?? defaultEnabled), bundled: true }));
   const seen = new Set(extensions.map(extension => extension.id));
   for (const resource of resources.extensions) {
-    if (resource.path.startsWith('builtin:') || isBundled(resource, pkgCache)) continue;
+    if (resource.path.startsWith('builtin:') || isBundled(resource)) continue;
     const id = identity(resource.path);
     if (seen.has(id)) continue;
     seen.add(id);
@@ -268,12 +282,12 @@ export async function executionResources(args: string[], directory: string, role
     // Independent discovery only. Both inputs remain fresh for this binding;
     // precedence and factory initialization are applied after both complete.
     const [global, local] = await Promise.all([resolveGlobal(), manager.resolve(async () => 'skip')]);
-    const pkgCache: PackageNameCache = new Map();
+    const { identity, isBundled, pkgCache } = discoveryIndex();
     const sameGlobalAndDedicated = identity(directory) === identity(globalAgentDir());
     const globalById = new Map<string, typeof global.extensions[number]>();
     const globalByKey = new Map<string, typeof global.extensions[number]>();
     for (const r of global.extensions) {
-      if (r.path.startsWith('builtin:') || isBundled(r, pkgCache)) continue;
+      if (r.path.startsWith('builtin:') || isBundled(r)) continue;
       globalById.set(identity(r.path), r);
       globalByKey.set(resourceKey(r, pkgCache), r);
     }
@@ -284,7 +298,7 @@ export async function executionResources(args: string[], directory: string, role
 
     const normalizePkg = (pkg: string) => process.platform === 'win32' ? pkg.toLowerCase() : pkg;
     for (const resource of local.extensions) {
-      if (isBundled(resource, pkgCache)) continue;
+      if (isBundled(resource)) continue;
       const pkg = extensionPackageName(resource, pkgCache);
       if (pkg) localPackages.add(normalizePkg(pkg));
       localKeys.add(resourceKey(resource, pkgCache));
@@ -298,9 +312,9 @@ export async function executionResources(args: string[], directory: string, role
       : [];
 
     for (const { resource, isLocal } of candidateList) {
-      if (isBundled(resource, pkgCache)) continue; // Use only the selected bundled copies, never global/project duplicates.
+      if (isBundled(resource)) continue; // Use only the selected bundled copies, never global/project duplicates.
       const builtin = resource.path.startsWith('builtin:');
-      const id = builtin ? resource.path : identity(resource.path);
+      const id = identity(resource.path);
       const key = resourceKey(resource, pkgCache);
       const pkg = extensionPackageName(resource, pkgCache);
       const normalizedPkg = pkg ? normalizePkg(pkg) : undefined;

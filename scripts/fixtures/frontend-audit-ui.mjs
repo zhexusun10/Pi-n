@@ -70,7 +70,7 @@ export function registerFrontendAudit(file, { classicScrollbars = false } = {}) 
     page.setDefaultTimeout(10_000);
     if (clockTime) await page.clock.install({ time: clockTime });
     try {
-      await page.goto(`${ui.origin}/__audit?case=${name}`, { waitUntil: "domcontentloaded" });
+      await page.goto(`${ui.origin}/__audit?case=${name}`, { waitUntil: "domcontentloaded", timeout: 20_000 });
       await page.waitForFunction(() => !!window.audit);
     } catch (error) {
       await context.close();

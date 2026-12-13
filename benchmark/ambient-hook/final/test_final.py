@@ -1,5 +1,6 @@
 """Offline archive and exact handoff checks. No provider access."""
 from copy import deepcopy
+from hashlib import sha256
 import json
 import unittest
 
@@ -17,7 +18,11 @@ class Final(unittest.TestCase):
 
     def test_verified_pairs(self):
         rows,plan=results.load()
-        results.verify(rows,plan)
+        results.verify(rows,plan,strict=True)
+        changed=deepcopy(plan)
+        changed['inputs']['src/services/ambientHook.ts']='wrong'
+        with self.assertRaisesRegex(ValueError,'wrong inputs'):
+            results.verify(rows,changed,strict=True)
         with self.assertRaisesRegex(ValueError,'incomplete schedule'): results.verify(rows[:-1],plan)
         with self.assertRaisesRegex(ValueError,'duplicate'): results.verify(rows[:-1]+rows[-2:-1],plan)
         broken=deepcopy(rows);broken[0]['trace']['echoes']-=1
@@ -34,16 +39,24 @@ class Final(unittest.TestCase):
             total=sum(r['trace']['visibleTokens']-sum(m['totalTokens'] for m in r['setup']+r['sources']) for r in matched)
             self.assertEqual(report['paired'][arm]['total'],total)
 
-    def test_chinese_product_renders_winning_guide(self):
+    def test_winner_handed_to_history_with_only_index_added(self):
         rows,plan=results.load();results.verify(rows,plan)
         winner=results.compare(rows)['choice']
+        # The next study pinned the winner plus one history index entry.
+        history=json.loads((f.HERE.parent/'history/luna.meta.json').read_bytes())
+        end='targets.md（Compile 和模型设置）'
+        candidate=f.guide(winner).replace(end,end+'、history.md（本机历史记录位置，只读）')
+        self.assertEqual(sha256(candidate.encode()).hexdigest(),history['candidates']['read'])
         folder='C:\\项目 甲\\$1\\ambient-hooks\\owner\\hook-123'
         dest=dict(definitionPath=folder+'\\hook.json',scriptsDirectory=folder+'\\scripts',
                   statusPath=folder+'\\hook-status.json',localData=folder+'\\localData',referenceDirectory=folder+'\\reference')
         for mode,separate in [(None,False),('direct',False),('direct',True),('compile',False)]:
             context=dest if not mode else dict(dest,currentRunId='original',currentMode=mode)
             form=(winner,'任务 $1 和 @@CURRENT@@。\n保持字面值。')+((True,) if separate else ())
-            self.assertEqual(f.render(context,form),f.render(context,form,product=True))
+            message=f.render(context,form)[winner]
+            self.assertIn(form[1],message)
+            self.assertIn(dest['definitionPath'],message)
+            self.assertEqual('目标对话：续接当前 Direct' in message,separate)
 
 
 if __name__=='__main__': unittest.main()

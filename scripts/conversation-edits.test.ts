@@ -85,7 +85,35 @@ for (const fails of [false, true]) {
   });
 }
 
-test("image-only edits submit added or removed images even when text is unchanged", async () => {
+test("retrying the opening Direct message uses the accepted edit time and preserves the original version time", async t => {
+  const original = { ...message, timestamp: 1000 };
+  const receipt = { ...state, executions: [{ id: "first", node: "task", status: "completed" } as Execution],
+    events: [{ sequence: 2, timestamp: 2000, type: "conversation_edited", target: "task", first_turn: true }] };
+  t.mock.method(runtimeService, "editNode", async () => receipt);
+  let entries = [original] as Options["sessionEntries"];
+  const { actions } = fixture({ state: { ...receipt, events: [] }, sessionEntries: entries,
+    setSessionEntries: next => { entries = typeof next === "function" ? next(entries) : next; } });
+  assert.equal(await actions.handleEditMessageSubmit(original, original.text), true);
+  assert.equal(entries[0].timestamp, 2000);
+  assert.deepEqual(entries[0].versions?.map(version => version.timestamp), [1000, 2000]);
+});
+
+test("an unchanged message retries from its original turn even when later turns have the same text", async t => {
+  const executions = ["first", "later"].map(id => ({ id, node: "task", status: "completed" } as Execution));
+  const receipt = { ...state, executions };
+  const turn = { ...message, id: "steer", node: "task", executionId: "first", userTurnOffset: 128 };
+  const edit = t.mock.method(runtimeService, "editNode", async () => receipt);
+  const { actions, effects } = fixture({ state: receipt, sessionEntries: [message, turn, { ...turn, id: "next", executionId: "later" }] });
+  assert.equal(await actions.handleEditMessageSubmit(turn, turn.text, undefined, []), true);
+  assert.equal(edit.mock.callCount(), 1);
+  assert.deepEqual(edit.mock.calls[0].arguments[0], {
+    runId: "run", node: "task", executionId: "first", userTurnOffset: 128,
+    oldText: turn.text, instruction: turn.text, images: undefined,
+  });
+  assert.deepEqual(effects, ["run", "repository", "snapshot", "messages", "cancel", "resume"]);
+});
+
+test("unchanged text retries with original, added or removed images", async () => {
   const existingImage: ImageAttachment = { type: "image", mimeType: "image/png", data: "AAAA", name: "old.png" };
   const pastedImage: ImageAttachment = { type: "image", mimeType: "image/png", data: "BBBB", name: "pasted.png" };
   const messageWithImage = { ...message, images: [existingImage] };
@@ -103,12 +131,12 @@ test("image-only edits submit added or removed images even when text is unchange
     },
   });
 
-  // Unchanged text + unchanged images is a no-op cancel.
   await actions.handleEditMessageSubmit(messageWithImage, messageWithImage.text, undefined, [existingImage]);
-  assert.deepEqual(submitted, []);
-  assert.deepEqual(effects, ["cancel"]);
+  assert.deepEqual(submitted, [[existingImage]]);
+  assert.deepEqual(effects, ["plan", "cancel"]);
 
   // Unchanged text + added pasted image submits both images.
+  submitted.length = 0;
   effects.length = 0;
   await actions.handleEditMessageSubmit(messageWithImage, messageWithImage.text, undefined, [existingImage, pastedImage]);
   assert.deepEqual(submitted, [[existingImage, pastedImage]]);

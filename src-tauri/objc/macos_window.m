@@ -8,12 +8,12 @@
 #include <string.h>
 #include <math.h>
 
-// Center both native 14pt and enlarged classic 12pt lights in the 30pt
-// overlay from DesktopTitlebar.tsx, leaving 8pt above and below.
+// Center both native 14pt and enlarged classic 12pt lights in the 26pt
+// overlay from DesktopTitlebar.tsx, leaving 6pt above and below.
 static const CGFloat kPiNTargetTrafficLightDiameter = 14.0;
 static const CGFloat kPiNTrafficLightLeftMargin = 12.0;
 static const CGFloat kPiNTrafficLightPitch = 22.0;
-static const CGFloat kPiNTrafficLightCenterYFromTop = 15.0;
+static const CGFloat kPiNTrafficLightCenterYFromTop = 13.0;
 
 static char kPiNTrafficLightControllerKey;
 

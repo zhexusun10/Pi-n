@@ -82,7 +82,7 @@
   background: #ffffff;
   border: var(--border-width) solid rgba(239, 68, 68, 0.35);
   border-radius: var(--radius-compact);
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12), 0 4px 12px rgba(239, 68, 68, 0.08);
+  box-shadow: 0 12px 32px rgb(var(--shadow-rgb) / 0.12), 0 4px 12px rgb(var(--shadow-rgb) / 0.08);
   color: #991b1b;
   font-size: 12px;
   line-height: 18px;
@@ -183,21 +183,14 @@
 }
 
 .workspace-details {
-  /* Conversation columns already space their rows; the footer only adds the
-     small optical gap that separates meta rows from the turn above it. */
-  padding: 4px 0 0;
   font-size: 13px;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
 
-/* When a transcript ends with a collapsed activity summary row, remove the
-   footer's extra 4px top inset so summary -> Working... (12px) matches the
-   distance from a collapsed summary row to following assistant rich text
-   (10px list gap + 2px assistant message top padding = 12px). */
-:is(.serial-execution-panel, .planning-activity, .planner-transcript):has([data-transcript-id]:last-child > .activity-summary-row:not(.expanded):not(.expanding):not(.collapsing)) + .workspace-details,
-div:has(> .activity-summary-row:last-child:not(.expanded):not(.expanding):not(.collapsing)) + .workspace-details {
-  margin-top: -4px;
+.workspace-details-summary {
+  /* Add space above the bar only, leaving the transcript's 12px rhythm intact. */
+  margin-top: 2px;
 }
 
 .workspace-details summary,

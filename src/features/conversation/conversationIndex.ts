@@ -1,10 +1,11 @@
 import type { ConversationSummary, PinDotColor, PlanMode, Snapshot } from "../../types";
 import type { RunSnapshotStore } from "../../services/runSnapshotStore";
 import {
-  bindRunToWorkspace, pinRunInWorkspace, promoteRunInWorkspace, reconcileWorkspaceConversations,
+  bindRunToWorkspace, partitionRunsByPinned, pinRunInWorkspace, promoteRunInWorkspace, reconcileWorkspaceConversations,
   removeWorkspaceRuns, reorderRunsInWorkspace, unpinRunInWorkspace, workspaceKey, type WorkspaceRuns,
 } from "../../services/workspaceConversations";
 import { truncateRunLabel } from "../../utils/attachmentPath";
+import { isReservedSectionName, sectionKey } from "./sidebarGroups";
 import { persistConversationChanges, readConversationCache, readConversationPreferences, type ConversationCache } from "./conversationPersistence";
 
 interface ConversationIndexState extends ConversationCache {
@@ -21,6 +22,21 @@ function withoutIds<T>(record: Record<string, T>, ids: ReadonlySet<string>) {
     delete next[id];
   }
   return next;
+}
+
+// A corrected owner must not inherit the previous workspace's section, even
+// if the new workspace happens to have a section with the same name.
+function sectionsAfterRebind({ workspaceRuns, runSections }: ConversationCache, next: WorkspaceRuns) {
+  if (workspaceRuns === next) return runSections;
+  const detached = new Set<string>();
+  for (const [owner, ids] of Object.entries(workspaceRuns)) {
+    if (ids === next[owner]) continue;
+    const assigned = ids.filter(id => Object.hasOwn(runSections, id));
+    if (!assigned.length) continue;
+    const retained = new Set(next[owner]);
+    for (const id of assigned) if (!retained.has(id)) detached.add(id);
+  }
+  return withoutIds(runSections, detached);
 }
 
 /** Sidebar metadata for one App instance. Durable run content and deletion
@@ -65,6 +81,21 @@ export class ConversationIndex {
     const known = (id: string) => acceptedSummaries.has(id) || unavailable.has(id);
     const sentAt = withoutIds(cache.runLastSentAt, new Set(Object.keys(cache.runLastSentAt).filter(id => !known(id))));
     const pinnedRuns = withoutIds(cache.pinnedRuns, new Set(Object.keys(cache.pinnedRuns).filter(id => !known(id) || archived.has(id))));
+    const retainedSections = sectionsAfterRebind(cache, runs);
+    const runSections = withoutIds(retainedSections, new Set(Object.keys(retainedSections)
+      .filter(id => !known(id) || isReservedSectionName(retainedSections[id]))));
+    // Older caches only recorded membership. Recover the section names after
+    // validating ownership, but keep explicitly saved sections even with no runs.
+    let workspaceSections = cache.workspaceSections;
+    for (const owner of new Set([...Object.keys(workspaceSections), ...Object.keys(runs)])) {
+      const stored = workspaceSections[owner] ?? [];
+      const names = new Set(stored.map(name => name.trim()).filter(name => name && !isReservedSectionName(name)));
+      for (const id of runs[owner] ?? []) if (runSections[id]) names.add(runSections[id]);
+      const next = [...names];
+      if (next.length === stored.length && next.every((name, i) => name === stored[i])) continue;
+      if (workspaceSections === cache.workspaceSections) workspaceSections = { ...workspaceSections };
+      workspaceSections[owner] = next;
+    }
     const archivedRuns = cache.archivedRuns.filter(known);
     const runLabels: Record<string, string> = {};
     const runModes: Record<string, PlanMode> = {};
@@ -83,6 +114,7 @@ export class ConversationIndex {
     this.snapshots.seedSummaries(acceptedSummaries.values(), since);
     this.commit({
       workspaceRuns: runs, workspaceRunOrder: runOrder, runLastSentAt: sentAt, pinnedRuns,
+      runSections, workspaceSections, collapsedRunGroups: cache.collapsedRunGroups,
       archivedRuns: archivedRuns.length === cache.archivedRuns.length ? cache.archivedRuns : archivedRuns,
       runLabels, runModes, runUpdatedAt,
     }, { stored: cache });
@@ -104,6 +136,10 @@ export class ConversationIndex {
     return { workspaceRuns, workspaceRunOrder };
   }
 
+  private bound(workspaceRuns: WorkspaceRuns) {
+    return { ...this.ordered(workspaceRuns), runSections: sectionsAfterRebind(this.state, workspaceRuns) };
+  }
+
   recordRunToWorkspace = (id: string, repository: string, label?: string, mode?: PlanMode) => {
     if (!id || this.snapshots.isDeleted(id)) return;
     const { workspaceRuns, pinnedRuns, runLabels, runModes } = this.state;
@@ -112,7 +148,7 @@ export class ConversationIndex {
     // could roll back another window's updates even if we omit the pending ID.
     const transient = id.startsWith("pending-");
     this.commit({
-      ...(transient ? { workspaceRuns: runs } : this.ordered(runs)),
+      ...(transient ? { workspaceRuns: runs } : this.bound(runs)),
       runLabels: label && !runLabels[id] ? { ...runLabels, [id]: label } : runLabels,
       runModes: mode && !runModes[id] ? { ...runModes, [id]: mode } : runModes,
     }, { transient });
@@ -133,7 +169,7 @@ export class ConversationIndex {
         runLabels[runId] = name;
       }
     }
-    this.commit({ ...this.ordered(workspaceRuns), runLabels });
+    this.commit({ ...this.bound(workspaceRuns), runLabels });
     return ids;
   }
 
@@ -145,7 +181,7 @@ export class ConversationIndex {
     const { [oldId]: _, ...labels } = runLabels;
     const { [oldId]: mode, ...modes } = runModes;
     this.commit({
-      ...this.ordered(runs), runLabels: { ...labels, [id]: truncateRunLabel(label) },
+      ...this.bound(runs), runLabels: { ...labels, [id]: truncateRunLabel(label) },
       runModes: mode ? { ...modes, [id]: mode } : runModes,
       runCardKeys: runCardKeys[id] === oldId ? runCardKeys : { ...runCardKeys, [id]: oldId },
     });
@@ -195,7 +231,65 @@ export class ConversationIndex {
   pin(id: string, repository: string, color?: PinDotColor) {
     if (!id || id.startsWith("pending-") || this.snapshots.isDeleted(id)) return;
     if (color && (this.state.archivedRuns.includes(id) || !this.state.workspaceRuns[workspaceKey(repository)]?.includes(id))) return;
-    this.commit(this.changePin(id, repository, color));
+    this.commit({ ...this.changePin(id, repository, color),
+      ...(color && this.groupVisibility(workspaceKey(repository), "置顶", false)) });
+  }
+
+  private groupVisibility(owner: string, key: string, collapsed: boolean) {
+    const { collapsedRunGroups } = this.state;
+    const current = collapsedRunGroups[owner] ?? [];
+    if (current.includes(key) === collapsed) return {};
+    const next = collapsed ? [...current, key] : current.filter(group => group !== key);
+    return { collapsedRunGroups: { ...collapsedRunGroups, [owner]: next } };
+  }
+
+  setGroupCollapsed(repository: string, key: string, collapsed: boolean) {
+    this.commit(this.groupVisibility(workspaceKey(repository), key, collapsed));
+  }
+
+  moveToSection(repository: string, ids: readonly string[], section: string | null) {
+    const owner = workspaceKey(repository);
+    const { workspaceRuns, archivedRuns, pinnedRuns, runSections, workspaceSections } = this.state;
+    const name = section?.trim();
+    if (section !== null && (!name || isReservedSectionName(name))) return;
+    const requested = new Set(ids);
+    const archived = new Set(archivedRuns);
+    const moved = new Set(workspaceRuns[owner]?.filter(id => requested.has(id) && !id.startsWith("pending-") &&
+      !archived.has(id) && !this.snapshots.isDeleted(id)));
+    if (!moved.size) return;
+    if (!name) {
+      this.commit({ runSections: withoutIds(runSections, moved) });
+      return;
+    }
+
+    // Moving out of Pinned is explicit. Repartition once for the entire batch
+    // so the remaining pins and each section retain their relative order.
+    const pinned = withoutIds(pinnedRuns, moved);
+    const sections = { ...runSections };
+    for (const id of moved) sections[id] = name;
+    const order = pinned === pinnedRuns ? {} : this.ordered({ ...workspaceRuns,
+      [owner]: partitionRunsByPinned(workspaceRuns[owner], new Set(Object.keys(pinned))),
+    }, owner);
+    const names = workspaceSections[owner] ?? [];
+    this.commit({
+      ...order, pinnedRuns: pinned, runSections: sections,
+      workspaceSections: names.includes(name) ? workspaceSections : { ...workspaceSections, [owner]: [...names, name] },
+      ...this.groupVisibility(owner, sectionKey(name), false),
+    });
+  }
+
+  deleteSection(repository: string, name: string) {
+    const owner = workspaceKey(repository);
+    const { workspaceSections, workspaceRuns, runSections } = this.state;
+    const names = workspaceSections[owner];
+    if (!names?.includes(name)) return;
+    // Include collapsed, pinned and archived members, not just visible cards.
+    const members = new Set(workspaceRuns[owner]?.filter(id => runSections[id] === name));
+    this.commit({
+      workspaceSections: { ...workspaceSections, [owner]: names.filter(item => item !== name) },
+      runSections: withoutIds(runSections, members),
+      ...this.groupVisibility(owner, sectionKey(name), false),
+    });
   }
 
   archive(id: string, repository: string) {
@@ -223,6 +317,9 @@ export class ConversationIndex {
       workspaceRunOrder: removeWorkspaceRuns(s.workspaceRunOrder, ids, owner),
       archivedRuns: archivedRuns.length === s.archivedRuns.length ? s.archivedRuns : archivedRuns,
       pinnedRuns: withoutIds(s.pinnedRuns, ids), runLabels: withoutIds(s.runLabels, ids),
+      runSections: withoutIds(s.runSections, ids),
+      workspaceSections: owner ? withoutIds(s.workspaceSections, new Set([owner])) : s.workspaceSections,
+      collapsedRunGroups: owner ? withoutIds(s.collapsedRunGroups, new Set([owner])) : s.collapsedRunGroups,
       runModes: withoutIds(s.runModes, ids), runCardKeys: withoutIds(s.runCardKeys, ids),
       runLastSentAt: withoutIds(s.runLastSentAt, ids), runUpdatedAt: withoutIds(s.runUpdatedAt, ids),
     }, { transient: !owner && [...ids].every(id => id.startsWith("pending-")) });

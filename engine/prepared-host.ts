@@ -2,7 +2,7 @@
 // factories until Rust supplies the actual Run's binding.
 import { isAbsolute } from 'node:path';
 import { applyDisabledProviders } from './agent-dir.mjs';
-import { preparePiCli } from './pi-compat.ts';
+import { prepareDirectImports, preparePiCli } from './pi-compat.ts';
 import { samePath } from './path-identity.mjs';
 import { flushRuntimeCompileCache } from '../scripts/pi-baseline.mjs';
 
@@ -40,7 +40,8 @@ const switches = new Set([
 // command shares the same pipe chunk. Leave all later bytes for Pi's RPC reader.
 function controlLine(): Promise<string | null> {
   return new Promise((resolve, reject) => {
-    const bytes: number[] = [];
+    const chunks: Buffer[] = [];
+    let length = 0;
     const cleanup = () => {
       process.stdin.off('readable', read);
       process.stdin.off('end', end);
@@ -49,15 +50,24 @@ function controlLine(): Promise<string | null> {
     const error = (cause: Error) => { cleanup(); reject(cause); };
     const end = () => {
       cleanup();
-      if (bytes.length) reject(new Error('Incomplete prepared-host command'));
+      if (length) reject(new Error('Incomplete prepared-host command'));
       else resolve(null);
     };
     const read = () => {
-      let byte: Buffer | null;
-      while ((byte = process.stdin.read(1)) !== null) {
-        if (byte[0] === 10) { cleanup(); resolve(Buffer.from(bytes).toString('utf8')); return; }
-        if (bytes.length >= 1024 * 1024) { error(new Error('Prepared-host command exceeded 1 MiB')); return; }
-        bytes.push(byte[0]);
+      let chunk: Buffer | null;
+      while ((chunk = process.stdin.read()) !== null) {
+        const newline = chunk.indexOf(10);
+        const part = newline < 0 ? chunk : chunk.subarray(0, newline);
+        length += part.length;
+        if (length > 1024 * 1024) { error(new Error('Prepared-host command exceeded 1 MiB')); return; }
+        chunks.push(part);
+        if (newline < 0) continue;
+        cleanup();
+        // Return any pipelined RPC bytes before handing stdin to Pi. Decode
+        // only the whole line: a UTF-8 code point can span pipe reads.
+        if (newline + 1 < chunk.length) process.stdin.unshift(chunk.subarray(newline + 1));
+        resolve(Buffer.concat(chunks, length).toString('utf8'));
+        return;
       }
     };
     process.stdin.on('readable', read);
@@ -136,7 +146,7 @@ export async function bindPreparedHost(role: string): Promise<string[] | null> {
   if (!direct && !roles.has(role)) throw new Error('Unsupported prepared role');
   const cwd = process.cwd();
   clearRunBinding();
-  await preparePiCli();
+  await Promise.all([preparePiCli(), direct ? prepareDirectImports() : undefined]);
   flushRuntimeCompileCache();
   const first = await controlLine();
   if (first === null) return null;

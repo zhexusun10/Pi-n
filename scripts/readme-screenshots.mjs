@@ -1688,7 +1688,7 @@ try {
     }), 'the extension heading and both lists must fit above the Settings footer');
     await page.screenshot({ path: `assets/readme-plugins${zh ? '-zh' : ''}.png`, animations: 'disabled' });
     // Stage a Direct-only layout without changing any of the workbench shots.
-    await page.getByRole('button', { name: zh ? '外观' : 'Appearance', exact: true }).click();
+    await page.getByRole('button', { name: 'UI', exact: true }).click();
     const controls = page.locator('[aria-labelledby="ui-settings-title"] .settings-group-surface');
     await controls.getByRole('checkbox', { name: zh ? '隐藏 Compile 模式' : 'Hide Compile mode' }).check();
     assert.equal(await controls.getByRole('button', { name: 'Ambient Hook' }).getAttribute('aria-pressed'), 'true');
@@ -1823,8 +1823,12 @@ try {
     await description.fill(zh
       ? '上游更新 OpenAPI 规范时，先用 oasdiff 在本地比对。兼容的改动只记日志，不调用模型。\n有破坏性变更就新开 Compile，并行检查前端和 SDK，修复受影响的调用，最后用新版规范跑契约测试。'
       : 'When the upstream OpenAPI spec changes, compare versions locally with oasdiff. Log compatible changes without calling a model.\nFor breaking changes, start a new Compile. Check the frontend and SDK in parallel, update affected calls and run contract tests against the new spec.');
-    await description.blur();
-    assert.equal(await hook.getByRole('combobox').innerText(), zh ? '按描述决定' : 'Follow description');
+    const target = hook.getByRole('combobox');
+    const followDescription = zh ? '按描述决定' : 'Follow description';
+    await target.click();
+    await page.getByRole('option', { name: followDescription, exact: true }).click();
+    await target.blur();
+    assert.equal(await target.innerText(), followDescription);
     assert.ok(await description.evaluate(el => el.scrollHeight <= el.clientHeight), 'show the entire OpenAPI example');
     await page.mouse.move(10, 10);
     assert.ok(await hook.locator('button[type="submit"]').isEnabled());

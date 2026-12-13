@@ -30,6 +30,15 @@ pub(super) fn main_session_file(
     } else {
         ("planner-sessions", &state.run_id, &state.run_id)
     };
+    session_file(root, bucket, owner, session)
+}
+
+pub(super) fn session_file(
+    root: &Path,
+    bucket: &str,
+    owner: &str,
+    session: &str,
+) -> Result<Option<(PathBuf, String)>, String> {
     Uuid::parse_str(owner).map_err(|_| "Invalid Pi session owner")?;
     Uuid::parse_str(session).map_err(|_| "Invalid Pi session ID")?;
     let root = root.canonicalize().map_err(|e| e.to_string())?;
@@ -49,7 +58,7 @@ pub(super) fn main_session_file(
             return Err("Ambiguous main Pi session".into());
         }
         if let Some(path) = crate::path_safety::real_child_path(&root, &entry.path(), true)? {
-            found = Some((path, session.clone()));
+            found = Some((path, session.to_owned()));
         }
     }
     Ok(found)

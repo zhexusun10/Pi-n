@@ -17,6 +17,11 @@ fn paused_private_nodes_resume_in_place_before_delivery_or_new_work() {
                     ("done", "child3"),
                     ("done", "child4"),
                     ("done", "child5"),
+                    ("failed", "child"),
+                    ("failed", "child2"),
+                    ("failed", "child3"),
+                    ("failed", "child4"),
+                    ("failed", "child5"),
                 ],
             ),
             true,
@@ -73,7 +78,7 @@ fn paused_private_nodes_resume_in_place_before_delivery_or_new_work() {
             );
             assert!(runtime.state.batch_handoff.is_none());
             assert!(runtime.state.publication.is_none());
-            assert_eq!(runtime.state.nodes["child"].status, "waiting");
+            assert_eq!(runtime.state.nodes["child"].status, "blocked");
             assert_eq!(runtime.state.nodes["failed"].status, "failed");
             assert!(!source.join("done.txt").exists());
             assert!(!source.join("partial.txt").exists());
@@ -123,7 +128,7 @@ fn paused_private_nodes_resume_in_place_before_delivery_or_new_work() {
             );
             assert!(
                 runtime.jobs().unwrap().is_empty(),
-                "new work waits for the resumed private batch"
+                "a failed dependency must still hold its children"
             );
             paused = resumed.into_iter().map(|job| job.execution).collect();
         }
@@ -234,6 +239,11 @@ fn paused_private_node_stop_holds_delivery_until_followup_finishes() {
                 "done",
             );
         }
+        let mut later = runtime.jobs().unwrap().remove(0);
+        assert_eq!(later.execution.node, "later");
+        prepare_private(&mut runtime, &mut later);
+        assert!(!Path::new(&later.execution.worktree).join("partial.txt").exists());
+        finish_private(&mut runtime, &later, "later.txt", "done");
         assert!(runtime.jobs().unwrap().is_empty());
         assert!(
             runtime.state.publication.is_none(),
@@ -242,7 +252,8 @@ fn paused_private_node_stop_holds_delivery_until_followup_finishes() {
         assert!(runtime.state.batch_handoff.is_none());
         assert_eq!(runtime.state.phase, "needs_attention");
         assert!(runtime.state.can_resume_node("a"));
-        assert_eq!(runtime.state.nodes["later"].status, "waiting");
+        assert_eq!(runtime.state.nodes["later"].status, "completed");
+        assert!(!source.join("later.txt").exists());
         assert!(!source.join("b.txt").exists());
         assert!(!source.join("partial.txt").exists());
         let root = runtime.root.clone();
@@ -303,11 +314,8 @@ fn paused_private_node_stop_holds_delivery_until_followup_finishes() {
             "unfinished work"
         );
         assert!(!path.join("deleted.txt").exists() && !path.join("external.txt").exists());
-        let mut later = runtime.jobs().unwrap().remove(0);
-        assert_eq!(later.execution.node, "later");
-        prepare_private(&mut runtime, &mut later);
-        assert!(!Path::new(&later.execution.worktree).join("partial.txt").exists());
-        finish_private(&mut runtime, &later, "later.txt", "done");
+        assert!(runtime.jobs().unwrap().is_empty());
+        assert_eq!(runtime.state.nodes["later"].status, "completed");
         assert!(runtime.state.publication.is_none());
         finish_private(&mut runtime, job, "a.txt", "done");
         assert!(runtime.jobs().unwrap().is_empty());
@@ -510,14 +518,18 @@ fn failed_private_retries_keep_partial_work_and_successful_siblings_private_acro
         runtime
             .finish(&original, Err("unknown provider failure".into()))
             .unwrap();
+        let mut child = runtime.jobs().unwrap().remove(0);
+        assert_eq!(child.execution.node, "child");
+        prepare_private(&mut runtime, &mut child);
+        assert!(Path::new(&child.execution.worktree).join("b.txt").is_file());
+        finish_private(&mut runtime, &child, "child.txt", "done");
         let root = runtime.root.clone();
         let mut previous = original.clone();
         for round in 0..2 {
             assert!(runtime.jobs().unwrap().is_empty());
             assert_eq!(runtime.state.phase, "needs_attention");
             assert!(runtime.state.publication.is_none() && runtime.state.batch_handoff.is_none());
-            let expected = if round == 0 { "waiting" } else { "completed" };
-            assert_eq!(runtime.state.nodes["child"].status, expected);
+            assert_eq!(runtime.state.nodes["child"].status, "completed");
             assert_eq!(runtime.state.nodes["b"].status, "completed");
             for file in [
                 "b.txt",
@@ -567,13 +579,6 @@ fn failed_private_retries_keep_partial_work_and_successful_siblings_private_acro
             assert_eq!(workspace::git(path, &["diff", "--cached"]).unwrap(), staged);
             assert!(path.join("partial.txt").exists() && path.join("ignored.txt").exists());
             assert!(!path.join("deleted.txt").exists() && !path.join("external.txt").exists());
-            if round == 0 {
-                let mut child = runtime.jobs().unwrap().remove(0);
-                assert_eq!(child.execution.node, "child");
-                prepare_private(&mut runtime, &mut child);
-                assert!(Path::new(&child.execution.worktree).join("b.txt").is_file());
-                finish_private(&mut runtime, &child, "child.txt", "done");
-            }
             assert!(runtime.jobs().unwrap().is_empty());
             assert!(!source.join("child.txt").exists());
             assert!(runtime.state.private_batch.iter().any(|id| id == "child"));
@@ -767,12 +772,12 @@ fn crash_before_private_preparation_holds_successful_siblings_and_retries_in_the
 
 #[cfg(feature = "fixture")]
 #[test]
-fn failed_private_batch_holds_ready_children_until_every_retry_succeeds() {
+fn failed_private_batch_runs_independent_forks_and_joins_but_holds_delivery() {
     let (_temp, source, mut runtime) = adaptive(
         false,
         graph(
-            &["a", "b", "c", "d", "x", "y", "z"],
-            &[("b", "x"), ("b", "y"), ("c", "z")],
+            &["a", "b", "c", "d", "x", "y", "z", "join"],
+            &[("b", "x"), ("b", "y"), ("c", "z"), ("x", "join"), ("y", "join")],
         ),
         true,
         0,
@@ -800,11 +805,27 @@ fn failed_private_batch_holds_ready_children_until_every_retry_succeeds() {
             );
         }
     }
+    let mut children = runtime.jobs().unwrap();
+    assert_eq!(children.len(), 2);
+    assert_eq!(runtime.state.nodes["z"].status, "blocked");
+    for child in &mut children {
+        prepare_private(&mut runtime, child);
+        let file = format!("{}.txt", child.execution.node);
+        finish_private(&mut runtime, child, &file, "done");
+    }
+    let mut join = runtime.jobs().unwrap().remove(0);
+    assert_eq!(join.execution.node, "join");
+    prepare_private(&mut runtime, &mut join);
+    let path = Path::new(&join.execution.worktree);
+    assert!(path.join("x.txt").is_file() && path.join("y.txt").is_file());
+    assert!(!path.join("partial-a.txt").exists());
+    finish_private(&mut runtime, &join, "join.txt", "done");
     for previous in &failed {
         assert!(runtime.jobs().unwrap().is_empty());
         assert_eq!(runtime.state.phase, "needs_attention");
         assert!(runtime.state.publication.is_none());
-        assert_eq!(runtime.state.nodes["x"].status, "waiting");
+        assert_eq!(runtime.state.nodes["join"].status, "completed");
+        assert!(!source.join("join.txt").exists());
         assert!(!source.join("b.txt").exists());
         runtime.resume_node(&previous.node).unwrap();
         let mut retry = runtime.jobs().unwrap().remove(0);
@@ -824,13 +845,21 @@ fn failed_private_batch_holds_ready_children_until_every_retry_succeeds() {
             &format!("{}.txt", previous.node),
             "done",
         );
+        if previous.node == "c" {
+            assert_eq!(runtime.state.nodes["d"].status, "failed");
+            let mut z = runtime.jobs().unwrap().remove(0);
+            assert_eq!(z.execution.node, "z");
+            assert!(z.inherit_workspace);
+            prepare_private(&mut runtime, &mut z);
+            finish_private(&mut runtime, &z, "z.txt", "done");
+        }
     }
     assert!(runtime.jobs().unwrap().is_empty());
-    assert_eq!(runtime.state.publication.as_ref().unwrap().heads.len(), 4);
+    assert_eq!(runtime.state.publication.as_ref().unwrap().heads.len(), 8);
     deliver_batch(&mut runtime);
-    let next = runtime.jobs().unwrap();
-    assert_eq!(next.len(), 3);
-    for file in ["a.txt", "b.txt", "c.txt", "partial-a.txt", "partial-c.txt"] {
+    assert!(runtime.jobs().unwrap().is_empty());
+    assert_eq!(runtime.state.phase, "completed");
+    for file in ["a.txt", "b.txt", "c.txt", "partial-a.txt", "partial-c.txt", "join.txt", "z.txt"] {
         assert!(source.join(file).exists());
     }
 }

@@ -42,7 +42,7 @@ export function createPlannerTurn() {
         const message = event.message;
         if (message?.role === "user") {
           const id = plannerContentSteerId(message.content);
-          return { immediate: true, stream: prev => applyPlannerUserMessageStart(prev, message.content, id) };
+          return { immediate: true, stream: prev => applyPlannerUserMessageStart(prev, message.content, id, message.timestamp) };
         }
         if (message?.role === "assistant") {
           pending.clear();
@@ -78,7 +78,8 @@ export function createPlannerTurn() {
         break;
       }
       case "message_end":
-        if (event.message?.role === "assistant") return { immediate: true, stream: prev => applyPlannerAssistantMessageEnd(prev, event.message) };
+        if (event.message?.role === "assistant") return { immediate: true,
+          stream: prev => applyPlannerAssistantMessageEnd(prev, event.message, event.piNReceivedAt ?? event.timestamp) };
         break;
       case "tool_execution_start": {
         if (event.args) pending.set(toolKey(event.toolCallId, event.toolName), event.args);

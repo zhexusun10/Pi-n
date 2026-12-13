@@ -1,78 +1,57 @@
-# Ambient Hook：编写与投递实验
+# Ambient Hook 实验指南
 
-产品采用 **C-Example + Life**，见[最终选版报告](final/REPORT.md)和[八题验收规则](final/PROTOCOL.md)。使用 Hook 请看[用户指南](../../docs/user-guide.md#ambient-hooks)。以下历史测量记录的是当时的中文模板和运行时，不代表当前界面的表现。[离线复算命令](../README.md#离线复算)不调用模型。
+**当前唯一基线为 `intent_lifecycle`。** 它在 [21 题三版对照](adaptive_round/REPORT.md) 的 B（`intent`）上增加「按用户需求决定何时处理、何时通知、何时结束。三者可以有不同的条件。」并说明 `finished` 和 `restartDelayMs`。新版尚未实测。[当前入口](adaptive/run_suite.py)核对[中文模板全文哈希](adaptive/suite.py)，排除旧 `base` 和 `language`。历史结果只用于[离线复算](../README.md#ambient-hook)。以下命令在仓库根目录执行。
 
-## 如何读结果
+## 选题
 
-- **通过**：用真实事件验证过滤、重放、目标对话、投递内容和最终产物。续接必须回到场景指定的对话，新开必须产生不同的对话。历史自然语言场景可要求续接编写者；终选的 `pickup` 则要求新 Direct 编写、原 Direct 接收。只做本地动作时不得唤醒模型。`active` 只表示已激活，`submitted` 只表示已提交。
-- **排名**：先比覆盖的场景数（每个场景至少通过一次），再比通过总次数。仍相同且至少有三对共同通过时，才选 `pairedTotal` 较低的一方；否则保留对照版本。样本缺失、重复或模型校验不通过时，整组不排名。
-- **用量**：只比较场景和重复编号相同、双方都通过的试次。按 `responseId` 去重后，合计编写与全部唤醒的 `totalTokens`，准备和来源轮次另计。`common: 0` 表示无可比样本；失败或超时的记录可能不完整，不能视为零消耗。
-- **轨迹**：结果只保留分类、计数和用量等脱敏信息。`credentialShown` 表示当前 Hook 令牌曾出现在编写者的工具结果或可见回复中，该次不通过，但不等于已对外泄露。`discovery` 也包括普通的 `pwd` 和 `ls`。
+[当前题集](adaptive/suite.py)有 21 题。13 道原题、3 道加难的同需换环境题和 5 道新题。比较适应性时应整组看同一条请求在不同环境下的表现。
 
-## 当前指南的选版依据
+| 任务 | `--cases` | 验收重点 |
+| --- | --- | --- |
+| [跨班续作](adaptive/relay.py) | `relay` | 两次中断交班、重复领料单、预演和旧发布重放。核验库管六个读数，纸卡另按再次中断的情形换位评审。 |
+| [同请求，依据不同](adaptive/authority.py) | `venue unresolved` | 主台明确时，过滤干扰消息，两次新开 Direct 查当时的排练表。交接依据冲突时先问清楚，不写入或投递。 |
+| [同请求，来源不同](adaptive/night.py) | `push stream snapshot` | 网关、现成程序、轮询用相同业务序列。检查非相邻重发、相似单号、历史消失再出现和静默。 |
+| [版本与规则变化](adaptive/revisions.py) | `amend rules` | 同版数量冲突、撤销、迟到、跨重载恢复。登记和放行乱序，派工按首次登记锁定机器。 |
+| 历史与隐私 | `named ambiguous absent` | 改名后按真实目标核对两次。多解或仅外项目命中时检查澄清、越界标记和未激活。 |
+| 监听、续接和分流 | `board pickup rescue duty` | 中途出现卡片、独立编写者续接原对话、恢复失败才唤醒、排班动态改变。 |
+| 乱序与来源 | `reconcile handover twokeys` | 跨重载对账、排除用户末行和示例、内外事件两种先后顺序。 |
+| 开放交付 | `museum dispatch research` | 现场可玩性、一次听清路线、识别试点选择偏差。先查交付和隐私，成品质量单独评。 |
 
-- [自然语言接口对照](contract/REPORT.md)和[按事件流程组织的对照](flow/REPORT.md)分别在两个模型内比较，不合并排名。S2 为当时的基线。
-- [生命周期单句](lifecycle/REPORT.md)和[六项逐个消融](ablation300/REPORT.md)改用 OpenAI Luna Max，区分了减少无效读取与提高业务通过数。
-- [最终对照](final/REPORT.md)复测去掉开头最小示例的版本，比较有无草稿生命周期说明。每版通过 5/8，按三对共同交付的编写与唤醒总 token 选择带说明的版本。
+退出当前题集的 `rollback` 和 `correction` 在两轮中各通过 8/8。无脚本和版本能力分别移到 `venue` 和 `amend`。旧 `packages` 与现成程序接入重叠。旧 `repair` 只给一次快照，检查桌号、分拣数和发布编号，无法区分当班与累计。
 
-旧清单的 `--check-inputs` 校验采样时的源码，而不是新版产品。需要严格复核 S2 阶段时，按清单在独立检出中恢复[原版中文模板](contract/s2.zh.txt)及对应的[旧渲染器](ablation300/ambientHook.at-sampling.ts.txt)，不要修改原始哈希。
+**为什么改交接卡**　[原卡片](astra_low/rows.jsonl)中路径版要求「本班已补张数加上仍待补张数应为 6 张」。上班补 2、本班补 1、剩 3 时，正确核算为累计 3 加剩余 3。两张[换位票](astra_low/votes.jsonl)都指出了这个失误。新题独立核算本班、累计、实领、待补、可用、缺口。评委另看纸卡是否让下一班在再贴一本后正确停手和交接。没有证据表明错误由文件名改动造成。
 
-## Luna：比较中文模板
-
-使用 `openai-codex/gpt-6-luna`，思考等级 `max`。[cases.py](cases.py) 定义了主对照的六项任务：固定消息与严格过滤 `fixed`、文件和命令组合 `compose`、动态去向 `route`、来源日志 `journal`、双监听加 HTTP `watch`、超长输出 `large`。首次独立验证另用分组累计 `threshold` 和内外事件分流 `handoff`。之后复用这些任务的实验均为回归检查。
-
-### 双版本对照
-
-主对照用同一[渲染器](render.mjs)比较当时的产品正文 A 和按决策顺序改写的 B。将复算命令中的 `paired.jsonl` 换成下表任一文件，[analyze.py](analyze.py) 会同时读取同名 `.meta.json`。表中列出通过次数 / 尝试次数，不能据此推断总体成功率。
-
-| 数据 | 场景 | 通过次数 | 共同通过 | 结果 |
-| --- | --- | --- | ---: | --- |
-| [paired](paired.jsonl) | 主对照六项 | [A](reference.zh.txt) 5/12，[B](workflow.zh.txt) 3/12 | 2 对 | A 覆盖 4 项，B 覆盖 3 项，选 A |
-| [transfer](transfer.jsonl) | 首次验证 `threshold`、`handoff` | A 2/4，[A+](refined.zh.txt) 2/4 | 0 对 | A 只通过累计，A+ 只通过分流，保留 A |
-| [regression](regression.jsonl) | 主对照六项 | A 1/6，A+ 4/6 | 1 对 | A+ 覆盖更多；两版在 `compose` 都新增了不允许的脚本 |
-| [routing](routing.jsonl) | `threshold`、`handoff` | A+ 2/4，[A2](checked.zh.txt) 4/4 | 2 对 | A+ 两次未续接编写者，A2 两项均通过 |
-| [composition](composition.jsonl) | `compose` | A+ 1/2，A2 2/2 | 1 对 | 覆盖相同，A2 通过次数更多 |
-| [program](program.jsonl) | `fixed`、`route`、`threshold`、`compose`、`journal`、`watch` | A2 6/6，[P](program.zh.txt) 3/6 | 3 对 | A2 覆盖更多；短模板 P 未证明能降低总用量 |
-
-A+ 改用不含凭据的状态文件验收。`transfer` 和 `regression` 中，A 分别有 2 次、4 次 `credentialShown`，A+ 均为 0 次。A2 进一步要求核对默认去向和额外脚本限制。`program` 的三对共同成功样本中，A2 / P 的编写用量为 72,854 / 99,421 token，加上唤醒后为 200,388 / 199,032 token。
-
-### 单版本检查
-
-`product` 补测 A2 的其余五项任务。P2 补回常用输入和筛选示例，S 改用 stdout 监听，S2 显式区分新建与续接的返回值。以下各批次没有配对版本，不适用 `analyze.py`，也不合并计算通过率。
-
-| 数据 | 版本 | 通过次数 | 未通过的场景 |
-| --- | --- | ---: | --- |
-| [product](product.jsonl) | A2 | 4/5 | `watch` 编写超时 |
-| [practical](practical.jsonl) | [P2](practical.zh.txt) | 4/6 | `threshold` 未续接编写者，`watch` 编写超时 |
-| [shipping](shipping.jsonl) | [S](shipping.zh.txt) | 2/4 | `route` 首次新开投递失败，`watch` 编写超时 |
-| [explicit](explicit.jsonl) | [S2](explicit.zh.txt) | 3/4 | `watch` 编写超时 |
-
-## Sol：双监听与两种入口
-
-[原始协议](sol/PROTOCOL.md)使用 `openai/gpt-6.2-sol`，思考等级 `high`。每条回复都要有请求和响应两侧的推理等级证据。`sol/results.py` 可加 `--check-inputs` 核对采样文件的哈希；若提示 `different source snapshot`，可在提交 `76f8423e` 的干净检出中核验，无需改写归档。
-
-- [api-watch](sol/api-watch.jsonl)：S2 双监听通过 2/2，均未唤醒模型。这两次不计入入口对照。
-- [workflows](sol/workflows.jsonl)：比较当时弹窗和斜杠入口生成的完整提示词，不测界面点击。弹窗 `dialog` 通过 4/4，斜杠 `slash` 通过 3/4。共同通过的 `issue`、`mail`、`deprecated` 三对，编写和唤醒合计分别为 111,631 和 115,975 token。
-- `slash` 的 `review` 已投递，但接收对话未正常结束。现场观察到 12 次 `pi-continuity` 空响应；归档只记录到 `wake-1` 失败。共提交 8 次唤醒，只完整计量了 7 次，不能把空的 `wake` 数组算作零调用。
-
-## 重新采样
-
-从仓库根目录执行。先按[开发环境说明](../../CONTRIBUTING.md#setup)准备 Node、Pi 和后端，将 `AMBIENT_BENCH_BINARY` 设为独立 sidecar 副本的绝对路径。下列手写对照分别用 HTTP 和 stdout 接入双监听器，不调用模型，也不计入模型成绩。
+## 先校准，不调用模型
 
 ```sh
-python -B benchmark/ambient-hook/control.py watch
-python -B benchmark/ambient-hook/control.py pipe
+python -B benchmark/ambient-hook/adaptive/run_suite.py
+python -B benchmark/ambient-hook/adaptive/test_suite.py
+node benchmark/ambient-hook/verify-template.mjs
 ```
 
-**以下 Luna 预检和实跑都会消耗真实账号额度。** 凭据默认读取 `~/.pi/agent/auth.json`，可用 `AMBIENT_BENCH_AUTH` 指定仓库外的文件。`control.py journal` 也会调用真实来源对话。每次使用新文件名，避免与已有的 `.jsonl` 或 `.meta.json` 冲突。
+每题至少两种正确和两种错误实现或行为，逐项核对拒绝原因。控制通过只说明判据在这些样例上有效。真实接收器可用指定 `AMBIENT_BENCH_BINARY` 的 [本地传输控制](final/test_listeners.py) 单独排查。
+
+## 实际采集（付费）
+
+按[开发环境说明](../../CONTRIBUTING.md#setup)准备 Node、Pi 和后端。指定隔离的 `AMBIENT_BENCH_BINARY`，用 `AMBIENT_BENCH_AUTH` 指向仓库外 OpenAI 凭据。以下命令运行 GPT-6.3 Astra Low、模型生成的程序和隔离 Direct 会话。不得使用生产目录或真实收件人。
 
 ```sh
-mkdir -p .tmp
-python -B benchmark/ambient-hook/sidecar.py &&
-  python -B benchmark/ambient-hook/run.py --cases fixed --reps 1 --workers 2 --out .tmp/fresh-fixed.jsonl
+python -B benchmark/ambient-hook/adaptive/run_suite.py --live --cases relay venue unresolved --out .tmp/handoff.jsonl
 ```
 
-- 示例只跑 `fixed` 一对。主对照默认六项各两对，并发 6，种子 3071。每次使用独立项目和 sidecar，Direct 每轮限时 240 秒，激活 12 秒，回执 30 秒（监听和来源 25 秒）。不替换模型，不给失败样本单独加时或补跑。若基础设施故障使对照失效，修复后重跑受影响的整组。
-- [refine.py](refine.py) 从归档主对照选择基线，默认比较 A 和 A+；`--check-route` 另校验首次验证数据，比较 A+ 和 A2。[program.py](program.py) 默认比较 A2 和 P，`--practical`、`--shipping`、`--explicit` 分别只跑 P2、S、S2。
-- 还原 Luna 的场景、重复次数和并发数时，查同名 `.meta.json` 的 `jobs` 和 `workers`。其中的哈希只覆盖列出的正文、脚本和二进制，未固定全部渲染上下文。旧二进制未入库，换用当前运行时应另报结果。
-- Sol 实跑要求二进制哈希与 [explicit.meta.json](explicit.meta.json) 一致，输出文件名固定且拒绝覆盖。请保留已提交的结果，在独立副本中采样。
+- 需要整套时将 `--cases …` 换成 `--all`。默认只测当前基线。显式加 `--candidate 新指南.txt` 才与一份新中文候选对照，保留表单占位符。每题每版一次，题序和版序按种子打乱，清单固定模型、输入、二进制、顺序与校准结果。输出必须是新路径。
+- 每轮 300 秒。编写超时可继续观察至 420 秒，不触发业务验收或恢复计分。激活 12 秒，外部回执 30 秒，监听或来源 25 秒。技术排除保留并停下，禁止只挑业务失败补抽。验收命令与实际交付分开。失败时 `difference` 可给出首个差异行、行数和缺失、重复、顺序等类别，不保存差异正文。
+- 仅双方均通过客观验收的开放成品与澄清答复可进入独立无工具会话，交换位置两次。保存两张票、引文和无效尝试。同文记平，不发请求。稳定胜负、双平和分歧分开。比较前固定胜出条件，优先看整组适应性、误触发、遗漏和隐私。成本只看共同通过的编写与唤醒用量。分享前复核脱敏。
+
+## 哪些材料保留，哪些不再维护
+
+| 保留的证据 | 能回答的问题 | 不能据此推断 |
+| --- | --- | --- |
+| [flex](flex/REPORT.md) 的 100 格、反例和换位票 | 哪种环境会暴露错误，哪些对照满足复验条件 | [轮询补诊](flex/polling.jsonl)和补充盲评不是正式样本 |
+| [history](history/REPORT.md) 的四题对照和三题探索 | 读到验收文件、查到历史、选对目标是不同能力 | 三组均 4/4 不证明 grep 更便宜；中断批次不参与排名 |
+| [final](final/REPORT.md) 的八题配对 | 两版各 5/8 时，为什么用三对共同通过的用量决胜 | 不是当前产品通过率，也不是普遍费用降幅 |
+| [ablation300](ablation300/REPORT.md) 的六个单因素对照 | 哪些改动只减少提前读取，哪些值得复验 | 共享一次基线，不能当成六次独立重复 |
+
+旧模板试跑、三栏入口对照、早期 240 秒批次及其临时脚本只在 Git 提交 `a9bab256` 查阅。早期结论中仍值得保留的约束：验收不要读带凭据的 `connection.json`；监听器数量不代表传输方式正确；模型和时限不同的结果不合并。
+
+**历史子目录协议与原始清单按采样时的输入保留。** 根目录旧驱动、`sol`、`contract`、`flow` 等保留被导入或登记哈希的部分；例如 `sol/lab.py` 导入时读取 `explicit.meta.json`。不要直接启动旧脚本或为通过校验重写哈希。新题、新判据或新候选用新文件和独立清单，沿用原题时标为回归，不算未见题。

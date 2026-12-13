@@ -16,7 +16,7 @@ struct FileHook {
 }
 
 impl FileHook {
-    fn definition(&mut self, file: &Path, notified: bool) -> Result<Definition, String> {
+    fn definition(&mut self, file: &Path, notified: bool) -> Result<Definition, Problem> {
         let metadata = fs::metadata(file).map_err(|e| e.to_string())?;
         let Ok(modified) = metadata.modified() else {
             self.manifest = None;
@@ -48,11 +48,12 @@ enum Seen {
     // A deleted manifest cancels even a turn still crossing from events.sqlite.
     Missing,
     Paused,
+    Finished,
     // The previous sidecar left work for this registration. A missing file on
     // the very first scan must cancel it even if connection.json is also gone.
     Pending,
     Active(Version, bool),
-    Failed(Option<Version>, String, Instant),
+    Failed(Option<Version>, Problem, Instant),
 }
 
 const RECEIVER_FILES: [&str; 2] = [STATUS_FILE, "connection.json"];
@@ -75,6 +76,266 @@ fn default_target(def: &Definition, current: Option<&str>) -> Option<&'static st
     })
 }
 
+// The same script requirements apply when editing a paused Hook. Only an
+// active watcher subscribes to paths, including those still missing on disk.
+fn checked_scripts(
+    definition: &Definition,
+    dir: &Path,
+    watch: Option<(&mut changes::Watches, &str)>,
+) -> Result<(Vec<PathBuf>, bool), Problem> {
+    let mut listener_scripts: Vec<_> = definition
+        .compact
+        .iter()
+        .flat_map(|plan| plan.listeners.iter())
+        .filter_map(|listener| listener.program().script())
+        .collect();
+    if let Source::Managed { script, .. } = &definition.source {
+        listener_scripts.push(script.as_str());
+    }
+    let handler = definition.handler().and_then(compact::Program::script);
+    let condition = match &definition.condition {
+        Some(wake::Condition::Script(path)) => Some(path.as_str()),
+        _ => None,
+    };
+    // Named inputs and condition data files are deliberately late-bound: a
+    // pre-script may generate the input for the current delivery.
+    if let Some((watches, id)) = watch {
+        watches.scripts(
+            id,
+            listener_scripts
+                .iter()
+                .copied()
+                .chain(
+                    [handler, condition, definition.script_path()]
+                        .into_iter()
+                        .flatten(),
+                )
+                .map(|path| dir.join(path)),
+        );
+    }
+    if handler.is_some_and(|path| !dir.join(path).is_file()) {
+        return Err(Problem::new("missing_script","$.handler","Handler script is not a file",
+            "Save the script first. Relative script paths are resolved from hook.json, not the project directory."));
+    }
+    if condition.is_some_and(|path| !dir.join(path).is_file()) {
+        return Err(Problem::new(
+            "missing_script",
+            "$.condition",
+            "Condition script is not a file",
+            "Check the condition script path relative to hook.json.",
+        ));
+    }
+    let missing_trigger = definition
+        .script_path()
+        .is_some_and(|path| !dir.join(path).is_file());
+    if missing_trigger && definition.dynamic_prompt.is_none() {
+        return Err(Problem::new(
+            "missing_script",
+            "$.triggerScript",
+            "Missing triggerScript",
+            "Check the triggerScript path relative to hook.json.",
+        ));
+    }
+    let mut paths = Vec::with_capacity(listener_scripts.len());
+    for script in listener_scripts {
+        let path = listeners::script_path(dir, script).map_err(|_| {
+            let field = match &definition.compact {
+                Some(plan) if plan.listeners.len() > 1 => {
+                    plan.listeners.iter().position(|l| l.program().script()==Some(script))
+                        .map(|index| format!("$.listen[{index}]"))
+                        .unwrap_or_else(|| "$.listen".to_owned())
+                }
+                Some(_) => "$.listen".to_owned(),
+                None => "$.source.script".to_owned(),
+            };
+            Problem::new("missing_script",field,"Listener script is not a file",
+                "Save the listener script first. Relative script paths are resolved from hook.json.")
+        })?;
+        paths.push(path);
+    }
+    Ok((paths, missing_trigger))
+}
+
+// Bound both arrays in the CLI response. Identical event patterns can have
+// different filters, so preserve order and duplicates, even after shortening.
+const CHECK_LIMIT: usize = 12;
+
+fn add_trigger_scope(report: &mut Value, definition: &Definition) {
+    if matches!(definition.source, Source::Managed { .. })
+        || definition
+            .compact
+            .as_ref()
+            .is_some_and(|plan| !plan.listeners.is_empty())
+    {
+        report["restartDelayMs"] = json!(definition.restart_delay_ms());
+        report["listenerExitHint"] = json!("Managed listeners restart even after a normal exit. To finish the entire Hook permanently, return finished:true from a handler or emit a finished control line on listen.stdout. See events.md.");
+    }
+    let mut events = Vec::new();
+    let mut scopes = Vec::new();
+    let mut truncated = false;
+    let mut push = |pattern: &str, source: &str, filter_count: usize| {
+        let mut chars = pattern.chars();
+        let event = chars.by_ref().take(100).collect::<String>();
+        truncated |= chars.next().is_some();
+        scopes.push(json!({
+            "event":event, "source":source, "filterCount":filter_count,
+            "wildcard":pattern.contains('*'),
+        }));
+        events.push(event);
+    };
+    let count = if let Some(plan) = &definition.compact {
+        for (event, source, filters) in plan.event_scopes().take(CHECK_LIMIT) {
+            push(event, source, filters);
+        }
+        plan.event_scopes().len()
+    } else {
+        let source = if matches!(definition.source, Source::Internal {}) {
+            "internal"
+        } else {
+            "external"
+        };
+        let patterns = definition.wake_event.patterns();
+        for event in patterns.iter().take(CHECK_LIMIT) {
+            push(event, source, definition.match_fields.len());
+        }
+        report["hasCondition"] = json!(definition.condition.is_some());
+        patterns.len()
+    };
+    report["events"] = json!(events);
+    report["triggerScope"] = Value::Array(scopes);
+    report["triggerCount"] = json!(count);
+    if truncated || count > CHECK_LIMIT {
+        report["eventsTruncated"] = json!(true);
+    }
+}
+
+// A paused check never publishes a definition, starts a process, fetches a
+// provider catalog or reads another conversation. Binding is checked on resume.
+fn paused_report(root: &Path, dir: &Path, hook: &FileHook) -> Value {
+    let inspect = || -> Result<(Definition, bool), Problem> {
+        let path = crate::path_safety::real_child_path(root, &dir.join("hook.json"), true)?
+            .ok_or_else(missing_manifest)?;
+        let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
+        let definition = read_definition(&path, &metadata, hook.current.as_deref())?;
+        let (_, missing) = checked_scripts(&definition, dir, None)?;
+        Ok((definition, missing))
+    };
+    let mut report = match inspect() {
+        Ok((definition, missing)) => {
+            let mut report = if missing {
+                json!({"status":"paused","code":"missing_script","validation":"degraded","retryable":false,
+                "path":"$.triggerScript","hint":"The trigger script is missing. The default prompt can still be sent after resume."})
+            } else {
+                json!({"status":"paused", "code":"paused","validation":"valid","retryable":false,
+                "hint":"Definition and referenced script files checked. The Hook remains paused. Targets, model settings and listener startup are checked on resume."})
+            };
+            add_trigger_scope(&mut report, &definition);
+            report
+        }
+        Err(issue) => {
+            let mut report = issue.report("paused");
+            report["validation"] = json!("invalid");
+            report
+        }
+    };
+    report["scope"] = json!("definition-and-scripts");
+    report
+}
+
+fn missing_manifest() -> Problem {
+    Problem::new(
+        "missing_manifest",
+        "$",
+        "Missing hook.json",
+        "Save hook.json at the exact absolute path in this draft, then run this same check.",
+    )
+}
+
+// Only the watcher can certify which version was loaded. Never return raw
+// commands, event filters, prompts, credentials or the contents of a status file.
+fn check_report(root: &Path, hook: &FileHook) -> Result<Value, String> {
+    let dir = hook_directory(root, &hook.project, &hook.id)?;
+    let (version, degraded) = match &hook.seen {
+        Some(Seen::Active(version, degraded)) => (version, *degraded),
+        Some(Seen::Failed(_, error, _)) => return Ok(error.report("invalid")),
+        Some(Seen::Paused) => return Ok(paused_report(root, &dir, hook)),
+        Some(Seen::Finished) => return Ok(finished_report()),
+        _ => return Ok(missing_manifest().report("inactive")),
+    };
+    let active: ActiveHook = serde_json::from_str(&version.json).map_err(|e| e.to_string())?;
+    let def = &active.definition;
+    let mut report = json!({
+        "status":if degraded { "degraded" } else { "active" },
+        "scope":"configuration",
+        "format":if def.compact.is_some() { "compact" } else { "legacy" },
+        "project":active.repository,
+        "name":def.name.chars().take(160).collect::<String>(),
+        "defaultTarget":default_target(def, hook.current.as_deref()),
+        "targetRunId":def.target_run_id,
+        "hasPrompt":def.dynamic_prompt.is_some(),
+        "hasHandler":def.handler().is_some(),
+        "handlerCanOverrideTarget":def.handler().is_some(),
+    });
+    if def.handler().is_some() {
+        report["onEmptyHandlerOutput"] = json!(if def.dynamic_prompt.is_some() {
+            "use-default-prompt"
+        } else {
+            "finish"
+        });
+    }
+    // A configured listener is not a health check. Keep this projection well
+    // below the CLI response cap even for large arrays or many selectors.
+    add_trigger_scope(&mut report, def);
+    let has_http = if let Some(plan) = &def.compact {
+        report["listenerCount"] = json!(plan.listeners.len());
+        report["listenerTransports"] = json!(plan
+            .listeners
+            .iter()
+            .take(CHECK_LIMIT)
+            .map(|l| match l {
+                compact::Listener::Pipe { .. } => "stdout",
+                compact::Listener::Http(_) => "http",
+            })
+            .collect::<Vec<_>>());
+        if plan.listeners.len() > CHECK_LIMIT {
+            report["listenerTransportsTruncated"] = json!(true);
+        }
+        plan.listeners
+            .iter()
+            .any(|listener| matches!(listener, compact::Listener::Http(_)))
+    } else {
+        let managed = matches!(def.source, Source::Managed { .. });
+        report["listenerCount"] = json!(usize::from(managed));
+        report["listenerTransports"] = if managed { json!(["http"]) } else { json!([]) };
+        report["hasTriggerScript"] = json!(def.script_path().is_some());
+        managed
+    };
+    if has_http {
+        report["httpListenerHint"] =
+            json!("HTTP listeners must POST events. Their stdout is ignored.");
+    }
+    if report["listenerCount"] != 0 {
+        report["listenerRuntime"] = json!(listeners::observations(&dir));
+    }
+    if def.accepts_external() && report["listenerCount"] == 0 {
+        report["externalEventHint"] =
+            json!("No managed listener is configured. External events require a separate sender.");
+    }
+    if degraded {
+        report["code"] = json!("missing_script");
+        report["path"] = json!("$.triggerScript");
+        report["error"] = json!("Missing triggerScript; dynamicPrompt will still be sent");
+        report["hint"] = json!("Check the script path relative to hook.json.");
+        report["retryable"] = json!(false);
+    }
+    Ok(report)
+}
+
+fn finished_report() -> Value {
+    json!({"status":"finished","code":"finished","retryable":false,"scope":"lifecycle",
+        "hint":"This Hook has finished permanently. No more events will be accepted. No retry or reactivation is needed."})
+}
+
 // Publish a bounded projection for the UI. Never read back connection.json or
 // trust an agent-editable file to report activation or delivery outcomes.
 fn record_status(
@@ -86,7 +347,8 @@ fn record_status(
 ) -> Result<(), String> {
     db.execute(
         "INSERT INTO hook_state(id,name,status,error) VALUES(?1,substr(?2,1,160),?3,substr(?4,1,512))
-         ON CONFLICT(id) DO UPDATE SET name=coalesce(excluded.name,name),status=excluded.status,error=excluded.error",
+         ON CONFLICT(id) DO UPDATE SET name=coalesce(excluded.name,name),status=excluded.status,error=excluded.error
+         WHERE hook_state.status IS NOT 'finished'",
         params![id, name, status, error],
     ).map_err(|e| e.to_string())?;
     sse::notify_hook_activity(id);
@@ -98,9 +360,10 @@ fn write_invalid(
     hook: &FileHook,
     root: &Path,
     directory: &Path,
-    error: &str,
+    problem: &Problem,
 ) -> Result<(), String> {
-    record_status(db, &hook.id, None, "invalid", Some(error))?;
+    let error = problem.summary();
+    record_status(db, &hook.id, None, "invalid", Some(&error))?;
     write_status(
         root,
         directory,
@@ -143,21 +406,29 @@ fn activate(
     directory: &Path,
     active: &ActiveHook,
     version: &Version,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let definition = &active.definition;
     prepare_directory(root, directory)?;
     let models = definition.model_catalog()?;
     validate_binding(definition, &active.repository, service, models.as_ref())?;
     let url = format!("http://127.0.0.1:{port}/ambient/{}/events", hook.id);
     let _edit = listeners::edit_guard()?;
+    if changes::pause_pending(root, &hook.id) {
+        return Ok(false);
+    }
     listeners::stop(directory)?;
     // A managed listener can post immediately after spawn. Publish its validated
     // definition first so that its initial event already has an active target.
-    db.execute(
-        "UPDATE file_hooks SET active_definition=?1 WHERE id=?2",
-        params![version.json, hook.id],
-    )
-    .map_err(|e| e.to_string())?;
+    let published = db
+        .execute(
+            "UPDATE file_hooks SET active_definition=?1 WHERE id=?2 AND NOT EXISTS
+            (SELECT 1 FROM hook_state WHERE id=?2 AND (paused=1 OR status='finished'))",
+            params![version.json, hook.id],
+        )
+        .map_err(|e| e.to_string())?;
+    if published == 0 {
+        return Ok(false);
+    }
     let subscription = matches!(definition.source, Source::Internal {}).then(|| {
         (
             active.repository.as_str(),
@@ -172,6 +443,7 @@ fn activate(
         Arc::downgrade(service),
         &hook.id,
         active,
+        &version.json,
         &url,
         &hook.token,
     )?;
@@ -186,7 +458,7 @@ fn activate(
     }
     // Script-only Hooks also have a writer, even when no Run will ever wake.
     sse::notify_hook_runs_changed();
-    Ok(())
+    Ok(true)
 }
 
 fn publish_status(
@@ -223,7 +495,11 @@ fn publish_status(
         db,
         &hook.id,
         Some(&active.definition.name),
-        if missing_trigger { "degraded" } else { "active" },
+        if missing_trigger {
+            "degraded"
+        } else {
+            "active"
+        },
         error.as_deref(),
     )
 }
@@ -254,28 +530,37 @@ fn sync_one(
     work: &changes::Batch,
 ) -> Result<(), String> {
     let dir = hook_directory(root, &hook.project, &hook.id)?;
-    let replaced = work.replaced.contains(&hook.id);
+    let replaced = work.replaced.contains(&hook.id) || work.pause_changed.contains(&hook.id);
     let notified =
         replaced || work.all || !watches.available() || work.manifests.contains(&hook.id);
-    let paused = db
-        .prepare_cached("SELECT 1 FROM hook_state WHERE id=?1 AND paused=1")
-        .and_then(|mut stmt| stmt.exists([&hook.id]))
+    let state = db
+        .prepare_cached("SELECT status IS 'finished' FROM hook_state WHERE id=?1 AND (paused=1 OR status='finished')")
+        .and_then(|mut stmt| stmt.query_row([&hook.id], |row| row.get::<_,bool>(0)).optional())
         .map_err(|e| e.to_string())?;
-    if paused {
+    if let Some(finished) = state {
         watches.manifest(&hook.id, &dir);
         watches.scripts(&hook.id, []);
-        if !matches!(hook.seen, Some(Seen::Paused)) || replaced || missing_status(&dir) {
-            deactivate(db, hook, &dir, false)?;
+        let unchanged = matches!(
+            (&hook.seen, finished),
+            (Some(Seen::Paused), false) | (Some(Seen::Finished), true)
+        );
+        if !unchanged || replaced || missing_status(&dir) {
+            deactivate(db, hook, &dir, finished)?;
             changes::subscription(root, &hook.id, None);
             hook.manifest = None;
             if dir.is_dir() {
-                write_status(root, &dir, json!({"status":"paused"}), None)?;
+                let status = if finished { "finished" } else { "paused" };
+                write_status(root, &dir, json!({"status":status}), None)?;
             }
-            hook.seen = Some(Seen::Paused);
+            hook.seen = Some(if finished {
+                Seen::Finished
+            } else {
+                Seen::Paused
+            });
         }
         return Ok(());
     }
-    let candidate = (|| -> Result<Option<(ActiveHook, Version, bool)>, String> {
+    let candidate = (|| -> Result<Option<(ActiveHook, Version, bool)>, Problem> {
         watches.manifest(&hook.id, &dir);
         let Some(file) = crate::path_safety::real_child_path(root, &dir.join("hook.json"), true)?
         else {
@@ -286,49 +571,10 @@ fn sync_one(
         let definition = hook.definition(&file, notified).inspect_err(|_| {
             watches.scripts(&hook.id, []);
         })?;
-        let mut listener_scripts: Vec<_> = definition
-            .compact
-            .iter()
-            .flat_map(|plan| plan.listeners.iter())
-            .filter_map(|listener| listener.program().script())
-            .collect();
-        if let Source::Managed { script, .. } = &definition.source {
-            listener_scripts.push(script.as_str());
-        }
-        let handler = definition.handler().and_then(compact::Program::script);
-        let condition = match &definition.condition {
-            Some(wake::Condition::Script(path)) => Some(path.as_str()),
-            _ => None,
-        };
-        // Named inputs and condition data files are deliberately late-bound: a
-        // pre-script may generate the input for the current delivery.
-        watches.scripts(
-            &hook.id,
-            listener_scripts
-                .iter()
-                .copied()
-                .chain(
-                    [handler, condition, definition.script_path()]
-                        .into_iter()
-                        .flatten(),
-                )
-                .map(|path| dir.join(path)),
-        );
-        if let Some(path) = handler.filter(|path| !dir.join(path).is_file()) {
-            return Err(format!("handler script is not a file: {path}"));
-        }
-        if let Some(path) = condition.filter(|path| !dir.join(path).is_file()) {
-            return Err(format!("condition script is not a file: {path}"));
-        }
-        let missing_trigger = definition
-            .script_path()
-            .is_some_and(|path| !dir.join(path).is_file());
-        if missing_trigger && definition.dynamic_prompt.is_none() {
-            return Err("triggerScript is missing or is not a regular file".into());
-        }
+        let (scripts, missing_trigger) =
+            checked_scripts(&definition, &dir, Some((watches, &hook.id)))?;
         let mut listeners = HashMap::new();
-        for script in listener_scripts {
-            let path = listeners::script_path(&dir, script)?;
+        for path in scripts {
             let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
             let modified = metadata.modified().map_err(|e| e.to_string())?;
             let len = metadata.len();
@@ -358,6 +604,18 @@ fn sync_one(
             .inspect_err(|_| {
                 // A removable project can come back without a manifest change.
                 watches.fallback.insert(hook.id.clone());
+            })
+            .map_err(|_| {
+                Problem::new(
+                    "invalid_project",
+                    if definition.compact.is_some() {
+                        "$.project"
+                    } else {
+                        "$.projectPath"
+                    },
+                    "Project directory unavailable",
+                    "Use an accessible directory that does not contain Pi-n's data directory.",
+                )
             })?;
         let active = ActiveHook {
             repository,
@@ -412,9 +670,13 @@ fn sync_one(
                 }
                 _ => {}
             }
-            match activate(db, service, root, port, hook, &dir, &active, &version)
-                .and_then(|_| publish_status(db, root, port, hook, &dir, &active, missing))
+            let activation = match activate(db, service, root, port, hook, &dir, &active, &version)
             {
+                Ok(false) => return Ok(()),
+                Ok(true) => publish_status(db, root, port, hook, &dir, &active, missing),
+                Err(error) => Err(error),
+            };
+            match activation {
                 Ok(()) => {
                     if previous.is_some() || matches!(active.definition.source, Source::Internal {})
                     {
@@ -423,11 +685,14 @@ fn sync_one(
                     hook.seen = Some(Seen::Active(version, missing));
                     return Ok(());
                 }
-                Err(error) => (Some(version), error),
+                Err(error) => (
+                    Some(version),
+                    Problem::activation(error).for_format(active.definition.compact.is_none()),
+                ),
             }
         }
         Err(error) => {
-            if matches!(previous, Some(Seen::Failed(None,last,_)) if *last == error) {
+            if !replaced && matches!(previous, Some(Seen::Failed(None,last,_)) if *last == error) {
                 if missing_status(&dir) {
                     write_invalid(db, hook, root, &dir, &error)?;
                 }
@@ -601,21 +866,42 @@ pub(in crate::server) fn watch(
                     work.ids.extend(registry.hooks.keys().cloned());
                 }
                 for id in &work.ids {
+                    let checks = work.checks.get(id);
                     let Some(hook) = registry.hooks.get_mut(id) else {
+                        for reply in checks.into_iter().flatten() {
+                            let _ = reply.send(Err("Unknown Hook ID".into()));
+                        }
                         continue;
                     };
-                    if let Err(e) = sync_one(db, &service, &root, port, hook, watches, &work) {
+                    let result = sync_one(db, &service, &root, port, hook, watches, &work);
+                    if let Err(e) = &result {
                         eprintln!("Cannot synchronize Hook {id}: {e}");
                         watches.fallback.insert(id.clone());
+                    }
+                    if let Some(checks) = checks {
+                        let report = match completion::finished(db, id) {
+                            Err(error) => Err(error.to_string()),
+                            Ok(true) => Ok(finished_report()),
+                            Ok(false) if changes::pause_pending(&root, id) =>
+                                Ok(json!({"status":"pending", "code":"receiver_pending", "retryable":true,
+                                    "hint":"The pause state changed. Retry this check."})),
+                            Ok(false) => result.and_then(|_| check_report(&root, hook)),
+                        };
+                        for reply in checks {
+                            let _ = reply.send(report.clone());
+                        }
                     }
                 }
                 // On startup reconcile files before consuming the durable backlog.
                 // Afterwards, enqueue signals and busy retries don't touch any files.
                 if work.drain {
                     let retained = |id: &str| {
-                        // Only an observed deletion cancels delivery. A registration
-                        // not yet reconciled must not lose an admitted turn.
-                        registry.hooks.get(id).is_none_or(|h| !matches!(h.seen, Some(Seen::Missing)))
+                        // Deletion and permanent completion cancel queued work.
+                        // Keep admitted turns for registrations awaiting validation.
+                        registry
+                            .hooks
+                            .get(id)
+                            .is_none_or(|h| !matches!(h.seen, Some(Seen::Missing | Seen::Finished)))
                     };
                     schedule.drain = match internal::drain(db, &service, &root, &outbox, retained) {
                         Ok(false) => match outbox.next_outbox_retry() {
@@ -641,6 +927,221 @@ pub(in crate::server) fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambient_pause_coalesced_resume_requires_fresh_activation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let repo = project.path();
+        let service = Arc::new(Service {
+            runtime: Mutex::new(Runtime::open_lazy(&root).unwrap()),
+            driving: AtomicBool::new(false),
+            drive_signal: (Mutex::new(0), Condvar::new()),
+            planning: AtomicBool::new(false),
+            extension: root.join("unused"),
+        });
+        let db = initialize_database(&root).unwrap();
+        let draft = draft(&json!({"repository":repo}), &service).unwrap();
+        let file = PathBuf::from(draft["definitionPath"].as_str().unwrap());
+        let id = file
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let inbox = changes::Inbox::register(&root);
+        let mut watches = changes::Watches::new(&root, inbox.clone());
+        let mut registry = Registry::default();
+        registry.refresh(&db).unwrap();
+        let hook = registry.hooks.get_mut(id).unwrap();
+        let mut sync = |batch: &changes::Batch| {
+            sync_one(&db, &service, &root, 1234, hook, &mut watches, batch).unwrap();
+        };
+        let enabled = || {
+            db.query_row(
+                "SELECT active_definition IS NOT NULL FROM file_hooks WHERE id=?1",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        };
+        let pause = |paused: bool| {
+            artifacts::set_paused(
+                &json!({
+                    "repository":repo, "hookId":id, "paused":paused
+                }),
+                &service,
+            )
+            .unwrap();
+        };
+        let manifest = json!({"on":["build","pi:*"],"prompt":"ok"});
+        fs::write(&file, manifest.to_string()).unwrap();
+        sync(&changes::Batch::default());
+        assert!(enabled());
+        assert_eq!(
+            changes::subscriptions(&root, repo.to_str().unwrap())
+                .0
+                .len(),
+            1
+        );
+        pause(false);
+        assert!(
+            enabled(),
+            "redundant resume must not disable a running Hook"
+        );
+        pause(true);
+        assert!(!enabled());
+        assert!(changes::subscriptions(&root, repo.to_str().unwrap())
+            .0
+            .is_empty());
+        pause(false);
+        assert!(!enabled(), "resume must never reopen the previous snapshot");
+        // Both transitions happened before the watcher took one batch. The
+        // cached version is identical but must be republished and subscribed.
+        let batch = inbox.take(Duration::ZERO);
+        assert!(batch.pause_changed.contains(id));
+        sync(&batch);
+        assert!(enabled());
+        assert_eq!(
+            changes::subscriptions(&root, repo.to_str().unwrap())
+                .0
+                .len(),
+            1
+        );
+        pause(true);
+        fs::write(&file, "{}").unwrap();
+        pause(false);
+        sync(&inbox.take(Duration::ZERO));
+        assert!(!enabled());
+        let public = fs::read(file.with_file_name(STATUS_FILE)).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&public).unwrap()["status"],
+            "invalid"
+        );
+    }
+
+    #[test]
+    fn ambient_finished_survives_registration_reload_and_stale_publication() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let repo = project.path();
+        let service = Arc::new(Service {
+            runtime: Mutex::new(Runtime::open_lazy(&root).unwrap()),
+            driving: AtomicBool::new(false),
+            drive_signal: (Mutex::new(0), Condvar::new()),
+            planning: AtomicBool::new(false),
+            extension: root.join("unused"),
+        });
+        let mut db = initialize_database(&root).unwrap();
+        let draft = draft(&json!({"repository":repo}), &service).unwrap();
+        let file = PathBuf::from(draft["definitionPath"].as_str().unwrap());
+        let dir = file.parent().unwrap();
+        let id = dir.file_name().unwrap().to_str().unwrap();
+        let manifest = json!({"on":["pi:*","ready"],"prompt":"done"});
+        fs::write(&file, manifest.to_string()).unwrap();
+        let load = |db: &Connection| {
+            let inbox = changes::Inbox::register(&root);
+            let mut watches = changes::Watches::new(&root, inbox.clone());
+            let mut registry = Registry::default();
+            registry.refresh(db).unwrap();
+            let hook = registry.hooks.get_mut(id).unwrap();
+            sync_one(
+                db,
+                &service,
+                &root,
+                1234,
+                hook,
+                &mut watches,
+                &changes::Batch::default(),
+            )
+            .unwrap();
+            (inbox, check_report(&root, hook).unwrap())
+        };
+        let (inbox, report) = load(&db);
+        assert_eq!(report["status"], "active");
+        let version: String = db
+            .query_row(
+                "SELECT active_definition FROM file_hooks WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute(
+            "INSERT INTO internal_pending VALUES(?1,'stale',?2,'{}','[]')",
+            params![id, version],
+        )
+        .unwrap();
+        let permit = completion::Permit::reserve(id).unwrap();
+        assert!(!permit
+            .commit(&mut db, &root, dir, "outdated", None)
+            .unwrap());
+        assert!(!completion::finished(&db, id).unwrap());
+        assert!(permit.commit(&mut db, &root, dir, &version, None).unwrap());
+        drop(permit);
+        assert!(changes::subscriptions(&root, repo.to_str().unwrap())
+            .0
+            .is_empty());
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM internal_pending", [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+        record_status(&db, id, Some("stale"), "active", None).unwrap();
+        assert!(completion::finished(&db, id).unwrap());
+        drop(inbox);
+        drop(db);
+        // A new receiver and registry must use the DB even if status files
+        // were lost or the user has since edited the original manifest.
+        fs::remove_file(dir.join(STATUS_FILE)).unwrap();
+        fs::write(&file, json!({"on":"*","prompt":"replacement"}).to_string()).unwrap();
+        let db = initialize_database(&root).unwrap();
+        let (_inbox, report) = load(&db);
+        assert_eq!(report["status"], "finished");
+        assert!(db
+            .query_row(
+                "SELECT active_definition IS NULL FROM file_hooks WHERE id=?1",
+                [id],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+        let status: Value =
+            serde_json::from_slice(&fs::read(dir.join(STATUS_FILE)).unwrap()).unwrap();
+        assert_eq!(status, json!({"status":"finished"}));
+    }
+
+    #[test]
+    fn ambient_check_trigger_scope_bounds_event_names_and_selector_count() {
+        let short = "改".repeat(100);
+        let long = format!("{short}*");
+        for count in [1, CHECK_LIMIT, CHECK_LIMIT + 1] {
+            let mut on = vec![short.clone(); count];
+            if count == 1 {
+                on[0] = long.clone();
+            }
+            let manifest = json!({"name":"test","on":on,"prompt":"run"});
+            let def = compact::parse(manifest.to_string().as_bytes(), None).unwrap();
+            let mut report = json!({});
+            add_trigger_scope(&mut report, &def);
+            assert_eq!(report["triggerCount"], count);
+            assert_eq!(
+                report["eventsTruncated"].as_bool().unwrap_or(false),
+                count != CHECK_LIMIT
+            );
+            for key in ["events", "triggerScope"] {
+                assert_eq!(
+                    report[key].as_array().unwrap().len(),
+                    count.min(CHECK_LIMIT)
+                );
+            }
+            assert_eq!(report["events"][0], short);
+            assert_eq!(report["triggerScope"][0]["event"], short);
+            assert_eq!(report["triggerScope"][0]["wildcard"], count == 1);
+        }
+    }
 
     #[test]
     fn ambient_watch_public_status_distinguishes_default_route_from_draft_binding() {

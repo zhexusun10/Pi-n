@@ -9,6 +9,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod conversation;
+
 pub struct PreparedBranch {
     path: PathBuf,
     old_len: u64,
@@ -266,7 +268,7 @@ pub fn fork_session(
     result
 }
 
-fn user_text(value: &Value) -> Option<String> {
+pub(crate) fn user_text(value: &Value) -> Option<String> {
     let message = value.get("message")?;
     if value.get("type")?.as_str()? != "message" || message.get("role")?.as_str()? != "user" {
         return None;

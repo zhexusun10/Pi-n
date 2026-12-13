@@ -1,10 +1,34 @@
-//! Choose isolation at idle boundaries; active source workers may refill slots.
+//! Choose isolation at idle boundaries and bound shared-source replenishment.
 use super::*;
 
-pub(crate) const SHARED_SOURCE_BATCH_LIMIT: usize = 3;
+const SHARED_SOURCE_BATCH_LIMIT: usize = 3;
+
+impl Config {
+    pub(super) fn strict_isolation_enabled(&self) -> bool {
+        self.isolate_parallel_nodes && self.strict_workspace_isolation
+    }
+
+    pub(super) fn isolates_batch(&self, count: usize) -> bool {
+        self.isolate_parallel_nodes
+            && count > 0
+            && (self.strict_workspace_isolation || count > SHARED_SOURCE_BATCH_LIMIT)
+    }
+
+    /// Size the ready group against the full worker limit. Occupied slots
+    /// must not make a large group look small just before the last writer exits.
+    pub(super) fn shared_refill_limit(&self, ready: usize, limit: usize) -> usize {
+        if !self.isolate_parallel_nodes {
+            limit
+        } else if self.isolates_batch(ready.min(limit)) {
+            0
+        } else {
+            limit.min(SHARED_SOURCE_BATCH_LIMIT)
+        }
+    }
+}
 
 impl Runtime {
-    /// Graph Runs use the current adaptive batch policy.
+    /// Graph Runs select workspaces per batch.
     pub(crate) fn batch_workspaces(&self) -> bool {
         !self.is_serial()
     }
@@ -16,12 +40,11 @@ impl Runtime {
     /// One decision for both ready-group filtering and actual dispatch.
     pub(super) fn starts_private_batch(&self, count: usize) -> bool {
         !self.active()
-            && count > SHARED_SOURCE_BATCH_LIMIT
             && self
                 .state
                 .config
                 .as_ref()
-                .is_some_and(|config| config.isolate_parallel_nodes)
+                .is_some_and(|config| config.isolates_batch(count))
     }
 
     /// Recycling a slot and visiting it with Planner are different rights.
@@ -267,23 +290,14 @@ impl Runtime {
             .collect()
     }
 
-    /// A new private batch binds a whole layer. Refill only borrows spare
-    /// slots while there is still a writer to overlap; at idle, deliver first
-    /// and let adaptive selection choose the next group's workspace mode.
+    /// Scheduler readiness excludes failed dependencies and live writers.
+    /// A single node stop holds delivery, but only a Run stop holds all branches.
     pub(super) fn can_pipeline_private(&self, mode: DispatchMode) -> bool {
         mode == DispatchMode::Normal
             && self.state.phase == "running"
             && self.state.isolated_workspaces == Some(true)
             && !self.state.stop_requested
             && !self.latest_source_head().is_empty()
-            && self.state.private_batch.iter().any(|id| self.state.nodes[id].status == "running")
-            && !self.state.private_batch.iter().any(|id| {
-                matches!(self.state.nodes[id].status.as_str(), "failed" | "blocked" | "paused")
-            })
-            && !self.state.executions.iter().any(|execution| {
-                execution.status == "running"
-                    && self.state.execution_stop_requests.contains(&execution.id)
-            })
     }
 
     pub(super) fn has_private_input(&self, parents: &[String]) -> bool {
@@ -671,9 +685,8 @@ impl Runtime {
             return Ok(Some(repository));
         }
 
-        // Choose isolation only at an idle boundary. Replenishment stays in the
-        // active source workspace even if the ready group or total concurrency
-        // exceeds three; never snapshot or relocate a live writer's directory.
+        // Wide groups wait for an idle source. Replenishment never snapshots
+        // or relocates a live writer's directory.
         // The ready group is already dependency/feedback filtered and slot-capped.
         let isolated = self.starts_private_batch(ready.len());
         let nodes: Vec<_> = ready.iter().map(|node| node.id.clone()).collect();
