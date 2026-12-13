@@ -333,7 +333,7 @@ export function ComposerModelSelector(props: ComposerModelSelectorProps) {
           props.onToggleFast?.(!fastEnabled);
         }}
       >
-        <Zap size="1em" strokeWidth={1.8} fill={fastEnabled ? "currentColor" : "none"} aria-hidden="true" />
+        <Zap size={12} strokeWidth={1.8} fill={fastEnabled ? "currentColor" : "none"} aria-hidden="true" />
       </button>
     )}
     {picker}
