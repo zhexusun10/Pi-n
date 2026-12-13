@@ -167,6 +167,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const attachmentGenerationRef = useRef(0);
     const [isPreparing, setIsPreparing] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [isTogglingFast, setIsTogglingFast] = useState(false);
     const [isVerifyingModel, setIsVerifyingModel] = useState(false);
     const [isContinuing, setIsContinuing] = useState(false);
     const [isAwaitingAcceptance, setIsAwaitingAcceptance] = useState(false);
@@ -216,6 +217,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       setDismissedTrigger(null);
       setIsPreparing(false);
       setIsSubmitting(false);
+      setIsTogglingFast(false);
       setIsContinuing(false);
       setIsAwaitingAcceptance(false);
       endSendGrace();
@@ -381,6 +383,28 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       setAttachmentError,
       onPasteProp: restProps.onPaste,
     });
+
+    // Share the send lock so the next message can't overtake a draft speed change.
+    // The toggle never submits (or clears) the user's text and attachments.
+    const handleToggleFast = async (enabled: boolean) => {
+      if (disabled || isBusy || isPreparing || isVerifyingModel || submittingRef.current) return;
+      const generation = attachmentGenerationRef.current;
+      const isCurrent = () => mountedRef.current && generation === attachmentGenerationRef.current;
+      submittingRef.current = true;
+      setIsTogglingFast(true);
+      setCommandError("");
+      commands.clearNotice();
+      try {
+        await commands.execute(enabled ? "/fast on" : "/fast off", { fromFastToggle: true });
+      } catch (error) {
+        if (isCurrent()) setCommandError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (isCurrent()) {
+          submittingRef.current = false;
+          setIsTogglingFast(false);
+        }
+      }
+    };
 
     const handleSubmitAction = async (fromPointer = false, interrupt = false) => {
       const trimmed = currentText.trim();
@@ -722,7 +746,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     };
 
     const showContinue = !hasText && !hasAttachment && !isWorking && !!onContinue;
-    const canSubmit = (hasText || hasAttachment || showContinue) && !disabled && !isBusy && !isPreparing && !isSubmitting && !isVerifyingModel;
+    const canSubmit = (hasText || hasAttachment || showContinue) && !disabled && !isBusy && !isPreparing && !isSubmitting && !isVerifyingModel && !isTogglingFast;
     const showWorkingStop = isWorking && !hasText && !hasAttachment && !sendGrace && !isSubmitting && !isPreparing && !recall.pending;
     const sendButtonVisualKey = `${showWorkingStop ? "working" : canSubmit ? "active" : "idle"}:${isSubmitting}`;
     const prevSendButtonVisualKeyRef = useRef(sendButtonVisualKey);
@@ -968,14 +992,16 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
               runId={runId}
               node={node}
               nodeSessionId={nodeSessionId}
+              extensionDraftKey={extensionKey}
               extensionDraftId={!runId && !node ? drafts.extensionDraftIds.get(extensionKey) : undefined}
               fastRevision={commands.fastRevision}
+              onToggleFast={commands.fastAvailable ? handleToggleFast : undefined}
               isWorking={isWorking}
               planMode={planMode}
               conversationModel={conversationModel}
               isMerger={isMerger}
               compact={compact}
-              disabled={disabled || isBusy || isPreparing || isSubmitting}
+              disabled={disabled || isBusy || isPreparing || isSubmitting || isTogglingFast}
               onOpenScopedModels={commands.openScopedModels}
               onPendingVerificationChange={setIsVerifyingModel}
               onError={setCommandError}

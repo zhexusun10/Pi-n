@@ -1114,10 +1114,10 @@ try {
           name: 'pi-n-fast',
           source: 'pi-n:fast',
           path: 'bundled/pi-n-fast',
-          enabled: false,
+          enabled: true,
           bundled: true,
           required: false,
-          fastScope: 'session',
+          fastScope: 'global',
         },
       ],
     };
@@ -1532,7 +1532,7 @@ try {
             : providerCatalog;
           break;
         case 'pi_extensions':
-          result = extensionCatalog;
+          result = body.operation === 'fast_status' ? { mode: 'fast' } : extensionCatalog;
           break;
         case 'composer_command':
         case 'extension_command':
@@ -1553,6 +1553,10 @@ try {
     });
 
     const page = await context.newPage();
+    const captureComposer = async name => {
+      await page.locator('[data-testid="composer-fast-toggle"][aria-pressed="true"] svg').waitFor();
+      await page.screenshot({ path: `assets/readme-${name}${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    };
     page.setDefaultTimeout(90_000);
     page.setDefaultNavigationTimeout(90_000);
     page.on('pageerror', error => errors.push(String(error)));
@@ -1601,7 +1605,7 @@ try {
     // -------------------------------------------------------------------------
     await page.locator('.landing-screen').waitFor();
     await page.locator('.landing-page-grid').waitFor();
-    assert.equal(await page.locator('.landing-screen .ambient-hook-trigger').count(), 0, 'Ambient Hook button is off by default');
+    await page.locator('.landing-screen .ambient-hook-trigger').waitFor();
     await page.getByRole('heading', { name: 'Ambient', exact: true }).waitFor();
     await page.locator('[data-run-id="demo-hook"]').waitFor();
     await page.locator('.landing-screen [data-testid="composer-model-selector"]').filter({ hasText: demoModel.name }).waitFor();
@@ -1610,7 +1614,7 @@ try {
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(450);
     assert.deepEqual(await page.locator('.landing-screen .prompt-box-mode-btn').allTextContents(), ['Direct', 'Compile']);
-    await page.screenshot({ path: `assets/readme-home${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    await captureComposer('home');
 
     // -------------------------------------------------------------------------
     // Keep both activity rows and the text separating them visible in the capture.
@@ -1638,7 +1642,7 @@ try {
     assert.equal(await collapseCards.getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('.initial-query-scroll img').count(), 0);
     await page.mouse.move(10, 10);
-    await page.screenshot({ path: `assets/readme-minimal${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    await captureComposer('minimal');
     await changes.click();
     await pane.waitFor({ state: 'hidden' });
     await collapseCards.click(); // Show the detailed transcript behind Settings.
@@ -1654,7 +1658,7 @@ try {
     await page.waitForTimeout(250);
     await page.locator('.sidebar-bottom-btn').click();
     await page.locator('.settings-modal').waitFor();
-    await page.locator('.extension-settings').getByText('pi-n-fast', { exact: true }).waitFor();
+    await page.locator('.extension-settings ul:first-of-type').getByText('pi-n-fast', { exact: true }).waitFor();
     await page.waitForTimeout(400);
     await page.getByRole('button', { name: zh ? '扩展' : 'Extensions', exact: true }).click();
     await page.waitForTimeout(200);
@@ -1662,11 +1666,10 @@ try {
       const card = el.querySelector('.extension-settings');
       if (!card) return;
       const scrollerRect = el.getBoundingClientRect();
-      const cardRect = card.getBoundingClientRect();
-      const topGap = cardRect.height <= scrollerRect.height - 24
-        ? Math.max(12, Math.floor((scrollerRect.height - cardRect.height) / 2))
-        : 6;
-      const delta = cardRect.top - scrollerRect.top;
+      const top = card.firstElementChild.getBoundingClientRect().top;
+      const height = card.lastElementChild.getBoundingClientRect().bottom - top;
+      const topGap = Math.floor((scrollerRect.height - height) / 2);
+      const delta = top - scrollerRect.top;
       el.scrollTop = Math.max(0, el.scrollTop + delta - topGap);
     });
     await alignExtensionsCard();
@@ -1679,14 +1682,14 @@ try {
     assert.ok(await extensions.evaluate(card => {
       const scroller = card.parentElement.getBoundingClientRect();
       return card.querySelector('.settings-card-title').getBoundingClientRect().top >= scroller.top &&
-        card.querySelector('ul:last-of-type').getBoundingClientRect().bottom <= scroller.bottom;
+        card.lastElementChild.getBoundingClientRect().bottom <= scroller.bottom;
     }), 'the extension heading and both lists must fit above the Settings footer');
     await page.screenshot({ path: `assets/readme-plugins${zh ? '-zh' : ''}.png`, animations: 'disabled' });
     // Stage a Direct-only layout without changing any of the workbench shots.
     await page.getByRole('button', { name: zh ? '外观' : 'Appearance', exact: true }).click();
     const controls = page.locator('[aria-labelledby="ui-settings-title"] .settings-group-surface');
     await controls.getByRole('checkbox', { name: zh ? '隐藏 Compile 模式' : 'Hide Compile mode' }).check();
-    assert.equal(await controls.getByRole('button', { name: 'Ambient Hook' }).getAttribute('aria-pressed'), 'false');
+    assert.equal(await controls.getByRole('button', { name: 'Ambient Hook' }).getAttribute('aria-pressed'), 'true');
     await page.mouse.move(10, 10);
     assert.ok(await controls.getByRole('checkbox', { name: zh ? '显示执行拓扑概览' : 'Show execution graph overview' }).isDisabled());
     await controls.screenshot({ path: `assets/readme-composer${zh ? '-zh' : ''}.png`, animations: 'disabled' });
@@ -1739,7 +1742,7 @@ try {
     await page.locator('.initial-query-scroll').evaluate(el => { el.scrollTop = 0; });
     await page.waitForTimeout(150);
     assert.equal(await collapseCards.getAttribute('aria-pressed'), 'true');
-    await page.screenshot({ path: `assets/readme-terminal${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    await captureComposer('terminal');
 
     await composerInput.fill('');
     await composerInput.blur();
@@ -1768,7 +1771,7 @@ try {
     const footer = await collapseCards.boundingBox();
     const composer = await page.locator('.pane-bottom-chat .prompt-box-container').boundingBox();
     assert.ok(footer.y + footer.height < composer.y, 'the composer must not cover the test summary');
-    await page.screenshot({ path: `assets/readme-direct${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    await captureComposer('direct');
 
     // -------------------------------------------------------------------------
     // Shot 5: Compile Mode (Active 7-Node, 4-Batch Parallel Execution Graph)
@@ -1801,20 +1804,13 @@ try {
     assert.ok(centerOffsets.every(({ offset }) => Math.abs(offset) < 0.75),
       `cards and composer share a centerline: ${JSON.stringify(centerOffsets)}`);
     assert.equal(await page.getByText('Non-contiguous transcript append').count(), 0);
-    await page.screenshot({ path: `assets/readme-graph${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    await captureComposer('graph');
 
     // -------------------------------------------------------------------------
-    // Shot 6: Ambient Hook dialog (enable toolbar button via Settings first)
+    // Shot 6: Ambient Hook dialog
     // -------------------------------------------------------------------------
     await page.locator('[data-run-id="demo-direct"]').click();
     await page.locator('.tool-call-card').first().waitFor();
-    await page.locator('.sidebar-bottom-btn').click();
-    await page.locator('.settings-modal').waitFor();
-    await page.getByRole('button', { name: zh ? '外观' : 'Appearance', exact: true }).click();
-    const composerControls = page.locator('[aria-labelledby="ui-settings-title"] .settings-group-surface');
-    await composerControls.getByRole('button', { name: 'Ambient Hook' }).click();
-    await page.locator('.settings-modal-footer button[type="submit"], .settings-modal-footer button.primary').first().click();
-    await page.locator('.settings-modal').waitFor({ state: 'hidden' });
     // Leave clear space behind the dialog so the crop does not cut through the transcript.
     await page.setViewportSize({ ...workbenchSize, height: 1080 });
     await collapseCards.click();

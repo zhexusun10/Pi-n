@@ -56,6 +56,7 @@ export interface ExtensionUIRequest {
   type: string; id: string; method?: string; title?: string; message?: string;
   options?: string[]; prefill?: string; placeholder?: string; text?: string;
   error?: string; timeout?: number; statusText?: string; widgetLines?: string[];
+  notifyType?: "info" | "warning" | "error";
 }
 export function mergeCommands(commands: PiCommand[]): PiCommand[] {
   const result = new Map(builtinCommands.map(command => [command.name, command]));

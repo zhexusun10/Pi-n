@@ -255,7 +255,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   };
 
   // Keep skills, templates, paths, and unrecognized slash text on the normal, durable prompt-submission path.
-  const execute = async (text: string, options?: { hasAttachment?: boolean; isDraftCurrent?: () => boolean }): Promise<"prompt" | "handled" | "menu"> => {
+  const execute = async (text: string, options?: { hasAttachment?: boolean; isDraftCurrent?: () => boolean; fromFastToggle?: boolean }): Promise<"prompt" | "handled" | "menu"> => {
     const startedGeneration = generation.current;
     const isCurrent = () => generation.current === startedGeneration && identity.current === scopeKey;
     const command = parseSlashCommand(text);
@@ -348,6 +348,11 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     const requiresHistory = command.name === "compact"
       || (!command.args && ["session", "stats", "copy"].includes(command.name));
     const speedCommand = command.name === 'fast' || command.name === 'ultra';
+    const notify = (event: ExtensionUIRequest) => {
+      // The bolt already confirms a successful toggle. Keep warnings and errors visible.
+      if (options?.fromFastToggle && event.notifyType === 'info') return;
+      showNotice(event.message ?? event.error ?? '');
+    };
     // Prefer a real /codex command. Accept the spaced spelling only when the
     // corresponding speed extension is registered, never as a built-in toggle.
     const findCommand = (items: PiCommandCatalog['commands']) => items.find(item => item.name === command.name)
@@ -409,7 +414,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
           for (const event of state.events) {
             if (isDialog(event)) session.requests.push(event);
             else if (event.method === 'set_editor_text') { editorChanged = true; setText(event.text ?? ''); }
-            else if (event.method === 'notify') showNotice(event.message ?? '');
+            else if (event.method === 'notify') notify(event);
             else if (event.method === 'setStatus' && event.statusText) showNotice(event.statusText);
             else if (event.method === 'setWidget' && event.widgetLines?.length) showNotice(event.widgetLines.join('\n'));
           }
@@ -447,7 +452,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
           for (const event of events) {
             if (isDialog(event)) session.requests.push(event);
             else if (event.method === "set_editor_text") { editorChanged = true; setText(event.text ?? ""); }
-            else if (event.method === "notify" || event.type === "extension_error") showNotice(event.message ?? event.error ?? "");
+            else if (event.method === "notify" || event.type === "extension_error") notify(event);
             else if (event.method === "setStatus" && event.statusText) showNotice(event.statusText);
             else if (event.method === "setWidget" && event.widgetLines?.length) showNotice(event.widgetLines.join("\n"));
             // Arbitrary terminal component factories have no browser equivalent.
@@ -483,6 +488,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   };
   return { suggestions, argumentMode: !!argument || completeWebSearchLogin || completeAmbientHook, execute, ui: ui[0], respond, notice,
     fastRevision: selectionRevision + speedRevision,
+    fastAvailable: !commands || commands.commands.some(item => item.name === 'fast' && item.source === 'extension'),
     commandsLoading: commandCatalog.key === catalogKey && commandCatalog.loading,
     commandsError: commandCatalog.key === catalogKey ? commandCatalog.error : '',
     refreshCommands: () => { void loadCommandCatalog(true).catch(() => {}); },

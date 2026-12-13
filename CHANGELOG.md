@@ -9,12 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- With `pi-n-fast` enabled, the OpenAI and Codex model pill shows a lightning bolt on the right: solid black for Fast or Ultra Fast, outlined when off.
+- With `pi-n-fast` enabled, click the lightning button to the left of the OpenAI or Codex model pill to turn Fast on or off without sending your draft. The bolt matches the model name’s font size. It is solid black for Fast or Ultra Fast and outlined when off. Hovering adds no background or tooltip, and the cursor stays a pointer while Fast switches.
 - Ambient Hook cards show activation, configuration errors and the six most recent event outcomes. Open a receiving conversation, edit a rule in natural language, or pause and resume new events without removing the Hook.
 
 ### Changed
 
-- Workbench and sidebar scrollbars now fade in only when the pointer moves over the scrollbar track, not when hovering over the content.
+- Refreshed the English and Chinese README screenshots with Fast enabled. The README and extension settings now clarify that `pi-n-fast` is for supported OpenAI models only, including those accessed through Codex.
+- Workbench and sidebar scrollbars now fade in only when the pointer moves over the scrollbar track. Workbench scrollbar thumbs are slightly wider (6px) without taking space from the content.
 - Replaced **Dot pattern** with a **+** custom home background editor for images and self-contained HTML, CSS, SVG or GLSL. Background scripts, including JS Canvas, run only in the browser version.
 - Added a custom **Hex** accent color option in **Settings → Appearance → Accent color** supporting both primary and secondary (card) hex colors, with automatic secondary tint derivation and one-click reset to auto.
 - The composer no longer darkens its shadow on hover or focus.

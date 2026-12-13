@@ -460,11 +460,13 @@ test("standalone commands follow the home model and show only the extension noti
   } finally { await page.close(); }
 });
 
-test('Fast bolt follows the OpenAI/Codex model, extension, draft and active Run', async () => {
+test('Fast bolt toggles independently to the left of OpenAI/Codex models without submitting the draft', async () => {
   const page = await browser.newPage();
   try {
     let enabled = true;
     const modes = new Map([['run-b', 'ultra']]);
+    const executions = [];
+    let firstToggle;
     const models = ['openai', 'openai-codex', 'other'].map(provider => ({
       provider, id: 'gpt', name: 'GPT', api: 'mock', available: true, contextWindow: 1000,
       thinkingLevels: ['low', 'high'], thinkingLevelFallbacks: {},
@@ -489,15 +491,24 @@ test('Fast bolt follows the OpenAI/Codex model, extension, draft and active Run'
           instance: home ? 'home:draft' : 'live', draftId: home ? 'home:draft' : undefined,
           commands: ['fast', 'ultra'].map(name => ({ name, source: 'extension' })),
         };
-        if (body.operation === 'execute') modes.set(body.runId ?? body.draftId, body.text === '/fast off' ? 'off' : body.text.slice(1));
-        if (body.operation === 'poll') result = home ? { status: 'complete', events: [] } : [];
+        if (body.operation === 'execute') {
+          const scope = body.runId ?? body.draftId;
+          executions.push([scope, body.text]);
+          modes.set(scope, body.text === '/fast off' ? 'off' : body.text === '/ultra' ? 'ultra' : 'fast');
+          if (executions.length === 1) { firstToggle = route; return; }
+        }
+        if (body.operation === 'poll') {
+          const events = [{ method: 'notify', notifyType: 'info', message: 'Fast mode changed' }];
+          result = home ? { status: 'complete', events } : events;
+        }
       }
       await route.fulfill({ json: { result } });
     });
     const base = `http://127.0.0.1:${server.httpServer.address().port}/__commands`;
     const composer = page.locator('textarea').first();
     const pill = page.getByTestId('composer-model-selector');
-    const bolt = pill.locator('.prompt-box-model-trigger-fast');
+    const toggle = page.getByTestId('composer-fast-toggle');
+    const bolt = toggle.locator('svg');
     const submit = async text => {
       await composer.fill(text);
       await composer.press('Escape');
@@ -508,11 +519,40 @@ test('Fast bolt follows the OpenAI/Codex model, extension, draft and active Run'
     await submit('/model openai/gpt');
     await expect(bolt).toHaveCSS('fill', 'none');
     await expect(bolt).toHaveCSS('stroke', 'rgb(0, 0, 0)');
-    assert.ok(await bolt.evaluate(el => el.getBoundingClientRect().left >= el.previousElementSibling.getBoundingClientRect().right));
-    await submit('/fast');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    const layout = await toggle.evaluate(el => {
+      const picker = document.querySelector('.prompt-box-model-picker');
+      const model = picker.querySelector('button').getBoundingClientRect();
+      const target = el.getBoundingClientRect();
+      return { adjacent: el.nextElementSibling === picker, target, model };
+    });
+    assert.ok(layout.adjacent && layout.target.right <= layout.model.left);
+    const modelSize = await pill.locator('.prompt-box-model-trigger-name').evaluate(el => getComputedStyle(el).fontSize);
+    await expect(bolt).toHaveCSS('height', modelSize);
+    await expect(bolt).toHaveCSS('width', modelSize);
+    await expect(pill).toHaveCSS('padding-left', '10px');
+    await toggle.hover();
+    await toggle.evaluate(el => el.getAnimations().forEach(animation => animation.finish()));
+    await expect(toggle).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    assert.equal(await toggle.getAttribute('title'), null);
+    await composer.fill('keep this draft');
+    await expect(toggle).toHaveCSS('cursor', 'pointer');
+    await toggle.click();
+    await expect.poll(() => Boolean(firstToggle)).toBe(true);
+    await expect(toggle).toBeDisabled();
+    await expect(toggle).toHaveCSS('cursor', 'pointer');
+    await firstToggle.fulfill({ json: { result: {} } });
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(toggle).toBeEnabled();
+    await expect(toggle).toHaveCSS('cursor', 'pointer');
     await expect(bolt).toHaveCSS('fill', 'rgb(0, 0, 0)');
+    await expect(composer).toHaveValue('keep this draft');
+    await expect(composer).toBeFocused();
+    await expect(pill).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByText('Fast mode changed')).toHaveCount(0);
+    assert.deepEqual(executions, [['home:draft', '/fast on']]);
     await submit('/model other/gpt');
-    await expect(bolt).toHaveCount(0);
+    await expect(toggle).toHaveCount(0);
     await submit('/model openai-codex/gpt');
     await expect(bolt).toHaveCSS('fill', 'rgb(0, 0, 0)');
     await submit('/fast off');
@@ -521,12 +561,18 @@ test('Fast bolt follows the OpenAI/Codex model, extension, draft and active Run'
     await submit('/model openai-codex/gpt');
     await expect(bolt).toHaveCSS('fill', 'none');
     await page.getByRole('button', { name: 'Switch run' }).click();
-    await expect(pill).toHaveAttribute('aria-description', 'Ultra Fast');
+    await expect(toggle).toHaveAccessibleName('Ultra Fast');
     await expect(bolt).toHaveCSS('fill', 'rgb(0, 0, 0)');
-    await submit('/fast off');
+    await toggle.press('Space');
     await expect(bolt).toHaveCSS('fill', 'none');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    assert.deepEqual(executions.at(-1), ['run-b', '/fast off']);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    assert.deepEqual(executions.at(-1), ['run-b', '/fast on']);
     await page.getByRole('button', { name: 'Disable fixture extension' }).click();
-    await expect(bolt).toHaveCount(0);
+    await expect(toggle).toHaveCount(0);
+    await expect(pill).toBeVisible();
   } finally { await page.close(); }
 });
 

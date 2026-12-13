@@ -401,12 +401,14 @@ test("sidebar and workbench scrollbars reveal only over the right track", async 
     ` });
     for (const selector of [".projects-list", ".runs-list", ".initial-query-scroll"]) {
       const scroller = page.locator(selector);
-      const { left, right, y, width, gutter } = await scroller.evaluate(el => {
+      const { left, right, y, width, gutter, thumbWidth } = await scroller.evaluate(el => {
         const rect = el.getBoundingClientRect();
-        return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2,
-          width: el.clientWidth, gutter: el.offsetWidth - el.clientWidth - el.clientLeft };
+        const gutter = el.offsetWidth - el.clientWidth - el.clientLeft;
+        const thumb = getComputedStyle(el, "::-webkit-scrollbar-thumb");
+        return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2, width: el.clientWidth, gutter,
+          thumbWidth: gutter - parseFloat(thumb.borderLeftWidth) - parseFloat(thumb.borderRightWidth) };
       });
-      assert.ok(gutter > 0, `${selector} has a scrollbar track`);
+      assert.equal(thumbWidth, selector === ".initial-query-scroll" ? 6 : 4, `${selector} visible thumb width`);
       const paint = () => scroller.evaluate(el => getComputedStyle(el).getPropertyValue("--edge-scrollbar-color"));
       const hidden = "rgba(0, 0, 0, 0)";
       await page.mouse.move(left + gutter / 2, y);

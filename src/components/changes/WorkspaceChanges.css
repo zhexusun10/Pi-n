@@ -145,7 +145,7 @@
 }
 
 .changes-pane-body::-webkit-scrollbar-thumb {
-  border: var(--border-width) solid transparent;
+  border-width: var(--border-width) 0;
 }
 
 .changes-pane-state {

@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme-home-zh.png" width="100%" alt="Pi^n 首页：侧栏显示 main 分支、置顶对话和 Ambient 分组。输入框中是修复 OAuth 刷新竞态的任务，当前选中 Direct，也可切换到 Compile。">
+  <img src="assets/readme-home-zh.png" width="100%" alt="Pi^n 首页：侧栏显示 main 分支、置顶对话和 Ambient 分组。输入框中是修复 OAuth 刷新竞态的任务，当前选中 Direct，模型名左侧的实心闪电表示 Fast 已开启。">
   <br><sub>支持 macOS、Windows 原生桌面端（以及 Linux 浏览器发布包）。默认在 <strong>Direct</strong> 模式下使用增强版单 Pi Agent，或一键切换 <strong>Compile</strong> 驱动并行执行图。</sub>
 </p>
 
@@ -111,10 +111,10 @@
 <details>
 <summary><strong>自定义输入框</strong></summary>
 
-在 **Settings → 外观** 中开启**隐藏 Compile 模式**，新对话就只用 Direct，也不再预热 Compile。在**输入框按钮**中，可以分别选择是否显示附件、终端和 Ambient Hook（默认关闭；无论是否显示按钮，都可在输入框中用 `/ambienthook` 创建 Hook）。
+在 **Settings → 外观** 中开启**隐藏 Compile 模式**，新对话就只用 Direct，也不再预热 Compile。在**输入框按钮**中，可以分别选择是否显示附件、终端和 Ambient Hook。即使隐藏 Ambient Hook 按钮，仍可用 `/ambienthook` 创建 Hook。
 
 <p align="center">
-  <img src="assets/readme-composer-zh.png" width="650" alt="UI 设置中已隐藏 Compile 模式，执行拓扑概览不可用，输入框只保留附件和终端按钮。">
+  <img src="assets/readme-composer-zh.png" width="650" alt="UI 设置中已隐藏 Compile 模式，执行拓扑概览不可用，输入框保留附件、终端和 Ambient Hook 按钮。">
 </p>
 </details>
 
@@ -135,8 +135,8 @@
 打开 **Settings → 扩展** 管理内置插件。其中四款默认启用。
 
 <p align="center">
-  <img src="assets/readme-plugins-zh.png" width="100%" alt="Pi 全局扩展：pi-trim、pi-continuity、pi-simple-timeout 和 pi-better-web-search 已启用，pi-n-fast 位于待选扩展中。">
-  <br><sub>如需启用 <code>pi-n-fast</code>，在<strong>待选扩展</strong>中点击<strong>添加</strong>，再通过<strong>配置</strong>选择「会话级」或「全局」。</sub>
+  <img src="assets/readme-plugins-zh.png" width="100%" alt="Pi 全局扩展：五款内置插件均已启用，pi-n-fast 的挂载范围为全局。">
+  <br><sub>图中已额外挂载 <code>pi-n-fast</code>。在<strong>待选扩展</strong>中点击<strong>添加</strong>，再通过<strong>配置</strong>选择「会话级」或「全局」。</sub>
 </p>
 
 | 插件 | 默认状态 | 裸 Pi 的痛点 | Pi<sup>n</sup> 的解法 |
@@ -145,7 +145,9 @@
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | 默认启用 | 触及 output limit、流式中断或瞬时失败时直接报错，无法优雅断点续跑 | 通过 Pi 公共会话边界自动恢复输出截断、流式断连、冷却等待、额度轮询、空回复与工具调用尾挂，绝不注入伪造的 `"Continue"` 提示词。 |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | 默认启用 | 模型漏写超时参数时，测试或命令行可能无限挂起卡死整个任务 | 为内置 `bash` 工具配置默认 **180 秒**超时（支持 `/timeout` 实时调整），杜绝阻塞命令拖死运行。 |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | 默认启用 | 出厂不带 `web_search`，无法检索最新文档、规范与报错信息 | 统一的 `web_search` 与网页抓取工具，支持 **Parallel、Octen、Keenable、Exa、Perplexity、DeepSeek**；Parallel 和 Octen 使用独立 schema 且不跨源回退，其他路由支持自动回退。在**设置 → 扩展 → pi-better-web-search → 配置**中管理 Key、为搜索与抓取选择同一个首选服务商，或在 Keenable 行授权使用免费公共端点。 |
-| **`pi-n-fast`** | 默认不挂载 | 需要按会话切换请求速度 | 选择「会话级」后用 `/fast` 或 `/ultra` 开启加速，选择「全局」则默认开启 Fast。Compile 主输入框的命令对 Planner 和全部节点生效，Merger 除外。实际支持和费用取决于服务商。 |
+| **`pi-n-fast`** | 默认不挂载 | 按会话切换 OpenAI 加速档位 | **仅适用于支持相应服务档位的 OpenAI 模型**（包括通过 Codex 接入的模型）。点击输入框中模型名左侧的闪电切换 Fast，或用 `/fast`、`/ultra` 切换档位。实心闪电表示已开启加速。选择「全局」后，新会话默认开启 Fast。加速可能额外收费。 |
+
+在 Compile 主输入框切换 Fast 时，设置会同步到 Planner 和各节点，Merger 除外。只有使用上述 OpenAI 模型的请求会加速。
 
 > **完整兼容 Pi 生态：** 自动发现 `~/.pi/agent` 外部扩展（Settings 中按需启用），支持 Pi 内置 **MCP** 客户端（在 `mcp.json` 或 `.pi/mcp.json` 配置后通过 `/mcp` 管理），加载工作区与全局 **Skills**（`/skill:...`），并与 `~/.pi/agent/models.json` 保持同步。
 
@@ -227,7 +229,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 
 **监听和过滤不需要调用模型。** 运行中的 Pi^n 后端负责接收事件、管理监听程序，并按事件 ID 去重。普通程序可以独立完成任务；需要 Pi 介入时，只有目标对话会收到最终消息，不会自动附带 Hook 配置、脚本或日志。
 
-**现在就试试**：选择项目，在输入框中输入 `/ambienthook` 或 `/ambient hook`，空格后写下需求，直接发送。说清楚**关注什么变化、收到消息后做什么、什么情况下才需要打扰你**。如果想手动选择目标对话或「仅运行脚本」，在 **Settings → 外观 → 输入框按钮** 中开启 **Ambient Hook** 按钮，再点击工具栏信号图标打开弹窗。
+**现在就试试**：选择项目，在输入框中输入 `/ambienthook` 或 `/ambient hook`，空格后写下需求，直接发送。说清楚**关注什么变化、收到消息后做什么、什么情况下才需要打扰你**。如果想手动选择目标对话或「仅运行脚本」，点击输入框工具栏的 **Ambient Hook** 信号图标即可打开弹窗。
 
 <p align="center">
   <img src="assets/readme-ambient-hook-zh.png" width="650" alt="新建 Ambient Hook 时选择「按描述决定」：用 oasdiff 在本地比对 OpenAPI 规范，兼容改动只记日志，不调用模型。遇到破坏性变更才新开 Compile，并行检查前端和 SDK，修复受影响的调用并运行契约测试。">

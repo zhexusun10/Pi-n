@@ -19,8 +19,10 @@ interface ComposerModelSelectorProps {
   runId?: string;
   node?: string;
   nodeSessionId?: string;
+  extensionDraftKey?: string;
   extensionDraftId?: string;
   fastRevision: number;
+  onToggleFast?: (enabled: boolean) => void;
   isWorking?: boolean;
   planMode?: PlanMode;
   conversationModel?: boolean;
@@ -34,10 +36,11 @@ interface ComposerModelSelectorProps {
 }
 
 function useFastMode(eligible: boolean, {
-  fastRevision, isWorking, runId, nodeSessionId: sessionId, extensionDraftId: draftId,
+  fastRevision, isWorking, runId, nodeSessionId: sessionId, extensionDraftKey, extensionDraftId: draftId,
 }: ComposerModelSelectorProps) {
-  const scope = eligible ? JSON.stringify([runId, sessionId, draftId]) : null;
-  const [status, setStatus] = useState<{ scope: string; mode: FastMode } | null>(null);
+  // The first click allocates a draft ID. Refresh its status without removing the button under the pointer.
+  const scope = eligible ? JSON.stringify([runId, sessionId, extensionDraftKey]) : null;
+  const [status, setStatus] = useState<{ scope: string; mode: FastMode; revision: number } | null>(null);
   // A promoted draft writes its choice on the first provider request, after
   // run_started. Reconcile once when a composer opened mid-turn goes idle.
   const [openedWorking, setOpenedWorking] = useState(isWorking);
@@ -49,13 +52,13 @@ function useFastMode(eligible: boolean, {
     const controller = new AbortController();
     void piExtensions.fastStatus(runId, sessionId, draftId, controller.signal).then(({ mode }) => {
       if (controller.signal.aborted) return;
-      setStatus(mode === "fast" || mode === "ultra" || mode === "off" ? { scope, mode } : null);
+      setStatus(mode === "fast" || mode === "ultra" || mode === "off" ? { scope, mode, revision: fastRevision } : null);
     }).catch(() => {
       if (!controller.signal.aborted) setStatus(null);
     });
     return () => controller.abort();
   }, [scope, fastRevision, runId, sessionId, draftId, openedWorking]);
-  return status?.scope === scope ? status.mode : null;
+  return status?.scope === scope ? status : null;
 }
 
 export function ComposerModelSelector(props: ComposerModelSelectorProps) {
@@ -151,11 +154,10 @@ export function ComposerModelSelector(props: ComposerModelSelectorProps) {
     [catalog, settings.model],
   );
   const providerId = currentCatalogModel?.provider ?? providerIdForModel(settings.model, catalog?.providers ?? []);
-  const fastMode = useFastMode(
-    !isMerger && !isProvisionalRun && (providerId === "openai" || providerId === "openai-codex"),
+  const fast = useFastMode(
+    !!props.onToggleFast && !isMerger && !isProvisionalRun && (providerId === "openai" || providerId === "openai-codex"),
     props,
   );
-  const fastLabel = fastMode ? { off: t("加速已关闭"), fast: "Fast", ultra: "Ultra Fast" }[fastMode] : undefined;
   const isCurrentHidden = Boolean(
     settings.model && (
       catalog?.hiddenModels?.includes(settings.model) ||
@@ -225,7 +227,7 @@ export function ComposerModelSelector(props: ComposerModelSelectorProps) {
       )
     : t("选择模型与思维等级");
 
-  return (
+  const picker = (
     <div
       className="prompt-box-model-picker"
       // React capture also covers the portaled menus, including keyboard use after a mouse open.
@@ -242,8 +244,7 @@ export function ComposerModelSelector(props: ComposerModelSelectorProps) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-busy={pendingVerification || undefined}
-        title={pendingVerification ? t("正在确认模型选择…") : fastLabel}
-        aria-description={fastLabel}
+        title={pendingVerification ? t("正在确认模型选择…") : undefined}
         aria-controls={open ? menuId : undefined}
         aria-label={triggerAriaLabel}
         disabled={effectiveDisabled}
@@ -275,10 +276,6 @@ export function ComposerModelSelector(props: ComposerModelSelectorProps) {
             <span className="prompt-box-model-trigger-sep" aria-hidden="true">·</span>
             <span className="prompt-box-model-trigger-level">{settings.thinkingLevel}</span>
           </>
-        )}
-        {fastMode && (
-          <Zap className="prompt-box-model-trigger-fast" size={14} strokeWidth={1.8}
-            fill={fastMode === "off" ? "none" : "currentColor"} aria-hidden="true" />
         )}
       </button>
 
@@ -318,4 +315,27 @@ export function ComposerModelSelector(props: ComposerModelSelectorProps) {
       </AnimatePresence>
     </div>
   );
+
+  const fastEnabled = !!fast && fast.mode !== "off";
+  return <>
+    {fast && (
+      <button
+        type="button"
+        className="prompt-box-icon-btn prompt-box-fast-toggle"
+        data-testid="composer-fast-toggle"
+        aria-label={fast.mode === "ultra" ? "Ultra Fast" : "Fast"}
+        aria-pressed={fastEnabled}
+        aria-description={fast.mode === "off" ? t("开启 Fast") : fast.mode === "ultra" ? t("关闭 Ultra Fast") : t("关闭 Fast")}
+        disabled={effectiveDisabled || pendingVerification || fast.revision !== props.fastRevision}
+        onMouseDown={event => event.preventDefault()}
+        onClick={event => {
+          event.stopPropagation();
+          props.onToggleFast?.(!fastEnabled);
+        }}
+      >
+        <Zap size="1em" strokeWidth={1.8} fill={fastEnabled ? "currentColor" : "none"} aria-hidden="true" />
+      </button>
+    )}
+    {picker}
+  </>;
 }

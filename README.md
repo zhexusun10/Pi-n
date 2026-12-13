@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme-home.png" width="100%" alt="Pi^n home with the main branch, pinned conversations and the Ambient group in the sidebar. The composer shows an OAuth task in Direct mode with Compile available.">
+  <img src="assets/readme-home.png" width="100%" alt="Pi^n home with the main branch, pinned conversations and the Ambient group in the sidebar. The composer shows an OAuth task in Direct mode. A solid lightning bolt to the left of the model name indicates Fast is on.">
   <br><sub>Native desktop workbench for macOS &amp; Windows (plus browser build for Linux). Start in <strong>Direct</strong> mode with one upgraded Pi agent, or switch to <strong>Compile</strong> to orchestrate parallel execution graphs.</sub>
 </p>
 
@@ -111,10 +111,10 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 <details>
 <summary><strong>Customize the composer</strong></summary>
 
-In **Settings → Appearance**, turn on **Hide Compile mode** to start new conversations in Direct without prewarming Compile. Under **Composer buttons**, choose whether to show Attachments, Terminal, and Ambient Hook (off by default; `/ambienthook` stays available either way).
+In **Settings → Appearance**, turn on **Hide Compile mode** to start new conversations in Direct without prewarming Compile. Under **Composer buttons**, choose whether to show Attachments, Terminal, and Ambient Hook. You can still use `/ambienthook` if you hide the button.
 
 <p align="center">
-  <img src="assets/readme-composer.png" width="650" alt="UI settings with Compile hidden, the graph overview disabled, and only the attachment and terminal buttons selected.">
+  <img src="assets/readme-composer.png" width="650" alt="UI settings with Compile hidden, the graph overview disabled, and the attachment, terminal, and Ambient Hook buttons selected.">
 </p>
 </details>
 
@@ -135,8 +135,8 @@ In **Settings → Appearance**, switch between **Blue**, **Black**, or **Custom*
 Open **Settings → Extensions** to manage the bundled plugins. Four are enabled by default.
 
 <p align="center">
-  <img src="assets/readme-plugins.png" width="100%" alt="Global Pi extensions lists pi-trim, pi-continuity, pi-simple-timeout and pi-better-web-search as enabled, with pi-n-fast under Available extensions.">
-  <br><sub>To enable <code>pi-n-fast</code>, click <strong>Add</strong> under <strong>Available extensions</strong>. Use <strong>Configure</strong> to choose between per-session and global settings.</sub>
+  <img src="assets/readme-plugins.png" width="100%" alt="Global Pi extensions with all five bundled plugins enabled and pi-n-fast set to Global.">
+  <br><sub>This example also enables <code>pi-n-fast</code>. Click <strong>Add</strong> under <strong>Available extensions</strong>, then <strong>Configure</strong> to choose <strong>Per session</strong> or <strong>Global</strong>.</sub>
 </p>
 
 | Plugin | Default | Gap in bare Pi | How Pi<sup>n</sup> solves it |
@@ -145,7 +145,9 @@ Open **Settings → Extensions** to manage the bundled plugins. Four are enabled
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | On | Output-limit truncations, dropped streams, and transient errors fail turns with no clean recovery | Resumes output-cap truncations, dropped streams, retry cooldowns, quota polling, empty replies, and dangling tool tails cleanly via Pi's public session boundaries—zero synthetic `"Continue"` prompts. |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | On | Models that omit timeouts can hang test suites or shell commands indefinitely | Enforces a sensible **180s** default timeout (live-adjustable via `/timeout`) on Pi's `bash` tool so stalled commands never wedge a run. |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | On | Ships with no `web_search` tool for live docs, RFCs, or API lookups | Unified `web_search` + URL fetching across **Parallel, Octen, Keenable, Exa, Perplexity, and DeepSeek**. Parallel and Octen use dedicated schemas without cross-provider fallback; other routes fall back automatically. Open **Settings → Extensions → Web Search → Configure** to manage keys, choose one preferred provider for search and fetch, or enable the free public endpoint in the Keenable row. |
-| **`pi-n-fast`** | Off | Change speed for a conversation | Choose **Per session** to use `/fast` and `/ultra`, or **Global** to start in Fast. In Compile, the main input controls the Planner and all nodes except the Merger. Availability and pricing depend on the provider. |
+| **`pi-n-fast`** | Off | Switch OpenAI service tiers per conversation | **Only works with OpenAI models that support the selected tier**, including those accessed through Codex. Click the lightning bolt to the left of the model name to toggle Fast, or use `/fast` and `/ultra` to switch tiers. A solid bolt means acceleration is on. **Global** starts new sessions in Fast. Extra charges may apply. |
+
+In Compile, changing Fast in the main composer updates the Planner and all nodes except the Merger. Only requests to supported OpenAI models run faster.
 
 > **100% Pi ecosystem compatible:** Auto-discovers `~/.pi/agent` extensions (opt-in in Settings), supports Pi's built-in **MCP** client (`mcp.json` / `.pi/mcp.json`, managed via `/mcp`), loads workspace and global **Skills** (`/skill:...`), and stays synced with `~/.pi/agent/models.json`.
 
@@ -226,7 +228,7 @@ Connect any event you can listen for, inside or outside Pi, to any action Pi or 
 
 **Listening and filtering require no model calls.** The running Pi^n backend receives events, supervises listeners and deduplicates event IDs. A local program can finish the entire task. If it needs Pi, only the target conversation receives the final message. Pi^n doesn't automatically attach the Hook definition, scripts or logs.
 
-**Try it:** Select a project, type `/ambienthook` or `/ambient hook` followed by a space and your request, then send. Describe **what to watch, what to do when it changes, and when to involve you**. To choose a target conversation or **Script only** explicitly, enable the **Ambient Hook** button in **Settings → Appearance → Composer buttons** and click its radio icon to open the dialog.
+**Try it:** Select a project, type `/ambienthook` or `/ambient hook` followed by a space and your request, then send. Describe **what to watch, what to do when it changes, and when to involve you**. To choose a target conversation or **Script only** explicitly, click the **Ambient Hook** radio icon in the composer toolbar to open the dialog.
 
 <p align="center">
   <img src="assets/readme-ambient-hook.png" width="650" alt="Ambient Hook with Follow description selected. A local oasdiff check logs compatible OpenAPI changes without calling a model. Only breaking changes start a Compile to update the frontend and SDK in parallel and run contract tests.">

@@ -21,7 +21,6 @@
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 12.5px;
   line-height: 1.4;
   cursor: pointer;
   user-select: none;
@@ -31,9 +30,17 @@
     opacity 0.15s ease;
 }
 
+.prompt-box-model-trigger,
+.prompt-box-fast-toggle {
+  font-size: 12.5px;
+}
+
+.prompt-box-container.compact :is(.prompt-box-model-trigger, .prompt-box-fast-toggle) {
+  font-size: 12px;
+}
+
 .prompt-box-container.compact .prompt-box-model-trigger {
   padding: 0 8px;
-  font-size: 12px;
 }
 
 .prompt-box-model-trigger:hover:not(:disabled),
@@ -80,9 +87,24 @@
   white-space: nowrap;
 }
 
-.prompt-box-model-trigger-fast {
-  flex-shrink: 0;
+.prompt-box-right-actions .prompt-box-fast-toggle {
+  width: var(--prompt-action-size);
+  height: var(--prompt-action-size);
+  margin-right: calc(-1 * var(--action-gap));
+  cursor: pointer;
+}
+
+.prompt-box-right-actions .prompt-box-fast-toggle:hover:not(:disabled) {
+  background: transparent;
+}
+
+.prompt-box-fast-toggle svg {
   color: #000;
+}
+
+.prompt-box-fast-toggle:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
 }
 
 /* Match the input box corner radius and resting shadow. */
@@ -342,9 +364,13 @@
 }
 
 @media (max-width: 360px) {
+  .prompt-box-model-trigger,
+  .prompt-box-fast-toggle {
+    font-size: 12px;
+  }
+
   .prompt-box-model-trigger {
     padding: 0 8px;
-    font-size: 12px;
   }
 
   .prompt-box-model-trigger-level {
