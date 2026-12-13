@@ -72,7 +72,7 @@
 - **30 秒零配置原生桌面端** — macOS / Windows 安装包（及 Linux 浏览器发布包）内置 Rust 后端、锁定版本 Pi `1.10.0`、私有 Node.js `22.19.0` 与按需便携 Git，同时 100% 兼容 Pi 的 OAuth / API Key、`models.json`、MCP、Skills 与外部扩展。我们会在后续发布中持续更新锁定的 Pi 版本。
 - **阅读时极度克制，审查时纤毫毕现** — 一键在“完整思维链 + 工具卡片 + 语法高亮内联 Diff”与“单行简约摘要”之间切换，配合停靠式原生终端、可翻阅图表堆叠与执行中随时打断引导。
 - **按需无摩擦扩展至 `n` 个 Pi（`Compile` 模式）** — 当任务自然拆分为例如数据库、API、前端、Worker 与测试等独立工作流时，编译为**确定性（Deterministic）**的 Rust 执行图——**No more lost in translation**，**No Supervisor in the Execution Loop**，以真实 Git 工作区交接状态。
-- **[Ambient Hook（实验性）](#ambient-hook-experimental)** — 让 Pi 在你收到 PR 审查邀请时自动检查改动，指出还缺哪些测试。
+- **[Ambient Hook（实验性）](#ambient-hook-experimental)** — 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作：**在后台监听，由事件驱动。** 通过监听脚本接入你日常使用的工具，Pi 就能根据发生的变化，判断该做什么、值不值得打扰你。
 
 ---
 

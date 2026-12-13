@@ -72,7 +72,7 @@ We deeply respect Pi's discipline in keeping its core minimal—**and that is ex
 - **Zero-setup native workbench** — macOS &amp; Windows desktop installers (plus Linux browser bundle) ship with the Rust backend, pinned Pi `1.10.0`, private Node.js `22.19.0`, and on-demand portable Git—while staying 100% compatible with Pi's OAuth/API keys, `models.json`, MCP, Skills, and extensions. We'll keep updating the pinned Pi version in future releases.
 - **Calm when reading, surgical when inspecting** — Toggle between full tool/reasoning/diff inspection and a quiet one-line minimalist summary in one click, paired with a docked native terminal, swipeable chart decks, and mid-flight steering.
 - **Scale cleanly to `n` Pis (`Compile` mode)** — When work splits into independent tracks (schema, API, UI, workers, tests), compile your goal into a **deterministic** Rust execution graph—**no more lost in translation**, **no Supervisor in the execution loop**, just real Git workspace handoffs.
-- **[Ambient Hook (experimental)](#ambient-hook-experimental)** — When someone requests your review on a pull request, Pi can check the diff and flag missing tests.
+- **[Ambient Hook (experimental)](#ambient-hook-experimental)** — Pi can work as an **ambient agent**, not just a coding agent. **It listens in the background and responds to events.** Connect your everyday tools through listener scripts, and Pi can decide what to do when something changes and whether it’s worth interrupting you.
 
 ---
 
