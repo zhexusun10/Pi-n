@@ -106,15 +106,25 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 
 - **Real Shell, Right Where You Code** — Pop open an `xterm.js` PTY terminal in your project directory (or home directory before binding a workspace) straight from the composer. Resize, maximize, or minimize while keeping dev servers and test watchers running.
 - **Inline Model Picker & `/` Command Palette** — Switch models and thinking levels directly from the composer (or via `/model` and `/thinking`), curate global model pickers via `/scoped-models`, run `/compact`, `/session`, `/copy`, or `/name`, adjust shell timeouts via `/timeout`, inspect `/pi-trim`, manage `/mcp` servers, and trigger `/skill:...` inline.
-- **Thoughtful Desktop Craft** — Pick from three home canvases (**Tri-color grid**, **Dot pattern**, **Animated paths**) and **Blue** (default) or **Black** accent themes, switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
+- **Thoughtful Desktop Craft** — Pick from **Tri-color grid**, **Animated paths**, or a **custom background** (images or HTML, CSS, SVG, JS Canvas, and GLSL code) and **Blue** (default), **Black**, or **Custom Hex** accent themes (primary and card-tint colors), switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
 
 <details>
 <summary><strong>Customize the composer</strong></summary>
 
-In **Settings → Appearance**, turn on **Hide Compile mode** to start new conversations in Direct without prewarming Compile. Under **Composer buttons**, choose whether to show Attachments, Terminal, and Ambient Hook. Hiding the Ambient Hook button leaves `/ambienthook` available.
+In **Settings → Appearance**, turn on **Hide Compile mode** to start new conversations in Direct without prewarming Compile. Under **Composer buttons**, choose whether to show Attachments, Terminal, and Ambient Hook (off by default; `/ambienthook` stays available either way).
 
 <p align="center">
   <img src="assets/readme-composer.png" width="650" alt="UI settings with Compile hidden, the graph overview disabled, and only the attachment and terminal buttons selected.">
+</p>
+</details>
+
+<details>
+<summary><strong>Customize accent color &amp; home background</strong></summary>
+
+In **Settings → Appearance**, switch between **Blue**, **Black**, or **Custom** Hex accent colors (with primary and auto-derived or custom card-tint colors), and pick **Tri-color grid**, **Animated paths**, or **Custom** (uploaded images or HTML, CSS, SVG, JS Canvas, and GLSL backgrounds).
+
+<p align="center">
+  <img src="assets/readme-appearance.png" width="650" alt="Appearance settings showing Blue, Black, and Custom Hex accent color options (Main and Card hex pickers) above Tri-color grid, Animated paths, and Custom image or code home background options.">
 </p>
 </details>
 
@@ -216,7 +226,7 @@ Connect any event you can listen for, inside or outside Pi, to any action Pi or 
 
 **Listening and filtering require no model calls.** The running Pi^n backend receives events, supervises listeners and deduplicates event IDs. A local program can finish the entire task. If it needs Pi, only the target conversation receives the final message. Pi^n doesn't automatically attach the Hook definition, scripts or logs.
 
-**Try it:** Select a project, then click the **Ambient Hook** radio icon or type `/ambient hook` or `/ambienthook` to open the same dialog. Describe **what to watch, what to do when it changes, and when to involve you**. Leave **Follow description** selected or choose **Script only** to keep all work local.
+**Try it:** Select a project, type `/ambienthook` or `/ambient hook` followed by a space and your request, then send. Describe **what to watch, what to do when it changes, and when to involve you**. To choose a target conversation or **Script only** explicitly, enable the **Ambient Hook** button in **Settings → Appearance → Composer buttons** and click its radio icon to open the dialog.
 
 <p align="center">
   <img src="assets/readme-ambient-hook.png" width="650" alt="Ambient Hook with Follow description selected. A local oasdiff check logs compatible OpenAPI changes without calling a model. Only breaking changes start a Compile to update the frontend and SDK in parallel and run contract tests.">
@@ -224,11 +234,11 @@ Connect any event you can listen for, inside or outside Pi, to any action Pi or 
 
 If you choose **Continue this Direct** or **Continue this Compile**, clicking **Create Hook** opens a separate Direct to write the Hook. The original conversation receives only the task when needed. To change a rule later, find the authoring conversation under **Ambient** in the sidebar and tell Pi what to change.
 
-You can also put the request after the command. If you’re signed in to the GitHub CLI (`gh`), try this in a GitHub project:
+If you’re signed in to the GitHub CLI (`gh`), try this in a GitHub project:
 
 > `/ambient hook` Check this repo every five minutes with gh. Whenever someone requests my review on a new PR, open a conversation highlighting the changes most worth my attention and any missing tests. Don’t post comments on GitHub.
 
-Copy the paths to `hook.json` and its scripts from the artifacts card in the authoring conversation. Activation means the Hook is ready, not that the task has run. Check the target conversation or the agreed output file for the result. [Explore Ambient Hook →](docs/user-guide.md#ambient-hooks)
+Use **When triggered** to search for another conversation in the same project. The card in the authoring conversation shows activation and recent activity. Edit the rule, pause or resume the Hook, or expand the files to copy their paths. **Sent to conversation** confirms delivery, not task completion. Click the link to see the result. [Explore Ambient Hook →](docs/user-guide.md#ambient-hooks)
 
 ---
 

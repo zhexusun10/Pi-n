@@ -106,15 +106,25 @@
 
 - **随时可用的停靠终端** — 从输入框一键打开当前项目目录（未绑定项目时默认主目录）的真实 Shell（`xterm.js` PTY），支持拖拽调高、最大化或最小化保活开发服务器与测试监听。
 - **输入框模型切换与斜杠指令（`/`）** — 直接在输入框切换模型与思维等级（也支持 `/model`、`/thinking`），通过 `/scoped-models` 精简模型选择器，使用 `/compact`、`/session`、`/copy`、`/name` 管理会话，以及 `/timeout`、`/pi-trim`、`/mcp` 与 `/skill:...`。
-- **细腻的桌面端打磨** — 提供三种首页画布（**三色格子**、**点阵**、**动态线条**）与 **蓝色（默认）/ 黑色** 重点色切换、中英文双语界面、后台完成通知（含可选提示音）、登录自启与签名校验的应用内更新。
+- **细腻的桌面端打磨** — 支持**三色格子**、**动态线条**与**自定义背景**（图片或 HTML、CSS、SVG、JS Canvas、GLSL 代码），以及**蓝色（默认）**、**黑色**与**自定义 Hex** 重点色（支持主色与卡片次色）、中英文双语界面、后台完成通知（含可选提示音）、登录自启与签名校验的应用内更新。
 
 <details>
 <summary><strong>自定义输入框</strong></summary>
 
-在 **Settings → 外观** 中开启**隐藏 Compile 模式**，新对话就只用 Direct，也不再预热 Compile。在**输入框按钮**中，可以分别选择是否显示附件、终端和 Ambient Hook。隐藏 Ambient Hook 按钮后，仍可用 `/ambienthook` 打开弹窗。
+在 **Settings → 外观** 中开启**隐藏 Compile 模式**，新对话就只用 Direct，也不再预热 Compile。在**输入框按钮**中，可以分别选择是否显示附件、终端和 Ambient Hook（默认关闭；无论是否显示按钮，都可在输入框中用 `/ambienthook` 创建 Hook）。
 
 <p align="center">
   <img src="assets/readme-composer-zh.png" width="650" alt="UI 设置中已隐藏 Compile 模式，执行拓扑概览不可用，输入框只保留附件和终端按钮。">
+</p>
+</details>
+
+<details>
+<summary><strong>自定义重点色与首页背景</strong></summary>
+
+在 **Settings → 外观** 中可选择**蓝色**、**黑色**或**自定义** Hex 重点色（支持主色与自动派生/自定义卡片次色），并可在**三色格子**、**动态线条**或**自定义**（上传图片或粘贴 HTML、CSS、SVG、JS Canvas、GLSL 代码）之间切换首页背景。
+
+<p align="center">
+  <img src="assets/readme-appearance-zh.png" width="650" alt="外观设置展示蓝色、黑色与自定义 Hex 重点色（主色与次色选择器），以及三色格子、动态线条和自定义图片或代码首页背景选项。">
 </p>
 </details>
 
@@ -217,7 +227,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 
 **监听和过滤不需要调用模型。** 运行中的 Pi^n 后端负责接收事件、管理监听程序，并按事件 ID 去重。普通程序可以独立完成任务；需要 Pi 介入时，只有目标对话会收到最终消息，不会自动附带 Hook 配置、脚本或日志。
 
-**现在就试试**：选择项目，点击输入框工具栏的 **Ambient Hook** 信号图标，或输入 `/ambient hook`、`/ambienthook` 打开同一个弹窗。用自己的话说清楚三件事：**关注什么变化、收到消息后做什么、什么情况下才需要打扰你**。默认「按描述决定」，也可以选择「仅运行脚本」。
+**现在就试试**：选择项目，在输入框中输入 `/ambienthook` 或 `/ambient hook`，空格后写下需求，直接发送。说清楚**关注什么变化、收到消息后做什么、什么情况下才需要打扰你**。如果想手动选择目标对话或「仅运行脚本」，在 **Settings → 外观 → 输入框按钮** 中开启 **Ambient Hook** 按钮，再点击工具栏信号图标打开弹窗。
 
 <p align="center">
   <img src="assets/readme-ambient-hook-zh.png" width="650" alt="新建 Ambient Hook 时选择「按描述决定」：用 oasdiff 在本地比对 OpenAPI 规范，兼容改动只记日志，不调用模型。遇到破坏性变更才新开 Compile，并行检查前端和 SDK，修复受影响的调用并运行契约测试。">
@@ -225,11 +235,11 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 
 如果选择「续接当前 Direct」或「续接当前 Compile」，点击「创建 Hook」会另开一个 Direct 编写 Hook，原对话只在需要时接收任务。以后想改规则，在侧栏 **Ambient** 分组找到编写对话，直接告诉 Pi 要改什么。
 
-也可以直接把需求写在命令后面。例如在已登录 GitHub CLI（`gh`）的 GitHub 项目中输入：
+例如，在已登录 GitHub CLI（`gh`）的 GitHub 项目中输入：
 
 > `/ambient hook` 每 5 分钟用 gh 检查一次这个仓库。每当有人邀请我审查新的 PR，就新开一个对话，列出最值得我看的改动和还缺的测试。不要在 GitHub 上发表评论。
 
-编写对话底部的产物卡片可以复制 `hook.json` 和脚本路径。配置已激活不等于实际任务已完成；请在目标对话或约定的输出文件中查看结果。[查看 Ambient Hook 使用指南 →](docs/user-guide.md#ambient-hooks)
+在「触发后」中可搜索并选择同一项目的已有对话。编写对话底部的卡片会显示启用状态和最近活动，可以直接修改规则、暂停或恢复，也可以展开文件列表复制路径。「已发送至对话」不代表任务已完成，点击即可查看目标对话。[查看 Ambient Hook 使用指南 →](docs/user-guide.md#ambient-hooks)
 
 ---
 

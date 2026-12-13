@@ -1511,6 +1511,9 @@ try {
             branchStatus: { branch: repoInfo.branch, commit: '8d1e40b', upstream: 'origin/main', ahead: 0, behind: 0, defaultBranch: 'main' },
           };
           break;
+        case 'sync_workspace_branch':
+          result = { branch: repoInfo.branch, commit: '8d1e40b', upstream: 'origin/main', ahead: 0, behind: 0, defaultBranch: 'main' };
+          break;
         case 'detect_repository':
           result = repoInfo;
           break;
@@ -1598,7 +1601,7 @@ try {
     // -------------------------------------------------------------------------
     await page.locator('.landing-screen').waitFor();
     await page.locator('.landing-page-grid').waitFor();
-    await page.locator('.landing-screen .ambient-hook-trigger').waitFor();
+    assert.equal(await page.locator('.landing-screen .ambient-hook-trigger').count(), 0, 'Ambient Hook button is off by default');
     await page.getByRole('heading', { name: 'Ambient', exact: true }).waitFor();
     await page.locator('[data-run-id="demo-hook"]').waitFor();
     await page.locator('.landing-screen [data-testid="composer-model-selector"]').filter({ hasText: demoModel.name }).waitFor();
@@ -1683,10 +1686,37 @@ try {
     await page.getByRole('button', { name: zh ? '外观' : 'Appearance', exact: true }).click();
     const controls = page.locator('[aria-labelledby="ui-settings-title"] .settings-group-surface');
     await controls.getByRole('checkbox', { name: zh ? '隐藏 Compile 模式' : 'Hide Compile mode' }).check();
-    await controls.getByRole('button', { name: 'Ambient Hook' }).click();
+    assert.equal(await controls.getByRole('button', { name: 'Ambient Hook' }).getAttribute('aria-pressed'), 'false');
     await page.mouse.move(10, 10);
     assert.ok(await controls.getByRole('checkbox', { name: zh ? '显示执行拓扑概览' : 'Show execution graph overview' }).isDisabled());
     await controls.screenshot({ path: `assets/readme-composer${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    await page.locator('.settings-modal-content .settings-sections').evaluate(el => {
+      const accentTitle = el.querySelector('.settings-ui-group-title');
+      if (!accentTitle) return;
+      const scrollerRect = el.getBoundingClientRect();
+      const titleRect = accentTitle.getBoundingClientRect();
+      el.scrollTop = Math.max(0, el.scrollTop + (titleRect.top - scrollerRect.top) - 16);
+    });
+    await page.waitForTimeout(200);
+    const appearanceClip = await page.locator('.settings-modal-content .settings-sections').evaluate(el => {
+      const scroller = el.getBoundingClientRect();
+      const first = el.querySelector('.settings-ui-group-title')?.getBoundingClientRect();
+      const last = el.querySelector('.settings-background-options')?.getBoundingClientRect();
+      if (!first || !last) return null;
+      const fits = first.top >= scroller.top && last.bottom <= scroller.bottom;
+      const pad = 16;
+      return {
+        fits,
+        clip: {
+          x: Math.round(first.left - pad),
+          y: Math.round(first.top - pad),
+          width: Math.round(Math.max(first.width, last.width) + pad * 2),
+          height: Math.round((last.bottom - first.top) + pad * 2),
+        },
+      };
+    });
+    assert.ok(appearanceClip && appearanceClip.fits, 'Accent color and Home background options must fit above the Settings footer');
+    await page.screenshot({ path: `assets/readme-appearance${zh ? '-zh' : ''}.png`, animations: 'disabled', clip: appearanceClip.clip });
     await page.locator('.settings-modal-header .icon-button').click();
     await page.locator('.settings-modal').waitFor({ state: 'hidden' });
     await page.setViewportSize(workbenchSize);
@@ -1740,34 +1770,6 @@ try {
     assert.ok(footer.y + footer.height < composer.y, 'the composer must not cover the test summary');
     await page.screenshot({ path: `assets/readme-direct${zh ? '-zh' : ''}.png`, animations: 'disabled' });
 
-    // Leave clear space behind the dialog so the crop does not cut through the transcript.
-    await page.setViewportSize({ ...workbenchSize, height: 1080 });
-    await collapseCards.click();
-    await rows.first().waitFor();
-    await page.locator('.pane-bottom-chat .ambient-hook-trigger').click();
-    const hook = page.locator('.ambient-hook-dialog');
-    const description = hook.getByRole('textbox');
-    await description.fill(zh
-      ? '上游更新 OpenAPI 规范时，先用 oasdiff 在本地比对。兼容的改动只记日志，不调用模型。\n有破坏性变更就新开 Compile，并行检查前端和 SDK，修复受影响的调用，最后用新版规范跑契约测试。'
-      : 'When the upstream OpenAPI spec changes, compare versions locally with oasdiff. Log compatible changes without calling a model.\nFor breaking changes, start a new Compile. Check the frontend and SDK in parallel, update affected calls and run contract tests against the new spec.');
-    await description.blur();
-    await hook.getByRole('radio', { name: zh ? '按描述决定' : 'Follow description' }).check();
-    assert.ok(await description.evaluate(el => el.scrollHeight <= el.clientHeight), 'show the entire OpenAPI example');
-    await page.mouse.move(10, 10);
-    assert.ok(await hook.locator('button[type="submit"]').isEnabled());
-    const { x, y, width, height } = await hook.boundingBox();
-    const padding = 30;
-    const collapsedFooter = await collapseCards.boundingBox();
-    assert.ok(collapsedFooter.y + collapsedFooter.height < y - padding, 'keep transcript text out of the dialog crop');
-    await page.screenshot({
-      path: `assets/readme-ambient-hook${zh ? '-zh' : ''}.png`, animations: 'disabled',
-      clip: { x: x - padding, y: y - padding, width: width + 2 * padding, height: height + 2 * padding },
-    });
-    await page.keyboard.press('Escape');
-    await hook.waitFor({ state: 'hidden' });
-    await collapseCards.click();
-    await page.setViewportSize(workbenchSize);
-
     // -------------------------------------------------------------------------
     // Shot 5: Compile Mode (Active 7-Node, 4-Batch Parallel Execution Graph)
     // -------------------------------------------------------------------------
@@ -1799,9 +1801,47 @@ try {
     assert.ok(centerOffsets.every(({ offset }) => Math.abs(offset) < 0.75),
       `cards and composer share a centerline: ${JSON.stringify(centerOffsets)}`);
     assert.equal(await page.getByText('Non-contiguous transcript append').count(), 0);
-    assert.deepEqual(errors, []);
     await page.screenshot({ path: `assets/readme-graph${zh ? '-zh' : ''}.png`, animations: 'disabled' });
-    console.log(`Captured ${lang}: home, minimal, plugins, composer, terminal, direct, ambient hook, graph`);
+
+    // -------------------------------------------------------------------------
+    // Shot 6: Ambient Hook dialog (enable toolbar button via Settings first)
+    // -------------------------------------------------------------------------
+    await page.locator('[data-run-id="demo-direct"]').click();
+    await page.locator('.tool-call-card').first().waitFor();
+    await page.locator('.sidebar-bottom-btn').click();
+    await page.locator('.settings-modal').waitFor();
+    await page.getByRole('button', { name: zh ? '外观' : 'Appearance', exact: true }).click();
+    const composerControls = page.locator('[aria-labelledby="ui-settings-title"] .settings-group-surface');
+    await composerControls.getByRole('button', { name: 'Ambient Hook' }).click();
+    await page.locator('.settings-modal-footer button[type="submit"], .settings-modal-footer button.primary').first().click();
+    await page.locator('.settings-modal').waitFor({ state: 'hidden' });
+    // Leave clear space behind the dialog so the crop does not cut through the transcript.
+    await page.setViewportSize({ ...workbenchSize, height: 1080 });
+    await collapseCards.click();
+    await rows.first().waitFor();
+    await page.locator('.pane-bottom-chat .ambient-hook-trigger').click();
+    const hook = page.locator('.ambient-hook-dialog');
+    const description = hook.getByRole('textbox');
+    await description.fill(zh
+      ? '上游更新 OpenAPI 规范时，先用 oasdiff 在本地比对。兼容的改动只记日志，不调用模型。\n有破坏性变更就新开 Compile，并行检查前端和 SDK，修复受影响的调用，最后用新版规范跑契约测试。'
+      : 'When the upstream OpenAPI spec changes, compare versions locally with oasdiff. Log compatible changes without calling a model.\nFor breaking changes, start a new Compile. Check the frontend and SDK in parallel, update affected calls and run contract tests against the new spec.');
+    await description.blur();
+    assert.equal(await hook.getByRole('combobox').innerText(), zh ? '按描述决定' : 'Follow description');
+    assert.ok(await description.evaluate(el => el.scrollHeight <= el.clientHeight), 'show the entire OpenAPI example');
+    await page.mouse.move(10, 10);
+    assert.ok(await hook.locator('button[type="submit"]').isEnabled());
+    const { x, y, width, height } = await hook.boundingBox();
+    const padding = 30;
+    const collapsedFooter = await collapseCards.boundingBox();
+    assert.ok(collapsedFooter.y + collapsedFooter.height < y - padding, 'keep transcript text out of the dialog crop');
+    await page.screenshot({
+      path: `assets/readme-ambient-hook${zh ? '-zh' : ''}.png`, animations: 'disabled',
+      clip: { x: x - padding, y: y - padding, width: width + 2 * padding, height: height + 2 * padding },
+    });
+    await page.keyboard.press('Escape');
+    await hook.waitFor({ state: 'hidden' });
+    assert.deepEqual(errors, []);
+    console.log(`Captured ${lang}: home, minimal, plugins, composer, appearance, terminal, direct, graph, ambient hook`);
     await context.close();
   }
 } finally {
