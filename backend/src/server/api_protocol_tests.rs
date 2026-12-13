@@ -452,7 +452,8 @@ fn ambient_hook_artifacts_list_only_the_writers_registered_files() {
         list(project.path()),
         json!([{"directory":dir, "files":[manifest, helper, listener], "truncated":false,
             "checkCommand":draft["checkCommand"],
-            "id":id, "status":"pending", "name":null, "error":null, "activity":[]}])
+            "id":id, "status":"pending", "name":null, "error":null, "activity":[],
+            "listenerRuntime":[]}])
     );
     assert_eq!(list(other.path()), json!([]));
     crate::path_safety::remove_directory_link(&link);
