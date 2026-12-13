@@ -1169,6 +1169,8 @@ try {
     };
 
     const slashCommands = [
+      { name: 'fast', description: 'Toggle Fast for this session [on|off|status]', source: 'extension' },
+      { name: 'ultra', description: 'Toggle Ultra Fast for this session [on|off|status]', source: 'extension' },
       { name: 'timeout', description: zh ? '设置 Bash 工具默认超时（默认 180s）' : 'Set default bash tool timeout (default 180s)', source: 'pi-simple-timeout' },
       { name: 'pi-trim', description: zh ? '查看或切换系统提示词精简模式（default / aggressive）' : 'Switch system-prompt trim mode (default / aggressive)', source: 'pi-trim' },
       { name: 'mcp', description: zh ? '查看、登录或重连 MCP 服务器' : 'Inspect, log in, or reconnect MCP servers', source: 'builtin:mcp' },
@@ -1554,7 +1556,7 @@ try {
 
     const page = await context.newPage();
     const captureComposer = async name => {
-      await page.locator('[data-testid="composer-fast-toggle"][aria-pressed="true"] svg').waitFor();
+      await page.locator('[data-testid="composer-fast-toggle"][aria-pressed="true"] svg').waitFor({ timeout: 5000 });
       await page.screenshot({ path: `assets/readme-${name}${zh ? '-zh' : ''}.png`, animations: 'disabled' });
     };
     page.setDefaultTimeout(90_000);

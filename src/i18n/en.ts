@@ -217,7 +217,7 @@ export const en: Record<string, string> = {
   "以下默认设置适用于 Direct 和 Compile 的新会话。": "These defaults apply to new Direct and Compile sessions.",
   "为 Bash 命令设置默认超时（180 秒），避免任务卡死。": "Sets a 180s default timeout for Bash commands to prevent hangs.",
   "搜索网页并抓取链接内容。": "Search the web and fetch linked pages.",
-  "用 /fast 或 /ultra 加速响应，仅适用于支持相应档位的 OpenAI 模型。": "Use /fast or /ultra for faster responses. Only supported OpenAI models qualify.",
+  "用 /fast 或 /ultra 加速响应，仅适用于支持相应档位的 OpenAI 模型。": "Use /fast or /ultra for faster responses on supported OpenAI models only.",
   "开启 Fast": "Turn on Fast",
   "关闭 Fast": "Turn off Fast",
   "关闭 Ultra Fast": "Turn off Ultra Fast",
