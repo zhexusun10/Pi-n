@@ -529,39 +529,24 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
     assert!(!release.is_file());
     assert!(!release_related.is_file());
     assert_eq!(before_release.nodes["slow"].status, "running");
-    // The queued <FEEDBACK> verdict stops the affected running worker instead
-    // of waiting for its gate; the unrelated sibling keeps running.
+    // Stop the affected worker immediately, but keep the verdict queued
+    // until the unrelated private writer finishes and delivery can proceed.
     let observed = wait_for_state(
         &service,
-        "verdict applied after the in-scope worker was stopped",
-        |state| {
-            state
-                .feedback_counts
-                .get("review->owner")
-                .copied()
-                .unwrap_or(0)
-                >= 1
-        },
+        "in-scope worker stopped while the unrelated sibling is running",
+        |state| state.nodes["related"].status == "failed",
     );
     assert!(
         !release_related.is_file(),
         "the stopped worker must not need its gate released"
     );
-    assert!(
-        !release.is_file(),
-        "feedback must not require releasing the unrelated sibling"
-    );
+    assert!(!release.is_file());
     assert_eq!(observed.nodes["slow"].status, "running");
-    assert_eq!(observed.feedback_counts.get("review->owner"), Some(&1));
-    let stopped_related = observed
-        .executions
+    assert!(observed
+        .pending_feedback
         .iter()
-        .find(|e| e.node == "related")
-        .expect("the affected worker was stopped before the verdict applied");
-    assert_eq!(
-        stopped_related.status, "failed",
-        "the in-scope worker is stopped, not drained"
-    );
+        .any(|item| item.from == "review" && item.to == "owner" && !item.accepted));
+    assert_eq!(observed.feedback_counts.get("review->owner"), None);
     assert!(
         !observed.executions.iter().any(|e| e.node == "consumer"),
         "feedback must not expose stale consumers"
@@ -576,7 +561,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
     fs::write(&release, "release").unwrap();
     // The stopped sibling recomputes after delivery and repair; release its
     // gate only after its new attempt starts.
-    wait_for_state(
+    let repaired = wait_for_state(
         &service,
         "related re-dispatched after the repair",
         |state| {
@@ -589,8 +574,9 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[
                 && state.nodes["related"].status == "running"
         },
     );
+    assert_eq!(repaired.nodes["slow"].status, "completed");
+    assert_eq!(repaired.feedback_counts.get("review->owner"), Some(&1));
     fs::write(&release_related, "release").unwrap();
-    fs::write(&release, "release").unwrap();
     wait_for_state(
         &service,
         "driver settlement after releasing the unrelated sibling",
