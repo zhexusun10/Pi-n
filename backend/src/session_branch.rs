@@ -151,6 +151,7 @@ pub(crate) fn session_cwd(cwd: &Path) -> Result<PathBuf, String> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn validate_session(directory: &Path, id: &str, cwd: &Path) -> Result<(), String> {
     open_session(directory, id, cwd).map(|_| ())
 }
@@ -187,23 +188,30 @@ fn rewrite_session_header(
 /// with the child's actual `process.cwd()`. Rewrite only the first JSON line
 /// when the workspace resolves to a different case/Unicode spelling.
 pub(crate) fn rebind_session_cwd(directory: &Path, id: &str, cwd: &Path) -> Result<(), String> {
-    rebind_session_cwd_after(directory, id, cwd, || Ok(()))
+    let (path, input, header) = session_file(directory, id)?;
+    let actual = session_cwd(cwd)?;
+    if header["cwd"].as_str() == Some(actual.to_string_lossy().as_ref()) {
+        return Ok(());
+    }
+    rewrite_session_header(&path, input, header, &actual)
 }
 
-pub(crate) fn rebind_session_cwd_after(
+/// Node follow-ups must keep the original workspace. Use the header already
+/// checked by open_session on the common, unchanged-cwd path. If a writer
+/// has to drain, validate the new bytes again before rewriting anything.
+pub(crate) fn validate_and_rebind_session_cwd(
     directory: &Path,
     id: &str,
     cwd: &Path,
     before_rewrite: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let (_, _, header) = session_file(directory, id)?;
+    let (_, _, header) = open_session(directory, id, cwd)?;
     let actual = session_cwd(cwd)?;
-    let current = header.get("cwd").and_then(Value::as_str);
-    if current.is_some_and(|current| current == actual.to_string_lossy().as_ref()) {
+    if header["cwd"].as_str() == Some(actual.to_string_lossy().as_ref()) {
         return Ok(());
     }
     before_rewrite()?;
-    let (path, input, header) = session_file(directory, id)?;
+    let (path, input, header) = open_session(directory, id, cwd)?;
     rewrite_session_header(&path, input, header, &actual)
 }
 
@@ -919,6 +927,28 @@ mod tests {
             assert_eq!(fs::read_to_string(&file).unwrap(), original);
             assert!(!target.exists());
         }
+    }
+
+    #[test]
+    fn resume_revalidates_workspace_after_draining_a_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let file = temp.path().join(format!("test_{id}.jsonl"));
+        let cwd = session_cwd(temp.path()).unwrap();
+        let mut header = serde_json::json!({"type":"session","id":id,"cwd":cwd,
+            "version":3,"piNFormat":1,"piNRunId":id});
+        fs::write(&file, format!("{header}\n")).unwrap();
+        validate_and_rebind_session_cwd(temp.path(), &id, &cwd, || panic!("unneeded drain")).unwrap();
+        header["cwd"] = serde_json::json!(cwd.join("."));
+        fs::write(&file, format!("{header}\n")).unwrap();
+        header["cwd"] = serde_json::json!(cwd.join("foreign"));
+        let replacement = format!("{header}\n");
+        let result = validate_and_rebind_session_cwd(temp.path(), &id, &cwd, || {
+            fs::write(&file, &replacement).unwrap();
+            Ok(())
+        });
+        assert!(result.unwrap_err().contains("another workspace"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), replacement);
     }
 
     #[test]

@@ -13,8 +13,8 @@ import { performance } from 'node:perf_hooks';
 import { root } from './pi-baseline.mjs';
 
 const delay = ms => new Promise(completed => setTimeout(completed, ms));
-function host(role, cwd, env) {
-  const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--pi-n-prewarm', role], {
+function host(role, cwd, env, nodeArgs = []) {
+  const child = spawn(process.execPath, [...nodeArgs, join(root, 'engine/entrypoint.mjs'), '--pi-n-prewarm', role], {
     cwd, env, stdio: ['pipe', 'pipe', 'pipe'],
   });
   const events = [];
@@ -94,6 +94,42 @@ test('runtime cache priming creates no session and a new private temp can consum
   } finally {
     await value?.stop();
     for (const [path, mode] of entries.reverse()) await chmod(path, mode);
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+  }
+});
+
+test('Direct prepares transport code before binding without requiring a model or running extensions', { timeout: 45000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pi-n-direct-imports-'));
+  const neutral = join(directory, 'neutral');
+  const agent = join(directory, 'agent');
+  const imports = join(directory, 'imports.txt');
+  const observe = `data:text/javascript,${encodeURIComponent(`
+    import { registerHooks } from 'node:module';
+    import { appendFileSync } from 'node:fs';
+    registerHooks({ load(url, context, next) {
+      if (url.endsWith('/ai/src/api/openai-responses.ts')) {
+        appendFileSync(${JSON.stringify(imports)}, 'responses\\n');
+        throw new Error('Optional transport unavailable');
+      }
+      const result = next(url, context);
+      if (url.endsWith('/ai/src/api/openai-completions.ts')) appendFileSync(${JSON.stringify(imports)}, 'completions\\n');
+      return result;
+    }});
+  `)}`;
+  let value;
+  try {
+    await mkdir(neutral);
+    await mkdir(join(agent, 'extensions'), { recursive: true });
+    await writeFile(join(agent, 'extensions/probe.ts'), `export default () => process.exit(42);`);
+    value = host('direct', neutral, { ...process.env, HOME: directory, USERPROFILE: directory,
+      PI_CODING_AGENT_DIR: agent, PI_N_ISOLATED_PI_MODELS: '1', PI_OFFLINE: '1' }, ['--import', observe]);
+    const prepared = await value.request({ type: 'pi_n_prepare', role: 'direct' });
+    assert.equal(prepared.success, true, value.diagnostics);
+    assert.deepEqual((await readFile(imports, 'utf8')).trim().split('\n').sort(), ['completions', 'responses']);
+    assert.deepEqual(await readdir(neutral), []);
+    assert.ok(!(await readdir(agent)).includes('sessions'));
+  } finally {
+    await value?.stop();
     await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
   }
 });

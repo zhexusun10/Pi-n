@@ -47,14 +47,15 @@ function extensionLoaderModules() {
   ]);
 }
 
-// Direct spares can pay the SDK's module-loading cost before the first prompt.
+// Source spares and the read-only Graph cache can pay the SDK import cost early.
 // Only import code: no client, model selection, credentials or extension factories.
 // A broken optional transport must not prevent a different provider from binding.
-export async function prepareDirectImports() {
+export async function prepareHostImports() {
   await Promise.allSettled([
     extensionLoaderModules(),
     import('../pi/packages/ai/src/api/openai-completions.ts'),
     import('../pi/packages/ai/src/api/openai-responses.ts'),
+    import('../pi/packages/ai/src/api/openai-codex-responses.ts'),
   ]);
 }
 

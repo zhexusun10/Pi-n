@@ -1,8 +1,8 @@
 // Install Pi^n's process-local policy before upstream constructs a session.
 import { configureExecutionRetries } from './retry-policy.ts';
-import { parsePiArgs, runPiCli, preparePiCli, exportPiSessionBranch } from './pi-compat.ts';
+import { parsePiArgs, runPiCli, preparePiCli, prepareHostImports, exportPiSessionBranch } from './pi-compat.ts';
 import { flushRuntimeCompileCache } from '../scripts/pi-baseline.mjs';
-import { executionResources } from './global-extensions.ts';
+import { executionResources, type PreparedExtensions } from './global-extensions.ts';
 import { applyLaunchBinding, managedLaunch, managedBashOptions } from './launch-binding.mjs';
 import { resolveAgentDir } from './agent-dir.mjs';
 import { execFileSync, spawn } from 'node:child_process';
@@ -19,7 +19,7 @@ if (args[0] === '--pi-n-export-session') {
 // Host-only cache priming after the shared runtime has been verified. Import
 // ordinary CLI code without resources, factories, sessions or model requests.
 if (args.length === 1 && args[0] === '--pi-n-prepare-runtime-cache') {
-  await preparePiCli();
+  await Promise.all([preparePiCli(), prepareHostImports()]);
   flushRuntimeCompileCache();
   process.exit(0);
 }
@@ -28,12 +28,14 @@ if (args[0] === '--pi-n-home') {
   await runHomeSession(args.slice(1));
   process.exit(0);
 }
+let preparedExtensions: PreparedExtensions;
 if (args[0] === '--pi-n-prewarm') {
   if (args.length !== 2) throw new Error('Invalid prepared-host arguments');
   const { bindPreparedHost } = await import('./prepared-host.ts');
   const binding = await bindPreparedHost(args[1]);
   if (binding === null) process.exit(0);
-  args = binding;
+  args = binding.args;
+  preparedExtensions = binding.extensions;
 }
 if (args[0] === '--pi-n-run-result') {
   applyLaunchBinding();
@@ -59,5 +61,6 @@ const parsed = parsePiArgs(args);
 const standalone = parsed.version || parsed.help ||
   ['install', 'remove', 'update', 'list', 'config', 'mcp', 'auth'].includes(args[0]);
 if (!standalone) applyLaunchBinding();
-const resources = standalone ? { args } : await executionResources(args, resolveAgentDir(), process.env.PI_N_MODE || 'node');
+const resources = standalone ? { args } : await executionResources(args, resolveAgentDir(), process.env.PI_N_MODE || 'node', preparedExtensions);
+preparedExtensions = undefined;
 await runPiCli(resources.args, { extensionFactories: 'extensionFactories' in resources ? resources.extensionFactories : [] });

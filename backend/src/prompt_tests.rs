@@ -3,6 +3,7 @@ use super::*;
 #[path = "prompt_tests/activity.rs"]
 mod activity;
 
+#[cfg(feature = "fixture")]
 #[path = "prompt_tests/concurrency.rs"]
 mod concurrency;
 
@@ -12,6 +13,7 @@ mod controls;
 #[path = "prompt_tests/metrics.rs"]
 mod metrics;
 
+#[cfg(feature = "fixture")]
 #[path = "prompt_tests/planner_lifecycle.rs"]
 mod planner_lifecycle;
 

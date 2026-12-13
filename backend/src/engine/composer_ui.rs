@@ -146,6 +146,7 @@ impl CommandUi {
         }
     }
 
+    #[cfg(not(feature = "fixture"))]
     pub(crate) fn abandon(&mut self, sender: &mpsc::Sender<String>) {
         self.cancel_dialogs(sender);
         self.events.clear();

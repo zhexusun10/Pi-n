@@ -1,8 +1,9 @@
 // One-use process preparation. Do not construct a Pi session or run extension
 // factories until Rust supplies the actual Run's binding.
 import { isAbsolute } from 'node:path';
-import { applyDisabledProviders } from './agent-dir.mjs';
-import { prepareDirectImports, preparePiCli } from './pi-compat.ts';
+import { applyDisabledProviders, resolveAgentDir } from './agent-dir.mjs';
+import { prepareHostExtensions } from './global-extensions.ts';
+import { prepareHostImports, preparePiCli } from './pi-compat.ts';
 import { samePath } from './path-identity.mjs';
 import { flushRuntimeCompileCache } from '../scripts/pi-baseline.mjs';
 
@@ -141,12 +142,18 @@ export function clearRunBinding() {
   ]) delete process.env[key];
 }
 
-export async function bindPreparedHost(role: string): Promise<string[] | null> {
+export async function bindPreparedHost(role: string) {
   const direct = role === 'direct';
   if (!direct && !roles.has(role)) throw new Error('Unsupported prepared role');
   const cwd = process.cwd();
   clearRunBinding();
-  await Promise.all([preparePiCli(), direct ? prepareDirectImports() : undefined]);
+  const [extensions] = await Promise.all([
+    // A private runtime may consume the read-only code seed, but must not
+    // populate Jiti caches in its task-local temp directory before binding.
+    process.env.PI_N_RUNTIME_CACHE_DIR ? undefined : prepareHostExtensions(resolveAgentDir(), role),
+    preparePiCli(),
+    prepareHostImports(),
+  ]);
   flushRuntimeCompileCache();
   const first = await controlLine();
   if (first === null) return null;
@@ -159,6 +166,7 @@ export async function bindPreparedHost(role: string): Promise<string[] | null> {
   const line = await controlLine();
   if (line === null) return null;
   const binding = JSON.parse(line);
+  let args: string[];
   try {
     if (direct) {
       // The dedicated Direct spare has never loaded a project. Accept exactly
@@ -168,13 +176,13 @@ export async function bindPreparedHost(role: string): Promise<string[] | null> {
           || typeof binding.cwd !== 'string' || !isAbsolute(binding.cwd)) {
         throw new Error('Direct requires a source project and Serial identity');
       }
-      applySourceBinding(binding, 'node', root);
+      args = applySourceBinding(binding, 'node', root);
     } else {
-      applySourceBinding(binding, role, cwd);
+      args = applySourceBinding(binding, role, cwd);
     }
   } catch (error) { await respond(binding, false, String(error)); throw error; }
   await respond(binding, true);
   // One binding only. No control reader remains; execution-cli now builds the
   // exact ordinary Pi session and Rust must verify get_state before prompting.
-  return binding.args;
+  return { args, extensions };
 }

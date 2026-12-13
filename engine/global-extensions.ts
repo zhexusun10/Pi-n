@@ -257,7 +257,39 @@ export async function setExtensionEnabled(
   return extensionCatalog(directory);
 }
 
-export async function executionResources(args: string[], directory: string, role = process.env.PI_N_MODE) {
+// Only the two pinned adapters have a separate import and factory boundary.
+// Consume the prepared module once: /reload must get fresh module-local state.
+async function prepareBundled(name: string, load: typeof loadBundledWebSearch): Promise<InlineExtension> {
+  let first: Awaited<ReturnType<typeof load>> | undefined = await load();
+  return { name, factory: async pi => {
+    const factory = first;
+    first = undefined;
+    await (factory ?? await load())(pi);
+  } };
+}
+
+export async function prepareHostExtensions(directory: string, role: string) {
+  // Preferences here are only hints. Malformed settings or failed imports are
+  // handled on the ordinary binding path, not cached as permanent failures.
+  let state: Record<string, boolean>;
+  try { state = overrides(directory); } catch { return undefined; }
+  const enabled = (id: string) => getOverride(state, id) ?? bundledDefault(id);
+  // Planner owns Bash even before tool registration. A node acquires it
+  // through its workspace policy; Serial leaves Bash to the timeout adapter.
+  const bridge = createBashTimeoutBridge(role === 'planner');
+  const [search, timeout] = await Promise.all([
+    enabled(webSearchId) ? prepareBundled(webSearchExtension.name, loadBundledWebSearch).catch(() => undefined) : undefined,
+    enabled(simpleTimeoutId) ? prepareBundled(simpleTimeoutName, () => loadBundledSimpleTimeout(bridge)).catch(() => undefined) : undefined,
+  ]);
+  return { role, search, timeout, bridge };
+}
+
+export type PreparedExtensions = Awaited<ReturnType<typeof prepareHostExtensions>>;
+
+export async function executionResources(args: string[], directory: string, role = process.env.PI_N_MODE,
+  prepared?: PreparedExtensions) {
+  const boundRole = role === 'node' && process.env.PI_N_AGENT_KIND === 'serial' ? 'direct' : role;
+  if (prepared?.role !== boundRole) prepared = undefined;
   const state = overrides(directory);
   const discoverExtensions = !args.includes('--no-extensions') && !args.includes('-ne');
   const discoverSkills = !args.includes('--no-skills') && !args.includes('-ns');
@@ -265,7 +297,9 @@ export async function executionResources(args: string[], directory: string, role
   const simpleTimeoutEnabled = simpleTimeoutAllowed && discoverExtensions && (getOverride(state, simpleTimeoutId) ?? bundledDefault(simpleTimeoutId));
   // A home Planner installs the workspace bash tool only at Run admission.
   // Keep its timeout settings on the bridge even before that host exists.
-  const bashTimeoutBridge = simpleTimeoutEnabled ? createBashTimeoutBridge(role === 'planner') : undefined;
+  const bashTimeoutBridge = simpleTimeoutEnabled
+    ? prepared?.bridge ?? createBashTimeoutBridge(role === 'planner')
+    : undefined;
   const extensionFactories: InlineExtension[] = [{
     name: workspacePolicyName,
     factory: bashTimeoutBridge ? createWorkspacePolicy(bashTimeoutBridge) : workspacePolicy,
@@ -371,7 +405,7 @@ export async function executionResources(args: string[], directory: string, role
     // Web search is enabled by default for Planner/Node and only augments roles
     // that already receive user extensions.
     if (discoverExtensions && (getOverride(state, webSearchId) ?? bundledDefault(webSearchId))) {
-      extensionFactories.push(webSearchExtension);
+      extensionFactories.push(prepared?.search ?? webSearchExtension);
     }
     if (discoverExtensions && (getOverride(state, fastId) ?? bundledDefault(fastId))) {
       extensions.push(bundledFast);
@@ -389,7 +423,7 @@ export async function executionResources(args: string[], directory: string, role
     }
   }
   if (simpleTimeoutEnabled && bashTimeoutBridge) {
-    extensionFactories.push({
+    extensionFactories.push(prepared?.timeout ?? {
       name: simpleTimeoutName,
       factory: async pi => { await (await loadBundledSimpleTimeout(bashTimeoutBridge))(pi); },
     });

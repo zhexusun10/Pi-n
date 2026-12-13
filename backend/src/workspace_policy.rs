@@ -4,7 +4,7 @@ use super::*;
 const SHARED_SOURCE_BATCH_LIMIT: usize = 3;
 
 impl Config {
-    pub(super) fn strict_isolation_enabled(&self) -> bool {
+    pub(crate) fn strict_isolation_enabled(&self) -> bool {
         self.isolate_parallel_nodes && self.strict_workspace_isolation
     }
 

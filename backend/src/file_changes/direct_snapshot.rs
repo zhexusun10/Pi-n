@@ -273,6 +273,10 @@ pub(super) fn start(run: &str, exec: &Execution, repository: &str, data_root: Op
     let deadline = Instant::now() + CAPTURE_TIMEOUT;
     let Some(Some(start)) = bash_verify::within_deadline(CAPTURE_TIMEOUT, move || {
         let root = root.canonicalize().ok()?;
+        // list_paths uses the physical checkout only, never the shadow index.
+        if !file_diff::may_discover_git(&root) {
+            return None;
+        }
         let excluded = data_root
             .and_then(|path| path.canonicalize().ok())
             .and_then(|path| path.strip_prefix(&root).ok().map(Path::to_path_buf));

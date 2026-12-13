@@ -18,6 +18,9 @@ test('NodeAgent refills during execution and model changes retain the unbound re
   let backend;
   let diagnostics = '';
   let executionSummary;
+  let nextModelReceivedAt;
+  let plannerReceivedAt;
+  let nodeReceivedAt;
   let releaseTurn;
   const turnRelease = new Promise(completed => { releaseTurn = completed; });
   let enteredTurn;
@@ -31,6 +34,11 @@ test('NodeAgent refills during execution and model changes retain the unbound re
       for await (const chunk of request) body += chunk;
       const value = JSON.parse(body);
       requests.push(value.model);
+      if (value.model === 'node-next') {
+        if (plannerReceivedAt) nodeReceivedAt ??= Date.now();
+        else nextModelReceivedAt ??= Date.now();
+      }
+      if (value.model === 'planner') plannerReceivedAt ??= Date.now();
       if (value.homeProbe) homeRequests.push(value);
       if (value.model === 'node') {
         enteredTurn();
@@ -148,30 +156,41 @@ test('NodeAgent refills during execution and model changes retain the unbound re
     assert.equal(readyCount(), 2, 'model changes must retain the unbound replacement; no model is loaded yet');
     assert.deepEqual(requests, ['node'], 'configuration warming must also remain idle');
     releaseTurn();
-    const waitSerial = async runId => {
+    const waitSerial = async (runId, submittedAt) => {
       await until(async () => {
         const snapshot = await api('snapshot', { runId });
         executionSummary = `executions: ${snapshot.executions.map(value => `${value.node}:${value.status}${value.error ? ` error=${value.error}` : ''}`).join(', ') || '(none)'}`;
         const execution = snapshot.executions.find(value => value.node === 'task' && value.status === 'completed');
         if (!execution) return false;
         const output = await api('get_execution_output', { runId, executionId: execution.id, full: true });
-        const started = output.content.split(/\r?\n/).filter(line => line.startsWith('{')).map(JSON.parse)
-          .find(event => event.type === 'pi_n_process_started');
+        const events = output.content.split(/\r?\n/).filter(line => line.startsWith('{')).map(JSON.parse);
+        const started = events.find(event => event.type === 'pi_n_process_started');
         assert.equal(started.prewarmed, true, 'Serial first turn must claim its independent prepared process');
         assert.equal(started.prewarmStage, 'process');
         assert.equal(started.sessionId, execution.sessionId);
         assert.equal(typeof started.taskBindingMs, 'number');
+        // Only the second request gets an immediate reply. Use the backend's
+        // receipt timestamp, not the next snapshot poll, and avoid CI timing gates.
+        if (submittedAt !== undefined) {
+          const first = events.find(event => event.assistantMessageEvent?.type === 'text_delta' && event.assistantMessageEvent.delta?.trim());
+          assert.equal(typeof first?.piNReceivedAt, 'number');
+          assert.equal(typeof nextModelReceivedAt, 'number');
+          t.diagnostic(`Direct POST → loopback: ${nextModelReceivedAt - submittedAt}ms (bind: ${started.taskBindingMs}ms); POST → backend first text: ${first.piNReceivedAt - submittedAt}ms`);
+        }
         return true;
       }, 'Serial turn did not complete');
     };
     await waitSerial(state.runId);
+    const submittedAt = Date.now();
     const nextState = await api('plan_goal', { goal: 'Return Completed without tools', config: nextConfig, mode: 'serial' });
-    await waitSerial(nextState.runId);
+    await waitSerial(nextState.runId, submittedAt);
     assert.ok(requests.includes('node-next'), 'the retained host must use the newly bound model, not the older model');
     // Windows has no Graph sandbox prerequisite. The direct source-role
     // contract tests Planner on every host without depending on bubblewrap.
     if (process.platform === 'win32') {
-      const graphState = await api('plan_goal', { goal: 'Create one node A without approving execution', config: nextConfig, mode: 'graph' });
+      const planningAt = Date.now();
+      const graphState = await api('plan_goal', { goal: 'Create one node A without approving execution',
+        config: { ...nextConfig, isolateParallelNodes: false }, mode: 'graph' });
       const log = await readFile(join(data, 'planning', graphState.planningId, 'planner.jsonl'), 'utf8');
       const started = log.split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line))
         .find(event => event.type === 'pi_n_process_started');
@@ -179,6 +198,24 @@ test('NodeAgent refills during execution and model changes retain the unbound re
       assert.equal(started.prewarmStage, 'process');
       assert.equal(graphState.graph.nodes[0].id, 'A');
       assert.equal(graphState.approved, false);
+      assert.equal(typeof plannerReceivedAt, 'number');
+      await until(() => diagnostics.includes('Graph node prewarm ready in '), 'No Graph node spare during planning');
+      assert.equal(nodeReceivedAt, undefined, 'preparation cannot run an unapproved node');
+      const approvedAt = Date.now();
+      await api('control', { action: 'approve', runId: graphState.runId });
+      await until(async () => {
+        const { executions } = await api('snapshot', { runId: graphState.runId });
+        const execution = executions.find(item => item.node === 'A' && item.status === 'completed');
+        if (!execution) return false;
+        const output = await api('get_execution_output', { runId: graphState.runId, executionId: execution.id, full: true });
+        const node = output.content.split(/\r?\n/).filter(line => line.startsWith('{')).map(JSON.parse)
+          .find(event => event.type === 'pi_n_process_started');
+        assert.equal(node.prewarmStage, 'process');
+        assert.equal(node.sessionId, execution.sessionId);
+        assert.equal(typeof nodeReceivedAt, 'number');
+        t.diagnostic(`Compile POST → Planner: ${plannerReceivedAt - planningAt}ms (bind: ${started.taskBindingMs}ms); approval → node: ${nodeReceivedAt - approvedAt}ms (bind: ${node.taskBindingMs}ms)`);
+        return true;
+      }, 'Prepared Graph node did not finish');
     }
     await t.test('home commands survive plan_goal_stream admission instead of claiming an unbound prewarm', async () => {
       // This extension has no persistent state. A new worker, replayed command

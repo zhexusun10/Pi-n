@@ -10,6 +10,7 @@ mod private_delivery;
 #[path = "workspace_policy_tests/private_pipeline.rs"]
 mod private_pipeline;
 
+#[cfg(feature = "fixture")]
 #[path = "workspace_policy_tests/private_recovery.rs"]
 mod private_recovery;
 

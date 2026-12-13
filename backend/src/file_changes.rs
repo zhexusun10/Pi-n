@@ -2535,11 +2535,27 @@ pub(crate) struct ExecutionBaseline {
 
 impl ExecutionBaseline {
     pub(crate) fn capture(self, run: &str, execution: &Execution, repository: &str, root: Option<&Path>) {
-        record_execution_start(run, execution, repository);
-        if self.direct {
+        if !self.direct {
+            record_execution_start(run, execution, repository);
+            return;
+        }
+        if !execution.before.is_empty() || !should_track_operation_snapshots(&execution.worktree, repository) {
+            return;
+        }
+        // The HEAD/dirty-path probe and the in-memory content snapshot are
+        // independent reads. Both must finish before the worker can mutate files.
+        std::thread::scope(|scope| {
+            let baseline = || record_execution_start(run, execution, repository);
+            if std::thread::Builder::new()
+                .name("direct-baseline".into())
+                .spawn_scoped(scope, baseline)
+                .is_err()
+            {
+                baseline();
+            }
             // start rechecks exclusivity: another Run may have joined since Started.
             record_direct_snapshot_start(run, execution, repository, root);
-        }
+        });
     }
 }
 

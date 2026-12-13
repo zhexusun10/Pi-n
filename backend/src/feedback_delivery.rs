@@ -73,15 +73,11 @@ pub(in crate::runtime) fn record_feedback_input(root: &Path, job: &Job) -> Resul
         // execute() performs the same cwd normalization. Do it before pinning
         // bytes so a spelling-only header rewrite cannot move our boundary.
         let directory = root.join("sessions").join(origin);
-        crate::session_branch::validate_session(
+        crate::session_branch::validate_and_rebind_session_cwd(
             &directory,
             &job.execution.session_id,
             Path::new(&job.execution.worktree),
-        )?;
-        crate::session_branch::rebind_session_cwd(
-            &directory,
-            &job.execution.session_id,
-            Path::new(&job.execution.worktree),
+            || Ok(()), // Already drained before pinning the receipt.
         )?;
     }
     let cursor = session

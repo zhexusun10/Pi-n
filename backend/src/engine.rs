@@ -129,6 +129,15 @@ pub fn begin_planning_prewarm() -> u64 {
     PLANNING_PREWARM_SELECTION.begin()
 }
 
+/// Overlap a possible first source node's imports with the Planner's model
+/// request. Dispatch still decides the workspace; private jobs cannot claim it.
+#[cfg(not(feature = "fixture"))]
+pub(crate) fn warm_source_graph_node(config: &Config) {
+    if !config.strict_isolation_enabled() && config.environment.is_none() {
+        process_prewarm::request_project(config, PiRole::NodeAgent, false);
+    }
+}
+
 /// Direct is independent of the selected project. Only the Planner and Graph
 /// runtime need project selection; source Graph spares are prepared on demand.
 #[cfg(not(feature = "fixture"))]
@@ -2531,13 +2540,7 @@ pub fn execute(
         let _gate = access.lock().map_err(|error| error.to_string())?;
         process_control::check_current_owner_stop()?;
         process_control::check_session_writer_stop(&execution.session_id)?;
-        crate::session_branch::validate_session(
-            &session_dir,
-            &execution.session_id,
-            Path::new(&execution.worktree),
-        )
-        .map_err(|error| format!("Cannot resume node session: {error}"))?;
-        crate::session_branch::rebind_session_cwd_after(
+        crate::session_branch::validate_and_rebind_session_cwd(
             &session_dir,
             &execution.session_id,
             Path::new(&execution.worktree),

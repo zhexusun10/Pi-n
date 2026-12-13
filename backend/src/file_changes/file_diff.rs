@@ -259,6 +259,17 @@ enum WorkingTreeGit {
     None,
 }
 
+// Both probes clear GIT_DIR and GIT_WORK_TREE. Without a .git directory,
+// gitfile or bare repository marker anywhere above the physical cwd, Git
+// cannot discover a checkout. Leave ambiguous paths and permissions to Git.
+// Callers must check explicit private/shadow metadata separately.
+pub(super) fn may_discover_git(canonical: &Path) -> bool {
+    canonical.ancestors().any(|dir| {
+        dir.join(".git").try_exists().unwrap_or(true)
+            || dir.join("HEAD").try_exists().unwrap_or(true)
+    })
+}
+
 fn detect_working_tree_git(path: &Path) -> WorkingTreeGit {
     if !path.exists() {
         return WorkingTreeGit::None;
@@ -272,6 +283,9 @@ fn detect_working_tree_git(path: &Path) -> WorkingTreeGit {
         .is_some()
     {
         return WorkingTreeGit::Shadow;
+    }
+    if path.canonicalize().is_ok_and(|root| !may_discover_git(&root)) {
+        return WorkingTreeGit::None;
     }
     if crate::workspace::git(path, &["rev-parse", "--is-inside-work-tree"])
         .is_ok_and(|out| out.trim() == "true")
@@ -421,18 +435,45 @@ fn head_base(mode: WorkingTreeGit, repo_or_worktree: &Path) -> Option<String> {
     }
 }
 
+// One process for the normal checkout case. Porcelain v1 uses checkout-relative
+// paths, so split at the last newline and keep literal whitespace in the prefix.
+fn checkout_head_and_prefix(root: &Path) -> Option<(String, String)> {
+    let bytes = crate::workspace::git_bytes(
+        root,
+        &["rev-parse", "--show-prefix", "--verify", "--quiet", "HEAD"],
+        None,
+        None,
+    )
+    .ok()?;
+    let (prefix, head) = std::str::from_utf8(&bytes)
+        .ok()?
+        .strip_suffix('\n')?
+        .rsplit_once('\n')?;
+    if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some((head.to_owned(), prefix.to_owned()))
+}
+
 pub(super) fn working_tree_baseline(root: &Path) -> Option<super::DirectBaseline> {
     let mode = detect_working_tree_git(root);
-    let head = head_base(mode, root)?;
+    let (head, prefix) = match mode {
+        WorkingTreeGit::Direct => match checkout_head_and_prefix(root) {
+            Some((head, prefix)) => (head, Some(prefix)),
+            None => {
+                // Unborn HEAD still has an empty-tree baseline. A failed prefix
+                // probe must never make dirty paths appear clean.
+                let head = head_base(mode, root)?;
+                let prefix = crate::workspace::git_bytes(root, &["rev-parse", "--show-prefix"], None, None)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes.strip_suffix(b"\n")?.to_vec()).ok());
+                (head, prefix)
+            }
+        },
+        _ => (head_base(mode, root)?, Some(String::new())),
+    };
     let dirty = (|| {
-        // Porcelain v1 uses checkout-relative paths even inside a subdirectory.
-        // Retain literal whitespace and compare the same paths as `diff --relative`.
-        let prefix = if mode == WorkingTreeGit::Direct {
-            let bytes = crate::workspace::git_bytes(root, &["rev-parse", "--show-prefix"], None, None).ok()?;
-            String::from_utf8(bytes.strip_suffix(b"\n")?.to_vec()).ok()?
-        } else {
-            String::new()
-        };
+        let prefix = prefix?;
         let status = run_working_tree_git_mode(
             mode,
             root,
@@ -1418,6 +1459,36 @@ rename to new.txt
             .lines
             .iter()
             .any(|l| l.kind == DiffLineKind::Added && l.text == "after"));
+    }
+
+    #[test]
+    fn direct_baseline_keeps_dirty_paths_relative_to_the_selected_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        let sub = repo.join(" app folder");
+        fs::create_dir(&sub).unwrap();
+        let physical = sub.canonicalize().unwrap();
+        // A CI runner may keep its temporary directory inside a checkout.
+        if !may_discover_git(physical.parent().unwrap()) {
+            assert!(!may_discover_git(&physical));
+            assert!(working_tree_baseline(&sub).is_none());
+        }
+        crate::workspace::git(repo, &["init", "-q"]).unwrap();
+        assert!(may_discover_git(&physical));
+        fs::write(sub.join("new.txt"), "before").unwrap();
+        let unborn = working_tree_baseline(&sub).unwrap();
+        assert!(matches!(unborn.head(), EMPTY_TREE_SHA1 | EMPTY_TREE_SHA256));
+        assert!(!unborn.can_verify("new.txt"));
+        crate::workspace::git(repo, &["add", "."]).unwrap();
+        crate::workspace::git(repo, &["commit", "-qm", "base"]).unwrap();
+        let head = crate::workspace::git(repo, &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(checkout_head_and_prefix(repo), Some((head.clone(), String::new())));
+        assert_eq!(checkout_head_and_prefix(&sub), Some((head.clone(), " app folder/".into())));
+        fs::write(sub.join("new.txt"), "after").unwrap();
+        let baseline = working_tree_baseline(&sub).unwrap();
+        assert_eq!(baseline.head(), head);
+        assert!(!baseline.can_verify("new.txt"));
+        assert!(baseline.can_verify("clean.txt"));
     }
 
     #[test]

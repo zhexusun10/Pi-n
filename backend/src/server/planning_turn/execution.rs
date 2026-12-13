@@ -269,6 +269,10 @@ impl PlannerTools<'_> {
     }
 
     fn observe(&mut self, event: &serde_json::Value) {
+        #[cfg(not(feature = "fixture"))]
+        if event["type"] == "pi_n_process_started" && !self.input.request.background_review {
+            crate::engine::warm_source_graph_node(&self.input.request.config);
+        }
         let service = &self.lifecycle.service;
         let owner = &self.lifecycle.owner;
         if self.rpc.is_none()

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-14
+
 ### Added
 
 - An Ambient Hook can finish permanently after a final notification or end quietly. Completed Hooks retain their history across restarts. Set `restartDelayMs` to control how long listeners wait to restart after an ordinary exit.
@@ -19,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Direct and Compile prepare OpenAI-compatible transport code and the bundled search and timeout adapters in standby. Model selection, credentials and extension settings still apply at send time. Extension discovery avoids resolving the same paths repeatedly within a scan.
+- Compile can prepare the first source node while the Planner works. It still waits for approval before running the node. Private nodes keep their isolated processes and use a read-only compile cache.
+- File review now runs independent baseline checks in parallel and avoids unnecessary Git processes in ordinary folders. Follow-ups avoid reopening unchanged session headers and recheck the workspace after draining a previous writer.
 - Streaming replies now send the first nonblank thinking and answer fragments without waiting for the 50 ms batching window. Live transcript notifications also go out immediately after an idle period, while bursts still batch.
 - Unified default borders at `#E7E7E7` across accent themes.
 - Switched interface shadows to neutral gray across accent themes and reduced the sidebar and workbench shadow blur from 4px to 3px.

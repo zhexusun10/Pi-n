@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, bundledFast, fastId, continuityId, simpleTimeoutId, simpleTimeoutName, extensionCatalog, executionResources, setExtensionEnabled, mcpAutoCodemodeId, trimId, webSearchId, webSearchExtension, workspacePolicyName } from '../engine/global-extensions.ts';
+import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, bundledFast, fastId, continuityId, simpleTimeoutId, simpleTimeoutName, extensionCatalog, executionResources, prepareHostExtensions, setExtensionEnabled, mcpAutoCodemodeId, trimId, webSearchId, webSearchExtension, workspacePolicyName } from '../engine/global-extensions.ts';
 import { pathKey } from '../engine/path-identity.mjs';
 import workspacePolicy from '../engine/prompt-extension.ts';
 import { loadPiNMcpConfig, projectMcpCatalog } from '../engine/mcp-config.ts';
@@ -479,6 +479,81 @@ test('bundled Fast requires explicit opt-in even with an enabled standalone copy
     assert.equal(removed.extensions.find(item => item.id === fastId)?.fastScope, 'session');
     assert.equal(readFileSync(config, 'utf8'), '{"enabled":true}');
   } finally { f.close(); }
+});
+
+test('Direct preloads only bundled code and binds current preferences and timeout settings', async () => {
+  const f = fixture();
+  const keys = ['PI_CODING_AGENT_DIR', 'PI_TIMEOUT_SETTINGS', 'PI_N_AGENT_KIND'];
+  const previous = new Map(keys.map(key => [key, process.env[key]]));
+  try {
+    process.env.PI_CODING_AGENT_DIR = f.own;
+    process.env.PI_N_AGENT_KIND = 'serial';
+    const prepared = await prepareHostExtensions(f.own, 'direct');
+    assert.ok(prepared?.search && prepared.timeout);
+    const preferences = join(f.own, 'extensions.json');
+    writeFileSync(preferences, JSON.stringify({ overrides: { [webSearchId]: false, [simpleTimeoutId]: false } }));
+    const disabled = await executionResources([], f.own, 'node', prepared);
+    assert.ok(!disabled.extensionFactories.some(item => [simpleTimeoutName, webSearchExtension.name].includes(item.name)));
+    const skipped = await prepareHostExtensions(f.own, 'direct');
+    assert.ok(!skipped?.search && !skipped?.timeout);
+    writeFileSync(preferences, JSON.stringify({ overrides: {} }));
+    const fresh = await executionResources([], f.own, 'node', skipped);
+    assert.ok(fresh.extensionFactories.includes(webSearchExtension));
+    const planner = await executionResources([], f.own, 'planner', prepared);
+    assert.ok(planner.extensionFactories.includes(webSearchExtension), 'Direct adapters do not carry into Planner');
+    const enabled = await executionResources([], f.own, 'node', prepared);
+    assert.ok(enabled.extensionFactories.includes(prepared.search));
+    assert.ok(enabled.extensionFactories.includes(prepared.timeout));
+    const timeoutFile = join(f.own, 'late-timeout.json');
+    process.env.PI_TIMEOUT_SETTINGS = timeoutFile;
+    const tools = new Map();
+    const pi = { registerTool(tool: any) { tools.set(tool.name, tool); }, registerCommand() {}, on() {} };
+    const load = async (seconds: number) => {
+      writeFileSync(timeoutFile, JSON.stringify({ version: 1, defaultTimeoutSeconds: seconds }));
+      for (const item of [prepared.search, prepared.timeout]) {
+        assert.ok(item && typeof item === 'object');
+        await item.factory(pi as any);
+      }
+      assert.match(tools.get('bash').parameters.properties.timeout.description, new RegExp(`default ${seconds}s`));
+      return tools.get('web_search').renderCall;
+    };
+    assert.notEqual(await load(31), await load(42), 'a reload must import a fresh search module');
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    f.close();
+  }
+});
+
+test('Compile spares keep separate timeout bridges and never reuse Direct or another role', async () => {
+  const f = fixture();
+  const prior = process.env.PI_N_AGENT_KIND;
+  try {
+    process.env.PI_N_AGENT_KIND = 'node';
+    const planner = await prepareHostExtensions(f.own, 'planner');
+    const node = await prepareHostExtensions(f.own, 'node');
+    assert.ok(planner?.search && planner.timeout && node?.search && node.timeout);
+    assert.notEqual(planner.bridge, node.bridge);
+    assert.ok(planner.bridge.hasBashHost());
+    assert.ok(!node.bridge.hasBashHost());
+    for (const host of [planner, node]) {
+      const own = await executionResources([], f.own, host.role, host);
+      assert.ok(own.extensionFactories.includes(host.search!));
+      assert.ok(own.extensionFactories.includes(host.timeout!));
+      const other = await executionResources([], f.own, host === node ? 'planner' : 'node', host);
+      assert.ok(other.extensionFactories.includes(webSearchExtension));
+      assert.ok(!other.extensionFactories.includes(host.timeout!));
+      const disabled = await executionResources(['--no-extensions'], f.own, host.role, host);
+      assert.ok(!disabled.extensionFactories.includes(host.search!));
+      assert.ok(!disabled.extensionFactories.includes(host.timeout!));
+    }
+    process.env.PI_N_AGENT_KIND = 'serial';
+    assert.ok((await executionResources([], f.own, 'node', node)).extensionFactories.includes(webSearchExtension));
+  } finally {
+    if (prior === undefined) delete process.env.PI_N_AGENT_KIND; else process.env.PI_N_AGENT_KIND = prior;
+    f.close();
+  }
 });
 
 test('bundled web search defaults on for Planner/Node only, persists disable/enable and obeys exclusion flags', async () => {
