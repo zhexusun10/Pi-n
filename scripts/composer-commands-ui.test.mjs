@@ -532,7 +532,7 @@ test('Fast bolt toggles independently to the left of OpenAI/Codex models without
     assert.equal(icon.width, 12);
     assert.equal(icon.height, 12);
     const offset = (icon.y + icon.height / 2) - (label.y + label.height / 2);
-    assert.ok(Math.abs(offset - 1) < 0.1, `bolt vertical offset: ${offset}px`);
+    assert.ok(Math.abs(offset) < 0.1, `bolt vertical offset: ${offset}px`);
     await expect(pill).toHaveCSS('padding-left', '10px');
     await toggle.hover();
     await toggle.evaluate(el => el.getAnimations().forEach(animation => animation.finish()));

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The Fast lightning icon is now 12px and sits 1px below the model name’s center in standard and compact layouts. Its click target and spacing are unchanged.
+- The Fast lightning icon is now 12px in standard and compact layouts. Its alignment, click target, and spacing are unchanged.
 - Both READMEs now lead with the one-turn `Hi` comparison and link to the context screenshots for Pi^n (1.17k tokens) and Codex (18k tokens).
 
 ## [2.4.2] - 2026-12-13

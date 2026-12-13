@@ -100,7 +100,6 @@
 
 .prompt-box-fast-toggle svg {
   color: #000;
-  transform: translateY(1px);
 }
 
 .prompt-box-fast-toggle:focus-visible {
