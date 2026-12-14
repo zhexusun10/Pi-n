@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Increased the sidebar divider to 1px and gave the composer and collapsed sidebar handle a slightly stronger, centered shadow.
 - Refreshed the English and Chinese README screenshots to show the updated sidebar typography and Settings divider.
 
 ## [2.6.2] - 2026-12-14
