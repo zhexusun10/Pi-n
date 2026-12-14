@@ -3,10 +3,10 @@ import { ambientHookSummary } from "../../services/ambientHookMessage";
 import { t } from "../../i18n";
 import React, { useState } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
-import { Plus, Settings2, Trash2, Copy, Split, PanelLeftClose, PanelLeftOpen, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
+import { Plus, Settings2, Trash2, Copy, Split, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
 import { DEFAULT_PIN_DOT_COLOR, PIN_DOT_COLORS, type PinDotColor, type ProjectItem } from "../../types";
 import { readStorageString, STORAGE_KEYS, storedPinColor, writeStorageString } from "../../services/appStorage";
-import { isMacosTauriDesktop } from "../../services/apiBase";
+import { SidebarFrame } from "./SidebarFrame";
 import type { RunIndicator } from "../../services/runIndicators";
 import { groupSidebarRuns } from "../../features/conversation/sidebarGroups";
 import { useSidebarCardDrag } from "../../hooks/useSidebarCardDrag";
@@ -479,11 +479,10 @@ interface SidebarProps {
 }
 
 function SidebarSectionHeader({
-  title, className, railCollapsed, folded, listId, toggleLabel, onToggle, children, addAction,
+  title, className, folded, listId, toggleLabel, onToggle, children, addAction,
 }: {
   title: string;
   className: string;
-  railCollapsed: boolean;
   folded: boolean;
   listId: string;
   toggleLabel: string;
@@ -493,7 +492,7 @@ function SidebarSectionHeader({
 }) {
   return (
     <div className={`nav-section ${className}`}>
-      <div className="sidebar-section-main" inert={railCollapsed}>
+      <div className="sidebar-section-main">
         <div className={`sidebar-section-heading${folded ? " is-folded" : ""}`}>
           <span className="sidebar-section-title">{title}</span>
           <div className="section-actions">
@@ -561,8 +560,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   isOpeningProject = false,
   loadingRunId = null,
 }) => {
-  // Wide launches start expanded; narrow windows start with the rail so the
-  // composer keeps its room. Rail collapsing remains session-local.
+  // Remember the user's width, but keep collapsing session-local.
   const [isCollapsed, setIsCollapsed] = useState(startsCollapsed);
   const [projectsCollapsed, setProjectsCollapsed] = useState(() => readStorageString(STORAGE_KEYS.sidebarProjectsCollapsed) === "true");
   const [runsCollapsed, setRunsCollapsed] = useState(() => readStorageString(STORAGE_KEYS.sidebarRunsCollapsed) === "true");
@@ -574,31 +572,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     storedPinColor(readStorageString(STORAGE_KEYS.lastPinColor)) ?? DEFAULT_PIN_DOT_COLOR);
   // Only undo a collapse we caused by resizing; a user's manual choice wins.
   const autoCollapsedRef = React.useRef(isCollapsed);
-  const macos = isMacosTauriDesktop();
-  const toggleRef = React.useRef<HTMLButtonElement>(null);
   const toggleCollapsed = React.useCallback(() => {
     autoCollapsedRef.current = false;
     setIsCollapsed(previous => !previous);
     setProjectContextMenu(null);
     setRunContextMenu(null);
   }, []);
-
-  React.useEffect(() => {
-    if (!macos) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || !event.ctrlKey || !event.metaKey ||
-          event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
-      if (document.querySelector('[aria-modal="true"]')) return;
-      event.preventDefault();
-      if (event.repeat) return;
-      // Keep the editor focused, but don't leave focus in a disappearing list.
-      const toggle = toggleRef.current;
-      if (toggle?.closest("aside")?.contains(document.activeElement)) toggle.focus({ preventScroll: true });
-      toggleCollapsed();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [macos, toggleCollapsed]);
 
   const [projectContextMenu, setProjectContextMenu] = useState<(ContextMenuAnchor & { project: ProjectItem }) | null>(null);
   const [runContextMenu, setRunContextMenu] = useState<(ContextMenuAnchor & { runId: string; provisionalPrompt?: string }) | null>(null);
@@ -1186,7 +1165,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   };
 
   return (
-    <aside className={`sidebar${isCollapsed ? " is-collapsed" : ""}`} aria-label={t("侧边栏")}
+    <SidebarFrame collapsed={isCollapsed} onToggle={toggleCollapsed}
       onKeyDown={e => {
         if (selection && e.key === "Escape" && e.currentTarget.contains(e.target as Node)) {
           e.preventDefault(); setSelection(null);
@@ -1196,23 +1175,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         <div className="brand" aria-label="Pi^n">
           <PiBrandMark width={22} height={18} />
         </div>
-        <button
-          type="button"
-          ref={toggleRef}
-          className="sidebar-toggle-btn"
-          aria-keyshortcuts={macos ? "Control+Meta+S" : undefined}
-          onClick={toggleCollapsed}
-          aria-label={isCollapsed ? t("展开侧边栏") : t("收起侧边栏")}
-          aria-expanded={!isCollapsed}
-        >
-          {isCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
-        </button>
       </div>
 
       <SidebarSectionHeader
         title="Workspace"
         className="projects-label"
-        railCollapsed={isCollapsed}
         folded={projectsCollapsed}
         listId={projectsListId}
         toggleLabel={projectsCollapsed ? t("展开项目列表") : t("收起项目列表")}
@@ -1247,7 +1214,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           ref={projectsListRef}
           id={projectsListId}
           className={`projects-list${projectExitActive ? " is-removing" : ""}`}
-          inert={isCollapsed || projectsCollapsed}
+          inert={projectsCollapsed}
           onClickCapture={projectDrag.onListClickCapture}
         >
           {reduceMotion ? (
@@ -1276,7 +1243,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         onDelete={onDeleteRuns} onCancel={() => setSelection(null)} /> : <SidebarSectionHeader
         title="Conversation"
         className="runs-label"
-        railCollapsed={isCollapsed}
         folded={runsCollapsed}
         listId={runsListId}
         toggleLabel={runsCollapsed ? t("展开对话列表") : t("收起对话列表")}
@@ -1323,7 +1289,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             ref={runsListRef}
             id={runsListId}
             className="runs-list"
-            inert={isCollapsed || runsCollapsed}
+            inert={runsCollapsed}
             onClickCapture={runDrag.onListClickCapture}
           >
             {!isReady ? (
@@ -1631,7 +1597,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           </button>
         </ContextMenu>
       )}
-    </aside>
+    </SidebarFrame>
   );
 });
 

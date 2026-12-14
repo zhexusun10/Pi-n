@@ -253,7 +253,6 @@
   color: var(--text-primary);
 }
 
-.sidebar .sidebar-toggle-btn:hover,
 .sidebar .sidebar-add-btn:hover,
 .sidebar .sidebar-archive-btn:hover,
 .sidebar .nav-section .icon-tiny-btn:hover {
@@ -790,12 +789,6 @@
   height: 7px;
   border-radius: 999px;
   background: var(--brand-default);
-}
-
-.sidebar.is-collapsed .sidebar-update-dot {
-  top: 7px;
-  right: 7px;
-  transform: none;
 }
 
 .sidebar-bottom>p {

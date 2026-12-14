@@ -1,11 +1,12 @@
 /* 侧边栏：贴边白底，仅在右侧分隔主内容区。 */
 .sidebar {
-  /* Grow from 280px at 1080px through 310px at 1440px to 350px at 1920px. */
-  --sidebar-width: calc(
+  /* The original responsive width is also the resize limit. */
+  --sidebar-max-width: min(100vw, calc(
     280px
     + clamp(0px, (100vw - 1080px) * 70 / 840, 70px)
     + clamp(0px, (100vw - 1920px) * 150 / 1920, 150px)
-  );
+  ));
+  --sidebar-width: min(var(--sidebar-max-width), var(--sidebar-preferred-width, 100vw));
   --sidebar-padding-x: 14px;
   --sidebar-heading-inset: 4px;
   --sidebar-card-radius: var(--radius-compact);
@@ -15,31 +16,44 @@
   --sidebar-width-duration: 0.32s;
   --sidebar-content-duration: 0.2s;
   grid-area: 1 / 1;
+  min-width: 0;
   width: var(--sidebar-width);
-  max-width: 100vw;
+  max-width: var(--sidebar-max-width);
   background: var(--bg-canvas);
-  /* Align the toggle with the first user message. */
-  padding: 28px var(--sidebar-padding-x) 8px;
-  display: flex;
-  flex-direction: column;
   position: relative;
   z-index: 10;
   isolation: isolate;
   -webkit-user-select: none;
   user-select: none;
-  /* Keep the sidebar on a stable layer during rapid navigation in WKWebView. */
+  transition: width 220ms var(--sidebar-anim-ease);
+}
+
+.sidebar.is-resizing {
+  transition: none;
+}
+
+/* Anchor the lists to the moving edge. Below the minimum width they slide
+   out of view rather than squeezing the labels and controls together. */
+.sidebar-content {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: var(--sidebar-width);
+  padding: 28px var(--sidebar-padding-x) 8px;
+  display: flex;
+  flex-direction: column;
+  container: sidebar / inline-size;
   overflow: hidden;
+  /* Keep the sidebar on a stable layer during rapid navigation in WKWebView. */
   transform: translateZ(0);
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
-  transition: width var(--sidebar-width-duration) var(--sidebar-anim-ease);
 }
 
-.has-desktop-titlebar .app-shell.is-tauri-macos .sidebar {
-  /* The traffic lights return immediately when leaving fullscreen, before
-     the normal sidebar width transition has time to finish. */
-  min-width: var(--sidebar-rail-width);
-  /* Keep the 26px toggle centered 31px below the traffic lights (y = 17pt). */
+.sidebar.is-collapsed .sidebar-content {
+  visibility: hidden;
+}
+
+.has-desktop-titlebar .app-shell.is-tauri-macos .sidebar-content {
   padding-top: calc(var(--desktop-titlebar-inset) + 9px);
 }
 
@@ -67,35 +81,20 @@
   min-height: 0;
 }
 
-/* ---------- Content fade / slide shared transition ---------- */
-.sidebar .brand {
-  max-width: 160px;
-  overflow: hidden;
-  white-space: nowrap;
-  opacity: 1;
-  visibility: visible;
-  transform: none;
-  transition:
-    opacity var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
-    visibility var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
-    max-width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
-}
-
 .sidebar .sidebar-section-heading {
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  max-width: 220px;
   white-space: nowrap;
-  opacity: 1;
-  visibility: visible;
-  transform: none;
-  transition:
-    opacity var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
-    visibility var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
-    max-width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
+}
+
+@container sidebar (max-width: 240px) {
+  .sidebar .nav-section .section-actions { gap: 0; }
+  .sidebar .nav-section .section-actions button:not(.selection-all) { width: 22px; }
+}
+
+@container sidebar (max-width: 222px) {
+  .sidebar-section-title { font-size: 12px; letter-spacing: 0; }
 }
 
 .sidebar :is(.projects-list, .runs-list) {
@@ -105,8 +104,6 @@
     visibility var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
     transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
   opacity: 1;
-  visibility: visible;
-  transform: none;
   transition: var(--sidebar-list-fade);
 }
 
@@ -117,201 +114,98 @@
     margin-bottom var(--sidebar-width-duration) var(--sidebar-anim-ease);
 }
 
-.sidebar .sidebar-bottom-btn>span {
-  display: inline-block;
-  max-width: 140px;
-  overflow: hidden;
-  white-space: nowrap;
-  opacity: 1;
-  visibility: visible;
-  transform: none;
-  transition:
-    opacity var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
-    visibility var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s,
-    max-width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    transform var(--sidebar-content-duration) var(--sidebar-anim-ease) 0.04s;
-}
-
 .sidebar-brand-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   margin-bottom: 16px;
   padding: 0 4px;
-  width: 100%;
+}
+
+/* Keep the inner 4px clear of the lists' scrollbar tracks. */
+.sidebar .sidebar-edge {
+  position: absolute;
+  z-index: 1;
+  outline: none;
+}
+
+.sidebar-resizer {
+  inset: 0 -6px 0 auto;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-resizer::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 3px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--scrollbar-thumb-active);
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.sidebar-resizer:hover::before,
+.sidebar.is-resizing .sidebar-resizer::before {
+  opacity: 1;
+}
+
+/* The tab is small, but the transparent click target is easy to hit. */
+.sidebar-expand {
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  justify-content: flex-start;
+  width: 28px;
+  height: 88px;
+  padding: 0 0 0 5px;
+  touch-action: manipulation;
+}
+
+.sidebar-expand::before {
+  content: "";
   box-sizing: border-box;
-  transition: padding var(--sidebar-width-duration) var(--sidebar-anim-ease);
+  width: 7px;
+  height: 52px;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  box-shadow: var(--shell-card-shadow);
+  transition: width 90ms ease-out, height 90ms ease-out;
 }
 
-.sidebar-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+.sidebar .sidebar-expand:hover {
+  filter: none;
 }
 
-.sidebar-toggle-btn:hover {
-  background: var(--sidebar-hover-bg);
-  color: var(--text-primary);
+.sidebar-expand:hover::before {
+  width: 9px;
+  height: 60px;
+  transition-duration: 160ms;
+  transition-delay: 60ms;
 }
 
-.sidebar-toggle-btn:focus-visible {
-  outline: 2px solid var(--brand-default);
-  outline-offset: 2px;
+/* Releasing the drag over the new handle shouldn't flash the hover size. */
+@starting-style {
+  .sidebar-expand:hover::before {
+    width: 7px;
+    height: 52px;
+  }
 }
 
-.sidebar.is-collapsed {
-  width: var(--sidebar-rail-width);
-}
-
-/* Collapse: smooth fade out + slide left with graceful max-width contraction */
-.sidebar.is-collapsed .brand {
-  max-width: 0;
-  opacity: 0;
-  visibility: hidden;
-  transform: translateX(-8px);
-  pointer-events: none;
-  margin: 0;
-  padding: 0;
-  transition:
-    opacity 0.15s var(--sidebar-anim-ease),
-    visibility 0.15s var(--sidebar-anim-ease),
-    max-width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    transform 0.15s var(--sidebar-anim-ease);
-}
-
-.sidebar.is-collapsed .sidebar-section-heading {
-  max-width: 0;
-  overflow: hidden;
-  opacity: 0;
-  visibility: hidden;
-  transform: translateX(-8px);
-  pointer-events: none;
-  margin: 0;
-  padding: 0;
-  transition:
-    opacity 0.15s var(--sidebar-anim-ease),
-    visibility 0.15s var(--sidebar-anim-ease),
-    max-width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    transform 0.15s var(--sidebar-anim-ease);
-}
-
-.sidebar.is-collapsed .sidebar-bottom-btn>span {
-  max-width: 0;
-  opacity: 0;
-  visibility: hidden;
-  transform: translateX(-8px);
-  pointer-events: none;
-  margin: 0;
-  padding: 0;
-  transition:
-    opacity 0.15s var(--sidebar-anim-ease),
-    visibility 0.15s var(--sidebar-anim-ease),
-    max-width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    transform 0.15s var(--sidebar-anim-ease);
-}
-
-.sidebar.is-collapsed .projects-list {
-  opacity: 0;
-  visibility: hidden;
-  max-height: 0;
-  margin: 0;
-  padding: 0;
-  pointer-events: none;
-  overflow: hidden;
-  transform: translateX(-8px);
-  transition:
-    opacity 0.15s var(--sidebar-anim-ease),
-    visibility 0.15s var(--sidebar-anim-ease),
-    max-height var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    margin-bottom var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    transform 0.15s var(--sidebar-anim-ease);
-}
-
-.sidebar.is-collapsed .runs-list {
-  opacity: 0;
-  visibility: hidden;
-  flex: 0;
-  max-height: 0;
-  min-height: 0;
-  margin: 0;
-  padding: 0;
-  pointer-events: none;
-  overflow: hidden;
-  transform: translateX(-8px);
-  transition:
-    opacity 0.15s var(--sidebar-anim-ease),
-    visibility 0.15s var(--sidebar-anim-ease),
-    transform 0.15s var(--sidebar-anim-ease);
-}
-
-.sidebar.is-collapsed .sidebar-brand-row {
-  padding: 0;
-  justify-content: center;
-}
-
-.sidebar.is-collapsed .nav-section {
-  padding: 0;
-  justify-content: center;
-  height: 32px;
-}
-
-.sidebar.is-collapsed .sidebar-section-main {
-  flex: none;
-  padding: 0;
-}
-
-.sidebar.is-collapsed .sidebar-bottom {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  padding-left: 0;
-  padding-right: 0;
-}
-
-.sidebar.is-collapsed .section-actions {
-  display: none;
-}
-
-.sidebar.is-collapsed .icon-tiny-btn,
-.sidebar.is-collapsed .sidebar-add-btn,
-.sidebar.is-collapsed .sidebar-toggle-btn {
-  width: 26px;
-  height: 26px;
-  min-width: 0;
-  padding: 0;
-  margin: 0 auto;
-  box-sizing: border-box;
-}
-
-.sidebar.is-collapsed .sidebar-bottom-btn {
-  width: 32px;
-  height: 32px;
-  min-width: 0;
-  padding: 0;
-  gap: 0;
-  justify-content: center;
-  align-items: center;
-  margin: 0 auto;
-  border-radius: 7px;
-  box-sizing: border-box;
+@media (pointer: coarse) {
+  .sidebar-resizer { width: 24px; right: -12px; }
+  .sidebar-resizer::before { left: 11px; }
+  .sidebar-expand { width: 36px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
 
   .sidebar,
-  .sidebar .brand,
+  .sidebar-edge::before,
   .sidebar .nav-section,
-  .sidebar .sidebar-section-heading,
   .sidebar .section-actions,
   .sidebar .sidebar-archive-btn,
   .sidebar .sidebar-list-toggle svg,
@@ -319,9 +213,7 @@
   .sidebar .projects-list,
   .sidebar .runs-list,
   .sidebar .sidebar-bottom,
-  .sidebar .sidebar-bottom-btn,
-  .sidebar .sidebar-bottom-btn>span,
-  .sidebar-brand-row {
+  .sidebar .sidebar-bottom-btn {
     transition: none !important;
   }
 
@@ -384,6 +276,8 @@
 }
 
 .sidebar-section-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
   line-height: 1.2;
   padding-inline-end: 4px;
 }
@@ -548,7 +442,8 @@
 .proj-details {
   flex: 1;
   min-width: 0;
-  line-height: 18px;
+  /* Keep the title and path separate with 19px-tall Microsoft YaHei glyphs. */
+  line-height: 19px;
 }
 
 .proj-name-row {

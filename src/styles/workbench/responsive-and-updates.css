@@ -1,5 +1,4 @@
-/* 响应式适配：保持侧边栏宽度稳定，由主内容区与输入框优先自适应缩窄，
-   直到 720px 以下切换为折叠导轨与悬浮抽屉。 */
+/* 窗口宽度不超过 720px 时，侧边栏自动收起，展开时覆盖工作区。 */
 
 /* Switch on available workspace width, including changes from the sidebar,
    rather than the browser width. Keep both panes mounted and measurable. */

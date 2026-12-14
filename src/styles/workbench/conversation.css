@@ -192,7 +192,7 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
 .chat-bubble-user {
   max-width: 100%;
   /* Keep an integer 46px single-line box so the first user message's
-     centerline (18 + 23 = 41px) aligns with the sidebar toggle button
+     centerline (18 + 23 = 41px) aligns with the sidebar logo
      (28 + 13 = 41px) without subpixel border rounding drift across DPRs. */
   padding: calc((46px - var(--conversation-line-height)) / 2) 18px;
   background: var(--user-bubble-bg);

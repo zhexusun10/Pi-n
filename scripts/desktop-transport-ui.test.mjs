@@ -764,7 +764,7 @@ test("first launch displays actionable Git / Xcode Command Line Tools diagnostic
   }
 });
 
-test("macOS sidebar clears traffic lights, preserves typing focus and restores its rail after fullscreen", async () => {
+test("macOS sidebar clears traffic lights and preserves typing focus and full width across fullscreen", async () => {
   const { context, page, pageErrors } = await setupContext({
     tauriMode: true,
     platformOverride: { platform: "MacIntel", uaPlatform: "macOS", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" },
@@ -772,37 +772,35 @@ test("macOS sidebar clears traffic lights, preserves typing focus and restores i
   try {
     await page.goto(origin, { waitUntil: "domcontentloaded" });
     const input = page.locator(".landing-composer textarea");
-    const toggle = page.locator(".sidebar-toggle-btn");
+    const resizer = page.getByRole("separator", { name: "Resize sidebar" });
+    const expand = page.getByRole("button", { name: "Expand sidebar" });
     const bar = page.locator(".desktop-titlebar.is-macos");
-    const railWidth = () => page.locator(".sidebar").evaluate(el => el.getBoundingClientRect().width);
-    const toggleCenter = () => toggle.evaluate(el => {
+    const sidebarWidth = () => page.locator(".sidebar").evaluate(el => el.getBoundingClientRect().width);
+    const logoCenter = () => page.locator(".sidebar-brand-row").evaluate(el => {
       const { y, height } = el.getBoundingClientRect();
       return y + height / 2;
     });
     await input.fill("Keep this draft");
-    assert.equal(await toggleCenter(), 17 + 31, "the logo row stays 31pt below the traffic light centers");
-    assert.equal(await toggle.getAttribute("aria-keyshortcuts"), "Control+Meta+S");
+    assert.equal(await logoCenter(), 17 + 31, "the logo row stays 31pt below the traffic light centers");
+    assert.equal(await resizer.getAttribute("aria-keyshortcuts"), null);
     await page.keyboard.press("Control+Meta+s");
-    await page.locator(".sidebar.is-collapsed").waitFor();
-    assert.equal(await railWidth(), 82, "leave 12pt on each side of the 58pt traffic light group");
-    assert.equal(await toggleCenter(), 17 + 31, "collapsing the sidebar keeps the toggle at the same height");
-    assert.equal((await page.locator(".landing-page-grid").boundingBox()).x, 82);
+    assert.equal(await resizer.isVisible(), true, "the old keyboard shortcut no longer toggles the sidebar");
+    await resizer.dragTo(page.locator(".app-shell"), { targetPosition: { x: 0, y: 200 } });
+    await expand.waitFor();
+    assert.equal(await sidebarWidth(), 0);
+    assert.equal(await bar.evaluate(el => getComputedStyle(el, "::before").width), "82px", "only the traffic lights retain their backing");
+    assert.equal((await page.locator(".landing-page-grid").boundingBox()).x, 0);
     assert.equal(await input.evaluate(el => el === document.activeElement), true);
     await page.evaluate(() => window.__TEST_WINDOW__.setFullscreen(true));
     await bar.waitFor({ state: "hidden" });
-    assert.equal(await railWidth(), 60, "the hidden traffic lights need no extra space");
+    assert.equal(await sidebarWidth(), 0);
     await page.evaluate(() => window.__TEST_WINDOW__.setFullscreen(false));
     await bar.waitFor();
-    assert.equal(await railWidth(), 82);
-    await page.keyboard.press("Control+Meta+s");
-    await page.locator(".sidebar:not(.is-collapsed)").waitFor();
+    assert.equal(await sidebarWidth(), 0);
+    await expand.click();
+    await resizer.waitFor();
     assert.equal(await input.inputValue(), "Keep this draft");
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await page.locator(".settings-modal").waitFor();
-    await page.keyboard.press("Control+Meta+s");
-    assert.equal(await toggle.getAttribute("aria-expanded"), "true", "a modal owns the keyboard");
-    await page.keyboard.press("Escape");
-    await page.locator(".settings-modal").waitFor({ state: "hidden" });
+    assert.equal(await input.evaluate(el => el === document.activeElement), true);
     const conversation = page.locator('[data-run-id="run-desktop-1"]').first();
     await conversation.click();
     await page.locator(".conversation-pane").waitFor();
@@ -821,9 +819,6 @@ test("macOS sidebar clears traffic lights, preserves typing focus and restores i
       };
     });
     assert.deepEqual(edge, { insidePadding: true, blur: "blur(2px)", gradient: true, pointerEvents: "none" });
-    await conversation.focus();
-    await page.keyboard.press("Control+Meta+s");
-    assert.equal(await toggle.evaluate(button => button === document.activeElement), true, "focus leaves the hidden list");
     assert.deepEqual(pageErrors, []);
   } finally { await context.close(); }
 });
@@ -1029,7 +1024,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     await winTitlebar.waitFor({ state: "visible" });
     await win.page.locator(".desktop-titlebar-drag-region[data-tauri-drag-region]").waitFor({ state: "visible" });
     assert.equal(await win.page.locator(".app-shell.is-tauri-macos").count(), 0);
-    assert.equal(await win.page.locator(".sidebar-toggle-btn").getAttribute("aria-keyshortcuts"), null);
+    assert.equal(await win.page.locator(".sidebar-resizer").getAttribute("aria-keyshortcuts"), null);
     const icons = winTitlebar.locator(".desktop-window-control > svg");
     const iconWidths = () => icons.evaluateAll(elements => elements.map(svg =>
       svg.getBBox().width * svg.getBoundingClientRect().width / svg.viewBox.baseVal.width,

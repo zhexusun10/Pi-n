@@ -360,7 +360,7 @@ test("home background saves only after acceptance, persists, and preserves the a
     await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
     await page.locator(".landing-composer .prompt-box-mode-btn", { hasText: "Compile" }).click();
     await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
-    await page.getByRole("button", { name: "Collapse sidebar" }).click();
+    await page.locator(".sidebar-resizer").dragTo(page.locator(".app-shell"), { targetPosition: { x: 0, y: 200 } });
     await assertHomeBounds(page);
     await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
     await page.getByRole("button", { name: "Expand sidebar" }).click();
@@ -577,13 +577,13 @@ test("Graph status labels and sidebar logo keep their colors when display prefer
         const color = selector => getComputedStyle(sidebar.querySelector(selector)).color;
         return {
           project: color('.proj-name-row strong'), conversation: color('.run-title-text'),
-          path: color('.proj-path-text'), heading: color('.nav-section'), toggle: color('.sidebar-toggle-btn svg'),
+          path: color('.proj-path-text'), heading: color('.nav-section'), add: color('.sidebar-add-btn svg'),
           settings: color('.sidebar-bottom-btn'), muted: getComputedStyle(sidebar).getPropertyValue('--text-muted').trim(),
         };
       });
       const primary = 'rgb(24, 24, 24)', secondary = 'rgb(114, 114, 114)';
       assert.deepEqual(colors, { project: primary, conversation: primary, path: secondary, heading: secondary,
-        toggle: secondary, settings: secondary, muted: '#A0A0A0' }, 'accent changes preserve neutral text and icons');
+        add: secondary, settings: secondary, muted: '#A0A0A0' }, 'accent changes preserve neutral text and icons');
       assert.equal(await runningLabel.evaluate(element => getComputedStyle(element).color), "rgb(43, 102, 229)");
       assert.equal(await completedLabel.evaluate(element => getComputedStyle(element).color), "rgb(16, 185, 129)");
       assert.equal(await page.locator(".chip-dot.completed").evaluate(element => getComputedStyle(element).backgroundColor), "rgb(16, 185, 129)");

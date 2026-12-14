@@ -155,6 +155,7 @@ for (const language of ["en", "zh-CN"]) {
       }));
       assert.deepEqual(focus, { composerControl: true, visible: true }, "keyboard users can locate the focused composer action");
 
+      await page.locator(".sidebar-expand").click();
       await page.locator(".sidebar-bottom-btn").click();
       await page.locator(".settings-modal").waitFor();
       for (const [width, height] of [[1280, 800], [390, 844], [320, 568], [900, 420]]) {

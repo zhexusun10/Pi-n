@@ -186,7 +186,6 @@ h3 {
 }
 
 .app-shell {
-  --sidebar-rail-width: 60px;
   /* Match the normal Windows 11 window corner (DWMWCP_ROUND). */
   --window-radius: 8px;
   flex: 1;
@@ -220,6 +219,15 @@ h3 {
   border-right: 0;
   pointer-events: none;
   z-index: 31;
+}
+
+/* There is no inner seam when the workspace fills the window. */
+.app-shell:has(> .sidebar.is-collapsed) {
+  --window-radius: 0px;
+}
+
+.app-shell:has(> .sidebar.is-collapsed)::after {
+  display: none;
 }
 
 /* Desktop titlebar strip (macOS transparent overlay & Windows borderless):
@@ -339,15 +347,20 @@ h3 {
   color: var(--text-primary);
 }
 
-/* Keep the AppKit controls on white even when the sidebar is collapsed.
-   macos_window.m: two 12pt margins, one 14pt light and two 22pt pitches. */
 .app-shell.is-tauri-macos {
   --window-radius: 12px;
   font-family: -apple-system, "PingFang SC", sans-serif;
 }
 
-.has-desktop-titlebar .app-shell.is-tauri-macos {
-  --sidebar-rail-width: calc(2 * 12px + 14px + 2 * 22px);
+/* Back just the native traffic lights, not a full-height rail. */
+.desktop-titlebar.is-macos::before {
+  content: "";
+  position: absolute;
+  width: 82px;
+  height: 34px;
+  background: var(--bg-canvas);
+  border-bottom-right-radius: 12px;
+  pointer-events: none;
 }
 
 /* Continue the workbench surface under the transparent drag strip. On Home

@@ -14,6 +14,7 @@ export const STORAGE_KEYS = {
   workspaceSections: "pi_n_workspace_sections_v1",
   collapsedRunGroups: "pi_n_collapsed_run_groups_v1",
   lastPinColor: "pi_n_last_pin_color_v1",
+  sidebarWidth: "pi_n_sidebar_width_v1",
   sidebarProjectsCollapsed: "pi_n_sidebar_projects_collapsed_v1",
   sidebarRunsCollapsed: "pi_n_sidebar_runs_collapsed_v1",
   runLabels: "pi_n_run_labels",

@@ -363,7 +363,14 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
 
     // Collapsing the sidebar makes enough room for both panes without changing
     // the saved split; expanding it again restores the one-pane controls.
-    await page.getByRole("button", { name: "Collapse sidebar" }).click();
+    const edge = page.getByRole("separator", { name: "Resize sidebar" });
+    const dragClosed = async () => {
+      await edge.hover();
+      await page.mouse.down();
+      await page.mouse.move(0, 350, { steps: 8 });
+      await page.mouse.up();
+    };
+    await dragClosed();
     await switcher.waitFor({ state: "hidden" });
     await page.locator(".graph-pane").waitFor({ state: "visible" });
     assert.equal(await composer.inputValue(), "Draft survives resizing");
@@ -374,17 +381,17 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     await page.setViewportSize({ width: 1600, height: 1000 });
     await expectConversationCentered(page, "full-width conversation");
     const firstBubbleAlignment = await page.evaluate(() => {
-      const toggle = document.querySelector(".sidebar-toggle-btn").getBoundingClientRect();
+      const logo = document.querySelector(".sidebar-brand-row").getBoundingClientRect();
       const bubble = document.querySelector(".initial-query-scroll .chat-bubble-user").getBoundingClientRect();
       return {
-        toggleCenter: (toggle.top + toggle.bottom) / 2,
+        logoCenter: (logo.top + logo.bottom) / 2,
         bubbleCenter: (bubble.top + bubble.bottom) / 2,
         bubbleHeight: bubble.height,
-        dy: Math.abs((bubble.top + bubble.bottom) / 2 - (toggle.top + toggle.bottom) / 2),
+        dy: Math.abs((bubble.top + bubble.bottom) / 2 - (logo.top + logo.bottom) / 2),
       };
     });
     assert.equal(firstBubbleAlignment.dy, 0,
-      `first user message bubble centerline aligns exactly with sidebar toggle: ${JSON.stringify(firstBubbleAlignment)}`);
+      `first user message bubble centerline aligns exactly with sidebar logo: ${JSON.stringify(firstBubbleAlignment)}`);
     const scroller = page.locator(".initial-query-scroll");
     assert.equal(await scroller.evaluate(element => element.scrollHeight > element.clientHeight), false,
       "short history fits without a scrollbar");
@@ -400,7 +407,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     await graphButton.click();
     await page.locator(".graph-canvas .react-flow__node[data-id='first']").waitFor();
     assert.equal(await graphButton.getAttribute("aria-pressed"), "true", "the switcher can reopen a graph collapsed on the wide layout");
-    await page.getByRole("button", { name: "Collapse sidebar" }).click();
+    await dragClosed();
     await switcher.waitFor({ state: "hidden" });
     await composer.waitFor({ state: "visible" });
     await page.locator(".graph-pane").waitFor({ state: "visible" });
@@ -436,7 +443,8 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     });
     assert.equal(sidebarFit.reachable, true, `a full workspace list cannot hide the sidebar footer: ${JSON.stringify(sidebarFit)}`);
 
-    await page.setViewportSize({ width: 480, height: 700 });
+    // Without a reserved sidebar rail the graph gets the full viewport width.
+    await page.setViewportSize({ width: 420, height: 700 });
     await graphButton.click();
     const narrowControls = await readGraphControls(page);
     assert.deepEqual(
@@ -445,7 +453,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       `narrow graph canvas uses compact 24px vertical controls: ${JSON.stringify(narrowControls)}`,
     );
 
-    // Below the single-pane breakpoint the sidebar starts as a rail and opens
+    // Below the single-pane breakpoint the sidebar starts hidden and opens
     // over the workspace, so the conversation keeps the full available width.
     await page.setViewportSize({ width: 640, height: 700 });
     await page.waitForFunction(() => document.querySelector(".sidebar")?.classList.contains("is-collapsed"));
@@ -464,8 +472,9 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       return { width: Math.round(sidebar.width), insets: [sidebar.top, innerHeight - sidebar.bottom, sidebar.left] };
     }), { message: "the narrow drawer also meets the window edges" }).toEqual({ width: 280, insets: [0, 0, 0] });
     const overlayMain = await page.locator(".main").evaluate(element => element.getBoundingClientRect().width);
-    assert.ok(overlayMain >= mainWidth, "opening the overlay must not squeeze the workspace");
-    await page.getByRole("button", { name: "Collapse sidebar" }).click();
+    assert.equal(mainWidth, 640, "no space is reserved for a rail");
+    assert.equal(overlayMain, mainWidth, "opening the overlay must not squeeze the workspace");
+    await dragClosed();
 
     // Restore the expanded sidebar before testing the short desktop window.
     await page.setViewportSize({ width: 900, height: 420 });

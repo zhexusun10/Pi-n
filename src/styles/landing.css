@@ -14,7 +14,6 @@
 @media (max-width: 720px) {
   .app-shell:not(.landing-active) .main {
     grid-column: 1 / -1;
-    margin-left: var(--sidebar-rail-width);
     z-index: 0;
   }
 }

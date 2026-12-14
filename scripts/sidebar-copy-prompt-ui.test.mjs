@@ -584,21 +584,139 @@ test("hovering a sidebar conversation shows its first prompt and local update ti
   } finally { await context.close(); }
 });
 
-test("the sidebar always opens expanded, even with a stale collapsed preference", { timeout: 30_000 }, async () => {
+test("the sidebar edge resizes live, collapses at the left edge and restores the last width", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await openApp(async () => false);
   try {
     const sidebar = page.locator(".sidebar");
-    assert.equal(await sidebar.evaluate(element => element.classList.contains("is-collapsed")), false);
-    await page.getByRole("button", { name: "Collapse sidebar" }).click();
-    assert.equal(await sidebar.evaluate(element => element.classList.contains("is-collapsed")), true);
-    assert.equal(await sidebar.locator("[title], [role='tooltip']").count(), 0, "the collapsed rail deliberately has no hover labels");
+    const edge = page.getByRole("separator", { name: "Resize sidebar" });
+    const expand = page.getByRole("button", { name: "Expand sidebar" });
+    const width = () => sidebar.evaluate(el => el.getBoundingClientRect().width);
+    const initial = await width();
+    assert.equal(Math.round(initial), 297);
+    assert.equal(await sidebar.locator(".sidebar-brand-row button").count(), 0);
+    assert.equal(await edge.getAttribute("title"), null);
+    assert.equal(await edge.evaluate(el => el.tabIndex), -1);
+    const startDrag = async () => {
+      await page.mouse.move(await width(), 200);
+      await page.mouse.down();
+    };
+    await startDrag();
+    await page.mouse.move(450, 200, { steps: 4 });
+    assert.equal(await width(), initial, "dragging right cannot exceed the original responsive width");
+    await page.mouse.move(0, 240, { steps: 3 });
+    await expect.poll(width).toBe(0);
+    await page.mouse.move(265, 200);
+    await expect.poll(width).toBe(265);
+    await page.mouse.up();
+    assert.equal(await width(), 265, "reversing the drag before release keeps the sidebar open");
+    await startDrag();
+    await page.mouse.move(0, 220, { steps: 5 });
+    await page.mouse.up();
+    await expect(expand).toBeVisible();
+    assert.equal(await width(), 0);
+    assert.equal((await page.locator(".main").boundingBox()).x, 0, "no rail is reserved");
+    const tab = await expand.evaluate(el => {
+      const bar = getComputedStyle(el, "::before");
+      const rect = el.getBoundingClientRect();
+      return { left: rect.left, center: rect.top + rect.height / 2, color: bar.backgroundColor,
+        size: [bar.width, bar.height], target: [rect.width, rect.height],
+        inset: parseFloat(getComputedStyle(el).paddingLeft) > 0,
+        rounded: [bar.borderTopLeftRadius, bar.borderTopRightRadius, bar.borderBottomLeftRadius, bar.borderBottomRightRadius]
+          .every(radius => parseFloat(radius) >= parseFloat(bar.width) / 2),
+        title: el.title, tabIndex: el.tabIndex };
+    });
+    assert.deepEqual(tab, { left: 0, center: 360, color: "rgb(255, 255, 255)", size: ["7px", "52px"],
+      target: [28, 88], inset: true, rounded: true, title: "", tabIndex: -1 });
+    const finish = (el, pseudo) => {
+      const style = getComputedStyle(el, pseudo);
+      return [style.border, style.boxShadow];
+    };
+    const composerFinish = await page.locator(".landing-composer .prompt-box-container").evaluate(finish);
+    assert.deepEqual(await expand.evaluate(finish, "::before"), composerFinish);
+    await expand.hover();
+    assert.deepEqual(await expand.evaluate(finish, "::before"), composerFinish, "hover only changes the bar's size");
+    await expand.click();
+    assert.equal(await width(), 265);
+    await startDrag();
+    await page.mouse.move(0, 200);
+    await page.mouse.up();
 
     await page.evaluate(() => localStorage.setItem("pi_n_sidebar_collapsed_v1", "true"));
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator('.run-item[data-run-id="a"]').waitFor();
     assert.equal(await sidebar.evaluate(element => element.classList.contains("is-collapsed")), false,
       "a new launch starts expanded");
-    assert.equal(await page.getByRole("button", { name: "Collapse sidebar" }).isVisible(), true);
+    assert.equal(await width(), 265, "the width, not the collapsed state, persists");
+    await startDrag();
+    await page.mouse.move(120, 200);
+    await page.mouse.up();
+    assert.equal(await width(), 240, "the minimum keeps the sidebar usable");
+    await edge.dblclick();
+    assert.equal(await width(), initial, "double-click restores automatic sizing");
+    await page.setViewportSize({ width: 1920, height: 720 });
+    assert.equal(await width(), 350);
+    await startDrag();
+    await page.mouse.move(320, 200);
+    await page.mouse.up();
+    assert.equal(await width(), 320);
+    await page.setViewportSize({ width: 900, height: 720 });
+    assert.equal(await width(), 280, "a saved width never overrides a smaller system maximum");
+    await page.setViewportSize({ width: 1920, height: 720 });
+    assert.equal(await width(), 320, "the narrower window does not overwrite the user's width");
+    await startDrag();
+    await page.mouse.move(500, 200);
+    await page.mouse.up();
+    assert.equal(await width(), 350);
+    await page.setViewportSize({ width: 3840, height: 720 });
+    assert.equal(await width(), 500, "dragging back to the limit restores automatic sizing");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("touch cancellation restores the sidebar and tapping the bar reopens it", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await openApp(async () => false);
+  try {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    const touch = (type, touchPoints = []) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    const sidebar = page.locator(".sidebar");
+    const width = () => sidebar.evaluate(el => el.getBoundingClientRect().width);
+    const initial = await width();
+    const dragLeft = async () => {
+      await touch("touchStart", [{ x: initial, y: 300 }]);
+      await touch("touchMove", [{ x: 8, y: 300 }]);
+      await expect.poll(width).toBe(0);
+    };
+    await dragLeft();
+    await touch("touchCancel");
+    await expect.poll(width).toBe(initial);
+    await dragLeft();
+    await touch("touchEnd");
+    await page.locator(".sidebar-expand").waitFor();
+    // A quick swipe must not swallow the first tap on the restore handle.
+    await touch("touchStart", [{ x: 10, y: 360 }]);
+    await touch("touchEnd");
+    await expect.poll(width).toBe(initial);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("interrupting a sidebar drag at the narrow breakpoint discards the uncommitted width", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await openApp(async () => false);
+  try {
+    const sidebar = page.locator(".sidebar");
+    const width = () => sidebar.evaluate(el => el.getBoundingClientRect().width);
+    const initial = await width();
+    await page.locator(".sidebar-resizer").hover();
+    await page.mouse.down();
+    await page.mouse.move(10, 340);
+    await expect.poll(width).toBe(0);
+    await page.setViewportSize({ width: 640, height: 720 });
+    await page.locator(".sidebar-expand").waitFor();
+    await page.mouse.up();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.locator(".sidebar-resizer").waitFor();
+    assert.equal(await width(), initial, "the sidebar must not stay stuck at zero width without a restore handle");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -760,7 +878,7 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
         return [style.fontSize, style.lineHeight];
       }), ["14px", "22px"]);
     }
-    assert.equal(await bubble.evaluate(el => el.offsetHeight), 46, "single-line messages retain the sidebar toggle alignment");
+    assert.equal(await bubble.evaluate(el => el.offsetHeight), 46, "single-line messages retain the sidebar logo alignment");
     const sidebarFrame = await page.locator(".sidebar").evaluate(element => {
       const divider = getComputedStyle(element.closest(".app-shell"), "::after");
       const bounds = element.getBoundingClientRect();
@@ -928,31 +1046,48 @@ for (const [language, reducedMotion] of [["en", "no-preference"], ["zh-CN", "red
       await page.locator('.run-item[data-run-id="b"]').click({ button: "right" });
       await page.setViewportSize({ width: 360, height: 300 });
       await page.getByRole("menu").waitFor({ state: "detached" });
-      await page.locator(".sidebar-toggle-btn").click();
+      await page.locator(".sidebar-expand").click();
       await page.locator(".project-workspace-item").evaluate(card => card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 359, clientY: 299 })));
       await page.waitForFunction(() => {
         const box = document.querySelector(".keyboard-context-menu")?.getBoundingClientRect();
         return box && box.left >= 7 && box.top >= 7 && box.right <= 353 && box.bottom <= 293;
       });
-      // Outside pointer dismissal must not steal the next control's focus.
-      await page.locator(".sidebar-toggle-btn").click();
+      // The edge dismisses the menu without becoming a focus target.
+      const edge = page.locator(".sidebar-resizer");
+      await edge.click({ position: { x: 4, y: 12 } });
       assert.equal(await page.getByRole("menu").count(), 0);
-      assert.equal(await page.locator(".sidebar-toggle-btn").evaluate(item => item === document.activeElement), true);
+      await expect(edge).not.toBeFocused();
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });
 }
 
-test("collapsed sidebar lists immediately leave the keyboard tab order", { timeout: 30_000 }, async () => {
+test("collapsed sidebar lists leave the tab order and the edge never takes focus", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await openApp(async () => false, "en", "no-preference");
   try {
-    await page.getByRole("button", { name: "Collapse sidebar" }).click();
-    for (let index = 0; index < 3; index++) await page.keyboard.press("Tab");
-    assert.equal(await page.getByRole("button", { name: "Settings", exact: true }).evaluate(item => item === document.activeElement), true);
-    await page.getByRole("button", { name: "Expand sidebar" }).click();
+    const input = page.locator(".landing-composer textarea");
+    await input.fill("Keep this draft");
+    const edge = page.getByRole("separator", { name: "Resize sidebar" });
+    await edge.dragTo(page.locator(".app-shell"), { targetPosition: { x: 0, y: 200 } });
+    const expand = page.getByRole("button", { name: "Expand sidebar" });
+    await expect(expand).toBeVisible();
+    await expect(input).toBeFocused();
+    assert.equal(await page.locator(".sidebar-content").evaluate(el => el.inert), true);
+    const barSize = () => expand.evaluate(el => {
+      const style = getComputedStyle(el, "::before");
+      return [style.width, style.height];
+    });
+    assert.deepEqual(await barSize(), ["7px", "52px"], "closing alone does not enlarge the handle");
+    await expand.hover({ position: { x: 25, y: 8 } });
+    await expect.poll(barSize).toEqual(["9px", "60px"]);
+    assert.equal(await page.locator(".sidebar [title], .sidebar [role='tooltip']").count(), 0);
+    await page.mouse.move(80, 360);
+    await expect.poll(barSize, { intervals: [30], timeout: 400 }).toEqual(["7px", "52px"]);
+    await expand.click();
+    await expect(input).toBeFocused();
+    await expect(edge).not.toBeFocused();
     await page.locator(".project-workspace-item").waitFor({ state: "visible" });
-    for (let index = 0; index < 4; index++) await page.keyboard.press("Tab");
-    assert.equal(await page.locator(".project-workspace-item").evaluate(item => item === document.activeElement), true);
+    assert.equal(await page.locator(".sidebar-content").evaluate(el => el.inert), false);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -2223,7 +2358,7 @@ test("pinning the top running conversation keeps its title steady and remembers 
       const center = selector => { const box = rect(selector); return box.left + box.width / 2; };
       return {
         titles: [...document.querySelectorAll('.run-title-slot')].map(el => el.getBoundingClientRect().left),
-        icons: ['.run-dot-slot', '.runs-label .sidebar-add-btn', '.sidebar-toggle-btn'].map(center),
+        icons: ['.run-dot-slot', '.runs-label .sidebar-add-btn', '.projects-label .sidebar-add-btn'].map(center),
         insets: [...document.querySelectorAll('.run-item')].map(card => {
           const title = card.querySelector('.run-title-slot').getBoundingClientRect();
           const end = card.querySelector('.run-dot-slot')?.getBoundingClientRect() ?? title;
