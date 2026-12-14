@@ -249,6 +249,9 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(await actions.count(), 3);
     await compile.click();
+    const slogan = page.locator(".landing-title-copy");
+    await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
+    const sloganBounds = await slogan.boundingBox();
     await openSettings(page);
     assert.equal(await hide.isChecked(), false);
     await overview.check();
@@ -261,7 +264,8 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(hideCompileMode, true);
     assert.equal(await modes.count(), 0);
-    await assertSloganAligned(page, ".landing-composer");
+    assert.deepEqual(await slogan.boundingBox(), sloganBounds);
+    assert.equal(await page.locator(".landing-subtitle").isVisible(), false);
     assert.equal(await actions.count(), 1);
     assert.equal(await actions.first().getAttribute("data-testid"), "composer-terminal-toggle");
     await page.emulateMedia({ reducedMotion: "no-preference" });

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Hiding Compile mode now hides the homepage subtitle without moving the slogan.
+
 ### Changed
 
 - Refreshed the English and Chinese README screenshots to show the updated sidebar typography and Settings divider.

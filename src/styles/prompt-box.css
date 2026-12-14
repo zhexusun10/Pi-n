@@ -577,7 +577,8 @@
 }
 
 /* 模式选择器内的药丸随可用高度拉伸。 */
-.prompt-box-mode-selector {
+.prompt-box-mode-selector,
+.landing-mode-measure {
   --prompt-mode-gap: 3px;
   transform-origin: right center;
   display: inline-flex;
@@ -595,6 +596,13 @@
   box-sizing: border-box;
 }
 
+.landing-mode-measure {
+  position: absolute;
+  visibility: hidden;
+  width: max-content;
+  height: 0;
+}
+
 .prompt-box-container.compact .prompt-box-mode-selector {
   --prompt-mode-gap: 2px;
   padding: 2px 2.5px;
@@ -609,7 +617,8 @@
   flex-shrink: 0;
 }
 
-.prompt-box-mode-btn {
+.prompt-box-mode-btn,
+.landing-mode-measure > span {
   position: relative;
   background: transparent;
   border: none;
@@ -638,7 +647,8 @@
 
 /* Reserve the bold label's width without making inactive labels bold. Both
    layers share one grid cell, so selection never changes the button geometry. */
-.prompt-box-mode-btn::before {
+.prompt-box-mode-btn::before,
+.landing-mode-measure > span::before {
   content: attr(data-label);
   grid-area: 1 / 1;
   font-weight: 600;
@@ -710,12 +720,14 @@
     padding-right: 8px;
   }
 
-  .prompt-box-mode-selector {
+  .prompt-box-mode-selector,
+  .landing-mode-measure {
     --prompt-mode-gap: 2px;
     padding: 1.5px 2px;
   }
 
   .prompt-box-mode-btn,
+  .landing-mode-measure > span,
   .prompt-box-container.compact .prompt-box-mode-btn {
     font-size: 11px;
     padding: 0 5px;

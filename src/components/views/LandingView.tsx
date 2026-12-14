@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { motion, useIsPresent, useReducedMotion } from "motion/react";
 import { PromptBox, type PromptBoxSubmitOptions } from "../ui/chatgpt-prompt-input";
+import { MODE_OPTIONS } from "../ui/prompt-input/shared";
 import { PiBrandMark } from "../ui/PiBrandMark";
 import type { ComposerDrafts } from "../../services/composerDrafts";
 import { useCompileModeHidden } from "../../services/displayPreferences";
@@ -47,15 +48,16 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
   React.useLayoutEffect(() => {
     const title = titleRef.current;
     const composer = composerRef.current;
-    const mode = composer?.querySelector<HTMLElement>(".prompt-box-mode-selector");
-    const slot = mode?.closest(".prompt-box-mode-slot");
-    const input = mode?.closest(".prompt-box-container");
-    if (hideCompileMode || !title || !composer || !mode || !slot || !input) return;
+    const mode = composer?.querySelector<HTMLElement>(".landing-mode-measure");
+    const send = composer?.querySelector(".prompt-box-send-btn");
+    const actions = send?.closest(".prompt-box-right-actions");
+    const input = send?.closest(".prompt-box-container");
+    if (!title || !composer || !mode || !send || !actions || !input) return;
 
-    // The slot's right inset stays fixed while the input moves and the switch
-    // scales in. Use its unscaled width so the slogan doesn't jump on arrival.
+    // Anchor to the switch's natural position even when the switch is absent.
     const align = () => {
-      const inset = input.getBoundingClientRect().right - slot.getBoundingClientRect().right;
+      const gap = parseFloat(getComputedStyle(actions).columnGap);
+      const inset = input.getBoundingClientRect().right - send.getBoundingClientRect().left + gap;
       const offset = (composer.getBoundingClientRect().width - mode.offsetWidth) / 2 - inset;
       title.style.setProperty("--mode-center-offset", `${offset}px`);
     };
@@ -63,12 +65,12 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
     const observer = new ResizeObserver(align);
     observer.observe(composer);
     observer.observe(mode);
-    observer.observe(slot);
+    observer.observe(send);
     return () => {
       observer.disconnect();
       title.style.removeProperty("--mode-center-offset");
     };
-  }, [hideCompileMode]);
+  }, []);
 
   const lineInitial = reduceMotion ? false : { opacity: 0, y: 10 };
   const lineAnimate = { opacity: 1, y: 0 };
@@ -115,17 +117,21 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
               </motion.p>
               <motion.p
                 className="landing-subtitle"
+                style={{ visibility: hideCompileMode ? "hidden" : undefined }}
                 initial={lineInitial}
                 animate={lineAnimate}
                 transition={{ duration: reduceMotion ? 0 : TITLE_ENTER_DURATION, delay: reduceMotion ? 0 : 0.18, ease: TITLE_ENTER_EASE }}
               >
                 <span className="landing-subtitle-key">Direct</span> with one pi.
-                {!hideCompileMode && <> <span className="landing-subtitle-key">Compile</span> into many.</>}
+                {" "}<span className="landing-subtitle-key">Compile</span> into many.
               </motion.p>
             </motion.div>
           </div>
         </div>
         <div ref={composerRef} className="landing-composer">
+          <div className="landing-mode-measure" aria-hidden="true">
+            {MODE_OPTIONS.map(({ id, label }) => <span key={id} data-label={label} />)}
+          </div>
           <PromptBox
             layoutId="conversation-composer"
             expandDelay={TITLE_EXIT_DURATION}
