@@ -50,14 +50,14 @@ Same Pi<sup>n</sup> repo, same GPT-6 Luna model (`max`), same `Hi` in a fresh se
 <table>
   <thead>
     <tr>
-      <th align="center">Codex — <code>18k tokens</code> (7% context used)</th>
-      <th align="center">Pi<sup>n</sup> — <code>1.17k tokens</code> (rounded to 0% of context)</th>
+      <th align="center">Codex — <code>18k tokens</code></th>
+      <th align="center">Pi<sup>n</sup> Direct — <code>1.17k tokens</code></th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td width="50%"><img src="assets/token-usage-codex.png" width="100%" alt="Codex showing 18k tokens of context (7%) after replying to Hi"></td>
-      <td width="50%"><img src="assets/token-usage-pi-n.png" width="100%" alt="Pi^n session details after replying to Hi: GPT-6 Luna, max reasoning, 1.17k of 272k context tokens (rounded to 0%)"></td>
+      <td width="50%"><img src="assets/token-usage-pi-n.png" width="100%" alt="Pi^n session details after replying to Hi: GPT-6 Luna, max reasoning, 1.17k of 272k context tokens"></td>
     </tr>
   </tbody>
 </table>
@@ -74,7 +74,7 @@ Independent benchmarks confirm both the **Harness Tax** and the strength of Pi's
 - **No built-in web search** — Real tasks constantly require checking current docs, RFCs, or breaking API changes, yet bare Pi ships without a `web_search` tool.
 - **Fragile loop edges** — Pi's `bash` tool has no default timeout. [Li et al. (§5.1)](https://arxiv.org/html/2610.00917v1#S5.SS1) recorded **34 Pi runs** stuck in a final shell command until the task deadline. Without a tool result, the model never gets a chance to recover. Output caps and dropped streams also call for recovery at the session boundary.
 - **Redundant context** — Pi's default system prompt repeats descriptions from tool schemas and includes pointers to Pi's own docs. Once the loop starts, a single verbose `bash` result can dwarf the entire system prompt.
-- **CLI-only ergonomics** — Visual diffs, collapsible reading, docked terminals, auth, and cross-project organization are left for every user to wire up themselves.
+- **Workbench ergonomics** — Inline diffs, collapsible transcripts, docked terminals, and cross-project session management are left for each developer to wire up.
 
 We deeply respect Pi's discipline in keeping its core minimal—**and that is exactly why Pi<sup>n</sup> exists.** We'd rather give `bash` a `120s` default than put “remember to set a timeout” in every system prompt. **If the runtime can solve it once, the model shouldn't spend tokens on it every turn.**
 
@@ -99,7 +99,7 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 
 <p align="center">
   <img src="assets/readme-minimal.png" width="100%" alt="Collapsed activity summaries and an example table comparing latency, throughput and database CPU before and after the fix, alongside SQL and TypeScript diffs.">
-  <br><sub><strong>Collapsed cards:</strong> Read the benchmark results and warm-cache caveat alongside the index and cache edits in <strong>File changes</strong>.</sub>
+  <br><sub><strong>Collapsed cards:</strong> Compare the warm-cache benchmark results with the index and cache edits in <strong>File changes</strong>.</sub>
 </p>
 
 - **Structured Transcripts & Inline Diffs** — Inspect collapsible Chain of Thought, tool cards with status badges and exit codes, **Compacted** context cards (token savings, billing, and retained files), and non-error cache/reasoning notices. Open **File changes** in Direct or Compile mode for per-file `+/-` stats, inline syntax-highlighted diffs, and one-click external-editor launch.
@@ -168,9 +168,9 @@ Manage the five default plugins in **Settings → Extensions**. **Settings → H
 | **[`pi-goal-rail`](https://github.com/zhexusun10/pi-goal-rail)** | On | The agent can stop before verifying the result | `/goal <task>` rechecks the original requirements after the first completion claim. The loop stops after two consecutive confirmations or six rounds by default. Available in Direct and the Compile Planner. |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | On | Models that omit timeouts can hang test suites or shell commands indefinitely | Sets a **120s** default timeout (live-adjustable via `/timeout`) on Pi's `bash` tool so stalled commands never wedge a run. |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | On | Ships with no `web_search` tool for live docs, RFCs, or API lookups | Unified `web_search` + URL fetching across **Parallel, Octen, Keenable, Exa, Perplexity, and DeepSeek**. Parallel and Octen use dedicated schemas without cross-provider fallback; other routes fall back automatically. Open **Settings → Extensions → Web Search → Configure** to manage keys, choose one preferred provider for search and fetch, or enable the free public endpoint in the Keenable row. |
-| **`pi-n-fast`** | Off | Switch OpenAI service tiers per conversation | **Only works with OpenAI models that support the selected tier**, including those accessed through Codex. Click the lightning bolt to the left of the model name to toggle Fast, or use `/fast` and `/ultra` to switch tiers. A solid bolt means acceleration is on. **Global** starts new sessions in Fast. Extra charges may apply. |
+| **`pi-n-fast`** | Off | Switch OpenAI service tiers per conversation | For supported OpenAI models, including those accessed through Codex, click the lightning bolt beside the model name or use `/fast` and `/ultra` to switch tiers. **Global** starts new sessions in Fast. |
 
-In Compile, changing Fast in the main composer updates the Planner and all nodes except the Merger. Only requests to supported OpenAI models run faster.
+In Compile, Fast settings in the main composer apply to the Planner and execution nodes, with per-node overrides. [Service tiers and billing →](docs/user-guide.md#pi-slash-commands)
 
 > **100% Pi ecosystem compatible:** Auto-discovers `~/.pi/agent` extensions (opt-in in Settings), supports Pi's built-in **MCP** client (`mcp.json` / `.pi/mcp.json`, managed via `/mcp`), loads workspace and global **Skills** (`/skill:...`), and stays synced with `~/.pi/agent/models.json`.
 
@@ -250,15 +250,15 @@ With Ambient Hook, your coding agent can work as an **ambient agent**. It’s **
 
 Connect any event you can listen for, inside or outside Pi, to any action Pi or a script can take. For example, the end of a conversation turn can trigger a script to update your project journal. That edit can trigger another Hook.
 
-**Listening and filtering require no model calls.** The running Pi^n backend receives events, supervises listeners and deduplicates event IDs. A local program can finish the entire task. If it needs Pi, only the target conversation receives the final message. Pi^n doesn't automatically attach the Hook definition, scripts or logs.
+**Listening and filtering require zero model calls.** The Pi<sup>n</sup> backend supervises listener processes and deduplicates events by ID. Scripts can handle the entire event locally or route a filtered message to a Direct or Compile session.
 
-**Try it:** Select a project, type `/ambienthook` or `/ambient hook` followed by a space and your request, then send. Describe **what to watch, what to do when it changes, and when to involve you**. To choose a target conversation or **Script only** explicitly, click the **Ambient Hook** radio icon in the composer toolbar to open the dialog.
+Use `/ambienthook <rule>` to describe **the event source, trigger condition, and action**, or choose a target session with the **Ambient Hook** icon in the composer.
 
 <p align="center">
   <img src="assets/readme-ambient-hook.png" width="650" alt="Ambient Hook with Follow description selected. A local oasdiff check logs compatible OpenAPI changes without calling a model. Only breaking changes start a Compile to update the frontend and SDK in parallel and run contract tests.">
 </p>
 
-The dialog always opens a separate Direct to write the Hook. From a conversation, delivery defaults to continuing the original Direct or Compile. From Home, the default is **Follow description**. The writer can consult the source conversation for context if needed. To change a rule later, find the authoring conversation under **Ambient** in the sidebar and tell Pi what to change.
+The dialog opens a separate Direct session to write the Hook. Each trigger can resume the original conversation, start a new Direct or Compile, or run a script. The **Ambient** sidebar group keeps the authoring sessions together.
 
 If you’re signed in to the GitHub CLI (`gh`), try this in a GitHub project:
 
@@ -322,7 +322,7 @@ npm run dev
 
 - **Desktop installers:** Network access and model provider auth only.
 - **Archives &amp; source builds:** Node.js 22.19+, Git, and npm; source builds also require stable Rust and native toolchains (macOS Xcode Command Line Tools; Windows MSVC Build Tools).
-- **Workspace size &amp; isolation:** Direct mode and unisolated Compile runs have no workspace size limit; isolated Compile runs enforce a 15 GB guard (adjustable via subfolder or by disabling *Isolate parallel node workspaces*). macOS uses Seatbelt sandboxes; Linux requires `bubblewrap` with unprivileged namespaces; Windows workspaces are not filesystem sandboxes.
+- **[Workspace isolation](docs/user-guide.md#choose-node-workspace-isolation):** With *Isolate parallel node workspaces* enabled, new Compile runs have a 15 GB project size limit. macOS uses Seatbelt, Linux uses `bubblewrap` with unprivileged namespaces, and Windows uses separate directories with the current user's filesystem permissions.
 - **Keep screen on:** On macOS and Windows, turn on **Settings → Desktop → Keep screen on** to prevent idle sleep from pausing agents. Off by default.
 
 </details>

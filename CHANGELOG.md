@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Settings dropdowns now use Pi^n’s own menus with accent-colored checkmarks, keyboard navigation and type-ahead matching.
 - Refreshed both READMEs with a one-turn context chart, a first task to try, and examples of `/goal`, conversation branches, sidebar sections, and Steer vs. Queue. New close-ups show the controls in English and Simplified Chinese.
+- Streamlined the context comparison, Fast controls, and Ambient Hook workflow in both READMEs.
 - Removed the “Pi” badge from slash-command suggestions.
 - Centered the macOS sidebar logo vertically between the window controls and the Workspace heading.
 - Drag the sidebar’s right edge to make it narrower. It snaps closed before you reach the left edge of the window. Click the slim white bar on the left to reopen it. The bar enlarges only on hover and shrinks back as soon as the pointer leaves. The default width for each window size is the maximum. This replaces the toggle button and macOS shortcut.

@@ -38,7 +38,7 @@
 
 **我们非常喜欢 [Pi](https://github.com/earendil-works/pi)。** 相比市面上堆满系统提示词的编程 Harness，Pi 极度省 Token——不硬编码 few-shot，不引入先验偏置（prior bias），把最大的施展空间留给最强的模型，换来最好的通用性（generality）。在我们看来，Pi 是迄今为止最优雅、最出色的 Agent Harness Runtime。
 
-同一个 Pi<sup>n</sup> 仓库，同一个 GPT-6 Luna（`max`），新会话只发一句 `Hi`。首轮回复后，**Pi<sup>n</sup> Direct 占用 1.17k tokens，Codex 占用 18k**。
+在 Pi<sup>n</sup> 仓库里，用 GPT-6 Luna（`max`）新建会话，只发一句 `Hi`。首轮回复后，**Pi<sup>n</sup> Direct 的上下文占用为 1.17k tokens，Codex 为 18k**。
 
 <p align="center">
   <img src="assets/readme-context.svg" width="680" alt="首轮上下文占用：Piⁿ Direct 1.17k tokens，约为 Codex 18k 的 1/15。">
@@ -50,14 +50,14 @@
 <table>
   <thead>
     <tr>
-      <th align="center">Codex — <code>18k tokens</code>（已占 7% 上下文）</th>
-      <th align="center">Pi<sup>n</sup> — <code>1.17k tokens</code>（上下文占比取整为 0%）</th>
+      <th align="center">Codex — <code>18k tokens</code></th>
+      <th align="center">Pi<sup>n</sup> Direct — <code>1.17k tokens</code></th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td width="50%"><img src="assets/token-usage-codex.png" width="100%" alt="Codex 回复 Hi 后显示上下文占用 18k tokens（7%）"></td>
-      <td width="50%"><img src="assets/token-usage-pi-n-zh.png" width="100%" alt="Pi^n 回复 Hi 后的会话信息：GPT-6 Luna，推理级别 max，上下文占用 1.17k / 272k tokens（取整为 0%）"></td>
+      <td width="50%"><img src="assets/token-usage-pi-n-zh.png" width="100%" alt="Pi^n 回复 Hi 后的会话信息：GPT-6 Luna，推理级别 max，上下文占用 1.17k / 272k tokens"></td>
     </tr>
   </tbody>
 </table>
@@ -73,15 +73,15 @@
 
 - **缺少开箱即用的 `web_search`** — 真实开发离不开查最新文档、RFC 与 API 变更，但裸 Pi 出厂不带联网搜索工具。
 - **Loop 边界的鲁棒性隐患** — 裸 Pi 的 `bash` 没有默认超时。[Li et al. (§5.1)](https://arxiv.org/html/2610.00917v1#S5.SS1) 记录了 **34 次 Pi 运行**静默挂在最后一条命令上，直到任务超时。模型拿不到 tool result，就连自我修复的机会也没有。触及 output limit 或流式断连时，同样需要在会话边界恢复执行。
-- **冗余的上下文开销** — Pi 默认系统提示词里的 tool section 重复了工具 Schema 中已有的 description，还附带 Pi 自身的文档索引。进入多轮执行后，一次 `bash` 返回的长日志就可能比整个系统提示词大几个数量级。
+- **冗余的上下文开销** — Pi 默认系统提示词里的 tool section 重复了工具 Schema 中已有的 description，还附带 Pi 自身的文档索引。进入多轮执行后，反复回填的构建日志和测试输出又会迅速挤占上下文。
 - **缺少开箱即用的工作台体验** — 内联 Diff、过程折叠阅读、停靠终端、多工作区管理与零配置安装包，都需要开发者自己拼装。
 
 我们非常认同 Pi 守住极简内核的克制——**也正是这份克制，催生了 Pi<sup>n</sup>。** 与其在 System Prompt 里反复提醒模型「记得给命令设超时」，我们更愿意给 `bash` 一个 `120s` 的默认值。**能在 Runtime 解决的问题，就不必让模型每一轮都为它花 Token。**
 
-- **五款插件默认启用** — `pi-trim` 精简系统提示词，`pi-simple-timeout` 和 `pi-continuity` 负责命令超时与中断续跑，`pi-better-web-search` 提供联网检索。需要执行到验收时，用 `/goal` 启动 `pi-goal-rail` 的完成复查循环。
+- **五款插件默认启用** — `pi-trim` 精简系统提示词，`pi-simple-timeout` 和 `pi-continuity` 负责命令超时与中断续跑，`pi-better-web-search` 提供联网检索。使用 `/goal` 时，`pi-goal-rail` 会在模型首次声明完成后，驱动它按原始目标逐项复查。
 - **原生桌面端，开箱即用** — macOS / Windows 安装包内置 Rust 后端、锁定版本 Pi `1.10.0`、私有 Node.js `22.19.0` 与按需便携 Git。沿用 Pi 的 OAuth / API Key、`models.json`、MCP、Skills 与外部扩展。Linux 提供免编译浏览器发布包。
 - **阅读时极度克制，审查时纤毫毕现** — 一键在“完整思维链 + 工具卡片 + 语法高亮内联 Diff”与“单行简约摘要”之间切换，配合停靠式原生终端、可翻阅图表堆叠与执行中随时打断引导。
-- **按需无摩擦扩展至 `n` 个 Pi（`Compile` 模式）** — 当任务自然拆分为例如数据库、API、前端、Worker 与测试等独立工作流时，编译为**确定性（Deterministic）**的 Rust 执行图——**No more lost in translation**，**No Supervisor in the Execution Loop**，以真实 Git 工作区交接状态。
+- **按需无摩擦扩展至 `n` 个 Pi（`Compile` 模式）** — 当任务能拆分为数据库、API、前端、Worker 与测试等独立工作流时，将其编译为 **确定性（Deterministic）Rust 执行图**——**No more lost in translation**，**No Supervisor in the Execution Loop**，以真实 Git 工作区交接状态。
 - **[Ambient Hook（实验性）](#ambient-hook-experimental)** — 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作：**在后台监听，由事件驱动。** 通过监听脚本接入你日常使用的工具，Pi 就能根据发生的变化，判断该做什么、值不值得打扰你。
 
 ---
@@ -105,7 +105,7 @@
 - **结构化过程卡片与实时内联 Diff** — 随时展开 Chain of Thought、带状态与退出码的工具卡片、展示 Token 节省与计费明细的 **Compacted** 卡片，以及非报错的缓存/推理诊断提示；在 Direct 与 Compile 模式下均可呼出 **文件变更** 面板查看 `+/-` 统计、语法高亮内联 Diff 或直达本机编辑器。
 - **零干扰阅读，不牺牲可观测性** — 点击 `收起卡片` 将连续的思维链、文件读写、命令执行与网络搜索归并为一行语义摘要（跨会话记忆），且每组步骤仍支持按需局部展开。
 - **交互式图片堆叠与高清灯箱** — 当 Agent 输出 3 张及以上图表或截图时，自动收拢为支持滑动与键盘切换的卡片堆叠（`1 / 3`），支持点击高清原图预览及右键复制、保存、另存为或系统查看器打开。
-- **Prompt Cache 可观测性** — 展开 **会话信息** 查看上下文占用、缓存读写量和命中率。后台缓存刷新单独计费统计，不计入前台对话的命中率。
+- **Prompt Cache 可观测性** — 展开 **会话信息** 查看上下文占用、缓存读写量和命中率。前台请求的命中率与后台缓存刷新开销分开统计。
 - **Steer / Queue** — 默认 **Steer** 在下一次模型调用前注入补充指令，**Queue** 等当前轮最终回复后再发送。`Option+S` / `Alt+S` 立即打断并发送，`Option+Q` / `Alt+Q` 撤回未读消息。可在 **Settings → UI** 切换默认行为。
 
 ### 对话分支与侧栏分区
@@ -168,9 +168,9 @@
 | **[`pi-goal-rail`](https://github.com/zhexusun10/pi-goal-rail)** | 默认启用 | 模型可能在验证结果之前就停下 | `/goal <任务>` 让模型在首次声明完成后，对照原始目标复查。默认连续确认两次或达到 6 轮时结束。作用于 Direct 和 Compile Planner。 |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | 默认启用 | 模型漏写超时参数时，测试或命令行可能无限挂起卡死整个任务 | 为内置 `bash` 工具配置默认 **120 秒**超时（支持 `/timeout` 实时调整），杜绝阻塞命令拖死运行。 |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | 默认启用 | 出厂不带 `web_search`，无法检索最新文档、规范与报错信息 | 统一的 `web_search` 与网页抓取工具，支持 **Parallel、Octen、Keenable、Exa、Perplexity、DeepSeek**；Parallel 和 Octen 使用独立 schema 且不跨源回退，其他路由支持自动回退。在**设置 → 扩展 → pi-better-web-search → 配置**中管理 Key、为搜索与抓取选择同一个首选服务商，或在 Keenable 行授权使用免费公共端点。 |
-| **`pi-n-fast`** | 默认不挂载 | 按会话切换 OpenAI 加速档位 | **仅适用于支持相应服务档位的 OpenAI 模型**（包括通过 Codex 接入的模型）。点击输入框中模型名左侧的闪电切换 Fast，或用 `/fast`、`/ultra` 切换档位。实心闪电表示已开启加速。选择「全局」后，新会话默认开启 Fast。加速可能额外收费。 |
+| **`pi-n-fast`** | 默认不挂载 | 按会话切换 OpenAI 加速档位 | 对支持加速的 OpenAI 模型（含 Codex 接入），点击模型名左侧的闪电切换 Fast，或用 `/fast`、`/ultra` 切换服务档位。选择「全局」后，新会话默认开启 Fast。 |
 
-在 Compile 主输入框切换 Fast 时，设置会同步到 Planner 和各节点，Merger 除外。只有使用上述 OpenAI 模型的请求会加速。
+Compile 主输入框的 Fast 设置同步到 Planner 和各执行节点，也可以在单个节点中独立切换。[服务档位与计费 →](docs/user-guide.md#pi-slash-commands)
 
 > **完整兼容 Pi 生态：** 自动发现 `~/.pi/agent` 外部扩展（Settings 中按需启用），支持 Pi 内置 **MCP** 客户端（在 `mcp.json` 或 `.pi/mcp.json` 配置后通过 `/mcp` 管理），加载工作区与全局 **Skills**（`/skill:...`），并与 `~/.pi/agent/models.json` 保持同步。
 
@@ -251,15 +251,15 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 
 无论在 Pi 内部还是外部，任何能监听到的事件，都可以触发 Pi 或脚本能完成的任何动作。一轮对话结束，可以触发外部脚本更新项目日志；日志的变化，又能成为另一个 Hook 的起点。
 
-**监听和过滤不需要调用模型。** 运行中的 Pi^n 后端负责接收事件、管理监听程序，并按事件 ID 去重。普通程序可以独立完成任务；需要 Pi 介入时，只有目标对话会收到最终消息，不会自动附带 Hook 配置、脚本或日志。
+**监听和过滤零模型调用。** Pi<sup>n</sup> 后端托管监听进程，按事件 ID 去重。脚本可以在本地处理完整个事件，也可以将筛选后的消息路由到指定的 Direct 或 Compile 会话。
 
-**现在就试试**：选择项目，在输入框中输入 `/ambienthook` 或 `/ambient hook`，空格后写下需求，直接发送。说清楚**关注什么变化、收到消息后做什么、什么情况下才需要打扰你**。如果想手动选择目标对话或「仅运行脚本」，点击输入框工具栏的 **Ambient Hook** 信号图标即可打开弹窗。
+用 `/ambienthook <规则>` 描述**监听什么、触发条件和执行动作**，或点击输入框的 **Ambient Hook** 图标指定目标会话。
 
 <p align="center">
   <img src="assets/readme-ambient-hook-zh.png" width="650" alt="新建 Ambient Hook 时选择「按描述决定」：用 oasdiff 在本地比对 OpenAPI 规范，兼容改动只记日志，不调用模型。遇到破坏性变更才新开 Compile，并行检查前端和 SDK，修复受影响的调用并运行契约测试。">
 </p>
 
-弹窗始终另开一个 Direct 编写 Hook。在已有对话中打开时，触发后默认续接原 Direct 或 Compile；在首页打开时，默认「按描述决定」。编写者可以按需查阅来源对话的上下文。以后想改规则，在侧栏 **Ambient** 分组找到编写对话，直接告诉 Pi 要改什么。
+弹窗会启动独立的 Direct 会话编写 Hook。事件触发后，可以续接原对话、新开 Direct / Compile，或仅运行脚本。所有编写会话集中在侧栏的 **Ambient** 分组。
 
 例如，在已登录 GitHub CLI（`gh`）的 GitHub 项目中输入：
 
@@ -323,7 +323,7 @@ npm run dev
 
 - **桌面端安装包：** 仅需网络与模型服务商认证。
 - **发布包与源码构建：** 需 Node.js 22.19+、Git 与 npm；源码构建另需稳定版 Rust 及本机编译工具（macOS 需 Xcode Command Line Tools；Windows 需 MSVC Build Tools）。
-- **体积与隔离策略：** Direct 模式与未开启隔离的 Compile 运行不限制工作区体积；开启「并行节点独立工作区」的 Compile 任务设有 15 GB 保护上限（可通过选择子目录或在设置中关闭隔离调整）。macOS 使用 Seatbelt 沙箱；Linux 需 `bubblewrap` 与非特权 namespace；Windows 工作区不是文件系统沙箱。
+- **[工作区隔离](docs/user-guide.md#choose-node-workspace-isolation)：** 启用「并行节点独立工作区」时，Compile 启动上限为 15 GB。macOS 使用 Seatbelt，Linux 使用 `bubblewrap` 和非特权 namespace，Windows 按目录隔离工作区，沿用当前用户的文件访问权限。
 - **保持屏幕常亮：** macOS 和 Windows 客户端可在「设置 → 桌面 → 保持屏幕常亮」中开启，避免系统自动休眠导致 Agent 暂停。默认关闭。
 
 </details>

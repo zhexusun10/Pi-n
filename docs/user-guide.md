@@ -148,7 +148,7 @@ A successful Planner turn in the source project can also leave background servic
 
 To explore a different solution without changing the original conversation, hover over the lower left of a completed assistant reply and click **Branch**. To branch from the latest completed reply instead, right-click the conversation in the sidebar and choose **Create branch**.
 
-The numbered branch opens as a new **Direct** conversation. It inherits the history up to the selected reply. A divider marks where the new conversation starts. **This is not a Git branch or a file snapshot.** Both Direct conversations work in the same project directory. If you only want to compare ideas, ask for an explanation before making edits.
+The numbered branch opens as a new **Direct** conversation in the same project directory. It inherits the history up to the selected reply. A divider marks the fork, after which each conversation maintains its own history.
 
 - **Group related conversations:** Right-click a conversation and choose **Move to section**. Name a new section or pick an existing one. To move several together, hover over **Conversation**, click **Select conversations**, select the rows, then use **Move to section** in the toolbar.
 - **Keep a thread handy:** Pinning moves it above the named sections. Unpinning returns it to its section. Drag to reorder conversations within a group.
