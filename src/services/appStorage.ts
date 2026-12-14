@@ -92,6 +92,12 @@ function stringLists(value: unknown): Record<string, string[]> | null {
     .flatMap(([owner, keys]) => Array.isArray(keys) ? [[owner, keys.filter(key => typeof key === "string")]] : [])) : null;
 }
 
+// Preserve both existing pins and the last quick-pin choice across palette changes.
+export function storedPinColor(value: unknown): PinDotColor | null {
+  if (value === "white" || value === "royal-blue") return "blue";
+  return isPinDotColor(value) ? value : null;
+}
+
 const decoders: { [K in keyof StoredJson]: (value: unknown) => StoredJson[K] | null } = {
   pi_n_projects: projects,
   pi_n_project_order: value => Array.isArray(value)
@@ -105,9 +111,10 @@ const decoders: { [K in keyof StoredJson]: (value: unknown) => StoredJson[K] | n
   pi_n_archived_runs: value => Array.isArray(value)
     ? [...new Set(value.filter((id): id is string => typeof id === "string" && id.length > 0 && !id.startsWith("pending-")))]
     : null,
-  pi_n_pinned_runs: value => record(value) ? Object.fromEntries(Object.entries(value)
-    .map(([id, color]) => [id, color === "white" ? "royal-blue" : color] as const)
-    .filter((entry): entry is [string, PinDotColor] => entry[0].length > 0 && !entry[0].startsWith("pending-") && isPinDotColor(entry[1]))) : null,
+  pi_n_pinned_runs: value => record(value) ? Object.fromEntries(Object.entries(value).flatMap(([id, raw]) => {
+    const color = storedPinColor(raw);
+    return id && !id.startsWith("pending-") && color ? [[id, color] as const] : [];
+  })) : null,
   pi_n_run_sections_v1: value => record(value) ? Object.fromEntries(Object.entries(value)
     .flatMap(([id, name]) => id && !id.startsWith("pending-") && typeof name === "string" && name.trim()
       ? [[id, name.trim()]] : [])) : null,

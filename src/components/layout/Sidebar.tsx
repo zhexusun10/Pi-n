@@ -4,8 +4,9 @@ import { t } from "../../i18n";
 import React, { useState } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { Plus, Settings2, Trash2, Copy, Split, PanelLeftClose, PanelLeftOpen, Loader2, createLucideIcon, RotateCcw, Search, Pin, PinOff, Check, ChevronDown } from "lucide-react";
-import { DEFAULT_PIN_DOT_COLOR, isPinDotColor, PIN_DOT_COLORS, type PinDotColor, type ProjectItem } from "../../types";
-import { readStorageString, STORAGE_KEYS, writeStorageString } from "../../services/appStorage";
+import { DEFAULT_PIN_DOT_COLOR, PIN_DOT_COLORS, type PinDotColor, type ProjectItem } from "../../types";
+import { readStorageString, STORAGE_KEYS, storedPinColor, writeStorageString } from "../../services/appStorage";
+import { isMacosTauriDesktop } from "../../services/apiBase";
 import type { RunIndicator } from "../../services/runIndicators";
 import { groupSidebarRuns } from "../../features/conversation/sidebarGroups";
 import { useSidebarCardDrag } from "../../hooks/useSidebarCardDrag";
@@ -299,7 +300,6 @@ function useTodayStart() {
 function pinColorLabel(color: PinDotColor): string {
   switch (color) {
     case "black": return t("黑色");
-    case "royal-blue": return t("宝蓝色");
     case "coral": return t("珊瑚红");
     case "blue": return t("蓝色");
     case "yellow": return t("黄色");
@@ -570,18 +570,35 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const runsListId = React.useId();
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [archivedRunsWorkspace, setArchivedRunsWorkspace] = useState<string | null>(null);
-  const [lastPinColor, setLastPinColor] = useState(() => {
-    const stored = readStorageString(STORAGE_KEYS.lastPinColor);
-    return isPinDotColor(stored) ? stored : DEFAULT_PIN_DOT_COLOR;
-  });
+  const [lastPinColor, setLastPinColor] = useState(() =>
+    storedPinColor(readStorageString(STORAGE_KEYS.lastPinColor)) ?? DEFAULT_PIN_DOT_COLOR);
   // Only undo a collapse we caused by resizing; a user's manual choice wins.
   const autoCollapsedRef = React.useRef(isCollapsed);
-  const toggleCollapsed = () => {
+  const macos = isMacosTauriDesktop();
+  const toggleRef = React.useRef<HTMLButtonElement>(null);
+  const toggleCollapsed = React.useCallback(() => {
     autoCollapsedRef.current = false;
-    setIsCollapsed(!isCollapsed);
+    setIsCollapsed(previous => !previous);
     setProjectContextMenu(null);
     setRunContextMenu(null);
-  };
+  }, []);
+
+  React.useEffect(() => {
+    if (!macos) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || !event.ctrlKey || !event.metaKey ||
+          event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      // Keep the editor focused, but don't leave focus in a disappearing list.
+      const toggle = toggleRef.current;
+      if (toggle?.closest("aside")?.contains(document.activeElement)) toggle.focus({ preventScroll: true });
+      toggleCollapsed();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [macos, toggleCollapsed]);
 
   const [projectContextMenu, setProjectContextMenu] = useState<(ContextMenuAnchor & { project: ProjectItem }) | null>(null);
   const [runContextMenu, setRunContextMenu] = useState<(ContextMenuAnchor & { runId: string; provisionalPrompt?: string }) | null>(null);
@@ -1181,7 +1198,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         </div>
         <button
           type="button"
+          ref={toggleRef}
           className="sidebar-toggle-btn"
+          aria-keyshortcuts={macos ? "Control+Meta+S" : undefined}
           onClick={toggleCollapsed}
           aria-label={isCollapsed ? t("展开侧边栏") : t("收起侧边栏")}
           aria-expanded={!isCollapsed}

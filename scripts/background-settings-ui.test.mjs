@@ -28,10 +28,44 @@ async function openSettings(page) {
   await page.waitForFunction(() => document.querySelector(".save-config-btn")?.disabled === false);
 }
 
-const paths = page => page.locator(".app-background-root > .relative > .absolute .floating-path");
-const grid = page => page.locator(".app-background-root .landing-page-grid");
-const customImage = page => page.locator(".app-background-root .landing-page-custom-image");
-const customCode = page => page.locator(".app-background-root .landing-page-custom-code");
+const paths = page => page.locator(".landing-background .floating-path");
+const grid = page => page.locator(".landing-background .landing-page-grid");
+const customImage = page => page.locator(".landing-background .landing-page-custom-image");
+const customCode = page => page.locator(".landing-background .landing-page-custom-code");
+
+async function assertHomeBounds(page) {
+  const layout = await page.evaluate(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const sidebar = rect(".sidebar");
+    const style = getComputedStyle(document.querySelector(".sidebar"));
+    const background = rect(".landing-background > *");
+    const center = (sidebar.right + innerWidth) / 2;
+    return {
+      sidebarInsets: [sidebar.left, sidebar.top, innerHeight - sidebar.bottom],
+      surface: [style.backgroundColor, style.boxShadow, style.borderRadius],
+      backgroundInsets: [background.left - sidebar.right, background.top, innerWidth - background.right, innerHeight - background.bottom],
+      centered: [".main", ".landing-composer"].every(selector => {
+        const box = rect(selector);
+        return Math.abs((box.left + box.right) / 2 - center) < 0.5;
+      }),
+    };
+  });
+  assert.deepEqual(layout, {
+    sidebarInsets: [0, 0, 0], surface: ["rgb(255, 255, 255)", "none", "0px"],
+    backgroundInsets: [0, 0, 0, 0], centered: true,
+  }, "the background and composer share the space beside the docked sidebar");
+}
+
+async function assertSloganAligned(page, selector) {
+  const delta = await page.evaluate(selector => {
+    const center = target => {
+      const rect = document.querySelector(target).getBoundingClientRect();
+      return (rect.left + rect.right) / 2;
+    };
+    return center(".landing-title-copy") - center(selector);
+  }, selector);
+  assert.ok(Math.abs(delta) < 0.5, `welcome text is centered over ${selector}, offset: ${delta}px`);
+}
 
 test("Harness defaults keep Feedback opt-in and saved choices survive reload", { timeout: 90_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
@@ -177,7 +211,7 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
   const modes = page.locator(".landing-screen .prompt-box-mode-btn");
   const uiCard = page.getByRole("region", { name: "UI settings", exact: true });
   try {
-    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 20_000 });
     const direct = modes.filter({ hasText: "Direct" });
     const compile = modes.filter({ hasText: "Compile" });
     await direct.waitFor();
@@ -227,6 +261,7 @@ test("home always starts in Direct and Settings groups execution and UI cards cl
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(hideCompileMode, true);
     assert.equal(await modes.count(), 0);
+    await assertSloganAligned(page, ".landing-composer");
     assert.equal(await actions.count(), 1);
     assert.equal(await actions.first().getAttribute("data-testid"), "composer-terminal-toggle");
     await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -316,12 +351,28 @@ test("home background saves only after acceptance, persists, and preserves the a
   page.setDefaultTimeout(10_000);
   page.on("pageerror", error => errors.push(String(error)));
   try {
-    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await page.locator(".landing-screen textarea").fill("Keep this draft");
     await grid(page).waitFor();
     assert.equal(await paths(page).count(), 0);
     assert.equal(await grid(page).count(), 1, "the tri-color grid is the default");
+    await assertHomeBounds(page);
+    await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
+    await page.locator(".landing-composer .prompt-box-mode-btn", { hasText: "Compile" }).click();
+    await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
+    await page.getByRole("button", { name: "Collapse sidebar" }).click();
+    await assertHomeBounds(page);
+    await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
+    await page.getByRole("button", { name: "Expand sidebar" }).click();
+    await assertHomeBounds(page);
     await page.evaluate(() => { window.originalComposer = document.querySelector(".landing-screen textarea"); });
+    await page.setViewportSize({ width: 640, height: 800 });
+    await page.getByRole("button", { name: "Expand sidebar" }).click();
+    await assertHomeBounds(page);
+    await page.setViewportSize({ width: 390, height: 800 });
+    assert.equal(await page.locator(".landing-composer").isVisible(), false, "an open phone sidebar leaves no clipped controls");
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await assertHomeBounds(page);
 
     await openSettings(page);
     const uiCard = page.getByRole("region", { name: "UI settings", exact: true });
@@ -376,12 +427,11 @@ test("home background saves only after acceptance, persists, and preserves the a
     assert.equal(await page.locator(".landing-screen textarea").inputValue(), "Keep this draft");
 
     await page.locator('[data-run-id="saved"]').click();
-    await page.waitForFunction(() => !document.querySelector(".app-background-root").classList.contains("landing-active"));
-    await page.waitForFunction(() => getComputedStyle(document.querySelector(".landing-page-grid").parentElement).opacity === "0");
+    await page.waitForFunction(() => getComputedStyle(document.querySelector(".landing-background")).opacity === "0");
     assert.equal(await page.locator(".main").evaluate(element => getComputedStyle(element).overflow), "hidden", "the workbench retains its clipping");
     await page.getByRole("button", { name: "New conversation", exact: true }).click();
-    await page.waitForFunction(() => document.querySelector(".app-background-root").classList.contains("landing-active"));
-    await page.waitForFunction(() => getComputedStyle(document.querySelector(".landing-page-grid").parentElement).opacity === "1");
+    await page.waitForFunction(() => getComputedStyle(document.querySelector(".landing-background")).opacity === "1");
+    await assertSloganAligned(page, ".landing-composer .prompt-box-mode-selector");
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await grid(page).waitFor();
@@ -397,6 +447,7 @@ test("home background saves only after acceptance, persists, and preserves the a
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await paths(page).first().waitFor();
+    await assertHomeBounds(page);
     assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_landing_background_v1")), "paths");
 
     // Open the inline custom background editor: test invalid file, direct code paste (CSS/JS/GLSL), image upload, and removal.
@@ -435,6 +486,7 @@ test("home background saves only after acceptance, persists, and preserves the a
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await customCode(page).waitFor();
+    await assertHomeBounds(page);
     assert.equal(await grid(page).count(), 0);
     assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_landing_background_v1")), "custom");
 
@@ -453,6 +505,7 @@ test("home background saves only after acceptance, persists, and preserves the a
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await page.locator("canvas.landing-page-custom-code").waitFor();
+    await assertHomeBounds(page);
 
     // Replace with an SVG image background, save, then remove back to the plus button.
     await openSettings(page);
@@ -465,6 +518,7 @@ test("home background saves only after acceptance, persists, and preserves the a
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await customImage(page).waitFor();
+    await assertHomeBounds(page);
     assert.equal(await customCode(page).count(), 0);
 
     await openSettings(page);
@@ -519,6 +573,17 @@ test("Graph status labels and sidebar logo keep their colors when display prefer
     const runningLabel = page.locator('.task-node[data-node-id="task"] .status.running');
     const completedLabel = page.locator('.task-node[data-node-id="done"] .status.completed');
     const assertStatusColors = async () => {
+      const colors = await page.locator('.sidebar').evaluate(sidebar => {
+        const color = selector => getComputedStyle(sidebar.querySelector(selector)).color;
+        return {
+          project: color('.proj-name-row strong'), conversation: color('.run-title-text'),
+          path: color('.proj-path-text'), heading: color('.nav-section'), toggle: color('.sidebar-toggle-btn svg'),
+          settings: color('.sidebar-bottom-btn'), muted: getComputedStyle(sidebar).getPropertyValue('--text-muted').trim(),
+        };
+      });
+      const primary = 'rgb(24, 24, 24)', secondary = 'rgb(114, 114, 114)';
+      assert.deepEqual(colors, { project: primary, conversation: primary, path: secondary, heading: secondary,
+        toggle: secondary, settings: secondary, muted: '#A0A0A0' }, 'accent changes preserve neutral text and icons');
       assert.equal(await runningLabel.evaluate(element => getComputedStyle(element).color), "rgb(43, 102, 229)");
       assert.equal(await completedLabel.evaluate(element => getComputedStyle(element).color), "rgb(16, 185, 129)");
       assert.equal(await page.locator(".chip-dot.completed").evaluate(element => getComputedStyle(element).backgroundColor), "rgb(16, 185, 129)");
@@ -529,7 +594,7 @@ test("Graph status labels and sidebar logo keep their colors when display prefer
     const palette = await logoFills();
     assert.equal(new Set(palette).size, 4);
 
-    for (const [accent, background] of [["blue", "grid"], ["black", "paths"]]) {
+    for (const [accent, background] of [["blue", "grid"], ["black", "paths"], ["custom", "grid"]]) {
       await openSettings(page);
       await page.locator(`input[name="accent-color"][value="${accent}"]`).check();
       await page.locator(`input[name="landing-background"][value="${background}"]`).check();
@@ -1013,7 +1078,7 @@ test("completion notification fires for the currently viewed conversation when h
   }
 });
 
-test("accent color stages with Settings, updates cards/composer/pulse together and persists across reload", { timeout: 90_000 }, async () => {
+test("accent color stages with Settings, keeps sidebar cards gray and updates bubbles, composer and pulse", { timeout: 90_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
   let savedConfig = { ...config }, failSave = true;
   const errors = [], saves = [];
@@ -1141,7 +1206,7 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
   });
 
   try {
-    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await page.locator(".project-workspace-item.active").waitFor();
     await page.locator(".run-dot.running-pulse").waitFor();
     await page.locator(".landing-screen textarea").fill("Hello accent");
@@ -1173,8 +1238,8 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     });
     const bluePreview = await readPreview("blue");
     const blackPreview = await readPreview("black");
-    assert.equal(bluePreview.sidebarBg, bluePreview.bubbleBg);
-    assert.equal(blackPreview.sidebarBg, blackPreview.bubbleBg);
+    assert.equal(bluePreview.sidebarBg, "rgb(244, 244, 244)");
+    assert.equal(blackPreview.sidebarBg, bluePreview.sidebarBg);
     assert.equal(bluePreview.bubbleBg, "rgb(239, 246, 255)");
     await blackOption.check();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -1207,7 +1272,7 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     assert.equal(blueStyles.wsBg, bluePreview.sidebarBg);
     assert.equal(blueStyles.sendBg, bluePreview.sendBg);
 
-    // The selected sidebar card and the conversation both use the blue accent.
+    // The sidebar keeps its neutral selection while messages use the accent.
     const runCard = page.locator('.run-item[data-run-id="accent-run"]');
     await runCard.click();
     await page.locator(".chat-bubble-user").waitFor();
@@ -1245,7 +1310,8 @@ test("accent color stages with Settings, updates cards/composer/pulse together a
     assert.equal(blueConv.chosenBg, bluePreview.sidebarBg);
     assert.equal(blueConv.latestBg, "rgb(43, 102, 229)");
     assert.equal(blueConv.runningToolBorder, "rgba(59, 130, 246, 0.42)");
-    assert.equal(blueConv.runningToolShadow, "rgba(59, 130, 246, 0.09) 0px 0px 14px 0px, rgba(59, 130, 246, 0.11) 0px 1px 0px 0px inset");
+    assert.equal(blueConv.runningToolShadow, "rgba(24, 24, 24, 0.09) 0px 0px 14px 0px, rgba(59, 130, 246, 0.11) 0px 1px 0px 0px inset",
+      "the outer shadow stays neutral and the inset follows the running color");
     assert.equal(blueConv.runningStatusColor, "rgb(59, 130, 246)");
 
     // Saving Black applies neutral gray cards and black controls, including after reload.
@@ -1348,7 +1414,7 @@ test("custom hex accent color validates input, updates preview, applies on save,
   page.on("pageerror", error => errors.push(String(error)));
 
   try {
-    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await page.locator(".run-dot.running-pulse").waitFor();
     await openSettings(page);
 
@@ -1380,28 +1446,26 @@ test("custom hex accent color validates input, updates preview, applies on save,
       "rgb(225, 29, 72)",
       "preview updates live while editing primary hex",
     );
-    assert.equal(
-      await accentGroup.locator(".settings-accent-preview.is-custom .settings-accent-preview-card").evaluate(el => getComputedStyle(el).backgroundColor),
-      "rgb(253, 237, 240)",
-      "preview card uses the auto-derived secondary tint",
-    );
+    const sidebarBg = "rgb(244, 244, 244)";
+    const customPreview = accentGroup.locator(".settings-accent-preview.is-custom");
+    const previewColor = selector => customPreview.locator(selector).evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.equal(await previewColor(".settings-accent-preview-bubble"), "rgb(253, 237, 240)", "auto-derived bubble tint");
+    assert.equal(await previewColor(".settings-accent-preview-card"), sidebarBg);
 
     // Explicitly customizing the secondary hex overrides the card background while keeping reset-to-auto available.
     await secondaryHexInput.fill("#f1f5f9");
     await secondaryHexInput.blur();
     assert.equal(await secondaryHexInput.inputValue(), "#F1F5F9");
-    assert.equal(
-      await accentGroup.locator(".settings-accent-preview.is-custom .settings-accent-preview-card").evaluate(el => getComputedStyle(el).backgroundColor),
-      "rgb(241, 245, 249)",
-      "preview card reflects the custom secondary hex",
-    );
+    assert.equal(await previewColor(".settings-accent-preview-bubble"), "rgb(241, 245, 249)", "custom bubble tint");
+    assert.equal(await previewColor(".settings-accent-preview-card"), sidebarBg);
     assert.equal(await page.evaluate(() => document.documentElement.dataset.accentColor), "blue", "draft does not apply before save");
 
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    await page.waitForFunction(() => document.documentElement.dataset.accentColor === "custom"
+    await page.waitForFunction(expected => document.documentElement.dataset.accentColor === "custom"
       && getComputedStyle(document.querySelector(".run-dot.running-pulse")).backgroundColor === "rgb(225, 29, 72)"
-      && getComputedStyle(document.querySelector(".project-workspace-item.active")).backgroundColor === "rgb(241, 245, 249)");
+      && getComputedStyle(document.documentElement).getPropertyValue("--user-bubble-bg").trim() === "#F1F5F9"
+      && getComputedStyle(document.querySelector(".project-workspace-item.active")).backgroundColor === expected, sidebarBg);
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator(".run-dot.running-pulse").waitFor();
@@ -1413,7 +1477,7 @@ test("custom hex accent color validates input, updates preview, applies on save,
         pulse: getComputedStyle(document.querySelector(".run-dot.running-pulse")).backgroundColor,
         wsBg: getComputedStyle(document.querySelector(".project-workspace-item.active")).backgroundColor,
       })),
-      { attr: "custom", hex: "#E11D48", secondary: "#F1F5F9", pulse: "rgb(225, 29, 72)", wsBg: "rgb(241, 245, 249)" },
+      { attr: "custom", hex: "#E11D48", secondary: "#F1F5F9", pulse: "rgb(225, 29, 72)", wsBg: sidebarBg },
     );
 
     // Resetting secondary to auto restores the auto-derived tint and clears the manual override.
@@ -1422,7 +1486,8 @@ test("custom hex accent color validates input, updates preview, applies on save,
     assert.equal(await secondaryHexInput.inputValue(), "#FDEDF0");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
-    await page.waitForFunction(() => getComputedStyle(document.querySelector(".project-workspace-item.active")).backgroundColor === "rgb(253, 237, 240)");
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--user-bubble-bg").trim() === "#FDEDF0");
+    assert.equal(await page.locator(".project-workspace-item.active").evaluate(el => getComputedStyle(el).backgroundColor), sidebarBg);
     assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_custom_accent_secondary_hex_v1")), null);
     assert.deepEqual(errors, []);
   } finally {

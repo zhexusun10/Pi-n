@@ -27,6 +27,7 @@ export function contextMenuAnchor(event: React.MouseEvent<HTMLElement> | React.K
 }
 
 interface ContextMenuContextValue {
+  fromSidebar: boolean;
   registerSubmenu: (el: HTMLElement) => () => void;
   closeMenu: (restoreFocus: boolean) => void;
   subscribeSiblingHover: (listener: (hoveredTrigger: Element | null) => void) => () => void;
@@ -74,11 +75,13 @@ export function ContextMenu({ anchor, placement = "at-point", label, onClose, ch
     };
   }, []);
 
+  // Portaled submenus need the same surface as their originating menu.
   const contextValue = useMemo<ContextMenuContextValue>(() => ({
+    fromSidebar: Boolean(anchor.trigger.closest(".sidebar")),
     registerSubmenu,
     closeMenu: close,
     subscribeSiblingHover,
-  }), [close, registerSubmenu, subscribeSiblingHover]);
+  }), [anchor.trigger, close, registerSubmenu, subscribeSiblingHover]);
 
   useLayoutEffect(() => {
     const menu = menuRef.current!;
@@ -169,6 +172,7 @@ export function ContextMenu({ anchor, placement = "at-point", label, onClose, ch
         role="menu"
         aria-label={label}
         className="context-menu keyboard-context-menu"
+        data-sidebar-menu={contextValue.fromSidebar || undefined}
         style={position}
         onKeyDown={onKeyDown}
         onPointerOver={event => {
@@ -361,6 +365,7 @@ export function ContextMenuSubmenu({
           role="menu"
           aria-label={label}
           className="context-menu keyboard-context-menu context-menu-submenu"
+          data-sidebar-menu={ctx?.fromSidebar || undefined}
           style={position}
           onPointerEnter={clearCloseTimer}
           onPointerLeave={scheduleClose}

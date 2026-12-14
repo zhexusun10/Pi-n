@@ -121,13 +121,13 @@
   flex-shrink: 0;
   height: var(--bubble-tool-size);
   padding-right: 5px;
-  color: #888b8e;
+  color: var(--text-secondary);
   user-select: none;
 }
 
 .chat-bubble-tools time {
   margin-right: 5px;
-  color: #989a9d;
+  color: var(--text-tertiary);
   font-size: 12px;
   line-height: 18px;
   font-variant-numeric: tabular-nums;
@@ -465,7 +465,8 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
   left: 0;
   width: calc(100% / 3);
   display: flex;
-  height: 18px;
+  margin-top: 3px;
+  height: 16px;
   gap: 2px;
   padding: 0;
   font-size: 12px;
@@ -473,6 +474,7 @@ body:has([aria-modal="true"]) .chat-bubble-tools {
 }
 
 .reply-actions time {
+  line-height: 16px;
   white-space: nowrap;
 }
 
@@ -873,7 +875,7 @@ button.session-label-toggle:focus-visible {
   bottom: 0;
   left: 0;
   right: 0;
-  padding: 0 18px 14px;
+  padding: 0 18px var(--composer-bottom-inset);
   background: transparent;
   flex-shrink: 0;
   z-index: 18;

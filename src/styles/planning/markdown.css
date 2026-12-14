@@ -479,6 +479,11 @@
 .markdown-status-icon.is-danger { color: var(--status-danger); }
 .markdown-status-icon.is-waiting { color: var(--status-waiting); }
 .markdown-status-icon.is-info { color: var(--brand-default); }
+.markdown-status-icon.is-blue { color: var(--blue-accent-color); }
+.markdown-status-icon.is-orange { color: #ea751c; }
+.markdown-status-icon.is-purple { color: var(--graph-edge-feedback); }
+.markdown-status-icon.is-brown { color: #99664b; }
+.markdown-status-icon.is-neutral { color: var(--text-primary); }
 
 .markdown-content code:not(pre code) {
   font-family: var(--font-mono, monospace);
@@ -506,15 +511,14 @@
 
 /* Use light thumbs against the dark code surface. */
 .markdown-content:not(.thinking-markdown) pre {
-  --scrollbar-thumb: rgba(226, 232, 240, 0.55);
-  --scrollbar-thumb-hover: rgba(226, 232, 240, 0.75);
+  --scrollbar-thumb: rgba(226, 232, 240, 0.75);
   --scrollbar-thumb-active: rgba(226, 232, 240, 0.9);
 }
 
 .markdown-content pre code {
   font-family: var(--font-mono, monospace);
   font-size: 12px;
-  color: #e2e8f0;
+  color: var(--text-on-code);
   line-height: 18px;
   background: transparent;
   padding: 0;
@@ -566,19 +570,19 @@
   place-items: center;
   border: none;
   background: transparent;
-  color: #cbd5e1;
+  color: #D4D4D4;
 }
 
 .markdown-content .code-copy-btn:hover {
-  color: #f8fafc;
+  color: #FFFFFF;
 }
 
 .thinking-markdown .code-copy-btn {
-  color: #64748b;
+  color: var(--text-secondary);
 }
 
 .thinking-markdown .code-copy-btn:hover {
-  color: #334155;
+  color: var(--text-primary);
 }
 
 .markdown-content .code-copy-check,
@@ -615,11 +619,18 @@
 
 .markdown-content blockquote {
   margin: var(--markdown-block-gap, 10px) 0;
-  padding: 6px 12px;
-  border-left: 3px solid var(--text-primary);
-  color: var(--text-secondary);
-  background: var(--bg-surface);
-  border-radius: var(--radius-compact);
+  padding-block: 2px;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--border-hover);
+  color: color-mix(in srgb, var(--text-secondary) 70%, var(--text-primary));
+}
+
+.markdown-content blockquote > :first-child {
+  margin-top: 0;
+}
+
+.markdown-content blockquote > :last-child {
+  margin-bottom: 0;
 }
 
 /* A table keeps its native column sizing and semantics. Only its viewport
@@ -632,8 +643,7 @@
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
-  --scrollbar-thumb: color-mix(in srgb, var(--text-primary) 25%, transparent);
-  --scrollbar-thumb-hover: color-mix(in srgb, var(--text-primary) 40%, transparent);
+  --scrollbar-thumb: color-mix(in srgb, var(--text-primary) 40%, transparent);
   --scrollbar-thumb-active: color-mix(in srgb, var(--text-primary) 55%, transparent);
 }
 
@@ -670,7 +680,7 @@
 .markdown-content th {
   font-weight: 600;
   word-break: keep-all;
-  color: var(--black-accent-color);
+  color: var(--text-primary);
   background: var(--bg-surface);
 }
 

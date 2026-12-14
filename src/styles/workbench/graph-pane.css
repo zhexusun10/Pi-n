@@ -8,27 +8,13 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
-  margin: var(--shell-gap) 0;
-  border: var(--border-width) solid var(--border-default);
   background: var(--bg-canvas);
-  border-radius: var(--radius-surface);
   overflow: hidden;
-  box-shadow: var(--shell-panel-shadow);
   position: relative;
   isolation: isolate;
-  /* Keep the workbench and its overflowing outer shadow on their own
-     compositing layer so unmounting it cannot leave stale shadow tiles in
-     .main's left gutter beside .sidebar in WKWebView. */
-  transform: translateZ(0);
-  -webkit-backface-visibility: hidden;
-  backface-visibility: hidden;
   /* The graph's inner canvas uses this width, not its animated aperture, so it
      stays measured at the final split size while the pane opens and closes. */
   container-type: inline-size;
-}
-
-.has-desktop-titlebar .app-shell.is-tauri-macos .workbench {
-  margin-top: 0;
 }
 
 .workbench.resizing {
@@ -48,10 +34,7 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-surface);
-  border-top-left-radius: var(--radius-surface);
-  border-bottom-left-radius: var(--radius-surface);
-  /* Keep a moving composer visible across split/full-width panes. The outer
-   * workbench still clips the workspace's rounded border and viewport. */
+  /* Keep a moving composer visible across split/full-width panes. */
   overflow: visible;
   /* Match the graph pane's fade in GraphWorkbench; manual drags opt out via
    * .workbench.resizing. */
@@ -179,7 +162,7 @@
 }
 
 .status.blocked {
-  color: var(--status-blocked, #64748B);
+  color: var(--status-blocked);
 }
 
 .status.dirty,
@@ -481,7 +464,7 @@
 }
 
 .task-node.blocked {
-  --task-node-border-color: var(--status-blocked-border, #94A3B8);
+  --task-node-border-color: var(--status-blocked-border);
 }
 
 .task-node.paused {
@@ -679,7 +662,7 @@
   z-index: 1;
   width: 6px;
   height: 6px;
-  background: var(--text-tertiary, #94A3B8);
+  background: var(--text-tertiary);
   border: var(--border-width) solid var(--bg-canvas);
   border-radius: 50%;
   min-width: 6px;

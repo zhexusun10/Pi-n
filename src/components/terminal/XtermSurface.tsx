@@ -3,6 +3,7 @@ import { Terminal as XtermTerminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { isMacosPlatform, isWindowsTauriDesktop } from "../../services/apiBase";
+import { tokens } from "../../tokens";
 import { copyTextToClipboard, openExternalUrl, resolveExternalHttpUrl } from "../../services/externalLink";
 
 interface XtermSurfaceProps {
@@ -20,27 +21,27 @@ interface XtermSurfaceProps {
 
 const LIGHT_TERMINAL_THEME = {
   background: "#FFFFFF",
-  foreground: "#0F172A",
-  cursor: "#0F172A",
+  foreground: tokens.textPrimary,
+  cursor: tokens.textPrimary,
   cursorAccent: "#FFFFFF",
   selectionBackground: "rgba(37, 99, 235, 0.22)",
-  selectionInactiveBackground: "rgba(100, 116, 139, 0.16)",
-  black: "#0F172A",
+  selectionInactiveBackground: "rgba(114, 114, 114, 0.16)",
+  black: tokens.textPrimary,
   red: "#DC2626",
   green: "#059669",
   yellow: "#B45309",
   blue: "#2563EB",
   magenta: "#7C3AED",
   cyan: "#0891B2",
-  white: "#475569",
-  brightBlack: "#64748B",
+  white: "#545454",
+  brightBlack: tokens.textSecondary,
   brightRed: "#EF4444",
   brightGreen: "#10B981",
   brightYellow: "#D97706",
   brightBlue: "#3B82F6",
   brightMagenta: "#8B5CF6",
   brightCyan: "#06B6D4",
-  brightWhite: "#1E293B",
+  brightWhite: "#292929",
 } as const;
 
 const BASE_TERMINAL_FONT_FAMILY =

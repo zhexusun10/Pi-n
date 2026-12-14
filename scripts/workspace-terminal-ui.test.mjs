@@ -782,9 +782,11 @@ for (const platform of ["macos", "windows"]) {
       assert.ok(cardBox.y >= composerAfter.y + composerAfter.height - 2,
         "terminal card must sit below the composer");
 
-      // Border radius aligns with workbench (16px).
+      // The terminal and workbench rely on the shell's shared corner clip.
       const cardRadius = await card.evaluate((el) => getComputedStyle(el).borderRadius);
-      assert.equal(cardRadius, "16px");
+      assert.equal(cardRadius, "0px");
+      const dividerStyle = () => card.evaluate(el => getComputedStyle(el).borderTopStyle);
+      assert.equal(await dividerStyle(), "solid", "the docked terminal has a straight top divider");
       const rowsFont = await page.locator(".workspace-terminal-xterm .xterm-rows").evaluate((el) => getComputedStyle(el).fontFamily);
       if (platform === "macos") {
         assert.match(rowsFont, /^"?PiTermBlocks"?\b/, `macOS terminal must prepend PiTermBlocks for block-element alignment, got: ${rowsFont}`);
@@ -805,8 +807,9 @@ for (const platform of ["macos", "windows"]) {
       const wbCardBox = await card.boundingBox();
       assert.ok(Math.abs(wbCardBox.x - workbenchBox.x) <= 1, "terminal left edge aligns with workbench");
       assert.ok(Math.abs(wbCardBox.width - workbenchBox.width) <= 1, "terminal width aligns with workbench");
-      assert.ok(Math.abs(wbCardBox.y - (workbenchBox.y + workbenchBox.height) - 8) <= 1,
-        "docked terminal sits 8px below the workbench");
+      assert.ok(Math.abs(wbCardBox.y - (workbenchBox.y + workbenchBox.height)) < 1,
+        "the terminal meets the workbench without an outer gap");
+      assert.equal(wbCardBox.y + wbCardBox.height, page.viewportSize().height, "the terminal meets the bottom of the window");
 
       // Switch to Conversation 2: terminal stays open with the same single PTY session.
       await page.locator(`[data-run-id="${runA2.runId}"]`).click();
@@ -816,7 +819,7 @@ for (const platform of ["macos", "windows"]) {
       assert.equal(callsAfterConvSwitch.filter((c) => c.cmd === "terminal_create").length, 1);
       assert.equal(callsAfterConvSwitch.filter((c) => c.cmd === "terminal_kill").length, 0);
 
-      // 4. Green maximize button expands terminal to match the exact workbench bounds & 18px radius.
+      // 4. Green maximize button expands the terminal to the exact workbench bounds.
       // First measure full-height workbench bounds when terminal is minimized vs maximized.
       await page.locator('[data-terminal-action="minimize"]').click();
       assert.equal(await dock.isVisible(), false, "yellow minimize button must hide the terminal card");
@@ -836,9 +839,10 @@ for (const platform of ["macos", "windows"]) {
         1,
       );
 
-      // Click green maximize button -> matches fullWorkbenchBox exact geometry and 18px radius!
+      // Maximizing should leave no inset around the terminal.
       await page.locator('[data-terminal-action="maximize"]').click();
       assert.equal(await dock.getAttribute("data-terminal-mode"), "maximized");
+      assert.equal(await dividerStyle(), "none", "no divider in maximized mode");
       const maxCardBox = await card.boundingBox();
       assert.ok(Math.abs(maxCardBox.x - fullWorkbenchBox.x) <= 1, `max x (${maxCardBox.x}) matches workbench x (${fullWorkbenchBox.x})`);
       assert.ok(Math.abs(maxCardBox.y - fullWorkbenchBox.y) <= 1, `max y (${maxCardBox.y}) matches workbench y (${fullWorkbenchBox.y})`);
@@ -849,6 +853,7 @@ for (const platform of ["macos", "windows"]) {
       // Click green button again -> restores docked height.
       await page.locator('[data-terminal-action="maximize"]').click();
       assert.equal(await dock.getAttribute("data-terminal-mode"), "open");
+      assert.equal(await dividerStyle(), "solid", "restoring the terminal restores the divider");
 
       // 5. Switching workspace hides workspace-alpha's terminal and scopes a separate terminal to workspace-beta.
       await page.locator("button.project-workspace-item", { hasText: "workspace-beta" }).click();
@@ -1058,18 +1063,18 @@ test("desktop terminal animates open, maximize, restore, minimize, and close wit
     const dock = page.locator('[data-testid="workspace-terminal-dock"]');
     const card = page.locator('[data-testid="workspace-terminal-card"]');
     await card.waitFor({ state: "visible" });
-    const shadowClip = await dock.evaluate(el => {
+    const dividerClip = await dock.evaluate(el => {
       const [opening] = el.getAnimations();
       if (!opening) return null;
-      const { left, top, height } = el.getBoundingClientRect();
-      return { x: Math.floor(left) - 7, y: Math.floor(top + height / 2), width: 6, height: 16 };
+      const { left, top } = el.getBoundingClientRect();
+      return { x: Math.floor(left), y: Math.floor(top), width: 24, height: 4 };
     });
-    assert.ok(shadowClip, "opening terminal must run a live animation");
-    const animatingShadow = await page.screenshot({ clip: shadowClip });
+    assert.ok(dividerClip, "opening terminal must run a live animation");
+    const animatingDivider = await page.screenshot({ clip: dividerClip });
     await dock.evaluate(el => el.getAnimations()[0].finish());
     await page.waitForFunction(() => !document.querySelector('[data-testid="workspace-terminal-dock"]').getAnimations().length);
-    const settledShadow = await page.screenshot({ clip: shadowClip });
-    assert.ok(animatingShadow.equals(settledShadow), "the left shadow must not pop in after the terminal opens");
+    const settledDivider = await page.screenshot({ clip: dividerClip });
+    assert.ok(animatingDivider.equals(settledDivider), "the divider must not pop in after the terminal opens");
 
     // Verify authentic macOS expand traffic-light icon (two solid triangles).
     const expandPaths = await card.locator('[data-terminal-action="maximize"] [data-traffic-glyph="expand"] path').count();

@@ -1018,7 +1018,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
               </div>
               </div>
               <h5 className="settings-ui-group-title">{t("重点色")}</h5>
-              <p className="section-desc">{t("选择卡片、输入框控件与运行呼吸灯的重点色风格。")}</p>
+              <p className="section-desc">{t("选择消息气泡、输入框控件与运行呼吸灯的重点色风格。")}</p>
               <fieldset className="settings-accent-options" disabled={saving}>
                 <legend className="sr-only">{t("重点色")}</legend>
                 <label className={`settings-accent-option ${accentColor === "blue" ? "is-selected" : ""}`}>
@@ -1044,7 +1044,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                         setAccentColorDraft("blue");
                         setCustomAccentHexError("");
                       }} />
-                    <span><strong>{t("蓝色")}</strong><small>{t("淡蓝色卡片搭配蓝色输入框与呼吸灯")}</small></span>
+                    <span><strong>{t("蓝色")}</strong><small>{t("淡蓝色气泡搭配蓝色输入框与呼吸灯")}</small></span>
                   </span>
                 </label>
                 <label className={`settings-accent-option ${accentColor === "black" ? "is-selected" : ""}`}>
@@ -1070,7 +1070,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                         setAccentColorDraft("black");
                         setCustomAccentHexError("");
                       }} />
-                    <span><strong>{t("黑色")}</strong><small>{t("灰色卡片搭配黑色输入框与呼吸灯")}</small></span>
+                    <span><strong>{t("黑色")}</strong><small>{t("灰色气泡搭配黑色输入框与呼吸灯")}</small></span>
                   </span>
                 </label>
                 <div className={`settings-accent-option settings-accent-option-custom ${accentColor === "custom" ? "is-selected" : ""}`}>

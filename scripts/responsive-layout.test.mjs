@@ -143,7 +143,11 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
       return [sidebar.left, sidebar.top, innerHeight - sidebar.bottom, workbench.top,
         innerHeight - workbench.bottom, workbench.left - sidebar.right, innerWidth - workbench.right];
     });
-    assert.deepEqual(gutters, Array(7).fill(6), "the sidebar and workbench share a 6px gap and outer inset");
+    assert.deepEqual(gutters, Array(7).fill(0), "the sidebar and workbench meet each other and the window edges");
+    assert.deepEqual(await page.locator(".workbench").evaluate(element => {
+      const style = getComputedStyle(element);
+      return [style.borderWidth, style.borderRadius, style.boxShadow];
+    }), ["0px", "0px", "none"], "the workbench has no floating frame");
     const singleWorkspaceGap = await page.locator(".projects-list").evaluate(list => {
       const cards = [...list.querySelectorAll(".project-workspace-item")];
       const extra = cards.slice(1);
@@ -296,7 +300,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
 
     // The graph canvas has its own sizing container. Both the workbench and
     // its children must still switch on the same outer stage at the exact
-    // breakpoint, including the two pixels occupied by the workbench border.
+    // breakpoint even when the sidebar changes the available width.
     for (const width of [719, 720, 721, 722]) {
       await page.locator(".main-view-stage").evaluate((stage, width) => { stage.style.width = `${width}px`; }, width);
       await page.waitForFunction(width => document.querySelector(".main-view-stage").clientWidth === width, width);
@@ -453,7 +457,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     await expect.poll(() => page.evaluate(() => {
       const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
       return { width: Math.round(sidebar.width), insets: [sidebar.top, innerHeight - sidebar.bottom, sidebar.left] };
-    }), { message: "the overlay keeps the same outer inset" }).toEqual({ width: 280, insets: [6, 6, 6] });
+    }), { message: "the narrow drawer also meets the window edges" }).toEqual({ width: 280, insets: [0, 0, 0] });
     const overlayMain = await page.locator(".main").evaluate(element => element.getBoundingClientRect().width);
     assert.ok(overlayMain >= mainWidth, "opening the overlay must not squeeze the workspace");
     await page.getByRole("button", { name: "Collapse sidebar" }).click();

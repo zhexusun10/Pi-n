@@ -594,7 +594,6 @@
   --preview-card-shadow: none;
   --preview-accent: var(--black-accent-color);
   --preview-accent-glow: rgb(var(--black-accent-rgb) / 0.35);
-  --preview-ink-rgb: var(--black-accent-rgb);
 }
 
 .settings-accent-preview.is-blue {
@@ -612,7 +611,7 @@
   gap: 5px;
   padding: 6px;
   border-radius: 7px;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border: var(--border-width) solid var(--border-default);
   box-sizing: border-box;
 }
@@ -623,9 +622,8 @@
   gap: 5px;
   padding: 5px 6px;
   border-radius: 5px;
-  background: var(--preview-card-bg);
-  border: var(--border-width) solid var(--preview-card-border);
-  box-shadow: var(--preview-card-shadow);
+  background: var(--sidebar-active-bg);
+  border: var(--border-width) solid transparent;
 }
 
 .settings-accent-preview-dot {
@@ -642,14 +640,14 @@
   height: 4px;
   flex: 1;
   border-radius: 999px;
-  background: rgb(var(--preview-ink-rgb, 15 23 42) / 0.22);
+  background: rgb(var(--neutral-ink-rgb) / 0.22);
 }
 
 .settings-accent-preview-line.is-muted {
   flex: none;
   width: 72%;
   margin-left: 6px;
-  background: rgb(var(--preview-ink-rgb, 15 23 42) / 0.11);
+  background: rgb(var(--neutral-ink-rgb) / 0.11);
 }
 
 .settings-accent-preview-main {
@@ -750,7 +748,7 @@
   display: block;
   width: 100%;
   height: 100%;
-  stroke: #64748b;
+  stroke: var(--text-secondary);
   stroke-width: 0.8;
   stroke-opacity: 0.7;
   stroke-dasharray: 45 18;

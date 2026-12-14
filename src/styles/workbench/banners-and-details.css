@@ -145,7 +145,7 @@
   border-radius: var(--radius-compact);
   background: transparent;
   border: none;
-  color: #94a3b8;
+  color: var(--text-tertiary);
   cursor: pointer;
   flex-shrink: 0;
   transition: all 0.15s ease;

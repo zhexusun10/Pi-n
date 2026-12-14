@@ -16,23 +16,6 @@
   unicode-range: U+2580-2590, U+2594-259F;
 }
 
-/* The terminal splitter takes over the workbench's bottom gap when docked. */
-.main .workbench {
-  transition: margin-bottom 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.main .landing-screen {
-  transition: padding-bottom 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.main.has-docked-terminal .workbench {
-  margin-bottom: 0;
-}
-
-.main.has-docked-terminal .landing-screen {
-  padding-bottom: 14px;
-}
-
 .workspace-terminal-dock {
   display: flex;
   flex-direction: column;
@@ -52,13 +35,11 @@
 .workspace-terminal-dock.is-docked {
   flex: 0 0 auto;
   width: 100%;
-  margin-bottom: var(--shell-gap);
   z-index: 25;
 }
 
-/* Clip the animated height without cutting off the card's side shadows. */
 .workspace-terminal-dock.is-clipping-height:not(.is-restoring-from-max) {
-  clip-path: inset(0 -32px);
+  clip-path: inset(0);
 }
 
 /* During maximized -> docked restore animation, pin the card to the bottom edge
@@ -84,7 +65,7 @@
    justify-content: flex-end pins the bottom edge during expand animations. */
 .workspace-terminal-dock.is-maximized {
   position: absolute;
-  inset: var(--shell-gap);
+  inset: 0;
   width: auto;
   height: auto;
   margin: 0;
@@ -92,17 +73,16 @@
   z-index: 30;
 }
 
-.has-desktop-titlebar .app-shell.is-tauri-macos .workspace-terminal-dock.is-maximized {
-  top: 0;
-}
-
 .workspace-terminal-dock.is-resizing {
   user-select: none;
 }
 
+/* Straddle the divider so the resize target doesn't open a visual gap. */
 .workspace-terminal-resizer {
-  flex: 0 0 var(--shell-gap);
-  height: var(--shell-gap);
+  position: absolute;
+  top: -4px;
+  height: 8px;
+  z-index: 1;
   width: 100%;
   display: flex;
   align-items: center;
@@ -126,9 +106,7 @@
   background: var(--border-hover);
 }
 
-/* Override shadcn Terminal's demo max-w-lg / max-h-100 / rounded-xl so the
-   card fills the dock/workbench cleanly and aligns its 16px corner radius
-   with .workbench. Avoid !important on height so Web Animations FLIP runs cleanly. */
+/* The terminal and workbench share the outer clip of .main. */
 .workspace-terminal-card {
   width: 100%;
   height: 100%;
@@ -138,11 +116,14 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-surface, 16px);
-  border: var(--border-width) solid var(--border-default);
+  border-radius: 0;
+  border: 0;
   background: var(--bg-canvas);
-  box-shadow: var(--shell-card-shadow);
   overflow: hidden;
+}
+
+.workspace-terminal-dock.is-docked .workspace-terminal-card {
+  border-top: var(--border-width) solid var(--border-default);
 }
 
 .workspace-terminal-header {
@@ -456,8 +437,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .main .workbench,
-  .main .landing-screen,
   .workspace-terminal-resizer-pill,
   .terminal-traffic-btn,
   .terminal-traffic-btn svg {

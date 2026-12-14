@@ -211,7 +211,7 @@ test("composer model scope, slash completion, blocking and extension dialogs", a
       };
     });
     assert.equal(errorStyles.color, "rgb(239, 68, 68)", "error popover uses bright danger red instead of dark red");
-    assert.equal(errorStyles.btnColor, "rgb(100, 116, 139)", "close button uses neutral secondary color");
+    assert.equal(errorStyles.btnColor, "rgb(114, 114, 114)", "close button uses neutral secondary color");
     assert.equal(errorStyles.btnBorderWidth, "0px", "close button is a borderless ghost button");
     assert.equal(await page.locator(".prompt-box-attachment-error").count(), 0);
     const errorBox = await errorCard.boundingBox();

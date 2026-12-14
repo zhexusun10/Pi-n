@@ -36,14 +36,17 @@ test("Markdown status icons preserve selected text, code and other emoji while s
   const { context, page, errors } = await fixture("markdownCopy");
   try {
     const source = "✅ 🟢🟡🔴 ⚪ ❌ ⚠️ ℹ️ 🙂";
-    const markdown = `${source}\n\n\`✅\`\n\n\`\`\`txt\n🟡\n\`\`\`\n\n| 状态 |\n| --- |\n| ⚠️ |`;
+    const statuses = ["✅", "⏸️", "⏸", "▶️", "⏹️", "⏯️", "🔄", "⏳", "⚠️", "🔵", "🟠", "🟣", "🟤", "⚫"];
+    const rows = statuses.map(icon => `| ${icon} 状态 |`).join("\n");
+    const markdown = `${source}\n\n\`⏸️\`\n\n\`\`\`txt\n🟡\n\`\`\`\n\n| 状态 |\n| --- |\n${rows}`;
     for (const streaming of [true, false]) {
       await page.evaluate(({ markdown, streaming }) => window.audit.setMarkdown(markdown, streaming), { markdown, streaming });
       const root = page.locator(".markdown-content");
-      await root.locator("td .markdown-status-icon svg").waitFor();
-      assert.equal(await root.locator(".markdown-status-icon svg[aria-hidden=true]").count(), 9);
+      await root.locator("td .markdown-status-icon svg").first().waitFor();
+      assert.deepEqual(await root.locator("td .markdown-status-icon").allTextContents(), statuses);
+      assert.equal(await root.locator(".markdown-status-icon svg[aria-hidden=true]").count(), 8 + statuses.length);
       assert.equal(await root.locator("code .markdown-status-icon").count(), 0);
-      assert.deepEqual(await root.locator("code").allTextContents(), ["✅", "🟡\n"]);
+      assert.deepEqual(await root.locator("code").allTextContents(), ["⏸️", "🟡\n"]);
       assert.equal(await root.locator("p").first().evaluate(p => {
         const selection = window.getSelection();
         selection.selectAllChildren(p);

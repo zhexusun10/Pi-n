@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { cn } from "@/lib/utils";
 import type { CustomLandingBackground, LandingBackground } from "@/services/displayPreferences";
 import { backgroundSandbox, buildCustomCodeBackgroundDocument } from "@/services/customBackground";
 import { isTauriDesktop } from "@/services/apiBase";
@@ -48,15 +47,11 @@ export function FloatingPathsBackground({
   active,
   background = "paths",
   customBackground = null,
-  children,
-  className,
 }: {
   position: number;
   active: boolean;
   background?: LandingBackground;
   customBackground?: CustomLandingBackground | null;
-  className?: string;
-  children: React.ReactNode;
 }) {
   const paths = React.useMemo(() => Array.from({ length: 36 }, (_, i) => {
     const normalDuration = 10 + Math.random() * 5;
@@ -66,7 +61,6 @@ export function FloatingPathsBackground({
         } -${189 + i * 6} -${312 - i * 5 * position} ${216 - i * 6} ${152 - i * 5 * position
         } ${343 - i * 6}C${616 - i * 5 * position} ${470 - i * 6} ${684 - i * 5 * position
         } ${875 - i * 6} ${684 - i * 5 * position} ${875 - i * 6}`,
-      color: `rgba(15,23,42,0.6)`,
       width: 1.1 + (i % 3) * 0.15,
       duration: normalDuration,
       firstDuration: normalDuration * 0.8,
@@ -87,47 +81,39 @@ export function FloatingPathsBackground({
   const showGrid = background === "grid" || (background === "custom" && !showCustom);
 
   return (
-    <div className={cn("w-full relative", className)}>
-      <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
-        {showGrid && <div className="landing-page-grid w-full h-full" />}
-        {showCustom && customBackground.kind === "image" && (
-          <img
-            className="landing-page-custom-image w-full h-full"
-            src={customBackground.dataUrl}
-            alt=""
-            draggable={false}
-          />
-        )}
-        {showCustomGlsl && (
-          <GlslShaderCanvas
-            className="landing-page-custom-code w-full h-full"
-            code={customBackground.code}
-            active={active}
-          />
-        )}
-        {active && showCustom && customBackground.kind === "code" && customCodeDocument !== null && (
-          <iframe
-            className="landing-page-custom-code w-full h-full"
-            title=""
-            sandbox={backgroundSandbox(customBackground.language, desktop)}
-            srcDoc={customCodeDocument}
-            tabIndex={-1}
-          />
-        )}
-        {background === "paths" && (
-          <svg
-            className="w-full h-full text-slate-950 dark:text-white"
-            viewBox="0 0 696 316"
-            fill="none"
-            style={{ overflow: "visible" }}
-          >
-            {paths.map((path) => (
-              <FloatingPathItem key={path.id} path={path} active={active} />
-            ))}
-          </svg>
-        )}
-      </div>
-      {children}
+    <div className="landing-background" aria-hidden="true">
+      {showGrid && <div className="landing-page-grid" />}
+      {showCustom && customBackground.kind === "image" && (
+        <img
+          className="landing-page-custom-image"
+          src={customBackground.dataUrl}
+          alt=""
+          draggable={false}
+        />
+      )}
+      {showCustomGlsl && (
+        <GlslShaderCanvas
+          className="landing-page-custom-code"
+          code={customBackground.code}
+          active={active}
+        />
+      )}
+      {active && showCustom && customBackground.kind === "code" && customCodeDocument !== null && (
+        <iframe
+          className="landing-page-custom-code"
+          title=""
+          sandbox={backgroundSandbox(customBackground.language, desktop)}
+          srcDoc={customCodeDocument}
+          tabIndex={-1}
+        />
+      )}
+      {background === "paths" && (
+        <svg viewBox="0 0 696 316" fill="none" style={{ overflow: "visible" }}>
+          {paths.map((path) => (
+            <FloatingPathItem key={path.id} path={path} active={active} />
+          ))}
+        </svg>
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { tokens } from "../tokens";
 
 /** Browser-local UI preferences: never part of the Run snapshot or backend config. */
 export const AUTO_EXPAND_COT_KEY = "pi_n_auto_expand_cot_v1";
@@ -323,10 +324,10 @@ export function accentInverseTextColor(hex: string): string {
     return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   });
   const luminance = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-  return luminance > 0.55 ? "#0F172A" : "#FFFFFF";
+  return luminance > 0.55 ? tokens.textPrimary : "#FFFFFF";
 }
 
-/** Derive a soft card-tint secondary hex (8% primary mixed onto white) from a primary accent hex. */
+/** Derive the message bubble tint by mixing 8% of the primary accent onto white. */
 export function deriveSecondaryAccentHex(primaryHex: string): string {
   const normalized = normalizeHexColor(primaryHex) ?? DEFAULT_CUSTOM_ACCENT_HEX;
   const r = Math.round(Number.parseInt(normalized.slice(1, 3), 16) * 0.08 + 255 * 0.92);

@@ -160,12 +160,12 @@ test("stored conversation indexes reject invalid shapes and retain only renderab
   assert.deepEqual(readStorageJson(STORAGE_KEYS.runLabels), { run: "New title" });
 }));
 
-test("legacy white pins migrate to Royal Blue without unpinning conversations", () => withStorage(values => {
+test("retired pin colors migrate to Blue without unpinning conversations", () => withStorage(values => {
   values.set(storageJsonKey(STORAGE_KEYS.pinnedRuns), JSON.stringify({
-    black: "black", white: "white", blue: "blue", invalid: "unsupported", "pending-old": "white",
+    black: "black", white: "white", royal: "royal-blue", blue: "blue", invalid: "unsupported", "pending-old": "white",
   }));
   assert.deepEqual(readStorageJson(STORAGE_KEYS.pinnedRuns), {
-    black: "black", white: "royal-blue", blue: "blue",
+    black: "black", white: "blue", royal: "blue", blue: "blue",
   });
 }));
 

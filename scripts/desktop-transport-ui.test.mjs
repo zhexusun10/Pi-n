@@ -764,6 +764,56 @@ test("first launch displays actionable Git / Xcode Command Line Tools diagnostic
   }
 });
 
+test("macOS sidebar clears traffic lights, preserves typing focus and restores its rail after fullscreen", async () => {
+  const { context, page, pageErrors } = await setupContext({
+    tauriMode: true,
+    platformOverride: { platform: "MacIntel", uaPlatform: "macOS", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" },
+  });
+  try {
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    const input = page.locator(".landing-composer textarea");
+    const toggle = page.locator(".sidebar-toggle-btn");
+    const bar = page.locator(".desktop-titlebar.is-macos");
+    const railWidth = () => page.locator(".sidebar").evaluate(el => el.getBoundingClientRect().width);
+    await input.fill("Keep this draft");
+    assert.equal(await toggle.getAttribute("aria-keyshortcuts"), "Control+Meta+S");
+    await page.keyboard.press("Control+Meta+s");
+    await page.locator(".sidebar.is-collapsed").waitFor();
+    assert.equal(await railWidth(), 82, "leave 12pt on each side of the 58pt traffic light group");
+    assert.equal((await page.locator(".landing-page-grid").boundingBox()).x, 82);
+    assert.equal(await input.evaluate(el => el === document.activeElement), true);
+    await page.evaluate(() => window.__TEST_WINDOW__.setFullscreen(true));
+    await bar.waitFor({ state: "hidden" });
+    assert.equal(await railWidth(), 60, "the hidden traffic lights need no extra space");
+    await page.evaluate(() => window.__TEST_WINDOW__.setFullscreen(false));
+    await bar.waitFor();
+    assert.equal(await railWidth(), 82);
+    await page.keyboard.press("Control+Meta+s");
+    await page.locator(".sidebar:not(.is-collapsed)").waitFor();
+    assert.equal(await input.inputValue(), "Keep this draft");
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.locator(".settings-modal").waitFor();
+    await page.keyboard.press("Control+Meta+s");
+    assert.equal(await toggle.getAttribute("aria-expanded"), "true", "a modal owns the keyboard");
+    await page.keyboard.press("Escape");
+    await page.locator(".settings-modal").waitFor({ state: "hidden" });
+    const conversation = page.locator('[data-run-id="run-desktop-1"]').first();
+    await conversation.click();
+    await page.locator(".conversation-pane").waitFor();
+    const strip = await page.locator(".app-shell").evaluate(shell => {
+      const chrome = getComputedStyle(shell, "::before");
+      const divider = getComputedStyle(shell, "::after");
+      return { height: chrome.height, continuous: chrome.backgroundColor === getComputedStyle(shell.querySelector(".conversation-pane")).backgroundColor,
+        matchingCorner: chrome.borderTopLeftRadius === divider.borderTopLeftRadius };
+    });
+    assert.deepEqual(strip, { height: "26px", continuous: true, matchingCorner: true });
+    await conversation.focus();
+    await page.keyboard.press("Control+Meta+s");
+    assert.equal(await toggle.evaluate(button => button === document.activeElement), true, "focus leaves the hidden list");
+    assert.deepEqual(pageErrors, []);
+  } finally { await context.close(); }
+});
+
 test("macOS Tauri renders a transparent overlay titlebar over full-bleed background, Windows renders a bordered strip, both collapse in fullscreen, and modals stay below the safe area", async () => {
   const shellGap = 6;
   const trafficLightDiameter = 14;
@@ -787,7 +837,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
 
     const macLayout = await mac.page.evaluate(() => {
       const bar = document.querySelector(".desktop-titlebar");
-      const bgStage = document.querySelector(".app-background-root > .relative");
+      const bgStage = document.querySelector(".landing-background");
       const grid = document.querySelector(".landing-page-grid");
       const appShell = document.querySelector(".app-shell");
       const sidebar = document.querySelector(".sidebar");
@@ -826,7 +876,9 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
         gridCenterY: parseGridCenterY(grid),
         appShellTop: appShell?.getBoundingClientRect().top,
         sidebarTop: sidebar?.getBoundingClientRect().top,
-        sidebarBottom: sidebar?.getBoundingClientRect().bottom,
+        sidebarRight: sidebar?.getBoundingClientRect().right,
+        sidebarControlsTop: sidebar?.querySelector(".sidebar-brand-row").getBoundingClientRect().top,
+        gridLeft: grid?.getBoundingClientRect().left,
         sidebarMarginTop: sidebar ? getComputedStyle(sidebar).marginTop : null,
         mainTop: main?.getBoundingClientRect().top,
         landingPaddingTop: landingScreen ? Number.parseFloat(getComputedStyle(landingScreen).paddingTop) : null,
@@ -842,17 +894,14 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     assert.equal(macLayout.barBottom, macTitlebarHeight);
     assert.equal(macLayout.bgStageTop, 0, "landing background extends to the top edge behind the transparent macOS titlebar");
     assert.equal(macLayout.gridTop, 0, "tri-color grid still extends through the transparent macOS titlebar");
-    assert.equal(
-      macLayout.gridCenterY,
-      (macLayout.sidebarTop + macLayout.sidebarBottom) / 2,
-      "macOS tri-color grid centers vertically on the sidebar/workbench frame",
-    );
-    const macCenterShift = (macLayout.barBottom - shellGap) / 2;
+    assert.equal(macLayout.gridLeft, macLayout.sidebarRight, "the macOS background starts at the sidebar divider");
+    const macCenterShift = macLayout.barBottom / 2;
     assert.equal(macLayout.gridCenterY, macLayout.viewportHeight / 2 + macCenterShift);
     assert.equal(macLayout.appShellTop, 0, "app shell extends to the top edge behind the transparent macOS titlebar");
-    assert.equal(macLayout.sidebarTop, macLayout.barBottom, "macOS sidebar sits one shell gap below the centered traffic lights");
+    assert.equal(macLayout.sidebarTop, 0, "the white sidebar extends behind the traffic lights");
     assert.equal(macLayout.sidebarMarginTop, "0px");
-    assert.equal(macLayout.mainTop, macLayout.sidebarTop, "macOS workspace aligns with the sidebar");
+    assert.ok(macLayout.sidebarControlsTop >= macLayout.barBottom, "sidebar controls clear the traffic lights");
+    assert.equal(macLayout.mainTop, macLayout.barBottom, "macOS workspace clears the titlebar");
     assert.equal(macLayout.topCenterIsDragRegion, true, "transparent macOS titlebar remains hit-testable for window dragging");
     assert.equal(macLayout.insetVar, `${macTitlebarHeight}px`);
 
@@ -885,7 +934,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
         : null;
       return {
         viewportHeight: window.innerHeight,
-        bgStageTop: document.querySelector(".app-background-root > .relative")?.getBoundingClientRect().top,
+        bgStageTop: document.querySelector(".landing-background")?.getBoundingClientRect().top,
         gridCenterY,
         landingPaddingTop: landingScreen ? Number.parseFloat(getComputedStyle(landingScreen).paddingTop) : null,
         sloganCenterY: titleRect ? titleRect.top + titleRect.height / 2 : null,
@@ -896,17 +945,13 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     });
     assert.equal(fullscreenLayout.bgStageTop, 0);
     assert.equal(fullscreenLayout.gridCenterY, fullscreenLayout.viewportHeight / 2, "macOS fullscreen returns the grid center to the full viewport midpoint");
-    assert.equal(
-      macLayout.landingPaddingTop,
-      fullscreenLayout.landingPaddingTop - shellGap,
-      "macOS landing screen drops the same top gap as sidebar/workbench beneath the overlay titlebar",
-    );
+    assert.equal(macLayout.landingPaddingTop, fullscreenLayout.landingPaddingTop);
     assert.ok(
       Math.abs((macLayout.sloganCenterY - fullscreenLayout.sloganCenterY) - macCenterShift) < 0.5,
-      `macOS slogan shifts by the same ${macCenterShift}px as the grid/cards`,
+      `macOS slogan shifts by the same ${macCenterShift}px as the grid`,
     );
-    assert.equal(fullscreenLayout.sidebarTop, shellGap, "macOS fullscreen restores the sidebar top gap");
-    assert.equal(fullscreenLayout.sidebarMarginTop, `${shellGap}px`);
+    assert.equal(fullscreenLayout.sidebarTop, 0, "macOS fullscreen keeps the sidebar flush");
+    assert.equal(fullscreenLayout.sidebarMarginTop, "0px");
     assert.equal(fullscreenLayout.insetVar, "0px");
 
     // Leaving macOS fullscreen can fire `resize` while NSWindowStyleMaskFullScreen
@@ -931,7 +976,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
         ? rect.top + (Number.parseFloat(calcMatch[1]) / 100) * (rect.height - period) + Number.parseFloat(calcMatch[3]) * (calcMatch[2] === "-" ? -1 : 1)
         : null;
       return {
-        bgStageTop: document.querySelector(".app-background-root > .relative")?.getBoundingClientRect().top,
+        bgStageTop: document.querySelector(".landing-background")?.getBoundingClientRect().top,
         gridCenterY,
         sloganCenterY: titleRect ? titleRect.top + titleRect.height / 2 : null,
         sidebarTop: sidebar?.getBoundingClientRect().top,
@@ -972,6 +1017,7 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     await winTitlebar.waitFor({ state: "visible" });
     await win.page.locator(".desktop-titlebar-drag-region[data-tauri-drag-region]").waitFor({ state: "visible" });
     assert.equal(await win.page.locator(".app-shell.is-tauri-macos").count(), 0);
+    assert.equal(await win.page.locator(".sidebar-toggle-btn").getAttribute("aria-keyshortcuts"), null);
     const icons = winTitlebar.locator(".desktop-window-control > svg");
     const iconWidths = () => icons.evaluateAll(elements => elements.map(svg =>
       svg.getBBox().width * svg.getBoundingClientRect().width / svg.viewBox.baseVal.width,
@@ -997,8 +1043,10 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
         viewportHeight: window.innerHeight,
         barHeight: barCs?.height,
         barBackgroundColor: barCs?.backgroundColor,
-        bgStageTop: document.querySelector(".app-background-root > .relative")?.getBoundingClientRect().top,
+        bgStageTop: document.querySelector(".landing-background")?.getBoundingClientRect().top,
+        gridLeft: rect?.left,
         gridCenterY,
+        sidebarRight: sidebar?.getBoundingClientRect().right,
         sidebarTop: sidebar?.getBoundingClientRect().top,
         sidebarMarginTop: sidebarCs?.marginTop ?? null,
         insetVar: getComputedStyle(document.documentElement).getPropertyValue("--desktop-titlebar-inset").trim(),
@@ -1008,8 +1056,9 @@ test("macOS Tauri renders a transparent overlay titlebar over full-bleed backgro
     assert.equal(winLayout.barBackgroundColor, "rgb(255, 255, 255)", "Windows titlebar has a pure white background");
     assert.equal(winLayout.bgStageTop, 32);
     assert.equal(winLayout.gridCenterY, 32 + (winLayout.viewportHeight - 32) / 2, "Windows grid centers vertically on the content area below its bordered titlebar");
-    assert.equal(winLayout.sidebarTop, winLayout.bgStageTop + shellGap, "Windows keeps the sidebar top gap below its bordered titlebar");
-    assert.equal(winLayout.sidebarMarginTop, `${shellGap}px`);
+    assert.equal(winLayout.gridLeft, winLayout.sidebarRight, "the Windows background starts at the sidebar divider");
+    assert.equal(winLayout.sidebarTop, winLayout.bgStageTop, "Windows docks the sidebar directly below its titlebar");
+    assert.equal(winLayout.sidebarMarginTop, "0px");
     assert.equal(winLayout.insetVar, "32px");
 
     await win.page.locator('[data-window-action="minimize"]').click();
@@ -1048,7 +1097,7 @@ test("Windows Mica titlebar exposes the native backdrop and keeps the canvas opa
     });
     await page.goto(origin);
     const bar = page.locator(".desktop-titlebar.is-windows");
-    const canvas = page.locator(".app-background-root > .relative");
+    const canvas = page.locator(".app-shell");
     await bar.waitFor();
     for (const layer of ["html", "body", "#root", ".app-background-root"]) {
       assert.equal(await page.locator(layer).evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", layer);

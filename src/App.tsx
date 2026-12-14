@@ -165,23 +165,16 @@ export default function App() {
       onOpenNotificationRun={conversation.handleOpenNotificationRun}
     />
     <WorkspaceTerminalContext.Provider value={workspaceTerminals.control}>
-    <div className={`app-background-root ${showLandingView ? "landing-active" : ""}${desktopTitlebar.visible ? " has-desktop-titlebar" : ""}`}>
-      {desktopTitlebar.visible && desktopTitlebar.platform && (
-        <DesktopTitlebar
-          platform={desktopTitlebar.platform}
-          isMaximized={desktopTitlebar.isMaximized}
-          onMinimize={desktopTitlebar.onMinimize}
-          onToggleMaximize={desktopTitlebar.onToggleMaximize}
-          onClose={desktopTitlebar.onClose}
-        />
-      )}
-      <FloatingPathsBackground
-        className="aspect-16/9 flex items-center justify-center"
-        position={-1}
-        active={showLandingView && !modal && !confirmModal}
-        background={landingBackground}
-        customBackground={customLandingBackground}
-      >
+      <div className={`app-background-root${desktopTitlebar.visible ? " has-desktop-titlebar" : ""}`}>
+        {desktopTitlebar.visible && desktopTitlebar.platform && (
+          <DesktopTitlebar
+            platform={desktopTitlebar.platform}
+            isMaximized={desktopTitlebar.isMaximized}
+            onMinimize={desktopTitlebar.onMinimize}
+            onToggleMaximize={desktopTitlebar.onToggleMaximize}
+            onClose={desktopTitlebar.onClose}
+          />
+        )}
         <div className={`app-shell ${showLandingView ? "landing-active" : ""}${isMacosDesktop ? " is-tauri-macos" : ""}${isWindowsDesktop ? " is-tauri-windows" : ""}`}>
           <SidebarContainer
             workspace={workspaceStore}
@@ -224,6 +217,12 @@ export default function App() {
             }
           />
 
+          <FloatingPathsBackground
+            position={-1}
+            active={showLandingView && !modal && !confirmModal}
+            background={landingBackground}
+            customBackground={customLandingBackground}
+          />
           <main
             className={`main${workspaceTerminals.hasDockedTerminal ? " has-docked-terminal" : ""}`}
             onKeyDown={handleLayoutEnterKeyDown}
@@ -466,8 +465,7 @@ export default function App() {
             onSelectMatch={conversation.handleSelectSearchMatch}
           />
         </div>
-      </FloatingPathsBackground>
-    </div>
+      </div>
     </WorkspaceTerminalContext.Provider>
     </ComposerModels.Provider>
   );

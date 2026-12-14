@@ -145,7 +145,6 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
         ? dockEl.getBoundingClientRect().height : lastDockHeightRef.current;
       const dockStyle = dockAnimRef.current && dockEl ? getComputedStyle(dockEl) : null;
       const fromOpacity = Number(dockStyle?.opacity ?? 1);
-      const fromDockMargin = dockStyle?.marginBottom;
       const fromCardOpacity = cardEl ? Number(getComputedStyle(cardEl).opacity) : 1;
       const fromCardTransform = cardEl ? getComputedStyle(cardEl).transform : "none";
       const wasFadingCard = prev?.mode === "minimized" && Boolean(cardAnimRef.current);
@@ -192,8 +191,8 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
           }
           dockEl.classList.add("is-clipping-height");
           animation = dockEl.animate(
-            [{ height: `${fromDockHeight}px`, marginBottom: fromDockMargin ?? getComputedStyle(dockEl).marginBottom, opacity: fromOpacity },
-             { height: "0px", marginBottom: "0px", opacity: 0 }],
+            [{ height: `${fromDockHeight}px`, opacity: fromOpacity },
+             { height: "0px", opacity: 0 }],
             { duration: CLOSE_DOCKED_DURATION_MS, easing: TERMINAL_EASE, fill: "both" },
           );
           dockAnimRef.current = animation;
@@ -236,12 +235,11 @@ const WorkspaceTerminalItem: React.FC<WorkspaceTerminalItemProps> = React.memo(
           return;
         }
         const startHeight = wasCollapsing ? fromDockHeight : 0;
-        const dockMargin = getComputedStyle(dockEl).marginBottom;
         dockEl.classList.add("is-clipping-height");
         setAnimating(true);
         const animation = dockEl.animate(
-          [{ height: `${startHeight}px`, marginBottom: wasCollapsing ? (fromDockMargin ?? dockMargin) : "0px", opacity: wasCollapsing ? fromOpacity : 0 },
-           { height: `${dock.height}px`, marginBottom: dockMargin, opacity: 1 }],
+          [{ height: `${startHeight}px`, opacity: wasCollapsing ? fromOpacity : 0 },
+           { height: `${dock.height}px`, opacity: 1 }],
           { duration: OPEN_DURATION_MS, easing: TERMINAL_EASE, fill: "both" },
         );
         dockAnimRef.current = animation;

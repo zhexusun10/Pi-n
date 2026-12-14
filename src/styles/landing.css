@@ -1,14 +1,22 @@
 /* 主内容区 */
 .main {
-  flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 0 var(--shell-gap);
   background: transparent;
   position: relative;
   overflow: hidden;
+}
+
+/* The narrow conversation drawer must not squeeze the workbench. Home
+   instead stays in the same column as its background at every width. */
+@media (max-width: 720px) {
+  .app-shell:not(.landing-active) .main {
+    grid-column: 1 / -1;
+    margin-left: var(--sidebar-rail-width);
+    z-index: 0;
+  }
 }
 
 /* Keep shared-composer handoffs in one fixed stage, never in page flow. */
@@ -17,8 +25,6 @@
   min-width: 0;
   min-height: 0;
   position: relative;
-  /* Let the workbench shadow reach the main area's padding; .main clips it. */
-  overflow: visible;
   isolation: isolate;
   /* The workspace can be narrow even in a wide window when the sidebar is open.
      Name this container so a nested graph sizing container cannot change the
@@ -114,27 +120,41 @@
   border-color: var(--brand-active);
 }
 
-/* 着陆页 (未创建工作图前的默认界面：仅居中输入框) */
+/* Keep the background mounted for navigation fades, but clip even the
+   oversized SVG paths to the area to the right of the sidebar. */
+.landing-background {
+  overflow: clip;
+  pointer-events: none;
+  z-index: -1;
+  opacity: 0;
+  transition: opacity 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.landing-active .landing-background {
+  opacity: 1;
+}
+
+.landing-background > * {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 着陆页 */
 .landing-screen {
-  --landing-padding-top: clamp(16px, 4vh, 32px);
-  flex: 1;
   min-height: 0;
   display: flex;
   align-items: stretch;
   justify-content: center;
-  /* Match the workbench's outer gap plus its border (1) and chat padding (14). */
-  padding: var(--landing-padding-top) 24px calc(var(--shell-gap) + 15px);
+  padding: clamp(16px, 4vh, 32px) 24px var(--composer-bottom-inset);
   width: 100%;
   height: 100%;
   position: relative;
   overflow: hidden;
   overscroll-behavior: none;
-}
-
-/* Match the sidebar/workbench's omitted top gap beneath the macOS overlay
-   titlebar so the slogan and grid shift by the same amount. */
-.has-desktop-titlebar .app-shell.is-tauri-macos .landing-screen {
-  padding-top: max(0px, calc(var(--landing-padding-top) - var(--shell-gap)));
 }
 
 .landing-center-content {
@@ -147,13 +167,23 @@
   position: relative;
 }
 
+/* A phone with the navigation open may have only a sliver of canvas left.
+   Keep the draft mounted without showing a clipped editor or title. */
+@container workspace-stage (max-width: 240px) {
+  .sidebar:not(.is-collapsed) ~ .main .landing-center-content {
+    display: none;
+  }
+}
+
 /* Reserve the composer's measured height before positioning the welcome copy.
    Draft wrapping, attachments and expansion can all reduce this free space. */
 .landing-title-space {
   flex: 1;
   min-height: 0;
   margin-bottom: 16px;
-  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   z-index: 0;
   isolation: isolate;
   container: landing-title / size;
@@ -175,14 +205,10 @@
 }
 
 .landing-title-container {
-  position: absolute;
-  top: 50%;
-  /* Keep the wide-screen offset, but never spend more than the side gutter. */
-  right: max(0px, calc((100% - 680px) / 2 - 120px));
-  translate: -32px -50%;
-  width: max-content;
   max-width: 100%;
-  transition: transform 0.2s ease;
+  /* Limit the shift to the free space on either side of the slogan. */
+  --title-gutter: calc((100cqw - 100%) / 2);
+  translate: clamp(calc(-1 * var(--title-gutter)), var(--mode-center-offset, 0px), var(--title-gutter)) 0;
 }
 
 /* Three-colour notebook grid in the icon palette. A yellow vertical and a
@@ -190,6 +216,7 @@
 .landing-page-grid,
 .settings-background-preview.settings-background-preview-grid {
   --grid-cell: 60px;
+  --grid-stroke: 0.8px;
   --grid-alpha: 62%;
   --grid-coral: color-mix(in srgb, var(--pi-coral) var(--grid-alpha), transparent);
   --grid-blue: color-mix(in srgb, var(--pi-blue) var(--grid-alpha), transparent);
@@ -200,13 +227,14 @@
   --grid-origin-y: calc(50% + var(--grid-period) / 2 + var(--grid-offset-y, 0px));
   /* Split each vertical stroke across its tile seam so the viewport edges
      show equal halves if a grid line falls exactly on both edges. */
+  --grid-clear: transparent var(--grid-stroke) calc(100% - var(--grid-stroke));
   background-image:
-    linear-gradient(90deg, var(--grid-yellow), transparent 1px calc(100% - 1px), var(--grid-yellow)),
-    linear-gradient(90deg, var(--grid-blue), transparent 1px calc(100% - 1px), var(--grid-blue)),
-    linear-gradient(90deg, var(--grid-coral), transparent 1px calc(100% - 1px), var(--grid-coral)),
-    linear-gradient(180deg, var(--grid-blue) 0 1px, transparent 1px),
-    linear-gradient(180deg, var(--grid-coral) 0 1px, transparent 1px),
-    linear-gradient(180deg, var(--grid-yellow) 0 1px, transparent 1px);
+    linear-gradient(90deg, var(--grid-yellow), var(--grid-clear), var(--grid-yellow)),
+    linear-gradient(90deg, var(--grid-blue), var(--grid-clear), var(--grid-blue)),
+    linear-gradient(90deg, var(--grid-coral), var(--grid-clear), var(--grid-coral)),
+    linear-gradient(180deg, var(--grid-blue) 0 var(--grid-stroke), transparent var(--grid-stroke)),
+    linear-gradient(180deg, var(--grid-coral) 0 var(--grid-stroke), transparent var(--grid-stroke)),
+    linear-gradient(180deg, var(--grid-yellow) 0 var(--grid-stroke), transparent var(--grid-stroke));
   background-size:
     var(--grid-period) 100%, var(--grid-period) 100%, var(--grid-period) 100%,
     100% var(--grid-period), 100% var(--grid-period), 100% var(--grid-period);
@@ -221,28 +249,19 @@
 }
 
 .landing-page-custom-image {
-  display: block;
-  width: 100%;
-  height: 100%;
   object-fit: cover;
   object-position: center;
   user-select: none;
-  pointer-events: none;
 }
 
 .landing-page-custom-code {
-  display: block;
-  width: 100%;
-  height: 100%;
   border: 0;
   background: transparent;
-  pointer-events: none;
 }
 
-/* Keep the full-bleed grid centered on the cards when the macOS overlay
-   replaces their top gap and leaves the bottom gap in place. */
-.has-desktop-titlebar>.desktop-titlebar.is-macos~* .landing-page-grid {
-  --grid-offset-y: calc((var(--desktop-titlebar-inset) - var(--shell-gap)) / 2);
+/* The grid reaches behind the macOS titlebar but centers on the usable area. */
+.has-desktop-titlebar .app-shell.is-tauri-macos .landing-page-grid {
+  --grid-offset-y: calc(var(--desktop-titlebar-inset) / 2);
 }
 
 /* Copy fade/exit motion must not overwrite the responsive horizontal placement. */
@@ -251,13 +270,6 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-}
-
-@media (max-width: 960px) {
-  .landing-title-container {
-    right: 50%;
-    transform: translateX(50%);
-  }
 }
 
 @container landing-title (max-height: 180px) {
@@ -293,7 +305,7 @@
 }
 
 .landing-title {
-  font-size: clamp(34px, 3.5vw, 50px);
+  font-size: clamp(34px, 4.8cqw, 50px);
   line-height: 1.12;
   font-style: normal;
   font-weight: 600;
@@ -324,7 +336,7 @@
 }
 
 .landing-subtitle {
-  font-size: clamp(15px, 1.35vw, 19.5px);
+  font-size: clamp(15px, 1.85cqw, 19.5px);
   line-height: 1.4;
   margin-top: 10px;
   margin-left: 2.5px;

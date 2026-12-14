@@ -555,10 +555,11 @@ test("hovering a sidebar conversation shows its first prompt and local update ti
     await tooltip.waitFor();
     const previewStyle = await tooltip.evaluate(el => {
       const style = getComputedStyle(el);
-      return { width: el.offsetWidth, boxShadow: style.boxShadow };
+      return { width: el.offsetWidth, boxShadow: style.boxShadow, background: style.backgroundColor };
     });
     assert.ok(previewStyle.width < 280, `the short preview should fit its content (${previewStyle.width}px)`);
-    assert.equal(previewStyle.boxShadow, "rgba(15, 23, 42, 0.04) 0px 0px 8px 0px");
+    assert.equal(previewStyle.background, "rgb(255, 255, 255)");
+    assert.equal(previewStyle.boxShadow, "rgba(24, 24, 24, 0.04) 0px 0px 8px 0px");
     assert.equal(await tooltip.locator(".sidebar-run-preview-prompt").textContent(), firstPrompt);
     assert.equal(await tooltip.locator(".sidebar-run-preview-time").evaluate(el => getComputedStyle(el).borderTopWidth), "0px");
     assert.equal(await tooltip.locator("time").getAttribute("datetime"), new Date(updatedAt).toISOString());
@@ -576,6 +577,9 @@ test("hovering a sidebar conversation shows its first prompt and local update ti
     const menu = page.getByRole("menu");
     await menu.waitFor();
     assert.equal(await menu.evaluate(el => getComputedStyle(el).boxShadow), previewStyle.boxShadow);
+    await expect(menu).toHaveCSS("background-color", previewStyle.background);
+    await menu.getByRole("menuitem", { name: "Pin conversation", exact: true }).hover();
+    await expect(page.getByRole("menu", { name: "Pin color", exact: true })).toHaveCSS("background-color", previewStyle.background);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -757,19 +761,24 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
       }), ["14px", "22px"]);
     }
     assert.equal(await bubble.evaluate(el => el.offsetHeight), 46, "single-line messages retain the sidebar toggle alignment");
-    assert.equal(await radius(page.locator(".sidebar")), "16px", "sidebar outer frame keeps its original radius");
+    const sidebarFrame = await page.locator(".sidebar").evaluate(element => {
+      const divider = getComputedStyle(element.closest(".app-shell"), "::after");
+      const bounds = element.getBoundingClientRect();
+      const footer = element.querySelector(".sidebar-bottom").getBoundingClientRect();
+      return [divider.borderRadius, divider.width, bounds.bottom - footer.bottom];
+    });
+    assert.deepEqual(sidebarFrame, ["8px 0px 0px 8px", "8px", 8], "the sidebar curves into the workbench and leaves 8px below Settings");
     const other = page.locator('.run-item[data-run-id="b"]');
     await other.hover();
     for (const card of [page.locator(".sidebar .project-workspace-item.active"), conversation, other]) {
       assert.equal(await radius(card), "11px");
-      assert.ok(await card.evaluate(async element => {
+      const colors = await card.evaluate(async element => {
         await Promise.allSettled(element.getAnimations().map(animation => animation.finished));
         const style = getComputedStyle(element);
-        // Browsers snap fractional borders to whole device pixels.
-        return style.getPropertyValue("--border-width").trim() === "0.8px"
-          && parseFloat(style.borderWidth) > 0 && style.borderWidth === getComputedStyle(document.querySelector(".sidebar")).borderWidth
-          && style.borderColor !== "rgba(0, 0, 0, 0)";
-      }), "selected and hovered sidebar cards match the sidebar's visible border width");
+        return [style.backgroundColor, style.borderColor, style.boxShadow];
+      });
+      assert.deepEqual(colors, [card === other ? "rgb(248, 248, 248)" : "rgb(244, 244, 244)", "rgba(0, 0, 0, 0)", "none"],
+        "hovered and selected cards differ by gray fill alone");
     }
   } finally { await context.close(); }
 });
@@ -2165,6 +2174,24 @@ test("accepted serial and graph follow-ups move conversations to the top without
   }
 });
 
+test("retired Royal Blue stays pinned and quick-pin remembers the replacement Blue", async () => {
+  const { context, page, errors } = await openApp(async () => false);
+  try {
+    await page.evaluate(() => {
+      localStorage.setItem("pi-n-format-1:/mock:pi_n_pinned_runs", JSON.stringify({ a: "royal-blue" }));
+      localStorage.setItem("pi_n_last_pin_color_v1", "royal-blue");
+    });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const pin = id => page.locator(`.run-item[data-run-id="${id}"] .run-pin-dot`);
+    await expect(pin("a")).toHaveAttribute("data-pin-color", "blue");
+    await page.locator('.run-item[data-run-id="b"]').click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).click();
+    await expect(pin("b")).toHaveAttribute("data-pin-color", "blue");
+    assert.equal(await page.evaluate(() => localStorage.getItem("pi_n_last_pin_color_v1")), "blue");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("pinning the top running conversation keeps its title steady and remembers the selected pin color", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await openApp(async (route, command) => {
     if (command !== "bootstrap") return false;
@@ -2212,12 +2239,12 @@ test("pinning the top running conversation keeps its title steady and remembers 
     assert.ok(Math.max(...alignment.icons) - Math.min(...alignment.icons) < 1, JSON.stringify(alignment));
     await first.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).hover();
-    const royalBlue = page.getByRole("menuitem", { name: "Royal Blue", exact: true });
-    await royalBlue.hover();
-    const swatchColor = await royalBlue.locator(".context-menu-pin-swatch").evaluate(el => getComputedStyle(el).backgroundColor);
-    assert.equal(swatchColor, "rgb(43, 102, 229)");
+    const blue = page.getByRole("menuitem", { name: "Blue", exact: true });
+    await blue.hover();
+    const swatchColor = await blue.locator(".context-menu-pin-swatch").evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.equal(swatchColor, "rgb(77, 154, 191)");
 
-    const titleDrift = await royalBlue.evaluate(async option => {
+    const titleDrift = await blue.evaluate(async option => {
       const title = document.querySelector('.run-item[data-run-id="a"] .run-title-slot');
       const { x, y } = title.getBoundingClientRect();
       option.click();
@@ -2230,8 +2257,12 @@ test("pinning the top running conversation keeps its title steady and remembers 
       return maxDrift;
     });
     assert.ok(titleDrift < 0.5, `pinning in place shifted the running title by ${titleDrift}px`);
-    const royalBlueDot = first.locator('.run-pin-dot[data-pin-color="royal-blue"].is-working');
-    assert.deepEqual(await royalBlueDot.evaluate(pulseStyle), regularPulse);
+    const blueDot = first.locator('.run-pin-dot[data-pin-color="blue"].is-working');
+    await expect(blueDot).toHaveCSS("background-color", swatchColor);
+    const pinPulse = await blueDot.evaluate(pulseStyle);
+    assert.match(pinPulse.animation, /\bpin-pulse-glow\b/);
+    assert.deepEqual(pinPulse.size, ["7px", "7px"]);
+    assert.notEqual(pinPulse.glow, "none");
     const headingOffsets = await page.evaluate(() => {
       const [pinned, today] = document.querySelectorAll('.run-group-heading');
       const title = document.querySelector('.runs-label .sidebar-section-title');
@@ -2258,9 +2289,8 @@ test("pinning the top running conversation keeps its title steady and remembers 
     const idleWidth = await titleWidth();
     await second.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).click();
-    const rememberedDot = second.locator('.run-pin-dot[data-pin-color="royal-blue"]');
-    await rememberedDot.waitFor();
-    assert.equal(await rememberedDot.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(43, 102, 229)");
+    const rememberedDot = second.locator('.run-pin-dot[data-pin-color="blue"]');
+    await expect(rememberedDot).toHaveCSS("background-color", swatchColor);
     assert.ok(await titleWidth() < idleWidth, "the visible dot takes space from the title");
     await second.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).click();
@@ -2374,8 +2404,8 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     assert.equal(dotMotion.animationName, "none", "idle pin dot must not use breathing CSS animation");
     assert.equal(dotMotion.infiniteCount, 0, "idle pin dot must not run an infinite breathing animation");
     assert.equal(dotMotion.bg, "rgb(24, 24, 27)");
-    assert.equal(dotMotion.width, "8px");
-    assert.equal(dotMotion.height, "8px");
+    assert.equal(dotMotion.width, "7px");
+    assert.equal(dotMotion.height, "7px");
 
     // 2. Hovering "Pin conversation" reveals the color submenu; selecting Coral pins c2 at index 0 with coral dot.
     await page.locator('.run-item[data-run-id="c2"]').click({ button: "right" });
@@ -2384,7 +2414,7 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     const submenu = page.getByRole("menu", { name: "Pin color", exact: true });
     await submenu.waitFor();
     const colorLabels = await submenu.getByRole("menuitem").allTextContents();
-    assert.deepEqual(colorLabels, ["Black", "Royal Blue", "Coral", "Blue", "Yellow"]);
+    assert.deepEqual(colorLabels, ["Black", "Coral", "Blue", "Yellow"]);
     await submenu.getByRole("menuitem", { name: "Coral", exact: true }).click();
     await page.waitForFunction(() => [...document.querySelectorAll(".runs-list .run-item")].map(el => el.dataset.runId).join(",") === "c2,c1,c3");
     assert.equal(await page.locator('.run-item[data-run-id="c2"] .run-pin-dot').getAttribute("data-pin-color"), "coral");
@@ -2401,12 +2431,10 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     assert.equal(await colorTrigger.evaluate(el => el === document.activeElement), true);
     await colorTrigger.hover();
     await colorMenu.waitFor();
-    await colorMenu.getByRole("menuitem", { name: "Royal Blue", exact: true }).click();
-    assert.equal(await c1Dot.getAttribute("data-pin-color"), "royal-blue");
-    await page.waitForFunction(() => {
-      const dot = document.querySelector('.run-item[data-run-id="c1"] .run-pin-dot');
-      return dot && getComputedStyle(dot).backgroundColor === "rgb(43, 102, 229)";
-    });
+    assert.deepEqual(await colorMenu.getByRole("menuitem").allTextContents(), colorLabels);
+    await colorMenu.getByRole("menuitem", { name: "Blue", exact: true }).click();
+    assert.equal(await c1Dot.getAttribute("data-pin-color"), "blue");
+    await expect(c1Dot).toHaveCSS("background-color", "rgb(77, 154, 191)");
     assert.deepEqual(await cardOrder(), ["c2", "c1", "c3"], "changing color must not reorder pinned cards");
 
     // 3b. When a pinned conversation is actively running, the pin dot itself breathes and no extra blue dot is added.
@@ -2459,7 +2487,7 @@ test("conversations can be pinned with customizable dot colors, stay above new c
     await page.locator('.run-item[data-run-id="c2"]').waitFor();
     assert.deepEqual(await cardOrder(), ["c2", "c1", "c3", "fresh-1"]);
     assert.equal(await page.locator('.run-item[data-run-id="c2"] .run-pin-dot').getAttribute("data-pin-color"), "coral");
-    assert.equal(await c1Dot.getAttribute("data-pin-color"), "royal-blue");
+    assert.equal(await c1Dot.getAttribute("data-pin-color"), "blue");
 
     // 7. Unpinning c2 animates its dot away and places it below remaining pinned card c1.
     await page.locator('.run-item[data-run-id="c2"]').click({ button: "right" });
@@ -2529,9 +2557,9 @@ test("workspace and conversation cards can be reordered by dragging without acci
     assert.ok(
       dragMetrics.topHeadroom >= 10
       && dragMetrics.bottomHeadroom >= 10
-      && Math.abs(dragMetrics.leftHeadroom - 10) < 0.5
-      && Math.abs(dragMetrics.rightHeadroom - 10) < 0.5,
-      `dragged card keeps the full 10px gutter on both sides for its shadow: ${JSON.stringify(dragMetrics)}`,
+      && Math.abs(dragMetrics.leftHeadroom - beforeCard.offsetX) < 0.5
+      && Math.abs(dragMetrics.rightHeadroom - beforeCard.offsetX) < 0.5,
+      `dragged card keeps the full ${beforeCard.offsetX}px gutter on both sides: ${JSON.stringify(dragMetrics)}`,
     );
     assert.ok(
       Math.abs(dragMetrics.cardOffsetX - beforeCard.offsetX) < 1 && Math.abs(dragMetrics.cardWidth - beforeCard.width) < 1,
@@ -2585,7 +2613,7 @@ test("workspace and conversation cards can be reordered by dragging without acci
     const page = await context.newPage();
     page.setDefaultTimeout(8_000);
     page.on("pageerror", error => errors.push(String(error)));
-    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await page.locator('.run-item[data-run-id="u2"]').waitFor();
     const wsOrder = () => page.locator(".projects-list .project-workspace-item strong").allTextContents();
     const runOrder = () => page.locator(".runs-list .run-item").evaluateAll(items => items.map(item => item.dataset.runId));

@@ -336,7 +336,7 @@
   align-items: center;
   justify-content: center;
   background: var(--bg-surface, #f8fafc);
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--text-tertiary);
 }
 
 .prompt-box-image-open-btn {
@@ -822,7 +822,7 @@
   padding: 5px 12px;
   border-radius: 9999px;
   background: rgba(15, 23, 42, 0.72);
-  color: #f8fafc;
+  color: #FAFAFA;
   font-size: 12px;
   line-height: 1.4;
   pointer-events: none;
@@ -835,7 +835,7 @@
 }
 
 .image-preview-counter {
-  color: rgba(248, 250, 252, 0.75);
+  color: rgba(250, 250, 250, 0.75);
   flex-shrink: 0;
 }
 

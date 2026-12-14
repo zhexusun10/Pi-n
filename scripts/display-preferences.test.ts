@@ -235,7 +235,7 @@ test("accent color defaults to blue and preserves saved black or custom hex choi
   assert.equal(normalizeHexColor("#zzzzzz"), null);
   assert.equal(hexToRgbTriplet("#10B981"), "16 185 129");
   assert.equal(accentInverseTextColor("#181818"), "#FFFFFF");
-  assert.equal(accentInverseTextColor("#FDE047"), "#0F172A");
+  assert.equal(accentInverseTextColor("#FDE047"), "#181818");
 
   assert.equal(readCustomAccentHex({ getItem: () => null }), DEFAULT_CUSTOM_ACCENT_HEX);
   assert.equal(readCustomAccentHex({ getItem: () => "#e11d48" }), "#E11D48");

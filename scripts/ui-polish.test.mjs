@@ -28,19 +28,25 @@ async function expectHomeLayout(page, titleVisible = true) {
     const visible = title.checkVisibility({ opacityProperty: true, visibilityProperty: true });
     const composer = document.querySelector(".landing-screen .prompt-box-container");
     const box = composer.getBoundingClientRect();
+    const left = document.querySelector(".sidebar").getBoundingClientRect().right;
+    const center = rect => (rect.left + rect.right) / 2;
+    const toggle = document.querySelector(".landing-composer .prompt-box-mode-selector").getBoundingClientRect();
+    const space = document.querySelector(".landing-title-space").getBoundingClientRect();
+    const copy = title.getBoundingClientRect();
+    const target = Math.max(space.left + copy.width / 2, Math.min(center(toggle), space.right - copy.width / 2));
     // Check the text too: a parent rectangle can fit while its glyphs overflow.
     const textFits = [...title.children].every(element => {
       const range = document.createRange();
       range.selectNodeContents(element);
       const rect = range.getBoundingClientRect();
-      return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom + 16 <= box.top;
+      return rect.left >= left && rect.right <= innerWidth && rect.top >= 0 && rect.bottom + 16 <= box.top;
     });
     const buttons = [...composer.querySelectorAll("button")].filter(button => button.checkVisibility() && !button.closest("[inert]"));
     return {
       settled: !composer.hasAttribute("data-resizing"),
       titleVisible: visible,
-      titleFits: !visible || textFits,
-      composerFits: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight,
+      titleFits: !visible || (textFits && Math.abs(center(copy) - target) < 0.5),
+      composerFits: Math.abs(center(box) - (left + innerWidth) / 2) < 0.5 && box.left >= left && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight,
       controlsFit: buttons.every(button => { const b = button.getBoundingClientRect(); return b.left >= box.left && b.right <= box.right + 1 && b.top >= box.top && b.bottom <= box.bottom; }),
       noOverflow: composer.scrollWidth <= composer.clientWidth,
     };
@@ -83,7 +89,7 @@ for (const language of ["en", "zh-CN"]) {
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       page.on("pageerror", error => errors.push(String(error)));
-      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`, { waitUntil: "networkidle" });
+      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`, { waitUntil: "networkidle", timeout: 20_000 });
       const input = page.locator(".landing-screen textarea");
       const draft = "Build a thoughtful interface.\nKeep the existing functionality intact.";
       await input.fill(draft);

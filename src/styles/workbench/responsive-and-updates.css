@@ -136,7 +136,6 @@
 
   .landing-screen {
     padding-inline: 16px;
-    padding-bottom: calc(var(--shell-gap) + 8px);
   }
 }
 

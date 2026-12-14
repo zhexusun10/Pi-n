@@ -243,9 +243,7 @@ test("workspace isolation, accessible home and delayed planning ownership", { ti
           shellScrollTop: shell.scrollTop, shellScrollLeft: shell.scrollLeft,
           documentHeight: document.documentElement.scrollHeight, viewport: innerHeight, promptTop: prompt.top, promptBottom: prompt.bottom };
       });
-      // The dot background deliberately paints outside the landing screen (under
-      // the sidebar), so the landing box itself is no longer the clipping
-      // boundary. The app shell clips to the viewport without scrolling.
+      // The shell clips both columns to the viewport without scrolling.
       assert.ok(metrics.shellOverflow === "hidden" || metrics.shellOverflow === "clip", `expected hidden/clip overflowY, got ${metrics.shellOverflow}`);
       assert.equal(metrics.shellScrollTop, 0);
       assert.equal(metrics.shellScrollLeft, 0);

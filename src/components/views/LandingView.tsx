@@ -41,6 +41,35 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
   const hideCompileMode = useCompileModeHidden();
   const isPresent = useIsPresent();
   const [isComposerExpanded, setIsComposerExpanded] = useState(false);
+  const titleRef = React.useRef<HTMLDivElement>(null);
+  const composerRef = React.useRef<HTMLDivElement>(null);
+
+  React.useLayoutEffect(() => {
+    const title = titleRef.current;
+    const composer = composerRef.current;
+    const mode = composer?.querySelector<HTMLElement>(".prompt-box-mode-selector");
+    const slot = mode?.closest(".prompt-box-mode-slot");
+    const input = mode?.closest(".prompt-box-container");
+    if (hideCompileMode || !title || !composer || !mode || !slot || !input) return;
+
+    // The slot's right inset stays fixed while the input moves and the switch
+    // scales in. Use its unscaled width so the slogan doesn't jump on arrival.
+    const align = () => {
+      const inset = input.getBoundingClientRect().right - slot.getBoundingClientRect().right;
+      const offset = (composer.getBoundingClientRect().width - mode.offsetWidth) / 2 - inset;
+      title.style.setProperty("--mode-center-offset", `${offset}px`);
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(composer);
+    observer.observe(mode);
+    observer.observe(slot);
+    return () => {
+      observer.disconnect();
+      title.style.removeProperty("--mode-center-offset");
+    };
+  }, [hideCompileMode]);
+
   const lineInitial = reduceMotion ? false : { opacity: 0, y: 10 };
   const lineAnimate = { opacity: 1, y: 0 };
   return (
@@ -50,7 +79,7 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
     >
       <div className="landing-center-content">
         <div className="landing-title-space">
-          <div className="landing-title-container">
+          <div ref={titleRef} className="landing-title-container">
             <motion.div
               className="landing-title-copy"
               initial={false}
@@ -96,7 +125,7 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
             </motion.div>
           </div>
         </div>
-        <div className="landing-composer">
+        <div ref={composerRef} className="landing-composer">
           <PromptBox
             layoutId="conversation-composer"
             expandDelay={TITLE_EXIT_DURATION}

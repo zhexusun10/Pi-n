@@ -198,9 +198,8 @@ export interface WorkspaceDirectory {
   name: string;
 }
 
-export type PinDotColor = "black" | "royal-blue" | "coral" | "blue" | "yellow";
-
-export const PIN_DOT_COLORS: readonly PinDotColor[] = ["black", "royal-blue", "coral", "blue", "yellow"];
+export const PIN_DOT_COLORS = ["black", "coral", "blue", "yellow"] as const;
+export type PinDotColor = (typeof PIN_DOT_COLORS)[number];
 export const DEFAULT_PIN_DOT_COLOR: PinDotColor = "black";
 
 const pinDotColorSet = new Set<string>(PIN_DOT_COLORS);

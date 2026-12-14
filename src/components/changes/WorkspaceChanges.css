@@ -522,7 +522,7 @@
   color: #047857;
 }
 .diff-tok-comment {
-  color: #94A3B8;
+  color: var(--text-tertiary);
   font-style: italic;
 }
 .diff-tok-number {

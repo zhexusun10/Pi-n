@@ -1,4 +1,4 @@
-/* 侧边栏 (悬浮圆角卡片模式) */
+/* 侧边栏：贴边白底，仅在右侧分隔主内容区。 */
 .sidebar {
   /* Grow from 280px at 1080px through 310px at 1440px to 350px at 1920px. */
   --sidebar-width: calc(
@@ -6,24 +6,20 @@
     + clamp(0px, (100vw - 1080px) * 70 / 840, 70px)
     + clamp(0px, (100vw - 1920px) * 150 / 1920, 150px)
   );
-  --sidebar-padding-x: 10px;
+  --sidebar-padding-x: 14px;
   --sidebar-heading-inset: 4px;
   --sidebar-card-radius: var(--radius-compact);
-  --sidebar-content-width: calc(var(--sidebar-width) - 2 * (var(--sidebar-padding-x) + 1px));
+  --sidebar-content-width: calc(var(--sidebar-width) - 2 * var(--sidebar-padding-x));
   --sidebar-scrollbar-offset: var(--scrollbar-size, 10px);
   --sidebar-anim-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --sidebar-width-duration: 0.32s;
   --sidebar-content-duration: 0.2s;
+  grid-area: 1 / 1;
   width: var(--sidebar-width);
-  max-width: var(--sidebar-width);
-  flex-shrink: 0;
-  margin: var(--shell-gap) 0 var(--shell-gap) var(--shell-gap);
-  box-sizing: border-box;
-  border-radius: var(--radius-surface);
-  border: var(--border-width) solid var(--border-default);
-  background: var(--bg-surface);
-  box-shadow: var(--shell-panel-shadow);
-  padding: 28px var(--sidebar-padding-x) 10px;
+  max-width: 100vw;
+  background: var(--bg-canvas);
+  /* Align the toggle with the first user message. */
+  padding: 28px var(--sidebar-padding-x) 8px;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -31,37 +27,19 @@
   isolation: isolate;
   -webkit-user-select: none;
   user-select: none;
-  /* Keep the sidebar on a stable compositing layer and avoid overflow: clip +
-     forwards fill-mode animations, which can drop the rounded surface backing
-     store for a frame in WKWebView when sibling/descendant layers churn during
-     rapid workspace or conversation switches. */
+  /* Keep the sidebar on a stable layer during rapid navigation in WKWebView. */
   overflow: hidden;
   transform: translateZ(0);
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
-  animation: sidebarEnter 0.36s cubic-bezier(0.16, 1, 0.3, 1) backwards;
-  transition:
-    width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    max-width var(--sidebar-width-duration) var(--sidebar-anim-ease),
-    padding-inline var(--sidebar-width-duration) var(--sidebar-anim-ease);
+  transition: width var(--sidebar-width-duration) var(--sidebar-anim-ease);
 }
 
-/* Drop the card's top gap beneath the borderless macOS overlay titlebar
-   and restore it automatically in fullscreen. */
 .has-desktop-titlebar .app-shell.is-tauri-macos .sidebar {
-  margin-top: 0;
-}
-
-@keyframes sidebarEnter {
-  from {
-    opacity: 0;
-    transform: translate3d(-14px, 0, 0);
-  }
-
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
+  /* The traffic lights return immediately when leaving fullscreen, before
+     the normal sidebar width transition has time to finish. */
+  min-width: var(--sidebar-rail-width);
+  padding-top: calc(var(--desktop-titlebar-inset) + 28px);
 }
 
 /* ---------- Content sizing ---------- */
@@ -191,9 +169,7 @@
 }
 
 .sidebar.is-collapsed {
-  width: 60px;
-  max-width: 60px;
-  padding-inline: 14px;
+  width: var(--sidebar-rail-width);
 }
 
 /* Collapse: smooth fade out + slide left with graceful max-width contraction */
@@ -329,29 +305,6 @@
   box-sizing: border-box;
 }
 
-.sidebar.is-collapsed .sidebar-bottom-btn:hover {
-  border-color: transparent;
-}
-
-/* Below the workbench's single-pane breakpoint the expanded sidebar becomes an
-   overlay. The conversation keeps the full width instead of being squeezed by
-   the expanded sidebar next to a narrow composer. */
-@media (max-width: 720px) {
-  .sidebar:not(.is-collapsed) {
-    position: absolute;
-    top: var(--shell-gap);
-    bottom: var(--shell-gap);
-    left: var(--shell-gap);
-    max-width: calc(100vw - 2 * var(--shell-gap));
-    z-index: 40;
-    margin: 0;
-  }
-
-  .has-desktop-titlebar .app-shell.is-tauri-macos .sidebar:not(.is-collapsed) {
-    top: var(--desktop-titlebar-inset);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
 
   .sidebar,
@@ -371,7 +324,6 @@
     transition: none !important;
   }
 
-  .sidebar,
   .sidebar-skeleton-item::after,
   .sidebar-skeleton-wrap,
   .project-workspace-item,
@@ -489,7 +441,6 @@
   width: 16px; height: 16px; border-radius: 50%; flex: none; box-sizing: border-box;
   border: var(--border-width) solid var(--border-hover); display: grid; place-items: center;
 }
-.sidebar .run-item[aria-pressed="true"] { background: var(--sidebar-active-bg); border-color: var(--sidebar-active-border); }
 .run-item[aria-pressed="true"] .run-selection-mark { border-color: transparent; background: var(--brand-default); color: var(--text-inverse); }
 .selection-toast {
   position: fixed; z-index: 1601; bottom: 24px; left: 50%; transform: translateX(-50%);
@@ -591,17 +542,6 @@
   min-width: 0;
   flex-shrink: 0;
   box-sizing: border-box;
-}
-
-.project-workspace-item:hover {
-  background: var(--sidebar-hover-bg);
-  border-color: var(--border-default);
-}
-
-.project-workspace-item.active {
-  background: var(--sidebar-active-bg);
-  border-color: var(--sidebar-active-border);
-  box-shadow: var(--sidebar-active-shadow);
 }
 
 .proj-details {
@@ -842,6 +782,11 @@
   color: var(--text-primary);
 }
 
+.context-menu[data-sidebar-menu],
+.sidebar-run-preview {
+  background: var(--bg-canvas);
+}
+
 .sidebar-run-preview {
   position: fixed;
   z-index: 9400;
@@ -854,7 +799,6 @@
   padding: 8px 10px;
   border: var(--border-width) solid var(--border-default);
   border-radius: 8px;
-  background: var(--bg-surface);
   box-shadow: var(--floating-card-shadow);
   color: var(--text-primary);
   font-size: 12px;
@@ -891,12 +835,6 @@
 .run-pin-dot.is-color-black {
   background: #18181B;
   --pin-glow: rgba(24, 24, 27, 0.35);
-}
-
-.context-menu-pin-swatch.is-color-royal-blue,
-.run-pin-dot.is-color-royal-blue {
-  background: var(--blue-accent-color);
-  --pin-glow: var(--blue-accent-pulse-glow);
 }
 
 .context-menu-pin-swatch.is-color-coral,

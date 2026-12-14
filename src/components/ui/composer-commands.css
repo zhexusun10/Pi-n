@@ -38,12 +38,12 @@
 .prompt-command-notice .prompt-command-notice-close {
   display: inline-flex; align-items: center; justify-content: center;
   width: 22px; height: 22px; padding: 0; margin: 0; border: none; border-radius: 50%;
-  background: transparent; color: var(--text-secondary, #64748b); flex-shrink: 0;
+  background: transparent; color: var(--text-secondary); flex-shrink: 0;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 .prompt-command-notice .prompt-command-notice-close:hover:not(:disabled) {
   background: var(--bg-surface-hover, #f0f0f2);
-  color: var(--text-primary, #0f172a);
+  color: var(--text-primary);
   filter: none;
 }
 .prompt-command-ui button:focus-visible {

@@ -263,14 +263,6 @@
 .sidebar-archive-btn.is-active {
   background: var(--sidebar-active-bg);
   color: var(--text-primary);
-  border-color: var(--sidebar-active-border);
-  box-shadow: var(--sidebar-active-shadow);
-}
-
-.sidebar-archive-btn.is-active:hover {
-  background: var(--sidebar-active-bg);
-  color: var(--text-primary);
-  border-color: var(--sidebar-active-border);
 }
 
 .sidebar-add-btn:focus-visible,
@@ -537,9 +529,9 @@
   }
 }
 
+.project-workspace-item:hover,
 .run-item:hover {
   background: var(--sidebar-hover-bg);
-  border-color: var(--border-default);
 }
 
 /* Both lists use native buttons without the global brightness overlay. */
@@ -554,15 +546,10 @@
   outline-offset: -2px;
 }
 
-.run-item.chosen {
+.project-workspace-item.active,
+.run-item.chosen,
+.run-item[aria-pressed="true"] {
   background: var(--sidebar-active-bg);
-  border-color: var(--sidebar-active-border);
-  color: var(--text-primary);
-  box-shadow: var(--sidebar-active-shadow);
-}
-
-.run-item.chosen .run-title-text {
-  color: var(--text-primary);
 }
 
 .run-title-slot {
@@ -609,7 +596,7 @@
   transition: background-color 0.18s ease, box-shadow 0.18s ease;
 }
 
-.run-dot.run-pin-dot:not(.is-color-royal-blue.is-working) {
+.run-dot.run-pin-dot {
   width: 7px;
   height: 7px;
 }
@@ -618,18 +605,14 @@
   box-shadow: 0 0 5px 1px color-mix(in srgb, var(--pin-glow) 35%, transparent);
 }
 
-.run-dot.run-pin-dot.is-working:not(.is-color-royal-blue) {
+.run-dot.run-pin-dot.is-working {
   box-shadow: 0 0 6px var(--pin-glow, rgba(24, 24, 27, 0.35));
   animation: pin-pulse-glow 2s infinite ease-in-out;
 }
 
 .run-dot.running-pulse {
   background: var(--running-pulse-color);
-}
-
-.run-dot.running-pulse,
-.run-dot.run-pin-dot.is-color-royal-blue.is-working {
-  box-shadow: 0 0 6px var(--pin-glow, var(--running-pulse-glow));
+  box-shadow: 0 0 6px var(--running-pulse-glow);
   animation: pulse-glow 2s infinite ease-in-out;
 }
 
@@ -659,14 +642,12 @@
 .sidebar:not(.is-collapsed) .runs-list.is-dragging {
   --drag-shadow-bleed: min(12px, var(--sidebar-padding-x));
   margin-top: calc(-1 * var(--drag-shadow-bleed));
-  margin-left: calc(-1 * var(--drag-shadow-bleed));
-  margin-right: calc(-1 * (var(--sidebar-scrollbar-offset, 10px) + var(--drag-shadow-bleed)));
-  padding-top: var(--drag-shadow-bleed);
-  padding-bottom: var(--drag-shadow-bleed);
-  padding-left: var(--drag-shadow-bleed);
-  padding-right: var(--drag-shadow-bleed);
-  width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px) + 2 * var(--drag-shadow-bleed));
-  min-width: calc(var(--sidebar-content-width, 230px) + var(--sidebar-scrollbar-offset, 10px) + 2 * var(--drag-shadow-bleed));
+  /* Use the entire horizontal gutter even when it exceeds the shadow blur. */
+  margin-left: calc(-1 * var(--sidebar-padding-x));
+  margin-right: calc(-1 * (var(--sidebar-scrollbar-offset) + var(--sidebar-padding-x)));
+  padding: var(--drag-shadow-bleed) var(--sidebar-padding-x);
+  width: calc(var(--sidebar-width) + var(--sidebar-scrollbar-offset));
+  min-width: calc(var(--sidebar-width) + var(--sidebar-scrollbar-offset));
   transition: none;
 }
 
@@ -784,7 +765,6 @@
 .sidebar-bottom-btn:hover {
   background: var(--sidebar-hover-bg);
   color: var(--text-primary);
-  border-color: var(--border-default);
 }
 
 .sidebar .sidebar-bottom-btn:hover {

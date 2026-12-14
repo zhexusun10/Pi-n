@@ -46,8 +46,8 @@
 }
 
 .tool-call-card.interrupted {
-  border-color: rgba(148, 163, 184, 0.4);
-  background: rgba(148, 163, 184, 0.03);
+  border-color: color-mix(in srgb, var(--text-tertiary) 40%, transparent);
+  background: color-mix(in srgb, var(--text-tertiary) 3%, transparent);
 }
 
 .tool-call-header {
@@ -306,7 +306,7 @@ button.transcript-error-toggle {
 }
 
 .tool-status.interrupted {
-  color: #94a3b8;
+  color: var(--text-tertiary);
 }
 
 .tool-meta-bar {
@@ -412,7 +412,7 @@ button.transcript-error-toggle {
   font-size: 12px;
   line-height: 20px;
   background: #0f141c;
-  color: #e2e8f0;
+  color: var(--text-on-code);
   padding: 8px 10px;
   border-radius: var(--radius-compact);
   overflow-x: auto;
