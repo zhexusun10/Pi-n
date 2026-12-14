@@ -25,7 +25,7 @@ function ProjectMcpServers({ repository }: { repository: string }) {
       {repository && <button type="button" className="icon-button" aria-label={t("刷新 MCP 服务清单")}
         onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} /></button>}
     </div>
-    <p className="section-desc">{t("查看此项目在 Direct 中使用的 MCP 配置。来源从左到右优先级升高。")}</p>
+    <p className="section-desc">{t("查看当前项目的 MCP 服务配置。")}</p>
     {!repository ? <p className="section-desc">{t("请选择项目以查看 MCP 服务。")}</p>
       : error ? <p role="alert" className="settings-language-error">{localizeError(error)}</p>
       : !list ? <p role="status" className="section-desc">{t("正在读取 MCP 配置…")}</p>

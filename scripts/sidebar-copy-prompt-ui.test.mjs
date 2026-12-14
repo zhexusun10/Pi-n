@@ -1064,6 +1064,32 @@ for (const [language, reducedMotion] of [["en", "no-preference"], ["zh-CN", "red
   });
 }
 
+test("collapsed sidebar handle previews, reverses and commits a drag", { timeout: 30_000 }, async () => {
+  const { context, page, errors } = await openApp(async () => false, "en");
+  try {
+    const edge = page.locator(".sidebar-resizer");
+    const handle = page.locator(".sidebar-expand");
+    const sidebar = page.locator(".sidebar");
+    await edge.dragTo(page.locator(".app-shell"), { targetPosition: { x: 0, y: 200 } });
+    await expect(sidebar).toHaveCSS("width", "0px");
+    const { x, y } = await handle.boundingBox();
+    await page.mouse.move(x + 8, y + 40);
+    await page.mouse.down();
+    await page.mouse.move(x + 158, y + 40);
+    await expect(sidebar).toHaveCSS("width", "150px");
+    await page.mouse.move(x + 28, y + 40);
+    await page.mouse.up();
+    await expect(sidebar).toHaveCSS("width", "0px");
+    await handle.hover({ position: { x: 8, y: 40 } });
+    await page.mouse.down();
+    await page.mouse.move(x + 258, y + 40);
+    await page.mouse.up();
+    await expect(edge).toBeVisible();
+    await expect(sidebar).toHaveCSS("width", "250px");
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("collapsed sidebar lists leave the tab order and the edge never takes focus", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await openApp(async () => false, "en", "no-preference");
   try {

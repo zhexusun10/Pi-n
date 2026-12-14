@@ -729,7 +729,7 @@
 }
 
 .sidebar-bottom {
-  border-top: var(--border-width) solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-default);
   margin-top: auto;
   padding-top: 8px;
   flex-shrink: 0;

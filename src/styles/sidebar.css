@@ -159,14 +159,15 @@
 
 /* The tab is small, but the transparent click target is easy to hit. */
 .sidebar-expand {
-  left: 0;
+  left: 100%;
   top: 50%;
   transform: translateY(-50%);
   justify-content: flex-start;
   width: 28px;
   height: 88px;
   padding: 0 0 0 5px;
-  touch-action: manipulation;
+  cursor: col-resize;
+  touch-action: none;
 }
 
 .sidebar-expand::before {

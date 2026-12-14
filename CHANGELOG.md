@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Drag the collapsed sidebar handle to the right to open and resize the sidebar, or click it to restore the previous width.
 - Settings dropdowns now use Pi^n’s own menus with accent-colored checkmarks, keyboard navigation and type-ahead matching.
 - Refreshed both READMEs with a one-turn context chart, a first task to try, and examples of `/goal`, conversation branches, sidebar sections, and Steer vs. Queue. New close-ups show the controls in English and Simplified Chinese.
 - Streamlined the context comparison, Fast controls, and Ambient Hook workflow in both READMEs.

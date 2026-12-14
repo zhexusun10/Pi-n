@@ -216,7 +216,7 @@ export const en: Record<string, string> = {
   "已停用": "Disabled",
   "当前项目的 MCP 服务": "MCP servers for this project",
   "刷新 MCP 服务清单": "Refresh MCP server list",
-  "查看此项目在 Direct 中使用的 MCP 配置。来源从左到右优先级升高。": "See the MCP configuration for Direct in this project. Sources are listed from lowest to highest priority.",
+  "查看当前项目的 MCP 服务配置。": "View the MCP server configuration for the current project.",
   "请选择项目以查看 MCP 服务。": "Select a project to see its MCP servers.",
   "正在读取 MCP 配置…": "Reading MCP configuration…",
   "发现 {0} 个 MCP 配置问题，请检查 mcp.json。": "Found {0} MCP configuration issues. Check mcp.json.",
