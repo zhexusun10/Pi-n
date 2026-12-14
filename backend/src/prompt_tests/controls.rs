@@ -730,6 +730,10 @@ fn edit_planner_api_branches_the_same_run_and_keeps_the_previous_turn() {
           "message":{"role":"user", "content":"User query:\n\noriginal", "timestamp":1}}),
             serde_json::json!({"type":"message", "id":"answer", "parentId":"first",
           "message":{"role":"assistant", "content":[]}}),
+            serde_json::json!({"type":"message", "id":"command", "parentId":"answer",
+          "message":{"role":"user", "content":"/goal explain", "timestamp":2, "piNGoal":true}}),
+            serde_json::json!({"type":"message", "id":"quoted", "parentId":"command",
+          "message":{"role":"user", "content":"/goal explain", "timestamp":3}}),
         ]
         .iter()
         .map(|entry| format!("{entry}\n"))
@@ -743,6 +747,17 @@ fn edit_planner_api_branches_the_same_run_and_keeps_the_previous_turn() {
         planning: AtomicBool::new(false),
         extension: temp.path().join("unused.ts"),
     });
+    // Identical text in two turns: only the entry actually launched by Goal
+    // can invoke it again. The projected receipt drives the replacement request.
+    for (timestamp, literal) in [(3, true), (2, false)] {
+        let result = dispatch(&service, "edit_planner", serde_json::json!({
+            "runId":run_id, "oldText":"/goal explain", "instruction":"/goal explain again",
+            "messageTimestamp": timestamp, "compact":true, "detail":"metadata",
+        })).unwrap();
+        let edit = result["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(edit["from_message_timestamp"], timestamp);
+        assert_eq!(edit["literal_slash"], literal);
+    }
     let result = dispatch(&service, "edit_planner", serde_json::json!({
         "runId":run_id, "oldText":"original", "instruction":"replacement", "compact":true, "detail":"metadata",
     })).unwrap();

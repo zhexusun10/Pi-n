@@ -203,6 +203,7 @@ fn merger_continuation_stale_or_duplicate_completion_does_not_revive_nodes() {
             nodes: vec!["task".into()],
             target: "task".into(),
             instruction: "new turn".into(),
+            literal_slash: false,
             human: true,
             request_id: None,
             images: None,
@@ -1051,6 +1052,7 @@ if (mode === "planner") {
     let planned = plan_goal_internal_with_preview(
         "Build parallel modules, merge conflicts, integrate, review with feedback, and publish"
             .into(),
+        false,
         config,
         Some("graph"),
         None,
@@ -1408,6 +1410,7 @@ if (mode === "planner") {
 
     let planned = plan_goal_internal_with_preview(
         "Test publication failure, repair, concurrent source edit, and retry".into(),
+        false,
         config,
         Some("graph"),
         None,
@@ -1805,6 +1808,7 @@ if (input.trim() === "Resolve merge conflicts") {
     let msg_seqs: Vec<i64> = rt.state.nodes["join"].pending_messages.iter().map(|m| m.sequence).collect();
     rt.emit_outputs(vec![
         EventKind::NodeInputBound {
+            literal_slash: false,
             execution_id: exec2_id.clone(),
             instruction: "Add structured logging".into(),
             images: None,
@@ -2053,6 +2057,7 @@ if (mode === "planner") {
 
     let planned = plan_goal_internal_with_preview(
         "Plain folder multi-batch publication, repair, shadow reclaim, and review".into(),
+        false,
         config,
         Some("graph"),
         None,

@@ -275,7 +275,15 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const extensionKey = ComposerDrafts.extensionKey(key, planMode);
     const textRef = useRef(currentText);
     textRef.current = currentText;
-    const commands = useComposerCommands({ text: currentText, repository, runId, node, planMode,
+    // A slash must originate from typing at offset zero. Pasting, dropping,
+    // restoring or trimming prose must not grant it command privileges.
+    const [typedSlashKey, setTypedSlashKey] = useState<string | null>(null);
+    // A controlled draft can keep its text while the project/catalog changes.
+    const commandText = typedSlashKey === (draftKey ?? "") ? currentText : "";
+    useLayoutEffect(() => {
+      if (!draftText.startsWith("/")) setTypedSlashKey(null);
+    }, [draftText]);
+    const commands = useComposerCommands({ text: commandText, repository, runId, node, planMode,
       conversationModel, extensionDraftIds: drafts.extensionDraftIds, draftKey: extensionKey, setText: setCommandText,
     });
 
@@ -296,6 +304,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     } = usePromptSuggestions({
       repository,
       draftText,
+      commandText,
       currentText,
       cursorPos,
       disabled,
@@ -343,6 +352,13 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       setCommandError("");
       commands.clearNotice();
       const nextPos = e.target.selectionStart ?? nextVal.length;
+      const input = e.nativeEvent as InputEvent;
+      if (!nextVal.startsWith("/")) setTypedSlashKey(null);
+      else if (input.inputType === "insertText" && input.data?.startsWith("/") && nextPos === input.data.length) {
+        setTypedSlashKey(draftKey ?? "");
+      } else if (!currentText.startsWith("/") || input.inputType === "insertFromDrop" || input.inputType === "historyUndo" || input.inputType === "historyRedo") {
+        setTypedSlashKey(null);
+      }
       followInputEndRef.current = nextPos === nextVal.length && e.target.selectionEnd === nextVal.length;
       animateSendArrowRef.current = true;
       setInternalValue(nextVal);
@@ -381,7 +397,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       fileInputRef,
       setPreviewIndex,
       setAttachmentError,
-      onPasteProp: restProps.onPaste,
+      onPasteProp: event => {
+        restProps.onPaste?.(event);
+        if (!event.defaultPrevented && event.currentTarget.selectionStart === 0) setTypedSlashKey(null);
+      },
     });
 
     // Share the send lock so the next message can't overtake a draft speed change.
@@ -467,7 +486,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       const submittedAttachments = [...draftAttachments];
       const submitDrafts = drafts;
       const submitKey = key;
-      const slash = parseSlashCommand(trimmed);
+      const slash = parseSlashCommand(commandText);
       if (slash && !slash.name.startsWith("skill:")) {
         setCommandError("");
         commands.clearNotice();
@@ -539,6 +558,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
             images: combinedImages,
             interrupt: interrupt && (isExecuting || isWorking),
             rawText: trimmed,
+            literalSlash: !slash && combinedPrompt.startsWith("/") ? true : undefined,
             displayText,
             mode: interrupt && liveMode ? "steer" : liveMode,
           });
@@ -557,6 +577,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         }
 
         animateSendArrowRef.current = true;
+        setTypedSlashKey(null);
         setInternalValue("");
         changeExpanded(false);
         onChange?.({ target: { value: "" } } as React.ChangeEvent<HTMLTextAreaElement>);

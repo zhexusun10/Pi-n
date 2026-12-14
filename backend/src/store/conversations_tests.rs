@@ -185,6 +185,7 @@ fn sidebar_order_stays_at_creation_order_when_appending_to_older_conversation() 
             EventKind::Invalidated {
                 nodes: vec!["task".into()],
                 target: "task".into(),
+                literal_slash: false,
                 instruction: "Follow-up".into(),
                 human: true,
                 request_id: None,
@@ -309,6 +310,7 @@ fn sidebar_status_matches_reducer_including_standalone_mergers_and_dirty_nodes()
         EventKind::Invalidated {
             nodes: vec!["worker".into()],
             target: "worker".into(),
+            literal_slash: false,
             instruction: "Follow-up".into(),
             human: true,
             request_id: None,
@@ -367,6 +369,7 @@ fn sidebar_title_edits_use_the_canonical_reducer() {
             .append(
                 &mut state,
                 EventKind::ConversationEdited {
+                    literal_slash: false,
                     nodes: vec!["worker".into()],
                     target: "worker".into(),
                     instruction: "Edited".into(),
@@ -388,6 +391,7 @@ fn sidebar_title_edits_use_the_canonical_reducer() {
         .append(
             &mut state,
             EventKind::PlannerConversationEdited {
+                literal_slash: false,
                 instruction: "Planner first turn".into(),
                 old_instruction: "Original".into(),
                 first_turn: true,

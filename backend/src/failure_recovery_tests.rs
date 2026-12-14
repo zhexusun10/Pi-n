@@ -677,6 +677,7 @@ fn missing_feedback_fork_uses_the_target_session_and_original_instruction() {
             nodes: vec!["owner".into()],
             target: "owner".into(),
             instruction: "apply the review".into(),
+            literal_slash: false,
             human: false,
             request_id: None,
             images: None,

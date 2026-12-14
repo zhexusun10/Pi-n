@@ -69,6 +69,7 @@ export interface PromptBoxSubmitOptions {
   files?: File[];
   images?: ImageAttachment[];
   rawText?: string;
+  literalSlash?: boolean;
   displayText?: string;
   selectedTool?: string | null;
   mode?: "followUp" | "steer";

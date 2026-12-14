@@ -124,7 +124,7 @@ fn run_planner(
             role: PiRole::Planner,
             config: &planner_config,
             cwd: &turn.input.repository,
-            task: &task,
+            task: &crate::engine::rpc_prompt(&task, turn.input.request.literal_slash),
             session_dir: &session.directory,
             extension: Some(&lifecycle.service.extension),
             tools: Some("edit_graph,read_graph,read,bash,write,edit"),

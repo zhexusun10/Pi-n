@@ -500,7 +500,8 @@ test("home background saves only after acceptance, persists, and preserves the a
     await editor.getByRole("textbox", { name: "Custom background code", exact: true }).fill(
       "void mainImage(out vec4 fragColor, in vec2 fragCoord) { vec2 uv = fragCoord / iResolution.xy; fragColor = vec4(uv.x, uv.y, 0.9, 1.0); }",
     );
-    await editor.getByRole("combobox", { name: "Code format", exact: true }).selectOption("glsl");
+    await editor.getByRole("combobox", { name: "Code format", exact: true }).click();
+    await page.getByRole("option", { name: "GLSL (Shader)" }).click();
     await page.locator(".settings-background-preview-canvas").waitFor();
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
@@ -576,8 +577,10 @@ test("UI settings switch live messages from Steer to Queue without losing interr
     await page.getByPlaceholder("Steer...", { exact: true }).waitFor();
     const mode = page.getByRole("combobox", { name: "Messages while running" });
     await openSettings(page);
-    assert.equal(await mode.inputValue(), "steer");
-    await mode.selectOption({ label: "Queue" });
+    assert.equal(await mode.innerText(), "Steer");
+    await mode.click();
+    await page.getByRole("option", { name: "Queue", exact: true }).click();
+    assert.equal(await mode.innerText(), "Queue");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     const input = page.getByPlaceholder("Queue...", { exact: true });

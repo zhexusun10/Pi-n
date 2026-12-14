@@ -27,6 +27,7 @@ type PlannerStartOptions = {
   onRunStarted?: () => void;
   requestId?: string;
   extensionDraftId?: string;
+  literalSlash?: boolean;
   displayText?: string;
   rawText?: string;
   files?: Array<File | FileAttachment>;
@@ -204,7 +205,7 @@ export function usePlannerLifecycle({
         }, revisionId);
         const bindTiming = dispatchTiming(effectiveMode === 'serial' ? 'direct' : 'planner', sentAt);
         const snapshot = await runtimeService.planGoalStream(targetGoal, turnConfig, onEvent, effectiveMode, controller.signal,
-          options?.images, revisionId, continuePlanningId, extensionId);
+          options?.images, revisionId, continuePlanningId, extensionId, options?.literalSlash);
         if (!current() || snapshots.isDeleted(snapshot.runId)) return;
         rememberMode(snapshot.runId, effectiveMode);
         setPlannerStream(previous => ({ ...previous, runId: snapshot.runId, items: closeThinkingItems(previous.items),

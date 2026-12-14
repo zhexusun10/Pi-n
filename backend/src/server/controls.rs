@@ -185,7 +185,7 @@ pub(super) fn control_with_request_id(
     let action = serde_json::from_value(serde_json::Value::String(action))
         .map_err(|_| ApiError::invalid("Unknown action"))?;
     dispatch_control(ControlRequest {
-        action, node, instruction, run_id, execution_id, images, request_id, streaming_behavior: None,
+        action, node, instruction, run_id, execution_id, images, request_id, streaming_behavior: None, literal_slash: None,
     }, service)
 }
 
@@ -489,6 +489,7 @@ pub(super) fn edit_planner(
         |branch| branch.first_user_turn,
     );
     if let Err(error) = runtime.emit(EventKind::PlannerConversationEdited {
+        literal_slash: crate::session_branch::literal_slash_for_edit(branch.as_ref(), &instruction, has_images),
         old_instruction: old_text.trim().into(),
         instruction: instruction.trim().into(),
         first_turn,

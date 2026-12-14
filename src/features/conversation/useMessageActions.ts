@@ -28,7 +28,7 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
 
   const handleSendMessage = (
     val: string,
-    options?: { sentAt?: number; mode?: "followUp" | "steer"; interrupt?: boolean; requestId?: string; displayText?: string; rawText?: string; files?: Array<File | FileAttachment>; images?: ImageAttachment[] }
+    options?: { sentAt?: number; literalSlash?: boolean; mode?: "followUp" | "steer"; interrupt?: boolean; requestId?: string; displayText?: string; rawText?: string; files?: Array<File | FileAttachment>; images?: ImageAttachment[] }
   ): boolean | Promise<boolean> => {
     const sentAt = options?.sentAt ?? performance.now();
     const text = val.trim();
@@ -122,7 +122,7 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
           return false;
         }
         const fields = { runId: state.runId, node: resolvedNode, instruction: text,
-          streamingBehavior: options?.mode, images: options?.images, requestId: message.steerRequestId };
+          streamingBehavior: options?.mode, literalSlash: options?.literalSlash, images: options?.images, requestId: message.steerRequestId };
         const bindTiming = startsWork && action === 'intervene'
           ? dispatchTiming(routeType === 'serial' ? 'direct' : 'node', sentAt) : undefined;
         const receipt = action !== "intervene" && executionId
@@ -234,7 +234,7 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
       return run(async () => {
         try {
           const snapshot = await runtimeService.control(options?.interrupt ? "interrupt_steer_planner" : "steer_planner", {
-            runId: planningRunId, instruction: text, streamingBehavior: options?.mode,
+            runId: planningRunId, instruction: text, streamingBehavior: options?.mode, literalSlash: options?.literalSlash,
             images: options?.images, requestId: message.plannerSteerId,
           });
           const events = snapshot.events ?? [];

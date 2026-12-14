@@ -359,6 +359,7 @@ fn search_scopes_to_workspace_and_searches_user_and_assistant_plain_text_only() 
                 nodes: vec!["db-opt".into()],
                 target: "db-opt".into(),
                 instruction: "automated_feedback_only_word".into(),
+                literal_slash: false,
                 human: false,
                 request_id: None,
                 images: None,
@@ -661,6 +662,7 @@ fn search_respects_conversation_edited_output_prefix_and_excludes_abandoned_suff
         .append(
             &mut s1,
             EventKind::ConversationEdited {
+                literal_slash: false,
                 nodes: vec!["task".into()],
                 target: "task".into(),
                 instruction: "编辑后的新追问".into(),
@@ -763,6 +765,7 @@ fn search_excludes_withdrawn_planner_steers_abandoned_planner_edits_and_survives
         .append(
             &mut s1,
             EventKind::PlannerConversationEdited {
+                literal_slash: false,
                 old_instruction: "初始规划目标".into(),
                 instruction: "编辑后的规划目标".into(),
                 first_turn: true,
@@ -1165,6 +1168,7 @@ fn check_planner_edit_search(old_prompt: &str) {
         .append(
             &mut s1,
             EventKind::PlannerConversationEdited {
+                literal_slash: false,
                 old_instruction: old_prompt.into(),
                 instruction: "新的第二轮追问".into(),
                 first_turn: false,

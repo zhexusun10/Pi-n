@@ -144,6 +144,16 @@ Pi^n keeps up to eight idle Direct agents warm as a **soft limit**. When over bu
 
 A successful Planner turn in the source project can also leave background services running. Its worker exits because each turn needs a fresh graph connection. Compile node workers are not retained. A service that depends on its parent, or state held only in a plugin's memory, cannot be guaranteed to survive a worker restart. Save important work and run critical servers independently. Deleting the Run or workspace, resetting the workspace, clearing history, or exiting Pi^n can stop related services. Editing Direct history also retires the old shell.
 
+### Branch and organize conversations
+
+To explore a different solution without changing the original conversation, hover over the lower left of a completed assistant reply and click **Branch**. To branch from the latest completed reply instead, right-click the conversation in the sidebar and choose **Create branch**.
+
+The numbered branch opens as a new **Direct** conversation. It inherits the history up to the selected reply. A divider marks where the new conversation starts. **This is not a Git branch or a file snapshot.** Both Direct conversations work in the same project directory. If you only want to compare ideas, ask for an explanation before making edits.
+
+- **Group related conversations:** Right-click a conversation and choose **Move to section**. Name a new section or pick an existing one. To move several together, hover over **Conversation**, click **Select conversations**, select the rows, then use **Move to section** in the toolbar.
+- **Keep a thread handy:** Pinning moves it above the named sections. Unpinning returns it to its section. Drag to reorder conversations within a group.
+- **Clear the sidebar without deleting history:** Click a heading to collapse or expand the group. To remove a named section, use **… → Delete section** on its heading. Its conversations return to the default groups; pinned and archived conversations keep their status.
+
 ### Steers and attachments
 
 In **Settings → UI → Messages while running**, choose **Steer** (default) to send before the next model call or **Queue** to wait for the current final reply. Switching modes affects new messages only. Each message keeps its own attachments. You can still interrupt and send immediately in either mode.

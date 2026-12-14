@@ -38,7 +38,14 @@
 
 **我们非常喜欢 [Pi](https://github.com/earendil-works/pi)。** 相比市面上堆满系统提示词的编程 Harness，Pi 极度省 Token——不硬编码 few-shot，不引入先验偏置（prior bias），把最大的施展空间留给最强的模型，换来最好的通用性（generality）。在我们看来，Pi 是迄今为止最优雅、最出色的 Agent Harness Runtime。
 
-在 Pi<sup>n</sup> 仓库新建 Direct 会话，选择 GPT-6 Luna、推理级别 `max`，只发送一句 `Hi`。回复后，Pi<sup>n</sup> 显示**上下文占用为 1.17k tokens**，约为此前 Codex 截图中 **18k** 的十五分之一。两次使用相同的提示、仓库和模型；这里比较的是单轮回复后的上下文占用，不是多轮任务的成本。
+同一个 Pi<sup>n</sup> 仓库，同一个 GPT-6 Luna（`max`），新会话只发一句 `Hi`。首轮回复后，**Pi<sup>n</sup> Direct 占用 1.17k tokens，Codex 占用 18k**。
+
+<p align="center">
+  <img src="assets/readme-context.svg" width="680" alt="首轮上下文占用：Piⁿ Direct 1.17k tokens，约为 Codex 18k 的 1/15。">
+</p>
+
+<details>
+<summary>查看两端的上下文用量截图</summary>
 
 <table>
   <thead>
@@ -55,6 +62,8 @@
   </tbody>
 </table>
 
+</details>
+
 多项独立基准研究同样印证了 **Harness Tax** 的存在以及 Pi 极简框架的优势：
 
 - **[Coding Agents Harness Tax](https://arena.ai/blog/coding-agents-harness-tax)** *（Arena.ai, 2026）* 在 SWE-bench Lite 与 Terminal-Bench 2.0 上评测了 Claude Code、Codex CLI 与 Pi 的 21 组模型–Harness 组合：Claude Code 的平均初始上下文超过 Pi 的 **10×**，在任务成功率基本持平的前提下成本高达 Pi 的 **1.5–2.0×**；在 12 组 Anthropic/OpenAI 对比中，非原生 Harness 在 **9 组**里取得了更高成功率（例如 GPT-5.6 Sol 在 Terminal-Bench 2.0 上用 Pi 达到 **83.3% vs. Codex 78.9%**，而成本仅约一半）。
@@ -63,14 +72,14 @@
 **但 Pi 是一个极简运行时，而不是能直接开箱即用的产品。** Pi 仓库有着极其克制的边界——任何不属于最简 Agent Loop 的能力都不进入核心源码。这让 Pi 保持纯净，却也在真实工程中留下了四处高频痛点：
 
 - **缺少开箱即用的 `web_search`** — 真实开发离不开查最新文档、RFC 与 API 变更，但裸 Pi 出厂不带联网搜索工具。
-- **Loop 边界的鲁棒性隐患** — 裸 Pi 的 Shell 没有默认超时，遇到 output limit 截断或流式断连也会直接中止。在 [Li et al. (2026)](https://arxiv.org/html/2610.00917v1) 的轨迹分析中，共有 **34 次 Pi 运行**因无界命令静默挂起直至超时失败，不习惯手写超时或触发输出上限的模型因此受损严重——论文也指出，这类默认边界缺陷最适合在运行时通过有界命令超时与克制的续跑机制来修补。
-- **冗余的系统提示词噪音** — Pi 默认系统提示词里的 tool section 与各工具的 description 完全重复，附带的 Pi 自身文档对 99% 的工程任务毫无用处。
+- **Loop 边界的鲁棒性隐患** — 裸 Pi 的 `bash` 没有默认超时。[Li et al. (§5.1)](https://arxiv.org/html/2610.00917v1#S5.SS1) 记录了 **34 次 Pi 运行**静默挂在最后一条命令上，直到任务超时。模型拿不到 tool result，就连自我修复的机会也没有。触及 output limit 或流式断连时，同样需要在会话边界恢复执行。
+- **冗余的上下文开销** — Pi 默认系统提示词里的 tool section 重复了工具 Schema 中已有的 description，还附带 Pi 自身的文档索引。进入多轮执行后，一次 `bash` 返回的长日志就可能比整个系统提示词大几个数量级。
 - **缺少开箱即用的工作台体验** — 内联 Diff、过程折叠阅读、停靠终端、多工作区管理与零配置安装包，都需要开发者自己拼装。
 
-我们非常认同 Pi 守住极简内核的克制——**也正是这份边界，催生了 Pi<sup>n</sup> 的诞生。** Pi<sup>n</sup> 完整保留 Pi 纯粹无偏置的核心循环，将其打磨为真正开箱即用的工程产品：
+我们非常认同 Pi 守住极简内核的克制——**也正是这份克制，催生了 Pi<sup>n</sup>。** 与其在 System Prompt 里反复提醒模型「记得给命令设超时」，我们更愿意给 `bash` 一个 `120s` 的默认值。**能在 Runtime 解决的问题，就不必让模型每一轮都为它花 Token。**
 
-- **五款插件默认启用** — **`pi-trim`**、**`pi-continuity`**、**`pi-simple-timeout`** 与 **`pi-better-web-search`** 解决上述四类问题。使用 `/goal` 时，**`pi-goal-rail`** 还会让模型复查任务完成情况。
-- **30 秒零配置原生桌面端** — macOS / Windows 安装包（及 Linux 浏览器发布包）内置 Rust 后端、锁定版本 Pi `1.10.0`、私有 Node.js `22.19.0` 与按需便携 Git，同时 100% 兼容 Pi 的 OAuth / API Key、`models.json`、MCP、Skills 与外部扩展。我们会在后续发布中持续更新锁定的 Pi 版本。
+- **五款插件默认启用** — `pi-trim` 精简系统提示词，`pi-simple-timeout` 和 `pi-continuity` 负责命令超时与中断续跑，`pi-better-web-search` 提供联网检索。需要执行到验收时，用 `/goal` 启动 `pi-goal-rail` 的完成复查循环。
+- **原生桌面端，开箱即用** — macOS / Windows 安装包内置 Rust 后端、锁定版本 Pi `1.10.0`、私有 Node.js `22.19.0` 与按需便携 Git。沿用 Pi 的 OAuth / API Key、`models.json`、MCP、Skills 与外部扩展。Linux 提供免编译浏览器发布包。
 - **阅读时极度克制，审查时纤毫毕现** — 一键在“完整思维链 + 工具卡片 + 语法高亮内联 Diff”与“单行简约摘要”之间切换，配合停靠式原生终端、可翻阅图表堆叠与执行中随时打断引导。
 - **按需无摩擦扩展至 `n` 个 Pi（`Compile` 模式）** — 当任务自然拆分为例如数据库、API、前端、Worker 与测试等独立工作流时，编译为**确定性（Deterministic）**的 Rust 执行图——**No more lost in translation**，**No Supervisor in the Execution Loop**，以真实 Git 工作区交接状态。
 - **[Ambient Hook（实验性）](#ambient-hook-experimental)** — 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作：**在后台监听，由事件驱动。** 通过监听脚本接入你日常使用的工具，Pi 就能根据发生的变化，判断该做什么、值不值得打扰你。
@@ -96,7 +105,19 @@
 - **结构化过程卡片与实时内联 Diff** — 随时展开 Chain of Thought、带状态与退出码的工具卡片、展示 Token 节省与计费明细的 **Compacted** 卡片，以及非报错的缓存/推理诊断提示；在 Direct 与 Compile 模式下均可呼出 **文件变更** 面板查看 `+/-` 统计、语法高亮内联 Diff 或直达本机编辑器。
 - **零干扰阅读，不牺牲可观测性** — 点击 `收起卡片` 将连续的思维链、文件读写、命令执行与网络搜索归并为一行语义摘要（跨会话记忆），且每组步骤仍支持按需局部展开。
 - **交互式图片堆叠与高清灯箱** — 当 Agent 输出 3 张及以上图表或截图时，自动收拢为支持滑动与键盘切换的卡片堆叠（`1 / 3`），支持点击高清原图预览及右键复制、保存、另存为或系统查看器打开。
-- **为心流与多项目协作而生** — 支持为重要对话置顶并自定义品牌色圆点、拖拽排序工作区与对话、编辑历史消息创建分支；执行中按 **`Option+S` / `Alt+S`** 打断并立刻引导，按 **`Option+Q` / `Alt+Q`** 撤回排队指令，按 **`⌘G` / `Ctrl+G`** 跨对话检索。
+- **Prompt Cache 可观测性** — 展开 **会话信息** 查看上下文占用、缓存读写量和命中率。后台缓存刷新单独计费统计，不计入前台对话的命中率。
+- **Steer / Queue** — 默认 **Steer** 在下一次模型调用前注入补充指令，**Queue** 等当前轮最终回复后再发送。`Option+S` / `Alt+S` 立即打断并发送，`Option+Q` / `Alt+Q` 撤回未读消息。可在 **Settings → UI** 切换默认行为。
+
+### 对话分支与侧栏分区
+
+从同一次 OAuth 竞态分析出发，主对话继续实现进程内的 `single-flight`，分支推演多实例部署下的并发控制。两条对话共享分叉点之前的上下文，之后各自独立演进。
+
+<p align="center">
+  <img src="assets/readme-branches-zh.png" width="500" alt="侧栏「登录与会话」分区中的原对话与编号分支，右键菜单显示创建分支、置顶对话和移至分区。">
+</p>
+
+- **会话级 Fork** — 从任意已完成的回复或侧栏创建独立的 Direct 会话，继承截至分叉点的消息与工具记录。每条对话单独保留文字草稿。
+- **工作区级组织** — 批量将对话移入自定义分区，按组折叠、组内拖拽排序、彩色圆点置顶。`⌘G` / `Ctrl+G` 跨对话检索，拖动侧栏边缘即可调整宽度或收起。[分支与分区 →](docs/user-guide.md#branch-and-organize-conversations)
 
 ### 停靠式原生终端与 Pi 斜杠指令（`/`）
 
@@ -105,7 +126,7 @@
   <br><sub>底部停靠的原生 PTY 终端（<code>xterm.js</code>）搭配交互式 <code>/</code> 指令面板（输入 <code>/c</code> 实时筛选）。</sub>
 </p>
 
-- **随时可用的停靠终端** — 从输入框一键打开当前项目目录（未绑定项目时默认主目录）的真实 Shell（`xterm.js` PTY），支持拖拽调高、最大化或最小化保活开发服务器与测试监听。
+- **随时可用的停靠终端** — 从输入框一键打开当前项目目录（未绑定项目时默认主目录）的真实 Shell（`xterm.js` PTY），支持多会话、左右分屏和拖拽调高，最小化或切换工作区时开发服务器与测试监听继续运行。
 - **输入框模型切换与斜杠指令（`/`）** — 直接在输入框切换模型与思维等级（也支持 `/model`、`/thinking`），通过 `/scoped-models` 精简模型选择器，使用 `/compact`、`/session`、`/copy`、`/name` 管理会话，以及 `/timeout`、`/pi-trim`、`/mcp` 与 `/skill:...`。
 - **细腻的桌面端打磨** — 支持**三色格子**、**动态线条**与**自定义背景**（图片、静态 HTML、CSS、SVG 或 GLSL 着色器），以及**蓝色（默认）**、**黑色**与**自定义 Hex** 重点色（支持主色与消息气泡次色）、中英文双语界面、后台完成通知（含可选提示音）、登录自启与签名校验的应用内更新。
 
@@ -133,18 +154,18 @@
 
 ## 内置插件
 
-打开 **Settings → 扩展** 管理内置插件。其中五款默认启用。
+打开 **Settings → 扩展** 管理内置插件，其中五款默认启用。**Settings → Harness** 可独立配置 MCP Code Mode 与 `bash` 输出预算。默认每次最多向模型返回 **20 KiB** 日志，超长输出完整保存在临时文件中，供 Agent 按需读取。
 
 <p align="center">
-  <img src="assets/readme-plugins-zh.png" width="100%" alt="Pi 全局扩展：pi-n-fast 的挂载范围为全局。">
+  <img src="assets/readme-plugins-zh.png" width="620" alt="五款默认插件与额外挂载的全局 pi-n-fast。">
   <br><sub>图中已额外挂载 <code>pi-n-fast</code>。在<strong>待选扩展</strong>中点击<strong>添加</strong>，再通过<strong>配置</strong>选择「会话级」或「全局」。</sub>
 </p>
 
 | 插件 | 默认状态 | 裸 Pi 的痛点 | Pi<sup>n</sup> 的解法 |
 | --- | --- | --- | --- |
-| **[`pi-trim`](https://github.com/zhexusun10/pi-trim)** | 始终启用 | 系统提示词中的 tool section 与工具 description 重复，附带的 Pi 文档对 99% 任务无用 | *"Less Pi in Pi."* 剥离冗余工具文本列表与 Pi 自身样板文档（将 Pi 1.5.0 默认系统文本削减 **70.4%**），完整保留工具 Schema、`<rules>` 与你的指令。 |
+| **[`pi-trim`](https://github.com/zhexusun10/pi-trim)** | 始终启用 | 系统提示词重复工具描述和 Pi 自身文档索引 | *"Less Pi in Pi."* `aggressive` 模式将 Pi 1.9.0 默认系统文本从 **459 降至 124 tokens（−73.0%）**，保留工具 Schema、`<rules>` 与你的指令。 |
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | 默认启用 | 触及 output limit、流式中断或瞬时失败时直接报错，无法优雅断点续跑 | 通过 Pi 公共会话边界自动恢复输出截断、流式断连、冷却等待、额度轮询、空回复与工具调用尾挂，绝不注入伪造的 `"Continue"` 提示词。 |
-| **[`pi-goal-rail`](https://github.com/zhexusun10/pi-goal-rail)** | 默认启用 | 模型可能在验证结果之前就停下 | 输入 `/goal <任务>` 让模型执行并复查。Direct 可用，Compile 仅对 Planner 生效，不影响节点和 Merger。 |
+| **[`pi-goal-rail`](https://github.com/zhexusun10/pi-goal-rail)** | 默认启用 | 模型可能在验证结果之前就停下 | `/goal <任务>` 让模型在首次声明完成后，对照原始目标复查。默认连续确认两次或达到 6 轮时结束。作用于 Direct 和 Compile Planner。 |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | 默认启用 | 模型漏写超时参数时，测试或命令行可能无限挂起卡死整个任务 | 为内置 `bash` 工具配置默认 **120 秒**超时（支持 `/timeout` 实时调整），杜绝阻塞命令拖死运行。 |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | 默认启用 | 出厂不带 `web_search`，无法检索最新文档、规范与报错信息 | 统一的 `web_search` 与网页抓取工具，支持 **Parallel、Octen、Keenable、Exa、Perplexity、DeepSeek**；Parallel 和 Octen 使用独立 schema 且不跨源回退，其他路由支持自动回退。在**设置 → 扩展 → pi-better-web-search → 配置**中管理 Key、为搜索与抓取选择同一个首选服务商，或在 Keenable 行授权使用免费公共端点。 |
 | **`pi-n-fast`** | 默认不挂载 | 按会话切换 OpenAI 加速档位 | **仅适用于支持相应服务档位的 OpenAI 模型**（包括通过 Codex 接入的模型）。点击输入框中模型名左侧的闪电切换 Fast，或用 `/fast`、`/ultra` 切换档位。实心闪电表示已开启加速。选择「全局」后，新会话默认开启 Fast。加速可能额外收费。 |
@@ -166,7 +187,7 @@
 
 <p align="center">
   <img src="assets/readme-graph-zh.png" width="100%" alt="Pi^n Compile 模式实时执行全栈计费与用量系统 7 节点 4 批次并行执行拓扑图：已完成数据库迁移与 Stripe 客户端，计费 API 已完成，React 仪表盘与用量计量 Worker 正在并行开发，下游全栈 E2E 安全审计挂载紫色虚线执行反馈回路指向用量计量节点，最终完成文档与发布">
-  <br><sub>全栈计费系统 7 节点、4 批次并行执行实景：基础层（<code>01–02</code>）已完成，并行功能线（<code>03–05</code>）同时推进，下游 E2E 与安全审计节点（<code>06</code>）挂载紫色有界<strong>执行反馈</strong>回路指向 <code>05_usage_metering</code>，最终由 <code>07</code> 完成文档与发布清单。</sub>
+  <br><sub>计费系统的 7 节点执行图：迁移、Stripe 客户端与计费 API 已完成，仪表盘和计量 Worker 正在并行开发。若套餐升级后页面配额与实际限额不一致，验收节点 <code>06</code> 可沿紫色 <strong>Feedback</strong> 边将计量问题发回 <code>05_usage_metering</code>。</sub>
 </p>
 
 ```text
@@ -174,7 +195,7 @@
   │
   ├── Direct（默认）──→ 单 Pi Agent（+ 默认插件）──→ 用户项目
   │
-  └── Compile（或 Auto）
+  └── Compile
           │
           ▼
        Planner ──→ 执行拓扑图 ──→ Rust 编译器 ──→ 批准（自动或手动）
@@ -198,7 +219,8 @@
 2. **No Supervisor in the Execution Loop（执行循环零主管）** — Planner 编译出执行图后即彻底退出调度循环，没有居中传话、反复总结或消耗 Token 的“主管 LLM”。
 3. **Deterministic（全链路确定性）** — 依赖解析、有界并发（2–40 并发）、自适应工作区隔离（≤3 节点共享源目录，更大波次自动启用 macOS Seatbelt / Linux `bubblewrap` 独立沙箱）、重试、失效重算与原子发布全部由确定性 Rust 状态机驱动。
 4. **自主闭环与有界反馈** — **Auto Approve** 与 **任务后 Planner 复盘** 默认开启，交付后自动审查仓库并推进后续迭代；开启 **启用 Feedback** 可为测试/审查节点挂载带重试预算的返工回路。
-5. **拒绝预定义“角色扮演”** — 每个节点都是全能力的通用 Pi Coding Agent，专业化完全源于任务目标与继承的代码状态。
+5. **节点级恢复** — 独立工作区内，单个节点失败或暂停时，无依赖关系的分支继续执行。重试复用原会话和工作区，保留同批已完成节点的成果，整批成功后统一写回。[恢复与重试 →](docs/user-guide.md#recover-without-starting-over)
+6. **拒绝预定义“角色扮演”** — 每个节点都是全能力的通用 Pi Coding Agent，专业化完全源于任务目标与继承的代码状态。
 
 ### Direct 与 Compile 对比
 
@@ -243,7 +265,7 @@ Ambient Hook 让 Pi 这个 Coding Agent 也能像 **Ambient Agent** 一样工作
 
 > `/ambient hook` 每 5 分钟用 gh 检查一次这个仓库。每当有人邀请我审查新的 PR，就新开一个对话，列出最值得我看的改动和还缺的测试。不要在 GitHub 上发表评论。
 
-在「触发后」中可搜索并选择同一项目的已有对话。编写 Agent 也可以按需查阅本机历史记录，内置的 `history.md` 只标明数据位置和只读要求。编写对话底部的卡片会显示启用状态和最近活动，可以直接修改规则、暂停或恢复，也可以展开文件列表复制路径。「已发送至对话」不代表任务已完成，点击即可查看目标对话。[查看 Ambient Hook 使用指南 →](docs/user-guide.md#ambient-hooks)
+Hook 卡片支持查看最近活动、修改规则、暂停与恢复。一次性 Hook 还可以在条件满足后自动结束，例如只追踪某次 CI 构建，失败时把日志送回原对话，通过则静默退出。[查看 Ambient Hook 使用指南 →](docs/user-guide.md#ambient-hooks)
 
 ---
 
@@ -288,9 +310,13 @@ npm run dev
 
 ### 60 秒开启第一个任务
 
-1. **绑定项目与服务商** — 打开 **Settings** 选择项目目录，完成服务商认证（OAuth 浏览器/设备码登录、API Key 或 `npm run pi`）并选择默认 `provider/model`。
-2. **在 Direct 模式开工** — 默认插件立即就绪；随时一键切换详尽与简约视图，呼出 **文件变更** 审查内联 Diff，或打开底部停靠终端。
-3. **按需切换 Compile 并行加速** — 遇到多流工程时切换 **Compile** 模式，执行中随时按 **`Option+S` / `Alt+S`** 打断并实时引导，完成后直接在项目目录验收提交。
+1. **绑定项目与服务商** — 在侧栏 **Workspace → +** 选择项目目录，在 **Settings** 完成服务商认证（OAuth 浏览器/设备码登录、API Key 或 `npm run pi`）并选择默认 `provider/model`。
+2. **在 Direct 模式开工** — 直接发送任务，或用 `/goal` 写明验收条件。展开 **文件变更** 审查内联 Diff，在停靠终端复跑测试。
+3. **按需切换 Compile 并行加速** — 将独立工作流编译为执行图，完成后直接在项目目录审查变更并提交。
+
+<p align="center">
+  <img src="assets/readme-prompt-zh.png" width="700" alt="Direct 中的 /goal 示例：同一会话的 10 个并发请求只刷新一次，两个会话各刷新一次。">
+</p>
 
 <details>
 <summary>系统依赖与平台隔离说明</summary>
@@ -309,6 +335,7 @@ npm run dev
 | 文档 | 内容概览 |
 | --- | --- |
 | **[使用指南（User Guide）](docs/user-guide.md)** | 日常操作流程、斜杠指令、节点干预、工作区隔离与异常恢复 |
+| **[基准实验](benchmark/README.md)** | Compile Planner 双向盲评、Ambient Hook 端到端验证与离线复算 |
 | **[贡献指南](CONTRIBUTING.md)** | 开发环境搭建与按需验证测试套件 |
 | **[安全政策](SECURITY.md)** | 安全边界与漏洞报告 |
 

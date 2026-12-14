@@ -281,6 +281,7 @@ fn planner_continuation_detects_graph_changes_from_opening_message_edits() {
     };
     let request = TurnRequest {
         goal: "continue".into(),
+        literal_slash: false,
         config: serde_json::from_value(serde_json::json!({
             "repository": "project", "model": "mock/model"
         }))
@@ -305,6 +306,7 @@ fn planner_continuation_detects_graph_changes_from_opening_message_edits() {
     for first_turn in [false, true] {
         for kind in [
             EventKind::ConversationEdited {
+                literal_slash: false,
                 nodes: vec!["worker".into()],
                 target: "worker".into(),
                 instruction: "new task".into(),
@@ -318,6 +320,7 @@ fn planner_continuation_detects_graph_changes_from_opening_message_edits() {
                 source_direct: false,
             },
             EventKind::PlannerConversationEdited {
+                literal_slash: false,
                 old_instruction: "old goal".into(),
                 instruction: "new goal".into(),
                 first_turn,

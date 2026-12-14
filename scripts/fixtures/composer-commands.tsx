@@ -47,7 +47,7 @@ function Fixture() {
       {showComposer && <PromptBox repository={config.repository} runId={snapshot.runId || undefined} node={node}
         conversationModel={conversationModel} planMode={mode}
         value={value} onChange={event => setValue(event.target.value)}
-        onSubmit={(text, options) => { setCalls(calls => [...calls, { prompt: text, extensionDraftId: options?.extensionDraftId }]); return true; }} />}
+        onSubmit={(text, options) => { setCalls(calls => [...calls, { prompt: text, extensionDraftId: options?.extensionDraftId, ...(params.has('intent') ? { literalSlash: options?.literalSlash } : {}) }]); return true; }} />}
       <output>{JSON.stringify({ calls, config, nodes: snapshot.nodes, title: snapshot.title })}</output>
     </div>
   </ComposerModels.Provider>;

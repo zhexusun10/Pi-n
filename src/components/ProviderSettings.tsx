@@ -20,6 +20,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { CollapsibleCardBody } from "./CollapsibleCardBody";
+import { SettingsSelect } from "./ui/SettingsSelect";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import {
   providerAuth,
@@ -683,21 +684,17 @@ export function ProviderSettings({ onCatalogChange, onBusyChange }: {
               </label>
 
               {login.prompt.type === "select" ? (
-                <select
+                <SettingsSelect
                   id="auth-answer"
+                  label={login.prompt.message || t("输入 API Key")}
                   disabled={busy}
                   value={answer}
-                  onChange={(e) => setAnswer(e.target.value)}
-                  className="auth-input-field"
-                >
-                  <option value="">{t("请选择选项...")}</option>
-                  {login.prompt.options?.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.label}
-                      {o.description ? ` — ${o.description}` : ""}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: "", label: t("请选择选项...") },
+                    ...(login.prompt.options ?? []).map(({ id, label, description }) => ({ value: id, label, description })),
+                  ]}
+                  onChange={setAnswer}
+                />
               ) : (
                 <div className="secret-input-wrap">
                   <input

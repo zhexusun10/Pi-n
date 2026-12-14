@@ -303,6 +303,66 @@ test("Esc keeps slash suggestions closed while typing until a fresh slash", asyn
   } finally { await page.close(); }
 });
 
+test("pasted and quoted slashes stay literal without probing commands; a fresh typed slash opts in", async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const probes = [];
+  try {
+    await page.route("**/api/*", route => {
+      const command = route.request().url().split("/").at(-1);
+      if (["extension_command", "composer_command", "list_skills"].includes(command)) probes.push(command);
+      const result = command === "list_files" ? { files: [] } : command === "list_skills" ? { skills: [] }
+        : command === "provider_auth" ? { providers: [], models: [] }
+        : { instance: "host", commands: [{ name: "goal", source: "extension" }] };
+      return route.fulfill({ json: { result } });
+    });
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1&intent=1`);
+    const input = page.locator("textarea").first();
+    const menu = page.locator(".prompt-box-suggestions-popover");
+    // Use the browser paste/input sequence without disturbing the system clipboard.
+    const paste = text => input.evaluate((el, data) => {
+      el.focus();
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", data);
+      if (!el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }))) return;
+      el.setRangeText(data, el.selectionStart, el.selectionEnd, "end");
+      el.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", data, bubbles: true }));
+    }, text);
+    const expected = [];
+    for (const text of ["/goal", "/goal explain this", "/model", "/skill:demo", "/fast on", "/goal\nExplain this"]) {
+      await paste(text);
+      await expect(input).toHaveValue(text);
+      await expect(menu).toHaveCount(0);
+      if (text === "/goal") await input.pressSequentially(" what does it do?");
+      expected.push({ prompt: await input.inputValue(), literalSlash: true });
+      await input.press("Enter");
+      await expect(input).toHaveValue("");
+    }
+    for (const text of ["Discuss /goal", "Quoted:\n/goal", "/goal是什么意思", "/goal，为什么", "  /goal discuss", "/goal\nexplain"]) {
+      await input.fill(text);
+      await expect(menu).toHaveCount(0);
+      expected.push({ prompt: text.trim(), ...(text.trim().startsWith("/") ? { literalSlash: true } : {}) });
+      await input.press("Enter");
+      await expect(input).toHaveValue("");
+    }
+    assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls, expected);
+    assert.deepEqual(probes, []);
+    await input.pressSequentially("/go");
+    await page.getByText("/goal", { exact: true }).click();
+    await paste("verify it");
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls.at(-1), { prompt: "/goal verify it" });
+    await input.pressSequentially("/go");
+    await expect(menu).toBeVisible();
+    await input.selectText();
+    await paste("/goal replaced");
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls.at(-1), { prompt: "/goal replaced", literalSlash: true });
+  } finally { await context.close(); }
+});
+
 test("/goal has no Pi badge, starts a real turn and stays out of Compile nodes", async () => {
   const page = await browser.newPage();
   try {

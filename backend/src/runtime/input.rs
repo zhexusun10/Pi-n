@@ -9,6 +9,7 @@ pub(super) enum InputSource {
         text: String,
         images: Option<Vec<ImageAttachment>>,
         opening: bool,
+        literal_slash: bool,
     },
     Feedback {
         rebase: bool,
@@ -21,6 +22,7 @@ pub(super) enum InputSource {
 
 pub(super) struct BoundInput {
     pub task: String,
+    pub literal_slash: bool,
     pub images: Option<Vec<ImageAttachment>>,
     pub mode: InputPlan,
 }
@@ -48,13 +50,12 @@ impl Runtime {
         recover_instruction: bool,
     ) -> Result<BoundInput, String> {
         let state = &self.state.nodes[&node.id];
-        let include_instruction = if state.instruction.is_empty()
+        let (include_instruction, literal_instruction) = if state.instruction.is_empty()
             && state.instruction_images.is_none()
         {
-            false
+            (false, false)
         } else {
-            let (queued, dispatched) = self.instruction_delivery(&node.id, &state.pending_messages);
-            !queued && (!dispatched || recover_instruction)
+            self.instruction_delivery(&node.id, &state.pending_messages, recover_instruction)
         };
         let feedback = state.feedback_continuation.as_ref();
         let delivered = feedback.is_some_and(|input| input.delivery_id.is_some());
@@ -79,6 +80,16 @@ impl Runtime {
             }
             Some(prompt) => prompt.to_owned(),
             None => state.instruction.clone(),
+        };
+        // Bind intent to the same input as the task, not the text of a prior
+        // turn. A recovered attempt owns its original flag even after restart.
+        let literal_slash = match &source {
+            InputSource::Bound { literal_slash, .. } => *literal_slash,
+            InputSource::NewSession | InputSource::FailedBeforeSession if self.is_serial() && state.edit_execution_id.is_none() => {
+                self.state.planning.as_ref().is_some_and(|p| p.literal_slash)
+            }
+            _ if include_instruction && !state.instruction.is_empty() => literal_instruction,
+            _ => state.pending_messages.first().is_some_and(|m| m.literal_slash),
         };
         let task = match source {
             InputSource::Bound { text, opening, .. } => match queued {
@@ -130,6 +141,7 @@ impl Runtime {
         };
         Ok(BoundInput {
             mode,
+            literal_slash: literal_slash && task.starts_with('/'),
             task,
             images: (!images.is_empty()).then_some(images),
         })
@@ -148,6 +160,7 @@ impl BoundInput {
         if self.mode != InputPlan::Continue {
             events.push(EventKind::NodeInputBound {
                 execution_id: execution.id.clone(),
+                literal_slash: self.literal_slash,
                 instruction: self.task.clone(),
                 images: self.images.clone(),
             });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -425,7 +425,9 @@ test('bundled /goal rechecks a Direct or Planner task before settling', { timeou
       const note = readFileSync(join(root, 'backend/src/planner_protocol.rs'), 'utf8').match(/PLANNER_REWORK_NOTE: &str = "([^"]+)"/)[1];
       const message = role === 'planner' ? `${note}\n\n/goal\ncheck this task` : '/goal check this task';
       const users = [], responses = [];
-      const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--no-session',
+      const sessions = join(directory, `sessions-${role}`);
+      mkdirSync(sessions);
+      const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--session-dir', sessions,
         '--no-context-files', '--no-skills', '--no-prompt-templates', '--model', 'goal-audit/local',
         ...(role === 'planner' ? ['--system-prompt', 'Plan the work.'] : [])], {
         cwd: directory, timeout: 18000, env: { ...process.env, PI_CODING_AGENT_DIR: agent,
@@ -447,6 +449,10 @@ test('bundled /goal rechecks a Direct or Planner task before settling', { timeou
       const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
       assert.equal(code, 0, `${role}: ${stderr}`);
       assert.deepEqual(users, [message], `${role}: preserve the original turn for history and edits`);
+      const file = readdirSync(sessions).find(name => name.endsWith('.jsonl'));
+      const saved = readFileSync(join(sessions, file), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        .find(entry => entry.message?.role === 'user');
+      assert.equal(saved?.message.piNGoal, true, `${role}: editing needs durable command intent`);
       assert.deepEqual(responses, ['started'], `${role}: acknowledge actual inference, not slash dispatch: ${stderr}`);
       assert.equal(requests.length, 2, `${role}: ${stderr}`);
       assert.match(JSON.stringify(requests[0]), /completion_signal/);

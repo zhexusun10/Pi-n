@@ -55,6 +55,24 @@ test("a rejected fresh-Run preflight does not replace the initial turn or clear 
   assert.deepEqual(effects, []);
 });
 
+test("Planner edits and version switches keep the selected turn's slash intent on replacement", async t => {
+  const text = '/goal discuss this';
+  const original = { ...message, text, versions: [{ id: 'v1', text, timestamp: 1 }] };
+  const graph = { ...state, planType: 'graph' as const, planningId: 'plan', graph: { ...state.graph, originalGoal: text } };
+  let literal: boolean | undefined;
+  t.mock.method(runtimeService, 'editPlanner', async ({ instruction }: { instruction: string }) => ({ ...graph,
+    events: [{ type: 'planner_conversation_edited', instruction, literal_slash: literal, sequence: 3, timestamp: 10, first_turn: true }] }));
+  for (const version of [undefined, 0]) {
+    for (literal of [true, false, undefined]) {
+      const launches: Array<boolean | undefined> = [];
+      const { actions } = fixture({ state: graph, routeType: 'graph', sessionEntries: [original], effectiveMessages: [original],
+        startPlanGoal: (_, options) => { launches.push(options.literalSlash); return { accepted: true, completion: Promise.resolve(true) }; } });
+      assert.equal(await actions.handleEditMessageSubmit(original, `${text} again`, version), true);
+      assert.deepEqual(launches, [literal ?? true]);
+    }
+  }
+});
+
 test("an accepted branch updates its turn without waiting for a paused Run to resume", async t => {
   const receipt = { ...state, paused: true, executions: [{ id: "first", node: "task", status: "completed" } as Execution] };
   const resuming = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();

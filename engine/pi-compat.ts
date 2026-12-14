@@ -367,6 +367,7 @@ export function installQueueIdentity() {
   const context = new AsyncLocalStorage<{ agent: SessionAgent; requestId: string; claimed: boolean; active: boolean; priority?: boolean } | undefined>();
   const identities = new WeakMap<object, string>();
   const deferredInputs = new WeakMap<object, { agent: SessionAgent; requestId: string; text: string }>();
+  const literalPrefix = '\0pi-n-literal-slash:';
   const marker = /\n\n<pi-n-(node-|)steer-id>([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})<\/pi-n-\1steer-id>$/;
   const wrap = <T extends (this: AgentSession, text: string, ...args: any[]) => Promise<any>>(original: T, mayDefer = false): T => function (this: AgentSession, text: string, ...args: any[]) {
     // Pi defers prompt(text, options) during agent_settled and calls prompt
@@ -382,7 +383,13 @@ export function installQueueIdentity() {
     const scope = requestId ? { agent: this.agent, requestId, claimed: false, active: true } : undefined;
     // Planner's existing marker also proves transcript consumption. Preserve
     // it for that protocol; Node/Merger identity never enters the transcript.
-    const input = match?.[1] ? text.slice(0, match.index) : text;
+    let input = match?.[1] ? text.slice(0, match.index) : text;
+    if (mayDefer && !carried && source === 'rpc' && input.startsWith(literalPrefix)) {
+      // Use Pi's literal sendUserMessage semantics. Disabling expansion alone
+      // would still let /goal's input hook dispatch pasted or multiline prose.
+      input = input.slice(literalPrefix.length);
+      args[0] = { ...args[0], expandPromptTemplates: false, source: 'extension' };
+    }
     if (mayDefer && requestId) {
       const options = { ...args[0] };
       deferredInputs.set(options, { agent: this.agent, requestId, text: input });

@@ -309,6 +309,38 @@ test('RPC steers cannot replace a rejected opening prompt', async t => {
   assert.deepEqual(inputs, ['opening']);
 });
 
+test('literal slash RPC bypasses both command dispatch and goal input hooks, including queued turns', async t => {
+  const { createHarness, getUserTexts } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage } = await import('../pi/packages/ai/src/index.ts');
+  const { bundledGoalRail } = await import('../engine/goal.ts');
+  const { loadPlannerFactory } = await import('../engine/pi-compat.ts');
+  t.after(installQueueIdentity());
+  let executed = 0;
+  const harness = await createHarness({ extensionFactories: [
+    { path: bundledGoalRail, factory: await loadPlannerFactory(bundledGoalRail) },
+    pi => pi.registerCommand('probe', { handler: async () => { executed++; } }),
+  ] });
+  t.after(() => harness.cleanup());
+  const prefix = '\0pi-n-literal-slash:';
+  const texts = ['/goal', '/goal explain this', '/goal\nwhat is this?', '/probe not a command'];
+  const replies: string[] = [];
+  const options = { source: 'rpc' as const, preflightResult: (result: string) => replies.push(result) };
+  const id = '12345678-1234-4123-8123-123456789abc';
+  harness.setResponses([...texts.map(() => fauxAssistantMessage('reply')), async () => {
+    await harness.session.prompt(`${prefix}/goal queued\n\n<pi-n-node-steer-id>${id}</pi-n-node-steer-id>`,
+      { ...options, streamingBehavior: 'followUp' });
+    return fauxAssistantMessage('finished');
+  }, fauxAssistantMessage('next')]);
+  for (const text of texts) await harness.session.prompt(prefix + text, options);
+  await harness.session.prompt('work', options);
+  assert.deepEqual(getUserTexts(harness), [...texts, 'work', '/goal queued']);
+  assert.deepEqual(replies, [...texts.map(() => 'started'), 'started', 'queued']);
+  assert.equal(harness.eventsOfType('message_end').filter(event => (event as any).piNRequestId === id).length, 1);
+  assert.equal(executed, 0);
+  await harness.session.prompt('/probe', options);
+  assert.equal(executed, 1);
+});
+
 test('RPC /goal rejects a failed model preflight without acknowledging or draining a queued turn', async t => {
   const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { bundledGoalRail } = await import('../engine/goal.ts');

@@ -38,7 +38,14 @@
 
 **We love [Pi](https://github.com/earendil-works/pi).** Compared to bloated coding harnesses, Pi is remarkably token-efficient—no hardcoded few-shots, no baked-in prior bias, giving frontier models maximum room to reason and the broadest generality across real engineering work. To us, Pi is the cleanest, most elegant agent harness runtime built so far.
 
-We sent `Hi` in a fresh Direct session in the Pi<sup>n</sup> repo using GPT-6 Luna with reasoning set to `max`. After the reply, Pi<sup>n</sup> showed **1.17k tokens of context**, about one fifteenth of the **18k** shown in the earlier Codex capture for the same prompt, repo, and model. These are context readings after one turn, not a measure of multi-turn cost.
+Same Pi<sup>n</sup> repo, same GPT-6 Luna model (`max`), same `Hi` in a fresh session. Context after the first reply: **1.17k tokens in Pi<sup>n</sup> Direct vs. 18k in Codex**.
+
+<p align="center">
+  <img src="assets/readme-context.svg" width="680" alt="First-turn context: Piⁿ Direct used 1.17k tokens, about one fifteenth of Codex’s 18k.">
+</p>
+
+<details>
+<summary>Compare the context readings in both apps</summary>
 
 <table>
   <thead>
@@ -55,6 +62,8 @@ We sent `Hi` in a fresh Direct session in the Pi<sup>n</sup> repo using GPT-6 Lu
   </tbody>
 </table>
 
+</details>
+
 Independent benchmarks confirm both the **Harness Tax** and the strength of Pi's minimal scaffold:
 
 - **[Coding Agents Harness Tax](https://arena.ai/blog/coding-agents-harness-tax)** *(Arena.ai, 2026)* evaluated 21 model–harness pairs across Claude Code, Codex CLI, and Pi on SWE-bench Lite and Terminal-Bench 2.0: Claude Code started with **>10× Pi's mean initial context** and cost **1.5–2.0× as much as Pi** for comparable task success, while an alternative harness outperformed the model's native vendor harness in **9 of 12** Anthropic/OpenAI comparisons (e.g., GPT-5.6 Sol hit **83.3% in Pi vs. 78.9% in Codex** on Terminal-Bench 2.0 at roughly half the cost).
@@ -63,14 +72,14 @@ Independent benchmarks confirm both the **Harness Tax** and the strength of Pi's
 **But Pi is a minimal runtime, not an out-of-the-box product.** By design, Pi keeps anything outside the minimal agent loop out of its core repository—and in day-to-day engineering, four real gaps show up fast:
 
 - **No built-in web search** — Real tasks constantly require checking current docs, RFCs, or breaking API changes, yet bare Pi ships without a `web_search` tool.
-- **Fragile loop edges** — Bare Pi's shell has no default timeout and ends a run outright on output-token caps or dropped streams. In [Li et al. (2026)](https://arxiv.org/html/2610.00917v1), **34 Pi runs** stalled silently in an unbounded shell command until deadline, penalizing models that don't always set manual timeouts or that hit output limits—failure modes the authors note are best fixed at runtime with bounded command timeouts and scoped continuation.
-- **Redundant system-prompt prose** — Pi's default system prompt repeats tool descriptions already present in tool schemas and carries Pi self-documentation that 99% of coding tasks never need.
+- **Fragile loop edges** — Pi's `bash` tool has no default timeout. [Li et al. (§5.1)](https://arxiv.org/html/2610.00917v1#S5.SS1) recorded **34 Pi runs** stuck in a final shell command until the task deadline. Without a tool result, the model never gets a chance to recover. Output caps and dropped streams also call for recovery at the session boundary.
+- **Redundant context** — Pi's default system prompt repeats descriptions from tool schemas and includes pointers to Pi's own docs. Once the loop starts, a single verbose `bash` result can dwarf the entire system prompt.
 - **CLI-only ergonomics** — Visual diffs, collapsible reading, docked terminals, auth, and cross-project organization are left for every user to wire up themselves.
 
-We deeply respect Pi's discipline in keeping its core minimal—**and that is exactly why Pi<sup>n</sup> exists.** Pi<sup>n</sup> leaves Pi's pure, unbiased loop intact while turning it into a complete daily driver:
+We deeply respect Pi's discipline in keeping its core minimal—**and that is exactly why Pi<sup>n</sup> exists.** We'd rather give `bash` a `120s` default than put “remember to set a timeout” in every system prompt. **If the runtime can solve it once, the model shouldn't spend tokens on it every turn.**
 
-- **Five plugins enabled by default** — **`pi-trim`**, **`pi-continuity`**, **`pi-simple-timeout`**, and **`pi-better-web-search`** address the four gaps above. **`pi-goal-rail`** adds a completion check when you use `/goal`.
-- **Zero-setup native workbench** — macOS &amp; Windows desktop installers (plus Linux browser bundle) ship with the Rust backend, pinned Pi `1.10.0`, private Node.js `22.19.0`, and on-demand portable Git—while staying 100% compatible with Pi's OAuth/API keys, `models.json`, MCP, Skills, and extensions. We'll keep updating the pinned Pi version in future releases.
+- **Five plugins enabled by default** — `pi-trim` trims the system prompt, `pi-simple-timeout` and `pi-continuity` handle command timeouts and interrupted turns, and `pi-better-web-search` adds web search. Use `/goal` to engage the completion loop in `pi-goal-rail`.
+- **Native workbench out of the box** — macOS and Windows installers ship with the Rust backend, pinned Pi `1.10.0`, private Node.js `22.19.0`, and on-demand portable Git. Keep using Pi's OAuth/API keys, `models.json`, MCP, Skills, and extensions. Linux has a prebuilt browser bundle.
 - **Calm when reading, surgical when inspecting** — Toggle between full tool/reasoning/diff inspection and a quiet one-line minimalist summary in one click, paired with a docked native terminal, swipeable chart decks, and mid-flight steering.
 - **Scale cleanly to `n` Pis (`Compile` mode)** — When work splits into independent tracks (schema, API, UI, workers, tests), compile your goal into a **deterministic** Rust execution graph—**no more lost in translation**, **no Supervisor in the execution loop**, just real Git workspace handoffs.
 - **[Ambient Hook (experimental)](#ambient-hook-experimental)** — Pi can work as an **ambient agent**, not just a coding agent. **It listens in the background and responds to events.** Connect your everyday tools through listener scripts, and Pi can decide what to do when something changes and whether it’s worth interrupting you.
@@ -96,7 +105,19 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 - **Structured Transcripts & Inline Diffs** — Inspect collapsible Chain of Thought, tool cards with status badges and exit codes, **Compacted** context cards (token savings, billing, and retained files), and non-error cache/reasoning notices. Open **File changes** in Direct or Compile mode for per-file `+/-` stats, inline syntax-highlighted diffs, and one-click external-editor launch.
 - **Zero-Noise Reading Without Lock-In** — `Collapse cards` folds consecutive reasoning, edits, shell runs, and web searches into a single semantic summary line remembered across conversations—while every group stays expandable on demand.
 - **Interactive Image Decks & HD Lightbox** — When an agent generates 3+ charts or screenshots, Pi<sup>n</sup> stacks them into a swipeable, keyboard-navigable deck (`1 / 3`) with click-to-preview full-resolution lightboxes and right-click copy, save, or open-in-viewer actions.
-- **Built for Flow & Multi-Project Work** — Pin key conversations with customizable brand-color dots, drag to reorder workspaces and threads, branch history by editing earlier messages, interrupt and steer mid-flight with **`Option+S` / `Alt+S`**, recall queued messages with **`Option+Q` / `Alt+Q`**, and search across your workspace with **`⌘G` / `Ctrl+G`**.
+- **Prompt Cache Metrics** — Expand **Session details** for context usage, cache reads, writes, and hit rate. Background cache refresh costs are tracked separately from the foreground hit rate.
+- **Steer / Queue** — **Steer** (default) injects instructions before the next model call. **Queue** waits for the current final reply. Use `Option+S` / `Alt+S` to interrupt and send immediately, or `Option+Q` / `Alt+Q` to recall unread messages. Set the default in **Settings → UI**.
+
+### Conversation Branches & Sidebar Sections
+
+Start with one diagnosis of an OAuth refresh race. Implement in-process `single-flight` in the original conversation and explore concurrency across replicas in a branch. Both inherit the same context up to the fork, then evolve independently.
+
+<p align="center">
+  <img src="assets/readme-branches.png" width="520" alt="The Auth &amp; sessions section groups the original conversation with its numbered branch. The menu shows Create branch, Pin conversation, and Move to section.">
+</p>
+
+- **Session forks** — Branch from any completed reply or the sidebar into an independent Direct session with the message and tool history up to that point. Each conversation keeps its own text draft.
+- **Workspace organization** — Move conversations into named sections in bulk, collapse groups, drag to reorder, and pin threads with colored dots. Search across conversations with `⌘G` / `Ctrl+G`. Drag the sidebar edge to resize or collapse it. [Branches and sections →](docs/user-guide.md#branch-and-organize-conversations)
 
 ### Docked Native Terminal & Instant Slash Commands (`/`)
 
@@ -105,7 +126,7 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
   <br><sub>Docked native PTY terminal (<code>xterm.js</code>) paired with the interactive <code>/</code> command palette (filtered to <code>/c</code>).</sub>
 </p>
 
-- **Real Shell, Right Where You Code** — Pop open an `xterm.js` PTY terminal in your project directory (or home directory before binding a workspace) straight from the composer. Resize, maximize, or minimize while keeping dev servers and test watchers running.
+- **Real Shell, Right Where You Code** — Pop open an `xterm.js` PTY terminal in your project directory (or home directory before binding a workspace) straight from the composer. Run multiple shells, split panes side by side, and keep dev servers and test watchers running while minimized or switching workspaces.
 - **Inline Model Picker & `/` Command Palette** — Switch models and thinking levels directly from the composer (or via `/model` and `/thinking`), curate global model pickers via `/scoped-models`, run `/compact`, `/session`, `/copy`, or `/name`, adjust shell timeouts via `/timeout`, inspect `/pi-trim`, manage `/mcp` servers, and trigger `/skill:...` inline.
 - **Thoughtful Desktop Craft** — Pick from **Tri-color grid**, **Animated paths**, or a **custom background** (images, static HTML, CSS, SVG, or GLSL shaders) and **Blue** (default), **Black**, or **Custom Hex** accent themes (primary and message bubble colors), switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
 
@@ -133,18 +154,18 @@ In **Settings → UI**, switch between **Blue**, **Black**, or **Custom** Hex ac
 
 ## Bundled Plugins
 
-Open **Settings → Extensions** to manage the bundled plugins. Five are enabled by default.
+Manage the five default plugins in **Settings → Extensions**. **Settings → Harness** controls MCP Code Mode and the `bash` output budget independently. By default, each command returns up to **20 KiB** of logs to the model, with the full output in a temporary file for on-demand reads.
 
 <p align="center">
-  <img src="assets/readme-plugins.png" width="100%" alt="Global Pi extensions with pi-n-fast set to Global.">
+  <img src="assets/readme-plugins.png" width="620" alt="Five default plugins plus the optional pi-n-fast set to Global.">
   <br><sub>This example also enables <code>pi-n-fast</code>. Click <strong>Add</strong> under <strong>Available extensions</strong>, then <strong>Configure</strong> to choose <strong>Per session</strong> or <strong>Global</strong>.</sub>
 </p>
 
 | Plugin | Default | Gap in bare Pi | How Pi<sup>n</sup> solves it |
 | --- | --- | --- | --- |
-| **[`pi-trim`](https://github.com/zhexusun10/pi-trim)** | Always on | System prompt duplicates tool descriptions and loads Pi self-docs irrelevant to 99% of tasks | *"Less Pi in Pi."* Strips Pi's redundant tool-list prose and self-referential boilerplate (cutting Pi 1.5.0 default system text by **70.4%**) while keeping every tool schema, `<rules>`, and your instructions untouched. |
+| **[`pi-trim`](https://github.com/zhexusun10/pi-trim)** | Always on | System prompt repeats tool descriptions and includes Pi's own documentation index | *"Less Pi in Pi."* `aggressive` mode cuts Pi 1.9.0's default system text from **459 to 124 tokens (−73.0%)** while preserving tool schemas, `<rules>`, and your instructions. |
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | On | Output-limit truncations, dropped streams, and transient errors fail turns with no clean recovery | Resumes output-cap truncations, dropped streams, retry cooldowns, quota polling, empty replies, and dangling tool tails cleanly via Pi's public session boundaries—zero synthetic `"Continue"` prompts. |
-| **[`pi-goal-rail`](https://github.com/zhexusun10/pi-goal-rail)** | On | The agent can stop before verifying the result | Use `/goal <task>` for a completion check in Direct or with the Planner in Compile. Nodes and Merger are unaffected. |
+| **[`pi-goal-rail`](https://github.com/zhexusun10/pi-goal-rail)** | On | The agent can stop before verifying the result | `/goal <task>` rechecks the original requirements after the first completion claim. The loop stops after two consecutive confirmations or six rounds by default. Available in Direct and the Compile Planner. |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | On | Models that omit timeouts can hang test suites or shell commands indefinitely | Sets a **120s** default timeout (live-adjustable via `/timeout`) on Pi's `bash` tool so stalled commands never wedge a run. |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | On | Ships with no `web_search` tool for live docs, RFCs, or API lookups | Unified `web_search` + URL fetching across **Parallel, Octen, Keenable, Exa, Perplexity, and DeepSeek**. Parallel and Octen use dedicated schemas without cross-provider fallback; other routes fall back automatically. Open **Settings → Extensions → Web Search → Configure** to manage keys, choose one preferred provider for search and fetch, or enable the free public endpoint in the Keenable row. |
 | **`pi-n-fast`** | Off | Switch OpenAI service tiers per conversation | **Only works with OpenAI models that support the selected tier**, including those accessed through Codex. Click the lightning bolt to the left of the model name to toggle Fast, or use `/fast` and `/ultra` to switch tiers. A solid bolt means acceleration is on. **Global** starts new sessions in Fast. Extra charges may apply. |
@@ -165,7 +186,7 @@ Most multi-agent frameworks trap execution inside a fragile chat loop where a "S
 
 <p align="center">
   <img src="assets/readme-graph.png" width="100%" alt="Pi^n Compile mode executing a 7-node, 4-batch full-stack billing & usage graph: completed schema migration and Stripe client, parallel billing API, React UI, and usage metering lanes, downstream E2E security audit with a purple dashed Feedback loop back to usage metering, and final docs & release node">
-  <br><sub>A live 7-node, 4-batch full-stack execution graph: completed foundation (<code>01–02</code>), concurrent feature lanes (<code>03–05</code>), downstream E2E &amp; security verification (<code>06</code>) with a bounded purple <strong>Feedback</strong> loop back to <code>05_usage_metering</code>, and final release packaging (<code>07</code>).</sub>
+  <br><sub>A seven-node billing graph: migrations, Stripe client, and billing API are complete. The dashboard and metering worker run in parallel. If the displayed quota diverges from the enforced limit after an upgrade, verification node <code>06</code> can route metering errors back to <code>05_usage_metering</code> via the purple <strong>Feedback</strong> edge.</sub>
 </p>
 
 ```text
@@ -173,7 +194,7 @@ Coding goal
   │
   ├── Direct (default) ──→ Single Pi Agent (+ default plugins) ──→ Your project
   │
-  └── Compile (or Auto)
+  └── Compile
           │
           ▼
        Planner ──→ Execution Graph ──→ Rust Compiler ──→ Approval (Auto or Manual)
@@ -197,7 +218,8 @@ Coding goal
 2. **No Supervisor in the Execution Loop** — The Planner compiles the execution graph once, then steps out completely. No middle-manager LLM summarizing instructions, babysitting workers, or burning tokens between hops.
 3. **Deterministic** — Dependency resolution, bounded concurrency (2–40 workers), adaptive workspace isolation (shared source for ≤3 nodes; macOS Seatbelt / Linux `bubblewrap` for larger waves), retries, invalidation, and atomic publication are all deterministic Rust state transitions.
 4. **Autonomous Loops & Bounded Feedback** — **Auto Approve** and **Post-task Planner review** are on by default so the Planner inspects delivered code and drives follow-up iterations automatically. Turn on **Enable Feedback** to wire verification nodes back to upstream nodes with explicit retry budgets.
-5. **Zero Hardcoded Role Theater** — Every node runs a full-capability Pi coding agent; specialization comes purely from its task objective and inherited repository state.
+5. **Node-level recovery** — A failed or paused private node leaves independent branches running. Retries reuse its session and workspace. Successful siblings retain their results until the whole batch succeeds and writes back together. [Recovery and retries →](docs/user-guide.md#recover-without-starting-over)
+6. **Zero Hardcoded Role Theater** — Every node runs a full-capability Pi coding agent; specialization comes purely from its task objective and inherited repository state.
 
 ### Direct vs. Compile
 
@@ -242,7 +264,7 @@ If you’re signed in to the GitHub CLI (`gh`), try this in a GitHub project:
 
 > `/ambient hook` Check this repo every five minutes with gh. Whenever someone requests my review on a new PR, open a conversation highlighting the changes most worth my attention and any missing tests. Don’t post comments on GitHub.
 
-Use **When triggered** to search for another conversation in the same project. The author can also consult local history as needed. The bundled `history.md` lists only the data locations and the read-only requirement. The card in the authoring conversation shows activation and recent activity. Edit the rule, pause or resume the Hook, or expand the files to copy their paths. **Sent to conversation** confirms delivery, not task completion. Click the link to see the result. [Explore Ambient Hook →](docs/user-guide.md#ambient-hooks)
+The Hook card shows recent activity and lets you edit, pause, or resume the rule. One-shot Hooks can also end automatically: watch a single CI build, send failure logs back to the original conversation, or exit silently on success. [Explore Ambient Hook →](docs/user-guide.md#ambient-hooks)
 
 ---
 
@@ -287,9 +309,13 @@ npm run dev
 
 ### Your First 60 Seconds
 
-1. **Bind & sign in** — Open **Settings** to pick a project folder, sign in to your model provider (OAuth browser/device flow, API key, or `npm run pi`), and choose your default `provider/model`.
-2. **Code in Direct mode** — The default plugins are ready from prompt one. Flip between detailed and minimalist views anytime, open **File changes** for inline diffs, or pop open the docked terminal.
-3. **Scale to Compile mode** — Switch the composer to **Compile** for multi-stream work, steer any active agent with **`Option+S` / `Alt+S`**, and review published commits right in your repo.
+1. **Bind & sign in** — Choose a project folder under **Workspace → +**. In **Settings**, sign in to your model provider (OAuth browser/device flow, API key, or `npm run pi`) and choose your default `provider/model`.
+2. **Code in Direct mode** — Send a task directly or use `/goal` with explicit acceptance criteria. Review inline diffs in **File changes** and rerun tests in the docked terminal.
+3. **Scale to Compile mode** — Compile independent workstreams into an execution graph, then review and commit the resulting changes in your repo.
+
+<p align="center">
+  <img src="assets/readme-prompt.png" width="700" alt="A Direct /goal with two regression cases: ten concurrent requests in one session trigger one refresh; two sessions trigger two.">
+</p>
 
 <details>
 <summary>System requirements &amp; platform isolation notes</summary>
@@ -308,6 +334,7 @@ npm run dev
 | Guide | What it covers |
 | --- | --- |
 | **[User Guide](docs/user-guide.md)** | Everyday workflow, steering controls, slash commands, workspace isolation, and recovery |
+| **[Benchmarks](benchmark/README.md)** | Blind pairwise Planner evaluations, end-to-end Ambient Hook checks, and offline reproduction |
 | **[Contributing](CONTRIBUTING.md)** | Development setup and targeted test suites |
 | **[Security](SECURITY.md)** | Security boundaries and vulnerability reporting |
 

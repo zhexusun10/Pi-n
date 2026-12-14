@@ -107,6 +107,8 @@ pub struct PlanningSummary {
     pub plan_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub literal_slash: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
 }
@@ -524,6 +526,8 @@ pub struct PendingFeedback {
 #[serde(rename_all = "camelCase")]
 pub struct PendingNodeMessage {
     pub sequence: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub literal_slash: bool,
     pub instruction: String,
     pub images: Option<Vec<ImageAttachment>>,
     #[serde(default)]
@@ -1002,6 +1006,8 @@ pub enum EventKind {
     /// of Pi consumption; only an unstarted-input recovery may resend it.
     NodeInputBound {
         execution_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        literal_slash: bool,
         instruction: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         images: Option<Vec<ImageAttachment>>,
@@ -1038,6 +1044,8 @@ pub enum EventKind {
     /// A passive message; queued turns accompany the next normal dispatch.
     NodeMessaged {
         node: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        literal_slash: bool,
         instruction: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         images: Option<Vec<ImageAttachment>>,
@@ -1093,6 +1101,8 @@ pub enum EventKind {
     },
     Invalidated {
         nodes: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        literal_slash: bool,
         target: String,
         instruction: String,
         human: bool,
@@ -1115,6 +1125,8 @@ pub enum EventKind {
     /// durable; only their prefix before the selected log cursor belongs to
     /// this branch, and retained prefixes are not runnable executions.
     ConversationEdited {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        literal_slash: bool,
         nodes: Vec<String>,
         target: String,
         instruction: String,
@@ -1135,6 +1147,9 @@ pub enum EventKind {
     /// The Planner shares a Pi session across revisions. Preserve the old
     /// branch while replaying a replacement turn in the same Run.
     PlannerConversationEdited {
+        // Return explicit false too: the replacement is sent in a second request.
+        #[serde(default)]
+        literal_slash: bool,
         old_instruction: String,
         instruction: String,
         first_turn: bool,

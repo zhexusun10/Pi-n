@@ -278,6 +278,8 @@ pub struct ControlRequest {
     #[ts(optional)]
     pub streaming_behavior: Option<StreamingBehavior>,
     #[ts(optional)]
+    pub literal_slash: Option<bool>,
+    #[ts(optional)]
     pub run_id: Option<String>,
     #[ts(optional)]
     pub node: Option<String>,

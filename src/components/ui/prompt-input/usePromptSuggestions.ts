@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { t } from "../../../i18n";
 import { runtimeService } from "../../../services/runtime";
+import { slashQuery } from "../../../services/composerCommands";
 import { startVisibilityPolling } from "../../../services/visibilityPolling";
 import type { SkillItem } from "../../../types";
 import type { SuggestionCandidate } from "./shared";
@@ -20,6 +21,7 @@ interface ComposerCommandSuggestions {
 interface UsePromptSuggestionsParams {
   repository?: string;
   draftText: string;
+  commandText: string;
   currentText: string;
   cursorPos: number;
   disabled: boolean;
@@ -38,6 +40,7 @@ interface UsePromptSuggestionsParams {
 export function usePromptSuggestions({
   repository,
   draftText,
+  commandText,
   currentText,
   cursorPos,
   disabled,
@@ -107,7 +110,7 @@ export function usePromptSuggestions({
   // 分析光标左侧文本中是否存在 @ 或 /
   const textBeforeCursor = currentText.slice(0, cursorPos);
   const atMatch = textBeforeCursor.match(/(?:^|\s)@([^\s@]*)$/);
-  const slashMatch = textBeforeCursor.match(/(?:^|\s)\/([^\s@/]*)$/);
+  const query = cursorPos === currentText.length ? slashQuery(commandText) : undefined;
 
   let triggerMode: "@" | "/" | null = null;
   let triggerQuery = "";
@@ -117,10 +120,10 @@ export function usePromptSuggestions({
     triggerMode = "@";
     triggerQuery = atMatch[1];
     triggerStart = atMatch.index + (atMatch[0].startsWith("@") ? 0 : 1);
-  } else if (slashMatch && slashMatch.index !== undefined) {
+  } else if (query !== undefined) {
     triggerMode = "/";
-    triggerQuery = slashMatch[1];
-    triggerStart = slashMatch.index + (slashMatch[0].startsWith("/") ? 0 : 1);
+    triggerQuery = query;
+    triggerStart = 0;
   }
 
   if (commands.argumentMode) {

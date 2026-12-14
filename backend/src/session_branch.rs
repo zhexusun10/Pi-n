@@ -21,6 +21,24 @@ pub struct PreparedBranch {
     /// Chronological position of the edited turn among every user turn in the
     /// session tree whose text matched, abandoned branches included.
     pub selected_occurrence: usize,
+    /// Only the goal extension's actual launch marks the persisted user entry.
+    selected_goal: bool,
+}
+
+/// Editing text must never turn a quoted command into a new invocation. Only
+/// an existing Goal can be resubmitted as another valid, attachment-free Goal.
+pub(crate) fn literal_slash_for_edit(
+    branch: Option<&PreparedBranch>,
+    instruction: &str,
+    has_images: bool,
+) -> bool {
+    let text = instruction.trim();
+    let repeat_goal = branch.is_some_and(|entry| entry.selected_goal)
+        && !has_images
+        && text.strip_prefix("/goal").is_some_and(|args| {
+            args.starts_with([' ', '\t']) && !args.trim().is_empty()
+        });
+    text.starts_with('/') && !repeat_goal
 }
 
 impl PreparedBranch {
@@ -876,6 +894,8 @@ impl UserBranch {
             first_user_turn: self.first_user_turn,
             selected_timestamp: self.selected_timestamp,
             selected_occurrence: self.selected_occurrence,
+            selected_goal: entries.get(self.selected_id.as_str())
+                .is_some_and(|entry| entry["message"]["piNGoal"] == true),
         };
         if let Err(error) = file
             .write_all(format!("{marker}\n").as_bytes())

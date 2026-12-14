@@ -1211,6 +1211,7 @@ mod tests {
             kind: EventKind::NodeInputBound {
                 execution_id: "worker".into(),
                 instruction: "complete recovery input".into(),
+                literal_slash: false,
                 images: Some(vec![crate::model::ImageAttachment {
                     r#type: "image".into(),
                     mime_type: "image/png".into(),

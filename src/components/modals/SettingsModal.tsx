@@ -59,6 +59,7 @@ import {
   parseCustomBackgroundFile,
 } from "../../services/customBackground";
 import { GlslShaderCanvas } from "../ui/GlslShaderCanvas";
+import { SettingsSelect } from "../ui/SettingsSelect";
 import {
   getNotificationPermissionStatus,
   openDesktopNotificationSettings,
@@ -1007,15 +1008,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   <strong>{t("运行时发送消息")}</strong>
                   <small>{t("Steer 在下一次模型调用前发送。Queue 等模型给出最终回复后再发送，也可点击排队消息下方的 ↑ 打断并立即发送。")}</small>
                 </span>
-                <select
-                  aria-label={t("运行时发送消息")}
+                <SettingsSelect
+                  label={t("运行时发送消息")}
                   value={streamingBehavior}
                   disabled={saving}
-                  onChange={event => setStreamingBehaviorDraft(event.target.value === "followUp" ? "followUp" : "steer")}
-                >
-                  <option value="steer">Steer</option>
-                  <option value="followUp">Queue</option>
-                </select>
+                  options={[{ value: "steer", label: "Steer" }, { value: "followUp", label: "Queue" }]}
+                  onChange={setStreamingBehaviorDraft}
+                />
               </label>
               <div className="settings-toggle-row settings-composer-row">
                 <span>
@@ -1457,23 +1456,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   ) : (
                     <div className="settings-custom-bg-code">
                       <div className="settings-custom-bg-code-toolbar">
-                        <select
-                          aria-label={t("代码格式")}
-                          className="settings-custom-bg-lang-select"
+                        <SettingsSelect
+                          label={t("代码格式")}
                           disabled={saving}
                           value={customCodeMode}
-                          onChange={(event) => {
-                            const nextMode = event.target.value as "auto" | CustomCodeLanguage;
-                            applyCustomCodeDraft(customCodeText, nextMode);
-                          }}
-                        >
-                          <option value="auto">{t("自动识别")}</option>
-                          <option value="html">HTML</option>
-                          <option value="css">CSS</option>
-                          <option value="svg">SVG</option>
-                          <option value="js" disabled={isTauriDesktop()}>JS (Canvas)</option>
-                          <option value="glsl">GLSL (Shader)</option>
-                        </select>
+                          options={[
+                            { value: "auto", label: t("自动识别") },
+                            { value: "html", label: "HTML" },
+                            { value: "css", label: "CSS" },
+                            { value: "svg", label: "SVG" },
+                            { value: "js", label: "JS (Canvas)", disabled: isTauriDesktop() },
+                            { value: "glsl", label: "GLSL (Shader)" },
+                          ]}
+                          onChange={mode => applyCustomCodeDraft(customCodeText, mode)}
+                        />
                         {customCodeMode === "auto" && customCodeText.trim().length > 0 && (
                           <span className="settings-custom-bg-detected">
                             {t("已识别：{0}", detectCustomCodeLanguage(customCodeText).toUpperCase())}
@@ -1521,21 +1517,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   <strong>{t("界面语言")}</strong>
                   <small>{t("选择界面显示语言，确认后将重新加载界面生效。")}</small>
                 </span>
-                <select
-                  aria-label={t("界面语言")}
+                <SettingsSelect
+                  label={t("界面语言")}
                   disabled={saving}
                   value={languagePreference}
-                  onChange={(event) => {
-                    const next = event.target.value as LanguagePreference;
-                    if (next === languagePreference) return;
+                  options={(["auto", "zh-CN", "en"] as const).map(value => ({ value, label: languageLabels[value] }))}
+                  onChange={next => {
                     setLanguageError("");
                     setPendingLanguage(next);
                   }}
-                >
-                  <option value="auto">{languageLabels.auto}</option>
-                  <option value="zh-CN">{languageLabels["zh-CN"]}</option>
-                  <option value="en">{languageLabels.en}</option>
-                </select>
+                />
               </label>
               {languageError && <p role="alert" className="settings-language-error">{languageError}</p>}
               <AutostartSettings disabled={saving} active={isOpen} />

@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) struct TurnRequest {
     pub goal: String,
+    pub literal_slash: bool,
     pub config: Config,
     pub mode: &'static str,
     pub images: Option<Vec<ImageAttachment>>,
@@ -87,6 +88,7 @@ pub(in crate::server) fn plan_goal_internal_with_options(
 ) -> PlanningResult {
     plan_goal_internal_with_preview(
         goal,
+        false,
         config,
         mode,
         images,
@@ -104,6 +106,7 @@ pub(in crate::server) fn plan_goal_internal_with_options(
 #[allow(clippy::too_many_arguments)]
 pub(in crate::server) fn plan_goal_internal_with_preview(
     goal: String,
+    literal_slash: bool,
     config: Config,
     mode: Option<&str>,
     images: Option<Vec<ImageAttachment>>,
@@ -133,6 +136,7 @@ pub(in crate::server) fn plan_goal_internal_with_preview(
         ));
     }
     let request = TurnRequest {
+        literal_slash: literal_slash && goal.starts_with('/'),
         goal,
         config,
         mode: resolved_mode,

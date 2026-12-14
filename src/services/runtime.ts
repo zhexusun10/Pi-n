@@ -198,10 +198,11 @@ export const runtimeService = {
     images?: import("../types").ImageAttachment[],
     revisionRunId?: string,
     continuePlanningId?: string,
-    extensionDraftId?: string
+    extensionDraftId?: string,
+    literalSlash?: boolean
   ): Promise<Snapshot> {
     historyRequests.clear();
-    const streamBody = { goal, config, mode, images, revisionRunId, continuePlanningId, extensionDraftId };
+    const streamBody = { goal, config, mode, images, revisionRunId, continuePlanningId, extensionDraftId, literalSlash };
     const { headers, requestId, operationId } = requestHeaders("plan_goal_stream", streamBody);
     const completeFromReceipt = async (response: Response): Promise<Snapshot> => {
       const body = await response.json();

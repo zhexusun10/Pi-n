@@ -121,7 +121,7 @@
 .web-search-public p { margin: 2px 0 0 21px; }
 .extension-config-dialog input:is([type=checkbox], [type=radio]) { accent-color: var(--brand-default); width: 15px; height: 15px; margin: 0; }
 .web-search-preference > label { display: block; margin-bottom: 7px; font-size: 14px; font-weight: 600; }
-.web-search-preference select, .web-search-editor input {
+.web-search-editor input {
   display: block;
   width: 100%;
   padding: 6px 8px;

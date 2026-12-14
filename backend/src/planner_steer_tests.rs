@@ -125,6 +125,15 @@ fn planner_steer_tracks_rpc_and_consumption_by_identity_across_replay() {
 
 #[test]
 fn planner_steer_submits_during_tool_and_duplicate_http_request_is_idempotent() {
+    check_steer_submission("inspect", false);
+}
+
+#[test]
+fn planner_literal_slash_keeps_queue_identity_without_changing_the_receipt() {
+    check_steer_submission("/goal what does this mean?", true);
+}
+
+fn check_steer_submission(text: &str, literal: bool) {
     let (temp, service, mut config, run_id, planning_id) = setup();
     let script = temp.path().join("pi.py");
     let received = temp.path().join("received.json");
@@ -137,7 +146,7 @@ pathlib.Path({received:?}).write_text(json.dumps(command))
 print(json.dumps({{'type':'response','command':'prompt','id':command['id'],'success':True,'data':{{'disposition':'queued'}}}}), flush=True)
 while not pathlib.Path({release:?}).exists(): time.sleep(0.01)
 print(json.dumps({{'type':'tool_execution_end','toolCallId':'tool','toolName':'bash'}}), flush=True)
-message = {{'role':'user','content':[{{'type':'text','text':command['message']}}]}}
+message = {{'role':'user','content':[{{'type':'text','text':command['message'].removeprefix('\0pi-n-literal-slash:')}}]}}
 print(json.dumps({{'type':'message_start','message':message}}), flush=True)
 print(json.dumps({{'type':'message_end','message':message}}), flush=True)
 print(json.dumps({{'type':'message_end','message':{{'role':'assistant','content':[{{'type':'text','text':'done'}}]}}}}), flush=True)
@@ -184,17 +193,12 @@ sys.stdin.read()
     ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     let id = Uuid::new_v4().to_string();
     let submit = || {
-        control_with_request_id(
-            "steer_planner".into(),
-            None,
-            Some("inspect".into()),
-            Some(run_id.clone()),
-            None,
-            None,
-            Some(id.clone()),
-            &service,
-        )
-        .unwrap()
+        let request = serde_json::from_value(serde_json::json!({
+            "action": "steer_planner", "runId": run_id, "requestId": id,
+            "instruction": text, "literalSlash": literal,
+            "streamingBehavior": if literal { "followUp" } else { "steer" },
+        })).unwrap();
+        dispatch_control(request, &service).unwrap()
     };
     let start = Instant::now();
     thread::scope(|scope| {
@@ -223,10 +227,9 @@ sys.stdin.read()
     assert_eq!(result.unwrap(), "done");
     let command: serde_json::Value = serde_json::from_slice(&fs::read(received).unwrap()).unwrap();
     assert_eq!(command["id"], id);
-    assert_eq!(
-        command["message"],
-        format!("inspect{}", planner_steer_marker(&id))
-    );
+    let prefix = if literal { "\0pi-n-literal-slash:" } else { "" };
+    assert_eq!(command["message"], format!("{prefix}{text}{}", planner_steer_marker(&id)));
+    assert_eq!(command["streamingBehavior"], if literal { "followUp" } else { "steer" });
     let runtime = service.runtime.lock().unwrap();
     assert_eq!(
         planner_steer_status(&runtime.state, &planning_id, &id).as_deref(),
@@ -238,7 +241,7 @@ sys.stdin.read()
             .events
             .iter()
             .filter(|event| matches!(&event.kind,
-        EventKind::PlannerSteerSubmitted { request_id, .. } if request_id == &id))
+        EventKind::PlannerSteerSubmitted { request_id, instruction, .. } if request_id == &id && instruction == text))
             .count(),
         1
     );

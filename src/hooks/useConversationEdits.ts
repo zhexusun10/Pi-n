@@ -13,7 +13,7 @@ import { newExecutionSteer, withoutPlannerSteerIdentity } from "../services/plan
 import { selectedMergerNode } from "../lib/graphNodeIdentity";
 import { createUuid } from "../lib/uuid";
 
-type PlannerInput = { displayText?: string; files?: FileAttachment[]; images?: ImageAttachment[] };
+type PlannerInput = { displayText?: string; files?: FileAttachment[]; images?: ImageAttachment[]; literalSlash?: boolean };
 
 interface PlannerReplacement {
   runId: string;
@@ -108,7 +108,14 @@ export function useConversationEdits({
       }
       return true;
     };
-    const replacePlannerTurn = (goal: string, options: PlannerInput, edited: ChatMessage, prepare: () => void) => {
+    const replacePlannerTurn = (receipt: Snapshot, goal: string, options: PlannerInput, edited: ChatMessage, prepare: () => void) => {
+      // The branch operation knows which Pi entry was selected, even across
+      // reloads and equal-text versions. Keep that decision for local retries.
+      if (goal.trimStart().startsWith("/")) {
+        const edit = receipt.events.at(-1);
+        const command = edit?.type === "planner_conversation_edited" && edit.instruction === goal.trim() && edit.literal_slash === false;
+        options = { ...options, literalSlash: !command };
+      }
       startReplacement({ runId: state.runId, generation, planningId: state.planningId, goal, options, edited, prepare });
       cancelEdit();
       return true;
@@ -201,6 +208,7 @@ export function useConversationEdits({
             node: targetMerger.node,
             executionId: targetMerger.id,
             instruction: selectedText,
+            literalSlash: selectedText.startsWith("/") || undefined,
             images: selectedVersionData.images,
             requestId: selectedMessage.steerRequestId,
           });
@@ -237,7 +245,7 @@ export function useConversationEdits({
           const snap = await runtimeService.editPlanner({ runId: state.runId,
             oldText: selectedText, instruction: selectedText, hasImages: !!selectedVersionData.images?.length, versionIndex: selectedVersion });
           if (!acceptReceipt(snap)) return false;
-          return replacePlannerTurn(selectedText, { images: selectedVersionData.images }, selectedMessage, () => {
+          return replacePlannerTurn(snap, selectedText, { images: selectedVersionData.images }, selectedMessage, () => {
             if (isInitialGoal) {
               setSessionEntries([selectedMessage]);
               setGoal(selectedText);
@@ -298,7 +306,7 @@ export function useConversationEdits({
         });
         if (!acceptReceipt(snap)) return false;
         const updated = editedOpening(snap);
-        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updated, () => {
+        return replacePlannerTurn(snap, backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updated, () => {
           setSessionEntries([updated]);
           setGoal(cleanText);
         });
@@ -335,7 +343,7 @@ export function useConversationEdits({
           updatedPlannerMessage.id = "msg-initial-goal";
           updatedPlannerMessage.parentId = null;
         }
-        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updatedPlannerMessage, () => {
+        return replacePlannerTurn(snap, backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updatedPlannerMessage, () => {
           if (opening) setGoal(cleanText);
           // For a follow-up, durable replay owns the replacement row.
           setSessionEntries(opening ? [updatedPlannerMessage] : previous);
@@ -407,7 +415,7 @@ export function useConversationEdits({
       // A rejected launch must leave the original row and its editor intact.
       const launch = startPlanGoal(
         backendGoal,
-        { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages },
+        { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages, literalSlash: backendGoal.startsWith("/") || undefined },
         routeType === "graph" ? "graph" : "serial",
         undefined,
         true,
@@ -454,6 +462,7 @@ export function useConversationEdits({
             node: targetMerger.node,
             executionId: targetMerger.id,
             instruction: backendGoal,
+            literalSlash: backendGoal.startsWith("/") || undefined,
             images: nextImages,
             requestId,
           });
@@ -494,7 +503,7 @@ export function useConversationEdits({
         const snap = await runtimeService.editPlanner({ runId: state.runId,
           oldText: oldBackendText, instruction: backendGoal, hasImages: !!nextImages?.length });
         if (!acceptReceipt(snap)) return false;
-        return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updatedMsg,
+        return replacePlannerTurn(snap, backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updatedMsg,
           () => setSessionEntries([...previousEntries, updatedMsg]));
       } catch (error) { return reportEditError(error); }
     }

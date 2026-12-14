@@ -510,9 +510,10 @@ impl Runtime {
         } else {
             InputPlan::Prompt
         };
-        let source = if let Some((text, images)) = retry_input {
+        let source = if let Some((text, images, literal_slash)) = retry_input {
             InputSource::Bound {
                 text,
+                literal_slash,
                 images,
                 opening: failed_before_session,
             }

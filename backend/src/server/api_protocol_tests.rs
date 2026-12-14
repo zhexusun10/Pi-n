@@ -622,7 +622,7 @@ fn ambient_hook_sidebar_includes_writers_without_granting_delivery_access() {
     for _ in 0..2 {
         store.append(&mut existing, EventKind::NodeMessaged {
             node:"task".into(), instruction: format!("hook.json: {path}\nPI_N_LOCAL_DATA"),
-            images: None, queued: true, request_id: None,
+            images: None, queued: true, request_id: None, literal_slash: false,
         }).unwrap();
     }
     assert_eq!(list(repo), json!([{"runId":"earlier-direct","name":"Ambient Hook"},

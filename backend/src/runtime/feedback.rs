@@ -347,6 +347,7 @@ impl Runtime {
                     .collect(),
                 target: pending.to.clone(),
                 instruction: instructions.join("\n\n"),
+                literal_slash: false,
                 human: false,
                 request_id: None,
                 images: None,

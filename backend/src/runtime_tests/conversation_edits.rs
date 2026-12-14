@@ -543,7 +543,7 @@ fn editing_an_execution_opened_by_queued_node_messaged_replaces_that_claimed_eve
     prepare_edit_job(&mut runtime, &mut u1);
     // Queue a NodeMessaged turn on `worker` while it waits on `upstream`.
     assert!(runtime
-        .queue_waiting_node_message("worker", "queued follow-up", None, None)
+        .queue_waiting_node_message("worker", "queued follow-up", None, None, false)
         .unwrap());
     let queued_seq = runtime.state.events.last().unwrap().sequence;
     runtime
@@ -691,6 +691,37 @@ fn editing_a_running_node_stops_its_execution_and_branches_from_the_start() {
         .state
         .superseded_execution_ids
         .contains(&edited.execution.id));
+}
+
+#[test]
+fn editing_serial_slash_turns_uses_the_selected_pi_entry_not_the_command_spelling() {
+    for (goal, replacement, literal) in [
+        (false, "/goal discuss this again", true),
+        (true, "/goal discuss this again", false),
+        (true, "/fast on", true),
+        (true, "/goal", true),
+    ] {
+        let text = "/goal discuss this";
+        let mut graph = single();
+        graph.nodes[0].task = text.into();
+        graph.original_goal = text.into();
+        let (_temp, source, mut runtime) = setup(true, graph);
+        runtime.set_route("serial").unwrap();
+        runtime.approve().unwrap();
+        let first = runtime.jobs().unwrap().remove(0);
+        runtime.finish(&first.execution, Ok((String::new(), "done".into()))).unwrap();
+        let session = runtime.root.join("sessions").join(&first.execution.id);
+        fs::create_dir_all(&session).unwrap();
+        let header = serde_json::json!({"type":"session", "version":3, "piNFormat":1, "piNRunId":runtime.state.run_id,
+            "id":first.execution.session_id, "cwd":source});
+        let user = serde_json::json!({"type":"message", "id":"turn", "parentId":null, "message":{
+            "role":"user", "content":text, "timestamp":first.execution.started_at, "piNGoal":goal}});
+        fs::write(session.join(format!("test_{}.jsonl", first.execution.session_id)), format!("{header}\n{user}\n")).unwrap();
+        runtime.edit_node_message("task", &first.execution.id, text, replacement, None).unwrap();
+        let next = runtime.jobs().unwrap().remove(0);
+        assert_eq!(next.task, replacement);
+        assert_eq!(next.literal_slash, literal, "goal={goal}, replacement={replacement}");
+    }
 }
 
 #[test]

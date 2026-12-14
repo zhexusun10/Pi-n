@@ -10,18 +10,6 @@
   gap: 12px;
 }
 
-.provider-filter-select {
-  font-size: 12px;
-}
-
-.provider-filter-select:focus,
-.provider-filter-select:focus-visible,
-.provider-filter-select:active {
-  outline: none !important;
-  box-shadow: none !important;
-  border-color: var(--border-default) !important;
-}
-
 .pi-auth-header-card {
   background: transparent;
   border: 0;

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Globe } from 'lucide-react';
 import { ExtensionConfigDialog } from './ExtensionConfigDialog';
+import { SettingsSelect } from './ui/SettingsSelect';
 import { t, localizeError } from '../i18n';
 import { piExtensions } from '../services/piExtensions';
 import { configureSearch, readSearchSettings, type SearchChange, type SearchProvider,
@@ -70,13 +71,14 @@ export function SearchSettingsDialog({ onClose, extensionEnabled }: { onClose: (
     {settings && <fieldset disabled={busy}>
       <section className="web-search-preference">
         <label htmlFor="web-search-provider">{t('首选服务商')}</label>
-        <select id="web-search-provider" value={selected ?? ''} disabled={!!settings.locked} onChange={e =>
-          void save({ action: 'preferred_provider', value: e.target.value as SearchProviderId || null })}>
-          <option value="">{t('自动')}</option>
-          {selected && !options.some(p => p.id === selected) &&
-            <option value={selected} disabled>{preferredProviderLabel(settings)}</option>}
-          {options.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
+        <SettingsSelect id="web-search-provider" label={t('首选服务商')} value={selected ?? ''} disabled={busy || !!settings.locked}
+          options={[
+            { value: '', label: t('自动') },
+            ...(selected && !options.some(p => p.id === selected)
+              ? [{ value: selected, label: preferredProviderLabel(settings), disabled: true }] : []),
+            ...options.map(p => ({ value: p.id, label: p.name })),
+          ]}
+          onChange={value => void save({ action: 'preferred_provider', value: options.find(p => p.id === value)?.id ?? null })} />
         <p>{settings.locked ? t('{0} 独占搜索和抓取，失败时不会切换服务商。停用所有独占服务后会恢复原有偏好。', preferredProviderLabel(settings))
           : selected === 'perplexity' ? t('Perplexity 仅支持搜索，网页抓取将自动选择可用服务。')
           : t('搜索和抓取共用此偏好。选择「自动」会按可用服务路由。')}</p>

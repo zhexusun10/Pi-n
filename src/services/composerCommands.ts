@@ -29,8 +29,16 @@ export const blockedCommands = new Set([
   "quit", "exit", "new", "tree", "fork", "clone", "resume", "import", "sessions",
   "login", "logout", "settings",
 ]);
+// Completion and dispatch share the same command token. Only a space or tab
+// separates arguments; a newline after a quoted command starts ordinary prose.
+const commandLine = /^\/([a-zA-Z0-9_][a-zA-Z0-9_.:-]*)(?:[ \t]+([\s\S]*))?$/;
+export function slashQuery(text: string): string | undefined {
+  if (text === "/") return "";
+  const match = commandLine.exec(text);
+  return match && match[2] === undefined ? match[1].toLowerCase() : undefined;
+}
 export function parseSlashCommand(text: string): { name: string; args: string } | null {
-  const match = text.trim().match(/^\/([^\s/]+)(?:\s+([\s\S]*))?$/);
+  const match = commandLine.exec(text);
   if (!match) return null;
   const args = (match[2] ?? "").trim();
   if (match[1] === "ambient" && /^hook(?:\s|$)/.test(args)) {

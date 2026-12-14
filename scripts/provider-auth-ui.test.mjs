@@ -102,7 +102,7 @@ test("Codex OAuth presents its method selection, opens the URL once and accepts 
     });
     await page.locator(".providers-grid-title").click();
     await page.locator(".login-btn").click();
-    const prompt = page.locator("select#auth-answer");
+    const prompt = page.getByRole("combobox", { name: /Select OpenAI Codex login method/ });
     await prompt.waitFor();
     assert.match(await page.locator(".prompt-label").innerText(), /Select OpenAI Codex login method/);
     assert.equal(await page.locator(".pending-poll-indicator").count(), 0, "choose a method before waiting for browser authorization");
@@ -111,7 +111,8 @@ test("Codex OAuth presents its method selection, opens the URL once and accepts 
       return { follows: panel?.classList.contains("active-login-reveal"), below: panel?.getBoundingClientRect().top >= card.getBoundingClientRect().bottom };
     });
     assert.deepEqual(placement, { follows: true, below: true });
-    await prompt.selectOption("browser");
+    await prompt.click();
+    await page.getByRole("option", { name: "Browser login (default)" }).click();
     await page.getByRole("button", { name: "Continue sign-in", exact: true }).click();
     const link = page.locator(".provider-oauth-btn");
     await link.waitFor();

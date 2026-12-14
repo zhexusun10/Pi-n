@@ -137,6 +137,7 @@ impl Runtime {
                 && self.has_private_input(&request.parents),
             config,
             task: input.task,
+            literal_slash: input.literal_slash,
             images: input.images,
             resume_execution_id,
             session_fork,

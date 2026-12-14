@@ -360,6 +360,7 @@ pub(super) fn handle_http_request_with_options(
                 revision_run_id: Option<String>,
                 continue_planning_id: Option<String>,
                 extension_draft_id: Option<String>,
+                literal_slash: bool,
             }
             let StreamPlanRequest {
                 receipt_body,
@@ -370,6 +371,7 @@ pub(super) fn handle_http_request_with_options(
                 revision_run_id,
                 continue_planning_id,
                 extension_draft_id,
+                literal_slash,
             } = match body_res.and_then(|body| {
                 let goal: String = argument(&body, "goal")?;
                 let config: Config = argument(&body, "config")?;
@@ -381,6 +383,7 @@ pub(super) fn handle_http_request_with_options(
                 let continue_planning_id = argument(&body, "continuePlanningId")?;
                 let extension_draft_id = argument(&body, "extensionDraftId")?;
                 Ok(StreamPlanRequest {
+                    literal_slash: argument::<Option<bool>>(&body, "literalSlash")?.unwrap_or_default(),
                     receipt_body: body,
                     goal,
                     config,
@@ -516,6 +519,7 @@ pub(super) fn handle_http_request_with_options(
                 let tx_preview = tx.clone();
                 let result = plan_goal_internal_with_preview(
                     goal,
+                    literal_slash,
                     config,
                     plan_mode.as_deref(),
                     images,

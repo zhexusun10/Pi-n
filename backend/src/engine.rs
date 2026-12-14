@@ -588,6 +588,16 @@ pub fn steer_planner_for_run_with_id(
     )
 }
 
+// Private RPC framing only. The host removes this prefix before Pi parses
+// commands, expands templates or writes the user turn into its session.
+pub(crate) fn rpc_prompt(text: &str, literal_slash: bool) -> std::borrow::Cow<'_, str> {
+    if literal_slash {
+        format!("\0pi-n-literal-slash:{text}").into()
+    } else {
+        text.into()
+    }
+}
+
 fn send_steer(
     execution_id: &str,
     instruction: &str,

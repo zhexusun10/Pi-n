@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Settings dropdowns now use Pi^n’s own menus with accent-colored checkmarks, keyboard navigation and type-ahead matching.
+- Refreshed both READMEs with a one-turn context chart, a first task to try, and examples of `/goal`, conversation branches, sidebar sections, and Steer vs. Queue. New close-ups show the controls in English and Simplified Chinese.
 - Removed the “Pi” badge from slash-command suggestions.
 - Centered the macOS sidebar logo vertically between the window controls and the Workspace heading.
 - Drag the sidebar’s right edge to make it narrower. It snaps closed before you reach the left edge of the window. Click the slim white bar on the left to reopen it. The bar enlarges only on hover and shrinks back as soon as the pointer leaves. The default width for each window size is the maximum. This replaces the toggle button and macOS shortcut.
@@ -23,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Slash commands and skill suggestions now require a slash typed at the start of the composer. Pasted commands, inline mentions and text like `/goal是什么意思` stay ordinary messages, including when queued, edited or restored from a previous version.
 - `/goal` keeps the original command in Direct and Planner history for editing, without passing the command prefix to the model. A failed launch reports the error instead of leaving the conversation waiting for a reply.
 - Sidebar conversation cards now slide into place instead of jumping when pinning or unpinning changes the group headings without changing the card order.
 - Markdown image stacks now use the decoded image sizes before conversation history appears and reserve the same space when reopening a conversation while images reload.

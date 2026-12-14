@@ -46,6 +46,7 @@ pub(super) fn prepare(lifecycle: &Lifecycle, input: Admitted) -> ApiResult<Turn>
         "formatVersion": 1,
         "requiresPlanningStarted": input.kind == TurnKind::New,
         "goal": request.goal,
+        "literalSlash": request.literal_slash,
         "config": request.config,
         "mode": request.mode,
         "revisionRunId": request.revision_run_id,
@@ -61,6 +62,7 @@ pub(super) fn prepare(lifecycle: &Lifecycle, input: Admitted) -> ApiResult<Turn>
     .map_err(ApiError::internal)?;
     let mut running = PlanningSummary {
         planning_id,
+        literal_slash: request.literal_slash,
         status: Some("running".into()),
         created_at: Some(input.created_at),
         repository: Some(request.config.repository.clone()),

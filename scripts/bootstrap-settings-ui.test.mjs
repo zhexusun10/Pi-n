@@ -85,7 +85,20 @@ async function app(handler, projects = [{ id: repository, path: repository, name
     throw error;
   }
 }
-const nodeModel = page => page.locator(".role-model-group").nth(0).locator("select").first();
+const roleField = (page, index = 0, name = "Model") => page.locator(".role-model-group").nth(index).getByRole("combobox", { name, exact: true });
+const modelValue = (page, index) => roleField(page, index).getAttribute("value");
+async function choose(field, value) {
+  await field.click();
+  await field.page().getByRole("listbox").locator(`[role="option"][data-value="${value}"]`).click();
+}
+async function choices(field) {
+  await field.click();
+  const list = field.page().getByRole("listbox");
+  await list.waitFor();
+  const values = await list.getByRole("option", { disabled: false }).evaluateAll(options => options.map(o => o.dataset.value).filter(Boolean));
+  await field.press("Escape");
+  return values;
+}
 async function openSettings(page) {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.locator(".settings-modal").waitFor();
@@ -204,6 +217,45 @@ test("Fast uses the standard extension actions and configures scope separately f
     await button("Add extension pi-n-fast").waitFor();
     await until(() => writes.length === 4 && configure.isEnabled());
     assert.deepEqual(writes, [[false, "global"], [true, undefined], [true, "session"], [false, undefined]]);
+  } finally { await context.close(); }
+});
+
+test("Web Search dropdown skips unavailable routes and stays clickable above the extension dialog", async () => {
+  const extension = { id: "npm:pi-better-web-search", name: "Web Search", source: "npm", bundled: true, enabled: true };
+  const settings = { providers: [{ id: "exa", name: "Exa", available: true, enabled: true, fetch: true }],
+    search: "exa", fetch: "keenable", locked: null, publicAllowed: false };
+  const changes = [];
+  const { context, page } = await app(async (route, command, body) => {
+    if (command !== "pi_extensions" || body.operation === "mcp_catalog") return false;
+    if (body.operation === "configure_web_search") {
+      changes.push(body.change);
+      settings.search = settings.fetch = body.change.value;
+    }
+    const result = body.operation === "catalog" ? { extensions: [extension], globalDirectory: "test" } : settings;
+    await route.fulfill({ json: { result } });
+    return true;
+  });
+  try {
+    await openSettings(page);
+    const configure = page.getByRole("button", { name: "Configure Web Search" });
+    await configure.click();
+    const field = page.getByRole("combobox", { name: "Preferred provider" });
+    await field.click();
+    const menu = page.getByRole("listbox", { name: "Preferred provider" });
+    assert.ok(await menu.getByRole("option", { selected: true }).isDisabled());
+    await field.press("Home");
+    await field.press("ArrowDown");
+    const exa = menu.getByRole("option", { name: "Exa", exact: true });
+    assert.equal(await field.getAttribute("aria-activedescendant"), await exa.getAttribute("id"));
+    await exa.click();
+    await until(async () => changes.length === 1 && await field.isEnabled());
+    assert.deepEqual(changes, [{ action: "preferred_provider", value: "exa" }]);
+    assert.equal(await field.innerText(), "Exa");
+    await page.keyboard.press("Escape");
+    await field.waitFor({ state: "detached" });
+    settings.locked = "exa";
+    await configure.click();
+    assert.ok(await field.isDisabled());
   } finally { await context.close(); }
 });
 
@@ -494,7 +546,7 @@ test("corrupt browser hints cannot crash startup or prevent authoritative settin
   try {
     await page.locator('[data-run-id="fast"]').waitFor();
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/old");
+    assert.equal(await modelValue(page), "test/old");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -710,7 +762,7 @@ test("unindexed Run IDs never trigger per-history bootstrap expansion", { timeou
     assert.equal(await page.locator('[data-run-id="slow"]').count(), 0, "unvalidated ownership stays hidden");
     assert.equal(stalled, 0, "the authoritative index replaces the retired runs-list fallback");
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/old", "backend settings are ready before all histories finish");
+    assert.equal(await modelValue(page), "test/old", "backend settings are ready before all histories finish");
     await page.clock.fastForward(15_001);
     await page.clock.runFor(1);
     assert.equal(await page.locator('[data-run-id="fast"]').count(), 1);
@@ -1026,7 +1078,7 @@ test("first-launch discovery cannot be overwritten by an older settings response
   try {
     await until(() => !!discovery);
     await openSettings(page);
-    await nodeModel(page).selectOption("test/new");
+    await choose(roleField(page), "test/new");
     await page.locator(".save-config-btn").click();
     await until(() => !!saving);
     assert.equal(saving.config.maxFeedback, 3, "saving preserves the configured feedback budget");
@@ -1133,30 +1185,30 @@ test("conversation settings stay scoped and new conversations use defaults", { t
       return item?.classList.contains("chosen") && !item.classList.contains("is-loading");
     }, id);
   };
-  const thinking = () => page.locator(".role-model-group").nth(0).locator("select").nth(1);
+  const thinking = () => roleField(page, 0, "Reasoning level").getAttribute("value");
   try {
     await page.locator('[data-run-id="fast"]').waitFor();
     await page.locator('[data-run-id="other"]').waitFor();
     await openConversation("other");
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/new", "the conversation override is loaded");
-    assert.equal(await thinking().inputValue(), "high");
+    assert.equal(await modelValue(page), "test/new", "the conversation override is loaded");
+    assert.equal(await thinking(), "high");
     await page.getByRole("button", { name: "Close dialog" }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
 
     await openConversation("fast");
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/old",
+    assert.equal(await modelValue(page), "test/old",
       "a conversation that never switched models keeps its creation settings");
-    assert.equal(await thinking().inputValue(), "off");
+    assert.equal(await thinking(), "off");
     await page.getByRole("button", { name: "Close dialog" }).click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
 
     await page.getByRole("button", { name: "New conversation" }).click();
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/plain",
+    assert.equal(await modelValue(page), "test/plain",
       "a new conversation uses the global settings composition");
-    assert.equal(await thinking().inputValue(), "off");
+    assert.equal(await thinking(), "off");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1177,17 +1229,17 @@ test("Settings outside a conversation changes defaults but not existing Runs", {
   try {
     await page.locator('[data-run-id="fast"]').waitFor();
     await openSettings(page);
-    await nodeModel(page).selectOption("test/new");
+    await choose(roleField(page), "test/new");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(defaults.roleModels.nodeAgent.model, "test/new");
     await page.locator('[data-run-id="fast"]').click();
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/old", "existing conversation retains its own profile");
+    assert.equal(await modelValue(page), "test/old", "existing conversation retains its own profile");
     await page.getByRole("button", { name: "Close dialog", exact: true }).click();
     await page.getByRole("button", { name: "New conversation", exact: true }).click();
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/new", "new conversations inherit the saved defaults");
+    assert.equal(await modelValue(page), "test/new", "new conversations inherit the saved defaults");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1252,8 +1304,8 @@ test("a delayed Settings snapshot cannot overwrite newly saved role models", { t
     stallReads = true;
     await openSettings(page);
     await until(() => pendingReads.length === 1);
-    await nodeModel(page).selectOption("test/new");
-    await page.locator(".role-model-group").nth(1).locator("select").first().selectOption("test/plain");
+    await choose(roleField(page), "test/new");
+    await choose(roleField(page, 1), "test/plain");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(savedConfigs[0].model, "test/new");
@@ -1262,8 +1314,8 @@ test("a delayed Settings snapshot cannot overwrite newly saved role models", { t
     await page.waitForTimeout(100);
     await openSettings(page); // Its own refresh stays pending while we inspect the saved projection.
     await until(() => pendingReads.length === 2);
-    assert.equal(await nodeModel(page).inputValue(), "test/new", "a pre-save snapshot must not roll back the accepted Node Agent selection");
-    assert.equal(await page.locator(".role-model-group").nth(1).locator("select").first().inputValue(), "test/plain");
+    assert.equal(await modelValue(page), "test/new", "a pre-save snapshot must not roll back the accepted Node Agent selection");
+    assert.equal(await modelValue(page, 1), "test/plain");
     await pendingReads[1].route.fulfill({ json: { result: current } });
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
@@ -1348,11 +1400,11 @@ test("only the latest Settings opening may adopt its refreshed role models", { t
     await openSettings(page);
     await until(() => pendingReads.length === 2);
     await pendingReads[1].route.fulfill({ json: { result: pendingReads[1].snapshot } });
-    await page.waitForFunction(() => document.querySelector(".role-model-group select")?.value === "test/new");
+    await until(async () => await modelValue(page) === "test/new");
     await pendingReads[0].route.fulfill({ json: { result: pendingReads[0].snapshot } });
     await page.waitForTimeout(100);
-    assert.equal(await nodeModel(page).inputValue(), "test/new", "a response for a closed Settings opening is stale");
-    assert.equal(await page.locator(".role-model-group").nth(1).locator("select").first().inputValue(), "test/plain");
+    assert.equal(await modelValue(page), "test/new", "a response for a closed Settings opening is stale");
+    assert.equal(await modelValue(page, 1), "test/plain");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1389,7 +1441,7 @@ test("a stalled settings save releases busy state, preserves its draft and can r
   });
   try {
     await page.locator('[data-run-id="fast"]').waitFor(); await openSettings(page);
-    await nodeModel(page).selectOption("test/new");
+    await choose(roleField(page), "test/new");
     await page.locator(".save-config-btn").click(); await until(() => saves === 1);
     assert.equal(calls.filter(call => call.command === "detect_repository").length, 0);
     assert.equal(await page.locator(".save-config-btn").isDisabled(), true);
@@ -1397,7 +1449,7 @@ test("a stalled settings save releases busy state, preserves its draft and can r
     assert.equal(await page.locator(".save-config-btn").evaluate(element => getComputedStyle(element).opacity), "0.45", "an actual save still shows its busy appearance");
     await page.clock.fastForward(15_001);
     await page.waitForFunction(() => document.querySelector(".save-config-btn")?.disabled === false);
-    assert.equal(await nodeModel(page).inputValue(), "test/new", "timed-out save retains the model draft");
+    assert.equal(await modelValue(page), "test/new", "timed-out save retains the model draft");
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("pi-n-format-1:/mock:pi_n_config")).model), "test/old");
     assert.match(await page.locator(".settings-modal").innerText(), /Saving settings timed out/);
     stall = false;
@@ -1406,7 +1458,7 @@ test("a stalled settings save releases busy state, preserves its draft and can r
     assert.equal(saves, 2);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("pi-n-format-1:/mock:pi_n_config")).model), "test/new", "Settings outside a conversation commits global defaults");
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/new", "the accepted draft remains visible in Settings");
+    assert.equal(await modelValue(page), "test/new", "the accepted draft remains visible in Settings");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1446,7 +1498,7 @@ test("saving a Node Agent model synchronizes the failed Run before explicit Cont
     await page.locator('[data-run-id="fast"]').click();
     await page.locator('.graph-canvas .react-flow__node[data-id="task"]').waitFor();
     assert.equal(await page.getByRole("button", { name: "Resume", exact: true }).isEnabled(), true);
-    await openSettings(page); await nodeModel(page).selectOption("test/new");
+    await openSettings(page); await choose(roleField(page), "test/new");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     const continueButton = page.getByRole("button", { name: "Resume", exact: true });
@@ -1491,7 +1543,7 @@ test("serial failure displays the saved retry model without rewriting the failed
   try {
     await page.locator('[data-run-id="fast"]').click();
     await page.getByText("Model: test/old", { exact: true }).waitFor();
-    await openSettings(page); await nodeModel(page).selectOption("test/new");
+    await openSettings(page); await choose(roleField(page), "test/new");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     await page.getByText("Model For Retry: test/new", { exact: true }).waitFor();
@@ -1901,34 +1953,29 @@ test("model-specific thinking levels update global defaults when Settings is out
   });
   try {
     await page.locator('[data-run-id="fast"]').waitFor(); await openSettings(page);
-    const cards = page.locator(".role-model-group");
-    const model = i => cards.nth(i).locator("select").first();
-    const thinking = i => cards.nth(i).locator("select").nth(1);
-    const levels = i => thinking(i).locator("option").evaluateAll(options => options.map(option => option.value));
-    assert.deepEqual(await levels(0), ["off", "low", "high"]);
-    await nodeModel(page).selectOption("test/new");
+    const thinking = i => roleField(page, i, "Reasoning level");
+    assert.deepEqual(await choices(thinking(0)), ["off", "low", "high"]);
+    await choose(roleField(page), "test/new");
     for (const i of [0, 1]) {
-      assert.deepEqual(await levels(i), ["low", "high", "max"], "inherited model capabilities follow Node Agent");
-      assert.equal(await thinking(i).inputValue(), "low", "Pi clamps unsupported off to low");
+      assert.deepEqual(await choices(thinking(i)), ["low", "high", "max"], "inherited model capabilities follow Node Agent");
+      assert.equal(await thinking(i).getAttribute("value"), "low", "Pi clamps unsupported off to low");
     }
-    await thinking(0).selectOption("max");
-    await model(1).selectOption("test/old"); await thinking(1).selectOption("high");
-    await nodeModel(page).selectOption("test/plain");
-    assert.deepEqual(await levels(0), ["off"]);
+    await choose(thinking(0), "max");
+    await choose(roleField(page, 1), "test/old"); await choose(thinking(1), "high");
+    await choose(roleField(page), "test/plain");
     assert.equal(await thinking(0).isDisabled(), true);
-    assert.equal(await thinking(0).inputValue(), "off");
-    assert.deepEqual(await levels(1), ["off", "low", "high"]);
-    assert.equal(await thinking(1).inputValue(), "high", "an explicitly selected Planner model stays independent");
-    assert.equal(await nodeModel(page).locator('option[value="other/old"]').count(), 1, "models from all configured providers appear in the unified picker");
-    assert.equal(await nodeModel(page).inputValue(), "test/plain");
-    assert.deepEqual(await levels(0), ["off"], "having additional providers in the catalog does not change the selected model's capabilities");
+    assert.equal(await thinking(0).getAttribute("value"), "off");
+    assert.deepEqual(await choices(thinking(1)), ["off", "low", "high"]);
+    assert.equal(await thinking(1).getAttribute("value"), "high", "an explicitly selected Planner model stays independent");
+    assert.ok((await choices(roleField(page))).includes("other/old"), "models from all configured providers appear in the unified picker");
+    assert.equal(await modelValue(page), "test/plain");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(saved.model, "test/plain"); assert.equal(saved.thinkingLevel, "off");
     assert.equal(saved.roleModels.planner.model, "test/old"); assert.equal(saved.roleModels.planner.thinkingLevel, "high");
     await openSettings(page);
-    assert.equal(await model(0).inputValue(), "test/plain"); assert.equal(await thinking(0).inputValue(), "off");
-    assert.equal(await model(1).inputValue(), "test/old"); assert.equal(await thinking(1).inputValue(), "high");
+    assert.equal(await modelValue(page), "test/plain"); assert.equal(await thinking(0).getAttribute("value"), "off");
+    assert.equal(await modelValue(page, 1), "test/old"); assert.equal(await thinking(1).getAttribute("value"), "high");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1946,15 +1993,15 @@ test("saving an incompatible legacy level updates defaults to the Pi-adjusted va
   });
   try {
     await page.locator('[data-run-id="fast"]').waitFor(); await openSettings(page);
-    const thinking = page.locator(".role-model-group").nth(0).locator("select").nth(1);
-    assert.equal(await thinking.inputValue(), "high");
+    const thinking = roleField(page, 0, "Reasoning level");
+    assert.equal(await thinking.getAttribute("value"), "high");
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("pi-n-format-1:/mock:pi_n_config")).thinkingLevel), "max", "opening settings must not persist corrections");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(saved.thinkingLevel, "high");
     assert.equal(saved.roleModels.nodeAgent.thinkingLevel, "high");
     await openSettings(page);
-    assert.equal(await thinking.inputValue(), "high");
+    assert.equal(await thinking.getAttribute("value"), "high");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -1990,8 +2037,8 @@ test("Settings edits the conversation profile even while a node with an override
     await input.fill("/model test/new"); await input.press("Escape"); await input.press("Enter");
     await until(() => current.nodes.a.modelConfig?.model === "test/new");
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/old", "Settings never displays the selected node override");
-    await nodeModel(page).selectOption("test/plain");
+    assert.equal(await modelValue(page), "test/old", "Settings never displays the selected node override");
+    await choose(roleField(page), "test/plain");
     await page.locator(".save-config-btn").click();
     await page.locator(".settings-modal").waitFor({ state: "detached" });
     assert.equal(current.nodes.a.modelConfig.model, "test/new", "an explicit node override remains independent");
@@ -2000,7 +2047,7 @@ test("Settings edits the conversation profile even while a node with an override
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("pi-n-format-1:/mock:pi_n_config")).model), "test/old", "conversation edits do not change global defaults");
     await page.locator('.graph-canvas .react-flow__node[data-id="b"]').click();
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/plain", "the same Run profile appears from another node");
+    assert.equal(await modelValue(page), "test/plain", "the same Run profile appears from another node");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -2058,9 +2105,8 @@ test("scoped models persist globally, hide Settings choices and reject manual hi
     const inputBox = await page.locator(".prompt-box-container").boundingBox();
     assert.ok(noticeBox.y + noticeBox.height <= inputBox.y, "command errors float above the composer");
     await openSettings(page);
-    const choices = p => nodeModel(p).locator("option").evaluateAll(options => options.filter(o => o.value && !o.disabled).map(o => o.value));
-    assert.deepEqual(await choices(page), ["test/plain"]);
-    assert.equal(await nodeModel(page).inputValue(), "test/old", "hiding never rewrites existing model configuration");
+    assert.deepEqual(await choices(roleField(page)), ["test/plain"]);
+    assert.equal(await modelValue(page), "test/old", "hiding never rewrites existing model configuration");
     assert.ok(!(await page.locator(".role-model-settings").innerText()).includes("test/old"));
     assert.ok(!(await page.locator(".role-model-settings").innerText()).includes("test/new"));
     assert.equal(calls.filter(call => call.command === "save_config").length, 0);
@@ -2068,7 +2114,7 @@ test("scoped models persist globally, hide Settings choices and reject manual hi
     second = await app(handler);
     await second.page.locator('[data-run-id="fast"]').waitFor();
     await openSettings(second.page);
-    assert.deepEqual(await choices(second.page), ["test/plain"], "another browser session reads the global backend selection");
+    assert.deepEqual(await choices(roleField(second.page)), ["test/plain"], "another browser session reads the global backend selection");
     assert.deepEqual(second.errors, []);
 
     const manageModels = page.getByRole("button", { name: "Manage visible models", exact: true });
@@ -2081,7 +2127,7 @@ test("scoped models persist globally, hide Settings choices and reject manual hi
     await choice("test/old").check();
     await scope.getByRole("button", { name: "Save", exact: true }).click();
     await scope.waitFor({ state: "detached" });
-    assert.equal((await choices(page)).length, 3, "restoring updates already-open Settings immediately");
+    assert.equal((await choices(roleField(page))).length, 3, "restoring updates already-open Settings immediately");
     assert.equal(hidden.size, 0);
     assert.deepEqual(errors, []);
   } finally { await second?.context.close(); await context.close(); }
@@ -2181,11 +2227,19 @@ test("slash model menu matches all Settings choices and tracks catalog refresh w
   });
   try {
     await page.locator('[data-run-id="fast"]').waitFor();
-    const choices = () => nodeModel(page).locator("option").evaluateAll(options => options
-      .filter(option => option.value && !option.disabled).map(option => option.value));
     await openSettings(page);
-    const expected = await choices();
+    const field = roleField(page);
+    const expected = await choices(field);
     assert.equal(expected.length, 68);
+    await field.press("End");
+    const menu = page.getByRole("listbox", { name: "Model" });
+    assert.ok(await menu.evaluate(el => el.scrollTop > 0 && el.getBoundingClientRect().bottom <= innerHeight));
+    await field.press("Home");
+    await field.pressSequentially("model");
+    assert.equal(await menu.locator('[data-active="true"]').getAttribute("data-value"), "test/model-65");
+    await page.locator(".settings-modal-header h2").click();
+    assert.equal(await menu.count(), 0);
+    assert.equal(await modelValue(page), "test/old", "outside click discards keyboard navigation");
     await page.getByRole("button", { name: "Close dialog", exact: true }).click();
     const input = page.locator("textarea").first();
     const items = page.locator(".prompt-box-suggestion-item .suggestion-item-title");
@@ -2198,7 +2252,7 @@ test("slash model menu matches all Settings choices and tracks catalog refresh w
     await input.press("Escape"); await input.press("Enter");
     await page.waitForFunction(() => document.querySelector("textarea")?.value === "");
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/model-65");
+    assert.equal(await modelValue(page), "test/model-65");
     await page.getByRole("button", { name: "Close dialog", exact: true }).click();
 
     // Leave /model open while Settings refreshes the catalog (opening Manage
@@ -2212,10 +2266,11 @@ test("slash model menu matches all Settings choices and tracks catalog refresh w
     await manageModels.click();
     const scope = page.getByRole("dialog", { name: "Global model visibility" });
     await scope.waitFor();
-    await until(async () => (await choices()).length === 4);
+    await scope.getByText("test/fresh-only", { exact: true }).waitFor();
     await scope.getByRole("button", { name: "Cancel", exact: true }).click();
     await scope.waitFor({ state: "detached" });
-    const refreshed = await choices();
+    const refreshed = await choices(roleField(page));
+    assert.equal(refreshed.length, 4);
     await page.getByRole("button", { name: "Close dialog", exact: true }).click();
     assert.equal(await input.inputValue(), "/model ");
     // Blur dismisses suggestions; Enter reopens the picker without changing
@@ -2298,8 +2353,8 @@ test("home slash model changes are reflected in Settings and persist as global d
     await input.fill("/model test/new"); await input.press("Escape"); await input.press("Enter");
     await page.waitForFunction(() => document.querySelector("textarea")?.value === "");
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/new");
-    assert.equal(await page.locator(".role-model-group").nth(1).locator("select").first().inputValue(), "");
+    assert.equal(await modelValue(page), "test/new");
+    assert.equal(await modelValue(page, 1), "");
     await page.getByRole("button", { name: "Close dialog", exact: true }).click();
 
     // Switching Home to Compile (`graph`) routes `/model` to Planner while leaving Node Agent unchanged.
@@ -2307,8 +2362,8 @@ test("home slash model changes are reflected in Settings and persist as global d
     await input.fill("/model test/plain"); await input.press("Escape"); await input.press("Enter");
     await page.waitForFunction(() => document.querySelector("textarea")?.value === "");
     await openSettings(page);
-    assert.equal(await page.locator(".role-model-group").nth(1).locator("select").first().inputValue(), "test/plain");
-    assert.equal(await nodeModel(page).inputValue(), "test/new");
+    assert.equal(await modelValue(page, 1), "test/plain");
+    assert.equal(await modelValue(page), "test/new");
     assert.equal(calls.filter(call => call.command === "save_config").length, 2);
     const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("pi-n-format-1:/mock:pi_n_config")));
     assert.equal(stored.model, "test/new");
@@ -2350,7 +2405,7 @@ for (const secondSaveFails of [false, true]) test(
     await until(() => !!firstSave);
     await select("plain");
     await openSettings(page);
-    assert.equal(await nodeModel(page).inputValue(), "test/plain");
+    assert.equal(await modelValue(page), "test/plain");
     assert.deepEqual(await page.evaluate(() => window.modelSaves), ["test/new"]);
     savedModel = firstSave.config.model;
     await firstSave.route.fulfill({ json: { result: { ...bootstrap, config: firstSave.config } } });
@@ -2385,8 +2440,7 @@ test("a queued Planner selection does not persist a rejected Node default", { ti
     await page.getByRole("button", { name: "Compile", exact: true }).click();
     await select("plain");
     await openSettings(page);
-    const plannerModel = page.locator(".role-model-group").nth(1).locator("select").first();
-    await until(async () => await plannerModel.inputValue() === "test/plain");
+    await until(async () => await modelValue(page, 1) === "test/plain");
     await nodeSave.fulfill({ status: 400, json: { error: "Unable to save Node model" } });
     await until(() => !!plannerConfig);
     assert.equal(plannerConfig.model, "test/old");

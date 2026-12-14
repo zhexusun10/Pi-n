@@ -80,6 +80,7 @@ pub struct Job {
     pub require_parent_heads: bool,
     pub config: Config,
     pub task: String,
+    pub literal_slash: bool,
     pub images: Option<Vec<ImageAttachment>>,
     pub resume_execution_id: Option<String>,
     pub session_fork: Option<Execution>,

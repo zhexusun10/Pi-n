@@ -50,8 +50,10 @@ const updatedAtByRun = {
   'demo-graph': captureTime,
   'demo-minimal': captureTime - 3_600_000,
   'demo-direct': captureTime - 120_000,
+  'demo-fork': captureTime - 60_000,
   'demo-terminal': captureTime - 24 * 3_600_000,
 };
+const runs = Object.keys(updatedAtByRun);
 const repoInfo = { path: repository, name: 'pulse-cloud', branch: 'main', head: '', clean: true };
 
 /** Render crisp, retina-ready PNG benchmark charts in headless Chromium for MarkdownImageStack. */
@@ -247,11 +249,19 @@ try {
     const graphTitle = zh ? '交付全栈计费与用量系统' : 'Ship billing & usage system';
     const minimalTitle = zh ? '优化 /v1/events 接口 p99 延迟' : 'Cut /v1/events p99 latency';
     const directTitle = zh ? '修复 OAuth 令牌刷新竞态' : 'Fix OAuth token refresh race';
+    const authSection = zh ? '登录与会话' : 'Auth & sessions';
     const terminalTitle = zh ? '接入幂等 Webhook 队列' : 'Add idempotent webhook queue';
+    const runLabels = {
+      'demo-graph': graphTitle,
+      'demo-minimal': minimalTitle,
+      'demo-direct': directTitle,
+      'demo-fork': `(2) ${directTitle}`, // The original counts as the first conversation.
+      'demo-terminal': terminalTitle,
+    };
 
     const landingGoal = zh
-      ? '修复 src/auth/session.ts 中的 OAuth 令牌刷新竞态，查阅最新 RFC 9700 轮换规范，补充单飞锁并用 vitest 验证回归用例。'
-      : 'Fix the OAuth token refresh race in src/auth/session.ts, check RFC 9700 rotation guidance, add single-flight locking, and verify with vitest.';
+      ? '/goal 修复 OAuth 令牌刷新竞态，补上这两条回归测试：\n同一会话的 10 个并发请求只刷新一次，两个会话各刷新一次。'
+      : '/goal Fix the OAuth refresh race. Add two regression tests:\n10 concurrent requests in one session → 1 refresh. Two sessions → 2.';
 
     const minimalGoal = zh
       ? '优化 /v1/events 的慢查询。对比 200 并发下的性能，再跑一遍回归测试。'
@@ -262,8 +272,8 @@ try {
       : 'Add idempotency-key dedup and retry backoff to webhooks, then run tests.';
 
     const graphGoal = zh
-      ? '在 pulse-cloud 中交付全栈计费与用量系统：先并行完成数据库迁移与 Stripe 客户端，再同时开发计费 API、用量计量 Worker 与 React 仪表盘，由全栈 E2E 与安全审计把关（挂载返回用量计量的有界反馈回路），最后生成接口文档与发布清单。'
-      : 'Ship a full-stack billing & usage system in pulse-cloud. Migrate the schema and build the Stripe client in parallel, fan out the billing API, usage metering worker, and React dashboard concurrently, gate with E2E + security tests (with bounded feedback to usage metering), then generate docs and release notes.';
+      ? '给 pulse-cloud 接入 Stripe 订阅计费。用户可以升级套餐、查看本月用量。用端到端测试确认仪表盘显示的配额与后台实际执行的限制一致，最后给我一份发布清单。'
+      : 'Add Stripe billing to pulse-cloud. Let customers upgrade their plan and see monthly usage. Test that the quota shown on the dashboard matches the limit the worker enforces. Finish with a release checklist.';
 
     // -------------------------------------------------------------------------
     // 1) Collapsed activities, a Markdown benchmark report and two file diffs.
@@ -1082,8 +1092,8 @@ try {
     ].join('\n');
 
     const summaryText = zh
-      ? '已编译为 **7 个节点、4 个执行批次** 的并行执行图（含 1 条有界反馈回路）并启动调度：\n\n- **基础层（`01`–`02`）**：Postgres 迁移与 Stripe 客户端均已完成。\n- **三条并行功能线（`03`–`05`）**：计费 API 已完成，React 仪表盘与用量计量 Worker 正在隔离工作区并行开发中。\n- **全栈审计与交付（`06`–`07`）**：`06_e2e_security_audit` 挂载指向 `05_usage_metering` 的有界 `<FEEDBACK>` 回路，通过后由 `07_docs_and_release` 完成文档与发布打包。'
-      : 'Compiled and launched a **7-node, 4-batch** parallel execution graph with one bounded feedback loop:\n\n- **Foundation (`01`–`02`)**: Schema migration and Stripe client completed.\n- **Parallel feature lanes (`03`–`05`)**: Billing API completed; React UI and usage metering worker are running concurrently in isolated workspaces.\n- **Verification & release (`06`–`07`)**: `06_e2e_security_audit` gates delivery with `<FEEDBACK>` to `05_usage_metering` before `07_docs_and_release` publishes.';
+      ? '已启动执行图，**7 个节点中有 3 个已完成**。\n\n- **已完成**：Postgres 迁移、Stripe 客户端和计费 API。\n- **并行开发中**：React 仪表盘（`04`）和用量计量 Worker（`05`）。\n- **接下来**：`06` 会模拟用户升级套餐，核对页面配额和实际限制。若计量有误，发回 `05` 修正并重新验证。最后由 `07` 生成文档和发布清单。'
+      : 'The graph is running. **3 of 7 nodes are done.**\n\n- **Done:** Postgres migration, Stripe client and billing API.\n- **In parallel:** React dashboard (`04`) and usage worker (`05`).\n- **Next:** `06` will simulate a plan upgrade and compare the displayed quota with the enforced limit. It can send metering errors back to `05` for a fix and retest. `07` will prepare the docs and release checklist.';
 
     const plannerEvents = [
       {
@@ -1167,6 +1177,15 @@ try {
           required: false,
         },
         {
+          id: 'npm:pi-goal-rail',
+          name: 'pi-goal-rail',
+          source: 'npm:pi-goal-rail',
+          path: 'bundled/pi-goal-rail',
+          enabled: true,
+          bundled: true,
+          required: false,
+        },
+        {
           id: 'npm:pi-simple-timeout',
           name: 'pi-simple-timeout',
           source: 'npm:pi-simple-timeout',
@@ -1244,6 +1263,7 @@ try {
     };
 
     const slashCommands = [
+      { name: 'goal', source: 'extension' },
       { name: 'fast', description: 'Toggle Fast for this session [on|off|status]', source: 'extension' },
       { name: 'ultra', description: 'Toggle Ultra Fast for this session [on|off|status]', source: 'extension' },
       { name: 'timeout', description: zh ? '设置 Bash 工具默认超时（默认 120s）' : 'Set default bash tool timeout (default 120s)', source: 'pi-simple-timeout' },
@@ -1268,10 +1288,9 @@ try {
       secondaryRepository,
       dataPath,
       config,
-      graphTitle,
-      minimalTitle,
-      directTitle,
-      terminalTitle,
+      runLabels,
+      authSection,
+      runs,
     }) => {
       const setScoped = (key, val) => {
         const json = JSON.stringify(val);
@@ -1303,19 +1322,13 @@ try {
           lastOpened: 1,
         },
       ]));
-      setScoped('pi_n_workspace_runs', {
-        [repository]: ['demo-graph', 'demo-minimal', 'demo-direct', 'demo-terminal'],
-      });
+      setScoped('pi_n_workspace_runs', { [repository]: runs });
+      setScoped('pi_n_run_sections_v1', { 'demo-direct': authSection, 'demo-fork': authSection });
       setScoped('pi_n_pinned_runs', {
         'demo-graph': 'coral',
         'demo-minimal': 'yellow',
       });
-      setScoped('pi_n_run_labels', {
-        'demo-graph': graphTitle,
-        'demo-minimal': minimalTitle,
-        'demo-direct': directTitle,
-        'demo-terminal': terminalTitle,
-      });
+      setScoped('pi_n_run_labels', runLabels);
       setScoped('pi_n_config', config);
       localStorage.setItem('pi_n_workbench_split_ratio', '0.52');
       localStorage.setItem('pi_n_changes_split_ratio', '0.52');
@@ -1324,10 +1337,9 @@ try {
       secondaryRepository,
       dataPath,
       config,
-      graphTitle,
-      minimalTitle,
-      directTitle,
-      terminalTitle,
+      runLabels,
+      authSection,
+      runs,
     });
 
     const errors = [];
@@ -1356,45 +1368,16 @@ try {
           result = {
             config,
             snapshot: empty,
-            runs: ['demo-graph', 'demo-minimal', 'demo-direct', 'demo-terminal'],
-            conversations: [
-              {
-                runId: 'demo-graph',
-                repository,
-                updatedAt: updatedAtByRun['demo-graph'],
-                title: graphTitle,
-                planType: 'graph',
-                phase: 'running',
-                hasActiveExecutions: true,
-              },
-              {
-                runId: 'demo-minimal',
-                repository,
-                updatedAt: updatedAtByRun['demo-minimal'],
-                title: minimalTitle,
-                planType: 'serial',
-                phase: 'completed',
-                hasActiveExecutions: false,
-              },
-              {
-                runId: 'demo-direct',
-                repository,
-                updatedAt: updatedAtByRun['demo-direct'],
-                title: directTitle,
-                planType: 'serial',
-                phase: 'completed',
-                hasActiveExecutions: false,
-              },
-              {
-                runId: 'demo-terminal',
-                repository,
-                updatedAt: updatedAtByRun['demo-terminal'],
-                title: terminalTitle,
-                planType: 'serial',
-                phase: 'completed',
-                hasActiveExecutions: false,
-              },
-            ],
+            runs,
+            conversations: runs.map(runId => ({
+              runId,
+              repository,
+              updatedAt: updatedAtByRun[runId],
+              title: runLabels[runId],
+              planType: runId === 'demo-graph' ? 'graph' : 'serial',
+              phase: runId === 'demo-graph' ? 'running' : 'completed',
+              hasActiveExecutions: runId === 'demo-graph',
+            })),
             repositoryInfo: repoInfo,
             supportsAmbientHooks: true,
             dataPath,
@@ -1552,8 +1535,9 @@ try {
 
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`, { waitUntil: 'domcontentloaded' });
     const captureFrame = await createWindowsCapture(page);
-    const capture = async (name, options) => {
-      await page.mouse.move(10, 10);
+    const capture = async (name, { highlight, ...options } = {}) => {
+      if (highlight) await highlight.hover();
+      else await page.mouse.move(10, 10);
       await page.evaluate(() => document.fonts.ready);
       const path = `assets/readme-${name}${zh ? '-zh' : ''}.png`;
       screenshots.set(path, await captureFrame(options));
@@ -1572,12 +1556,37 @@ try {
     await page.locator('.landing-screen .ambient-hook-trigger').waitFor();
     await page.getByRole('heading', { name: 'Ambient', exact: true }).waitFor();
     await page.locator('[data-run-id="demo-hook"]').waitFor();
+    await page.getByRole('heading', { name: authSection, exact: true }).waitFor();
+    await page.locator('[data-run-id="demo-fork"]').getByText(runLabels['demo-fork'], { exact: true }).waitFor();
     await page.locator('.landing-screen [data-testid="composer-model-selector"]').filter({ hasText: demoModel.name }).waitFor();
     await page.locator('.landing-screen textarea').fill(landingGoal);
     await page.locator('.landing-screen textarea').blur();
     await page.waitForFunction(() => getComputedStyle(document.querySelector('.landing-background')).opacity === '1');
     assert.deepEqual(await page.locator('.landing-screen .prompt-box-mode-btn').allTextContents(), ['Direct', 'Compile']);
     await captureComposer('home');
+    // The README opens with the same prompt at reading size; link to the full window.
+    const promptBox = page.locator('.landing-screen .prompt-box-container');
+    assert.ok(await promptBox.locator('textarea').evaluate(el => el.scrollHeight <= el.clientHeight + 1));
+    await capture('prompt', { target: promptBox });
+
+    // Show the branch action alongside a numbered fork and its named section.
+    const original = page.locator('[data-run-id="demo-direct"]');
+    const card = await original.boundingBox();
+    await original.click({ button: 'right', position: { x: card.width - 24, y: card.height / 2 } });
+    const menu = page.getByRole('menu', { name: directTitle, exact: true });
+    await menu.getByRole('menuitem', { name: zh ? '移至分区' : 'Move to section' }).waitFor();
+    const heading = await page.locator('.runs-label').boundingBox();
+    const actions = await menu.boundingBox();
+    const top = Math.floor(heading.y - 8);
+    await capture('branches', {
+      highlight: menu.getByRole('menuitem', { name: zh ? '创建分支' : 'Create branch' }),
+      clip: {
+        x: 0, y: top, width: Math.ceil(actions.x + actions.width + 24),
+        height: Math.ceil(actions.y + actions.height + 24) - top,
+      },
+    });
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
 
     // -------------------------------------------------------------------------
     // Keep both activity rows and the text separating them visible in the capture.
@@ -1620,40 +1629,26 @@ try {
     await collapseCards.click(); // Show the detailed transcript behind Settings.
 
     // -------------------------------------------------------------------------
-    // Shot 2: Settings -> Enabled and optional extensions
+    // Shot 2: Settings -> Enabled extensions, including opt-in Fast
     // -------------------------------------------------------------------------
     await page.locator('[data-run-id="demo-terminal"]').click();
     await page.locator('.tool-call-card').first().waitFor();
     await page.waitForTimeout(250);
     await page.locator('.sidebar-bottom-btn').click();
     await page.locator('.settings-modal').waitFor();
-    await page.locator('.extension-settings ul:first-of-type').getByText('pi-n-fast', { exact: true }).waitFor();
+    const enabled = page.locator('.extension-settings ul').first();
+    await enabled.getByText('pi-n-fast', { exact: true }).waitFor();
     await page.waitForTimeout(400);
     await page.getByRole('button', { name: zh ? '扩展' : 'Extensions', exact: true }).click();
     await page.waitForTimeout(200);
-    const alignExtensionsCard = () => page.locator('.settings-modal-content .settings-sections').evaluate(el => {
-      const card = el.querySelector('.extension-settings');
-      if (!card) return;
-      const scrollerRect = el.getBoundingClientRect();
-      const top = card.firstElementChild.getBoundingClientRect().top;
-      const height = card.lastElementChild.getBoundingClientRect().bottom - top;
-      const topGap = Math.floor((scrollerRect.height - height) / 2);
-      const delta = top - scrollerRect.top;
-      el.scrollTop = Math.max(0, el.scrollTop + delta - topGap);
-    });
-    await alignExtensionsCard();
-    await page.waitForTimeout(150);
-    await alignExtensionsCard();
-    await page.waitForTimeout(150);
-    await page.mouse.move(10, 10);
-    await page.waitForTimeout(100);
-    const extensions = page.locator('.extension-settings');
-    assert.ok(await extensions.evaluate(card => {
-      const scroller = card.parentElement.getBoundingClientRect();
-      return card.querySelector('.settings-card-title').getBoundingClientRect().top >= scroller.top &&
-        card.lastElementChild.getBoundingClientRect().bottom <= scroller.bottom;
-    }), 'the extension heading and both lists must fit above the Settings footer');
-    await capture('plugins');
+    await enabled.getByText('pi-goal-rail', { exact: true }).waitFor();
+    await enabled.evaluate(list => list.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    assert.ok(await enabled.evaluate(list => {
+      const scroller = list.closest('.settings-sections').getBoundingClientRect();
+      const rect = list.getBoundingClientRect();
+      return rect.top >= scroller.top && rect.bottom <= scroller.bottom;
+    }), 'all enabled extensions must fit above the Settings footer');
+    await capture('plugins', { target: enabled });
     // Stage a Direct-only layout without changing any of the workbench shots.
     await page.getByRole('button', { name: 'UI', exact: true }).click();
     const controls = page.locator('[aria-labelledby="ui-settings-title"] .settings-group-surface');
@@ -1661,6 +1656,8 @@ try {
     assert.equal(await controls.getByRole('button', { name: 'Ambient Hook' }).getAttribute('aria-pressed'), 'true');
     await page.mouse.move(10, 10);
     assert.ok(await controls.getByRole('checkbox', { name: zh ? '显示执行拓扑概览' : 'Show execution graph overview' }).isDisabled());
+    const deliveryMode = controls.getByRole('combobox', { name: zh ? '运行时发送消息' : 'Messages while running' });
+    assert.equal(await deliveryMode.evaluate(el => el.value), 'steer');
     await capture('composer', { target: controls });
     await page.locator('.settings-modal-content .settings-sections').evaluate(el => {
       const accentTitle = el.querySelector('.settings-ui-group-title');

@@ -60,6 +60,7 @@ fn node_steer_recorded(
             instruction,
             images,
             queued: true,
+            ..
         }
         | EventKind::Invalidated {
             request_id: Some(request_id),
@@ -263,7 +264,8 @@ impl ControlRequest {
         let include_rework_note =
             planner_rework_note_pending(&runtime.state, active_run_id.as_deref());
         let trimmed_instruction = instruction.trim();
-        let planner_instruction = if !trimmed_instruction.starts_with('/')
+        let command = trimmed_instruction.starts_with('/') && !self.literal_slash.unwrap_or_default();
+        let planner_instruction = if !command
             && images.as_deref().is_some_and(|imgs| !imgs.is_empty())
         {
             if Uuid::parse_str(planner_run).is_ok() {
@@ -284,7 +286,7 @@ impl ControlRequest {
         } else {
             trimmed_instruction.to_string()
         };
-        let inject_rework_note = include_rework_note && !trimmed_instruction.starts_with('/');
+        let inject_rework_note = include_rework_note && !command;
         let message = if inject_rework_note {
             planner_followup_prompt_text(&planner_instruction, &runtime.state, true)
         } else {
@@ -301,14 +303,14 @@ impl ControlRequest {
                 .ok_or_else(ApiError::planner_inactive)?;
             // Do not alter slash-command parsing; handled commands have an RPC
             // disposition but no user message whose consumption can be marked.
-            let transport = if message.starts_with('/') {
+            let transport = if command {
                 message
             } else {
                 format!("{message}{}", planner_steer_marker(&id))
             };
             let reservation = crate::engine::mailbox::Reservation::planner(
                 planner_run,
-                &transport,
+                &crate::engine::rpc_prompt(&transport, self.literal_slash.unwrap_or_default()),
                 images.as_deref(),
                 &id,
                 self.streaming_behavior.unwrap_or_default(),
@@ -415,6 +417,7 @@ impl ControlRequest {
             instruction,
             self.images.clone(),
             self.request_id.clone(),
+            self.literal_slash.unwrap_or_default(),
         )? {
             // No drive/unpause: this input belongs to the next normal
             // dispatch, including while a Planner revision holds the Run.
@@ -423,7 +426,7 @@ impl ControlRequest {
         if service.planning.load(Ordering::SeqCst) {
             return Err(ApiError::conflict("Wait for planning to finish"));
         }
-        runtime.intervene_with_request_id(node, instruction, self.images, self.request_id)?;
+        runtime.intervene_with_request_id(node, instruction, self.images, self.request_id, self.literal_slash.unwrap_or_default())?;
         let snapshot = runtime.state.clone();
         drop(runtime);
         drive(service.clone());
@@ -487,7 +490,7 @@ impl ControlRequest {
         // still serialized with withdrawal. A failed transaction drops the lease.
         let reservation = crate::engine::mailbox::Reservation::node(
             &execution_id,
-            instruction.trim(),
+            &crate::engine::rpc_prompt(instruction.trim(), self.literal_slash.unwrap_or_default()),
             images.as_deref(),
             &request_id,
             self.streaming_behavior.unwrap_or_default(),

@@ -287,6 +287,7 @@ impl Runtime {
             instruction: instruction.trim().into(),
             images,
             queued: false,
+            literal_slash: false,
             request_id: None,
         })
     }
@@ -299,6 +300,7 @@ impl Runtime {
         instruction: &str,
         images: Option<Vec<ImageAttachment>>,
         request_id: Option<String>,
+        literal_slash: bool,
     ) -> Result<bool, String> {
         let state = self.state.nodes.get(node).ok_or("Select a node")?;
         if !matches!(state.status.as_str(), "waiting" | "dirty" | "blocked") {
@@ -315,6 +317,7 @@ impl Runtime {
             instruction: instruction.trim().into(),
             images,
             queued: true,
+            literal_slash,
             request_id,
         })?;
         Ok(true)
@@ -330,7 +333,7 @@ impl Runtime {
         instruction: &str,
         images: Option<Vec<ImageAttachment>>,
     ) -> Result<(), String> {
-        self.intervene_with_request_id(node, instruction, images, None)
+        self.intervene_with_request_id(node, instruction, images, None, false)
     }
 
     pub(crate) fn intervene_with_request_id(
@@ -339,11 +342,12 @@ impl Runtime {
         instruction: &str,
         images: Option<Vec<ImageAttachment>>,
         request_id: Option<String>,
+        literal_slash: bool,
     ) -> Result<(), String> {
         if !has_message_content(instruction, images.as_deref()) {
             return Err("Enter an instruction for the node".into());
         }
-        if self.queue_waiting_node_message(node, instruction, images.clone(), request_id.clone())? {
+        if self.queue_waiting_node_message(node, instruction, images.clone(), request_id.clone(), literal_slash)? {
             return Ok(());
         }
         if !self.state.executions.iter().any(|execution| {
@@ -369,6 +373,7 @@ impl Runtime {
             target: node.into(),
             instruction: instruction.trim().into(),
             human: true,
+            literal_slash,
             request_id,
             images,
             workspace: None,
@@ -709,6 +714,9 @@ impl Runtime {
         self.sync_failed_node_models(Some(&[node.to_string()]))?;
         let branch = pending.map(|branch| branch.commit()).transpose()?;
         if let Err(error) = self.emit(EventKind::ConversationEdited {
+            literal_slash: crate::session_branch::literal_slash_for_edit(
+                branch.as_ref(), instruction, images.as_ref().is_some_and(|items| !items.is_empty()),
+            ),
             nodes: vec![node.into()],
             target: node.into(),
             instruction: instruction.trim().into(),
@@ -737,7 +745,7 @@ impl Runtime {
     pub(super) fn bound_node_input(
         &self,
         previous: &Execution,
-    ) -> Option<(String, Option<Vec<ImageAttachment>>)> {
+    ) -> Option<(String, Option<Vec<ImageAttachment>>, bool)> {
         self.state
             .events
             .iter()
@@ -747,7 +755,8 @@ impl Runtime {
                     execution_id,
                     instruction,
                     images,
-                } if execution_id == &previous.id => Some((instruction.clone(), images.clone())),
+                    literal_slash,
+                } if execution_id == &previous.id => Some((instruction.clone(), images.clone(), *literal_slash)),
                 _ => None,
             })
     }
@@ -755,10 +764,12 @@ impl Runtime {
     /// A node's instruction slot outlives the turn that used it. Once dispatched,
     /// it belongs to that attempt, not every later passive message. Dispatch is
     /// not consumption: a proven unstarted retry restores its bound input below.
+    /// Return (include instruction, literal slash) from the same durable event.
     pub(super) fn instruction_delivery(
         &self,
         node: &str,
         messages: &[PendingNodeMessage],
+        recover: bool,
     ) -> (bool, bool) {
         let Some(directive) = self
             .state
@@ -777,7 +788,7 @@ impl Runtime {
                 _ => false,
             })
         else {
-            return (false, false);
+            return (true, false);
         };
         let queued = messages
             .iter()
@@ -785,7 +796,10 @@ impl Runtime {
         let dispatched = self.state.events.iter().any(|event| event.sequence > directive.sequence
             && matches!(&event.kind, EventKind::Started { execution, .. }
                 if execution.node == node && !self.state.superseded_execution_ids.contains(&execution.id)));
-        (queued, dispatched)
+        let literal = matches!(&directive.kind,
+            EventKind::ConversationEdited { literal_slash: true, .. }
+            | EventKind::Invalidated { literal_slash: true, .. });
+        (!queued && (!dispatched || recover), literal)
     }
 
     /// Post-publication conversations with a completed node edit the user's source

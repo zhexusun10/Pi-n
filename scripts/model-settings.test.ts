@@ -4,7 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { defaultConfig, normalizeMaxFeedback, normalizeMaxParallel, type Config } from "../src/types.ts";
 import { applyModelConfig, availableCatalogModels, defaultRoleThinkingLevel, normalizeModelThinkingLevels, planningModelRoles, providerIdForModel, resolveExecutionModelAndThinking, resolveRetryModelAndThinking, roleModelConfig, updateRoleModelConfig } from "../src/modelConfig.ts";
-import { RoleModelSettings } from "../src/components/RoleModelSettings.tsx";
+import { RoleModelSettings, roleModelFields } from "../src/components/RoleModelSettings.tsx";
 import { providerAuth, hasUnsupportedCredentialCharacters, loadStorageCatalog, type ProviderCatalog } from "../src/services/providerAuth.ts";
 import { t } from "../src/i18n/index.ts";
 import type { Execution } from "../src/types.ts";
@@ -91,9 +91,12 @@ test("preflight uses only the roles required for the selected mode", () => {
 
 test("role selectors offer only available models and their providers, without free-text entry", () => {
   const markup = renderToStaticMarkup(React.createElement(RoleModelSettings, { config: legacy, setConfig: () => {}, catalog, busy: false }));
-  assert.equal((markup.match(/value="example\/default"/g) ?? []).length, 2);
-  assert.ok(!markup.includes("example/hidden"));
-  assert.ok(!markup.includes("closed/old"));
+  for (const { model } of roleModelFields(legacy, catalog).fields) {
+    assert.deepEqual(model.options.map(option => option.value), ["", "example/plain", "example/default", "example/restricted"]);
+  }
+  assert.equal((markup.match(/role="combobox"/g) ?? []).length, 4);
+  assert.ok(!markup.includes("<select"));
+  assert.ok(markup.includes("Ready Model (example/default)"));
   assert.ok(!markup.includes("Unavailable Provider"));
   assert.ok(!markup.includes("<input"));
   assert.ok(!markup.includes("<datalist"));
@@ -105,16 +108,12 @@ test("model selectors order version numbers descending within alphabetical famil
     ...catalog,
     models: names.map(name => ({ provider: "example", id: name, name, api: "test", contextWindow: 1000, available: true })),
   };
-  const markup = renderToStaticMarkup(React.createElement(RoleModelSettings, {
-    config: defaultConfig, setConfig: () => {}, catalog: versions, busy: false,
-  }));
-  const sections = [...markup.matchAll(/<section\b[^>]*>[\s\S]*?<\/section>/g)];
-  for (const [section] of sections) {
-    const select = section.match(/<select\b[\s\S]*?<\/select>/)?.[0] ?? "";
-    const values = [...select.matchAll(/<option[^>]*value="example\/([^"]*)"/g)].map(match => match[1]);
+  const { fields } = roleModelFields(defaultConfig, versions);
+  assert.equal(fields.length, 2);
+  for (const { model } of fields) {
+    const values = model.options.filter(option => option.value).map(option => option.label);
     assert.deepEqual(values, ["Claude 10", "Claude 3", "GPT-10", "GPT-6.1", "GPT-6", "GPT-5.10", "GPT-5.3", "GPT-5.2", "GPT-5.1", "GPT-4"]);
   }
-  assert.equal(sections.length, 2);
   assert.deepEqual(versions.models.map(model => model.name), names, "sorting must not mutate the catalog");
 });
 
@@ -153,7 +152,9 @@ test("partial Merger overrides inherit the effective Node Agent model and thinki
 test("an unavailable saved model is preserved as a disabled option with a warning", () => {
   const config = updateRoleModelConfig(legacy, "planner", { model: "closed/old" });
   const markup = renderToStaticMarkup(React.createElement(RoleModelSettings, { config, setConfig: () => {}, catalog, busy: false }));
-  assert.match(markup, /<option[^>]*value="closed\/old"[^>]*disabled=""/);
+  const { model } = roleModelFields(config, catalog).fields[1];
+  assert.equal(model.value, "closed/old");
+  assert.ok(model.options.some(option => option.value === model.value && "disabled" in option && option.disabled));
   assert.ok(markup.includes(t("当前使用的模型不可用，请先认证对应 Provider 或重新选择可用模型。")));
   assert.equal(config.roleModels?.planner?.model, "closed/old");
 });
@@ -178,9 +179,11 @@ test("credential catalog updates remove and restore choices without changing sav
 
 function renderRoles(config: Config, models: ProviderCatalog | undefined, envOverrides = {}, busy = false) {
   const markup = renderToStaticMarkup(React.createElement(RoleModelSettings, { config, setConfig: () => {}, catalog: models, envOverrides, busy }));
-  return [...markup.matchAll(/<section\b[^>]*>[\s\S]*?<\/section>/g)].map(([card]) => {
-    const select = [...card.matchAll(/<select\b[\s\S]*?<\/select>/g)][1][0];
-    return { card, select, values: [...select.matchAll(/<option[^>]*value="([^"]*)"/g)].map(match => match[1]) };
+  const { fields } = roleModelFields(config, models);
+  return [...markup.matchAll(/<section\b[^>]*>[\s\S]*?<\/section>/g)].map(([card], index) => {
+    const select = [...card.matchAll(/<button\b[^>]*role="combobox"[^>]*>/g)][1][0];
+    const { options } = fields[index].thinking;
+    return { card, select, options, values: options.map(option => option.value) };
   });
 }
 
@@ -190,8 +193,8 @@ test("thinking selectors use per-model Pi capabilities, including inherited mode
   const config = updateRoleModelConfig(legacy, "nodeAgent", { model: "example/restricted", thinkingLevel: "xhigh" });
   const roles = renderRoles(config, catalog);
   for (const field of roles) assert.deepEqual(field.values, ["low", "high", "max"]);
-  assert.match(roles[0].select, /value="max" selected=""/);
-  assert.match(roles[1].select, /value="max" selected=""/);
+  assert.match(roles[0].select, /value="max"/);
+  assert.match(roles[1].select, /value="max"/);
   assert.equal(config.thinkingLevel, "xhigh", "rendering must not mutate persisted settings");
 });
 
@@ -207,9 +210,9 @@ test("single-level models have a disabled selector and preserve the intent of se
   assert.equal(normalizeModelThinkingLevels(normalized, catalog), normalized, "normalization is idempotent");
   const [node, planner] = renderRoles(config, catalog);
   assert.deepEqual(node.values, ["off"]);
-  assert.match(node.select, /<select[^>]*disabled=""/);
-  assert.match(node.select, /value="off" selected=""/);
-  assert.doesNotMatch(planner.select, /<select[^>]*disabled=""/);
+  assert.match(node.select, /disabled=""/);
+  assert.match(node.select, /value="off"/);
+  assert.doesNotMatch(planner.select, /disabled=""/);
 });
 
 test("a fixed reasoning level stays enabled in Pi but is not adjustable; full-capability models still offer all levels", () => {
@@ -217,8 +220,8 @@ test("a fixed reasoning level stays enabled in Pi but is not adjustable; full-ca
     ? { ...model, thinkingLevels: ["high"], thinkingLevelFallbacks: { off: "high", low: "high" } } : model) };
   for (const field of renderRoles(legacy, fixed)) {
     assert.deepEqual(field.values, ["high"]);
-    assert.match(field.select, /<select[^>]*disabled=""/);
-    assert.match(field.select, /value="high" selected=""/);
+    assert.match(field.select, /disabled=""/);
+    assert.match(field.select, /value="high"/);
   }
   const all = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
   const extended: ProviderCatalog = { ...catalog, models: catalog.models.map(model => ({ ...model, thinkingLevels: [...all], thinkingLevelFallbacks: {} })) };
@@ -238,8 +241,8 @@ test("unknown capabilities disable controls and never invent seven choices or ov
     assert.equal(normalizeModelThinkingLevels(legacy, models), legacy);
     for (const field of renderRoles(legacy, models)) {
       assert.equal(field.values.length, 1);
-      assert.match(field.select, /<select[^>]*disabled=""/);
-      assert.match(field.select, /<option[^>]*disabled=""/);
+      assert.match(field.select, /disabled=""/);
+      assert.ok("disabled" in field.options[0] && field.options[0].disabled);
       assert.ok(!field.card.includes(t("暂未获取该模型的思维等级，请刷新 Provider 状态。")));
     }
   }
@@ -305,7 +308,7 @@ test("environment overrides stay visible without changing the saved model's supp
   const [, planner] = renderRoles(legacy, catalog, { planner: "example/plain", plannerThinking: "off" });
   assert.deepEqual(planner.values, ["off", "low", "high"]);
   assert.ok(planner.card.includes(`${t("环境变量覆盖：")}example/plain · off`));
-  for (const field of renderRoles(legacy, catalog, {}, true)) assert.match(field.select, /<select[^>]*disabled=""/);
+  for (const field of renderRoles(legacy, catalog, {}, true)) assert.match(field.select, /disabled=""/);
 });
 
 test('only required pi-trim is locked; bundled continuity and user extensions remain selectable', async () => {

@@ -8,7 +8,7 @@ import { runtimeService } from "../services/runtime";
 import type { HookDestination } from "../services/ambientHook";
 import { copyTextToClipboard } from "../services/externalLink";
 import { createUuid } from "../lib/uuid";
-import { blockedCommands, ComposerModels, mergeCommands, parseSlashCommand, type ExtensionUIRequest, type PiCommandCatalog } from "../services/composerCommands";
+import { blockedCommands, ComposerModels, mergeCommands, parseSlashCommand, slashQuery, type ExtensionUIRequest, type PiCommandCatalog } from "../services/composerCommands";
 import { rememberModelThinkingLevel, resolveRememberedThinkingLevel } from "../services/modelThinkingMemory";
 
 function scoreMatch(candidate: string, query: string): number {
@@ -96,7 +96,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     context?.envOverrides[role], context?.envOverrides[`${role}Thinking`]]);
   const settingsIdentity = useRef(settingsKey);
   settingsIdentity.current = settingsKey;
-  const argument = text.match(/^\/(model|thinking)\s+([^\n]*)$/);
+  const argument = text.match(/^\/(model|thinking)[ \t]+([^\n]*)$/);
   const loginQuery = text.match(/^\/pi-better-web-search[^\S\n]+([^\n]*)$/)?.[1].trim();
   const hasWebSearch = commands?.commands.some(command => command.name === WEB_SEARCH_COMMAND && command.source === "extension");
   const completeAmbientHook = /^\/ambient[ \t]+(?:h|ho|hoo|hook)?$/.test(text);
@@ -183,7 +183,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     return task;
   }, [catalogKey, refreshRevision, runId, node, commandRepository, settings.model, settings.thinkingLevel,
     draftKey, extensionDraftIds, home, planMode, plannerWriteTools]);
-  const commandTrigger = /^\/[^\s/]*$/.test(text) || /^\/(model|thinking)\s/.test(text) || loginQuery !== undefined;
+  const commandTrigger = slashQuery(text) !== undefined || !!argument || loginQuery !== undefined;
   useEffect(() => {
     if (!commandTrigger) return;
     void providerAuth.catalog().catch(() => {});
@@ -229,7 +229,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     if (completeWebSearchLogin) return [loginSuggestion(1)];
     if (completeAmbientHook && canAuthorHook) return [{ title: "/ambient hook", subtitle: t("编写项目事件 Hook"), value: "/ambient hook ", score: 1 }];
 
-    const query = text.match(/^\/([^\s/]*)$/)?.[1].toLowerCase();
+    const query = slashQuery(text);
     if (query === undefined) return [];
     const matched = mergeCommands(commands?.commands ?? [])
       .filter(command => (!modelNode || (command.name !== "name" && command.name !== "goal")) && (canAuthorHook || command.name !== "ambienthook"))

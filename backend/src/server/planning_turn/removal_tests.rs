@@ -120,6 +120,7 @@ fn start(service: &Arc<Service>, config: &Config) -> (Lifecycle, Turn) {
     let lifecycle = Lifecycle::acquire(service, false).unwrap();
     let request = TurnRequest {
         goal: "work".into(),
+        literal_slash: false,
         config: config.clone(),
         mode: "graph",
         images: None,

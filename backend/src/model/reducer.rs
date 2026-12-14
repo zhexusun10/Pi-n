@@ -523,6 +523,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
         | EventKind::QueueWithdrawalRecorded { .. } => {}
         EventKind::NodeMessaged {
             node,
+            literal_slash,
             instruction,
             images,
             queued,
@@ -534,6 +535,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                 let node = state.nodes.get_mut(node).expect("validated message target");
                 node.pending_messages.push(PendingNodeMessage {
                     sequence: event.sequence,
+                    literal_slash: *literal_slash,
                     instruction: instruction.clone(),
                     images: images.clone(),
                     source_direct: false,
@@ -895,6 +897,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
         }
         EventKind::Invalidated {
             nodes,
+            literal_slash,
             target,
             instruction,
             human,
@@ -914,6 +917,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                 let node = state.nodes.get_mut(target).unwrap();
                 node.pending_messages.push(PendingNodeMessage {
                     sequence: event.sequence,
+                    literal_slash: *literal_slash,
                     instruction: instruction.clone(),
                     images: images.clone(),
                     source_direct: *source_direct,

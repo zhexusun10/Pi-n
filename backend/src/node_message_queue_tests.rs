@@ -798,6 +798,43 @@ fn node_message_queue_blocked_input_does_not_retry_failed_dependencies() {
 }
 
 #[test]
+fn literal_slash_follows_the_exact_direct_input_across_restart_and_retry() {
+    let (_temp, _source, mut runtime) = setup(true, single());
+    let text = "/goal explain this";
+    let mut graph = single();
+    graph.original_goal = text.into();
+    graph.nodes[0].task = text.into();
+    let planning = PlanningSummary {
+        plan_type: Some("serial".into()),
+        literal_slash: true,
+        ..Default::default()
+    };
+    let config = runtime.state.config.clone().unwrap();
+    runtime.create_with_planning(graph, config, None, Some(planning)).unwrap();
+    runtime.set_route("serial").unwrap();
+    runtime.approve().unwrap();
+    let first = runtime.jobs().unwrap().remove(0);
+    assert!(first.literal_slash);
+    assert_eq!(first.task, text);
+    runtime.finish(&first.execution, Err("failed before creating Pi session".into())).unwrap();
+    runtime.resume_node("task").unwrap();
+    let retry = runtime.jobs().unwrap().remove(0);
+    assert!(retry.literal_slash);
+    assert_eq!(crate::engine::rpc_prompt(&retry.task, retry.literal_slash), format!("\0pi-n-literal-slash:{text}"));
+    consume_input(&mut runtime, &retry);
+    runtime.finish(&retry.execution, Ok((String::new(), "done".into()))).unwrap();
+    for literal in [false, true] {
+        runtime.intervene_with_request_id("task", text, None, None, literal).unwrap();
+        runtime = reopen_input_runtime(runtime);
+        let next = runtime.jobs().unwrap().remove(0);
+        assert_eq!(next.task, text);
+        assert_eq!(next.literal_slash, literal);
+        consume_input(&mut runtime, &next);
+        runtime.finish(&next.execution, Ok((String::new(), "done".into()))).unwrap();
+    }
+}
+
+#[test]
 fn image_only_direct_opening_does_not_require_a_graph_task_description() {
     let (_temp, _source, mut runtime) = setup(true, single());
     let mut graph = single();
