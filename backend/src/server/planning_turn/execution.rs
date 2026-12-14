@@ -169,7 +169,11 @@ fn register_rpc(
     preview: Option<GraphPreviewCallback>,
 ) -> ApiResult<Option<PlannerRpcGuard>> {
     lifecycle.check_cancelled()?;
-    Ok(bound_server_port_value()
+    #[cfg(all(test, feature = "fixture"))]
+    let port = planner_test_server::port(&lifecycle.service)?;
+    #[cfg(not(all(test, feature = "fixture")))]
+    let port = bound_server_port_value();
+    Ok(port
         .map(|port| {
             register_planner_rpc(
                 port,

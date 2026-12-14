@@ -35,6 +35,8 @@ mod graph_config;
 mod http;
 mod planner_context;
 mod planner_rpc;
+#[cfg(all(test, feature = "fixture"))]
+mod planner_test_server;
 mod planning_history;
 mod planning_metrics;
 mod planning_preflight;

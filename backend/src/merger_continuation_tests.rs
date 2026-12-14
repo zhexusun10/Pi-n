@@ -828,7 +828,7 @@ fn full_pipeline_compile_graph_merge_feedback_publication_and_review() {
     let initial_source_head = git(&source, &["rev-parse", "HEAD"]);
     let initial_index = fs::read(source.join(".git/index")).unwrap();
 
-    // 2. Start a real loopback HTTP server with BoundPortGuard so the Planner
+    // 2. Start a dedicated loopback HTTP server so the Planner
     //    uses the real `/internal/planner/{edit_graph,read_graph}` RPC path.
     let runtime = Runtime::open(&data).unwrap();
     let service = Arc::new(Service {
@@ -838,25 +838,7 @@ fn full_pipeline_compile_graph_merge_feedback_publication_and_review() {
         planning: AtomicBool::new(false),
         extension: temp.path().join("planner-ext.ts"),
     });
-    let server = Arc::new(tiny_http::Server::http(("127.0.0.1", 0)).unwrap());
-    let port = bound_server_port(&server).unwrap();
-    let _bound_guard = BoundPortGuard::set(port);
-    let stop_http = Arc::new(AtomicBool::new(false));
-    let http_thread = {
-        let server = server.clone();
-        let service = service.clone();
-        let web_root = web_root.clone();
-        let stop_http = stop_http.clone();
-        thread::spawn(move || {
-            while !stop_http.load(Ordering::SeqCst) {
-                match server.recv_timeout(std::time::Duration::from_millis(50)) {
-                    Ok(Some(req)) => handle_http_request(req, &service, &web_root, port),
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-        })
-    };
+    let http = planner_test_server::start(&service, web_root);
 
     // 3. Cross-platform Node.js simulator driving all 3 roles (Planner, NodeAgent, Merger).
     let state_file = temp.path().join("sim-state.json");
@@ -1153,8 +1135,7 @@ if (mode === "planner") {
     }
 
     // Stop HTTP server & restore env.
-    stop_http.store(true, Ordering::SeqCst);
-    let _ = http_thread.join();
+    drop(http);
     match prev_sim_state {
         Some(val) => unsafe { std::env::set_var("PI_N_SIM_STATE", val) },
         None => unsafe { std::env::remove_var("PI_N_SIM_STATE") },
@@ -1295,25 +1276,7 @@ fn publication_merger_failure_repair_concurrent_source_edit_and_retry() {
         planning: AtomicBool::new(false),
         extension: temp.path().join("planner-ext.ts"),
     });
-    let server = Arc::new(tiny_http::Server::http(("127.0.0.1", 0)).unwrap());
-    let port = bound_server_port(&server).unwrap();
-    let _bound_guard = BoundPortGuard::set(port);
-    let stop_http = Arc::new(AtomicBool::new(false));
-    let http_thread = {
-        let server = server.clone();
-        let service = service.clone();
-        let web_root = web_root.clone();
-        let stop_http = stop_http.clone();
-        thread::spawn(move || {
-            while !stop_http.load(Ordering::SeqCst) {
-                match server.recv_timeout(std::time::Duration::from_millis(50)) {
-                    Ok(Some(req)) => handle_http_request(req, &service, &web_root, port),
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-        })
-    };
+    let http = planner_test_server::start(&service, web_root);
 
     let script = temp.path().join("pub-sim.mjs");
     fs::write(
@@ -1469,7 +1432,7 @@ if (mode === "planner") {
         "repair publication conflict".into(),
     )
     .unwrap();
-    // Wait for the continuation worker & driver to settle (http_thread holds 1 extra Arc clone).
+    // The HTTP worker holds one extra service reference.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
         let active = service.runtime.lock().unwrap().active();
@@ -1539,8 +1502,7 @@ if (mode === "planner") {
         thread::sleep(std::time::Duration::from_millis(25));
     }
 
-    stop_http.store(true, Ordering::SeqCst);
-    let _ = http_thread.join();
+    drop(http);
 
     {
         let runtime = service.runtime.lock().unwrap();
@@ -1879,25 +1841,7 @@ fn plain_folder_multi_batch_publication_repair_shadow_reclaim_and_review_cycle()
         planning: AtomicBool::new(false),
         extension: temp.path().join("planner-ext.ts"),
     });
-    let server = Arc::new(tiny_http::Server::http(("127.0.0.1", 0)).unwrap());
-    let port = bound_server_port(&server).unwrap();
-    let _bound_guard = BoundPortGuard::set(port);
-    let stop_http = Arc::new(AtomicBool::new(false));
-    let http_thread = {
-        let server = server.clone();
-        let service = service.clone();
-        let web_root = web_root.clone();
-        let stop_http = stop_http.clone();
-        thread::spawn(move || {
-            while !stop_http.load(Ordering::SeqCst) {
-                match server.recv_timeout(std::time::Duration::from_millis(50)) {
-                    Ok(Some(req)) => handle_http_request(req, &service, &web_root, port),
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-        })
-    };
+    let http = planner_test_server::start(&service, web_root);
 
     let state_file = temp.path().join("plain-sim-state.json");
     fs::write(&state_file, "{}").unwrap();
@@ -2146,8 +2090,7 @@ if (mode === "planner") {
         thread::sleep(std::time::Duration::from_millis(25));
     }
 
-    stop_http.store(true, Ordering::SeqCst);
-    let _ = http_thread.join();
+    drop(http);
     match prev_env {
         Some(val) => unsafe { std::env::set_var("PI_N_PLAIN_SIM_STATE", val) },
         None => unsafe { std::env::remove_var("PI_N_PLAIN_SIM_STATE") },

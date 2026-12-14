@@ -1282,20 +1282,34 @@ fn driver_retries_private_node_before_its_independent_sibling_finishes() {
 
 #[test]
 fn planner_reads_the_delivered_private_batch_before_its_turn_ends() {
+    assert_planner_reads_delivery(true);
+}
+
+#[test]
+fn headless_planner_reads_the_delivered_private_batch_before_its_turn_ends() {
+    assert_planner_reads_delivery(false);
+}
+
+fn assert_planner_reads_delivery(use_rpc: bool) {
     let (temp, repo, service) = setup(false, true, false);
+    let _http = use_rpc.then(|| planner_test_server::start(&service, temp.path().join("web")));
     fs::write(temp.path().join("hold-b"), "hold").unwrap();
     let script = temp.path().join("poll-planner.mjs");
-    fs::write(&script, r#"
+    fs::write(&script, format!("const useRpc = {use_rpc};\n") + r#"
 import fs from 'node:fs';
 for await (const _ of process.stdin) {}
+if (Boolean(process.env.PI_N_PLANNER_RPC_URL) !== useRpc) throw Error('unexpected Planner transport');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const deadline = Date.now() + 60000;
 async function read() {
-  if (process.env.PI_N_PLANNER_RPC_URL) {
+  if (useRpc) {
     const response = await fetch(`${process.env.PI_N_PLANNER_RPC_URL}/read_graph`, {
-      method:'POST', headers:{Authorization:`Bearer ${process.env.PI_N_PLANNER_RPC_TOKEN}`}, body:'{}',
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Authorization: `Bearer ${process.env.PI_N_PLANNER_RPC_TOKEN}`},
+      body: '{}',
     });
     const graph = await response.json();
+    if (!response.ok || !Array.isArray(graph.nodes)) throw Error(`read_graph HTTP ${response.status}: ${JSON.stringify(graph)}`);
     return Object.fromEntries(graph.nodes.map(n => [n.id, n.status]));
   }
   const path = `${process.env.PI_N_GRAPH_PATH}.impact-f9e6e6ef197c2b25.json`;
