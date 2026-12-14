@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refreshed the English and Chinese README screenshots to show the updated sidebar typography and Settings divider.
+
 ## [2.6.2] - 2026-12-14
 
 ### Changed
