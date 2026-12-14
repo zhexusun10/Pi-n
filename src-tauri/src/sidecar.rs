@@ -913,17 +913,21 @@ exit 0"#,
     }
 
     #[cfg(windows)]
-    fn powershell_fixture_command(script: &str) -> Command {
-        let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        let mut command = Command::new(powershell);
-        command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    fn windows_fixture_command(script: &str) -> Command {
+        // Parallel PowerShell cold starts can exhaust the probe and readiness
+        // deadlines on CI. Use the desktop test runner's Node directly instead.
+        let node = std::env::var_os("npm_node_execpath").unwrap_or_else(|| "node.exe".into());
+        let mut command = Command::new(node);
+        command.env_remove("NODE_OPTIONS").args(["-e", script]);
         command
     }
 
     #[cfg(windows)]
+    const WINDOWS_FIXTURE_HANG: &str = "setTimeout(() => {}, 30000)";
+
+    #[cfg(windows)]
     fn windows_fixture(script: &str) -> Child {
-        let mut command = powershell_fixture_command(script);
+        let mut command = windows_fixture_command(script);
         configure_child_isolation(&mut command);
         command
             .stdin(Stdio::piped())
@@ -938,8 +942,8 @@ exit 0"#,
     fn probe_stdout_reads_small_output_and_bounds_a_hung_process() {
         #[cfg(windows)]
         let (mut ready, mut hung) = (
-            powershell_fixture_command("[Console]::Write('git version fixture')"),
-            powershell_fixture_command("Start-Sleep -Seconds 30"),
+            windows_fixture_command("process.stdout.write('git version fixture')"),
+            windows_fixture_command(WINDOWS_FIXTURE_HANG),
         );
         #[cfg(unix)]
         let (mut ready, mut hung) = (
@@ -980,13 +984,15 @@ exit 0"#,
     }
 
     #[cfg(windows)]
-    const WINDOWS_FIXTURE_READY: &str = "[Console]::Out.WriteLine((@{type='pi_n_ready';port=43211;dataDir='fixture'} | ConvertTo-Json -Compress));";
+    const WINDOWS_FIXTURE_READY: &str =
+        r#"console.log('{"type":"pi_n_ready","port":43211,"dataDir":"fixture"}');"#;
 
     #[cfg(windows)]
     #[test]
     fn sidecar_reports_windows_exit_status_and_final_stderr_on_startup_failure() {
-        let child =
-            windows_fixture("[Console]::Error.Write('fixture trailing diagnostic'); exit 23");
+        let child = windows_fixture(
+            "process.stderr.write('fixture trailing diagnostic'); process.exitCode = 23",
+        );
         let err =
             BackendSidecar::start_child(child, Duration::from_secs(10), DEFAULT_SHUTDOWN_TIMEOUT)
                 .err()
@@ -1004,8 +1010,7 @@ exit 0"#,
             Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
         };
 
-        let mut child =
-            windows_fixture("[Console]::Out.WriteLine('started'); Start-Sleep -Seconds 30");
+        let mut child = windows_fixture(&format!("console.log('started'); {WINDOWS_FIXTURE_HANG}"));
         let mut stdout = child.stdout.take().unwrap();
         let mut process = OwnedChild::new(child);
         let observer = process.child().as_handle().try_clone_to_owned().unwrap();
@@ -1034,8 +1039,8 @@ exit 0"#,
         };
 
         for (script, expected) in [
-            ("[void][Console]::In.ReadLine()", ShutdownKind::Graceful),
-            ("Start-Sleep -Seconds 30", ShutdownKind::Forced),
+            ("process.stdin.resume()", ShutdownKind::Graceful),
+            (WINDOWS_FIXTURE_HANG, ShutdownKind::Forced),
         ] {
             let child = windows_fixture(&format!("{WINDOWS_FIXTURE_READY} {script}"));
             let handle = child.as_handle().try_clone_to_owned().unwrap();
