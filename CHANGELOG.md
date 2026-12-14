@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Centered the macOS sidebar logo vertically between the window controls and the Workspace heading.
 - Drag the sidebar’s right edge to make it narrower or all the way left to hide it. Click the slim white bar on the left to reopen it. The bar enlarges only on hover and shrinks back as soon as the pointer leaves. The default width for each window size is the maximum. This replaces the toggle button and macOS shortcut.
 - Refreshed the English and Chinese README screenshots with a sampled Windows Mica tint, a thin outline and a soft shadow to keep the window edges visible against GitHub’s background.
 

@@ -54,7 +54,12 @@
 }
 
 .has-desktop-titlebar .app-shell.is-tauri-macos .sidebar-content {
-  padding-top: calc(var(--desktop-titlebar-inset) + 9px);
+  /* Center the logo at 55pt, between the traffic lights (17pt) and Workspace (93pt). */
+  padding-top: calc(var(--desktop-titlebar-inset) + 16px);
+}
+
+.has-desktop-titlebar .app-shell.is-tauri-macos .sidebar-brand-row {
+  margin-bottom: 9px;
 }
 
 /* ---------- Content sizing ---------- */

@@ -776,12 +776,14 @@ test("macOS sidebar clears traffic lights and preserves typing focus and full wi
     const expand = page.getByRole("button", { name: "Expand sidebar" });
     const bar = page.locator(".desktop-titlebar.is-macos");
     const sidebarWidth = () => page.locator(".sidebar").evaluate(el => el.getBoundingClientRect().width);
-    const logoCenter = () => page.locator(".sidebar-brand-row").evaluate(el => {
+    const centerY = locator => locator.evaluate(el => {
       const { y, height } = el.getBoundingClientRect();
       return y + height / 2;
     });
     await input.fill("Keep this draft");
-    assert.equal(await logoCenter(), 17 + 31, "the logo row stays 31pt below the traffic light centers");
+    const workspaceCenter = await centerY(page.locator(".sidebar .projects-label"));
+    const midpoint = (17 + workspaceCenter) / 2;
+    assert.equal(await centerY(page.locator(".sidebar .brand-mark")), midpoint, "logo sits halfway between the traffic lights and Workspace");
     assert.equal(await resizer.getAttribute("aria-keyshortcuts"), null);
     await page.keyboard.press("Control+Meta+s");
     assert.equal(await resizer.isVisible(), true, "the old keyboard shortcut no longer toggles the sidebar");
