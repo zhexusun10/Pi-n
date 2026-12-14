@@ -12,7 +12,7 @@ import { liveOutputDelay, startVisibilityPolling } from "../services/visibilityP
 import { isRuntimeEventsConnected, notifyExecutionSettled, RUNTIME_EVENTS_OUTPUT_WATCHDOG_MS, subscribeExecutionOutput, subscribeRuntimeEventsStatus } from "../services/runtimeEvents";
 import { cacheTranscriptWindow, executionTranscriptCache, executionTranscriptKey, transcriptFromCache } from "../services/transcriptCache";
 import { appendTranscriptPage, normalizeTranscriptProjection, prependTranscriptPage, renderTranscriptWindow, validateTranscriptPrepend, windowFromPage, type TranscriptProjectionMode, type TranscriptWindow } from "../services/transcriptWindow";
-import { markTranscriptPrepend, markTranscriptPrependIfReading, olderPageFits, onTranscriptScroll, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, transcriptScrollParent } from "../services/transcriptScroll";
+import { isTranscriptPinned, markTranscriptPrepend, markTranscriptPrependIfReading, olderPageFits, onTranscriptScroll, TRANSCRIPT_SCROLL_ADJUSTED_EVENT, transcriptScrollParent } from "../services/transcriptScroll";
 import { INITIAL_TRANSCRIPT_BYTES, OLDER_TRANSCRIPT_BYTES, SUMMARY_INITIAL_TRANSCRIPT_BYTES, SUMMARY_OLDER_TRANSCRIPT_BYTES, transcriptAutoFillBudget, TRANSCRIPT_REVEAL_FALLBACK_MS } from "../services/transcriptPaging";
 import { observeElementResize } from "../services/sharedResizeObserver";
 import { utf8Bytes } from "../lib/BoundedLruCache";
@@ -154,50 +154,39 @@ function ViewportExecutionHistory(props: Props) {
     return () => observer.disconnect();
   }, [active, activated, props.foregroundReady]);
 
-  // When a deferred older execution activates above the viewport (within the
-  // 600px IntersectionObserver rootMargin) and expands from its 120px stub to
-  // its loaded transcript, compensate scrollTop before paint so the rows the
-  // user is reading below never jump or flicker.
-  useLayoutEffect(() => {
-    if (!startedDeferredRef.current) return;
+  // The first window must be positioned before the list reads its viewport.
+  // Share the height baseline with ResizeObserver so replacing the loader
+  // doesn't adjust scrollTop twice.
+  const previousHeight = useRef<number | null>(null);
+  const syncHeight = useCallback((revealing: boolean) => {
     const element = ref.current;
     if (!element) return;
-    const readHeight = () => {
-      const rectHeight = element.getBoundingClientRect().height;
-      return rectHeight > 0 ? rectHeight : element.offsetHeight;
-    };
-    let prevHeight = readHeight();
-    return observeElementResize(element, () => {
-      const nextHeight = readHeight();
-      const delta = nextHeight - prevHeight;
-      prevHeight = nextHeight;
-      if (Math.abs(delta) < 0.5) return;
-      const scroller = transcriptScrollParent(element);
-      if (!scroller || scroller.scrollTop <= 0) return;
-      if (
-        scroller.dataset.transcriptScrollMode === "latest" ||
-        scroller.dataset.transcriptFollowing === "true" ||
-        scroller.dataset.transcriptPreparing === "true"
-      ) return;
-      const scrollerTop = scroller.getBoundingClientRect().top + scroller.clientTop;
-      const rect = element.getBoundingClientRect();
-      // Only compensate when this execution sat strictly above the viewport top
-      // before resizing; once it intersects the viewport its own VirtualizedList
-      // anchors visible rows directly.
-      const prevBottom = rect.top + (nextHeight - delta);
-      if (prevBottom <= scrollerTop + 2) {
-        const roundedDelta = Math.round(delta);
-        if (roundedDelta !== 0) {
-          scroller.scrollTop += roundedDelta;
-          scroller.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
-        }
-      }
-    });
+    const rect = element.getBoundingClientRect();
+    const before = previousHeight.current;
+    previousHeight.current = rect.height;
+    if (before === null) return;
+    const delta = Math.round(rect.height - before);
+    if (!delta) return;
+    const scroller = transcriptScrollParent(element);
+    if (!scroller || scroller.scrollTop <= 0 || isTranscriptPinned(scroller)) return;
+    const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+    // A loader straddling the top edge has no row to anchor. Keep the next
+    // reply steady. After reveal the list owns its own visible row resizes.
+    if (rect.top + before <= top + 2 || (revealing && rect.top <= top)) {
+      scroller.scrollTop += delta;
+      scroller.dispatchEvent(new Event(TRANSCRIPT_SCROLL_ADJUSTED_EVENT));
+    }
   }, []);
+  const reveal = useCallback(() => syncHeight(true), [syncHeight]);
+  useLayoutEffect(() => {
+    if (!startedDeferredRef.current || !ref.current) return;
+    syncHeight(false);
+    return observeElementResize(ref.current, () => syncHeight(false));
+  }, [syncHeight]);
 
   return <div ref={ref} data-deferred-execution-id={!active ? props.execution.id : undefined}
     data-deferred-height-compensated={startedDeferredRef.current ? "true" : undefined}>
-    {active ? <ExecutionHistory {...props} deferredReveal={startedDeferredRef.current} /> : <div className="transcript-loading" style={{ minHeight: 120 }}>
+    {active ? <ExecutionHistory {...props} onDeferredReveal={startedDeferredRef.current ? reveal : undefined} /> : <div className="transcript-loading" style={{ minHeight: 120 }}>
       <button type="button" onClick={() => setActivated(true)}>{t("加载历史记录")}</button>
     </div>}
   </div>;
@@ -213,10 +202,11 @@ export function ExecutionTranscriptPlaceholder() {
 }
 
 function ExecutionHistory({
-  runId, execution, endOffset, deferredReveal = false, loadInPlace, onLoadingChange, onUserResize,
+  runId, execution, endOffset, onDeferredReveal, loadInPlace, onLoadingChange, onUserResize,
   onInitialOutputReady, onFinalOutputReady, onCompactingChange, inlineUserTurnTexts, inlineUserTurnRequestIds,
   onInlineUserTurnsChange, onEditUser, liveSteers, inlineSteerAttachments, cardsCollapsed = false, cardsTransition = "idle",
-}: Props & { deferredReveal?: boolean }) {
+}: Props & { onDeferredReveal?: () => void }) {
+  const deferredReveal = Boolean(onDeferredReveal);
   const inherited = useContext(ConversationBranches)?.inherited?.execution_id === execution.id;
   const fullCacheKey = `${runId}:${execution.id}${endOffset !== undefined ? `:${endOffset}` : ""}`;
   const cardsCacheKey = executionTranscriptKey(fullCacheKey, "cards");
@@ -719,7 +709,7 @@ function ExecutionHistory({
     </div> : <div key="output" className="execution-transcript-content" style={{ opacity: showOutput ? 1 : 0 }}>
       <ExecutionEnd.Provider value={inherited || endOffset !== undefined ? null : execution.completedAt}>
       <VirtualizedTranscript compact output={displayedText} startOffset={window?.start ?? 0} settled={settled} awaitingOutput={awaitingOutput}
-      suppressInitialAppear={suppressInitialAppear}
+      suppressInitialAppear={suppressInitialAppear} onDeferredReveal={onDeferredReveal}
       parseCacheKey={`${runId}:execution:${execution.id}:${endOffset ?? "full"}${activeProjection ? `:${activeProjection}` : ""}`}
       executionId={execution.id}
       showUserTurns={inherited || !!inlineUserTurnTexts?.length || !!inlineUserTurnRequestIds?.length}

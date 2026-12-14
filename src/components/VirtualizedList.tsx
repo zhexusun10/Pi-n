@@ -41,7 +41,7 @@ function rowHeightKind(id: string): string {
 /** Window document-flow rows using the *shared parent's* viewport, not a private scroll area.
  * The conversation remains responsible for following output and revealing expanded cards.
  */
-export function VirtualizedList<T extends { id: string; type?: string }>({ items, renderRow, gap = 0, overscan = 16, transitionPhase = "idle", sourceStarts = [], rowHeights, restoreAnchor, onRestoreScroll }: {
+export function VirtualizedList<T extends { id: string; type?: string }>({ items, renderRow, gap = 0, overscan = 16, transitionPhase = "idle", sourceStarts = [], rowHeights, restoreAnchor, onRestoreScroll, onDeferredReveal }: {
   items: T[]; renderRow: (item: T, index: number, allowTransition?: boolean) => React.ReactNode; gap?: number;
   overscan?: number;
   transitionPhase?: "idle" | "collapsing" | "expanding";
@@ -50,6 +50,8 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
   rowHeights?: Map<string, number>;
   restoreAnchor?: TranscriptRestoreAnchor;
   onRestoreScroll?: (scrollTop: number | null) => void;
+  /** Replace a deferred history stub before measuring the shared viewport. */
+  onDeferredReveal?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const parentRef = useRef<HTMLElement | null>(null);
@@ -402,6 +404,11 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
     mounted.current = true;
     parentRef.current = transcriptScrollParent(ref.current);
     const parent = parentRef.current;
+    if (onDeferredReveal) {
+      onDeferredReveal();
+      // Read the corrected viewport against real tail heights, not estimates.
+      if (measuredRevisionRef.current !== committedOffsetsRevisionRef.current) setHeightVersion(value => value + 1);
+    }
     updateViewport();
     const cancelRestore = () => {
       if (!restoreRef.current) return;
@@ -714,7 +721,7 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       if (deferredHeightRafRef.current !== null) cancelAnimationFrame(deferredHeightRafRef.current);
       deferredHeightRafRef.current = null;
     };
-  }, [updateViewport, measure]);
+  }, [updateViewport, measure, onDeferredReveal]);
   useEffect(() => {
     const limit = Math.max(400, ids.length * 3);
     if (heights.current.size <= limit && frozenEstimatesRef.current.size <= limit) return;
@@ -775,7 +782,10 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
     liveWithinSafeWindow
       ? viewport.top
       : (liveTop ?? viewport.top);
-  const top = restoreTop ?? anchorTop ?? externalTop ?? (pinnedToBottom ? Math.max(effectiveViewportTop, totalHeight - height) : effectiveViewportTop);
+  // Deferred history is approached from below. Mount the adjacent tail first
+  // so the loader is replaced by real rows rather than the bottom spacer.
+  const startAtTail = !parent && !!onDeferredReveal;
+  const top = restoreTop ?? anchorTop ?? externalTop ?? (pinnedToBottom || startAtTail ? Math.max(effectiveViewportTop, totalHeight - height) : effectiveViewportTop);
   const range = virtual ? visibleRows(offsets, top, height, overscan, pixelOverscan)
     : { start: 0, end: items.length, paddingTop: 0, paddingBottom: 0 };
   if (transitionPhase !== "idle" && transitionInitialIdsRef.current === null) {

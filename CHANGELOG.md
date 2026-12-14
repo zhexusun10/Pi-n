@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Click the collapsed sidebar handle to open at the maximum width for the current window, or drag it to choose a width.
 - Sidebar workspace cards use smaller text for the Git branch and path to make workspace names easier to scan.
 
+### Fixed
+
+- Fixed a flicker that could push the reply you were reading offscreen when scrolling up into an older reply that was still loading.
+
 ## [2.6.1] - 2026-12-14
 
 ### Added

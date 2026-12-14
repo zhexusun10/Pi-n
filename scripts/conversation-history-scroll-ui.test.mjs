@@ -63,6 +63,59 @@ for (const mode of ["serial", "graph", "merger", "node-merger"]) {
   });
 }
 
+test("scrolling into a deferred history loader keeps the next reply in place when older rows arrive", { timeout: 30_000 }, async () => {
+  const executions = ["older", "current"].map(id => ({ id, status: "completed",
+    // Together these exceed the eager history budget; each fits in one page.
+    output: line({ type: "opaque", pad: "x".repeat(270_000) }) +
+      Array.from({ length: 100 }, (_, i) => assistant(`${id}_ROW_${i}` + (i % 3 === 1 ? " wrapped text".repeat(60) : ""))).join("") }));
+  let releaseOlder;
+  const gate = new Promise(resolve => { releaseOlder = resolve; });
+  const { context, page, errors } = await newPage(async route => {
+    if (!route.request().url().endsWith("/get_execution_output")) return route.fulfill({ json: { result: {} } });
+    const body = route.request().postDataJSON();
+    if (body.executionId === "older") await gate;
+    return route.fulfill({ json: { result: fixtureExecutionPage(body, [{ runId: "footer-run", executions }]) } });
+  });
+  try {
+    await page.goto(`${ui.origin}/__workspace-footer?mode=serial`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => !!window.audit?.setExecutions);
+    await page.evaluate(attempts => {
+      window.audit.startExecution();
+      window.audit.setExecutions(attempts);
+      window.audit.finish();
+    }, executions.map(({ id, output, status }, i) => ({ id, status, node: "task", output: "", outputBytes: Buffer.byteLength(output),
+      revision: 1, attempt: i + 1, startedAt: i + 1, completedAt: i + 2, sessionId: "s", worktree: "/mock", before: "", after: "" })));
+    const pane = page.locator(".initial-query-scroll.conversation-ready");
+    await pane.locator('[data-execution-id="current"][aria-busy="false"]').waitFor();
+    await pane.evaluate(el => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+      const stub = el.querySelector('[data-deferred-execution-id="older"]');
+      // Move halfway into the loader while the earlier request is blocked.
+      el.scrollTop += stub.getBoundingClientRect().bottom - el.getBoundingClientRect().top - 60;
+    });
+    await pane.locator('[data-execution-id="older"] .transcript-loading').waitFor();
+    await page.getByText("current_ROW_0", { exact: true }).waitFor();
+    await pane.evaluate(el => {
+      const row = el.querySelector('[data-execution-id="current"] [data-transcript-id]');
+      window.audit.frames = [];
+      const sample = () => {
+        const older = el.querySelector('[data-execution-id="older"] .execution-transcript-content');
+        window.audit.frames.push({ top: row.isConnected ? row.getBoundingClientRect().top : null,
+          blank: !!older && !older.textContent.includes("older_ROW_99") });
+        if (!window.audit.done) requestAnimationFrame(sample);
+      };
+      sample();
+    });
+    releaseOlder();
+    await pane.locator('[data-execution-id="older"][aria-busy="false"]').waitFor();
+    const frames = await page.evaluate(() => { window.audit.done = true; return window.audit.frames; });
+    assert.ok(frames.length > 1 && frames.every(({ top, blank }) => !blank && top !== null && Math.abs(top - frames[0].top) <= 2),
+      `reply shifted or exposed a blank spacer during reveal: ${JSON.stringify(frames)}`);
+    await page.getByText("older_ROW_99", { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { releaseOlder(); await context.close(); }
+});
+
 test("Planner virtualized Markdown code blocks have no transformed row layer during scrollback", { timeout: 30_000 }, async () => {
   const content = Array.from({ length: 48 }, (_, index) => assistant(index === 30
     ? "PLANNER_CODE_ROW_" + index + "\n\n```sh\nprintf 'terminal output\\n'\n```"

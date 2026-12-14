@@ -75,6 +75,7 @@ interface VirtualizedTranscriptProps {
   rowHeights?: Map<string, number>;
   restoreAnchor?: TranscriptRestoreAnchor;
   onRestoreScroll?: (scrollTop: number | null) => void;
+  onDeferredReveal?: () => void;
   onEditUser?: EditTranscriptUser;
   /** Called when the user reaches the top of a shared history scroller. */
   onReachTop?: () => void;
@@ -205,6 +206,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   rowHeights,
   restoreAnchor,
   onRestoreScroll,
+  onDeferredReveal,
   onEditUser,
   onReachTop,
   onCompactingChange,
@@ -1321,7 +1323,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       >
         {!awaitingOutput && !output && items.length === 0 && emptyText && <div className="transcript-empty-state"><Terminal size={22} /><p>{emptyText}</p></div>}
         {sharedViewport ? <VirtualizedList items={items} renderRow={renderRow} gap={10} overscan={cardsCollapsed ? 36 : 16} transitionPhase={cardsTransition} sourceStarts={sourceStarts} rowHeights={rowHeights}
-          restoreAnchor={restoreAnchor} onRestoreScroll={onRestoreScroll} /> :
+          restoreAnchor={restoreAnchor} onRestoreScroll={onRestoreScroll} onDeferredReveal={onDeferredReveal} /> :
           <div style={{ flexShrink: 0, paddingTop: `${paddingTop}px`, paddingBottom: `${paddingBottom}px` }}>
             {visibleItems.map(item => <MeasuredRow key={item.id} id={item.id} measure={measure}>{renderRow(item)}</MeasuredRow>)}
           </div>}
