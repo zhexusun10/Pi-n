@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dragging a workspace or conversation now leaves equal room for its shadow on both sides of the sidebar.
+- Hover controls below assistant replies sit slightly farther from the text while staying clear of the session bar.
 - Markdown task lists now show checkboxes in place of bullets, keeping wrapped text aligned with regular list items.
 - Literal `<think>` and `<thought>` examples in inline code and fenced code blocks no longer split Markdown tables, create spurious thinking cards, or cut off copied and searchable replies.
 - Opening a database with an earlier conversation index now upgrades it in place. Repairing, removing or restoring a past event invalidates affected checkpoints and workspace metadata, even when the latest event number stays the same.
@@ -27,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Scrollbar thumbs now use their former hover color as soon as they appear and change color only while pressed.
+- Sidebar context menus and conversation previews now use white backgrounds. Royal Blue is no longer a pin option; existing Royal Blue pins and the remembered quick-pin color switch to Blue.
+- Text, icons and sidebar selections now use the same neutral grays across accent themes. Workspace and conversation cards use a lighter gray on hover and a darker gray when selected, without visible borders. Message bubbles, primary actions and status indicators retain their colors.
+- On macOS, the collapsed sidebar clears the native window controls and returns to its compact width in fullscreen. The workbench extends behind the drag strip, and Control–Command–S toggles the sidebar without interrupting typing.
+- Both READMEs now show the Windows desktop UI at a consistent 16:9 window size, with rounded corners, a PowerShell terminal, a copyable TypeScript test, regression and benchmark tables, and side-by-side SQL and TypeScript changes. The new Pi^n context screenshots replay the original GPT-6 Luna `Hi` session.
+- The white sidebar now meets the workspace at an inward-curving divider, with less space below Settings. Home backgrounds fill only the area to its right. The three-color grid uses thinner 0.8px lines, and the welcome text aligns with the Direct / Compile switch. The workbench and docked terminal extend to the window edges, separated by a straight horizontal line.
 - Long sessions update live token totals incrementally and skip redundant checkpoints for byte-only output. Concurrent searches can match cached messages without blocking each other.
 - During streaming, compatible clients receive just the changed execution rows. Switching between recent conversations reuses a bounded history cache.
 - The sidebar and search now use a transactional conversation index. Background workspace cleanup reuses retention information across repositories when history is unchanged.
@@ -34,8 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reopening long conversations now checks log lengths from the last block of each execution. Workspace metadata lookups join one record per conversation instead of one per event.
 - Original image caches now bound retained bytes as well as image counts. Open previews keep their image until closed or switched, even if the cache evicts it.
 - Direct starts preparing earlier. Large Git workspaces sample file contents concurrently within the existing limits, and resuming long sessions avoids an unnecessary full-history hash on prewarm misses.
-- Markdown replies display common status emoji as theme-colored outline icons. Code and copied text keep the original characters.
-- Markdown tables, blockquotes, and stacked image cards now use the same 11px rounded corners as code blocks.
+- Markdown replies display common status emoji, including pause, resume, stop, retry, waiting and colored circles, as outline icons. Code and copied text keep the original characters.
+- Markdown blockquotes now use a subtle straight rule, tighter spacing, and darker text for readability.
+- Markdown tables and stacked image cards now use the same 11px rounded corners as code blocks.
 
 ## [2.5.0] - 2026-12-14
 

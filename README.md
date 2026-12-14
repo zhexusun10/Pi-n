@@ -84,13 +84,13 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 ### Inspect Every Step—or Read Just the Signal
 
 <p align="center">
-  <img src="assets/readme-direct.png" width="100%" alt="Direct view of an OAuth refresh fix. The collapsed Bash card shows the Vitest command, and the reply confirms all 18 tests passed.">
-  <br><sub><strong>Detailed view:</strong> Inspect reasoning and tool calls in the transcript. Expand a Bash card to see its exit code when available.</sub>
+  <img src="assets/readme-direct.png" width="100%" alt="Direct on Windows shows tool calls, a copyable TypeScript test and a table of three regression cases. Ten requests in one session trigger a single token refresh.">
+  <br><sub><strong>Detailed view:</strong> Expand a tool call, copy the TypeScript test from the reply, or compare refresh counts across sessions in the table.</sub>
 </p>
 
 <p align="center">
-  <img src="assets/readme-minimal.png" width="100%" alt="Direct conversation alternating progress updates with two collapsed activity summaries, followed by the query fix and test results, alongside the SQL migration diff">
-  <br><sub><strong>Collapsed cards:</strong> Follow the investigation, finding, and final result. Open either activity summary for the steps, or inspect the SQL migration alongside the reply in <strong>File changes</strong>.</sub>
+  <img src="assets/readme-minimal.png" width="100%" alt="Collapsed activity summaries and an example table comparing latency, throughput and database CPU before and after the fix, alongside SQL and TypeScript diffs.">
+  <br><sub><strong>Collapsed cards:</strong> Read the benchmark results and warm-cache caveat alongside the index and cache edits in <strong>File changes</strong>.</sub>
 </p>
 
 - **Structured Transcripts & Inline Diffs** — Inspect collapsible Chain of Thought, tool cards with status badges and exit codes, **Compacted** context cards (token savings, billing, and retained files), and non-error cache/reasoning notices. Open **File changes** in Direct or Compile mode for per-file `+/-` stats, inline syntax-highlighted diffs, and one-click external-editor launch.
@@ -101,13 +101,13 @@ Designed for all-day engineering, Pi<sup>n</sup> lets **deep execution inspectio
 ### Docked Native Terminal & Instant Slash Commands (`/`)
 
 <p align="center">
-  <img src="assets/readme-terminal.png" width="100%" alt="Pi^n Direct workbench with the /c slash command palette showing /copy, /compact, /mcp, and /scoped-models, and the docked xterm.js workspace terminal running git status and vitest">
+  <img src="assets/readme-terminal.png" width="100%" alt="Pi^n Direct workbench with the /c slash command palette showing /copy, /compact, /mcp, and /scoped-models, and the docked PowerShell terminal running git status and Vitest">
   <br><sub>Docked native PTY terminal (<code>xterm.js</code>) paired with the interactive <code>/</code> command palette (filtered to <code>/c</code>).</sub>
 </p>
 
 - **Real Shell, Right Where You Code** — Pop open an `xterm.js` PTY terminal in your project directory (or home directory before binding a workspace) straight from the composer. Resize, maximize, or minimize while keeping dev servers and test watchers running.
 - **Inline Model Picker & `/` Command Palette** — Switch models and thinking levels directly from the composer (or via `/model` and `/thinking`), curate global model pickers via `/scoped-models`, run `/compact`, `/session`, `/copy`, or `/name`, adjust shell timeouts via `/timeout`, inspect `/pi-trim`, manage `/mcp` servers, and trigger `/skill:...` inline.
-- **Thoughtful Desktop Craft** — Pick from **Tri-color grid**, **Animated paths**, or a **custom background** (images, static HTML, CSS, SVG, or GLSL shaders) and **Blue** (default), **Black**, or **Custom Hex** accent themes (primary and card-tint colors), switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
+- **Thoughtful Desktop Craft** — Pick from **Tri-color grid**, **Animated paths**, or a **custom background** (images, static HTML, CSS, SVG, or GLSL shaders) and **Blue** (default), **Black**, or **Custom Hex** accent themes (primary and message bubble colors), switch between **English** and **简体中文**, get background completion alerts (with optional sound), enable **Launch at login**, and stay up to date with signed in-app updates.
 
 <details>
 <summary><strong>Customize the composer</strong></summary>
@@ -122,10 +122,10 @@ In **Settings → UI**, turn on **Hide Compile mode** to start new conversations
 <details>
 <summary><strong>Customize accent color &amp; home background</strong></summary>
 
-In **Settings → UI**, switch between **Blue**, **Black**, or **Custom** Hex accent colors (with primary and auto-derived or custom card-tint colors), and pick **Tri-color grid**, **Animated paths**, or **Custom** (uploaded images, static HTML, CSS, SVG, or GLSL shaders). The browser version also supports JavaScript Canvas backgrounds.
+In **Settings → UI**, switch between **Blue**, **Black**, or **Custom** Hex accent colors (with a primary color and an automatic or custom message bubble tint), and pick **Tri-color grid**, **Animated paths**, or **Custom** (uploaded images, static HTML, CSS, SVG, or GLSL shaders). The browser version also supports JavaScript Canvas backgrounds.
 
 <p align="center">
-  <img src="assets/readme-appearance.png" width="650" alt="Appearance settings showing Blue, Black, and Custom Hex accent color options (Main and Card hex pickers) above Tri-color grid, Animated paths, and Custom image or code home background options.">
+  <img src="assets/readme-appearance.png" width="650" alt="Appearance settings showing Blue, Black, and Custom Hex accent color options (Main and Tint hex pickers) above Tri-color grid, Animated paths, and Custom image or code home background options.">
 </p>
 </details>
 

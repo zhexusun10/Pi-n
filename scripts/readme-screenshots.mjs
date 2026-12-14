@@ -1,14 +1,15 @@
-// Capture the real Pi^n frontend with synthetic API data; no backend or credentials required.
-// Run from the repository root with Playwright Chromium (Edge on Windows),
-// or select an installed browser with PI_N_BROWSER_CHANNEL.
+// Run `node scripts/readme-screenshots.mjs` from the repo root. Capture the real
+// Windows frontend in both languages with synthetic Tauri, PTY and API data.
 import assert from 'node:assert/strict';
-import { chromium } from '@playwright/test';
+import { writeFile } from 'node:fs/promises';
 import { createServer } from 'vite';
+import { connectOrLaunchBrowser } from './fixtures/ui-browser.mjs';
+import { createWindowsContext, windowsFrameOptions } from './fixtures/readme-windows.mjs';
 
-const repository = '/Users/alex/pulse-cloud';
-const secondaryRepository = '/Users/alex/pulse-docs';
-const dataPath = '/demo/.pi-n';
-const scopedKey = (key) => `pi-n-format-1:${dataPath}:${key}`;
+const home = String.raw`C:\Users\Alex`;
+const repository = `${home}\\Projects\\pulse-cloud`;
+const secondaryRepository = `${home}\\Projects\\pulse-docs`;
+const dataPath = `${home}\\.pi-n`;
 
 const demoModel = { id: 'gpt-6.3-astra', provider: 'openai-codex', name: 'GPT-6.3 Astra' };
 const model = `${demoModel.provider}/${demoModel.id}`;
@@ -42,14 +43,14 @@ const empty = {
   base: '',
   feedbackCounts: {},
 };
-// Spread demo conversations across sidebar date groups (Pinned / Today / Yesterday).
-const startOfToday = new Date();
-startOfToday.setHours(0, 0, 0, 0);
+// Anchor both languages at local noon so a midnight capture cannot move a
+// conversation between Today and Yesterday or change the running graph timers.
+const captureTime = new Date().setHours(12, 0, 0, 0);
 const updatedAtByRun = {
-  'demo-graph': Date.now() - 60_000,
-  'demo-minimal': Date.now() - 3_600_000,
-  'demo-direct': Date.now() - 120_000,
-  'demo-terminal': startOfToday.getTime() - 12 * 3_600_000,
+  'demo-graph': captureTime,
+  'demo-minimal': captureTime - 3_600_000,
+  'demo-direct': captureTime - 120_000,
+  'demo-terminal': captureTime - 24 * 3_600_000,
 };
 const repoInfo = { path: repository, name: 'pulse-cloud', branch: 'main', head: '', clean: true };
 
@@ -62,9 +63,7 @@ async function renderChartPngs(browser, zh) {
   });
   const page = await ctx.newPage();
 
-  const fontStack = zh
-    ? "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif"
-    : "-apple-system, BlinkMacSystemFont, 'Inter', 'SF Pro Display', system-ui, sans-serif";
+  const fontStack = "'Segoe UI', 'Microsoft YaHei', sans-serif";
 
   const makeDoc = (svg) => `<!doctype html><html><body style="margin:0;background:#ffffff;font-family:${fontStack};">${svg}</body></html>`;
 
@@ -201,18 +200,45 @@ async function renderChartPngs(browser, zh) {
   return charts;
 }
 
+// A screenshot should show the actual Markdown renderer, not unparsed fences,
+// a horizontally clipped code sample, or a table hidden behind the composer.
+async function checkReply(page, { rowCount, example }) {
+  const transcript = page.locator('.initial-query-scroll');
+  await transcript.locator('.chat-bubble-user').first().waitFor();
+  await transcript.getByTestId('collapse-cards-trigger').waitFor();
+  const table = transcript.locator('.markdown-table-scroll');
+  await table.waitFor();
+  assert.equal(await table.locator('tbody tr').count(), rowCount);
+  if (example) {
+    const block = transcript.locator('.code-block-wrapper');
+    assert.equal((await block.locator('pre code').textContent()).trim(), example);
+    assert.ok(await block.locator('.code-copy-btn').isVisible());
+  }
+  const bounds = await transcript.evaluate(scroll => {
+    const top = scroll.getBoundingClientRect().top;
+    const bottom = document.querySelector('.pane-bottom-chat .prompt-box-container').getBoundingClientRect().top;
+    return [...scroll.querySelectorAll('.chat-bubble-user, .markdown-table-scroll, .code-block-wrapper pre, blockquote, [data-testid="collapse-cards-trigger"]')]
+      .map(el => {
+        const rect = el.getBoundingClientRect();
+        return { element: el.className || el.tagName, top: rect.top - top, clearance: bottom - rect.bottom,
+          overflow: el.scrollWidth - el.clientWidth };
+      });
+  });
+  assert.ok(bounds.every(b => b.top >= 0 && b.clearance >= 0 && b.overflow <= 1),
+    `Keep the entire example visible above the composer: ${JSON.stringify(bounds)}`);
+}
+
 const server = await createServer({
   cacheDir: 'node_modules/.vite-readme-capture',
-  server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, open: false },
+  server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, open: false, watch: null },
 });
 
+// Don't replace any README assets until every scene in both languages passes.
+const screenshots = new Map();
 let browser;
 try {
   await server.listen();
-  browser = await chromium.launch({
-    channel: process.env.PI_N_BROWSER_CHANNEL || (process.platform === 'win32' ? 'msedge' : 'chromium'),
-    headless: true,
-  });
+  browser = await connectOrLaunchBrowser({ shared: false });
 
   for (const lang of ['en', 'zh-CN']) {
     const zh = lang === 'zh-CN';
@@ -228,8 +254,8 @@ try {
       : 'Fix the OAuth token refresh race in src/auth/session.ts, check RFC 9700 rotation guidance, add single-flight locking, and verify with vitest.';
 
     const minimalGoal = zh
-      ? '排查 /v1/events 查询慢的原因，修复后运行回归测试。'
-      : 'Find out why /v1/events is slow, fix the query, and run the regression tests.';
+      ? '优化 /v1/events 的慢查询。对比 200 并发下的性能，再跑一遍回归测试。'
+      : 'Speed up /v1/events. Compare performance at 200 concurrent users and run the regression tests.';
 
     const terminalGoal = zh
       ? '为 Webhook 派发增加幂等键去重与指数退避重试，并确认测试套件全部通过。'
@@ -240,7 +266,7 @@ try {
       : 'Ship a full-stack billing & usage system in pulse-cloud. Migrate the schema and build the Stripe client in parallel, fan out the billing API, usage metering worker, and React dashboard concurrently, gate with E2E + security tests (with bounded feedback to usage metering), then generate docs and release notes.';
 
     // -------------------------------------------------------------------------
-    // 1) Text-only transcript: progress, investigation, finding, changes, final reply.
+    // 1) Collapsed activities, a Markdown benchmark report and two file diffs.
     // -------------------------------------------------------------------------
     const minimalIntro = zh
       ? '我先看事件列表的查询和表上的索引，确认慢在哪里。'
@@ -248,9 +274,24 @@ try {
     const minimalFinding = zh
       ? '查到了：接口按组织筛选，再按时间倒序取最近 50 条，但没有索引能同时满足这两个条件。我会补上联合索引，再跑回归测试。'
       : 'The endpoint filters by organization and sorts by date to get the latest 50 events. No index covers both. A composite index should remove the extra sort.';
-    const minimalSummary = zh
-      ? '已添加 `(org_id, created_at DESC)` 索引，查询不再需要单独排序。重复请求会复用缓存。\n\n24 项回归测试全部通过。'
-      : 'Added the `(org_id, created_at DESC)` index so the query no longer needs a separate sort. Repeat requests now use the cache.\n\nAll 24 regression tests passed.';
+    const minimalSummary = [
+      zh ? '### 200 并发下，p99 延迟降低了 91%' : '### 91% lower p99 latency at 200 concurrent users',
+      zh
+        ? 'Postgres 现在可以沿联合索引直接读取最近 **50 条**事件。`EXPLAIN ANALYZE` 中的 `Sort` 节点已消失。'
+        : 'Postgres now reads the latest **50 events** directly from the index. The `Sort` step is gone from `EXPLAIN ANALYZE`.',
+      [
+        zh ? '| 指标 | 优化前 | 优化后 | 变化 |' : '| Metric | Before | After | Change |',
+        '| :--- | ---: | ---: | ---: |',
+        zh ? '| p95 延迟 | 186 ms | 24 ms | −87% |' : '| p95 latency | 186 ms | 24 ms | −87% |',
+        zh ? '| **p99 延迟** | 412 ms | **38 ms** | **−91%** |' : '| **p99 latency** | 412 ms | **38 ms** | **−91%** |',
+        zh ? '| 吞吐量 | 1,180 req/s | 4,260 req/s | 3.6× |' : '| Throughput | 1,180 req/s | 4,260 req/s | 3.6× |',
+        zh ? '| 数据库 CPU 占用 | 78% | 19% | 降低 59 个百分点 |' : '| Postgres CPU | 78% | 19% | −59 pp |',
+      ].join('\n'),
+      zh
+        ? '> 这组数据来自热缓存。首次查询仍会访问数据库，但也能用上新索引。'
+        : '> These are warm-cache results. The first request still hits Postgres, but it also benefits from the new index.',
+      zh ? '24 项回归测试全部通过。' : 'All 24 regression tests passed.',
+    ].join('\n\n');
     const assistantText = text => ({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } });
 
     const minimalEvents = [
@@ -362,18 +403,42 @@ try {
         { kind: 'added', text: '    ON events (org_id, created_at DESC);' },
       ],
     };
+    const routePath = 'src/routes/events.ts';
+    const routeDiff = {
+      runId: 'demo-minimal', path: routePath, oldPath: null, binary: false, truncated: false, hiddenLines: 0,
+      lines: [
+        { kind: 'hunk', text: '@@ -1,11 +1,16 @@' },
+        { kind: 'context', text: 'import { db } from "../db";' },
+        { kind: 'added', text: 'import { eventsCache } from "../cache";' },
+        { kind: 'context', text: '' },
+        { kind: 'context', text: 'export async function listEvents(orgId: string, limit = 50) {' },
+        { kind: 'context', text: '  const sql = `' },
+        { kind: 'context', text: '    SELECT id, created_at FROM events' },
+        { kind: 'context', text: '    WHERE org_id = $1' },
+        { kind: 'context', text: '    ORDER BY created_at DESC' },
+        { kind: 'context', text: '    LIMIT $2' },
+        { kind: 'context', text: '  `;' },
+        { kind: 'removed', text: '  return db.query(sql, [orgId, limit]);' },
+        { kind: 'added', text: '' },
+        { kind: 'added', text: '  const key = `events:${orgId}:${limit}`;' },
+        { kind: 'added', text: '  return eventsCache.getOrLoad(key, () =>' },
+        { kind: 'added', text: '    db.query(sql, [orgId, limit])' },
+        { kind: 'added', text: '  );' },
+        { kind: 'context', text: '}' },
+      ],
+    };
     const minimalFileChanges = {
       files: [
         { path: migrationPath, status: 'added', additions: 3, deletions: 0, nodes: ['task'], executionIds: ['exec-min-1'], source: 'write' },
-        { path: 'src/routes/events.ts', status: 'modified', additions: 28, deletions: 6, nodes: ['task'], executionIds: ['exec-min-1'], source: 'edit' },
+        { path: routePath, status: 'modified', additions: 6, deletions: 1, nodes: ['task'], executionIds: ['exec-min-1'], source: 'edit' },
       ],
       totalFiles: 2,
       addedCount: 1,
       modifiedCount: 1,
       deletedCount: 0,
       renamedCount: 0,
-      totalAdditions: 31,
-      totalDeletions: 6,
+      totalAdditions: 9,
+      totalDeletions: 1,
     };
 
     const minimalSnapshot = {
@@ -428,9 +493,7 @@ try {
     };
 
     // -------------------------------------------------------------------------
-    // 2) Direct (detailed card mode + inline diff inspector) fixture:
-    //    natural read -> web_search -> edit -> bash trajectory paired with a
-    //    readable TypeScript single-flight OAuth refresh diff.
+    // 2) Detailed tool cards followed by a copyable TypeScript test and case matrix.
     // -------------------------------------------------------------------------
     const directThinking = zh
       ? '先读取 `src/auth/session.ts` 定位并发刷新竞态，查阅 RFC 9700 关于 Refresh Token 轮换的安全建议，随后在 `src/auth/singleFlight.ts` 实现按 `sessionId` 合并的单飞锁并更新 `src/auth/session.ts` 原子写入轮换后的令牌，最后运行 `vitest` 验证并发场景。'
@@ -447,9 +510,28 @@ try {
       ],
     }, null, 2);
 
-    const directSummary = zh
-      ? '已修复 `src/auth/session.ts` 中的刷新竞态。同一会话的 10 个并发请求只触发一次令牌刷新。**18 项测试全部通过。**'
-      : 'Fixed the OAuth race: ten concurrent requests now share one token refresh. **All 18 tests passed.**';
+    const refreshTest = [
+      'it("coalesces concurrent refreshes for the same session", async () => {',
+      '  const requests = Array.from({ length: 10 }, () => getValidTokens("sess_42"));',
+      '  const tokens = await Promise.all(requests);',
+      '  expect(rotationMock).toHaveBeenCalledTimes(1);',
+      '  expect(new Set(tokens.map(t => t.accessToken)).size).toBe(1);',
+      '});',
+    ];
+    const directSummary = [
+      zh
+        ? '已修复 `src/auth/session.ts` 中的竞态。现在，同一会话的 **10 个并发请求只刷新一次令牌**。'
+        : 'Fixed the race in `src/auth/session.ts`. **Ten concurrent requests** in one session now share **one refresh**.',
+      ['```typescript', ...refreshTest, '```'].join('\n'),
+      [
+        zh ? '| 回归场景 | 并发请求 | 刷新次数 | 验证结果 |' : '| Regression case | Requests | Refreshes | Result |',
+        '| :--- | ---: | ---: | :--- |',
+        zh ? '| 同一会话，令牌过期 | 10 | 1 | ✅ 共用新令牌 |' : '| One expired session | 10 | 1 | ✅ Same token for all callers |',
+        zh ? '| 两个会话，各自过期 | 5 + 5 | 2 | ✅ 会话相互隔离 |' : '| Two expired sessions | 5 + 5 | 2 | ✅ Sessions stay isolated |',
+        zh ? '| 令牌仍在有效期内 | 10 | 0 | ✅ 复用现有令牌 |' : '| Valid token | 10 | 0 | ✅ Existing token reused |',
+      ].join('\n'),
+      zh ? '**18 项测试全部通过**，用时 312 ms。' : '**All 18 tests passed** in 312 ms.',
+    ].join('\n\n');
 
     const directEvents = [
       {
@@ -639,14 +721,8 @@ try {
         truncated: false,
         hiddenLines: 0,
         lines: [
-          { kind: 'hunk', text: '@@ -40,6 +40,18 @@ describe("getValidTokens", () => {' },
-          { kind: 'added', text: '  it("coalesces 10 parallel refreshes into one IdP rotation", async () => {' },
-          { kind: 'added', text: '    const results = await Promise.all(' },
-          { kind: 'added', text: '      Array.from({ length: 10 }, () => getValidTokens("sess_42")),' },
-          { kind: 'added', text: '    );' },
-          { kind: 'added', text: '    expect(rotationMock).toHaveBeenCalledTimes(1);' },
-          { kind: 'added', text: '    expect(new Set(results.map(r => r.accessToken)).size).toBe(1);' },
-          { kind: 'added', text: '  });' },
+          { kind: 'hunk', text: `@@ -40,0 +41,${refreshTest.length} @@ describe("getValidTokens", () => {` },
+          ...refreshTest.map(text => ({ kind: 'added', text: `  ${text}` })),
         ],
       },
     };
@@ -831,8 +907,7 @@ try {
     //    7-node, 4-batch Full-Stack Billing & Usage execution graph with
     //    Completed + Running + Waiting lanes and a bounded Feedback loop.
     // -------------------------------------------------------------------------
-    const graphCaptureTime = updatedAtByRun['demo-graph'];
-    const graphStart = graphCaptureTime - 160_000;
+    const graphStart = captureTime - 160_000;
     // Start and finish offsets (seconds from graphStart) follow the batch dependencies.
     const nodeSpecs = [
       [
@@ -1070,7 +1145,7 @@ try {
     // 5) Bundled Pi extensions, providers & slash commands fixture
     // -------------------------------------------------------------------------
     const extensionCatalog = {
-      globalDirectory: '~/.pi/agent',
+      globalDirectory: `${home}\\.pi\\agent`,
       searchSettings: { providers: [], locked: null, publicAllowed: true, search: null, fetch: null },
       extensions: [
         {
@@ -1176,26 +1251,19 @@ try {
       { name: 'mcp', description: zh ? '查看、登录或重连 MCP 服务器' : 'Inspect, log in, or reconnect MCP servers', source: 'builtin:mcp' },
     ];
 
+    const prompt = `PS ${repository}> `;
     const terminalOutputSample = [
-      '\x1b[32m➜\x1b[0m \x1b[36mpulse-cloud\x1b[0m \x1b[90mgit:(\x1b[31mmain\x1b[90m)\x1b[0m git status -s\r\n',
+      `${prompt}\x1b[33mgit\x1b[0m status --short\r\n`,
       ' \x1b[33mM\x1b[0m src/webhooks/queue.ts\r\n',
       ' \x1b[33mM\x1b[0m tests/webhooks/queue.test.ts\r\n',
-      '\x1b[32m➜\x1b[0m \x1b[36mpulse-cloud\x1b[0m \x1b[90mgit:(\x1b[31mmain\x1b[90m)\x1b[0m vitest run tests/webhooks/queue.test.ts\r\n',
+      `${prompt}\x1b[33mnpx\x1b[0m vitest run tests/webhooks/queue.test.ts\r\n`,
       ' \x1b[32m✓\x1b[0m tests/webhooks/queue.test.ts \x1b[90m(12 tests)\x1b[0m \x1b[33m248ms\x1b[0m\r\n',
       ' \x1b[1;32mTest Files\x1b[0m  \x1b[1;32m1 passed\x1b[0m \x1b[90m(1)\x1b[0m   \x1b[1;32mTests\x1b[0m  \x1b[1;32m12 passed\x1b[0m \x1b[90m(12)\x1b[0m\r\n',
-      '\x1b[32m➜\x1b[0m \x1b[36mpulse-cloud\x1b[0m \x1b[90mgit:(\x1b[31mmain\x1b[90m)\x1b[0m ',
+      prompt,
     ].join('');
 
-    const context = await browser.newContext({
-      viewport: { width: 1600, height: 900 },
-      deviceScaleFactor: 1.5,
-      locale: zh ? 'zh-CN' : 'en-US',
-      reducedMotion: 'reduce',
-      colorScheme: 'light',
-    });
-
+    const context = await createWindowsContext(browser, lang, terminalOutputSample);
     await context.addInitScript(({
-      lang,
       repository,
       secondaryRepository,
       dataPath,
@@ -1204,84 +1272,7 @@ try {
       minimalTitle,
       directTitle,
       terminalTitle,
-      terminalOutputSample,
     }) => {
-      try {
-        Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
-        Object.defineProperty(navigator, 'userAgentData', { value: { platform: 'macOS' }, configurable: true });
-      } catch {
-        // Ignore if non-configurable.
-      }
-      const callbacks = new Map();
-      const eventListeners = new Map();
-      let nextCb = 1;
-      let nextEventId = 1;
-
-      const emitEvent = (eventName, payload) => {
-        const list = eventListeners.get(eventName) || [];
-        for (const item of list) {
-          const cb = callbacks.get(item.handler);
-          if (cb) cb({ event: eventName, id: item.id, payload });
-        }
-      };
-
-      const toBase64 = (text) => {
-        const bytes = new TextEncoder().encode(text);
-        let binary = '';
-        for (const byte of bytes) binary += String.fromCharCode(byte);
-        return btoa(binary);
-      };
-
-      window.isTauri = true;
-      window.__TAURI_INTERNALS__ = {
-        metadata: {
-          currentWindow: { label: 'main' },
-          currentWebview: { label: 'main', windowLabel: 'main' },
-        },
-        transformCallback(callback) {
-          const id = nextCb++;
-          callbacks.set(id, callback);
-          return id;
-        },
-        invoke(cmd, args = {}) {
-          if (cmd === 'backend_url') return Promise.resolve(window.location.origin);
-          if (cmd === 'plugin:window|is_fullscreen') return Promise.resolve(false);
-          if (cmd === 'plugin:window|is_maximized') return Promise.resolve(false);
-          if (cmd === 'plugin:event|listen') {
-            const id = nextEventId++;
-            const list = eventListeners.get(args.event) || [];
-            list.push({ id, handler: args.handler });
-            eventListeners.set(args.event, list);
-            return Promise.resolve(id);
-          }
-          if (cmd === 'plugin:event|unlisten') {
-            const list = eventListeners.get(args.event) || [];
-            eventListeners.set(args.event, list.filter(item => item.id !== args.eventId));
-            return Promise.resolve(null);
-          }
-          if (cmd === 'plugin:autostart|is_enabled') return Promise.resolve(false);
-          if (cmd === 'terminal_create') {
-            const sessionId = 'demo-pty-1';
-            setTimeout(() => {
-              emitEvent('pi-n://terminal-output', {
-                sessionId,
-                data: toBase64(terminalOutputSample),
-              });
-            }, 120);
-            return Promise.resolve({
-              sessionId,
-              shell: '/bin/zsh',
-              cwd: args.workspacePath || repository,
-              ptyBackend: 'unix',
-            });
-          }
-          if (cmd === 'terminal_write' || cmd === 'terminal_resize' || cmd === 'terminal_kill') {
-            return Promise.resolve(null);
-          }
-          return Promise.resolve(null);
-        },
-      };
-
       const setScoped = (key, val) => {
         const json = JSON.stringify(val);
         localStorage.setItem(`pi-n-format-1:${dataPath}:${key}`, json);
@@ -1290,7 +1281,6 @@ try {
       };
 
       localStorage.setItem('pi_n_data_path', dataPath);
-      localStorage.setItem('pi_n_language_v1', lang);
       localStorage.setItem('pi_n_plan_mode', 'serial');
       localStorage.setItem('pi_n_accent_color_v1', 'blue');
       localStorage.setItem('pi_n_landing_background_v1', 'grid');
@@ -1330,7 +1320,6 @@ try {
       localStorage.setItem('pi_n_workbench_split_ratio', '0.52');
       localStorage.setItem('pi_n_changes_split_ratio', '0.52');
     }, {
-      lang,
       repository,
       secondaryRepository,
       dataPath,
@@ -1339,7 +1328,6 @@ try {
       minimalTitle,
       directTitle,
       terminalTitle,
-      terminalOutputSample,
     });
 
     const errors = [];
@@ -1496,8 +1484,9 @@ try {
                     },
           };
           break;
-        case 'get_file_diff':
-          result = (body.runId === 'demo-minimal' && body.path === migrationPath ? migrationDiff : directDiffs[body.path]) || {
+        case 'get_file_diff': {
+          const diffs = body.runId === 'demo-minimal' ? { [migrationPath]: migrationDiff, [routePath]: routeDiff } : directDiffs;
+          result = diffs[body.path] || {
             runId: body.runId || 'demo-direct',
             path: body.path || '',
             oldPath: null,
@@ -1507,6 +1496,7 @@ try {
             lines: [],
           };
           break;
+        }
         case 'repository_status':
           result = {
             repository, valid: true, error: null,
@@ -1541,7 +1531,7 @@ try {
           result = { instance: 'demo-cmd', commands: slashCommands };
           break;
         case 'environment_capabilities':
-          result = { platform: 'macos', arch: 'arm64', nativeWorkspace: true };
+          result = { platform: 'windows', arch: 'x86_64', nativeWorkspace: true };
           break;
         default:
           errors.push(`Unexpected API: ${command}`);
@@ -1555,52 +1545,26 @@ try {
     });
 
     const page = await context.newPage();
-    const captureComposer = async name => {
-      await page.locator('[data-testid="composer-fast-toggle"][aria-pressed="true"] svg').waitFor({ timeout: 5000 });
-      await page.screenshot({ path: `assets/readme-${name}${zh ? '-zh' : ''}.png`, animations: 'disabled' });
-    };
-    page.setDefaultTimeout(90_000);
+    await page.clock.setFixedTime(new Date(captureTime));
+    page.setDefaultTimeout(15_000);
     page.setDefaultNavigationTimeout(90_000);
     page.on('pageerror', error => errors.push(String(error)));
 
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`, { waitUntil: 'domcontentloaded' });
-    await page.locator('.app-shell.is-tauri-macos').waitFor();
-    await page.locator('.desktop-titlebar.is-macos').waitFor();
-    await page.evaluate(() => {
-      const titlebar = document.querySelector('.desktop-titlebar.is-macos');
-      if (!titlebar || titlebar.querySelector('.macos-traffic-lights-capture')) return;
-      const group = document.createElement('div');
-      group.className = 'macos-traffic-lights-capture';
-      group.setAttribute('aria-hidden', 'true');
-      Object.assign(group.style, {
-        position: 'absolute',
-        left: '12px',
-        top: '50%',
-        transform: 'translateY(-50%)',
-        display: 'flex',
-        alignItems: 'center',
-        gap: '8px',
-        pointerEvents: 'none',
-        zIndex: '20',
-      });
-      for (const [bg, border] of [
-        ['#FF5F56', 'rgba(224, 68, 62, 0.85)'],
-        ['#FFBD2E', 'rgba(222, 161, 35, 0.85)'],
-        ['#27C93F', 'rgba(26, 171, 41, 0.85)'],
-      ]) {
-        const dot = document.createElement('span');
-        Object.assign(dot.style, {
-          width: '14px',
-          height: '14px',
-          borderRadius: '50%',
-          background: bg,
-          boxShadow: `inset 0 0 0 0.5px ${border}`,
-          display: 'block',
-        });
-        group.appendChild(dot);
-      }
-      titlebar.appendChild(group);
-    });
+    const windowFrame = await windowsFrameOptions(page);
+    const capture = async (name, { target = page, clip } = {}) => {
+      await page.mouse.move(10, 10);
+      await page.evaluate(() => document.fonts.ready);
+      const path = `assets/readme-${name}${zh ? '-zh' : ''}.png`;
+      const options = target === page && !clip ? windowFrame : { clip };
+      const png = await target.screenshot({ animations: 'disabled', ...options });
+      screenshots.set(path, png);
+      console.log(`Captured ${path}`);
+    };
+    const captureComposer = async name => {
+      await page.locator('[data-testid="composer-fast-toggle"][aria-pressed="true"] svg').waitFor({ timeout: 5000 });
+      await capture(name);
+    };
 
     // -------------------------------------------------------------------------
     // Shot 1: Home / Landing screen (Tri-color notebook grid, Direct & Compile)
@@ -1613,8 +1577,7 @@ try {
     await page.locator('.landing-screen [data-testid="composer-model-selector"]').filter({ hasText: demoModel.name }).waitFor();
     await page.locator('.landing-screen textarea').fill(landingGoal);
     await page.locator('.landing-screen textarea').blur();
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(450);
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.landing-background')).opacity === '1');
     assert.deepEqual(await page.locator('.landing-screen .prompt-box-mode-btn').allTextContents(), ['Direct', 'Compile']);
     await captureComposer('home');
 
@@ -1631,9 +1594,19 @@ try {
     const changes = page.getByTestId('workspace-changes-trigger');
     await changes.click();
     const pane = page.getByTestId('workspace-changes-pane');
-    await pane.locator(`[data-file-path="${migrationPath}"] .changed-file-row`).click();
-    await pane.getByText('CREATE INDEX CONCURRENTLY idx_events_org_created', { exact: false }).first().waitFor();
+    for (const path of [migrationPath, routePath]) {
+      const file = pane.locator(`[data-file-path="${path}"]`);
+      await file.locator('.changed-file-row').click();
+      await file.getByTestId('changed-file-diff').waitFor();
+    }
     await page.waitForTimeout(450);
+    const diffs = pane.getByTestId('changed-file-diff');
+    assert.equal(await diffs.count(), 2);
+    assert.ok(await diffs.evaluateAll(elements => elements.every(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.height > 0 && rect.bottom <= innerHeight && el.scrollWidth <= el.clientWidth + 1;
+    })), 'both file diffs must fit without clipping');
+    await checkReply(page, { rowCount: 4 });
     const viewport = await page.locator('.initial-query-scroll').boundingBox();
     let bottom = viewport.y;
     for (const part of [page.getByText(minimalIntro, { exact: true }), rows.first(), page.getByText(minimalFinding, { exact: true }), rows.last(), finalLine]) {
@@ -1643,7 +1616,6 @@ try {
     }
     assert.equal(await collapseCards.getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('.initial-query-scroll img').count(), 0);
-    await page.mouse.move(10, 10);
     await captureComposer('minimal');
     await changes.click();
     await pane.waitFor({ state: 'hidden' });
@@ -1652,9 +1624,6 @@ try {
     // -------------------------------------------------------------------------
     // Shot 2: Settings -> Enabled and optional extensions
     // -------------------------------------------------------------------------
-    const workbenchSize = page.viewportSize();
-    // The shorter Chinese descriptions need less height to frame just the extension lists.
-    await page.setViewportSize({ width: 1440, height: zh ? 800 : 900 });
     await page.locator('[data-run-id="demo-terminal"]').click();
     await page.locator('.tool-call-card').first().waitFor();
     await page.waitForTimeout(250);
@@ -1686,7 +1655,7 @@ try {
       return card.querySelector('.settings-card-title').getBoundingClientRect().top >= scroller.top &&
         card.lastElementChild.getBoundingClientRect().bottom <= scroller.bottom;
     }), 'the extension heading and both lists must fit above the Settings footer');
-    await page.screenshot({ path: `assets/readme-plugins${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    await capture('plugins');
     // Stage a Direct-only layout without changing any of the workbench shots.
     await page.getByRole('button', { name: 'UI', exact: true }).click();
     const controls = page.locator('[aria-labelledby="ui-settings-title"] .settings-group-surface');
@@ -1694,7 +1663,7 @@ try {
     assert.equal(await controls.getByRole('button', { name: 'Ambient Hook' }).getAttribute('aria-pressed'), 'true');
     await page.mouse.move(10, 10);
     assert.ok(await controls.getByRole('checkbox', { name: zh ? '显示执行拓扑概览' : 'Show execution graph overview' }).isDisabled());
-    await controls.screenshot({ path: `assets/readme-composer${zh ? '-zh' : ''}.png`, animations: 'disabled' });
+    await capture('composer', { target: controls });
     await page.locator('.settings-modal-content .settings-sections').evaluate(el => {
       const accentTitle = el.querySelector('.settings-ui-group-title');
       if (!accentTitle) return;
@@ -1721,21 +1690,19 @@ try {
       };
     });
     assert.ok(appearanceClip && appearanceClip.fits, 'Accent color and Home background options must fit above the Settings footer');
-    await page.screenshot({ path: `assets/readme-appearance${zh ? '-zh' : ''}.png`, animations: 'disabled', clip: appearanceClip.clip });
+    await capture('appearance', { clip: appearanceClip.clip });
     await page.locator('.settings-modal-header .icon-button').click();
     await page.locator('.settings-modal').waitFor({ state: 'hidden' });
-    await page.setViewportSize(workbenchSize);
 
     // -------------------------------------------------------------------------
     // Shot 3: Docked Workspace Terminal + Pi Slash Commands (clean spacious view)
     // -------------------------------------------------------------------------
     await collapseCards.click();
     await page.getByTestId('activity-summary-row').waitFor();
-    const terminalBtn = page.locator('.pane-bottom-chat button[aria-label*="终端"], .pane-bottom-chat button[aria-label*="terminal" i]').first();
-    await terminalBtn.click();
+    await page.getByTestId('composer-terminal-toggle').click();
     await page.locator('.workspace-terminal-dock').waitFor();
-    await page.locator('.xterm-rows').waitFor();
-    await page.waitForTimeout(450);
+    await page.locator('.workspace-terminal-title-shell').getByText('pwsh', { exact: true }).waitFor();
+    await page.locator('.xterm-rows').filter({ hasText: '12 passed' }).waitFor();
     const composerInput = page.locator('.pane-bottom-chat textarea').first();
     await composerInput.click();
     await composerInput.fill('/c');
@@ -1748,14 +1715,11 @@ try {
 
     await composerInput.fill('');
     await composerInput.blur();
-    const closeTermBtn = page.locator('.workspace-terminal-dock .terminal-traffic-btn.is-close').first();
-    if (await closeTermBtn.count()) {
-      await closeTermBtn.click();
-      await page.waitForTimeout(300);
-    }
+    await page.locator('[data-terminal-action="close"]').click();
+    await page.getByTestId('workspace-terminal-dock').waitFor({ state: 'hidden' });
 
     // -------------------------------------------------------------------------
-    // Shot 4: Direct detailed cards with Bash output folded
+    // Shot 4: Direct with the complete test, case matrix and footer.
     // -------------------------------------------------------------------------
     await page.locator('[data-run-id="demo-direct"]').click();
     await collapseCards.click();
@@ -1770,15 +1734,12 @@ try {
       scroll.scrollTop = 0;
     });
     await page.waitForTimeout(200);
-    const footer = await collapseCards.boundingBox();
-    const composer = await page.locator('.pane-bottom-chat .prompt-box-container').boundingBox();
-    assert.ok(footer.y + footer.height < composer.y, 'the composer must not cover the test summary');
+    await checkReply(page, { rowCount: 3, example: refreshTest.join('\n') });
     await captureComposer('direct');
 
     // -------------------------------------------------------------------------
     // Shot 5: Compile Mode (Active 7-Node, 4-Batch Parallel Execution Graph)
     // -------------------------------------------------------------------------
-    await page.clock.setFixedTime(new Date(graphCaptureTime));
     await page.locator('[data-run-id="demo-graph"]').click();
     await page.locator('.react-flow__node').first().waitFor();
     await page.locator('.tool-call-card').first().waitFor();
@@ -1811,10 +1772,9 @@ try {
     // -------------------------------------------------------------------------
     // Shot 6: Ambient Hook dialog
     // -------------------------------------------------------------------------
-    await page.locator('[data-run-id="demo-direct"]').click();
+    // Use the short webhook transcript so no text shows through the dialog crop.
+    await page.locator('[data-run-id="demo-terminal"]').click();
     await page.locator('.tool-call-card').first().waitFor();
-    // Leave clear space behind the dialog so the crop does not cut through the transcript.
-    await page.setViewportSize({ ...workbenchSize, height: 1080 });
     await collapseCards.click();
     await rows.first().waitFor();
     await page.locator('.pane-bottom-chat .ambient-hook-trigger').click();
@@ -1836,16 +1796,16 @@ try {
     const padding = 30;
     const collapsedFooter = await collapseCards.boundingBox();
     assert.ok(collapsedFooter.y + collapsedFooter.height < y - padding, 'keep transcript text out of the dialog crop');
-    await page.screenshot({
-      path: `assets/readme-ambient-hook${zh ? '-zh' : ''}.png`, animations: 'disabled',
+    await capture('ambient-hook', {
       clip: { x: x - padding, y: y - padding, width: width + 2 * padding, height: height + 2 * padding },
     });
     await page.keyboard.press('Escape');
     await hook.waitFor({ state: 'hidden' });
     assert.deepEqual(errors, []);
-    console.log(`Captured ${lang}: home, minimal, plugins, composer, appearance, terminal, direct, graph, ambient hook`);
     await context.close();
   }
+  await Promise.all([...screenshots].map(([path, png]) => writeFile(path, png)));
+  console.log(`Updated ${screenshots.size} README screenshots.`);
 } finally {
   await browser?.close();
   await server.close();

@@ -84,13 +84,13 @@
 ### 详尽审查与简约阅读，一键共存
 
 <p align="center">
-  <img src="assets/readme-direct-zh.png" width="100%" alt="Direct 详尽视图：收起的 Bash 卡片显示 Vitest 命令，回复确认已修复 OAuth 刷新竞态，18 项测试全部通过。">
-  <br><sub><strong>详尽视图：</strong>在对话中逐步查看思考和工具调用。若命令有退出码，展开 Bash 卡片即可查看。</sub>
+  <img src="assets/readme-direct-zh.png" width="100%" alt="Windows 版 Direct 详尽视图：工具卡片下方是可复制的 TypeScript 并发测试和三组回归用例表，同一会话的 10 个请求只触发一次令牌刷新。">
+  <br><sub><strong>详尽视图：</strong>展开卡片查看工具调用，直接复制回复中的 TypeScript 测试，或在表格中对照不同会话的刷新次数。</sub>
 </p>
 
 <p align="center">
-  <img src="assets/readme-minimal-zh.png" width="100%" alt="Direct 对话中，两段文字进展与两行收起的活动摘要交替显示，最后给出查询修复与测试结果；右侧展示新增索引的 SQL 差异">
-  <br><sub><strong>收起卡片：</strong>顺着文字看排查思路、发现和最终结果；点开活动摘要可查看步骤，右侧的<strong>文件变更</strong>可直接对照新增索引的 SQL。</sub>
+  <img src="assets/readme-minimal-zh.png" width="100%" alt="收起卡片后，左侧用表格对比示例接口优化前后的延迟、吞吐量和数据库 CPU 占用，右侧展示 SQL 索引和 TypeScript 缓存的代码差异。">
+  <br><sub><strong>收起卡片：</strong>在回复中阅读压测结果和缓存条件，打开右侧的<strong>文件变更</strong>，对照索引和缓存的改动。</sub>
 </p>
 
 - **结构化过程卡片与实时内联 Diff** — 随时展开 Chain of Thought、带状态与退出码的工具卡片、展示 Token 节省与计费明细的 **Compacted** 卡片，以及非报错的缓存/推理诊断提示；在 Direct 与 Compile 模式下均可呼出 **文件变更** 面板查看 `+/-` 统计、语法高亮内联 Diff 或直达本机编辑器。
@@ -101,13 +101,13 @@
 ### 停靠式原生终端与 Pi 斜杠指令（`/`）
 
 <p align="center">
-  <img src="assets/readme-terminal-zh.png" width="100%" alt="Pi^n 停靠式 xterm.js 终端与斜杠指令面板：上方为 /c 过滤后的 /copy、/compact、/mcp、/scoped-models 指令列表，下方终端运行 git status 与 vitest">
+  <img src="assets/readme-terminal-zh.png" width="100%" alt="Pi^n 停靠式 xterm.js 终端与斜杠指令面板：上方为 /c 过滤后的 /copy、/compact、/mcp、/scoped-models 指令列表，下方 PowerShell 终端运行 git status 与 Vitest">
   <br><sub>底部停靠的原生 PTY 终端（<code>xterm.js</code>）搭配交互式 <code>/</code> 指令面板（输入 <code>/c</code> 实时筛选）。</sub>
 </p>
 
 - **随时可用的停靠终端** — 从输入框一键打开当前项目目录（未绑定项目时默认主目录）的真实 Shell（`xterm.js` PTY），支持拖拽调高、最大化或最小化保活开发服务器与测试监听。
 - **输入框模型切换与斜杠指令（`/`）** — 直接在输入框切换模型与思维等级（也支持 `/model`、`/thinking`），通过 `/scoped-models` 精简模型选择器，使用 `/compact`、`/session`、`/copy`、`/name` 管理会话，以及 `/timeout`、`/pi-trim`、`/mcp` 与 `/skill:...`。
-- **细腻的桌面端打磨** — 支持**三色格子**、**动态线条**与**自定义背景**（图片、静态 HTML、CSS、SVG 或 GLSL 着色器），以及**蓝色（默认）**、**黑色**与**自定义 Hex** 重点色（支持主色与卡片次色）、中英文双语界面、后台完成通知（含可选提示音）、登录自启与签名校验的应用内更新。
+- **细腻的桌面端打磨** — 支持**三色格子**、**动态线条**与**自定义背景**（图片、静态 HTML、CSS、SVG 或 GLSL 着色器），以及**蓝色（默认）**、**黑色**与**自定义 Hex** 重点色（支持主色与消息气泡次色）、中英文双语界面、后台完成通知（含可选提示音）、登录自启与签名校验的应用内更新。
 
 <details>
 <summary><strong>自定义输入框</strong></summary>
@@ -122,7 +122,7 @@
 <details>
 <summary><strong>自定义重点色与首页背景</strong></summary>
 
-在 **Settings → UI** 中可选择**蓝色**、**黑色**或**自定义** Hex 重点色（支持主色与自动派生/自定义卡片次色），并可在**三色格子**、**动态线条**或**自定义**（上传图片或粘贴静态 HTML、CSS、SVG、GLSL 代码）之间切换首页背景。浏览器版还支持 JavaScript Canvas 背景。
+在 **Settings → UI** 中可选择**蓝色**、**黑色**或**自定义** Hex 重点色（支持主色与自动派生或自定义的消息气泡次色），并可在**三色格子**、**动态线条**或**自定义**（上传图片或粘贴静态 HTML、CSS、SVG、GLSL 代码）之间切换首页背景。浏览器版还支持 JavaScript Canvas 背景。
 
 <p align="center">
   <img src="assets/readme-appearance-zh.png" width="650" alt="外观设置展示蓝色、黑色与自定义 Hex 重点色（主色与次色选择器），以及三色格子、动态线条和自定义图片或代码首页背景选项。">
