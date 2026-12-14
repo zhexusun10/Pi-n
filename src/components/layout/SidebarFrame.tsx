@@ -101,7 +101,9 @@ export function SidebarFrame({ collapsed, onToggle, onKeyDown, children }: Props
       {collapsed ? (
         <button ref={preventResizeFling} {...resize} type="button" className="sidebar-edge sidebar-expand" tabIndex={-1} aria-label={t("展开侧边栏")}
           aria-controls={id} aria-expanded={false} onClick={event => {
-            if (!dragged.current || event.detail === 0) onToggle();
+            if (dragged.current && event.detail !== 0) return;
+            save(null);
+            onToggle();
           }} />
       ) : (
         <div ref={preventResizeFling} className="sidebar-edge sidebar-resizer" role="separator" aria-orientation="vertical"

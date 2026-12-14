@@ -688,7 +688,7 @@ export function EditableUserBubble({
               onTransitionEnd={onCopyFadeEnd}
               aria-label={showCopied ? t("已复制") : t("复制消息")}
             >
-              {showCopied ? <Check size={14} /> : <Copy size={14} />}
+              {showCopied ? <Check size={13} /> : <Copy size={13} />}
             </button>
             {onEdit && !disabled && (
               <button
@@ -697,7 +697,7 @@ export function EditableUserBubble({
                 onClick={beginEdit}
                 aria-label={t("修改消息并回退重试")}
               >
-                <Pencil size={14} />
+                <Pencil size={13} />
               </button>
             )}
             {onQueueAction && (["send", "withdraw"] as const).map(action => {

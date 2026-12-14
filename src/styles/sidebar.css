@@ -165,7 +165,7 @@
   justify-content: flex-start;
   width: 28px;
   height: 88px;
-  padding: 0 0 0 5px;
+  padding: 0 0 0 8px;
   cursor: col-resize;
   touch-action: none;
 }
@@ -173,8 +173,8 @@
 .sidebar-expand::before {
   content: "";
   box-sizing: border-box;
-  width: 7px;
-  height: 52px;
+  width: 8px;
+  height: 58px;
   border: var(--border-width) solid var(--border-default);
   border-radius: 999px;
   background: var(--bg-canvas);
@@ -187,8 +187,8 @@
 }
 
 .sidebar-expand:hover::before {
-  width: 9px;
-  height: 60px;
+  width: 10px;
+  height: 66px;
   transition-duration: 160ms;
   transition-delay: 60ms;
 }
@@ -196,8 +196,8 @@
 /* Releasing the drag over the new handle shouldn't flash the hover size. */
 @starting-style {
   .sidebar-expand:hover::before {
-    width: 7px;
-    height: 52px;
+    width: 8px;
+    height: 58px;
   }
 }
 
@@ -455,7 +455,7 @@
 .proj-name-row {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 8px;
 }
 
 .proj-name-row strong {
@@ -472,7 +472,9 @@
 
 .proj-path-text {
   display: block;
-  font-size: inherit;
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 17px;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -487,6 +489,7 @@
   flex: 0 1 auto;
   min-width: 0;
   max-width: 45%;
+  font-size: 12px;
   color: var(--text-secondary);
   white-space: nowrap;
 }

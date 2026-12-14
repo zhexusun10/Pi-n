@@ -599,7 +599,7 @@ test("working indicator and footer controls follow the message stream bottom ins
     const refresh = menu.getByRole('menuitem', { name: '刷新Git状态', exact: true });
     assert.equal(await card.evaluate(el => el.getBoundingClientRect().height), 50);
     assert.deepEqual(await card.evaluate(el => ['.proj-name-row strong', '.proj-path-text', '.proj-branch-name', '.proj-branch-detail']
-      .map(selector => getComputedStyle(el.querySelector(selector)).fontSize)), Array(4).fill('14px'));
+      .map(selector => getComputedStyle(el.querySelector(selector)).fontSize)), ['14px', '12px', '12px', '12px']);
     await card.click({ button: 'right' });
     await menu.getByRole('status').waitFor();
     assert.equal(await pull.count(), 0);

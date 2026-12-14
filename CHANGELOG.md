@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Hover icons for copying, editing and branching from messages are now 13px instead of 14px, with unchanged click targets.
+- On macOS, the sidebar’s inner corners now use an 11px radius instead of 12px.
+- Click the collapsed sidebar handle to open at the maximum width for the current window, or drag it to choose a width.
+- Sidebar workspace cards use smaller text for the Git branch and path to make workspace names easier to scan.
+
 ## [2.6.1] - 2026-12-14
 
 ### Added

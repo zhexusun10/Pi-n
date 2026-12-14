@@ -41,12 +41,12 @@ export function ReplyActions({ reply }: { reply: NonNullable<TranscriptItem["rep
       <MessageTime timestamp={reply.completedAt ?? executionEnd} />
       <button type="button" className={`chat-message-copy-btn${copied ? " copied" : ""}`}
         aria-label={label} title={label} onClick={async () => setCopied(await copyTextToClipboard(reply.text))}>
-        {copied ? <Check size={14} /> : <Copy size={14} />}
+        {copied ? <Check size={13} /> : <Copy size={13} />}
       </button>
       {checkpoint && conversation?.runId && !conversation.runId.startsWith("pending-") && (
         <button type="button" aria-label={t("分支")} title={t("分支")}
           onClick={() => conversation.branch(conversation.runId, checkpoint)}>
-          <Split size={14} className="conversation-branch-icon" />
+          <Split size={13} className="conversation-branch-icon" />
         </button>
       )}
       {copied === false && <span role="status">{t("复制失败，请检查剪贴板权限。")}</span>}

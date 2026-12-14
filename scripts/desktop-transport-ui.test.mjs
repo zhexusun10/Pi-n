@@ -810,9 +810,9 @@ test("macOS sidebar clears traffic lights and preserves typing focus and full wi
       const chrome = getComputedStyle(shell, "::before");
       const divider = getComputedStyle(shell, "::after");
       return { height: chrome.height, continuous: chrome.backgroundColor === getComputedStyle(shell.querySelector(".conversation-pane")).backgroundColor,
-        matchingCorner: chrome.borderTopLeftRadius === divider.borderTopLeftRadius };
+        corners: [chrome.borderTopLeftRadius, divider.borderTopLeftRadius, divider.borderBottomLeftRadius] };
     });
-    assert.deepEqual(strip, { height: "26px", continuous: true, matchingCorner: true });
+    assert.deepEqual(strip, { height: "26px", continuous: true, corners: ["11px", "11px", "11px"] });
     const edge = await page.locator(".initial-query-scroll").evaluate(scroll => {
       const fade = getComputedStyle(scroll.parentElement, "::after");
       return {

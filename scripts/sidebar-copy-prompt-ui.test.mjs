@@ -354,6 +354,7 @@ test("branch from a sidebar card or an exact reply and copy only its final text"
     await expect(last.locator(".chat-message-copy-btn")).toHaveCSS("opacity", "0");
     await page.mouse.move(band.x + 30, band.y + band.height + 2);
     for (const control of [time, copy, branch]) await expect(control).toHaveCSS("opacity", "1");
+    for (const button of [copy, branch]) await expect(button.locator("svg")).toHaveCSS("width", "13px");
     const finished = new Date(started + first.message.durationMs);
     await expect(time).toHaveAttribute("datetime", finished.toISOString());
     await expect(time).toHaveText(finished.toTimeString().slice(0, 5));
@@ -584,7 +585,7 @@ test("hovering a sidebar conversation shows its first prompt and local update ti
   } finally { await context.close(); }
 });
 
-test("the sidebar edge resizes live, collapses at the left edge and restores the last width", { timeout: 30_000 }, async () => {
+test("the sidebar edge resizes live, collapses at the left edge and opens at maximum width on click", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await openApp(async () => false);
   try {
     const sidebar = page.locator(".sidebar");
@@ -622,13 +623,13 @@ test("the sidebar edge resizes live, collapses at the left edge and restores the
       const rect = el.getBoundingClientRect();
       return { left: rect.left, center: rect.top + rect.height / 2, color: bar.backgroundColor,
         size: [bar.width, bar.height], target: [rect.width, rect.height],
-        inset: parseFloat(getComputedStyle(el).paddingLeft) > 0,
+        inset: getComputedStyle(el).paddingLeft,
         rounded: [bar.borderTopLeftRadius, bar.borderTopRightRadius, bar.borderBottomLeftRadius, bar.borderBottomRightRadius]
           .every(radius => parseFloat(radius) >= parseFloat(bar.width) / 2),
         title: el.title, tabIndex: el.tabIndex };
     });
-    assert.deepEqual(tab, { left: 0, center: 360, color: "rgb(255, 255, 255)", size: ["7px", "52px"],
-      target: [28, 88], inset: true, rounded: true, title: "", tabIndex: -1 });
+    assert.deepEqual(tab, { left: 0, center: 360, color: "rgb(255, 255, 255)", size: ["8px", "58px"],
+      target: [28, 88], inset: "8px", rounded: true, title: "", tabIndex: -1 });
     const finish = (el, pseudo) => {
       const style = getComputedStyle(el, pseudo);
       return [style.border, style.boxShadow];
@@ -638,7 +639,10 @@ test("the sidebar edge resizes live, collapses at the left edge and restores the
     await expand.hover();
     assert.deepEqual(await expand.evaluate(finish, "::before"), composerFinish, "hover only changes the bar's size");
     await expand.click();
-    assert.equal(await width(), 265);
+    assert.equal(await width(), initial, "clicking the handle resets the custom width");
+    await startDrag();
+    await page.mouse.move(265, 200);
+    await page.mouse.up();
     await startDrag();
     await page.mouse.move(0, 200);
     await page.mouse.up();
@@ -1105,12 +1109,12 @@ test("collapsed sidebar lists leave the tab order and the edge never takes focus
       const style = getComputedStyle(el, "::before");
       return [style.width, style.height];
     });
-    assert.deepEqual(await barSize(), ["7px", "52px"], "closing alone does not enlarge the handle");
+    assert.deepEqual(await barSize(), ["8px", "58px"], "closing alone does not enlarge the handle");
     await expand.hover({ position: { x: 25, y: 8 } });
-    await expect.poll(barSize).toEqual(["9px", "60px"]);
+    await expect.poll(barSize).toEqual(["10px", "66px"]);
     assert.equal(await page.locator(".sidebar [title], .sidebar [role='tooltip']").count(), 0);
     await page.mouse.move(80, 360);
-    await expect.poll(barSize, { intervals: [30], timeout: 400 }).toEqual(["7px", "52px"]);
+    await expect.poll(barSize, { intervals: [30], timeout: 400 }).toEqual(["8px", "58px"]);
     await expand.click();
     await expect(input).toBeFocused();
     await expect(edge).not.toBeFocused();

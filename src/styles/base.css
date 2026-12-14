@@ -348,7 +348,7 @@ h3 {
 }
 
 .app-shell.is-tauri-macos {
-  --window-radius: 12px;
+  --window-radius: 11px;
   font-family: -apple-system, "PingFang SC", sans-serif;
 }
 

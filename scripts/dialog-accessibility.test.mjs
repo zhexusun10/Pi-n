@@ -95,6 +95,7 @@ test("user message hover shows the local time and actions below the bubble witho
   await expect(time).toHaveText("19:56");
   await expect(time).toHaveCSS("opacity", "1");
   for (const button of [copy, edit]) {
+    await expect(button.locator("svg")).toHaveCSS("width", "13px");
     await expect(button).toHaveCSS("border-top-width", "0px");
     await expect(button).toHaveCSS("box-shadow", "none");
   }

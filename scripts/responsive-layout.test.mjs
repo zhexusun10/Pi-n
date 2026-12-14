@@ -165,7 +165,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     const card = page.locator(".project-workspace-item").first();
     const title = card.locator(".proj-name-row strong");
     assert.equal(await card.evaluate(el => el.querySelector(".proj-path-text").getBoundingClientRect().top
-      - el.querySelector(".proj-name-row").getBoundingClientRect().bottom), 0, "workspace rows have no extra gap");
+      - el.querySelector(".proj-name-row").getBoundingClientRect().bottom), 1, "workspace title and path have a small gap");
     await title.evaluate(element => {
       element.textContent = "RSI-Agent";
       // Exercise a taller font as well as the platform's default font metrics.
