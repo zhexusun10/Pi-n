@@ -170,8 +170,6 @@ Manage the five default plugins in **Settings → Extensions**. **Settings → H
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | On | Ships with no `web_search` tool for live docs, RFCs, or API lookups | Unified `web_search` + URL fetching across **Parallel, Octen, Keenable, Exa, Perplexity, and DeepSeek**. Parallel and Octen use dedicated schemas without cross-provider fallback; other routes fall back automatically. Open **Settings → Extensions → Web Search → Configure** to manage keys, choose one preferred provider for search and fetch, or enable the free public endpoint in the Keenable row. |
 | **`pi-n-fast`** | Off | Switch OpenAI service tiers per conversation | For supported OpenAI models, including those accessed through Codex, click the lightning bolt beside the model name or use `/fast` and `/ultra` to switch tiers. **Global** starts new sessions in Fast. |
 
-In Compile, Fast settings in the main composer apply to the Planner and execution nodes, with per-node overrides. [Service tiers and billing →](docs/user-guide.md#pi-slash-commands)
-
 > **100% Pi ecosystem compatible:** Auto-discovers `~/.pi/agent` extensions (opt-in in Settings), supports Pi's built-in **MCP** client (`mcp.json` / `.pi/mcp.json`, managed via `/mcp`), loads workspace and global **Skills** (`/skill:...`), and stays synced with `~/.pi/agent/models.json`.
 
 ---
