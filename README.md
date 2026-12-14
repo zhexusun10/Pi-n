@@ -69,7 +69,7 @@ Independent benchmarks confirm both the **Harness Tax** and the strength of Pi's
 
 We deeply respect Pi's discipline in keeping its core minimal—**and that is exactly why Pi<sup>n</sup> exists.** Pi<sup>n</sup> leaves Pi's pure, unbiased loop intact while turning it into a complete daily driver:
 
-- **Four surgical plugins, active from prompt one** — **`pi-trim`**, **`pi-continuity`**, **`pi-simple-timeout`**, and **`pi-better-web-search`** close every gap above out of the box, without injecting opinionated prompt bias.
+- **Five plugins enabled by default** — **`pi-trim`**, **`pi-continuity`**, **`pi-simple-timeout`**, and **`pi-better-web-search`** address the four gaps above. **`pi-goal-rail`** adds a completion check when you use `/goal`.
 - **Zero-setup native workbench** — macOS &amp; Windows desktop installers (plus Linux browser bundle) ship with the Rust backend, pinned Pi `1.10.0`, private Node.js `22.19.0`, and on-demand portable Git—while staying 100% compatible with Pi's OAuth/API keys, `models.json`, MCP, Skills, and extensions. We'll keep updating the pinned Pi version in future releases.
 - **Calm when reading, surgical when inspecting** — Toggle between full tool/reasoning/diff inspection and a quiet one-line minimalist summary in one click, paired with a docked native terminal, swipeable chart decks, and mid-flight steering.
 - **Scale cleanly to `n` Pis (`Compile` mode)** — When work splits into independent tracks (schema, API, UI, workers, tests), compile your goal into a **deterministic** Rust execution graph—**no more lost in translation**, **no Supervisor in the execution loop**, just real Git workspace handoffs.
@@ -133,10 +133,10 @@ In **Settings → UI**, switch between **Blue**, **Black**, or **Custom** Hex ac
 
 ## Bundled Plugins
 
-Open **Settings → Extensions** to manage the bundled plugins. Four are enabled by default.
+Open **Settings → Extensions** to manage the bundled plugins. Five are enabled by default.
 
 <p align="center">
-  <img src="assets/readme-plugins.png" width="100%" alt="Global Pi extensions with all five bundled plugins enabled and pi-n-fast set to Global.">
+  <img src="assets/readme-plugins.png" width="100%" alt="Global Pi extensions with pi-n-fast set to Global.">
   <br><sub>This example also enables <code>pi-n-fast</code>. Click <strong>Add</strong> under <strong>Available extensions</strong>, then <strong>Configure</strong> to choose <strong>Per session</strong> or <strong>Global</strong>.</sub>
 </p>
 
@@ -144,6 +144,7 @@ Open **Settings → Extensions** to manage the bundled plugins. Four are enabled
 | --- | --- | --- | --- |
 | **[`pi-trim`](https://github.com/zhexusun10/pi-trim)** | Always on | System prompt duplicates tool descriptions and loads Pi self-docs irrelevant to 99% of tasks | *"Less Pi in Pi."* Strips Pi's redundant tool-list prose and self-referential boilerplate (cutting Pi 1.5.0 default system text by **70.4%**) while keeping every tool schema, `<rules>`, and your instructions untouched. |
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | On | Output-limit truncations, dropped streams, and transient errors fail turns with no clean recovery | Resumes output-cap truncations, dropped streams, retry cooldowns, quota polling, empty replies, and dangling tool tails cleanly via Pi's public session boundaries—zero synthetic `"Continue"` prompts. |
+| **[`pi-goal-rail`](https://github.com/zhexusun10/pi-goal-rail)** | On | The agent can stop before verifying the result | Use `/goal <task>` for a completion check in Direct or with the Planner in Compile. Nodes and Merger are unaffected. |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | On | Models that omit timeouts can hang test suites or shell commands indefinitely | Sets a **120s** default timeout (live-adjustable via `/timeout`) on Pi's `bash` tool so stalled commands never wedge a run. |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | On | Ships with no `web_search` tool for live docs, RFCs, or API lookups | Unified `web_search` + URL fetching across **Parallel, Octen, Keenable, Exa, Perplexity, and DeepSeek**. Parallel and Octen use dedicated schemas without cross-provider fallback; other routes fall back automatically. Open **Settings → Extensions → Web Search → Configure** to manage keys, choose one preferred provider for search and fetch, or enable the free public endpoint in the Keenable row. |
 | **`pi-n-fast`** | Off | Switch OpenAI service tiers per conversation | **Only works with OpenAI models that support the selected tier**, including those accessed through Codex. Click the lightning bolt to the left of the model name to toggle Fast, or use `/fast` and `/ultra` to switch tiers. A solid bolt means acceleration is on. **Global** starts new sessions in Fast. Extra charges may apply. |
@@ -287,7 +288,7 @@ npm run dev
 ### Your First 60 Seconds
 
 1. **Bind & sign in** — Open **Settings** to pick a project folder, sign in to your model provider (OAuth browser/device flow, API key, or `npm run pi`), and choose your default `provider/model`.
-2. **Code in Direct mode** — The four default plugins are live from prompt one. Flip between detailed and minimalist views anytime, open **File changes** for inline diffs, or pop open the docked terminal.
+2. **Code in Direct mode** — The default plugins are ready from prompt one. Flip between detailed and minimalist views anytime, open **File changes** for inline diffs, or pop open the docked terminal.
 3. **Scale to Compile mode** — Switch the composer to **Compile** for multi-stream work, steer any active agent with **`Option+S` / `Alt+S`**, and review published commits right in your repo.
 
 <details>

@@ -693,7 +693,7 @@ test('stageLeanPiRuntime omits .git, devDependencies, dist/test/docs/apps, and w
   ]) {
     cpSync(join(root, 'scripts', script), join(outRoot, 'scripts', script));
   }
-  for (const ext of ['pi-trim', 'pi-continuity', 'pi-simple-timeout', 'pi-better-web-search']) {
+  for (const ext of ['pi-trim', 'pi-continuity', 'pi-goal-rail', 'pi-simple-timeout', 'pi-better-web-search']) {
     cpSync(join(root, 'node_modules', ext), join(outRoot, 'node_modules', ext), { recursive: true });
   }
 

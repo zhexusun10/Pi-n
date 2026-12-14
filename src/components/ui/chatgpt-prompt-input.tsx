@@ -15,7 +15,7 @@ import { useWorkspaceTerminalControl } from "../../hooks/useWorkspaceTerminals";
 import { isMacosPlatform, isWindowsPlatform, isWindowsTauriDesktop } from "../../services/apiBase";
 import { runtimeService } from "../../services/runtime";
 import { ComposerDrafts } from "../../services/composerDrafts";
-import { useComposerButtons } from "../../services/displayPreferences";
+import { useComposerButtons, useStreamingBehavior } from "../../services/displayPreferences";
 import { useComposerCommands } from "../../hooks/useComposerCommands";
 import { parseSlashCommand } from "../../services/composerCommands";
 import { ExtensionCommandUI } from "./ExtensionCommandUI";
@@ -68,7 +68,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       value,
       onChange,
       onSubmit,
-      placeholder = "",
+      placeholder: customPlaceholder,
       disabled = false,
       isBusy: busyProp = false,
       compact = false,
@@ -114,6 +114,10 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const reduceMotion = useReducedMotion();
     const workspaceTerminal = useWorkspaceTerminalControl();
     const buttons = useComposerButtons();
+    const streamingBehavior = useStreamingBehavior();
+    const liveMode = isExecuting || isWorking ? streamingBehavior : undefined;
+    const placeholder = customPlaceholder ?? (!liveMode ? t("Type...")
+      : liveMode === "followUp" ? t("Queue...") : t("Steer..."));
     // Even sizes center in the 26/32px buttons. The shorter radio arcs need a larger box.
     const leftActionIconSize = compact ? 16 : 18;
     const isPresent = useIsPresent();
@@ -470,7 +474,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
         let promptCommand = false;
         try {
           const isDraftCurrent = () => isCurrent() && textRef.current === currentText;
-          const result = await commands.execute(trimmed, { hasAttachment, isDraftCurrent });
+          const result = await commands.execute(trimmed, { hasAttachment, busy: isExecuting || isWorking, isDraftCurrent });
           promptCommand = result === "prompt";
           if (result === "handled" && slash.name === "ambienthook") {
             // Compile may have switched to a separate Direct before acknowledgement.
@@ -536,7 +540,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
             interrupt: interrupt && (isExecuting || isWorking),
             rawText: trimmed,
             displayText,
-            mode: (isExecuting || isWorking) ? "steer" : undefined,
+            mode: interrupt && liveMode ? "steer" : liveMode,
           });
           if (accepted === false) {
             if (wasExpandedBeforeSubmit && isCurrent()) changeExpanded(true);
@@ -1083,8 +1087,8 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
                       ? t("正在确认模型选择…")
                       : showContinue
                         ? t("继续当前 Agent（不会追加消息）")
-                        : isWorking && (hasText || hasAttachment)
-                          ? t("发送以实时调整方向 (Steer)")
+                        : liveMode && (hasText || hasAttachment)
+                          ? (liveMode === "followUp" ? t("排队到最终回复后发送 (Queue)") : t("发送以实时调整方向 (Steer)"))
                           : t("发送消息")
               }
             >

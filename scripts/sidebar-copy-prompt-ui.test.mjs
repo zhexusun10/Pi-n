@@ -2329,6 +2329,37 @@ test("retired Royal Blue stays pinned and quick-pin remembers the replacement Bl
   } finally { await context.close(); }
 });
 
+test("unpinning the last conversation glides both cards up when only the headings change", async () => {
+  const { context, page, errors } = await openApp(async () => false, "en", "no-preference");
+  try {
+    const first = page.locator('.run-item[data-run-id="a"]');
+    await first.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin conversation", exact: true }).click();
+    await expect(page.locator(".run-group-heading")).toHaveText(["Pinned", "Earlier"]);
+    await page.locator(".runs-list").evaluate(list => Promise.allSettled(
+      list.getAnimations({ subtree: true }).map(animation => animation.finished)));
+    await first.click({ button: "right" });
+    const frames = await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).evaluate(async option => {
+      const cards = [...document.querySelectorAll(".runs-list .run-item")];
+      const tops = () => cards.map(card => card.getBoundingClientRect().top);
+      const samples = [tops()];
+      option.click();
+      const start = performance.now();
+      do {
+        await new Promise(requestAnimationFrame);
+        samples.push(tops());
+      } while (performance.now() - start < 350);
+      return samples;
+    });
+    for (const i of [0, 1]) {
+      const tops = frames.map(frame => frame[i]);
+      assert.ok(tops.some(top => top < tops[0] - 1 && top > tops.at(-1) + 1), `card ${i} jumped: ${tops}`);
+      assert.ok(tops.every((top, j) => !j || top <= tops[j - 1] + 0.5), `card ${i} reversed: ${tops}`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("pinning the top running conversation keeps its title steady and remembers the selected pin color", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await openApp(async (route, command) => {
     if (command !== "bootstrap") return false;
@@ -2628,7 +2659,16 @@ test("conversations can be pinned with customizable dot colors, stay above new c
 
     // 7. Unpinning c2 animates its dot away and places it below remaining pinned card c1.
     await page.locator('.run-item[data-run-id="c2"]').click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).click();
+    const overlap = await page.getByRole("menuitem", { name: "Unpin conversation", exact: true }).evaluate(async option => {
+      option.click();
+      await new Promise(requestAnimationFrame);
+      const title = document.querySelector('.run-item[data-run-id="c1"] .run-title-text').getBoundingClientRect();
+      return [...document.querySelectorAll(".run-group-heading")].some(heading => {
+        const box = heading.getBoundingClientRect();
+        return box.top < title.bottom && box.bottom > title.top && Number(getComputedStyle(heading).opacity) > 0;
+      });
+    });
+    assert.equal(overlap, false, "a moved heading must not flash over the remaining pinned title");
     await page.waitForFunction(() => [...document.querySelectorAll(".runs-list .run-item")].map(el => el.dataset.runId).join(",") === "c1,c2,c3,fresh-1");
     await page.locator('.run-item[data-run-id="c2"] .run-pin-dot').waitFor({ state: "detached" });
     assert.deepEqual(errors, []);

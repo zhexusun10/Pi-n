@@ -464,7 +464,7 @@ export const NodeConversationView: React.FC<NodeConversationViewProps> = ({
         draftStore={composerDrafts}
         draftKey={composerDraftKey}
         onSubmit={handleSendMessageWithScroll}
-        placeholder={completedMergerReadOnly ? t("Merger 已完成") : isSelectedNodeWorking || selectedMergerRunning ? t("Steer...") : t("Type...")}
+        placeholder={completedMergerReadOnly ? t("Merger 已完成") : undefined}
         isExecuting={isSelectedNodeWorking}
         isWorking={isSelectedNodeWorking}
         onInterrupt={onInterrupt ? () => {

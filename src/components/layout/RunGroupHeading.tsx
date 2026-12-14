@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ChevronDown, Ellipsis, Trash2 } from "lucide-react";
+import { useIsPresent } from "motion/react";
 import { t } from "../../i18n";
 import { ContextMenu, contextMenuAnchor, type ContextMenuAnchor } from "../ui/context-menu";
 
@@ -12,6 +13,9 @@ interface Props {
 
 export function RunGroupHeading({ label, collapsed, onToggle, onDelete }: Props) {
   const [menu, setMenu] = useState<(ContextMenuAnchor & { fromButton?: boolean }) | null>(null);
+  // AnimatePresence retains exiting children for one more render. Remove the
+  // heading's box before the sidebar measures the cards' final positions.
+  if (!useIsPresent()) return null;
   const openMenu = (event: MouseEvent<HTMLButtonElement> | KeyboardEvent<HTMLButtonElement>) => {
     const anchor = contextMenuAnchor(event);
     if (anchor) setMenu(anchor);

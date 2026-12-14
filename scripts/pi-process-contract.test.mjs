@@ -399,6 +399,69 @@ test('pi-trim transforms actual provider requests for every role without removin
   }
 });
 
+test('bundled /goal rechecks a Direct or Planner task before settling', { timeout: 45000 }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pi-n-goal-'));
+  const agent = join(directory, 'agent');
+  mkdirSync(agent);
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()).messages);
+    const delta = { role: 'assistant', content: 'Verified.\n<promise>task_complete</promise>' };
+    const chunk = (delta, finish_reason) => JSON.stringify({ id: 'goal', object: 'chat.completion.chunk', created: 1,
+      model: 'local', choices: [{ index: 0, delta, finish_reason }] });
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end(`data: ${chunk(delta, null)}\n\ndata: ${chunk({}, 'stop')}\n\ndata: [DONE]\n\n`);
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { 'goal-audit': {
+      baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'fixture',
+      models: [{ id: 'local', contextWindow: 32000, maxTokens: 4096 }],
+    } } }));
+    for (const role of ['node', 'planner']) {
+      requests.length = 0;
+      const note = readFileSync(join(root, 'backend/src/planner_protocol.rs'), 'utf8').match(/PLANNER_REWORK_NOTE: &str = "([^"]+)"/)[1];
+      const message = role === 'planner' ? `${note}\n\n/goal\ncheck this task` : '/goal check this task';
+      const users = [], responses = [];
+      const child = spawn(process.execPath, [join(root, 'engine/entrypoint.mjs'), '--mode', 'rpc', '--no-session',
+        '--no-context-files', '--no-skills', '--no-prompt-templates', '--model', 'goal-audit/local',
+        ...(role === 'planner' ? ['--system-prompt', 'Plan the work.'] : [])], {
+        cwd: directory, timeout: 18000, env: { ...process.env, PI_CODING_AGENT_DIR: agent,
+          PI_N_GLOBAL_PI_AGENT_DIR: directory, PI_N_ISOLATED_PI_MODELS: '1', PI_N_MODE: role,
+          PI_N_EXECUTION_KIND: 'source', PI_OFFLINE: '1', ...(role === 'node' ? { PI_N_AGENT_KIND: 'serial' } : {}) },
+      });
+      let stderr = '';
+      child.stderr.on('data', value => { stderr += value; });
+      const lines = createInterface({ input: child.stdout });
+      lines.on('line', line => {
+        const event = JSON.parse(line);
+        if (event.type === 'agent_settled') settleRpc(child, role);
+        if (event.type === 'message_end' && event.message.role === 'user') users.push(event.message.content[0].text);
+        if (event.type === 'response' && event.id === 'goal') responses.push(event.data?.disposition);
+        if (event.type === 'extension_error' || event.success === false) stderr += line;
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.write(`${JSON.stringify({ id: 'goal', type: 'prompt', message })}\n`);
+      const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
+      assert.equal(code, 0, `${role}: ${stderr}`);
+      assert.deepEqual(users, [message], `${role}: preserve the original turn for history and edits`);
+      assert.deepEqual(responses, ['started'], `${role}: acknowledge actual inference, not slash dispatch: ${stderr}`);
+      assert.equal(requests.length, 2, `${role}: ${stderr}`);
+      assert.match(JSON.stringify(requests[0]), /completion_signal/);
+      assert.match(JSON.stringify(requests[0]), /check this task/);
+      if (role === 'planner') assert.ok(JSON.stringify(requests[0]).includes(note));
+      assert.doesNotMatch(JSON.stringify(requests), /\/goal/);
+      assert.match(JSON.stringify(requests[1]), /re-check the task/);
+    }
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('bundled continuity recovers capped provider turns only while selected for allowed roles', { timeout: 90000 }, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pi-n-continuity-provider-'));
   const agent = join(directory, 'agent');

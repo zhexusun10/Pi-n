@@ -185,7 +185,7 @@ pub(super) fn control_with_request_id(
     let action = serde_json::from_value(serde_json::Value::String(action))
         .map_err(|_| ApiError::invalid("Unknown action"))?;
     dispatch_control(ControlRequest {
-        action, node, instruction, run_id, execution_id, images, request_id,
+        action, node, instruction, run_id, execution_id, images, request_id, streaming_behavior: None,
     }, service)
 }
 

@@ -397,6 +397,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
                 <MarkdownImageStack
                   key={segment.key}
                   images={segment.images}
+                  imageScopeKey={imageScopeKey}
                   trailingCursor={segment.trailingCursor}
                 />
               ) : (

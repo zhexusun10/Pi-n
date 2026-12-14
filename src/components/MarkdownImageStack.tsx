@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Maximize2 } from "lucide-react";
 import { t } from "../i18n";
+import { BoundedLruCache } from "../lib/BoundedLruCache";
 import type { StackedMarkdownImage } from "../services/markdownImageStack";
 import { ImagePreviewModal, type PreviewImageItem } from "./modals/ImagePreviewModal";
 
 interface MarkdownImageStackProps {
   images: readonly StackedMarkdownImage[];
+  imageScopeKey: string;
   trailingCursor?: boolean;
 }
 
@@ -56,8 +58,23 @@ export function buildStackPreviewState(
   return { items, index: mappedIndex };
 }
 
+// Reserve the same space when revisiting history, without retaining image data
+// or reusing dimensions from the same path in a different run or execution.
+const workspaceRatios = new BoundedLruCache<string, number>(() => 8, 256);
+
+// Size before the transcript measures scroll position in the load handler.
+function sizeCard(img: HTMLImageElement, ratioKey?: string) {
+  const ratio = img.naturalWidth && img.naturalHeight
+    ? img.naturalWidth / img.naturalHeight
+    : ratioKey && workspaceRatios.get(ratioKey);
+  if (!ratio) return;
+  if (ratioKey && img.naturalWidth) workspaceRatios.set(ratioKey, ratio);
+  img.closest<HTMLElement>(".markdown-image-stack-card")?.style.setProperty("--card-ratio", String(ratio));
+}
+
 interface StackCardProps {
   image: StackedMarkdownImage;
+  ratioKey?: string;
   index: number;
   rel: number;
   isActive: boolean;
@@ -76,6 +93,7 @@ interface StackCardProps {
 
 const StackCard: React.FC<StackCardProps> = React.memo(({
   image,
+  ratioKey,
   index,
   rel,
   isActive,
@@ -92,12 +110,12 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
   onPointerCancelActive,
 }) => {
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const [aspectRatio, setAspectRatio] = useState<number>();
 
   const setImgNode = useCallback((node: HTMLImageElement | null) => {
     imgRef.current = node;
     onRegisterImg(index, node);
-  }, [index, onRegisterImg]);
+    if (node) sizeCard(node, ratioKey);
+  }, [index, onRegisterImg, ratioKey]);
 
   useEffect(() => {
     const node = imgRef.current;
@@ -121,9 +139,8 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
   else if (isBrowse) zIndex = absRel === 1 ? 8 : absRel === 2 ? 6 : 1;
   else zIndex = rel === 1 ? 8 : rel === 2 ? 6 : rel === 3 ? 4 : 1;
 
-  const dragStyle: React.CSSProperties & { "--card-ratio"?: number } = {
+  const dragStyle: React.CSSProperties = {
     zIndex,
-    "--card-ratio": aspectRatio,
     ...(isActive && isDragging ? {
       transform: `translate3d(${dragOffsetX}px, -4px, 0) rotate(${Math.max(-10, Math.min(10, dragOffsetX * 0.045))}deg) scale(1.015)`,
       transition: "none",
@@ -160,9 +177,7 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
         ) : (
           <img
             ref={setImgNode}
-            onLoad={({ currentTarget: img }) => {
-              if (img.naturalWidth && img.naturalHeight) setAspectRatio(img.naturalWidth / img.naturalHeight);
-            }}
+            onLoadCapture={event => sizeCard(event.currentTarget, ratioKey)}
             src={image.src}
             alt={image.alt}
             title={image.title}
@@ -185,6 +200,7 @@ StackCard.displayName = "StackCard";
 
 export const MarkdownImageStack: React.FC<MarkdownImageStackProps> = React.memo(({
   images,
+  imageScopeKey,
   trailingCursor = false,
 }) => {
   const total = images.length;
@@ -429,6 +445,7 @@ export const MarkdownImageStack: React.FC<MarkdownImageStackProps> = React.memo(
               <StackCard
                 key={key}
                 image={image}
+                ratioKey={image.workspacePath && `${imageScopeKey}:${image.workspacePath}`}
                 index={index}
                 rel={rel}
                 isActive={index === activeIndex}

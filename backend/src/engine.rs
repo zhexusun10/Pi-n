@@ -598,11 +598,21 @@ fn send_steer(
     let id = request_id
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let reserve = |reply| {
+        mailbox::Reservation::reserve(
+            execution_id,
+            instruction,
+            images.as_deref(),
+            &id,
+            crate::api_contract::StreamingBehavior::Steer,
+            reply,
+        )
+    };
     if acknowledge {
         let (tx, rx) = mpsc::channel();
-        mailbox::Reservation::reserve(execution_id, instruction, images.as_deref(), &id, Some(tx))?.wait(rx)
+        reserve(Some(tx))?.wait(rx)
     } else {
-        mailbox::Reservation::reserve(execution_id, instruction, images.as_deref(), &id, None)?.send()
+        reserve(None)?.send()
     }
 }
 

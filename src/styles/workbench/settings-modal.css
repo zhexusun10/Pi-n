@@ -530,11 +530,11 @@
   border-color: var(--border-hover);
 }
 
-.settings-language-row {
+.settings-select-row {
   flex-wrap: wrap;
 }
 
-.settings-language-row > span {
+.settings-select-row > span {
   flex: 1 1 180px;
 }
 
@@ -542,7 +542,7 @@
   margin-top: 10px;
 }
 
-.settings-language-row select {
+.settings-select-row select {
   min-width: 148px;
   max-width: 100%;
   height: 34px;
@@ -555,9 +555,9 @@
   font-weight: 500;
 }
 
-.settings-language-row select:focus,
-.settings-language-row select:focus-visible,
-.settings-language-row select:active {
+.settings-select-row select:focus,
+.settings-select-row select:focus-visible,
+.settings-select-row select:active {
   outline: none !important;
   box-shadow: none !important;
   border-color: var(--border-hover);

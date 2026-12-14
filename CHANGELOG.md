@@ -7,11 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-14
+
+### Added
+
+- Choose **Steer** (default) or **Queue** in Settings → UI. Queue waits for the current final reply before sending your message. Click ↑ below a queued message to interrupt and send it immediately.
+- Bundled `pi-goal-rail`, enabled by default. Use `/goal <task>` in Direct or with the Planner in Compile to have the agent recheck its work before finishing.
+
 ### Changed
 
+- Removed the “Pi” badge from slash-command suggestions.
 - Centered the macOS sidebar logo vertically between the window controls and the Workspace heading.
 - Drag the sidebar’s right edge to make it narrower. It snaps closed before you reach the left edge of the window. Click the slim white bar on the left to reopen it. The bar enlarges only on hover and shrinks back as soon as the pointer leaves. The default width for each window size is the maximum. This replaces the toggle button and macOS shortcut.
 - Refreshed the English and Chinese README screenshots with a sampled Windows Mica tint, a thin outline and a soft shadow to keep the window edges visible against GitHub’s background.
+
+### Fixed
+
+- `/goal` keeps the original command in Direct and Planner history for editing, without passing the command prefix to the model. A failed launch reports the error instead of leaving the conversation waiting for a reply.
+- Sidebar conversation cards now slide into place instead of jumping when pinning or unpinning changes the group headings without changing the card order.
+- Markdown image stacks now use the decoded image sizes before conversation history appears and reserve the same space when reopening a conversation while images reload.
 
 ## [2.6.0] - 2026-12-14
 
@@ -2164,7 +2178,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.6.0...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.6.1...HEAD
+[2.6.1]: https://github.com/zhexusun10/pi-n/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/zhexusun10/pi-n/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/zhexusun10/pi-n/compare/v2.4.2...v2.5.0
 [2.4.2]: https://github.com/zhexusun10/pi-n/compare/v2.4.1...v2.4.2

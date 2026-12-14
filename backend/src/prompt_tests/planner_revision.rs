@@ -580,6 +580,10 @@ fn planner_followup_context_is_omitted_when_there_is_no_active_work() {
         format!("{PLANNER_REWORK_NOTE}\n\nPlease review")
     );
     assert_eq!(
+        planner_followup_prompt_text("/goal Please review", &snapshot, true),
+        format!("{PLANNER_REWORK_NOTE}\n\n/goal Please review")
+    );
+    assert_eq!(
         planner_followup_prompt_text("Please review", &snapshot, false),
         "Please review"
     );

@@ -948,7 +948,10 @@ test("history Markdown images settle before first reveal and returning home stay
   const repository = "/mock/project";
   const config = { repository, model: "test/model", maxParallel: 2, maxFeedback: 3, autoApprove: false };
   const pngBuf = makeTestPng(600, 400);
-  const text = `${"Historical context paragraph.\n\n".repeat(12)}Preview:\n\n![chart](chart.png)\n\nClosing notes.`;
+  const portrait = makeTestPng(200, 400);
+  let holdPortrait;
+  const text = `${"Historical context paragraph.\n\n".repeat(12)}Preview:\n\n![chart](chart.png)\n\n` +
+    `Gallery:\n\n![One](one.png)\n![Two](two.png)\n![Tall](tall.png)\n\nClosing notes.`;
   const content = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }) + "\n";
   const snapshot = {
     runId: "img-run", config, planType: "serial", phase: "completed", approved: true, paused: false,
@@ -981,8 +984,10 @@ test("history Markdown images settle before first reveal and returning home stay
       const command = new URL(route.request().url()).pathname.slice(5);
       const body = route.request().postDataJSON();
       if (command === "get_workspace_image") {
-        await new Promise(resolve => setTimeout(resolve, 120));
-        await route.fulfill({ status: 200, contentType: "image/png", body: pngBuf });
+        const tall = body.path === "tall.png";
+        if (tall && holdPortrait) await holdPortrait.promise;
+        else await new Promise(resolve => setTimeout(resolve, tall ? 240 : 120));
+        await route.fulfill({ status: 200, contentType: "image/png", body: tall ? portrait : pngBuf });
         return;
       }
       let result;
@@ -1012,6 +1017,13 @@ test("history Markdown images settle before first reveal and returning home stay
 
     await page.evaluate(() => {
       window.imageRevealFrames = [];
+      document.addEventListener("pi-n:workspace-image-settled", event => {
+        const img = event.target.querySelector('.markdown-image-stack img[alt="Tall"]');
+        if (img?.naturalWidth && !img.hasAttribute("aria-busy")) {
+          const card = img.closest(".markdown-image-stack-card");
+          window.settledTallRatio ??= card.offsetWidth / card.offsetHeight;
+        }
+      });
       window.sampleImageReveal = true;
       const sample = () => {
         const scroller = document.querySelector(".initial-query-scroll");
@@ -1024,6 +1036,8 @@ test("history Markdown images settle before first reveal and returning home stay
               scrollTop: Math.round(scroller.scrollTop),
               scrollHeight: Math.round(scroller.scrollHeight),
               imgHeight: img ? Math.round(img.getBoundingClientRect().height) : 0,
+              stackTop: scroller.querySelector(".markdown-image-stack-stage")?.getBoundingClientRect().top,
+              stackHeight: scroller.querySelector(".markdown-image-stack-stage")?.offsetHeight,
               natWidth: img?.naturalWidth ?? 0,
               busy: img?.getAttribute("aria-busy") ?? null,
             });
@@ -1054,14 +1068,34 @@ test("history Markdown images settle before first reveal and returning home stay
     assert.ok(Math.abs(firstVisible.scrollTop - lastVisible.scrollTop) <= 1,
       `scrollTop does not jump after reveal (${firstVisible.scrollTop} vs ${lastVisible.scrollTop})`);
 
+    const settledRatio = await page.evaluate(() => window.settledTallRatio);
+    assert.ok(Math.abs(settledRatio - 0.5) < 0.01, `portrait card still using placeholder ratio at image settlement: ${settledRatio}`);
+    assert.ok(lastVisible.stackHeight > 0 && revealFrames.every(frame =>
+      frame.stackHeight === lastVisible.stackHeight && Math.abs(frame.stackTop - lastVisible.stackTop) <= 1),
+      `the stack should be stationary from first paint: ${JSON.stringify([firstVisible, lastVisible])}`);
+
     // Returning home must unmount the workspace in the same commit and keep the
     // landing composer strictly opaque on every frame.
     await assertOpaqueComposerNavigation(page, () =>
       page.getByRole("button", { name: "New conversation", exact: true }).click()
     );
     assert.equal(await page.locator(".workspace-view-wrapper").count(), 0);
+
+    // A slow re-fetch can outlast the history reveal deadline. The stack should
+    // already reserve its previous footprint before the portrait arrives.
+    holdPortrait = Promise.withResolvers();
+    await page.locator('[data-run-id="img-run"]').click();
+    const tall = page.locator('.markdown-image-stack img[alt="Tall"]');
+    await tall.waitFor({ state: "attached" });
+    await page.waitForFunction(() => Number(getComputedStyle(document.querySelector(".initial-query-scroll")).opacity) >= 0.99);
+    const cardSize = img => [img.closest(".markdown-image-stack-card").offsetWidth, img.closest(".markdown-image-stack-card").offsetHeight];
+    const reserved = await tall.evaluate(cardSize);
+    holdPortrait.resolve();
+    await page.waitForFunction(() => document.querySelector('.markdown-image-stack img[alt="Tall"]')?.naturalWidth === 200);
+    assert.deepEqual(await tall.evaluate(cardSize), reserved);
     assert.deepEqual(errors, []);
   } finally {
+    holdPortrait?.resolve();
     await context?.close();
   }
 });

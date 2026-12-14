@@ -181,19 +181,30 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let guard = start(&request, id.clone(), rpc.clone(), "opening").unwrap();
         assert!(start(&request, id.clone(), rpc, "duplicate").is_err());
-        let lease = mailbox::Reservation::node(&id, "unsent", None, "one").unwrap();
+        use crate::api_contract::StreamingBehavior;
+        let lease = mailbox::Reservation::node(&id, "unsent", None, "one", StreamingBehavior::Steer)
+            .unwrap();
         assert_eq!(pending.lock().unwrap().len(), 1);
         drop(lease); // failed SQLite transaction
         assert!(pending.lock().unwrap().is_empty());
-        mailbox::Reservation::node(&id, "sent", None, "two")
-            .unwrap()
-            .send()
-            .unwrap();
-        for expected in ["opening", "two"] {
-            let frame: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
-            assert_eq!(frame["id"], expected);
+        for (request_id, behavior) in [
+            ("two", StreamingBehavior::default()),
+            ("three", StreamingBehavior::FollowUp),
+        ] {
+            mailbox::Reservation::node(&id, "sent", None, request_id, behavior)
+                .unwrap()
+                .send()
+                .unwrap();
         }
-        let stale = mailbox::Reservation::node(&id, "stale", None, "three").unwrap();
+        let opening: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+        assert_eq!(opening["id"], "opening");
+        for (request_id, behavior) in [("two", "steer"), ("three", "followUp")] {
+            let frame: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+            assert_eq!(frame["id"], request_id);
+            assert_eq!(frame["streamingBehavior"], behavior);
+        }
+        let stale = mailbox::Reservation::node(&id, "stale", None, "four", StreamingBehavior::Steer)
+            .unwrap();
         drop(guard);
         assert!(stale.send().is_err());
         assert!(receiver.try_recv().is_err());

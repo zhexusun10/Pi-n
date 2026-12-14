@@ -303,6 +303,51 @@ test("Esc keeps slash suggestions closed while typing until a fresh slash", asyn
   } finally { await page.close(); }
 });
 
+test("/goal has no Pi badge, starts a real turn and stays out of Compile nodes", async () => {
+  const page = await browser.newPage();
+  try {
+    let enabled = true;
+    const executed = [];
+    await page.route("**/api/*", route => {
+      const command = route.request().url().split("/").at(-1);
+      const body = route.request().postDataJSON();
+      let result = command === "list_files" ? { files: [] } : command === "list_skills" ? { skills: [] }
+        : command === "provider_auth" ? { providers: [], models: [] } : {};
+      if (command === "extension_command" || command === "composer_command") {
+        if (body.operation === "catalog") result = { instance: "host", commands: enabled ? [{ name: "goal", source: "extension" }] : [] };
+        if (body.operation === "execute") executed.push(body.text);
+      }
+      return route.fulfill({ json: { result } });
+    });
+    const base = `http://127.0.0.1:${server.httpServer.address().port}/__commands`;
+    const composer = page.locator("textarea").first();
+    const goal = page.locator(".suggestion-item-title").getByText("/goal", { exact: true });
+    for (const suffix of ["", "?run=1", "?run=1&node=task&conversationModel=1"]) {
+      await page.goto(base + suffix);
+      await composer.fill("/");
+      await expect(goal).toBeVisible();
+      await expect(page.locator(".suggestion-item-badge.command")).toHaveCount(0);
+      await goal.click();
+      await expect(composer).toHaveValue("/goal ");
+      await composer.fill("/goal verify this");
+      await composer.press("Enter");
+      await expect(page.locator("output")).toContainText('"prompt":"/goal verify this"');
+    }
+    for (const suffix of ["?run=1&node=a", ""]) {
+      enabled = Boolean(suffix);
+      await page.goto(base + suffix);
+      await composer.fill("/");
+      await expect(page.getByText("/model", { exact: true })).toBeVisible();
+      await expect(goal).toHaveCount(0);
+      await composer.fill("/goal verify this");
+      await composer.press("Enter");
+      await expect(page.locator('.prompt-command-popover[role="alert"]')).toContainText(enabled ? "Planner" : "pi-goal-rail");
+      await expect(page.locator("output")).toContainText('"calls":[]');
+    }
+    assert.deepEqual(executed, []);
+  } finally { await page.close(); }
+});
+
 test("web search login completes from a slash query or partial extension argument", async () => {
   const page = await browser.newPage();
   try {

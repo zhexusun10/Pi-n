@@ -40,6 +40,7 @@ import { fileURLToPath } from 'node:url';
 
 import { withPiNSearchPreferences, withInheritedSearchCredentials } from './search-credentials.mjs';
 import { resolveAgentDir } from './agent-dir.mjs';
+import { bundledGoalRail, goalTask } from './goal.ts';
 
 function extensionLoaderModules() {
   return Promise.all([
@@ -425,7 +426,20 @@ export function installQueueIdentity() {
   };
   const markedPrompt = wrap(prompt, true);
   const preflights = new WeakMap<AgentSession, Promise<boolean>>();
+  // pi-goal-rail launches a nested, fire-and-forget sendUserMessage. Bind the
+  // RPC receipt to that actual turn, including auth errors and queue ordering.
+  type Goal = { session: AgentSession; original: string; task: string; started: () => void; run?: Promise<void> };
+  const goals = new AsyncLocalStorage<Goal>();
   AgentSession.prototype.prompt = async function (text, options) {
+    const goal = goals.getStore();
+    if (goal?.session === this && !goal.run && options?.source === 'extension' && text === goal.task) {
+      goal.run = markedPrompt.call(this, text, { ...options, preflightResult(disposition) {
+        if (disposition !== 'started') throw new Error('Goal did not start');
+        goal.started();
+      } });
+      // The outer RPC owns this promise; don't also emit a send_user_message error.
+      return;
+    }
     if (options?.source !== 'rpc' || deferredInputs.has(options)) return markedPrompt.call(this, text, options);
     // Pi runs RPC input hooks concurrently. Reserve a place before awaiting the
     // previous input, but don't serialize model replies or extension commands.
@@ -444,6 +458,19 @@ export function installQueueIdentity() {
         // A rejected opening cancels its waiting steers. An individual steer
         // failing its own preflight must not discard subsequent messages.
         allowNext = !opening;
+        const task = goalTask(text, process.env.PI_N_MODE === 'planner');
+        const command = task === undefined ? undefined : this.extensionRunner.getCommand('goal');
+        if (command?.sourceInfo.path === bundledGoalRail) {
+          if (!opening || !task) throw new Error('Use /goal <task> in an idle conversation');
+          if (options.images?.length) throw new Error('Goal commands cannot include attachments');
+          const launch: Goal = { session: this, original: text, task, started: () => {
+            options.preflightResult?.('started');
+            finish(true);
+          } };
+          await goals.run(launch, () => command.handler(task, this.extensionRunner.createCommandContext()));
+          if (!launch.run) throw new Error('Goal did not start');
+          return await launch.run;
+        }
         return await markedPrompt.call(this, text, { ...options, preflightResult(disposition) {
           options.preflightResult?.(disposition);
           finish(true);
@@ -537,6 +564,17 @@ export function installQueueIdentity() {
     });
   };
   Agent.prototype.prompt = function (input: any, ...rest: any[]) {
+    // Preserve the exact slash command in Pi's session and output. The context
+    // hook projects just the task for providers, including on later turns.
+    const goal = goals.getStore();
+    if (goal?.original && goal.session.agent === this && Array.isArray(input)) {
+      const user = input.find(message => message.role === 'user');
+      if (user?.content[0]?.type === 'text' && user.content[0].text === goal.task) {
+        user.content[0].text = goal.original;
+        user.piNGoal = true;
+      }
+      goal.original = ''; // Never tag an extension's later turn with this command.
+    }
     if (Array.isArray(input)) {
       for (const message of input) if (message && typeof message === 'object') identify(this as unknown as SessionAgent, message);
     } else if (input && typeof input === 'object') {

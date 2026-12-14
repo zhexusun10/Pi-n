@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundledTrim, bundledContinuity, bundledSimpleTimeout, bundledWebSearch, bundledFast, fastId, continuityId, simpleTimeoutId, simpleTimeoutName, extensionCatalog, executionResources, prepareHostExtensions, setExtensionEnabled, mcpAutoCodemodeId, trimId, webSearchId, webSearchExtension, workspacePolicyName } from '../engine/global-extensions.ts';
+import { bundledTrim, bundledContinuity, bundledGoalRail, goalRailId, bundledSimpleTimeout, bundledWebSearch, bundledFast, fastId, continuityId, simpleTimeoutId, simpleTimeoutName, extensionCatalog, executionResources, prepareHostExtensions, setExtensionEnabled, mcpAutoCodemodeId, trimId, webSearchId, webSearchExtension, workspacePolicyName } from '../engine/global-extensions.ts';
 import { pathKey } from '../engine/path-identity.mjs';
 import workspacePolicy from '../engine/prompt-extension.ts';
 import { loadPiNMcpConfig, projectMcpCatalog } from '../engine/mcp-config.ts';
@@ -88,6 +88,38 @@ test('global auto-discovery defaults external extensions to disabled and persist
     assert.ok(existsSync(f.extension));
     await assert.rejects(setExtensionEnabled(f.own, 'not-a-discovered-extension', true), /Unknown Pi extension/);
   } finally { f.close(); }
+});
+
+test('pi-goal-rail defaults on only for Direct, Planner and idle command discovery', async () => {
+  const f = fixture();
+  const previous = { ...process.env };
+  const mounted = async (role: string, flags: string[] = []) =>
+    (await executionResources(flags, f.own, role)).args.includes(bundledGoalRail);
+  try {
+    const row = (await extensionCatalog(f.own)).extensions.find(item => item.id === goalRailId);
+    assert.ok(row?.bundled && row.enabled && !row.required);
+    delete process.env.PI_N_COMMAND_PROJECT;
+    delete process.env.PI_N_AGENT_KIND;
+    assert.ok(await mounted('planner'));
+    assert.ok(!await mounted('planner', ['--no-extensions']));
+    assert.ok(!await mounted('merger'));
+    process.env.PI_N_COMMAND_PROJECT = '1';
+    assert.ok(await mounted('node'));
+    delete process.env.PI_N_COMMAND_PROJECT;
+    process.env.PI_N_AGENT_KIND = 'node';
+    assert.ok(!await mounted('node'));
+    process.env.PI_N_AGENT_KIND = 'serial';
+    assert.ok(await mounted('node'));
+    await setExtensionEnabled(f.own, goalRailId, false);
+    assert.ok(!await mounted('node'));
+    assert.ok(!await mounted('planner'));
+  } finally {
+    for (const key of ['PI_N_AGENT_KIND', 'PI_N_COMMAND_PROJECT']) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+    f.close();
+  }
 });
 
 test('Merger loads continuity and simple-timeout as exceptions; trim is mandatory for all roles', async () => {
@@ -696,6 +728,7 @@ test('selection also works when dedicated and global Pi directories are identica
 for (const [name, id, bundled, toggles] of [
   ['pi-trim', trimId, bundledTrim, [true]],
   ['pi-continuity', continuityId, bundledContinuity, [true, false, true]],
+  ['pi-goal-rail', goalRailId, bundledGoalRail, [true, false, true]],
   ['pi-simple-timeout', simpleTimeoutId, bundledSimpleTimeout, [true, false, true]],
   ['pi-better-web-search', webSearchId, bundledWebSearch, [true, false, true]],
 ] as const) {
@@ -986,6 +1019,8 @@ test('prepared native runtime includes continuity and respects the same removabl
     }).trim();
     assert.ok(existsSync(join(runtime, 'node_modules/pi-continuity/extensions/index.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-continuity/lib/continuity.ts')));
+    assert.ok(existsSync(join(runtime, 'node_modules/pi-goal-rail/extensions/index.ts')));
+    assert.ok(existsSync(join(runtime, 'node_modules/pi-goal-rail/lib/completion.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-simple-timeout/extensions/index.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-simple-timeout/lib/bash-timeout.ts')));
     assert.ok(existsSync(join(runtime, 'node_modules/pi-better-web-search/extensions/index.ts')));

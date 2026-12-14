@@ -160,7 +160,7 @@ export function usePromptSuggestions({
   const suggestions = useMemo<SuggestionCandidate[]>(() => {
     if (!triggerMode) return [];
     const commandItems: SuggestionCandidate[] = triggerStart === 0 ? commands.suggestions.map(item => ({
-      ...item, id: `command-${item.value}`, type: "command", badge: "Pi", _score: item.score,
+      ...item, id: `command-${item.value}`, type: "command", _score: item.score,
     })) : [];
     if (commands.argumentMode) return commandItems;
 

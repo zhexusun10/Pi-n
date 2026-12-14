@@ -263,10 +263,20 @@ pub enum ControlAction {
     InterruptSteer, InterruptSteerPlanner, MessageNode, Intervene, ContinueMerger,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum StreamingBehavior {
+    #[default]
+    Steer,
+    FollowUp,
+}
+
 #[derive(Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlRequest {
     pub action: ControlAction,
+    #[ts(optional)]
+    pub streaming_behavior: Option<StreamingBehavior>,
     #[ts(optional)]
     pub run_id: Option<String>,
     #[ts(optional)]
@@ -288,6 +298,7 @@ pub(crate) fn render_typescript(policies: BTreeMap<&str, BTreeMap<&str, RequestP
         crate::store::ConversationSummary::decl(),
         crate::snapshot_view::SnapshotProjection::<'static>::decl(),
         ControlAction::decl(),
+        StreamingBehavior::decl(),
         ControlRequest::decl(),
         Value::decl(),
         ErrorCode::decl(),

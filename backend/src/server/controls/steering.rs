@@ -109,7 +109,9 @@ fn node_steer_recorded(
 }
 
 impl ControlRequest {
-    pub(super) fn interrupt(self, service: &Arc<Service>, planner: bool) -> ApiResult<Snapshot> {
+    pub(super) fn interrupt(mut self, service: &Arc<Service>, planner: bool) -> ApiResult<Snapshot> {
+        // An explicit interrupt always takes priority over the composer's queue preference.
+        self.streaming_behavior = None;
         let Self {
             node,
             instruction,
@@ -309,6 +311,7 @@ impl ControlRequest {
                 &transport,
                 images.as_deref(),
                 &id,
+                self.streaming_behavior.unwrap_or_default(),
             )?
             .ok_or_else(ApiError::planner_inactive)?;
             let mut events = Vec::new();
@@ -487,6 +490,7 @@ impl ControlRequest {
             instruction.trim(),
             images.as_deref(),
             &request_id,
+            self.streaming_behavior.unwrap_or_default(),
         )?;
         runtime.emit(EventKind::Steered {
             execution_id: execution_id.clone(),

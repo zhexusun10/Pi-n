@@ -15,10 +15,11 @@ In **Settings → Compile mode settings**, **Enable Feedback** defaults off; the
 
 ## Bundled Pi plugins
 
-Manage bundled extensions in **Settings → Global Pi extensions**. Four are enabled by default. Removing an extension disables it in Pi^n and leaves global files intact.
+Manage bundled extensions in **Settings → Global Pi extensions**. Five are enabled by default. Removing an extension disables it in Pi^n and leaves global files intact.
 
 - **`pi-trim`** *(always enabled)*: trims Pi's redundant system-prompt boilerplate while preserving tool schemas, `<rules>`, and your instructions.
 - **`pi-continuity`**: automatically recovers interrupted streams, output-length truncations, cooldowns, and dangling tool-call tails without injecting synthetic "Continue" prompts.
+- **`pi-goal-rail`**: use `/goal <task>` in an idle Direct or Planner conversation. The agent continues unfinished work and rechecks it after the first completion claim. It stops after two confirmations or six rounds by default. Extra rounds use model quota. Compile nodes and Merger do not load this extension.
 - **`pi-simple-timeout`**: Pi^n starts `bash` commands with a 120s default timeout. Change it with `/timeout` or restore the Pi^n setting with `/timeout 120s`. Existing settings are preserved.
 - **`pi-better-web-search`**: provides `web_search` and URL fetching via Parallel, Octen, Keenable, Exa, Perplexity, or DeepSeek. Parallel and Octen use dedicated schemas without cross-provider fallback; Parallel takes priority if both are configured. In Settings → Extensions, choose **Configure** on the pi-better-web-search row to manage local API keys and choose one preferred provider for search and fetch. Choosing Perplexity leaves fetch on automatic. The Keenable row includes an opt-in for its free public endpoint. Queries and URLs sent to that endpoint may be public.
 - **`pi-n-fast`** starts off. Click **Add** to enable [speed commands](#pi-slash-commands) per session. To request Fast by default, choose **Configure → Global**. Neither option changes your standalone Pi settings.
@@ -145,7 +146,7 @@ A successful Planner turn in the source project can also leave background servic
 
 ### Steers and attachments
 
-When an agent picks up queued steers, it reads them together in the next model request. Each message keeps its place in the queue and its own attachments.
+In **Settings → UI → Messages while running**, choose **Steer** (default) to send before the next model call or **Queue** to wait for the current final reply. Switching modes affects new messages only. Each message keeps its own attachments. You can still interrupt and send immediately in either mode.
 
 Accepted text clears from the input; a rejected send keeps the draft. Planner steers appear in a separate pending area and join the conversation when taken, usually after the current tool-call batch; they do not interrupt tools. A steer proven unaccepted returns to the input. A recorded steer keeps its pending place even if queued, taken, failed or uncertain. Inspect the conversation before retrying an uncertain steer: Pi^n will not resend it automatically. Tool cards distinguish calls being generated from calls running.
 

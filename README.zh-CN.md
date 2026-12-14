@@ -69,7 +69,7 @@
 
 我们非常认同 Pi 守住极简内核的克制——**也正是这份边界，催生了 Pi<sup>n</sup> 的诞生。** Pi<sup>n</sup> 完整保留 Pi 纯粹无偏置的核心循环，将其打磨为真正开箱即用的工程产品：
 
-- **四款精准插件，开箱补齐短板** — **`pi-trim`**、**`pi-continuity`**、**`pi-simple-timeout`** 与 **`pi-better-web-search`** 默认协同启用，逐一解决上述四类真实痛点，同时绝不向模型注入多余先验偏置。
+- **五款插件默认启用** — **`pi-trim`**、**`pi-continuity`**、**`pi-simple-timeout`** 与 **`pi-better-web-search`** 解决上述四类问题。使用 `/goal` 时，**`pi-goal-rail`** 还会让模型复查任务完成情况。
 - **30 秒零配置原生桌面端** — macOS / Windows 安装包（及 Linux 浏览器发布包）内置 Rust 后端、锁定版本 Pi `1.10.0`、私有 Node.js `22.19.0` 与按需便携 Git，同时 100% 兼容 Pi 的 OAuth / API Key、`models.json`、MCP、Skills 与外部扩展。我们会在后续发布中持续更新锁定的 Pi 版本。
 - **阅读时极度克制，审查时纤毫毕现** — 一键在“完整思维链 + 工具卡片 + 语法高亮内联 Diff”与“单行简约摘要”之间切换，配合停靠式原生终端、可翻阅图表堆叠与执行中随时打断引导。
 - **按需无摩擦扩展至 `n` 个 Pi（`Compile` 模式）** — 当任务自然拆分为例如数据库、API、前端、Worker 与测试等独立工作流时，编译为**确定性（Deterministic）**的 Rust 执行图——**No more lost in translation**，**No Supervisor in the Execution Loop**，以真实 Git 工作区交接状态。
@@ -133,10 +133,10 @@
 
 ## 内置插件
 
-打开 **Settings → 扩展** 管理内置插件。其中四款默认启用。
+打开 **Settings → 扩展** 管理内置插件。其中五款默认启用。
 
 <p align="center">
-  <img src="assets/readme-plugins-zh.png" width="100%" alt="Pi 全局扩展：五款内置插件均已启用，pi-n-fast 的挂载范围为全局。">
+  <img src="assets/readme-plugins-zh.png" width="100%" alt="Pi 全局扩展：pi-n-fast 的挂载范围为全局。">
   <br><sub>图中已额外挂载 <code>pi-n-fast</code>。在<strong>待选扩展</strong>中点击<strong>添加</strong>，再通过<strong>配置</strong>选择「会话级」或「全局」。</sub>
 </p>
 
@@ -144,6 +144,7 @@
 | --- | --- | --- | --- |
 | **[`pi-trim`](https://github.com/zhexusun10/pi-trim)** | 始终启用 | 系统提示词中的 tool section 与工具 description 重复，附带的 Pi 文档对 99% 任务无用 | *"Less Pi in Pi."* 剥离冗余工具文本列表与 Pi 自身样板文档（将 Pi 1.5.0 默认系统文本削减 **70.4%**），完整保留工具 Schema、`<rules>` 与你的指令。 |
 | **[`pi-continuity`](https://github.com/zhexusun10/pi-continuity)** | 默认启用 | 触及 output limit、流式中断或瞬时失败时直接报错，无法优雅断点续跑 | 通过 Pi 公共会话边界自动恢复输出截断、流式断连、冷却等待、额度轮询、空回复与工具调用尾挂，绝不注入伪造的 `"Continue"` 提示词。 |
+| **[`pi-goal-rail`](https://github.com/zhexusun10/pi-goal-rail)** | 默认启用 | 模型可能在验证结果之前就停下 | 输入 `/goal <任务>` 让模型执行并复查。Direct 可用，Compile 仅对 Planner 生效，不影响节点和 Merger。 |
 | **[`pi-simple-timeout`](https://github.com/zhexusun10/pi-timeout)** | 默认启用 | 模型漏写超时参数时，测试或命令行可能无限挂起卡死整个任务 | 为内置 `bash` 工具配置默认 **120 秒**超时（支持 `/timeout` 实时调整），杜绝阻塞命令拖死运行。 |
 | **[`pi-better-web-search`](https://github.com/zhexusun10/pi-better-web-search)** | 默认启用 | 出厂不带 `web_search`，无法检索最新文档、规范与报错信息 | 统一的 `web_search` 与网页抓取工具，支持 **Parallel、Octen、Keenable、Exa、Perplexity、DeepSeek**；Parallel 和 Octen 使用独立 schema 且不跨源回退，其他路由支持自动回退。在**设置 → 扩展 → pi-better-web-search → 配置**中管理 Key、为搜索与抓取选择同一个首选服务商，或在 Keenable 行授权使用免费公共端点。 |
 | **`pi-n-fast`** | 默认不挂载 | 按会话切换 OpenAI 加速档位 | **仅适用于支持相应服务档位的 OpenAI 模型**（包括通过 Codex 接入的模型）。点击输入框中模型名左侧的闪电切换 Fast，或用 `/fast`、`/ultra` 切换档位。实心闪电表示已开启加速。选择「全局」后，新会话默认开启 Fast。加速可能额外收费。 |
@@ -288,7 +289,7 @@ npm run dev
 ### 60 秒开启第一个任务
 
 1. **绑定项目与服务商** — 打开 **Settings** 选择项目目录，完成服务商认证（OAuth 浏览器/设备码登录、API Key 或 `npm run pi`）并选择默认 `provider/model`。
-2. **在 Direct 模式开工** — 四款内置插件立即就绪；随时一键切换详尽与简约视图，呼出 **文件变更** 审查内联 Diff，或打开底部停靠终端。
+2. **在 Direct 模式开工** — 默认插件立即就绪；随时一键切换详尽与简约视图，呼出 **文件变更** 审查内联 Diff，或打开底部停靠终端。
 3. **按需切换 Compile 并行加速** — 遇到多流工程时切换 **Compile** 模式，执行中随时按 **`Option+S` / `Alt+S`** 打断并实时引导，完成后直接在项目目录验收提交。
 
 <details>

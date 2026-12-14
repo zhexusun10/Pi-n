@@ -122,7 +122,7 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
           return false;
         }
         const fields = { runId: state.runId, node: resolvedNode, instruction: text,
-          images: options?.images, requestId: message.steerRequestId };
+          streamingBehavior: options?.mode, images: options?.images, requestId: message.steerRequestId };
         const bindTiming = startsWork && action === 'intervene'
           ? dispatchTiming(routeType === 'serial' ? 'direct' : 'node', sentAt) : undefined;
         const receipt = action !== "intervene" && executionId
@@ -234,7 +234,8 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
       return run(async () => {
         try {
           const snapshot = await runtimeService.control(options?.interrupt ? "interrupt_steer_planner" : "steer_planner", {
-            runId: planningRunId, instruction: text, images: options?.images, requestId: message.plannerSteerId,
+            runId: planningRunId, instruction: text, streamingBehavior: options?.mode,
+            images: options?.images, requestId: message.plannerSteerId,
           });
           const events = snapshot.events ?? [];
           const submitted = events.some(event => event.type === "planner_steer_submitted" && event.request_id === message.plannerSteerId);

@@ -1,10 +1,12 @@
 import { useSyncExternalStore } from "react";
 import { tokens } from "../tokens";
+import type { StreamingBehavior } from "./apiContract.generated";
 
 /** Browser-local UI preferences: never part of the Run snapshot or backend config. */
 export const AUTO_EXPAND_COT_KEY = "pi_n_auto_expand_cot_v1";
 export const EXECUTION_OVERVIEW_KEY = "pi_n_execution_overview_v1";
 const COMPOSER_BUTTONS_KEY = "pi_n_composer_buttons_v1";
+const STREAMING_BEHAVIOR_KEY = "pi_n_streaming_behavior_v1";
 export const LANDING_BACKGROUND_KEY = "pi_n_landing_background_v1";
 export const CUSTOM_LANDING_BACKGROUND_KEY = "pi_n_custom_landing_background_v1";
 export const ACCENT_COLOR_KEY = "pi_n_accent_color_v1";
@@ -107,7 +109,7 @@ function readComposerButtons(): ComposerButtons {
 }
 
 let composerButtons = readComposerButtons();
-const composerButtonListeners = new Set<() => void>();
+const composerListeners = new Set<() => void>();
 
 export function currentComposerButtons(): ComposerButtons {
   return composerButtons;
@@ -118,16 +120,37 @@ export function setComposerButtons(buttons: ComposerButtons): void {
   try {
     writableStorage()?.setItem(COMPOSER_BUTTONS_KEY, JSON.stringify(buttons));
   } catch { }
-  for (const listener of composerButtonListeners) listener();
+  for (const listener of composerListeners) listener();
 }
 
-function subscribeToComposerButtons(listener: () => void) {
-  composerButtonListeners.add(listener);
-  return () => { composerButtonListeners.delete(listener); };
+function subscribeToComposer(listener: () => void) {
+  composerListeners.add(listener);
+  return () => { composerListeners.delete(listener); };
 }
 
 export function useComposerButtons(): ComposerButtons {
-  return useSyncExternalStore(subscribeToComposerButtons, currentComposerButtons, currentComposerButtons);
+  return useSyncExternalStore(subscribeToComposer, currentComposerButtons, currentComposerButtons);
+}
+
+let streamingBehavior: StreamingBehavior = "steer";
+try {
+  if (readableStorage()?.getItem(STREAMING_BEHAVIOR_KEY) === "followUp") streamingBehavior = "followUp";
+} catch { }
+
+export function currentStreamingBehavior(): StreamingBehavior {
+  return streamingBehavior;
+}
+
+export function setStreamingBehavior(behavior: StreamingBehavior): void {
+  streamingBehavior = behavior;
+  try {
+    writableStorage()?.setItem(STREAMING_BEHAVIOR_KEY, behavior);
+  } catch { }
+  for (const listener of composerListeners) listener();
+}
+
+export function useStreamingBehavior(): StreamingBehavior {
+  return useSyncExternalStore(subscribeToComposer, currentStreamingBehavior, currentStreamingBehavior);
 }
 
 /** The backend owns this preference so it can skip prewarming before the UI starts.

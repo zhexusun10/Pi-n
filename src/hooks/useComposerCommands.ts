@@ -232,9 +232,9 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     const query = text.match(/^\/([^\s/]*)$/)?.[1].toLowerCase();
     if (query === undefined) return [];
     const matched = mergeCommands(commands?.commands ?? [])
-      .filter(command => (!modelNode || command.name !== "name") && (canAuthorHook || command.name !== "ambienthook"))
+      .filter(command => (!modelNode || (command.name !== "name" && command.name !== "goal")) && (canAuthorHook || command.name !== "ambienthook"))
       .map(command => ({
-        title: `/${command.name}`, subtitle: t(command.description ?? "Pi command"),
+        title: `/${command.name}`, subtitle: command.name === "goal" ? t("执行任务并在结束前复查：/goal <任务>") : t(command.description ?? "Pi command"),
         value: `/${command.name} `, score: scoreMatch(command.name, query),
       }));
     if (hasWebSearch) matched.push(loginSuggestion(scoreMatch(loginName, query)));
@@ -255,7 +255,7 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
   };
 
   // Keep skills, templates, paths, and unrecognized slash text on the normal, durable prompt-submission path.
-  const execute = async (text: string, options?: { hasAttachment?: boolean; isDraftCurrent?: () => boolean; fromFastToggle?: boolean }): Promise<"prompt" | "handled" | "menu"> => {
+  const execute = async (text: string, options?: { hasAttachment?: boolean; busy?: boolean; isDraftCurrent?: () => boolean; fromFastToggle?: boolean }): Promise<"prompt" | "handled" | "menu"> => {
     const startedGeneration = generation.current;
     const isCurrent = () => generation.current === startedGeneration && identity.current === scopeKey;
     const command = parseSlashCommand(text);
@@ -266,6 +266,20 @@ export function useComposerCommands({ text, repository, runId, node, planMode, c
     if (blockedCommands.has(command.name.toLowerCase())) {
       if (command.args) return "prompt";
       throw new Error(t("此指令由 Pi^n 管理，不支持在输入框中执行。"));
+    }
+    if (command.name === "goal") {
+      // Goal starts inference. Submit through the Run, not a command-only worker
+      // (which cannot send a user message or persist a conversation).
+      if (modelNode) throw new Error(t("Compile 模式下请在 Planner 主对话中使用 /goal。"));
+      ensureNoAttachment();
+      if (!command.args) { setText("/goal "); return "menu"; }
+      if (options?.busy) throw new Error(t("请等待当前任务结束后再使用 /goal。"));
+      const { catalog } = await loadCommandCatalog();
+      if (!isCurrent() || options?.isDraftCurrent?.() === false) return "menu";
+      if (!catalog.commands.some(item => item.name === "goal" && item.source === "extension")) {
+        throw new Error(t("当前会话未挂载 pi-goal-rail。请在设置 → Pi 全局扩展中添加该扩展。"));
+      }
+      return "prompt";
     }
     if (command.name === "ambienthook") {
       ensureNoAttachment();

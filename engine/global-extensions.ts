@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { isCaseInsensitive, pathKey, toHostInput } from './path-identity.mjs';
 import { fileURLToPath } from 'node:url';
+import { bundledGoalRail } from './goal.ts';
 import { parsePiArgs, DefaultPackageManager, SettingsManager, createBashTimeoutBridge, createMcpExtension, composerCommandsExtension, loadBundledSimpleTimeout, loadBundledWebSearch, type InlineExtension } from './pi-compat.ts';
 import { compactBashOutputEnabled, compactBashOutputId, fastId, readExtensionPreferences } from './extension-preferences.mjs';
 import { loadPiNMcpConfig } from './mcp-config.ts';
@@ -23,6 +24,8 @@ export const trimId = 'npm:pi-trim';
 export const bundledTrim = fileURLToPath(new URL('../node_modules/pi-trim/extensions/index.ts', import.meta.url));
 export const continuityId = 'npm:pi-continuity';
 export const bundledContinuity = fileURLToPath(new URL('../node_modules/pi-continuity/extensions/index.ts', import.meta.url));
+export const goalRailId = 'npm:pi-goal-rail';
+export { bundledGoalRail };
 export const simpleTimeoutId = 'npm:pi-simple-timeout';
 export const bundledSimpleTimeout = fileURLToPath(new URL('../node_modules/pi-simple-timeout/extensions/index.ts', import.meta.url));
 export const webSearchId = 'npm:pi-better-web-search';
@@ -36,6 +39,7 @@ export const bundledFast = fileURLToPath(new URL('./fast.ts', import.meta.url));
 const bundledExtensions = [
   { id: trimId, name: 'pi-trim', path: bundledTrim, required: true, defaultEnabled: true },
   { id: continuityId, name: 'pi-continuity', path: bundledContinuity, required: false, defaultEnabled: true },
+  { id: goalRailId, name: 'pi-goal-rail', path: bundledGoalRail, required: false, defaultEnabled: true },
   { id: simpleTimeoutId, name: 'pi-simple-timeout', path: bundledSimpleTimeout, required: false, defaultEnabled: true },
   { id: webSearchId, name: 'pi-better-web-search', path: bundledWebSearch, required: false, defaultEnabled: true },
   { id: fastId, name: 'pi-n-fast', path: bundledFast, required: false, defaultEnabled: false },
@@ -431,6 +435,13 @@ export async function executionResources(args: string[], directory: string, role
   const continuityAllowed = role === 'planner' || role === 'node' || role === 'merger';
   if (continuityAllowed && discoverExtensions && (getOverride(state, continuityId) ?? bundledDefault(continuityId))) {
     extensions.push(bundledContinuity);
+  }
+  // Idle conversations discover commands via a short-lived catalog worker.
+  // Only Direct and Planner sessions run goals, never Compile nodes or Merger.
+  const goalAllowed = boundRole === 'planner' || boundRole === 'direct' ||
+    (role === 'node' && !process.env.PI_N_AGENT_KIND && process.env.PI_N_COMMAND_PROJECT !== undefined);
+  if (goalAllowed && discoverExtensions && (getOverride(state, goalRailId) ?? bundledDefault(goalRailId))) {
+    extensions.push(bundledGoalRail);
   }
   extensions.push(bundledTrim);
   // Pi applies the last --exclude-tools. Keep caller exclusions (including

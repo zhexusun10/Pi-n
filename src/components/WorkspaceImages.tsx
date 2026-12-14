@@ -157,8 +157,11 @@ export function useWorkspaceImages(root: RefObject<HTMLDivElement | null>, html:
           notifyTranscriptContentGrowth(container);
           notifySettled();
         };
+        // A decoded blob may be complete before its load event. Stack cards
+        // must run their load capture handler before the transcript is revealed.
+        const managed = image.dataset.managedImage === "true";
         if (image.getAttribute("src") === url) {
-          if (image.complete && image.naturalWidth > 0) {
+          if (image.complete && image.naturalWidth > 0 && !(managed && image.hasAttribute("aria-busy"))) {
             image.removeAttribute("aria-busy");
             notifySettled();
           } else {
@@ -169,10 +172,11 @@ export function useWorkspaceImages(root: RefObject<HTMLDivElement | null>, html:
           return;
         }
         image.decoding = "sync";
+        if (managed) image.setAttribute("aria-busy", "true");
         image.onload = onReady;
         image.onerror = () => failed(image);
         image.src = url;
-        if (image.complete && image.naturalWidth > 0) {
+        if (!managed && image.complete && image.naturalWidth > 0) {
           image.onload = null;
           onReady();
         }

@@ -706,7 +706,6 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
         draftStore={composerDrafts}
         draftKey={composerDraftKey}
         onSubmit={handleSendMessageWithScroll}
-        placeholder={isMainViewWorking ? t("Steer...") : t("Type...")}
         isExecuting={isMainViewWorking}
         isWorking={isMainViewWorking}
         onInterrupt={onInterrupt ? () => { restoreUncommittedSteerDrafts(); onInterrupt(); } : undefined}

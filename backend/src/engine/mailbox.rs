@@ -1,6 +1,7 @@
 //! A reservation pins a specific RPC instance while the Run commits a receipt.
 //! Dropping an unsent reservation never writes to Pi or leaves a handoff lease.
 use super::*;
+use crate::api_contract::StreamingBehavior;
 
 pub(crate) const ACK_WINDOW: Duration = Duration::from_secs(10);
 
@@ -17,9 +18,10 @@ impl Reservation {
         instruction: &str,
         images: Option<&[crate::model::ImageAttachment]>,
         id: &str,
+        behavior: StreamingBehavior,
     ) -> Result<Self, String> {
         let text = format!("{instruction}\n\n<pi-n-node-steer-id>{id}</pi-n-node-steer-id>");
-        Self::reserve(execution, &text, images, id, None)
+        Self::reserve(execution, &text, images, id, behavior, None)
     }
 
     pub(crate) fn planner(
@@ -27,9 +29,10 @@ impl Reservation {
         instruction: &str,
         images: Option<&[crate::model::ImageAttachment]>,
         id: &str,
+        behavior: StreamingBehavior,
     ) -> Result<Option<Self>, String> {
         planner_registration(run)?
-            .map(|planner| Self::reserve(&planner.id, instruction, images, id, None))
+            .map(|planner| Self::reserve(&planner.id, instruction, images, id, behavior, None))
             .transpose()
     }
 
@@ -38,9 +41,10 @@ impl Reservation {
         instruction: &str,
         images: Option<&[crate::model::ImageAttachment]>,
         id: &str,
+        behavior: StreamingBehavior,
         reply: Option<mpsc::Sender<Result<Value, String>>>,
     ) -> Result<Self, String> {
-        let mut command = serde_json::json!({"id":id,"type":"prompt","message":instruction,"streamingBehavior":"steer"});
+        let mut command = serde_json::json!({"id":id,"type":"prompt","message":instruction,"streamingBehavior":behavior});
         if let Some(images) = images.filter(|items| !items.is_empty()) {
             command["images"] = crate::model::ImageAttachment::rpc_payload(images);
         }

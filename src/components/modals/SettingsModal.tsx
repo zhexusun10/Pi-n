@@ -40,7 +40,8 @@ import { UpdateSettings } from "../UpdateSettings";
 import { normalizeWorkspacePath } from "../../services/workspaceConversations";
 import {
   autoExpandCotEnabled, setAutoExpandCot, useCompileModeHidden, executionOverviewPreference, setExecutionOverview,
-  currentComposerButtons, setComposerButtons, currentLandingBackground, setLandingBackground,
+  currentComposerButtons, setComposerButtons, currentStreamingBehavior, setStreamingBehavior,
+  currentLandingBackground, setLandingBackground,
   currentCustomLandingBackground, setCustomLandingBackground,
   type CustomCodeLanguage, type CustomLandingBackground,
   currentAccentColor, setAccentColor,
@@ -123,6 +124,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const hideCompileMode = hideCompileDraft ?? savedHideCompileMode;
   const [executionOverview, setExecutionOverviewDraft] = useState(executionOverviewPreference);
   const [composerButtons, setComposerButtonsDraft] = useState(currentComposerButtons);
+  const [streamingBehavior, setStreamingBehaviorDraft] = useState(currentStreamingBehavior);
   const [landingBackground, setLandingBackgroundDraft] = useState(() => currentLandingBackground());
   const [customBackground, setCustomBackgroundDraft] = useState<CustomLandingBackground | null>(() => currentCustomLandingBackground());
   const [customBackgroundError, setCustomBackgroundError] = useState("");
@@ -233,6 +235,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setAutoExpandCot(autoExpandCot);
       setExecutionOverview(executionOverview);
       setComposerButtons(composerButtons);
+      setStreamingBehavior(streamingBehavior);
       setCustomLandingBackground(customBackground);
       setLandingBackground(landingBackground === "custom" && !customBackground ? "grid" : landingBackground);
       if (normalizedCustomAccentHex) setCustomAccentHex(normalizedCustomAccentHex);
@@ -468,6 +471,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setHideCompileDraft(undefined);
       setExecutionOverviewDraft(executionOverviewPreference());
       setComposerButtonsDraft(currentComposerButtons());
+      setStreamingBehaviorDraft(currentStreamingBehavior());
       const savedCustomBg = currentCustomLandingBackground();
       setLandingBackgroundDraft(currentLandingBackground());
       setCustomBackgroundDraft(savedCustomBg);
@@ -998,6 +1002,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   aria-label={t("通知提示音")}
                 />
               </label>
+              <label className="settings-toggle-row settings-select-row">
+                <span>
+                  <strong>{t("运行时发送消息")}</strong>
+                  <small>{t("Steer 在下一次模型调用前发送。Queue 等模型给出最终回复后再发送，也可点击排队消息下方的 ↑ 打断并立即发送。")}</small>
+                </span>
+                <select
+                  aria-label={t("运行时发送消息")}
+                  value={streamingBehavior}
+                  disabled={saving}
+                  onChange={event => setStreamingBehaviorDraft(event.target.value === "followUp" ? "followUp" : "steer")}
+                >
+                  <option value="steer">Steer</option>
+                  <option value="followUp">Queue</option>
+                </select>
+              </label>
               <div className="settings-toggle-row settings-composer-row">
                 <span>
                   <strong>{t("输入框按钮")}</strong>
@@ -1497,7 +1516,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 <Power size={16} aria-hidden="true" />
                 <h4 id="autostart-settings-title">{t("桌面设置")}</h4>
               </div>
-              <label className="settings-toggle-row settings-language-row">
+              <label className="settings-toggle-row settings-select-row settings-language-row">
                 <span>
                   <strong>{t("界面语言")}</strong>
                   <small>{t("选择界面显示语言，确认后将重新加载界面生效。")}</small>

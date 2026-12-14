@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { fixtureSummaries, fixtureFileChanges } from "./fixtures/current-api.mjs";
+import { fixtureSummaries, fixtureFileChanges, fixtureExecutionPage } from "./fixtures/current-api.mjs";
 import test, { before, after } from "node:test";
 import { connectOrLaunchBrowser } from "./fixtures/ui-browser.mjs";
 import { createServer } from "vite";
@@ -535,6 +535,64 @@ test("home background saves only after acceptance, persists, and preserves the a
   } finally {
     await context.close();
   }
+});
+
+test("UI settings switch live messages from Steer to Queue without losing interrupt-and-send", { timeout: 45_000 }, async () => {
+  const context = await browser.newContext({ locale: "en-US", reducedMotion: "reduce" });
+  const run = { ...conversation, planType: "serial", phase: "running", approved: true,
+    graph: { ...conversation.graph, nodes: [{ id: "task", task: "Work" }] },
+    nodes: { task: { status: "running", revision: 1, instruction: "Work" } },
+    executions: [{ id: "live", node: "task", revision: 1, attempt: 1, status: "running", startedAt: 1, outputBytes: 0 }] };
+  const initial = { ...bootstrap, conversations: fixtureSummaries([run]) };
+  const controls = [];
+  await context.addInitScript(repository => {
+    localStorage.setItem("pi_n_language_v1", "en");
+    localStorage.setItem("pi_n_projects", JSON.stringify([{ id: repository, path: repository, name: "Queue", lastOpened: 1 }]));
+  }, repository);
+  await context.route("**/api/*", async route => {
+    const command = new URL(route.request().url()).pathname.slice(5);
+    const body = route.request().postDataJSON();
+    if (command === "control") {
+      controls.push(body);
+      const target = { timestamp: Date.now(), execution_id: "live", request_id: body.requestId };
+      run.events = [{ ...target, type: "steered", sequence: 1, node: "task", instruction: body.instruction },
+        { ...target, type: "node_steer_status", sequence: 2, status: "queued" }];
+    }
+    const results = { bootstrap: initial, save_config: { ...initial, config: body?.config },
+      history: run, load_run: run, snapshot: run, control: run, composer_command: { snapshot: run, messages: [] },
+      snapshot_if_changed: { version: "fixed", snapshot: null }, repository_status: { repository, valid: true },
+      get_file_changes: fixtureFileChanges(body), extension_command: { instance: "standalone", commands: [] },
+      list_plannings: [], list_files: { files: [] }, list_skills: { skills: [] }, provider_auth: catalog,
+      pi_extensions: { globalDirectory: "mock", extensions: [] }, environment_capabilities: { nativeWorkspace: true } };
+    const result = command === "get_execution_output" ? fixtureExecutionPage(body, [run]) : results[command];
+    return route.fulfill({ json: { result: result ?? null } });
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  try {
+    await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    const openRun = () => page.locator(`[data-run-id="${run.runId}"]`).click();
+    await openRun();
+    await page.getByPlaceholder("Steer...", { exact: true }).waitFor();
+    const mode = page.getByRole("combobox", { name: "Messages while running" });
+    await openSettings(page);
+    assert.equal(await mode.inputValue(), "steer");
+    await mode.selectOption({ label: "Queue" });
+    await page.locator(".save-config-btn").click();
+    await page.locator(".settings-modal").waitFor({ state: "detached" });
+    const input = page.getByPlaceholder("Queue...", { exact: true });
+    await input.waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await openRun();
+    await input.fill("Wait for the reply");
+    await input.press("Enter");
+    const [sent] = await Promise.all([
+      page.waitForRequest(request => request.url().endsWith("/api/composer_command") && request.postDataJSON().operation === "send_queued"),
+      page.getByRole("button", { name: "Interrupt and send this message" }).click(),
+    ]);
+    assert.deepEqual(controls.map(body => [body.action, body.streamingBehavior]), [["steer", "followUp"]]);
+    assert.equal(sent.postDataJSON().queuedMessageId, controls[0].requestId);
+  } finally { await context.close(); }
 });
 
 test("Graph status labels and sidebar logo keep their colors when display preferences change", { timeout: 30_000 }, async () => {

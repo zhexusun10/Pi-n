@@ -309,6 +309,28 @@ test('RPC steers cannot replace a rejected opening prompt', async t => {
   assert.deepEqual(inputs, ['opening']);
 });
 
+test('RPC /goal rejects a failed model preflight without acknowledging or draining a queued turn', async t => {
+  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { bundledGoalRail } = await import('../engine/goal.ts');
+  const { loadPlannerFactory } = await import('../engine/pi-compat.ts');
+  t.after(installQueueIdentity());
+  const harness = await createHarness({ withConfiguredAuth: false, extensionFactories: [
+    { path: bundledGoalRail, factory: await loadPlannerFactory(bundledGoalRail) },
+  ] });
+  t.after(() => harness.cleanup());
+  const replies: string[] = [];
+  const { session } = harness;
+  const options = { source: 'rpc' as const, preflightResult: (result: string) => replies.push(result) };
+  await assert.rejects(session.prompt('/goal', options), /idle conversation/);
+  await Promise.all([
+    assert.rejects(session.prompt('/goal check this task', options), /No API key/),
+    assert.rejects(session.prompt('later\n\n<pi-n-node-steer-id>12345678-1234-4123-8123-123456789abc</pi-n-node-steer-id>',
+      { ...options, streamingBehavior: 'followUp' }), /initial prompt/),
+  ]);
+  assert.deepEqual(replies, []);
+  assert.equal(harness.eventsOfType('agent_start').length, 0);
+});
+
 test('Pi sessions deliver each queue in order in a single model request', async t => {
   const { createAgentSession } = await import('../pi/packages/coding-agent/src/core/sdk.ts');
   const { createTestResourceLoader } = await import('../pi/packages/coding-agent/test/utilities.ts');
@@ -436,6 +458,7 @@ test('bundled extension peer providers match the reviewed Pi baseline', () => {
 for (const [name, entry] of [
   ['pi-trim', './extensions/index.ts'],
   ['pi-continuity', './extensions/index.ts'],
+  ['pi-goal-rail', './extensions/index.ts'],
   ['pi-simple-timeout', './extensions/index.ts'],
   ['pi-better-web-search', './extensions/index.ts'],
 ]) {
@@ -1161,7 +1184,33 @@ test('queued message actions select by identity and interrupt before starting th
   }
 });
 
-test('an interrupted tool turn cannot drain the next steer ahead of the selected queued message', { timeout: 15_000 }, async () => {
+test('Queue waits through tool results for the final reply before delivering the marked input', { timeout: 15_000 }, async () => {
+  const { createHarness } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
+  const { fauxAssistantMessage, fauxToolCall, contentText } = await import('../pi/packages/ai/src/index.ts');
+  const { obj } = await import('../pi/packages/schema/src/index.ts');
+  const id = '12345678-1234-4123-8123-123456789abc';
+  const restore = installQueueIdentity();
+  const harness = await createHarness({ initialActiveToolNames: ['queue_tool'], tools: [{
+    name: 'queue_tool', label: 'Queue', description: 'Queue while working', parameters: obj({}),
+    async execute() {
+      await harness.session.prompt(`later\n\n<pi-n-node-steer-id>${id}</pi-n-node-steer-id>`,
+        { source: 'rpc', streamingBehavior: 'followUp' });
+      return { content: [{ type: 'text', text: 'tool result' }], details: {} };
+    },
+  }] });
+  try {
+    harness.setResponses([fauxAssistantMessage([fauxToolCall('queue_tool', {})], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('final reply'), fauxAssistantMessage('next reply')]);
+    await harness.session.prompt('initial');
+    const messages = harness.eventsOfType('message_end');
+    const queued = messages.findIndex(event => (event as any).piNRequestId === id);
+    assert.ok(queued > 0);
+    assert.equal(contentText(messages[queued - 1].message.content), 'final reply');
+    assert.equal(contentText(messages[queued].message.content), 'later');
+  } finally { harness.cleanup(); restore(); }
+});
+
+for (const behavior of ['steer', 'followUp'] as const) test(`an interrupted tool turn cannot drain the next steer ahead of the selected queued message (${behavior})`, { timeout: 15_000 }, async () => {
   const { createHarness, getUserTexts } = await import('../pi/packages/coding-agent/test/suite/harness.ts');
   const { fauxAssistantMessage, fauxToolCall } = await import('../pi/packages/ai/src/index.ts');
   const { obj } = await import('../pi/packages/schema/src/index.ts');
@@ -1183,7 +1232,7 @@ test('an interrupted tool turn cannot drain the next steer ahead of the selected
     await Promise.race([entered.promise, original.then(() => assert.fail('tool did not start'))]);
     const ids = [1, 2].map(n => `12345678-1234-4123-8123-123456789ab${n}`);
     for (const [index, id] of ids.entries()) await session.prompt(`queued ${index}\n\n<pi-n-node-steer-id>${id}</pi-n-node-steer-id>`,
-      { source: 'rpc', streamingBehavior: 'steer' });
+      { source: 'rpc', streamingBehavior: index === 0 ? behavior : 'steer' });
     await session.prompt(`send ${ids[0]}`, { source: 'rpc', streamingBehavior: 'pi-n-queue-action' as any });
     await original;
     assert.deepEqual(getUserTexts(harness), ['initial', 'queued 0', 'queued 1']);

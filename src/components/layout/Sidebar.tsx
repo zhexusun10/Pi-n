@@ -688,6 +688,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     wasReady: isReady,
     keys: visibleRunKeys,
     order: visibleRunOrder,
+    groups: runGroups,
   });
   const previousRunTopsRef = React.useRef<Map<string, number>>(new Map());
   const runReorderAnimationsRef = React.useRef<Animation[]>([]);
@@ -827,12 +828,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       }
     }
 
-    const isPureReorder = sameList &&
+    const sameCards = sameList &&
       prev.order.length === nextOrder.length &&
-      nextOrder.length > 1 &&
       prev.keys.size === nextKeys.size &&
-      nextOrder.every((key) => prev.keys.has(key)) &&
-      nextOrder.some((key, index) => key !== prev.order[index]);
+      nextOrder.every((key) => prev.keys.has(key));
+    const isPureReorder = sameCards && nextOrder.some((key, index) => key !== prev.order[index]);
+    // Pinning or unpinning can move cards just by adding, removing or shifting
+    // a heading, even when the flattened card order is identical.
+    const changedHeadings = runGroups.map(({ key, start }, i) =>
+      key !== prev.groups[i]?.key || start !== prev.groups[i]?.start);
+    const isRegroup = sameCards && (prev.groups.length !== runGroups.length || changedHeadings.some(Boolean));
 
     const isPureInsertion = sameList &&
       prev.order.length > 0 &&
@@ -845,7 +850,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       runReorderAnimationsRef.current = [];
       previousRunTopsRef.current = isReady ? measureCardTops() : new Map();
       runDrag.flushDropSettle();
-    } else if (isPureReorder || isPureInsertion) {
+    } else if (isPureReorder || isRegroup || isPureInsertion) {
       for (const anim of runReorderAnimationsRef.current) anim.cancel();
       runReorderAnimationsRef.current = [];
       const list = runsListRef.current;
@@ -874,6 +879,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           }
         }
         const animations: Animation[] = [];
+        if (isRegroup) {
+          // A new heading slot can still be occupied by a card sliding out of it.
+          view.querySelectorAll<HTMLElement>(".run-group-heading").forEach((heading, i) => {
+            if (!changedHeadings[i] || typeof heading.animate !== "function") return;
+            animations.push(heading.animate([{ opacity: 0 }, { opacity: 1 }], {
+              delay: 80, duration: 140, fill: "backwards",
+            }));
+          });
+        }
         for (const card of view.querySelectorAll<HTMLButtonElement>(".run-item[data-run-id]")) {
           const id = card.dataset.runId;
           if (!id || typeof card.animate !== "function") continue;
@@ -917,8 +931,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       wasReady: isReady,
       keys: nextKeys,
       order: nextOrder,
+      groups: runGroups,
     };
-  }, [activeRepoKey, showArchivedRuns, isReady, visibleRunOrder, visibleRunKeys, runCardKeys, runIndicators, runLabels, restoredRunKeys, reduceMotion, runDrag.flushDropSettle]);
+  }, [activeRepoKey, showArchivedRuns, isReady, visibleRunOrder, visibleRunKeys, runGroups, runCardKeys, runIndicators, runLabels, restoredRunKeys, reduceMotion, runDrag.flushDropSettle]);
 
   React.useEffect(() => () => {
     for (const anim of runReorderAnimationsRef.current) anim.cancel();
