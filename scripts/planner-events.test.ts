@@ -98,6 +98,42 @@ test("a terminal Planner event fences late frames and duplicate completion", () 
   assert.equal(run.graph(), emptySnapshot.graph);
 });
 
+test("Planner preserves quoted thinking tags across deltas while separating real reasoning", () => {
+  const run = request();
+  const chunks = ["``a ` ", "<thought>", "``\n`", "``xml\n", "<think>\n", "```\n", "~~~\n<thought>\n~~~\n"];
+  const text = chunks.join("") + "done";
+  for (const chunk of chunks) run.text(chunk);
+  run.text("<think>private</think>done");
+  run.agent({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: chunks.join("") + "<think>private</think>done" }] } });
+  assert.equal(run.stream().plannerText, text);
+  assert.equal(run.stream().plannerThinking, "private");
+  assert.equal(run.stream().items.at(-1)?.reply?.text, text);
+});
+
+test("Planner preserves wire order for coalesced and fragmented tags and backfills only missing text", () => {
+  const source = "first<think>one</think>second<thought>two</thought>last <";
+  for (const chunks of [[source], [...source], ["first<think>on"], []]) {
+    const run = request();
+    for (const chunk of chunks) run.text(chunk);
+    run.agent({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: source }] } });
+    assert.deepEqual(run.stream().items.map(row => [row.type, row.content]), [
+      ["text", "first"], ["thinking", "one"], ["text", "second"], ["thinking", "two"], ["text", "last <"],
+    ]);
+    assert.equal(run.stream().plannerText, "firstsecondlast <");
+    assert.equal(run.stream().items.at(-1)?.reply?.text, "firstsecondlast <");
+  }
+});
+
+test("Planner never appends a new reply to an aborted message with a partial tag", () => {
+  const run = request();
+  run.text("before <th");
+  run.agent({ type: "message_end", message: { role: "assistant", stopReason: "aborted", content: [] } });
+  run.agent({ type: "message_start", message: { role: "assistant" } });
+  run.text("after");
+  run.agent({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "after" }] } });
+  assert.deepEqual(run.stream().items.map(row => row.content), ["before <th", "after"]);
+});
+
 test("each Planner request owns its tool arguments and text cursor, including delayed frame updates", () => {
   const a = request(), b = request();
   a.text("<think>private");

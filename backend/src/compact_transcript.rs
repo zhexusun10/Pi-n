@@ -47,18 +47,169 @@ impl TranscriptProjection {
 }
 
 /// Some providers encode reasoning in ordinary text deltas. Keep search and
-/// first-visible-text timing aligned with the transcript's inline tag parser.
-pub(crate) fn visit_inline_text(mut text: &str, thinking: &mut bool, mut visit: impl FnMut(&str, bool)) {
-    while !text.is_empty() {
-        let tags = if *thinking { ["</think>", "</thought>"] } else { ["<think>", "<thought>"] };
-        let next = tags.into_iter().filter_map(|tag| text.find(tag).map(|at| (at, tag.len()))).min();
-        let Some((at, len)) = next else {
-            visit(text, *thinking);
-            break;
+/// first-visible-text timing aligned with `src/services/thinkingTranscript.ts`.
+#[derive(Default)]
+pub(crate) struct InlineText {
+    thinking: bool,
+    code: Option<CodeDelimiter>,
+    run: Option<(u8, usize)>,
+    line_has_text: bool,
+    indent: usize,
+    pending_tag: &'static str,
+    closing_fence: bool,
+    escaped: bool,
+}
+
+struct CodeDelimiter {
+    marker: u8,
+    len: usize,
+    fence: bool,
+    indented: bool,
+    info: bool,
+}
+
+impl InlineText {
+    // A span closes with exactly as many backticks as it opened with. Fences
+    // close on their own line and can be longer. Runs may span wire frames.
+    fn advance_code(&mut self, byte: u8) {
+        if let Some((marker, len)) = self.run.take() {
+            if marker == byte {
+                self.run = Some((marker, len + 1));
+                return;
+            }
+            if let Some(open) = &mut self.code {
+                if open.marker == marker {
+                    // A backtick in the info string makes this a span instead.
+                    if open.info {
+                        open.fence = false;
+                    }
+                    if open.fence {
+                        self.closing_fence = !self.line_has_text
+                            && (open.indented || self.indent <= 3)
+                            && len >= open.len;
+                    } else if len == open.len {
+                        self.code = None;
+                    }
+                }
+            } else {
+                let fence = !self.line_has_text && len >= 3;
+                if fence || marker == b'`' {
+                    self.code = Some(CodeDelimiter {
+                        marker, len, fence,
+                        indented: self.indent > 3,
+                        info: fence && marker == b'`',
+                    });
+                }
+            }
+            self.line_has_text = true;
+        }
+        match byte {
+            b'\n' | b'\r' => {
+                if self.closing_fence {
+                    self.code = None;
+                } else if let Some(open) = &mut self.code {
+                    open.info = false;
+                }
+                self.closing_fence = false;
+                self.line_has_text = false;
+                self.indent = 0;
+            }
+            b' ' | b'\t' => {
+                if !self.line_has_text {
+                    self.indent += if byte == b' ' { 1 } else { 4 };
+                }
+            }
+            _ => {
+                if byte != b'<' {
+                    self.closing_fence = false;
+                }
+                if matches!(byte, b'`' | b'~') && !self.escaped {
+                    self.run = Some((byte, 1));
+                } else {
+                    self.line_has_text = true;
+                }
+            }
+        }
+        self.escaped = self.code.is_none() && byte == b'\\' && !self.escaped;
+    }
+
+    /// Missing text permits a streamed fallback. A reasoning-only body is
+    /// authoritative too, but projects to an empty visible reply.
+    pub(crate) fn visible_message(message: &Value) -> Option<String> {
+        let mut text = String::new();
+        for part in message.get("content")?.as_array()? {
+            if part["type"] == "text" {
+                text.push_str(part["text"].as_str().unwrap_or_default());
+            }
+        }
+        (!text.trim().is_empty()).then(|| Self::visible_text(text))
+    }
+
+    pub(crate) fn visible_text(text: String) -> String {
+        if !text.contains("<think>") && !text.contains("<thought>") {
+            return text;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut state = Self::default();
+        state.append_visible(&text, &mut out);
+        out.push_str(state.pending_visible());
+        out
+    }
+
+    pub(crate) fn append_visible(&mut self, delta: &str, out: &mut String) {
+        self.visit(delta, |part, thinking| {
+            if !thinking {
+                out.push_str(part);
+            }
+        });
+    }
+
+    /// At a message boundary a partial tag prefix was literal text.
+    pub(crate) fn pending_visible(&self) -> &'static str {
+        if self.thinking { "" } else { self.pending_tag }
+    }
+
+    pub(crate) fn visit(&mut self, text: &str, mut visit: impl FnMut(&str, bool)) {
+        let joined;
+        let text = if self.pending_tag.is_empty() {
+            text
+        } else {
+            joined = [std::mem::take(&mut self.pending_tag), text].concat();
+            &joined
         };
-        visit(&text[..at], *thinking);
-        *thinking = !*thinking;
-        text = &text[at + len..];
+        let mut start = 0;
+        let mut at = 0;
+        while at < text.len() {
+            let byte = text.as_bytes()[at];
+            self.advance_code(byte);
+            if byte == b'<' {
+                if self.code.is_none() || (self.thinking && self.closing_fence) {
+                    let tags = if self.thinking { ["</think>", "</thought>"] } else { ["<think>", "<thought>"] };
+                    let rest = &text[at..];
+                    if let Some(tag) = tags.into_iter().find(|tag| rest.starts_with(tag)) {
+                        visit(&text[start..at], self.thinking);
+                        self.thinking = !self.thinking;
+                        self.code = None;
+                        self.closing_fence = false;
+                        self.line_has_text = false;
+                        self.indent = 0;
+                        at += tag.len();
+                        start = at;
+                        continue;
+                    }
+                    if let Some(tag) = tags.into_iter().find(|tag| tag.starts_with(rest)) {
+                        self.pending_tag = &tag[..rest.len()];
+                        visit(&text[start..at], self.thinking);
+                        return;
+                    }
+                }
+                self.closing_fence = false;
+            }
+            at += 1;
+        }
+        if start < text.len() {
+            visit(&text[start..], self.thinking);
+        }
     }
 }
 

@@ -1,13 +1,14 @@
 //! Opt-in local turn timings. Never serialize provider payloads, tool arguments,
 //! prompt text, URLs or credentials. All offsets use the same monotonic clock.
 use super::{host::TurnBinding, output_buffer, request_agent_kind, PiRequest, PiRole};
+use crate::compact_transcript::InlineText;
 use serde_json::{json, Value};
 use std::time::Instant;
 
 pub(super) struct Timing {
     start: Instant,
     values: Value,
-    inline_thinking: bool,
+    inline_text: InlineText,
     pub(super) first_text_ms: Option<u64>,
     reported: bool,
 }
@@ -30,7 +31,7 @@ impl Timing {
         };
         Self {
             start,
-            inline_thinking: false,
+            inline_text: InlineText::default(),
             first_text_ms: None,
             reported: false,
             values: json!({
@@ -66,20 +67,26 @@ impl Timing {
             return;
         }
         if self.first_text_ms.is_none() {
-            if event["type"] == "message_start" || event["type"] == "message_end" {
-                self.inline_thinking = false;
-            }
-            let Some(delta) = output_buffer::delta(event) else { return };
             let mut visible = false;
             let mut thinking = false;
-            if event["assistantMessageEvent"]["type"] == "thinking_delta" {
-                thinking = !delta.trim().is_empty();
+            if event["type"] == "message_start" || event["type"] == "message_end" {
+                visible = event["type"] == "message_end"
+                    && event["message"]["role"] == "assistant"
+                    && !self.inline_text.pending_visible().is_empty()
+                    && InlineText::visible_message(&event["message"]).is_none_or(|text| !text.trim().is_empty());
+                self.inline_text = InlineText::default();
+            } else if let Some(delta) = output_buffer::delta(event) {
+                if event["assistantMessageEvent"]["type"] == "thinking_delta" {
+                    thinking = !delta.trim().is_empty();
+                } else {
+                    self.inline_text.visit(delta, |part, hidden| {
+                        if !part.trim().is_empty() {
+                            if hidden { thinking = true; } else { visible = true; }
+                        }
+                    });
+                }
             } else {
-                crate::compact_transcript::visit_inline_text(delta, &mut self.inline_thinking, |part, hidden| {
-                    if !part.trim().is_empty() {
-                        if hidden { thinking = true; } else { visible = true; }
-                    }
-                });
+                return;
             }
             let elapsed = self.start.elapsed().as_millis() as u64;
             if thinking && self.values["thinkingMs"].is_null() {
@@ -90,7 +97,8 @@ impl Timing {
                 self.values["textMs"] = elapsed.into();
                 event["piNTiming"] = self.values.clone();
             }
-        } else if event["type"] == "message_end"
+        }
+        if self.first_text_ms.is_some() && event["type"] == "message_end"
             && event["message"]["role"] == "assistant"
         {
             // Settled projections can elide the first delta. Preserve the same
@@ -125,7 +133,7 @@ impl Timing {
 #[test]
 fn timing_waits_for_visible_text_after_inline_reasoning() {
     let mut clock = Timing {
-        start: Instant::now(), values: json!({}), inline_thinking: false,
+        start: Instant::now(), values: json!({}), inline_text: InlineText::default(),
         first_text_ms: None, reported: false,
     };
     let mut observe = |delta: &str| {
@@ -133,11 +141,31 @@ fn timing_waits_for_visible_text_after_inline_reasoning() {
         clock.observe(&mut event);
         event["piNTiming"].take()
     };
-    assert!(observe(" <think>reasoning").is_null());
-    assert!(observe("still thinking").is_null());
-    assert!(observe("</think>\n<thought>more").is_null());
-    let marker = observe("</thought>answer");
+    assert!(observe(" <thi").is_null());
+    assert!(observe("nk>reasoning `").is_null());
+    assert!(observe("</think>` still thinking").is_null());
+    assert!(observe("</think>\n<thought>more</th").is_null());
+    let marker = observe("ought>answer");
     assert!(marker["thinkingMs"].is_u64());
     assert!(marker["textMs"].is_u64());
     assert!(observe("more answer").is_null());
+}
+
+#[test]
+fn timing_resolves_a_literal_tag_prefix_at_message_end() {
+    let mut clock = Timing {
+        start: Instant::now(), values: json!({}), inline_text: InlineText::default(),
+        first_text_ms: None, reported: false,
+    };
+    let mut delta = json!({"type":"message_update", "assistantMessageEvent":{"type":"text_delta", "delta":"<"}});
+    clock.observe(&mut delta);
+    assert!(delta["piNTiming"].is_null());
+    let mut end = json!({"type":"message_end", "message":{"role":"assistant", "content":[{"type":"text", "text":"<think>hidden</think>"}]}});
+    clock.observe(&mut end);
+    assert!(end["piNTiming"].is_null());
+    clock.observe(&mut delta);
+    end["message"]["content"][0]["text"] = "<".into();
+    clock.observe(&mut end);
+    assert!(end["piNTiming"]["textMs"].is_u64());
+    assert!(clock.reported);
 }

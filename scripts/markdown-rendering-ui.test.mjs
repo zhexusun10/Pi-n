@@ -32,6 +32,47 @@ test("Markdown cannot execute HTML handlers or reach local APIs in live or repla
   } finally { await context.close(); }
 });
 
+test("Markdown status icons preserve selected text, code and other emoji while streaming", async () => {
+  const { context, page, errors } = await fixture("markdownCopy");
+  try {
+    const source = "✅ 🟢🟡🔴 ⚪ ❌ ⚠️ ℹ️ 🙂";
+    const markdown = `${source}\n\n\`✅\`\n\n\`\`\`txt\n🟡\n\`\`\`\n\n| 状态 |\n| --- |\n| ⚠️ |`;
+    for (const streaming of [true, false]) {
+      await page.evaluate(({ markdown, streaming }) => window.audit.setMarkdown(markdown, streaming), { markdown, streaming });
+      const root = page.locator(".markdown-content");
+      await root.locator("td .markdown-status-icon svg").waitFor();
+      assert.equal(await root.locator(".markdown-status-icon svg[aria-hidden=true]").count(), 9);
+      assert.equal(await root.locator("code .markdown-status-icon").count(), 0);
+      assert.deepEqual(await root.locator("code").allTextContents(), ["✅", "🟡\n"]);
+      assert.equal(await root.locator("p").first().evaluate(p => {
+        const selection = window.getSelection();
+        selection.selectAllChildren(p);
+        return selection.toString();
+      }), source);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("Markdown task checkboxes replace only their own bullets and keep wrapped text aligned", async () => {
+  const { context, page, errors } = await fixture("markdownCopy");
+  try {
+    const markdown = "- Parent\n  - [x] Nested\n\n- [ ] **" + "word ".repeat(60) + "end**\n\n1. Ordered";
+    await page.evaluate(text => window.audit.setMarkdown(text), markdown);
+    await page.locator(".markdown-content li strong").last().waitFor();
+    const items = page.locator(".markdown-content li");
+    const markers = await items.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).listStyleType));
+    assert.deepEqual(markers, ["disc", "none", "none", "decimal"]);
+    const boxes = items.locator('input[type="checkbox"]');
+    assert.deepEqual(await boxes.evaluateAll(nodes => nodes.map(box => [box.disabled, box.checked])), [[true, true], [true, false]]);
+    const box = await boxes.last().boundingBox();
+    const lines = await items.locator("strong").evaluate(el => Array.from(el.getClientRects(), rect => rect.x));
+    assert.ok(lines.length > 1 && lines.every(x => x === lines[0]));
+    assert.ok(box.x + box.width < lines[0]);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("Markdown workspace screenshots load through scoped POSTs, survive streaming and release URLs", { timeout: 30_000 }, async () => {
   const calls = [];
   const nextScope = deferred();

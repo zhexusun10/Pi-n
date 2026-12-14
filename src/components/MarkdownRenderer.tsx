@@ -6,6 +6,7 @@ import { segmentMarkdownImageStacks } from "../services/markdownImageStack";
 import { t } from "../i18n";
 import { useWorkspaceImages } from "./WorkspaceImages";
 import { MarkdownImageStack } from "./MarkdownImageStack";
+import { decorateStatusIcons } from "./markdownStatusIcons";
 import { ImagePreviewModal, type PreviewImageItem } from "./modals/ImagePreviewModal";
 import { ImageContextMenu } from "./ui/ImageContextMenu";
 import type { ContextMenuAnchor } from "./ui/context-menu";
@@ -43,6 +44,7 @@ function syncBlockOverflow(container: HTMLElement): void {
 const TABLE_MEASURE = /^[~≈<>≤≥±+−$€¥£-]?\s*\d[\d.,]*(?:e[+-]?\d+)?(?:\s*[%％‰×°µμ\p{L}/²³]{1,8})?$/iu;
 
 function prepareReadingLayout(fragment: DocumentFragment): void {
+  decorateStatusIcons(fragment);
   // Inspect only new cells, including values wrapped in code or emphasis.
   for (const cell of fragment.querySelectorAll("td")) {
     const value = cell.textContent.trim();

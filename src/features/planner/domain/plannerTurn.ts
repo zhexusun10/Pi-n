@@ -1,6 +1,6 @@
 import type { PlanStreamEvent, PlannerAgentEvent, Snapshot } from "../../../types";
 import { PlannerGraphEditQueue, plannerEdgeEdits, plannerNodeEdits } from "../../../lib/plannerGraphEdits";
-import { closeThinkingItems, splitThinkingTagDelta } from "../../../services/thinkingTranscript";
+import { closeThinkingItems, finishThinkingTags, visitThinkingTagDelta, type ThinkingTagState } from "../../../services/thinkingTranscript";
 import { plannerContentSteerId } from "../../../services/plannerText";
 import {
   applyPlannerAssistantMessageEnd, applyPlannerCompaction, applyPlannerEntryAppended, applyPlannerExtensionError,
@@ -28,8 +28,16 @@ export function createPlannerTurn() {
   // Anonymous legacy calls may pair by name, never with an identified call.
   const toolKey = (id?: string, name?: string) => id ? `id:${id}` : `name:${name}`;
   const edits = new PlannerGraphEditQueue();
-  let inTag = false;
+  const tags: ThinkingTagState = { inTagThinking: false };
   let authoritative = false;
+
+  function afterText(update: Update<PlannerStreamState>, terminalContent?: unknown): TurnEffects {
+    let stream = update;
+    finishThinkingTags(tags, (chunk, thinking) => {
+      stream = prev => update(applyPlannerTextDelta(prev, thinking ? chunk : "", thinking ? "" : chunk, false));
+    }, terminalContent);
+    return { immediate: true, stream };
+  }
 
   function consume(event: PlannerAgentEvent | undefined, previewAllowed: boolean): TurnEffects {
     switch (event?.type) {
@@ -37,18 +45,17 @@ export function createPlannerTurn() {
         return { immediate: true, stream: prev => applyPlannerExtensionError(prev, event) };
       case "agent_end":
       case "agent_settled":
-        return { immediate: true, stream: settlePlannerTurn };
+        return afterText(settlePlannerTurn);
       case "message_start": {
         const message = event.message;
         if (message?.role === "user") {
           const id = plannerContentSteerId(message.content);
-          return { immediate: true, stream: prev => applyPlannerUserMessageStart(prev, message.content, id, message.timestamp) };
+          return afterText(prev => applyPlannerUserMessageStart(prev, message.content, id, message.timestamp));
         }
         if (message?.role === "assistant") {
           pending.clear();
           edits.clear();
-          inTag = false;
-          return { immediate: true, stream: prev => ({ ...prev, items: closeThinkingItems(prev.items), plannerMessageStart: prev.items.length }) };
+          return afterText(prev => ({ ...prev, items: closeThinkingItems(prev.items), plannerMessageStart: prev.items.length }));
         }
         break;
       }
@@ -70,16 +77,28 @@ export function createPlannerTurn() {
           case "thinking_end":
             return { stream: prev => applyPlannerThinkingUpdate(prev, update) };
           case "text_delta": {
-            const split = splitThinkingTagDelta(update.delta || "", inTag);
-            inTag = split.inTag;
-            return { stream: prev => applyPlannerTextDelta(prev, split.thinkChunk, split.textChunk, split.inTag, event.piNTiming) };
+            // A single coalesced frame may alternate between text and reasoning.
+            const parts: { chunk: string; thinking: boolean; active: boolean }[] = [];
+            visitThinkingTagDelta(update.delta || "", tags, (chunk, thinking, ended) => {
+              parts.push({ chunk, thinking, active: ended ? !thinking : thinking });
+            });
+            return { stream: prev => {
+              let timing = event.piNTiming;
+              for (const { chunk, thinking, active } of parts) {
+                const visible = !thinking && chunk.trim();
+                prev = applyPlannerTextDelta(prev, thinking ? chunk : "", thinking ? "" : chunk, active, visible ? timing : undefined);
+                if (visible) timing = undefined;
+              }
+              return prev;
+            } };
           }
         }
         break;
       }
       case "message_end":
-        if (event.message?.role === "assistant") return { immediate: true,
-          stream: prev => applyPlannerAssistantMessageEnd(prev, event.message, event.piNReceivedAt ?? event.timestamp) };
+        if (event.message?.role === "assistant") {
+          return afterText(prev => applyPlannerAssistantMessageEnd(prev, event.message, event.piNReceivedAt ?? event.timestamp), event.message.content);
+        }
         break;
       case "tool_execution_start": {
         if (event.args) pending.set(toolKey(event.toolCallId, event.toolName), event.args);

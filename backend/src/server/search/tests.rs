@@ -206,6 +206,58 @@ fn extractor_keeps_only_assistant_plain_text_and_ignores_tools_and_thinking() {
 }
 
 #[test]
+fn extractor_keeps_thinking_tag_examples_in_markdown_code() {
+    let mut extractor = AssistantTextExtractor::default();
+    let chunks = [
+        "| `", "<think>", "` | result |\n`", "``xml\n<thought>\n```\n",
+        "<think>private `</think>` still private</think>done",
+    ];
+    for delta in chunks {
+        let event = serde_json::json!({
+            "type": "message_update",
+            "assistantMessageEvent": { "type": "text_delta", "delta": delta },
+        });
+        extractor.push_line(&event.to_string());
+    }
+    let expected = "| `<think>` | result |\n```xml\n<thought>\n```\ndone";
+    assert_eq!(extractor.finish(), vec![expected]);
+    assert_eq!(InlineText::visible_text(chunks.concat()), expected);
+}
+
+#[test]
+fn extractor_keeps_inline_examples_but_not_reasoning_across_frame_boundaries() {
+    let code = "中文\n```markdown\n    ```\n<thought>\n```\n```<think>``` ";
+    let source = format!("{code}<think>private `</think>` note</think>answer <th");
+    let expected = format!("{code}answer <th");
+    let mut extractor = AssistantTextExtractor::default();
+    for ch in source.chars() {
+        let event = serde_json::json!({
+            "type": "message_update",
+            "assistantMessageEvent": { "type": "text_delta", "delta": ch },
+        });
+        extractor.push_line(&event.to_string());
+    }
+    assert_eq!(extractor.finish(), vec![expected.as_str()]);
+    assert_eq!(InlineText::visible_text(source), expected);
+}
+
+#[test]
+fn extractor_resolves_partial_tags_before_indexing_terminal_or_fallback_text() {
+    let mut extractor = AssistantTextExtractor::default();
+    for line in [
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"<thi"}}"#,
+        r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"<think>private</think>"}]}}"#,
+        "── Final response ──",
+        "<think>```xml",
+        "</think>",
+        "```</think>Visible `<think>`",
+    ] {
+        extractor.push_line(line);
+    }
+    assert_eq!(extractor.finish(), vec!["Visible `<think>`"]);
+}
+
+#[test]
 fn extractor_keeps_partial_streamed_text_when_aborted_without_message_end() {
     let log = [
             r#"{"type":"message_start","message":{"role":"assistant","content":[]}}"#,

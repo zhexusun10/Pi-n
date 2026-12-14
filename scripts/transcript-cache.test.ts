@@ -372,11 +372,81 @@ test("reply end times survive replay without changing checkpoint identities", ()
   assert.ok(items.every(item => item.reply?.checkpoint?.timestamp === 10));
 });
 
+test("literal thinking tags stay inside the Markdown table during streaming, replay and copy", () => {
+  const parts = ["| 问题 | 修复结果 |\n| --- | --- |\n| `", "<think>", "` 思考内容 | 记录首次可见回答 |", "\n\n### 验证结果"];
+  const answer = parts.join("");
+  for (const chunks of [[answer], parts]) {
+    const live = chunks.map(delta => JSON.stringify({
+      type: "message_update", assistantMessageEvent: { type: "text_delta", delta },
+    }) + "\n").join("");
+    assert.deepEqual(parseHistory(live).map(row => [row.type, row.content]), [["text", answer]]);
+    const output = live + assistantEnd(answer);
+    assert.deepEqual(parseHistory(output).map(row => [row.type, row.reply?.text]), [["text", answer]]);
+    const html = renderToStaticMarkup(createElement(VirtualizedTranscript, { output, inline: true }));
+    assert.match(html, /<td><code>&lt;think&gt;<\/code> 思考内容<\/td>\s*<td>记录首次可见回答<\/td>/);
+  }
+});
+
+test("inline reasoning stays out of visible rows and copies across split tags, compact tails and session records", () => {
+  const before = "示例 `<think>`: ";
+  const hidden = "private `</thought>` details";
+  const answer = `${before}<thought>${hidden}</thought>done <`;
+  const delta = (delta: string) => JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta } }) + "\n";
+  const expected = [["text", before], ["thinking", hidden], ["text", "done <"]];
+  const stream = Array.from(answer, delta).join("");
+  assert.deepEqual(parseHistory(stream).map(row => [row.type, row.content]), [...expected.slice(0, 2), ["text", "done "]]);
+  for (const output of [stream + assistantEnd(answer), delta(before + "<thought>pri") + assistantEnd(answer),
+    assistantEnd(answer), assistantEnd(answer).replace('"message_end"', '"message"')]) {
+    const rows = parseHistory(output);
+    assert.deepEqual(rows.map(row => [row.type, row.content]), expected);
+    assert.equal(rows.at(-1)?.reply?.text, before + "done <");
+  }
+  const only = "<think>private</think>";
+  assert.deepEqual(parseHistory(delta(only) + assistantEnd(only)).map(row => [row.type, row.content]), [["thinking", "private"]]);
+  assert.equal(parseHistory(delta("literal <th") + '{"type":"agent_end"}\n')[0].content, "literal <th");
+});
+
+test("compact messages keep native and inline reasoning cards distinct", () => {
+  const output = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [
+    { type: "thinking", thinking: "native" }, { type: "text", text: "<think>inline</think>answer" },
+  ] } }) + "\n";
+  const rows = parseHistory(output);
+  assert.deepEqual(rows.map(row => row.content), ["native", "inline", "answer"]);
+  assert.equal(new Set(rows.map(row => row.id)).size, rows.length);
+  assert.equal(rows.at(-1)?.reply?.text, "answer");
+});
+
+test("a cold final-response copy filters reasoning, preserves code and retires when history loads", () => {
+  const answer = "<think>```xml\n</think>\n```</think>Visible\n```xml\n<thought>\n```\nend <th";
+  const copy = parseHistory(finalResponse(answer), 4096);
+  assert.deepEqual(copy.map(row => row.content), ["Visible\n```xml\n<thought>\n```\nend <th"]);
+  const older = parseHistory(assistantEnd(answer), 0, copy);
+  assert.equal(copy.length, 0);
+  assert.equal(older.at(-1)?.reply?.text, "Visible\n```xml\n<thought>\n```\nend <th");
+  const only = "<think>private</think>";
+  assert.deepEqual(parseHistory(assistantEnd(only) + finalResponse(only)).map(row => row.type), ["thinking"]);
+});
+
+test("a cached Markdown fence ignores indented closers and resumes real reasoning after the outer fence", () => {
+  const { value, options } = parseCacheFixture();
+  const delta = (delta: string) => JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta } });
+  const code = "```markdown\n    ```\n<thought>\n```\n```<think>``` ";
+  const first = delta(code + "<th");
+  value.items = parseTranscriptChunkLines([first], [], new Map(), value.state, options).currentItems;
+  value.text = first + "\n";
+  value.parsedChars = value.text.length;
+  writeTranscriptParse("tags", "output", value, options);
+  const restored = readTranscriptParse("tags", "output", value.text, 0, options)!;
+  const rows = parseTranscriptChunkLines([delta("ink>hidden</think>done")], restored.items, new Map(), restored.state, options).currentItems;
+  assert.deepEqual(rows.map(row => [row.type, row.content]), [["text", code], ["thinking", "hidden"], ["text", "done"]]);
+  invalidateTranscriptParseCache();
+});
+
 test("copying a completed reply never includes its inline reasoning", () => {
-  const answer = "<think>not the answer</think>**Only this**";
+  const answer = "<think>not the answer, even after `</think>`</think>**Only this** `<thought>`";
   const delta = JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: answer } });
   const items = parseHistory(delta + "\n" + assistantEnd(answer));
-  assert.deepEqual(items.filter(item => item.reply).map(item => item.reply!.text), ["**Only this**"]);
+  assert.deepEqual(items.filter(item => item.reply).map(item => item.reply!.text), ["**Only this** `<thought>`"]);
   const example = "Example: `<think>literal</think>`";
   assert.equal(parseHistory(assistantEnd(example))[0].reply?.text, example);
 });

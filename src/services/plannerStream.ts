@@ -14,7 +14,7 @@ import {
 import { settleInterruptedItems } from "./transcriptSettle";
 import { upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
-import { appendItemDelta, markAssistantReply } from "./transcriptUpdates";
+import { appendItemDelta, backfillAssistantText, markAssistantReply } from "./transcriptUpdates";
 import { extensionErrorText } from "./extensionErrors";
 
 export interface PlannerStreamState {
@@ -228,13 +228,11 @@ export function applyPlannerTextDelta(
 ): PlannerStreamState {
   let items = prev.items;
   if (thinkChunk) {
-    items = appendItemDelta(items, "thinking", thinkChunk, thinkingActive);
+    items = appendItemDelta(items, "thinking", thinkChunk, thinkingActive, prev.plannerMessageStart);
   }
-  if (!thinkingActive && items.some(i => i.type === "thinking" && i.status === "running")) {
-    items = closeThinkingItems(items);
-  }
+  if (!thinkingActive) items = closeThinkingItems(items, prev.plannerMessageStart);
   if (textChunk) {
-    items = appendItemDelta(items, "text", textChunk, true);
+    items = appendItemDelta(items, "text", textChunk, true, prev.plannerMessageStart);
     if (timing) items[items.length - 1] = { ...items[items.length - 1], piNTiming: timing };
   }
   return {
@@ -255,6 +253,9 @@ export function applyPlannerAssistantMessageEnd(
   const failureMessage = message?.errorMessage;
   const content = Array.isArray(message?.content) ? message.content : [];
   let items = finalizeThinkingItems(prev.items, content, prev.plannerMessageStart);
+  const replyText = content.filter((part: any) => part?.type === "text").map((part: any) => part.text ?? "").join("");
+  const { text, added } = backfillAssistantText(items, prev.plannerMessageStart, replyText);
+  markAssistantReply(items, prev.plannerMessageStart, message, text, { receivedAt });
   content.forEach((part: any, contentIndex: number) => {
     if (part?.type === "toolCall") {
       items = upsertToolCall(items, {
@@ -267,11 +268,6 @@ export function applyPlannerAssistantMessageEnd(
       }, prev.plannerMessageStart);
     }
   });
-  const replyText = content.filter((part: any) => part?.type === "text").map((part: any) => part.text ?? "").join("");
-  if (replyText) {
-    if (items === prev.items) items = items.slice();
-    markAssistantReply(items, prev.plannerMessageStart, message, replyText, { receivedAt });
-  }
   if (failureStopReason === "error" || failureStopReason === "aborted") {
     items = settleInterruptedItems(items);
     if (failureMessage) items = appendErrorItem(items, failureMessage);
@@ -290,6 +286,7 @@ export function applyPlannerAssistantMessageEnd(
     noticeTracker,
     tools: items.filter(item => item.type === "tool_call"),
     plannerMessageStart: items.length,
+    plannerText: prev.plannerText + added,
     plannerThinking: items.filter(item => item.type === "thinking" && item.content).map(item => item.content).join("\n\n"),
     plannerThinkingActive: false,
   };

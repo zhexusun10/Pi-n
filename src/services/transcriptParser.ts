@@ -2,7 +2,7 @@ import type { ImageAttachment, TranscriptItem } from "../types";
 import { utf8Bytes } from "../lib/BoundedLruCache";
 import { extensionErrorText } from "./extensionErrors";
 import { matchRequestedUserTurn, plannerContentSteerId, plannerContentText, stripPiImageDimensionHints, stripPlannerContext } from "./plannerText";
-import { closeThinkingItems, finalizeThinkingItems, updateThinkingItems } from "./thinkingTranscript";
+import { closeThinkingItems, finalizeThinkingItems, finishThinkingTags, updateThinkingItems, visitThinkingTagDelta, type ThinkingTagState } from "./thinkingTranscript";
 import { createCompactionTranscriptItem, extractCompactionInfo } from "./compactionEvent";
 import {
   appendOrMergeNoticeItem,
@@ -16,7 +16,7 @@ import { toolOutputPreview, truncateToolArgs } from "./toolOutput";
 import { findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { settleInterruptedItems } from "./transcriptSettle";
-import { markAssistantReply } from "./transcriptUpdates";
+import { backfillAssistantText, markAssistantReply } from "./transcriptUpdates";
 
 function imageContent(content: unknown): ImageAttachment[] | undefined {
   if (!Array.isArray(content)) return undefined;
@@ -25,11 +25,10 @@ function imageContent(content: unknown): ImageAttachment[] | undefined {
 }
 
 /** Parse state shared by the incremental parser and its callers. */
-export interface ParseTranscriptChunkState {
+export interface ParseTranscriptChunkState extends ThinkingTagState {
   source: string;
   byteOffset: number;
   leadingFragment: boolean;
-  inTagThinking: boolean;
   inFinalResponse: boolean;
   finalResponseSuppressed: boolean;
   seenFirstUser: boolean;
@@ -89,21 +88,42 @@ export function parseTranscriptChunkLines(
     for (let i = state.assistantStartIndex; i < currentItems.length; i++) {
       const row = currentItems[i];
       if (row.type === 'text' && row.role === 'assistant' && !row.rawOutput && row.content?.trim()) {
-        row.piNTiming = timing;
+        currentItems[i] = { ...row, piNTiming: timing };
         break;
       }
     }
   };
 
+  const appendAssistantPart = (part: string, thinking: boolean, ended: boolean) => {
+    const last = currentItems.length > state.assistantStartIndex ? currentItems.at(-1) : undefined;
+    if (thinking) {
+      const status = ended ? "success" : "running";
+      if (last?.type === "thinking" && last.status === "running" && last.thinkingContentIndex == null) {
+        last.content = (last.content || "") + part;
+        last.status = status;
+      } else if (part) {
+        currentItems.push({ id: rowId("think"), type: "thinking", role: "assistant", content: part, status, timestamp: Date.now() });
+      }
+    } else if (part) {
+      currentItems = closeThinkingItems(currentItems, state.assistantStartIndex);
+      if (last?.type === "text" && last.role === "assistant" && !last.rawOutput) {
+        last.content = (last.content || "") + part;
+      } else {
+        currentItems.push({ id: rowId("text"), type: "text", role: "assistant", content: part, timestamp: Date.now() });
+      }
+    }
+  };
+  const resetThinkingTags = () => finishThinkingTags(state, appendAssistantPart);
+
   // An interrupt-and-send can start another turn in the *same* process
   // without a tool_execution_end. Only settle rows parsed up to this boundary,
   // never a later live card in a retained tail.
   const settleTurn = () => {
+    resetThinkingTags();
     currentItems = settleInterruptedItems(currentItems);
     if (tailItems) {
       for (const item of currentItems) if (item.status === "interrupted" && item.toolCallId) pendingTools.delete(item.toolCallId);
     } else pendingTools.clear();
-    state.inTagThinking = false;
     state.assistantStartIndex = currentItems.length;
   };
 
@@ -119,12 +139,19 @@ export function parseTranscriptChunkLines(
 
   const appendFinalResponseLine = (line: string) => {
     if (state.finalResponseSuppressed) return;
-    const lastItem = currentItems[currentItems.length - 1];
+    // Cold tails can contain only this copy. Keep Markdown state across lines,
+    // but a tag cannot straddle a newline, even on the final line.
+    let visible = "";
+    visitThinkingTagDelta(state.markdownCode ? "\n" + line : line, state, (part, thinking) => {
+      if (!thinking) visible += part;
+    }, true);
+    if (!visible) return;
+    const lastItem = currentItems.at(-1);
     if (lastItem?.finalResponseCopy?.source === state.source) {
-      lastItem.content = (lastItem.content || "") + "\n" + line;
+      lastItem.content = (lastItem.content || "") + visible;
     } else {
       currentItems.push({
-        id: rowId("text"), type: "text", role: "assistant", content: line,
+        id: rowId("text"), type: "text", role: "assistant", content: visible,
         finalResponseCopy: { source: state.source, offset: lineOffset }, timestamp: Date.now(),
       });
     }
@@ -341,6 +368,7 @@ export function parseTranscriptChunkLines(
       return;
     }
     if (message.role !== "assistant" || !Array.isArray(message.content)) return;
+    resetThinkingTags();
     currentItems = closeThinkingItems(currentItems);
     state.assistantStartIndex = currentItems.length;
     message.content.forEach((part: any, contentIndex: number) => {
@@ -364,13 +392,14 @@ export function parseTranscriptChunkLines(
           ...(typeof part.piNThinkingChars === "number" ? { thinkingCharCount: part.piNThinkingChars } : {}),
         });
       } else if (part?.type === "text" && typeof part.text === "string" && part.text) {
-        currentItems.push({ id: rowId("text"), type: "text", role: "assistant", content: part.text, timestamp: Date.now() });
+        visitThinkingTagDelta(part.text, state, appendAssistantPart);
       }
     });
-    const fullText = message.content.filter((part: any) => part?.type === "text")
-      .map((part: any) => part.text || "").join("");
-    retireFinalResponseCopy(fullText);
-    markAssistantReply(currentItems, state.assistantStartIndex, message, fullText, {
+    resetThinkingTags();
+    currentItems = closeThinkingItems(currentItems, state.assistantStartIndex);
+    const visible = currentItems.slice(state.assistantStartIndex).filter(row => row.type === "text").map(row => row.content).join("");
+    retireFinalResponseCopy(visible);
+    markAssistantReply(currentItems, state.assistantStartIndex, message, visible, {
       executionId: options.executionId, entryId, receivedAt: entryTimestamp,
     });
     if (message.stopReason === "aborted" || message.stopReason === "error") settleTurn();
@@ -400,6 +429,7 @@ export function parseTranscriptChunkLines(
       parsedJson = true;
       if (!event || typeof event !== "object") continue;
       if (event.type === "pi_n_planning_source") {
+        resetThinkingTags();
         state.source = event.planningId || "planner";
         state.byteOffset = event.startOffset ?? 0;
         state.leadingFragment = state.byteOffset > 0;
@@ -475,6 +505,7 @@ export function parseTranscriptChunkLines(
       }
 
       if (event.type === "message_start" && event.message?.role === "assistant") {
+        resetThinkingTags();
         currentItems = closeThinkingItems(currentItems);
         state.assistantStartIndex = currentItems.length;
         continue;
@@ -483,7 +514,7 @@ export function parseTranscriptChunkLines(
       const thinkingEvent = event.assistantMessageEvent;
       if (event.type === "message_update" && thinkingEvent?.type === "toolcall_start") {
         currentItems = closeThinkingItems(currentItems, state.assistantStartIndex);
-        state.inTagThinking = false;
+        resetThinkingTags();
         const tool = thinkingEvent.partial?.content?.[thinkingEvent.contentIndex];
         addToolCall(thinkingEvent.id || tool?.id, thinkingEvent.toolName || tool?.name || "tool", thinkingEvent.arguments || tool?.arguments || {},
           "running", !!(thinkingEvent.argsTruncated || tool?.argsTruncated), thinkingEvent.contentIndex, "generating");
@@ -492,7 +523,7 @@ export function parseTranscriptChunkLines(
 
       if (event.type === "message_update" && thinkingEvent?.type === "toolcall_end" && thinkingEvent.toolCall) {
         currentItems = closeThinkingItems(currentItems, state.assistantStartIndex);
-        state.inTagThinking = false;
+        resetThinkingTags();
         const tool = thinkingEvent.toolCall;
         addToolCall(tool.id, tool.name || "tool", tool.arguments || {}, "running", !!tool.argsTruncated, thinkingEvent.contentIndex, "pending", {
           rawArgsRange: parseRawRange(event.piNRawRange),
@@ -508,114 +539,9 @@ export function parseTranscriptChunkLines(
         continue;
       }
 
-      // Assistant streaming text delta (or inline tag thinking fallback)
-      if (
-        event.type === "message_update" &&
-        event.assistantMessageEvent?.type === "text_delta"
-      ) {
-        const delta = event.assistantMessageEvent.delta || "";
-
-        // Check for inline <think> or </think> or <thought> tags
-        if (state.inTagThinking || delta.includes("<think>") || delta.includes("<thought>")) {
-          let remaining = delta;
-          while (remaining.length > 0) {
-            if (state.inTagThinking) {
-              const endTag = remaining.match(/<\/(?:think|thought)>/)?.[0] ?? null;
-              if (endTag) {
-                const endIdx = remaining.indexOf(endTag);
-                const thinkText = remaining.slice(0, endIdx);
-                const lastItem = currentItems[currentItems.length - 1];
-                if (lastItem && lastItem.type === "thinking") {
-                  lastItem.content = (lastItem.content || "") + thinkText;
-                  lastItem.status = "success";
-                } else if (thinkText) {
-                  currentItems.push({
-                    id: rowId("think"),
-                    type: "thinking",
-                    role: "assistant",
-                    content: thinkText,
-                    status: "success",
-                    timestamp: Date.now(),
-                  });
-                }
-                state.inTagThinking = false;
-                remaining = remaining.slice(endIdx + endTag.length);
-              } else {
-                const lastItem = currentItems[currentItems.length - 1];
-                if (lastItem && lastItem.type === "thinking" && lastItem.status === "running") {
-                  lastItem.content = (lastItem.content || "") + remaining;
-                } else {
-                  currentItems.push({
-                    id: rowId("think"),
-                    type: "thinking",
-                    role: "assistant",
-                    content: remaining,
-                    status: "running",
-                    timestamp: Date.now(),
-                  });
-                }
-                remaining = "";
-              }
-            } else {
-              // Coalesced deltas can contain both spellings. Match the first
-              // tag in the stream, rather than prioritizing one spelling.
-              const startTag = remaining.match(/<(?:think|thought)>/)?.[0] ?? null;
-              if (startTag) {
-                const startIdx = remaining.indexOf(startTag);
-                const textBefore = remaining.slice(0, startIdx);
-                if (textBefore) {
-                  const lastItem = currentItems[currentItems.length - 1];
-                  if (currentItems.length > state.assistantStartIndex && lastItem && lastItem.type === "text" && lastItem.role === "assistant" && !lastItem.rawOutput) {
-                    lastItem.content = (lastItem.content || "") + textBefore;
-                  } else {
-                    currentItems.push({
-                      id: rowId("text"),
-                      type: "text",
-                      role: "assistant",
-                      content: textBefore,
-                      timestamp: Date.now(),
-                    });
-                  }
-                }
-                state.inTagThinking = true;
-                remaining = remaining.slice(startIdx + startTag.length);
-              } else {
-                const lastItem = currentItems[currentItems.length - 1];
-                if (currentItems.length > state.assistantStartIndex && lastItem && lastItem.type === "text" && lastItem.role === "assistant" && !lastItem.rawOutput) {
-                  lastItem.content = (lastItem.content || "") + remaining;
-                } else {
-                  currentItems.push({
-                    id: rowId("text"),
-                    type: "text",
-                    role: "assistant",
-                    content: remaining,
-                    timestamp: Date.now(),
-                  });
-                }
-                remaining = "";
-              }
-            }
-          }
-          if (event.piNTiming) markFirstText(event.piNTiming);
-          continue;
-        }
-
-        // If any thinking item in this message is still running, close it
-        currentItems = closeThinkingItems(currentItems, state.assistantStartIndex);
-        const lastItem = currentItems[currentItems.length - 1];
-
-        if (currentItems.length > state.assistantStartIndex && lastItem && lastItem.type === "text" && lastItem.role === "assistant" && !lastItem.rawOutput) {
-          lastItem.content = (lastItem.content || "") + delta;
-        } else {
-          currentItems.push({
-            id: rowId("text"),
-            type: "text",
-            role: "assistant",
-            content: delta,
-            timestamp: Date.now(),
-          });
-        }
-        if (event.piNTiming) currentItems[currentItems.length - 1].piNTiming = event.piNTiming;
+      if (event.type === "message_update" && thinkingEvent?.type === "text_delta") {
+        visitThinkingTagDelta(thinkingEvent.delta || "", state, appendAssistantPart);
+        if (event.piNTiming) markFirstText(event.piNTiming);
         continue;
       }
 
@@ -630,7 +556,7 @@ export function parseTranscriptChunkLines(
       // Tool execution start
       if (event.type === "tool_execution_start") {
         currentItems = closeThinkingItems(currentItems);
-        state.inTagThinking = false;
+        resetThinkingTags();
         addToolCall(event.toolCallId, event.toolName || "tool", event.args || {}, "running", !!event.argsTruncated, undefined, "executing", {
           rawArgsRange: parseRawRange(event.piNRawRange),
           argsOmitted: Boolean(event.piNBodyOmitted),
@@ -652,13 +578,10 @@ export function parseTranscriptChunkLines(
 
       // Message end
       if (event.type === "message_end") {
-        const lastItem = currentItems[currentItems.length - 1];
-        if (lastItem && lastItem.type === "thinking" && lastItem.status === "running") {
-          lastItem.status = "success";
-        }
-        state.inTagThinking = false;
-
         const message = event.message;
+        finishThinkingTags(state, appendAssistantPart, message?.role === "assistant" ? message.content : undefined);
+        currentItems = closeThinkingItems(currentItems, state.assistantStartIndex);
+
         const rawRange = parseRawRange(event.piNRawRange);
         // A toolResult can be the only surviving terminal record. Prefer an
         // actual execution_end when present; its result may carry more detail.
@@ -685,36 +608,10 @@ export function parseTranscriptChunkLines(
           // agent_end separates it from this message. Prepending must retire
           // that tagged copy in the retained tail, without reparsing it or
           // deduplicating actual assistant messages with identical text.
-          retireFinalResponseCopy(fullText);
-          const captured = currentItems.slice(state.assistantStartIndex)
-            .filter(item => item.type === "text" && item.role === "assistant" && !item.rawOutput)
-            .map(item => item.content || "").join("");
-          const missing = fullText.startsWith(captured) ? fullText.slice(captured.length) : "";
-          if (missing) {
-            // Append subsumed suffix deltas to the in-flight assistant text item
-            // (for example when a live collapsed-card `summary` poll transitions
-            // to `settled` and omits trailing `text_delta`s in favor of
-            // `message_end`), rather than splitting one Markdown reply across
-            // two separate bubbles.
-            const tailIndex = currentItems.length - 1;
-            const tailItem = tailIndex >= state.assistantStartIndex ? currentItems[tailIndex] : undefined;
-            if (
-              tailItem &&
-              tailItem.type === "text" &&
-              tailItem.role === "assistant" &&
-              !tailItem.rawOutput &&
-              !tailItem.finalResponseCopy
-            ) {
-              currentItems[tailIndex] = { ...tailItem, content: (tailItem.content || "") + missing };
-            } else {
-              currentItems.push({
-                id: rowId("text"),
-                type: "text", role: "assistant", content: missing, timestamp: Date.now(),
-              });
-            }
-          }
-          if (event.piNTiming && fullText) markFirstText(event.piNTiming);
-          markAssistantReply(currentItems, state.assistantStartIndex, message, fullText, {
+          const { text } = backfillAssistantText(currentItems, state.assistantStartIndex, fullText, rowId);
+          retireFinalResponseCopy(text);
+          if (event.piNTiming && text) markFirstText(event.piNTiming);
+          markAssistantReply(currentItems, state.assistantStartIndex, message, text, {
             executionId: options.executionId, receivedAt: event.piNReceivedAt ?? event.timestamp,
           });
           message.content.forEach((part: any, contentIndex: number) => {
@@ -786,13 +683,14 @@ export function parseTranscriptChunkLines(
         continue;
       }
     } catch {
-      if (parsedJson || leadingFragment) continue;
+      if (parsedJson) continue;
       if (state.inFinalResponse) {
         appendFinalResponseLine(rawLine);
         continue;
       }
       const cleanLine = line.replace(/\u001b\[[0-9;]*m/g, "").trim();
       if (cleanLine === "── Final response ──") {
+        resetThinkingTags();
         const lastUserIndex = currentItems.map(item => item.role).lastIndexOf("user");
         const currentTurnItems = lastUserIndex >= 0 ? currentItems.slice(lastUserIndex + 1) : currentItems;
         const hasStreamedAssistant = currentTurnItems.some(
@@ -803,6 +701,8 @@ export function parseTranscriptChunkLines(
         continue;
       }
 
+      // Even at a nonzero offset an intact delimiter above is unambiguous.
+      if (leadingFragment) continue;
       // Plain text line (e.g. stderr or stdout raw logs)
       if (line.startsWith("[stderr]")) {
         if (

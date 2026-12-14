@@ -3,6 +3,7 @@
 //! Run's Runtime mutex while scanning SQLite or planner logs.
 use super::*;
 use crate::api_contract::{ConversationSearchMatch, ConversationSearchResponse};
+use crate::compact_transcript::InlineText;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -1599,7 +1600,7 @@ fn visit_execution_lines(
 struct AssistantTextExtractor {
     results: Vec<String>,
     streamed_text: String,
-    in_tag_thinking: bool,
+    inline_text: InlineText,
     in_final_response: bool,
     final_response_suppressed: bool,
     final_response_buf: String,
@@ -1621,7 +1622,6 @@ impl AssistantTextExtractor {
                         self.flush_streamed();
                         self.in_final_response = false;
                         self.final_response_suppressed = false;
-                        self.in_tag_thinking = false;
                         return;
                     }
                 }
@@ -1666,57 +1666,39 @@ impl AssistantTextExtractor {
         match event_type {
             "pi_n_planning_source" => {
                 self.flush_streamed();
-                self.in_tag_thinking = false;
                 self.in_final_response = false;
                 self.final_response_suppressed = false;
             }
             "message_start" => {
                 let role = event["message"]["role"].as_str();
+                if matches!(role, Some("user" | "assistant")) {
+                    self.flush_streamed();
+                }
                 if role == Some("user") {
-                    self.flush_streamed();
                     self.turn_has_assistant_text = false;
-                    self.in_tag_thinking = false;
-                } else if role == Some("assistant") {
-                    self.flush_streamed();
-                    self.in_tag_thinking = false;
                 }
             }
             "message_update" => {
                 if event["assistantMessageEvent"]["type"].as_str() == Some("text_delta") {
                     if let Some(delta) = event["assistantMessageEvent"]["delta"].as_str() {
-                        append_non_thinking_delta(
-                            delta,
-                            &mut self.in_tag_thinking,
-                            &mut self.streamed_text,
-                        );
+                        self.inline_text.append_visible(delta, &mut self.streamed_text);
                     }
                 }
             }
-            "message_end" => {
-                self.in_tag_thinking = false;
+            "message_end" | "message" => {
                 let message = &event["message"];
-                if message["role"].as_str() == Some("assistant") {
-                    let extracted = extract_assistant_message_text(message);
-                    if !extracted.is_empty() {
-                        self.streamed_text.clear();
-                        self.turn_has_assistant_text = true;
-                        self.results.push(extracted);
-                    } else {
-                        self.flush_streamed();
-                    }
-                } else if message["role"].as_str() == Some("user") {
-                    self.turn_has_assistant_text = false;
+                // Session records stand alone; only an RPC end can supersede deltas.
+                if event_type == "message" {
+                    self.flush_streamed();
                 }
-            }
-            "message" => {
-                let message = &event["message"];
-                if message["role"].as_str() == Some("assistant") {
-                    let extracted = extract_assistant_message_text(message);
-                    if !extracted.is_empty() {
-                        self.turn_has_assistant_text = true;
-                        self.results.push(extracted);
+                if message["role"] == "assistant" {
+                    if let Some(text) = InlineText::visible_message(message) {
+                        self.inline_text = InlineText::default();
+                        self.streamed_text = text;
                     }
-                } else if message["role"].as_str() == Some("user") {
+                    self.flush_streamed();
+                } else if message["role"] == "user" {
+                    self.flush_streamed();
                     self.turn_has_assistant_text = false;
                 }
             }
@@ -1724,27 +1706,24 @@ impl AssistantTextExtractor {
         }
     }
 
-    fn flush_streamed(&mut self) {
-        if !self.streamed_text.trim().is_empty() {
-            let text = std::mem::take(&mut self.streamed_text).trim().to_string();
+    fn push_visible(&mut self, text: String) {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
             self.turn_has_assistant_text = true;
-            self.results.push(text);
-        } else {
-            self.streamed_text.clear();
+            self.results.push(if trimmed.len() == text.len() { text } else { trimmed.to_owned() });
         }
     }
 
+    fn flush_streamed(&mut self) {
+        self.streamed_text.push_str(self.inline_text.pending_visible());
+        self.inline_text = InlineText::default();
+        let text = std::mem::take(&mut self.streamed_text);
+        self.push_visible(text);
+    }
+
     fn flush_final_response(&mut self) {
-        if !self.final_response_buf.trim().is_empty() {
-            let raw = std::mem::take(&mut self.final_response_buf);
-            let stripped = strip_inline_thinking_tags(&raw);
-            if !stripped.trim().is_empty() {
-                self.turn_has_assistant_text = true;
-                self.results.push(stripped.trim().to_string());
-            }
-        } else {
-            self.final_response_buf.clear();
-        }
+        let raw = std::mem::take(&mut self.final_response_buf);
+        self.push_visible(InlineText::visible_text(raw));
     }
 
     fn finish(mut self) -> Vec<String> {
@@ -1781,38 +1760,6 @@ fn strip_ansi_sgr(input: &str) -> String {
             out.push(ch);
         }
     }
-    out
-}
-
-fn extract_assistant_message_text(message: &serde_json::Value) -> String {
-    let Some(parts) = message.get("content").and_then(serde_json::Value::as_array) else {
-        return String::new();
-    };
-    let mut combined = String::new();
-    for part in parts {
-        if part.get("type").and_then(serde_json::Value::as_str) == Some("text") {
-            if let Some(text) = part.get("text").and_then(serde_json::Value::as_str) {
-                combined.push_str(text);
-            }
-        }
-    }
-    let stripped = strip_inline_thinking_tags(&combined);
-    stripped.trim().to_string()
-}
-
-fn append_non_thinking_delta(delta: &str, in_thinking: &mut bool, out: &mut String) {
-    crate::compact_transcript::visit_inline_text(delta, in_thinking, |part, thinking| {
-        if !thinking { out.push_str(part); }
-    });
-}
-
-fn strip_inline_thinking_tags(text: &str) -> String {
-    if !text.contains("<think>") && !text.contains("<thought>") {
-        return text.to_string();
-    }
-    let mut in_thinking = false;
-    let mut out = String::with_capacity(text.len());
-    append_non_thinking_delta(text, &mut in_thinking, &mut out);
     out
 }
 

@@ -15,8 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Markdown task lists now show checkboxes in place of bullets, keeping wrapped text aligned with regular list items.
+- Literal `<think>` and `<thought>` examples in inline code and fenced code blocks no longer split Markdown tables, create spurious thinking cards, or cut off copied and searchable replies.
 - Opening a database with an earlier conversation index now upgrades it in place. Repairing, removing or restoring a past event invalidates affected checkpoints and workspace metadata, even when the latest event number stays the same.
-- First-text diagnostics now wait for visible answers when a provider streams reasoning inside `<think>` or `<thought>` tags.
+- Streaming, history, copying and search keep reasoning separate from replies even when a provider splits a tag across updates. First-text diagnostics wait for the visible answer.
 - Cache refreshes arriving while a conversation opens now reach its live totals. Transferred sessions reconcile their own refreshes without charging inherited ones again.
 - Unreadable model-picker preferences no longer interrupt compatible model requests.
 - Identical thumbnails in different conversations now keep separate original image paths. Opening history cannot claim an unsent draft’s original image for preview or download.
@@ -32,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reopening long conversations now checks log lengths from the last block of each execution. Workspace metadata lookups join one record per conversation instead of one per event.
 - Original image caches now bound retained bytes as well as image counts. Open previews keep their image until closed or switched, even if the cache evicts it.
 - Direct starts preparing earlier. Large Git workspaces sample file contents concurrently within the existing limits, and resuming long sessions avoids an unnecessary full-history hash on prewarm misses.
+- Markdown replies display common status emoji as theme-colored outline icons. Code and copied text keep the original characters.
 - Markdown tables, blockquotes, and stacked image cards now use the same 11px rounded corners as code blocks.
 
 ## [2.5.0] - 2026-12-14

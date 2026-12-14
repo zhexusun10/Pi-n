@@ -4,7 +4,7 @@ import { rowOffsets, rowAt, visibleRows, visibleTranscriptRows, matchActivitySum
 import { type ChatMessage, type FileAttachment, type ImageAttachment, TranscriptItem } from "../types";
 import { plannerUserTurnKey } from "../services/plannerUserTurns";
 import { distanceFromBottom, type TranscriptRestoreAnchor } from "../services/conversationScroll";
-import { closeThinkingItems } from "../services/thinkingTranscript";
+import { closeThinkingItems, type ThinkingTagState } from "../services/thinkingTranscript";
 import { isTranscriptPinned, notifyTranscriptFinalOutput, observeScrollGestures, transcriptScrollParent } from "../services/transcriptScroll";
 import { parseTranscriptChunkLines, type ParseTranscriptChunkState, type TranscriptParseOptions } from "../services/transcriptParser";
 import { freshSegmentState, splitPlanningSegments, type PlanningSegment, type SegmentParseState } from "../services/planningSegments";
@@ -255,7 +255,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
   const settledRef = useRef(settled);
   const liveSourceRef = useRef(liveSource);
   const sharedViewport = inline || compact;
-  const inTagThinkingRef = useRef<boolean>(false);
+  const thinkingTagsRef = useRef<ThinkingTagState>({ inTagThinking: false });
   const seenFirstUserRef = useRef(false);
   const userMessageStartsRef = useRef(new Set<string>());
   const pendingUserStartRef = useRef(false);
@@ -316,7 +316,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         pendingToolsRef.current.clear();
         liveThinkingIdsRef.current.clear();
         liveThinkingKeysRef.current.clear();
-        inTagThinkingRef.current = false;
+        thinkingTagsRef.current = { inTagThinking: false };
         seenFirstUserRef.current = false;
         userMessageStartsRef.current.clear();
         pendingUserStartRef.current = false;
@@ -605,7 +605,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         liveThinkingIdsRef.current.clear();
         liveThinkingKeysRef.current.clear();
       }
-      inTagThinkingRef.current = false;
+      thinkingTagsRef.current = { inTagThinking: false };
       seenFirstUserRef.current = false;
       userMessageStartsRef.current.clear();
       pendingUserStartRef.current = false;
@@ -630,7 +630,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         sourceRef.current = state.source;
         byteOffsetRef.current = state.byteOffset;
         leadingFragmentRef.current = state.leadingFragment;
-        inTagThinkingRef.current = state.inTagThinking;
+        thinkingTagsRef.current = { inTagThinking: state.inTagThinking, markdownCode: state.markdownCode };
         inFinalResponseRef.current = state.inFinalResponse;
         finalResponseSuppressedRef.current = state.finalResponseSuppressed;
         seenFirstUserRef.current = state.seenFirstUser;
@@ -674,7 +674,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
       source: sourceRef.current,
       byteOffset: byteOffsetRef.current,
       leadingFragment: leadingFragmentRef.current,
-      inTagThinking: inTagThinkingRef.current,
+      ...thinkingTagsRef.current,
       inFinalResponse: inFinalResponseRef.current,
       finalResponseSuppressed: finalResponseSuppressedRef.current,
       seenFirstUser: seenFirstUserRef.current,
@@ -696,7 +696,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
     sourceRef.current = result.endSource;
     byteOffsetRef.current = result.endByteOffset;
     leadingFragmentRef.current = forwardState.leadingFragment;
-    inTagThinkingRef.current = forwardState.inTagThinking;
+    thinkingTagsRef.current = { inTagThinking: forwardState.inTagThinking, markdownCode: forwardState.markdownCode };
     inFinalResponseRef.current = forwardState.inFinalResponse;
     finalResponseSuppressedRef.current = forwardState.finalResponseSuppressed;
     seenFirstUserRef.current = forwardState.seenFirstUser;
@@ -814,7 +814,7 @@ export const VirtualizedTranscript: React.FC<VirtualizedTranscriptProps> = React
         writeTranscriptParse(parseCacheKey, "output", { text: output, startOffset, parsedChars: lastProcessedPosRef.current,
           items: itemsRef.current, state: {
             source: sourceRef.current, byteOffset: byteOffsetRef.current, leadingFragment: leadingFragmentRef.current,
-            inTagThinking: inTagThinkingRef.current, inFinalResponse: inFinalResponseRef.current,
+            ...thinkingTagsRef.current, inFinalResponse: inFinalResponseRef.current,
             finalResponseSuppressed: finalResponseSuppressedRef.current, seenFirstUser: seenFirstUserRef.current,
             pendingUserStart: pendingUserStartRef.current, assistantStartIndex: assistantStartIndexRef.current,
             userMessageStarts: userMessageStartsRef.current, compacting: compactingRef.current,

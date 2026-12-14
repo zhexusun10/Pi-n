@@ -139,47 +139,130 @@ export function finalizeThinkingItems(
   return next;
 }
 
-/** Split inline `<think>` / `<thought>` tags out of a streamed text delta. */
-export function splitThinkingTagDelta(delta: string, inTag: boolean): {
-  thinkChunk: string;
-  textChunk: string;
-  inTag: boolean;
-} {
-  if (!inTag && !delta.includes("<think>") && !delta.includes("<thought>")) {
+interface MarkdownCodeCursor {
+  open?: { char: string; length: number; fence: boolean; indented: boolean; info: boolean };
+  run?: { char: string; length: number };
+  indent?: number; // undefined after non-whitespace on this line
+  pendingTag?: string;
+  closingFence?: boolean;
+  escaped?: boolean;
+}
+
+export interface ThinkingTagState {
+  inTagThinking: boolean;
+  markdownCode?: MarkdownCodeCursor;
+}
+
+// Delay interpreting a delimiter until its run ends: even the backticks of a
+// single fence can arrive in different deltas. Never rescan the reply prefix.
+function advanceCode(code: MarkdownCodeCursor, char: string) {
+  const { run, open } = code;
+  if (run) {
+    if (run.char === char) {
+      run.length++;
+      return;
+    }
+    if (!open) {
+      const fence = code.indent !== undefined && run.length >= 3;
+      if (fence || run.char === "`") {
+        code.open = { ...run, fence, indented: (code.indent ?? 0) > 3, info: fence && run.char === "`" };
+      }
+    } else if (open.char === run.char) {
+      // Backtick fence info cannot contain backticks: ```example``` is a span.
+      if (open.info) open.fence = false;
+      if (open.fence) {
+        code.closingFence = code.indent !== undefined && (open.indented || code.indent <= 3) && run.length >= open.length;
+      } else if (run.length === open.length) code.open = undefined;
+    }
+    code.run = undefined;
+    code.indent = undefined;
+  }
+  if (char === "\n" || char === "\r") {
+    if (code.closingFence) code.open = undefined;
+    if (code.open) code.open.info = false;
+    code.closingFence = false;
+    code.indent = 0;
+  } else if (char === " " || char === "\t") {
+    if (code.indent !== undefined) code.indent += char === " " ? 1 : 4;
+  } else {
+    if (char !== "<") code.closingFence = false;
+    if ((char === "`" || char === "~") && !code.escaped) {
+      code.run = { char, length: 1 };
+    } else code.indent = undefined;
+  }
+  code.escaped = !code.open && char === "\\" && !code.escaped;
+}
+
+/** Keep provider tags in wire order, but leave Markdown examples verbatim. */
+export function visitThinkingTagDelta(
+  delta: string, state: ThinkingTagState, visit: (part: string, thinking: boolean, ended: boolean) => void,
+  complete = false,
+) {
+  const code = state.markdownCode ??= { indent: 0 };
+  if (code.pendingTag) {
+    delta = code.pendingTag + delta;
+    code.pendingTag = undefined;
+  }
+  let start = 0;
+  for (let i = 0; i < delta.length; i++) {
+    advanceCode(code, delta[i]);
+    if (delta[i] !== "<") continue;
+    // A provider can terminate reasoning immediately after the last fence.
+    if (code.open && !(state.inTagThinking && code.closingFence)) {
+      code.closingFence = false;
+      continue;
+    }
+    const short = state.inTagThinking ? "</think>" : "<think>";
+    const long = state.inTagThinking ? "</thought>" : "<thought>";
+    const length = delta.startsWith(short, i) ? short.length : delta.startsWith(long, i) ? long.length : 0;
+    if (!length) {
+      // Keep at most nine characters, never the reply prefix.
+      if (!complete && delta.length - i < long.length && (short.startsWith(delta.slice(i)) || long.startsWith(delta.slice(i)))) {
+        code.pendingTag = delta.slice(i);
+        if (i > start) visit(delta.slice(start, i), state.inTagThinking, false);
+        return;
+      }
+      code.closingFence = false;
+      continue;
+    }
+    visit(delta.slice(start, i), state.inTagThinking, true);
+    state.inTagThinking = !state.inTagThinking;
+    code.open = undefined;
+    code.closingFence = false;
+    code.indent = 0;
+    start = i + length;
+    i = start - 1;
+  }
+  if (start < delta.length) visit(delta.slice(start), state.inTagThinking, false);
+}
+
+/** A terminal body backfills its own suffix and may complete a partial tag.
+ * Without one (e.g. an interrupted stream), flush the prefix as literal text. */
+export function finishThinkingTags(
+  state: ThinkingTagState, visit: (part: string, thinking: boolean, ended: boolean) => void, terminalContent?: unknown,
+) {
+  const pending = state.markdownCode?.pendingTag;
+  if (pending && !(Array.isArray(terminalContent) && terminalContent.some(p => p?.type === "text" && p.text))) {
+    visit(pending, state.inTagThinking, true);
+  }
+  state.inTagThinking = false;
+  state.markdownCode = undefined;
+}
+
+/** A mutable cursor spans frames. A boolean projects a self-contained message. */
+export function splitThinkingTagDelta(delta: string, cursor: boolean | ThinkingTagState, visit?: (part: string, thinking: boolean) => void) {
+  if (cursor === false && !delta.includes("<think>") && !delta.includes("<thought>")) {
+    if (delta) visit?.(delta, false);
     return { thinkChunk: "", textChunk: delta, inTag: false };
   }
-  let remaining = delta;
+  const state = typeof cursor === "boolean" ? { inTagThinking: cursor } : cursor;
   let thinkChunk = "";
   let textChunk = "";
-  let currentInTag = inTag;
-  while (remaining.length > 0) {
-    if (!currentInTag) {
-      const idx1 = remaining.indexOf("<think>");
-      const idx2 = remaining.indexOf("<thought>");
-      const idx = idx1 !== -1 && idx2 !== -1 ? Math.min(idx1, idx2) : idx1 !== -1 ? idx1 : idx2;
-      if (idx !== -1) {
-        textChunk += remaining.slice(0, idx);
-        const tagLen = remaining.slice(idx).startsWith("<thought>") ? 9 : 7;
-        remaining = remaining.slice(idx + tagLen);
-        currentInTag = true;
-      } else {
-        textChunk += remaining;
-        remaining = "";
-      }
-    } else {
-      const idx1 = remaining.indexOf("</think>");
-      const idx2 = remaining.indexOf("</thought>");
-      const idx = idx1 !== -1 && idx2 !== -1 ? Math.min(idx1, idx2) : idx1 !== -1 ? idx1 : idx2;
-      if (idx !== -1) {
-        thinkChunk += remaining.slice(0, idx);
-        const tagLen = remaining.slice(idx).startsWith("</thought>") ? 10 : 8;
-        remaining = remaining.slice(idx + tagLen);
-        currentInTag = false;
-      } else {
-        thinkChunk += remaining;
-        remaining = "";
-      }
-    }
-  }
-  return { thinkChunk, textChunk, inTag: currentInTag };
+  const collect = (part: string, thinking: boolean) => {
+    visit?.(part, thinking);
+    if (thinking) thinkChunk += part;
+    else textChunk += part;
+  };
+  visitThinkingTagDelta(delta, state, collect, typeof cursor === "boolean");
+  return { thinkChunk, textChunk, inTag: state.inTagThinking };
 }
