@@ -2087,6 +2087,57 @@ test("scoped models persist globally, hide Settings choices and reject manual hi
   } finally { await second?.context.close(); await context.close(); }
 });
 
+test("prompt cache keys only appear on compatible models and save independently of visibility", { timeout: 30_000 }, async () => {
+  let promptCacheKeys = [];
+  const { context, page, errors } = await app(async (route, command, body) => {
+    if (command !== 'provider_auth') return false;
+    if (body.operation === 'set_model_visibility') {
+      assert.deepEqual(body.changes, []);
+      promptCacheKeys = body.cacheChanges.filter(row => row.mode !== 'auto');
+    }
+    const models = catalog.models.map((m, i) => ({ ...m, api: ['openai-responses', 'openai-completions', 'mock'][i] }));
+    await route.fulfill({ json: { result: { ...catalog, models, hiddenModels: [], promptCacheKeys } } });
+    return true;
+  });
+  try {
+    await page.locator('[data-run-id="fast"]').waitFor();
+    const input = page.locator('textarea').first();
+    const scope = page.getByRole('dialog', { name: 'Global model visibility' });
+    const toggle = scope.getByRole('button', { name: 'Cache key settings' });
+    const group = id => scope.getByRole('radiogroup', { name: `Prompt cache key for test/${id}` });
+    const choice = (id, name) => group(id).getByRole('radio', { name, exact: true });
+    const open = async () => { await input.fill('/scoped-models'); await input.press('Escape'); await input.press('Enter'); await scope.waitFor(); };
+    const save = async () => { await scope.getByRole('button', { name: 'Save', exact: true }).click(); await scope.waitFor({ state: 'detached' }); };
+    await open();
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await scope.getByRole('radiogroup').count(), 0);
+    assert.doesNotMatch(await scope.innerText(), /prompt_cache_key|Cache key:/);
+    await toggle.click();
+    assert.equal(await choice('old', 'Auto').isChecked(), true);
+    assert.equal(await group('plain').count(), 0);
+    await choice('new', 'Send').check();
+    await choice('old', 'Auto').press('ArrowLeft');
+    assert.equal(await choice('old', 'Omit').isChecked(), true);
+    await toggle.click();
+    assert.equal(await scope.getByText('Cache key: Send').count(), 1);
+    assert.equal(await scope.getByText('Cache key: Omit').count(), 1);
+    await save();
+    assert.deepEqual(promptCacheKeys, [{ provider: 'test', id: 'new', mode: 'enabled' }, { provider: 'test', id: 'old', mode: 'disabled' }]);
+    await open();
+    await toggle.click();
+    assert.equal(await choice('new', 'Send').isChecked(), true);
+    assert.equal(await choice('old', 'Omit').isChecked(), true);
+    await page.setViewportSize({ width: 390, height: 680 });
+    assert.equal(await scope.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    await choice('new', 'Auto').check();
+    await choice('old', 'Auto').check();
+    await save();
+    assert.deepEqual(promptCacheKeys, []);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("scoped models dialog animates entrance and exit like Settings", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await app(async (route, command) => {
     if (command !== "provider_auth") return false;

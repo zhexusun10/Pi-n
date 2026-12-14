@@ -69,11 +69,11 @@ export async function prepareSubmission({ attachments, restoredImages, repositor
           if (!isCurrent()) return;
         }
       }
-      if (!originalPath) rememberSessionOriginalImage(prepared, item.file);
     }
     const image: ImageAttachment = { type: 'image', mimeType: prepared.mimeType,
       data: prepared.data, name: item.file.name, ...(originalPath ? { originalPath } : {}) };
-    if (originalPath) indexOriginalImagePath(image);
+    if (originalPath) indexOriginalImagePath(image, runId);
+    else if (prepared.compressed) rememberSessionOriginalImage(image, item.file, runId);
     structuredImages.push(image);
   }
   return { structuredImages, externalFiles, fileMentions };

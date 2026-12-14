@@ -46,6 +46,25 @@ pub struct SnapshotPollRequest {
     pub run_id: Option<String>,
     #[serde(default)]
     pub delta: bool,
+    // Only clients which understand sparse output updates may receive them.
+    #[ts(optional)]
+    pub execution_updates: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionUpdate {
+    pub merger: bool,
+    #[ts(type = "number")]
+    pub index: usize,
+    pub id: String,
+    #[ts(type = "number")]
+    pub output_bytes: usize,
+    #[ts(type = "number | null")]
+    pub pid: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "ExecutionMetrics | null", optional)]
+    pub metrics: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -59,6 +78,9 @@ pub struct SnapshotDelta {
     pub after_sequence: i64,
     #[ts(type = "GraphEvent[]")]
     pub events: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub execution_updates: Option<Vec<ExecutionUpdate>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -271,6 +293,7 @@ pub(crate) fn render_typescript(policies: BTreeMap<&str, BTreeMap<&str, RequestP
         ErrorCode::decl(),
         ApiErrorInfo::decl(),
         SnapshotPollRequest::decl(),
+        ExecutionUpdate::decl(),
         SnapshotDelta::decl(),
         RuntimeActivity::decl(),
         SnapshotPollResponse::decl(),

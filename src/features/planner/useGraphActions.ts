@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { deduceRouteType } from "../../services/executionRoute";
 import { runtimeService } from "../../services/runtime";
+import { dispatchTiming } from "../../services/turnTiming";
 import type { GraphAction } from "../../services/runControls";
 import type { Graph, ManualNodeRequest, Snapshot } from "../../types";
 import { truncateRunLabel } from "../../utils/attachmentPath";
@@ -15,6 +16,7 @@ export function useGraphActions(state: Snapshot, planner: PlannerSession, operat
   const { beginLocalWork, endLocalWork } = snapshots.indicators;
   const { routeType, selected, setSelected, setGoal, setRouteType } = planner;
   const control = (action: GraphAction, extra: { node?: string } = {}) => run(async () => {
+    const sentAt = performance.now();
     const generation = foregroundGeneration.current;
     const startsWork = ["approve", "resume", "resume_node", "retry_publication"].includes(action) && !!state.runId;
     const workToken = startsWork ? Symbol(action) : null;
@@ -31,6 +33,7 @@ export function useGraphActions(state: Snapshot, planner: PlannerSession, operat
         if (!node) return false;
         snapshot = await runtimeService.control(action, { runId, node });
       } else {
+        if (action === 'approve') dispatchTiming('node', sentAt)(runId);
         snapshot = await runtimeService.control(action, { runId });
       }
       if (!applyForegroundSnapshot(snapshot, generation)) return false;

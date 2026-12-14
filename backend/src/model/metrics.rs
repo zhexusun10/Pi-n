@@ -6,7 +6,21 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct CacheWarming {
+    pub requests: usize,
+    pub input_tokens: usize,
+    pub cache_read: usize,
+    pub consumed_tokens: usize,
+    pub total_tokens: usize,
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
+    /// Included in totals, itemized so foreground hit rates exclude replays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warming: Option<CacheWarming>,
     #[serde(default)]
     pub input: usize,
     #[serde(default)]
@@ -31,6 +45,7 @@ impl TokenUsage {
     pub(crate) fn from_message_usage(u: &serde_json::Value) -> TokenUsage {
         let count = |key: &str| u.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         TokenUsage {
+            warming: None,
             input: count("input"),
             output: count("output"),
             cache_read: count("cacheRead"),
@@ -78,6 +93,18 @@ impl TokenUsage {
 
     /// Fold another reporting window into this running total.
     pub(crate) fn accumulate(&mut self, other: &TokenUsage) {
+        if let Some(warm) = &other.warming {
+            if let Some(total) = &mut self.warming {
+                total.requests = total.requests.saturating_add(warm.requests);
+                total.input_tokens = total.input_tokens.saturating_add(warm.input_tokens);
+                total.cache_read = total.cache_read.saturating_add(warm.cache_read);
+                total.consumed_tokens = total.consumed_tokens.saturating_add(warm.consumed_tokens);
+                total.total_tokens = total.total_tokens.saturating_add(warm.total_tokens);
+                total.cost_usd = total.cost_usd.zip(warm.cost_usd).map(|(a, b)| a + b);
+            } else {
+                self.warming = Some(warm.clone());
+            }
+        }
         self.input = self.input.saturating_add(other.input);
         self.output = self.output.saturating_add(other.output);
         self.cache_read = self.cache_read.saturating_add(other.cache_read);
@@ -204,12 +231,12 @@ pub struct SessionContext {
 #[allow(clippy::too_many_arguments)]
 fn record_session_context(
     contexts: &mut BTreeMap<String, SessionContext>,
-    stamps: &mut BTreeMap<String, u64>,
+    stamps: &mut BTreeMap<String, (u64, usize)>,
     session_id: &str,
     tokens: usize,
     peak: usize,
     snapshot: Option<&SessionContext>,
-    stamp: u64,
+    stamp: (u64, usize),
     model: Option<&str>,
 ) {
     // A Pi snapshot can explicitly say the count is unknown (e.g. immediately
@@ -223,7 +250,7 @@ fn record_session_context(
         .max(peak)
         .max(tokens)
         .max(snapshot.map_or(0, |context| context.peak));
-    if (snapshot.is_some() || tokens > 0) && stamp >= stamps.get(session_id).copied().unwrap_or(0) {
+    if (snapshot.is_some() || tokens > 0) && stamp >= stamps.get(session_id).copied().unwrap_or_default() {
         entry.tokens = snapshot.map_or(tokens, |context| context.tokens);
         entry.window = snapshot
             .and_then(|context| context.window)
@@ -484,13 +511,13 @@ impl MetricStream {
         changed
     }
 
-    pub(crate) fn live(&self, execution: &mut Execution) -> bool {
+    /// Move the old contribution out only when a complete record changed it.
+    pub(crate) fn live(&self, execution: &mut Execution) -> Option<ExecutionMetrics> {
         let mut metrics = self.metrics.clone();
         if metrics.thinking_level.is_none() { metrics.thinking_level = self.observed.clone(); }
         merge_recorded_model(&mut metrics, execution.metrics.as_ref());
-        if execution.metrics.as_ref() == Some(&metrics) { return false; }
-        execution.metrics = Some(metrics);
-        true
+        if execution.metrics.as_ref() == Some(&metrics) { return None; }
+        Some(execution.metrics.replace(metrics).unwrap_or_default())
     }
 
     pub(crate) fn finish(mut self, tail: &str, start: u64, end: u64) -> ExecutionMetrics {
@@ -592,6 +619,16 @@ impl Snapshot {
     }
 
     pub fn compute_run_metrics(&self) -> RunMetrics {
+        self.fold_run_metrics(&mut BTreeMap::new())
+    }
+
+    pub(crate) fn rebuild_run_metrics(&mut self) {
+        let mut stamps = BTreeMap::new();
+        self.run_metrics = Some(self.fold_run_metrics(&mut stamps));
+        self.metric_context_order = Some(stamps);
+    }
+
+    fn fold_run_metrics(&self, context_stamps: &mut BTreeMap<String, (u64, usize)>) -> RunMetrics {
         // Pi reports uncached input, cache reads, and output per assistant
         // message. Summing them yields processed-token volume across all model
         // calls, not a unique-context size; cache reads repeat the prompt.
@@ -604,7 +641,6 @@ impl Snapshot {
         // Planner turn resumes one, so its tokens belong to the same session.
         let mut session_usage: BTreeMap<String, TokenUsage> = BTreeMap::new();
         let mut session_context: BTreeMap<String, SessionContext> = BTreeMap::new();
-        let mut context_stamps: BTreeMap<String, u64> = BTreeMap::new();
 
         let mut planning_turns: Vec<&PlanningSummary> = self.planning_turns.values().collect();
         if let Some(planning) = &self.planning {
@@ -638,25 +674,33 @@ impl Snapshot {
                         .unwrap_or(0);
                     record_session_context(
                         &mut session_context,
-                        &mut context_stamps,
+                        context_stamps,
                         session_id,
                         metrics.context_tokens,
                         metrics.context_peak,
                         metrics.context_usage.as_ref(),
-                        stamp,
+                        (stamp, 0),
                         Some(metrics.model.as_str()),
                     );
                 }
             }
         }
 
+        // The Planner's session need not have the same id as the Run (e.g.
+        // imported history). Classify refreshes by the actual role metrics.
+        for (id, session) in &mut session_usage {
+            if let Some(usage) = self.warm_usage.get(id) {
+                session.accumulate(usage);
+                planning_usage.accumulate(usage);
+            }
+        }
         let mut exec_duration = 0.0;
         let mut exec_messages = 0;
         let mut exec_tools = 0;
         let mut exec_tool_errors = 0;
         let mut exec_usage = TokenUsage::default();
 
-        for exec in self.executions.iter().chain(self.mergers.iter()) {
+        for (position, exec) in self.executions.iter().chain(&self.mergers).enumerate() {
             if let Some(metrics) = &exec.metrics {
                 exec_duration += metrics.duration_seconds;
                 exec_messages += metrics.assistant_messages;
@@ -670,15 +714,24 @@ impl Snapshot {
                         .accumulate(&metrics.usage);
                     record_session_context(
                         &mut session_context,
-                        &mut context_stamps,
+                        context_stamps,
                         &exec.session_id,
                         metrics.context_tokens,
                         metrics.context_peak,
                         metrics.context_usage.as_ref(),
-                        exec.completed_at.unwrap_or(exec.started_at),
+                        (exec.completed_at.unwrap_or(exec.started_at), position + 1),
                         metrics.model.as_deref(),
                     );
                 }
+            }
+        }
+
+        // Refreshes are not assistant turns. Do not change context, duration,
+        // assistant counts or the usage of an individual foreground attempt.
+        for (id, usage) in &self.warm_usage {
+            if let Some(session) = session_usage.get_mut(id).filter(|s| s.warming.is_none()) {
+                session.accumulate(usage);
+                exec_usage.accumulate(usage);
             }
         }
 
@@ -709,6 +762,63 @@ impl Snapshot {
             session_context,
             session_usage,
         }
+    }
+}
+
+impl RunMetrics {
+    /// Only append-only foreground counters are additive. Replacements, lost
+    /// high-water marks and duration changes need the canonical ordered fold.
+    pub(crate) fn advance_execution(
+        &mut self,
+        stamps: &mut BTreeMap<String, (u64, usize)>,
+        position: usize,
+        exec: &Execution,
+        old: &ExecutionMetrics,
+    ) -> Option<()> {
+        let new = exec.metrics.as_ref()?;
+        let peak = |m: &ExecutionMetrics| m.context_peak.max(m.context_tokens)
+            .max(m.context_usage.as_ref().map_or(0, |c| c.peak));
+        if exec.status != "running" || old.duration_seconds != new.duration_seconds
+            || old.usage.warming.is_some() || new.usage.warming.is_some()
+            || peak(new) < peak(old)
+            || ((old.context_usage.is_some() || old.context_tokens > 0)
+                && new.context_usage.is_none() && new.context_tokens == 0)
+        {
+            return None;
+        }
+        let messages = new.assistant_messages.checked_sub(old.assistant_messages)?;
+        let tools = new.tools.checked_sub(old.tools)?;
+        let errors = new.tool_errors.checked_sub(old.tool_errors)?;
+        let a = &new.usage;
+        let b = &old.usage;
+        let delta = TokenUsage {
+            input: a.input.checked_sub(b.input)?,
+            output: a.output.checked_sub(b.output)?,
+            cache_read: a.cache_read.checked_sub(b.cache_read)?,
+            cache_write: a.cache_write.checked_sub(b.cache_write)?,
+            reasoning: a.reasoning.checked_sub(b.reasoning)?,
+            total_tokens: a.total_tokens.checked_sub(b.total_tokens)?,
+            consumed_tokens: a.effective_consumed_tokens().checked_sub(b.effective_consumed_tokens())?,
+            warming: None,
+        };
+        // Zero has legacy backfill semantics in accumulate(), not delta semantics.
+        if delta.effective_consumed_tokens() != delta.consumed_tokens { return None; }
+        if !exec.session_id.is_empty() {
+            // A new session can activate an existing warm charge. Let the full
+            // fold classify it once rather than guessing its Planner ownership.
+            self.session_usage.get_mut(&exec.session_id)?.accumulate(&delta);
+            record_session_context(
+                &mut self.session_context, stamps, &exec.session_id,
+                new.context_tokens, new.context_peak, new.context_usage.as_ref(),
+                (exec.completed_at.unwrap_or(exec.started_at), position + 1), new.model.as_deref(),
+            );
+        }
+        self.assistant_messages += messages;
+        self.tools += tools;
+        self.tool_errors += errors;
+        self.execution_usage.accumulate(&delta);
+        self.total_usage.accumulate(&delta);
+        Some(())
     }
 }
 

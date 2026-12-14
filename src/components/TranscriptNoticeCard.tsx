@@ -39,10 +39,10 @@ function buildNoticePresentation(notice: TranscriptNoticeInfo): NoticePresentati
       ? t("{0} tokens 重计费 ({1})", tokens, cost)
       : t("{0} tokens 重计费", tokens);
     const cause = notice.modelChanged
-      ? t("本轮切换了模型或 Provider，提示前缀缓存无法复用")
+      ? t("实际响应模型或服务商已变化，可能影响缓存复用。")
       : notice.idleMinutes !== undefined
-        ? t("距离上一轮已超过提示缓存有效期（约 {0} 分钟）", notice.idleMinutes)
-        : t("本轮提示前缀与上一轮缓存未对齐");
+        ? t("请求间隔约 {0} 分钟，超过模型声明的有效期，缓存可能已过期。", notice.idleMinutes)
+        : t("可复用的输入减少，服务商未提供确切原因。");
     const rows: NoticePresentation["rows"] = [
       { label: t("重计费 Token"), value: `${tokens} tokens`, mono: true },
       ...(cost ? [{ label: t("额外估算费用"), value: cost, mono: true }] : []),
@@ -54,7 +54,7 @@ function buildNoticePresentation(notice: TranscriptNoticeInfo): NoticePresentati
       statusLabel: notice.modelChanged
         ? t("模型切换")
         : notice.idleMinutes !== undefined
-          ? t("缓存过期")
+          ? t("可能过期")
           : t("已提示"),
       title,
       summary,

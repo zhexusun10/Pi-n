@@ -11,6 +11,11 @@ export const WORKSPACE_IMAGE_SETTLED_EVENT = "pi-n:workspace-image-settled";
 type ImageScope = { runId: string; executionId?: string };
 const WorkspaceImageScope = createContext<ImageScope | null>(null);
 
+export function useWorkspaceImageRunId(): string | undefined {
+  const runId = useContext(WorkspaceImageScope)?.runId;
+  return runId && !runId.startsWith("pending-") ? runId : undefined;
+}
+
 interface ImageResource {
   abort: AbortController;
   pending: Promise<string>;

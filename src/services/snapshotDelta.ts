@@ -14,16 +14,26 @@ const verified = new WeakMap<Snapshot['events'], Prefix>();
 // objects. Each immutable subtree must earn its own validation cache hit.
 const verifiedGraphs = new WeakSet<object>();
 const verifiedNodes = new WeakSet<object>();
+// Record ancestry without retaining old snapshots or their arrays.
+const rowIds = new WeakMap<object, symbol>();
+const rowParents = new WeakMap<object, symbol>();
 
 // An applied append already shares every member of its exact base. Preserve
 // the verified array through both store and view publication without retaining
 // old arrays. A different base or a full response still uses normal sharing.
 export function shareProjection(previous: Snapshot, next: Snapshot): Snapshot {
   const parent = verified.get(next.events)?.parent;
+  let comparable = previous;
   if (parent && previous.events !== next.events && parent === verified.get(previous.events)?.id) {
-    return shareJson({ ...previous, events: next.events }, next);
+    comparable = { ...comparable, events: next.events };
   }
-  return shareJson(previous, next);
+  for (const key of ['executions', 'mergers'] as const) {
+    const rows = next[key], before = previous[key];
+    if (!rows || !before || rows === before) continue;
+    const source = rowParents.get(rows);
+    if (source && source === rowIds.get(before)) comparable = { ...comparable, [key]: rows };
+  }
+  return shareJson(comparable, next);
 }
 
 function checkEvents(events: unknown[], sequence: number) {
@@ -80,6 +90,36 @@ export function applySnapshotDelta(base: Snapshot, baseVersion: string, version:
   // Spread defines own properties even for a literal __proto__ key.
   const next = { ...base, ...delta.set } as unknown as Record<string, unknown>;
   for (const key of delta.removed) delete next[key];
+  if (delta.executionUpdates !== undefined) {
+    if (!Array.isArray(delta.executionUpdates) || !delta.executionUpdates.length || delta.events.length ||
+        delta.removed.length || Object.keys(delta.set).some(key => key !== 'runMetrics')) {
+      throw new Error('Invalid output delta');
+    }
+    for (const patch of delta.executionUpdates) {
+      if (!record(patch) || typeof patch.merger !== 'boolean' || !Number.isSafeInteger(patch.index) || patch.index < 0 ||
+          typeof patch.id !== 'string' || !Number.isSafeInteger(patch.outputBytes) || patch.outputBytes < 0 ||
+          (patch.pid !== null && (!Number.isSafeInteger(patch.pid) || patch.pid < 0)) ||
+          (patch.metrics !== undefined && patch.metrics !== null && !record(patch.metrics))) {
+        throw new Error('Invalid execution update');
+      }
+      const key = patch.merger ? 'mergers' : 'executions';
+      const source = base[key], row = source?.[patch.index];
+      if (!Array.isArray(source) || !row || row.id !== patch.id || row.status !== 'running' || patch.outputBytes < row.outputBytes) {
+        throw new Error('Execution update does not match base');
+      }
+      if (next[key] === source) {
+        const rows = source.slice();
+        const id = rowIds.get(source) ?? Symbol();
+        rowIds.set(source, id);
+        rowParents.set(rows, id);
+        next[key] = rows;
+      }
+      const rows = next[key] as Snapshot['executions'];
+      if (rows[patch.index] !== row) throw new Error('Duplicate execution update');
+      rows[patch.index] = { ...row, outputBytes: patch.outputBytes, pid: patch.pid,
+        ...(patch.metrics !== undefined ? { metrics: shareJson(row.metrics, patch.metrics) } : {}) };
+    }
+  }
   next.events = delta.events.length ? [...base.events, ...delta.events] : base.events;
   checkFields(next, true);
   if (delta.events.length) {

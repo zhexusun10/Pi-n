@@ -110,6 +110,10 @@ test("invalid counters never render NaN, infinity, negative or fractional token 
 test("cached percentage measures cache reads against all input, not output or cumulative tokens", () => {
   const cached: TokenUsage = { input: 100, cacheRead: 900, cacheWrite: 0, output: 2_000, reasoning: 500, totalTokens: 3_000 };
   assert.equal(formatCacheHitRate(cached), "90%");
+  const warming = { requests: 1, inputTokens: 50000, cacheRead: 49000, consumedTokens: 1001, totalTokens: 50001, costUsd: 0.035 };
+  assert.equal(formatCacheHitRate({ ...cached, input: 51000, cacheRead: 49000, cacheWrite: 0, warming }), "0%");
+  assert.equal(formatCacheHitRate({ ...cached, input: 1100, cacheRead: 49900, cacheWrite: 0, warming }), "90%");
+  assert.equal(formatCacheHitRate({ ...cached, warming }), "—");
   assert.equal(formatCacheHitRate({ ...cached, output: 100_000, reasoning: 10_000, totalTokens: 101_000 }), "90%");
 });
 

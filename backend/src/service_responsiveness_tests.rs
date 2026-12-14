@@ -1,7 +1,7 @@
 use super::*;
 use std::time::Duration;
 
-fn primary(root: &std::path::Path) -> Arc<Service> {
+pub(super) fn primary(root: &std::path::Path) -> Arc<Service> {
     let service = Arc::new(Service {
         runtime: Mutex::new(Runtime::open_lazy(root).unwrap()),
         driving: AtomicBool::new(false),
@@ -13,7 +13,7 @@ fn primary(root: &std::path::Path) -> Arc<Service> {
     service
 }
 
-fn stored_run(service: &Arc<Service>, run_id: &str) {
+pub(super) fn stored_run(service: &Arc<Service>, run_id: &str) {
     let config: Config = serde_json::from_value(serde_json::json!({
         "repository": "/repo", "model": "mock/model", "maxParallel": 1
     }))
@@ -89,6 +89,24 @@ fn stored_execution_run(service: &Arc<Service>, run_id: &str, execution_id: &str
 }
 
 #[test]
+fn historical_queries_reuse_recent_runs_and_evict_the_least_recent() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = primary(temp.path());
+    let reader = crate::store::Store::open_reader(&temp.path().join("events.sqlite")).unwrap();
+    let read = |id| run_queries::projection(&service, &reader, id).unwrap();
+    for id in ["a", "b", "c", "d", "e", "f", "g"] { stored_run(&service, id); }
+    let a = read("a");
+    let b = read("b");
+    for id in ["c", "d", "e", "f"] { read(id); }
+    assert!(Arc::ptr_eq(&a, &read("a")));
+    read("g");
+    assert!(Arc::ptr_eq(&a, &read("a")));
+    assert!(!Arc::ptr_eq(&b, &read("b")));
+    invalidate_service_cache(temp.path(), Some("a"));
+    assert!(!Arc::ptr_eq(&a, &read("a")));
+}
+
+#[test]
 fn historical_queries_reconcile_ordered_revisions_without_opening_writers() {
     use serde_json::json;
     let temp = tempfile::tempdir().unwrap();
@@ -142,6 +160,54 @@ fn historical_queries_reconcile_ordered_revisions_without_opening_writers() {
     invalidate_service_cache(temp.path(), Some("second"));
     assert_eq!(Arc::strong_count(&refreshed), 1);
     assert!(indexed(temp.path(), "second").unwrap().is_none());
+}
+
+#[test]
+fn historical_queries_repair_at_same_sequence_retires_poll_and_cached_projection() {
+    use serde_json::{json, Value};
+    let temp = tempfile::tempdir().unwrap();
+    let service = primary(temp.path());
+    stored_run(&service, "repaired");
+    let db = temp.path().join("events.sqlite");
+    let poll = |version: &Value| run_queries::cold_snapshot(&service, true,
+        &json!({"runId":"repaired", "version":version, "detail":"metadata"})).unwrap().unwrap();
+    let before = poll(&Value::Null);
+    assert_eq!(before["snapshot"]["graph"]["originalGoal"], "");
+    let external = rusqlite::Connection::open(&db).unwrap();
+    external.execute("UPDATE events SET payload=json_set(payload,'$.graph.originalGoal','fixed')
+                      WHERE run_id='repaired'", []).unwrap();
+    let refreshed = poll(&before["version"]);
+    assert_eq!(refreshed["snapshot"]["graph"]["originalGoal"], "fixed");
+    assert_ne!(refreshed["version"], before["version"]);
+    assert!(poll(&refreshed["version"])["snapshot"].is_null());
+}
+
+#[test]
+fn historical_queries_warming_only_invalidates_the_charged_run() {
+    use serde_json::{json, Value};
+    let temp = tempfile::tempdir().unwrap();
+    let service = primary(temp.path());
+    stored_run(&service, "a");
+    stored_run(&service, "b");
+    let poll = |id: &str, version: &Value| run_queries::cold_snapshot(&service, true,
+        &json!({"runId":id, "version":version, "detail":"metadata"})).unwrap().unwrap();
+    let a = poll("a", &Value::Null);
+    let b = poll("b", &Value::Null);
+    let entries = ["one", "two"].map(|id| json!({"type":"usage", "kind":"cache_warm",
+        "id": id, "usage":{"input":10}}));
+    let charge = |session: &str| record_cache_warming(temp.path(), "a", session, &entries).unwrap();
+    charge("session");
+    assert!(poll("b", &b["version"])["snapshot"].is_null());
+    let changed = poll("a", &a["version"]);
+    assert_eq!(changed["snapshot"]["runId"], "a");
+    assert_ne!(changed["version"], a["version"]);
+    charge("session");
+    assert!(poll("a", &changed["version"])["snapshot"].is_null());
+    charge("another");
+    let next = poll("a", &changed["version"]);
+    assert_ne!(next["version"], changed["version"]);
+    assert!(poll("a", &next["version"])["snapshot"].is_null());
+    assert!(poll("b", &b["version"])["snapshot"].is_null());
 }
 
 #[test]

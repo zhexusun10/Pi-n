@@ -23,7 +23,7 @@ pub(super) fn between(
         version: version.into(),
         set: next
             .iter()
-            .filter(|(key, value)| key.as_str() != "events" && base.get(*key) != Some(*value))
+            .filter(|(key, value)| key.as_str() != "events" && !base.matches_field(key, value))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
         removed: base.metadata.as_object()?
@@ -36,6 +36,7 @@ pub(super) fn between(
             .and_then(|event| event["sequence"].as_i64())
             .unwrap_or(0),
         events: new_events[old_events.len()..].to_vec(),
+        execution_updates: None,
     };
     Some(delta)
 }

@@ -49,6 +49,7 @@ mod branch_status;
 mod project_discovery;
 mod resident;
 mod run_services;
+use run_services::record_cache_warming;
 mod search;
 mod session_export;
 mod snapshot_delta;
@@ -1072,16 +1073,21 @@ fn warm_selected_engines_on_startup(service: &Arc<Service>, stop: &AtomicBool) {
     // Reserve before sleeping or reading config: a save during either gap
     // supersedes this producer, including roles it has not submitted yet.
     let ticket = crate::engine::begin_planning_prewarm();
-    // Yield briefly after port bind so Vite/browser initial asset fetches and
-    // bootstrap complete on uncontended CPU before spawning Node/Pi workers.
+    // Start just the project-neutral Direct worker at port bind. Stagger the
+    // credential and project workers to keep bootstrap CPU contention low.
+    if stop.load(Ordering::SeqCst) {
+        return;
+    }
+    crate::engine::warm_direct();
     for _ in 0..3 {
         if stop.load(Ordering::SeqCst) {
             return;
         }
         thread::sleep(std::time::Duration::from_millis(50));
     }
-    // Direct imports have no project, session or model prerequisites.
-    crate::engine::warm_direct();
+    if stop.load(Ordering::SeqCst) {
+        return;
+    }
     crate::provider_auth::warm();
     let config = {
         let Ok(runtime) = service.runtime.lock() else {
@@ -1133,6 +1139,7 @@ pub fn run_with_options(options: ServerOptions) -> Result<(), String> {
         extension,
     });
     register_primary(&service)?;
+    crate::engine::register_cache_usage(record_cache_warming);
     #[cfg(not(feature = "fixture"))]
     crate::native::check_retired_leases(&root)?;
     recover_plannings(&service)?;

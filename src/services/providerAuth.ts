@@ -32,8 +32,9 @@ interface ModelInfo {
   thinkingLevels: ThinkingLevel[];
   thinkingLevelFallbacks: Partial<Record<ThinkingLevel, ThinkingLevel>>;
 }
-export interface ProviderCatalog { providers: ProviderInfo[]; models: ModelInfo[]; warning: string | null; hiddenModels?: string[] }
-export interface ModelVisibility { hiddenModels: string[] }
+export interface CacheKeyChange { provider: string; id: string; mode: 'auto' | 'enabled' | 'disabled' }
+export interface ProviderCatalog { providers: ProviderInfo[]; models: ModelInfo[]; warning: string | null; hiddenModels?: string[]; promptCacheKeys?: CacheKeyChange[] }
+export interface ModelVisibility { hiddenModels: string[]; promptCacheKeys?: CacheKeyChange[] }
 export interface ModelVisibilityChange { model: string; hidden: boolean }
 interface AuthPrompt { id: string; type: "text" | "secret" | "select" | "manual_code"; message: string; placeholder?: string; options?: { id: string; label: string; description?: string }[] }
 interface AuthEvent { type: string; message?: string; url?: string; instructions?: string; userCode?: string; verificationUri?: string; links?: { url: string; label?: string }[] }
@@ -121,19 +122,25 @@ let catalogGeneration = 0;
 const catalogListeners = new Set<() => void>();
 let visibilityRevision = 0;
 let knownHiddenModels: string[] | undefined;
+let knownCacheKeys: CacheKeyChange[] | undefined;
 let visibilityRead: Promise<ModelVisibility> | null = null;
 const VISIBILITY_KEY = "pi_n_model_visibility_changed";
 
 function withVisibility(catalog: ProviderCatalog, hiddenModels: string[]): ProviderCatalog {
   const hidden = new Set(hiddenModels);
-  return { ...catalog, hiddenModels, models: catalog.models.map(model => ({
+  return { ...catalog, hiddenModels, promptCacheKeys: knownCacheKeys, models: catalog.models.map(model => ({
     ...model, hidden: hidden.has(`${model.provider}/${model.id}`),
   })) };
 }
 
 function acceptVisibility(value: ModelVisibility) {
   if (!Array.isArray(value?.hiddenModels) || !value.hiddenModels.every(id => typeof id === "string")) throw new Error("Invalid model visibility response");
+  if (value.promptCacheKeys !== undefined && (!Array.isArray(value.promptCacheKeys) || value.promptCacheKeys.some(row =>
+    !row || typeof row.provider !== 'string' || typeof row.id !== 'string' || !['enabled', 'disabled'].includes(row.mode)))) {
+    throw new Error('Invalid prompt cache preferences');
+  }
   visibilityRevision++;
+  knownCacheKeys = value.promptCacheKeys;
   knownHiddenModels = value.hiddenModels;
   if (cachedCatalog) publishCatalog(withVisibility(cachedCatalog, value.hiddenModels));
   else if (composerHint) {
@@ -201,6 +208,7 @@ export const providerAuth = {
         if (generation !== catalogGeneration) return providerAuth.catalog();
         const current = revision !== visibilityRevision && knownHiddenModels
           ? withVisibility(result, knownHiddenModels) : result;
+        knownCacheKeys = current.promptCacheKeys;
         knownHiddenModels = current.hiddenModels;
         publishCatalog(current);
         return current;
@@ -214,8 +222,10 @@ export const providerAuth = {
     inFlightCatalog = task;
     return task;
   },
-  setModelVisibility: async (changes: ModelVisibilityChange[], reset = false): Promise<ModelVisibility> => {
-    const result = await withRequestTimeout(signal => callBody<ModelVisibility>("set_model_visibility", { changes, reset }, signal),
+  setModelVisibility: async (changes: ModelVisibilityChange[], reset = false, cacheChanges: CacheKeyChange[] = []): Promise<ModelVisibility> => {
+    const result = await withRequestTimeout(signal => callBody<ModelVisibility>("set_model_visibility", {
+      changes, reset, ...(cacheChanges.length ? { cacheChanges } : {}),
+    }, signal),
       15_000, t("保存模型可见性超时，请刷新确认后再重试。"));
     acceptVisibility(result);
     try { localStorage.setItem(VISIBILITY_KEY, JSON.stringify({ ...result, updatedAt: Date.now() })); } catch {}

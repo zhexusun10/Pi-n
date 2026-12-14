@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readModelVisibility, saveModelVisibility } from '../engine/model-visibility.mjs';
+import { promptCachePolicy, readModelVisibility, saveModelVisibility } from '../engine/model-visibility.mjs';
 import { ProviderAuthAdapter } from '../engine/provider-auth-adapter.mjs';
 
 const temporary = fn => {
@@ -23,6 +23,41 @@ test('global model visibility persists, merges deltas and restores missing model
   assert.deepEqual(readModelVisibility(dir), { hiddenModels: [] });
   assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), '{"defaultModel":"keep"}');
   assert.ok(readdirSync(dir).every(name => !name.endsWith('.tmp')));
+}));
+
+test('cache-key overrides are per physical model, preserve compat and can return to Pi defaults', () => temporary(dir => {
+  const model = { provider: 'a/b', id: 'c', api: 'openai-completions', compat: { supportsStore: false } };
+  const change = { provider: 'a/b', id: 'c', mode: 'enabled' };
+  assert.equal(promptCachePolicy(dir)(model), model);
+  saveModelVisibility([], false, dir, [change]);
+  saveModelVisibility([{ model: 'unrelated/id', hidden: true }], false, dir);
+  const policy = promptCachePolicy(dir);
+  assert.deepEqual(policy(model).compat, { supportsStore: false, promptCacheKeyMode: 'enabled' });
+  assert.equal(model.compat.promptCacheKeyMode, undefined);
+  assert.equal(policy({ ...model, provider: 'a', id: 'b/c' }).compat, model.compat);
+  assert.equal(policy({ ...model, api: 'anthropic-messages' }).compat, model.compat);
+  assert.throws(() => saveModelVisibility([], false, dir, [{ ...change, mode: 'invalid' }]));
+  assert.deepEqual(readModelVisibility(dir).promptCacheKeys, [change]);
+  saveModelVisibility([], true, dir, [{ ...change, mode: 'disabled' }]);
+  assert.equal(policy({ ...model, api: 'openai-responses' }).compat.promptCacheKeyMode, 'disabled');
+  saveModelVisibility([], false, dir, [{ ...change, mode: 'auto' }]);
+  assert.equal(policy(model), model);
+}));
+
+test('a broken picker file does not stop inference or discard the last valid cache policy', () => temporary(dir => {
+  const file = join(dir, 'model-visibility.json');
+  const model = { provider: 'a', id: 'b', api: 'openai-responses' };
+  const policy = promptCachePolicy(dir);
+  writeFileSync(file, '{bad');
+  assert.equal(policy(model), model);
+  writeFileSync(file, JSON.stringify({ hiddenModels: [], promptCacheKeys: [{ ...model, mode: 'disabled' }] }));
+  assert.equal(policy(model).compat.promptCacheKeyMode, 'disabled');
+  writeFileSync(file, 'invalid again');
+  assert.equal(policy(model).compat.promptCacheKeyMode, 'disabled');
+  assert.throws(() => readModelVisibility(dir));
+  assert.equal(readFileSync(file, 'utf8'), 'invalid again');
+  rmSync(file);
+  assert.equal(policy(model), model);
 }));
 
 test('invalid visibility updates and corrupt files fail without erasing saved choices', () => temporary(dir => {

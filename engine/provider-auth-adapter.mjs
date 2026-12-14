@@ -85,11 +85,11 @@ export class ProviderAuthAdapter {
         authEnvVar: isConfigured && !isStored ? auth?.source : null,
       };
     }));
-    const { hiddenModels } = readModelVisibility();
-    const hidden = new Set(hiddenModels);
+    const visibility = readModelVisibility();
+    const hidden = new Set(visibility.hiddenModels);
     return {
       providers,
-      hiddenModels,
+      ...visibility,
       models: runtime.getModels().map(m => ({
         provider: m.provider,
         id: m.id,
@@ -244,7 +244,7 @@ export class ProviderAuthAdapter {
     switch (request.operation) {
       case "catalog": return this.catalog(request.refresh === true);
       case "model_visibility": return readModelVisibility();
-      case "set_model_visibility": return saveModelVisibility(request.changes, request.reset ?? false);
+      case "set_model_visibility": return saveModelVisibility(request.changes, request.reset ?? false, undefined, request.cacheChanges);
       case "login": return this.start(request.provider, request.method);
       case "poll": return this.view(this.get(request.id));
       case "respond": return this.respond(request.id, request.promptId, request.value);

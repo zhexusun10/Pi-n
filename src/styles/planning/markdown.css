@@ -32,7 +32,7 @@
 .markdown-image-stack-card {
   position: absolute;
   inset: 0;
-  border-radius: 14px;
+  border-radius: var(--radius-compact);
   background: var(--bg-canvas, #FFFFFF);
   border: var(--border-width) solid rgba(15, 23, 42, 0.1);
   box-shadow: 0 2px 6px rgb(var(--shadow-rgb) / 0.06), 0 10px 26px -8px rgb(var(--shadow-rgb) / 0.14);
@@ -577,13 +577,15 @@
   border-left: 3px solid var(--text-primary);
   color: var(--text-secondary);
   background: var(--bg-surface);
-  border-radius: 0 6px 6px 0;
+  border-radius: var(--radius-compact);
 }
 
 /* A table keeps its native column sizing and semantics. Only its viewport
    scrolls when the minimum readable columns no longer fit the pane. */
 .markdown-content .markdown-table-scroll {
   max-width: 100%;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-compact);
   margin: var(--markdown-block-gap, 10px) 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -601,6 +603,8 @@
 .markdown-content table {
   width: 100%;
   border-collapse: collapse;
+  /* The scroll viewport draws the rounded outer border. */
+  border-style: hidden;
   font-size: min(1em, var(--conversation-detail-size));
   line-height: 20px;
   font-variant-numeric: tabular-nums;

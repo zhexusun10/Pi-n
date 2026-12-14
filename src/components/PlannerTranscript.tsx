@@ -76,7 +76,7 @@ const PlannerRow = memo(function PlannerRow({ item, streaming, locked, editing, 
     }
     return <div className="chat-message-row assistant">
       <div className="chat-bubble-assistant chat-message-assistant">
-        <StreamingAssistantBubble content={item.content || ""} isStreaming={streaming} />
+        <StreamingAssistantBubble content={item.content || ""} isStreaming={streaming} timing={item.piNTiming} />
         {item.reply && <ReplyActions reply={item.reply} />}
       </div>
     </div>;

@@ -162,6 +162,8 @@ impl Prefix<'_> {
         self.header["id"] = json!(session);
         self.header["piNRunId"] = json!(run);
         self.header["parentSession"] = json!(crate::native::host_path(source));
+        // Inherited usage belongs to the original Run, not the new branch.
+        self.header["piNInheritedEntries"] = json!(self.entries.len());
         self.header["cwd"] = json!(session_cwd(cwd)?);
         let file = OpenOptions::new()
             .create_new(true)

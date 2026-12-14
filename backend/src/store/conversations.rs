@@ -134,7 +134,7 @@ impl ProjectionBudget {
 struct Catalog {
     connection: Connection,
     version: Option<i64>,
-    table_fingerprint: Option<(i64, i64, i64, i64)>,
+    table_fingerprint: Option<super::heads::HeadStamp>,
     runs: HashMap<String, CachedRunEntry>,
     projection: ConversationCatalog,
 }
@@ -210,17 +210,7 @@ fn refresh_summaries(catalog: &mut Catalog, version: i64) -> Result<(), String> 
     let transaction = catalog.connection.transaction().map_err(|e| e.to_string())?;
     // `PRAGMA data_version` also advances on every `execution_logs` append while
     // agents stream stdout. Short-circuit when `events` and `deleted_runs` are unchanged.
-    let fingerprint: (i64, i64, i64, i64) = transaction
-        .query_row(
-            "SELECT
-                (SELECT COALESCE(MAX(sequence), 0) FROM events),
-                (SELECT COUNT(*) FROM events),
-                (SELECT COALESCE(MAX(rowid), 0) FROM deleted_runs),
-                (SELECT COUNT(*) FROM deleted_runs)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .map_err(|e| e.to_string())?;
+    let fingerprint = super::heads::head_stamp(&transaction)?;
     if catalog.table_fingerprint == Some(fingerprint) {
         transaction.commit().map_err(|e| e.to_string())?;
         catalog.version = Some(version);
@@ -230,11 +220,10 @@ fn refresh_summaries(catalog: &mut Catalog, version: i64) -> Result<(), String> 
     let ordered_runs: Vec<(String, i64, i64)> = {
         let mut stmt = transaction
             .prepare_cached(
-                "SELECT run_id, MAX(sequence), COUNT(*)
-                 FROM events
+                "SELECT run_id, last_sequence, event_count
+                 FROM run_heads
                  WHERE run_id NOT IN (SELECT run_id FROM deleted_runs)
-                 GROUP BY run_id
-                 ORDER BY MIN(sequence) DESC",
+                 ORDER BY first_sequence DESC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -244,12 +233,13 @@ fn refresh_summaries(catalog: &mut Catalog, version: i64) -> Result<(), String> 
             .map_err(|e| e.to_string())?
     };
 
+    let repaired = catalog.table_fingerprint.is_some_and(|old| old.repairs != fingerprint.repairs);
     let active_ids: HashSet<&str> = ordered_runs.iter().map(|(id, _, _)| id.as_str()).collect();
     let mut updated_entries: Vec<(String, CachedRunEntry)> = Vec::new();
     let mut budget = ProjectionBudget::default();
     let mut retire = Vec::new();
     for (rank, (id, max_sequence, event_count)) in ordered_runs.iter().enumerate() {
-        let cached = catalog.runs.get(id);
+        let cached = catalog.runs.get(id).filter(|_| !repaired);
         if let Some(hit) = cached.filter(|entry| {
             entry.max_sequence == *max_sequence && entry.event_count == *event_count
         }) {

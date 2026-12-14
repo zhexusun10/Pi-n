@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { SessionContext, TokenUsage } from "../types";
 import { formatCacheHitRate, formatContextUsed, formatTokenCount } from "../utils/tokenUsage";
 
@@ -30,6 +31,12 @@ export function SessionTokenUsage({ usage, context, modelInfo, showTokens = true
         <p>Output: {formatTokenCount(usage?.cacheWrite)}</p>
         <p>Hit Rate: {formatCacheHitRate(usage)}</p>
       </div>
+      {usage?.warming && <div className="session-details-row" title={t("保活用量已计入总量，不计入对话命中率。")}>
+        <p>{t("后台保活 {0} 次", usage.warming.requests)}</p>
+        <p>{t("新增消耗：{0}", formatTokenCount(usage.warming.consumedTokens))}</p>
+        {typeof usage.warming.costUsd === 'number' && Number.isFinite(usage.warming.costUsd) &&
+          <p>{t("估算费用：{0}", `$${usage.warming.costUsd.toFixed(4)}`)}</p>}
+      </div>}
     </>}
     {(modelInfo || showContext) && (
       <div className="session-details-row">

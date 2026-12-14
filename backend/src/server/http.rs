@@ -678,17 +678,33 @@ pub(super) fn handle_http_request_with_options(
             endpoint.dispatch(&scoped, body)
         });
         let replayed = replay.is_some();
+        // Move the projection into its envelope. json! would serialize an
+        // already-built Value into a second tree before encoding the response.
+        let success = |value| (200, serde_json::Value::Object(serde_json::Map::from_iter([
+            ("result".to_owned(), value),
+        ])));
         let (status, body) = replay.unwrap_or_else(|| match result {
-            Ok(value) => (200, serde_json::json!({"result": value})),
+            Ok(value) => success(value),
             Err(error) => {
                 let input = std::str::from_utf8(&raw_input).unwrap_or_default();
                 match busy_snapshot_poll(endpoint.is_poll(), input, error.code) {
-                    Some(result) => (200, serde_json::json!({"result": result})),
+                    Some(result) => success(result),
                     None => api_transport::error_response(error, &request_id),
                 }
             }
         });
+        let encode = (crate::trace_enabled() && matches!(command, "bootstrap" | "snapshot" | "snapshot_if_changed"))
+            .then(std::time::Instant::now);
         let payload = body.to_string();
+        if let Some(started) = encode {
+            let result = &body["result"];
+            let kind = if status != 200 { "error" }
+                else if !endpoint.is_poll() || !result["snapshot"].is_null() { "full" }
+                else if !result["delta"].is_null() { "delta" }
+                else if result["busy"] == true { "busy" } else { "unchanged" };
+            eprintln!("[Pi^n] [SnapshotWire] command={command} kind={kind} bytes={} encode_us={}",
+                payload.len(), started.elapsed().as_micros());
+        }
         if let Some(receipt) = receipt {
             receipt.finish_with_size(status, &body, payload.len());
         }

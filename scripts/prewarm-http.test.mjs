@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
@@ -15,7 +15,7 @@ const delay = ms => new Promise(completed => setTimeout(completed, ms));
 
 test('NodeAgent refills during execution and model changes retain the unbound ready worker', { timeout: 180000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'pi-n-prewarm-http-'));
-  let backend;
+  let backend, vite, origin;
   let diagnostics = '';
   let executionSummary;
   let nextModelReceivedAt;
@@ -28,12 +28,20 @@ test('NodeAgent refills during execution and model changes retain the unbound re
   const errors = [];
   const requests = [];
   const homeRequests = [];
+  const metered = [];
+  const graphRequests = [];
+  const scaled = process.env.PI_N_PROBE_SCALE === '1';
+  const probeTimes = [];
+  let startup;
   const modelServer = createServer(async (request, response) => {
     try {
       let body = '';
       for await (const chunk of request) body += chunk;
       const value = JSON.parse(body);
       requests.push(value.model);
+      if (value.model === 'metered') metered.push(value);
+      if (value.model === 'probe') probeTimes.push(Date.now());
+      if (!value.homeProbe && (value.model === 'planner' || (plannerReceivedAt && value.model === 'node-next'))) graphRequests.push(value);
       if (value.model === 'node-next') {
         if (plannerReceivedAt) nodeReceivedAt ??= Date.now();
         else nextModelReceivedAt ??= Date.now();
@@ -45,10 +53,14 @@ test('NodeAgent refills during execution and model changes retain the unbound re
         await turnRelease;
       }
       const chunk = (delta, finish_reason) => ({ id: 'prewarm-test', object: 'chat.completion.chunk', created: 1,
-        model: value.model, choices: [{ index: 0, delta, finish_reason }] });
+        model: value.model, choices: [{ index: 0, delta, finish_reason }],
+        ...(value.model === 'metered' && finish_reason ? { usage: { prompt_tokens: 50000,
+          completion_tokens: 1, total_tokens: 50001, prompt_tokens_details: { cached_tokens: metered.length === 1 ? 0 : 49000 } } } : {}) });
       const createGraph = value.model === 'planner' && !value.messages.some(message => message.role === 'tool');
+      const nodes = [{ id: 'A', task: 'Return completed' }];
+      if (scaled && !value.homeProbe) nodes.push({ id: 'B', task: 'Respond with completed' });
       const delta = createGraph ? { role: 'assistant', tool_calls: [{ index: 0, id: 'create-node', type: 'function',
-        function: { name: 'edit_graph', arguments: JSON.stringify({ nodes: [{ id: 'A', task: 'Return completed' }] }) } }] }
+        function: { name: 'edit_graph', arguments: JSON.stringify({ nodes }) } }] }
         : { role: 'assistant', content: 'Completed' };
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.end(`data: ${JSON.stringify(chunk(delta, null))}\n\ndata: ${JSON.stringify(chunk({}, createGraph ? 'tool_calls' : 'stop'))}\n\ndata: [DONE]\n\n`);
@@ -65,6 +77,8 @@ test('NodeAgent refills during execution and model changes retain the unbound re
     await mkdir(source);
     await mkdir(agent);
     await writeFile(join(source, 'base.txt'), 'keep');
+    if (scaled) await writeFile(join(agent, 'model-visibility.json'), JSON.stringify({ hiddenModels: [],
+      promptCacheKeys: ['node-next', 'planner'].map(id => ({ provider: 'prewarm-test', id, mode: 'enabled' })) }));
     await new Promise(completed => modelServer.listen(0, '127.0.0.1', completed));
     const modelPort = modelServer.address().port;
     const model = id => ({ id, reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096,
@@ -79,22 +93,33 @@ test('NodeAgent refills during execution and model changes retain the unbound re
     } } }));
     await writeFile(join(directory, '.pi', 'agent', 'models.json'), JSON.stringify({ providers: { 'prewarm-test': {
       baseUrl: `http://127.0.0.1:${modelPort}/v1`, api: 'openai-completions', apiKey: 'loopback-only',
-      models: [model('node'), model('node-next'), model('planner')],
+      models: [model('node'), model('node-next'), model('planner'), model('probe'), { ...model('metered'),
+        promptCache: { short: 13 }, cost: { input: 30, output: 5, cacheRead: 0.1, cacheWrite: 0 } }],
     } } }));
     const listener = createServer();
     await new Promise(completed => listener.listen(0, '127.0.0.1', completed));
     const port = listener.address().port;
     await new Promise(completed => listener.close(completed));
+    if (process.env.PI_N_PROBE_UI === '1') {
+      const { createServer: createViteServer } = await import('vite');
+      vite = await createViteServer({ cacheDir: join(directory, 'vite-cache'), server: {
+        host: '127.0.0.1', port: 0, strictPort: false, open: false, hmr: false, watch: null,
+        proxy: { '/api': { target: `http://127.0.0.1:${port}`, changeOrigin: true } },
+      } });
+      await vite.listen();
+      origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
+    }
     const target = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, 'backend/target');
     // A developer may be running this test inside an installed Pi^n. Never
     // mix that older runtime/parent session with the just-built backend.
     const env = { ...cargoTestEnv(), HOME: directory, USERPROFILE: directory,
-      PI_N_INSTALLATION_ROOT: root, PI_N_TRUSTED_NODE: process.execPath,
-      PI_N_DATA_DIR: data, PI_N_PORT: String(port), PI_CODING_AGENT_DIR: agent,
+      PI_N_INSTALLATION_ROOT: root, PI_N_TRUSTED_NODE: process.execPath, PI_CACHE_RETENTION: 'short', PI_N_RUNTIME_TRACE: '1',
+      PI_N_DATA_DIR: data, PI_N_PORT: String(port), PI_CODING_AGENT_DIR: agent, PI_N_ALLOWED_ORIGINS: origin,
       PI_N_GLOBAL_PI_AGENT_DIR: join(directory, 'global-agent'), PI_N_ISOLATED_PI_MODELS: '0',
       PI_N_NATIVE_RUNTIME_PARENT: join(directory, 'runtime'), PI_N_WORKSPACE_PARENT: join(directory, 'workspaces'),
       NODE_AGENT_MODEL: undefined, PLANNER_MODEL: 'prewarm-test/planner', MERGER_MODEL: 'prewarm-test/node',
       NODE_AGENT_THINKING: 'off', PLANNER_THINKING: 'off', MERGER_THINKING: 'off' };
+    startup = Date.now();
     backend = spawn(join(target, `debug/pi-n${process.platform === 'win32' ? '.exe' : ''}`), [], {
       cwd: source, env, stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -134,8 +159,9 @@ test('NodeAgent refills during execution and model changes retain the unbound re
     await until(async () => { try { await api('snapshot'); return true; } catch { return false; } }, 'Backend not ready');
     // Direct must be ready even without a project. Neither spare invokes a model.
     const readyCount = () => (diagnostics.match(/NodeAgent prewarm ready in /g) || []).length;
-    await until(() => diagnostics.includes('Provider/Auth prewarm ready in '), 'Provider/Auth host not prepared');
     await until(() => readyCount() >= 1, 'Direct was not prewarmed before project selection');
+    t.diagnostic(`Backend spawn → Direct ready: ${Date.now() - startup}ms`);
+    await until(() => diagnostics.includes('Provider/Auth prewarm ready in '), 'Provider/Auth host not prepared');
     assert.deepEqual(requests, []);
     const config = { repository: source, model: 'prewarm-test/node', thinkingLevel: 'off', maxParallel: 1, maxFeedback: 0,
       autoApprove: false, postTaskReview: false };
@@ -174,6 +200,10 @@ test('NodeAgent refills during execution and model changes retain the unbound re
         if (submittedAt !== undefined) {
           const first = events.find(event => event.assistantMessageEvent?.type === 'text_delta' && event.assistantMessageEvent.delta?.trim());
           assert.equal(typeof first?.piNReceivedAt, 'number');
+          assert.equal(first.piNTiming.mode, 'direct');
+          assert.equal(first.piNTiming.run, runId);
+          assert.ok(first.piNTiming.requestMs <= first.piNTiming.streamMs && first.piNTiming.streamMs <= first.piNTiming.textMs);
+          assert.equal(events.find(e => e.type === 'message_end' && e.message.role === 'assistant').piNTiming.turn, first.piNTiming.turn);
           assert.equal(typeof nextModelReceivedAt, 'number');
           t.diagnostic(`Direct POST → loopback: ${nextModelReceivedAt - submittedAt}ms (bind: ${started.taskBindingMs}ms); POST → backend first text: ${first.piNReceivedAt - submittedAt}ms`);
         }
@@ -199,6 +229,9 @@ test('NodeAgent refills during execution and model changes retain the unbound re
       assert.equal(graphState.graph.nodes[0].id, 'A');
       assert.equal(graphState.approved, false);
       assert.equal(typeof plannerReceivedAt, 'number');
+      const [plan, toolResult] = graphRequests;
+      assert.deepEqual(toolResult.messages.slice(0, plan.messages.length), plan.messages);
+      assert.deepEqual(toolResult.tools, plan.tools);
       await until(() => diagnostics.includes('Graph node prewarm ready in '), 'No Graph node spare during planning');
       assert.equal(nodeReceivedAt, undefined, 'preparation cannot run an unapproved node');
       const approvedAt = Date.now();
@@ -216,6 +249,19 @@ test('NodeAgent refills during execution and model changes retain the unbound re
         t.diagnostic(`Compile POST → Planner: ${plannerReceivedAt - planningAt}ms (bind: ${started.taskBindingMs}ms); approval → node: ${nodeReceivedAt - approvedAt}ms (bind: ${node.taskBindingMs}ms)`);
         return true;
       }, 'Prepared Graph node did not finish');
+      if (scaled) {
+        await until(async () => (await api('snapshot', { runId: graphState.runId })).executions
+          .some(item => item.node === 'B' && item.status === 'completed'), 'Second Graph node did not finish');
+        const [a, b] = graphRequests.filter(request => request.model === 'node-next');
+        assert.ok(a.prompt_cache_key && b.prompt_cache_key && plan.prompt_cache_key);
+        assert.equal(new Set([a.prompt_cache_key, b.prompt_cache_key, plan.prompt_cache_key]).size, 3);
+        assert.equal(toolResult.prompt_cache_key, plan.prompt_cache_key);
+        assert.deepEqual(a.tools, b.tools);
+        const left = JSON.stringify(a.messages), right = JSON.stringify(b.messages);
+        let common = 0;
+        while (common < left.length && left[common] === right[common]) common++;
+        t.diagnostic(`Compile isolated keys, identical tools, common serialized messages prefix: ${Buffer.byteLength(left.slice(0, common))} bytes`);
+      }
     }
     await t.test('home commands survive plan_goal_stream admission instead of claiming an unbound prewarm', async () => {
       // This extension has no persistent state. A new worker, replayed command
@@ -263,6 +309,7 @@ test('NodeAgent refills during execution and model changes retain the unbound re
         if (mode === 'serial') {
           const complete = async n => until(async () => {
             const { executions } = await api('snapshot', { runId });
+            assert.notEqual(executions.at(-1)?.status, 'failed', executions.at(-1)?.error);
             return executions.length === n && executions.at(-1).status === 'completed';
           }, `Direct turn ${n} did not complete`);
           await complete(1);
@@ -285,6 +332,132 @@ test('NodeAgent refills during execution and model changes retain the unbound re
         assert.match(failure.error, /Extension draft not found/);
       }
     });
+    if (scaled) await t.test('scale probe: long resumed session and large worktree', async () => {
+      const repository = join(directory, 'scale');
+      await mkdir(repository);
+      const cfg = { ...nextConfig, repository, model: 'prewarm-test/probe' };
+      const sample = async (label, existing) => {
+        const calls = probeTimes.length;
+        const count = readyCount();
+        const started = Date.now();
+        const { runId } = existing
+          ? await api('control', { action: 'intervene', node: 'task', runId: existing, instruction: 'Follow up', requestId: randomUUID() })
+          : await api('plan_goal', { goal: 'Scale probe', config: cfg, mode: 'serial' });
+        let exec;
+        await until(async () => {
+          exec = (await api('snapshot', { runId })).executions.at(-1);
+          return probeTimes.length > calls && exec?.status === 'completed';
+        }, 'Scale probe did not complete');
+        const log = await api('get_execution_output', { runId, executionId: exec.id, full: true });
+        const launch = log.content.split(/\r?\n/).filter(line => line.startsWith('{')).map(JSON.parse)
+          .find(e => e.type === 'pi_n_process_started');
+        t.diagnostic(`${label} POST → loopback: ${probeTimes[calls] - started}ms (${launch?.prewarmStage}, launch preparation ${launch?.launchPreparationMs}ms)`);
+        await api('release_resident_processes', { runId, scope: 'agents' });
+        if (launch?.prewarmStage === 'process') await until(() => readyCount() > count, 'Spare did not refill');
+        return { runId, exec };
+      };
+      const { runId, exec } = await sample('Empty', undefined);
+      const session = join(data, 'sessions', exec.id);
+      const file = join(session, (await readdir(session)).find(name => name.endsWith('.jsonl')));
+      const last = JSON.parse((await readFile(file, 'utf8')).trimEnd().split('\n').at(-1));
+      await appendFile(file, JSON.stringify({ type: 'custom', customType: 'synthetic', id: 'c000abcd', parentId: last.id,
+        timestamp: new Date().toISOString(), data: 'p'.repeat(16 * 1024 * 1024) }) + '\n');
+      // Simulate one warm charge persisted by an earlier client, without its
+      // live entry_appended. Reopen three times to exercise reconciliation.
+      await appendFile(file, JSON.stringify({ type: 'usage', kind: 'cache_warm', id: 'c000abce', parentId: 'c000abcd',
+        timestamp: new Date().toISOString(), provider: 'prewarm-test', model: 'probe',
+        usage: { input: 1, cacheRead: 30, cacheWrite: 0, output: 1, totalTokens: 32, cost: { total: 0.001 } } }) + '\n');
+      for (let i = 0; i < 3; i++) await sample('16 MiB history', runId);
+      assert.equal((await api('snapshot', { runId })).runMetrics.totalUsage.warming?.requests, 1);
+      const git = (...args) => execFileSync('git', args, { cwd: repository, stdio: 'ignore' });
+      git('init', '-q');
+      for (let i = 0; i < 3000; i += 50) await Promise.all(Array.from({ length: 50 }, (_, j) =>
+        writeFile(join(repository, `${i + j}.txt`), `row ${i + j}`)));
+      git('add', '.');
+      git('-c', 'user.name=probe', '-c', 'user.email=probe@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'base');
+      for (let i = 0; i < 3; i++) await sample('3k tracked files');
+    });
+    await t.test('idle cache refreshes survive a parked shell, replay and follow-up exactly once', async () => {
+      const choice = { provider: 'prewarm-test', id: 'metered', mode: 'enabled' };
+      const saved = await api('provider_auth', { version: 1, operation: 'set_model_visibility', changes: [], cacheChanges: [choice] });
+      assert.deepEqual(saved.promptCacheKeys.find(item => item.id === 'metered'), choice);
+      const { runId } = await api('plan_goal', { goal: 'Synthetic cache usage', mode: 'serial',
+        config: { ...nextConfig, model: 'prewarm-test/metered' } });
+      const snapshot = () => api('snapshot', { runId });
+      await until(async () => (await snapshot()).executions[0]?.status === 'completed', 'Metered turn did not finish');
+      await until(async () => (await snapshot()).runMetrics.totalUsage.warming?.requests === 1, 'Missing idle usage');
+      const { executions, runMetrics } = await snapshot();
+      const first = executions[0];
+      const usage = runMetrics.sessionUsage[first.sessionId];
+      assert.equal(usage.totalTokens, 100002);
+      assert.equal(usage.warming.cacheRead, 49000);
+      assert.equal(usage.warming.consumedTokens, 1001);
+      assert.ok(usage.warming.costUsd > 0);
+      assert.equal(runMetrics.assistantMessages, 1);
+      assert.equal(metered[1].max_tokens ?? metered[1].max_completion_tokens, 1);
+      assert.deepEqual(metered[0].messages, metered[1].messages);
+      assert.ok(metered[0].prompt_cache_key);
+      assert.equal(metered[1].prompt_cache_key, metered[0].prompt_cache_key);
+      const display = await api('get_execution_output', { runId, executionId: first.id, full: true });
+      assert.ok(!display.content.includes('pi_n_trace'));
+      const final = display.content.split(/\r?\n/).filter(line => line.startsWith('{')).map(JSON.parse)
+        .find(event => event.type === 'message_end' && event.message?.role === 'assistant');
+      assert.equal(final.message.piNCacheTtlMs, 13000);
+      assert.equal(final.message.piNCacheReadPerMillion, 0.1);
+      assert.match(diagnostics, /provider_request_ms=/);
+      await api('release_resident_processes', { runId, scope: 'agents' });
+      await writeFile(join(agent, 'settings.json'), JSON.stringify({ cacheWarming: 'off' }));
+      await api('control', { action: 'intervene', node: 'task', instruction: 'Follow up', runId, requestId: randomUUID() });
+      await until(async () => (await snapshot()).executions[1]?.status === 'completed', 'Resumed turn did not finish');
+      const after = (await snapshot()).runMetrics;
+      assert.equal(after.totalUsage.totalTokens, 150003);
+      assert.equal(after.totalUsage.warming.requests, 1);
+      assert.equal(metered[2].prompt_cache_key, metered[0].prompt_cache_key);
+      assert.deepEqual(metered[2].tools, metered[0].tools);
+      assert.deepEqual(metered[2].messages.slice(0, metered[0].messages.length), metered[0].messages);
+      await api('provider_auth', { version: 1, operation: 'set_model_visibility', changes: [], cacheChanges: [{ ...choice, mode: 'disabled' }] });
+      await api('control', { action: 'intervene', node: 'task', instruction: 'Omit cache key', runId, requestId: randomUUID() });
+      await until(async () => (await snapshot()).executions[2]?.status === 'completed', 'Resident turn did not finish');
+      const third = (await snapshot()).executions[2];
+      const resumed = await api('get_execution_output', { runId, executionId: third.id, full: true });
+      assert.match(resumed.content, /pi_n_session_resumed/);
+      assert.equal(metered[3].prompt_cache_key, undefined);
+      assert.equal((await snapshot()).runMetrics.totalUsage.warming.requests, 1);
+    });
+    if (origin) await t.test('browser submit through first Markdown paint with a local provider', async () => {
+      const { connectOrLaunchBrowser } = await import('./fixtures/ui-browser.mjs');
+      const browser = await connectOrLaunchBrowser({ shared: false });
+      try {
+        await api('save_config', { config: nextConfig });
+        const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'en-US', reducedMotion: 'reduce' });
+        await page.addInitScript(({ source, nextConfig }) => {
+          localStorage.setItem('pi_n_language_v1', 'en');
+          localStorage.setItem('pi_n_config', JSON.stringify(nextConfig));
+          localStorage.setItem('pi_n_projects', JSON.stringify([{ id: source, path: source, name: 'Latency probe', lastOpened: 1 }]));
+        }, { source, nextConfig });
+        const samples = [];
+        page.on('console', async entry => {
+          if (entry.text().startsWith('[Pi^n] [TTFT]')) samples.push(await entry.args()[1].jsonValue());
+        });
+        await page.goto(origin, { waitUntil: 'domcontentloaded' });
+        for (const mode of ['Direct', 'Compile']) {
+          await page.getByRole('button', { name: 'New conversation', exact: true }).click();
+          await page.getByRole('button', { name: mode, exact: true }).click();
+          const input = page.locator('.landing-screen textarea');
+          await input.fill('Browser synthetic probe');
+          const count = samples.length;
+          await input.press('Enter');
+          await page.waitForFunction(() => document.querySelector('.chat-bubble-assistant')?.textContent?.includes('Completed'), undefined, { timeout: 15000 });
+          await delay(350);
+          assert.equal(samples.length, count + 1, `${mode} must report exactly one paint`);
+          const sample = samples.at(-1);
+          assert.equal(sample.mode, mode === 'Direct' ? 'direct' : 'planner');
+          assert.ok(sample.paintEstimateMs >= sample.domMs);
+          assert.doesNotMatch(JSON.stringify(sample), /synthetic|Completed|prewarm-test/);
+          t.diagnostic(`${mode} (${sample.stage}) submit → dispatch ${sample.dispatchMs}ms → engine ${sample.engineMs}ms → provider hook ${sample.requestMs}ms → backend text ${sample.textMs}ms → DOM ${sample.domMs}ms → estimated paint ${sample.paintEstimateMs}ms`);
+        }
+      } finally { await browser.close(); }
+    });
     assert.equal(await readFile(join(source, 'base.txt'), 'utf8'), 'keep');
   } finally {
     releaseTurn();
@@ -295,6 +468,8 @@ test('NodeAgent refills during execution and model changes retain the unbound re
       } else backend.kill('SIGTERM');
       await exited;
     }
+    vite?.httpServer?.closeAllConnections();
+    await vite?.close();
     modelServer.closeAllConnections();
     await new Promise(completed => modelServer.close(completed));
     await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });

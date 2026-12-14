@@ -12,7 +12,6 @@ use std::time::SystemTime;
 
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 100;
-const MAX_HITS_PER_CONVERSATION: usize = 1;
 const MAX_QUERY_BYTES: usize = 4096;
 const MAX_RETAINED_LINE_BUF_BYTES: usize = 256 * 1024;
 const MAX_INDEX_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -57,6 +56,7 @@ struct CachedPlannerTexts {
 struct SearchIndex {
     connection: Connection,
     data_version: Option<i64>,
+    heads: Option<crate::store::heads::HeadStamp>,
     max_seq_by_run: HashMap<String, i64>,
     runs: HashMap<String, CachedRunEntry>,
     executions: HashMap<String, CachedExecutionTexts>,
@@ -64,6 +64,7 @@ struct SearchIndex {
     cached_bytes: usize,
     cache_budget: usize,
     clock: u64,
+    cache_hits: u64,
 }
 
 impl SearchIndex {
@@ -76,6 +77,7 @@ impl SearchIndex {
         Ok(Self {
             connection,
             data_version: None,
+            heads: None,
             max_seq_by_run: HashMap::new(),
             runs: HashMap::new(),
             executions: HashMap::new(),
@@ -83,6 +85,7 @@ impl SearchIndex {
             cached_bytes: 0,
             cache_budget: MAX_INDEX_CACHE_BYTES,
             clock: 0,
+            cache_hits: 0,
         })
     }
 
@@ -101,28 +104,39 @@ impl SearchIndex {
         if self.data_version == Some(version) {
             return Ok(false);
         }
+        // Keep log freshness separate: stdout can change without an event.
+        // The stamp and suffix must come from one WAL snapshot. Only publish
+        // the new watermark after all rows have been collected successfully.
+        let tx = self.connection.unchecked_transaction().map_err(|e| e.to_string())?;
+        let stamp = crate::store::heads::head_stamp(&tx)?;
+        let after = self.heads.filter(|old| old.epoch == stamp.epoch && old.sequence <= stamp.sequence);
         let mut max_seqs = HashMap::new();
-        {
-            let mut stmt = self
-                .connection
-                .prepare_cached(
-                    "SELECT run_id, MAX(sequence) FROM events
-                     WHERE run_id NOT IN (SELECT run_id FROM deleted_runs)
-                     GROUP BY run_id",
-                )
-                .map_err(|e| e.to_string())?;
-            let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        if self.heads != Some(stamp) {
+            let mut stmt = tx.prepare_cached(
+                "SELECT run_id,last_sequence FROM run_heads WHERE last_sequence>?1
+                 AND run_id NOT IN (SELECT run_id FROM deleted_runs)",
+            ).map_err(|e| e.to_string())?;
+            let mut rows = stmt.query([after.map_or(0, |old| old.sequence)]).map_err(|e| e.to_string())?;
             while let Some(row) = rows.next().map_err(|e| e.to_string())? {
                 let run_id: String = row.get(0).map_err(|e| e.to_string())?;
                 let seq: i64 = row.get(1).map_err(|e| e.to_string())?;
                 max_seqs.insert(run_id, seq);
             }
         }
-        // Drop deleted/absent runs and their cached execution/planner entries.
+        tx.commit().map_err(|e| e.to_string())?;
+        let repaired = self.heads.is_some_and(|old| old.repairs != stamp.repairs);
+        self.heads = Some(stamp);
+        self.data_version = Some(version);
+        if after.is_some() {
+            self.max_seq_by_run.extend(max_seqs);
+            return Ok(true);
+        }
+        // A reset (e.g. deleting an older Run) needs reconciliation, but only
+        // against one row per remaining Run, never the historical event log.
         let stale_runs: Vec<String> = self
             .runs
             .keys()
-            .filter(|id| !max_seqs.contains_key(*id))
+            .filter(|id| repaired || !max_seqs.contains_key(*id))
             .cloned()
             .collect();
         for id in stale_runs {
@@ -150,8 +164,13 @@ impl SearchIndex {
             }
         }
         self.max_seq_by_run = max_seqs;
-        self.data_version = Some(version);
         Ok(true)
+    }
+
+    // A matcher may hold an Arc across another reader's index refresh. An
+    // in-place repair can replace that text without changing the last sequence.
+    fn run_revision(&self, run_id: &str) -> Option<(i64, i64)> {
+        Some((*self.max_seq_by_run.get(run_id)?, self.heads?.repairs))
     }
 
     fn run_data(&mut self, run_id: &str) -> Result<Option<Arc<RunSearchData>>, String> {
@@ -161,6 +180,7 @@ impl SearchIndex {
         let tick = self.next_tick();
         if let Some(entry) = self.runs.get_mut(run_id) {
             if entry.max_sequence == max_seq {
+                self.cache_hits = self.cache_hits.wrapping_add(1);
                 entry.last_used = tick;
                 return Ok(entry.data.clone());
             }
@@ -207,6 +227,7 @@ impl SearchIndex {
                 && entry.data_version == self.data_version
         });
         if fast_hit {
+            self.cache_hits = self.cache_hits.wrapping_add(1);
             if let Some(entry) = self.executions.get_mut(execution_id) {
                 entry.last_used = tick;
             }
@@ -224,6 +245,7 @@ impl SearchIndex {
                 && entry.log_bytes == log_bytes
         });
         if cache_hit {
+            self.cache_hits = self.cache_hits.wrapping_add(1);
             if let Some(entry) = self.executions.get_mut(execution_id) {
                 entry.last_used = tick;
                 entry.data_version = self.data_version;
@@ -288,6 +310,7 @@ impl SearchIndex {
                 entry.data_version == self.data_version
             })
         {
+            self.cache_hits = self.cache_hits.wrapping_add(1);
             if let Some(entry) = self.planners.get_mut(planning_id) {
                 entry.last_used = tick;
             }
@@ -316,6 +339,7 @@ impl SearchIndex {
             .get(planning_id)
             .is_some_and(|entry| entry.len == len && entry.modified == modified);
         if cache_hit {
+            self.cache_hits = self.cache_hits.wrapping_add(1);
             if let Some(entry) = self.planners.get_mut(planning_id) {
                 entry.last_used = tick;
                 entry.data_version = self.data_version;
@@ -570,19 +594,25 @@ impl Drop for ActiveQueryGuard {
     }
 }
 
+// Canonicalizing a different repository can require multiple filesystem
+// calls. Resolve each spelling once per request, never across path changes.
+fn workspace_summaries(db: &Path, repository: &str) -> Result<Vec<crate::store::ConversationSummary>, String> {
+    let catalog = crate::store::conversation_summaries(db)?;
+    let mut bindings = HashMap::<String, bool>::new();
+    Ok(catalog.conversations.into_iter().filter(|summary| {
+        if let Some(matched) = bindings.get(&summary.repository) { return *matched; }
+        let matched = crate::path_identity::same_repository_binding(&summary.repository, repository);
+        bindings.insert(summary.repository.clone(), matched);
+        matched
+    }).collect())
+}
+
 fn warm_workspace_index(root: &Path, repository: &str) -> Result<(), String> {
     let db_path = root.join("events.sqlite");
     if !db_path.try_exists().map_err(|e| e.to_string())? {
         return Ok(());
     }
-    let catalog = crate::store::conversation_summaries(&db_path)?;
-    let workspace_runs: Vec<_> = catalog
-        .conversations
-        .into_iter()
-        .filter(|summary| {
-            crate::path_identity::same_repository_binding(&summary.repository, repository)
-        })
-        .collect();
+    let workspace_runs = workspace_summaries(&db_path, repository)?;
     if workspace_runs.is_empty() {
         return Ok(());
     }
@@ -634,6 +664,37 @@ fn warm_run_logs(
     }
 }
 
+/// A foreground query borrows the shared SQLite connection for one cache
+/// operation at a time. Only immutable Arcs escape into the matching loop.
+struct SearchRead<'a> {
+    index: &'a Mutex<SearchIndex>,
+    started: Option<std::time::Instant>,
+    wait: std::time::Duration,
+    lookups: u64,
+    hits: u64,
+    bytes: usize,
+}
+
+impl<'a> SearchRead<'a> {
+    fn new(index: &'a Mutex<SearchIndex>) -> Self {
+        Self { index, started: crate::trace_enabled().then(std::time::Instant::now),
+            wait: Default::default(), lookups: 0, hits: 0, bytes: 0 }
+    }
+
+    fn read<T>(&mut self, f: impl FnOnce(&mut SearchIndex) -> T) -> Result<T, String> {
+        let start = self.started.map(|_| std::time::Instant::now());
+        let mut index = self.index.lock().map_err(|e| e.to_string())?;
+        let Some(start) = start else { return Ok(f(&mut index)) };
+        self.wait += start.elapsed();
+        let (clock, hits) = (index.clock, index.cache_hits);
+        let value = f(&mut index);
+        self.lookups += index.clock.wrapping_sub(clock);
+        self.hits += index.cache_hits.wrapping_sub(hits);
+        self.bytes = index.cached_bytes;
+        Ok(value)
+    }
+}
+
 fn search_workspace_root(
     root: &Path,
     repository: &str,
@@ -652,14 +713,7 @@ fn search_workspace_root(
         });
     }
 
-    let catalog = crate::store::conversation_summaries(&db_path)?;
-    let workspace_runs: Vec<_> = catalog
-        .conversations
-        .into_iter()
-        .filter(|summary| {
-            crate::path_identity::same_repository_binding(&summary.repository, repository)
-        })
-        .collect();
+    let workspace_runs = workspace_summaries(&db_path, repository)?;
 
     if workspace_runs.is_empty() {
         return Ok(ConversationSearchResponse {
@@ -673,65 +727,33 @@ fn search_workspace_root(
 
     let (index_arc, waiting) = search_index_entry_for(&db_path)?;
     let _active_query = ActiveQueryGuard::acquire(waiting);
-    let mut index = index_arc.lock().map_err(|e| e.to_string())?;
-    let db_changed = index.sync_db_version()?;
+    let mut query = SearchRead::new(&index_arc);
+    let db_changed = query.read(SearchIndex::sync_db_version)??;
 
     let query_lower = normalized_query.to_lowercase();
     let query_is_caseless = is_caseless_query(&query_lower);
     let planning_root = root.join("planning").canonicalize().ok();
 
     let mut matches = Vec::new();
-    let mut matched_conversations = 0usize;
     let mut truncated = false;
-
     for summary in &workspace_runs {
-        let Some(run_data) = index.run_data(&summary.run_id)? else {
-            continue;
-        };
-
-        let mut run_hits: Vec<ConversationSearchMatch> = Vec::new();
-        let max_for_run = MAX_HITS_PER_CONVERSATION.min(limit.saturating_sub(matches.len()));
-        let check_planner_disk = db_changed || summary.has_live_writers();
-
-        if max_for_run == 0 {
-            // We already reached `limit`; probe for at least 1 more match so
-            // `truncated` is truthful without scanning the rest of the DB.
-            if run_has_any_match(
-                &mut index,
-                planning_root.as_deref(),
-                summary,
-                &run_data,
-                &query_lower,
-                query_is_caseless,
-                role_filter,
-                check_planner_disk,
-            ) {
-                truncated = true;
-                break;
-            }
-            continue;
+        let Some(hit) = first_run_match(
+            &mut query, planning_root.as_deref(), summary, &query_lower,
+            query_is_caseless, role_filter, db_changed || summary.has_live_writers(),
+        )? else { continue };
+        // One result per conversation. Probe only until the first omitted hit.
+        if matches.len() == limit {
+            truncated = true;
+            break;
         }
-
-        collect_run_matches(
-            &mut index,
-            planning_root.as_deref(),
-            summary,
-            &run_data,
-            &query_lower,
-            query_is_caseless,
-            role_filter,
-            check_planner_disk,
-            max_for_run,
-            &mut run_hits,
-        );
-
-        if !run_hits.is_empty() {
-            matched_conversations += 1;
-            matches.extend(run_hits);
-        }
+        matches.push(hit);
     }
-
+    if let Some(started) = query.started {
+        eprintln!("[Pi^n] [Search] lookups={} hits={} cache_bytes={} wait_us={} search_us={}",
+            query.lookups, query.hits, query.bytes, query.wait.as_micros(), started.elapsed().as_micros());
+    }
     let total_matches = matches.len();
+    let matched_conversations = total_matches;
     Ok(ConversationSearchResponse {
         query: normalized_query.to_string(),
         matches,
@@ -1394,86 +1416,62 @@ fn load_run_search_data(
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_run_matches(
-    index: &mut SearchIndex,
+fn first_run_match(
+    query: &mut SearchRead<'_>,
     planning_root: Option<&Path>,
     summary: &crate::store::ConversationSummary,
-    run_data: &RunSearchData,
     query_lower: &str,
     query_is_caseless: bool,
     role_filter: RoleFilter,
     check_planner_disk: bool,
-    max_hits: usize,
-    out: &mut Vec<ConversationSearchMatch>,
-) {
-    let mut push_match = |role: &'static str,
-                          source_kind: &'static str,
-                          node: Option<String>,
-                          execution_id: Option<String>,
-                          timestamp: Option<u64>,
-                          normalized_text: &str|
-     -> bool {
-        let Some((snippet_before, snippet_match, snippet_after)) =
-            find_match_snippet_normalized(normalized_text, query_lower, query_is_caseless)
-        else {
-            return false;
-        };
-        if out.len() >= max_hits {
-            return true;
-        }
-        out.push(ConversationSearchMatch {
+) -> Result<Option<ConversationSearchMatch>, String> {
+    let run = &summary.run_id;
+    let (data, revision) = query.read(|index| {
+        (index.run_data(run), index.run_revision(run))
+    })?;
+    let Some(run_data) = data? else { return Ok(None) };
+    // Another reader may observe an edit or deletion between two lookups.
+    // Never repopulate that index using the old conversation's log ranges.
+    let current = |index: &SearchIndex| index.run_revision(run) == revision;
+    let find = |role: &str, source_kind: &str, node: Option<&str>, execution_id: Option<&str>,
+                timestamp: Option<u64>, normalized_text: &str| {
+        let (snippet_before, snippet_match, snippet_after) =
+            find_match_snippet_normalized(normalized_text, query_lower, query_is_caseless)?;
+        Some(ConversationSearchMatch {
             run_id: summary.run_id.clone(),
             conversation_title: summary.title.clone(),
             plan_type: summary.plan_type.clone(),
             role: role.to_string(),
             source_kind: source_kind.to_string(),
-            node,
-            execution_id,
+            node: node.map(str::to_owned),
+            execution_id: execution_id.map(str::to_owned),
             snippet_before,
             snippet_match,
             snippet_after,
             timestamp,
-        });
-        out.len() >= max_hits
+        })
     };
 
     if role_filter.includes_user() {
         for msg in run_data.user_messages.iter().rev() {
-            if push_match(
-                "user",
-                msg.source_kind,
-                msg.node.clone(),
-                msg.execution_id.clone(),
-                msg.timestamp,
-                &msg.text,
-            ) {
-                return;
+            if let Some(hit) = find("user", msg.source_kind, msg.node.as_deref(),
+                msg.execution_id.as_deref(), msg.timestamp, &msg.text) {
+                return Ok(query.read(|index| current(index))?.then_some(hit));
             }
         }
     }
 
-    if !role_filter.includes_assistant() {
-        return;
-    }
+    if !role_filter.includes_assistant() { return Ok(None); }
 
-    // Search execution logs (newest first).
+    // Each log is pinned only while matching its text, outside the index lock.
     for exec in &run_data.executions {
-        let texts = index.execution_texts(
-            &summary.run_id,
-            &exec.execution_id,
-            exec.end_offset,
-        );
+        let Some(texts) = query.read(|index| current(index).then(|| {
+            index.execution_texts(run, &exec.execution_id, exec.end_offset)
+        }))? else { return Ok(None) };
         for text in texts.iter().rev() {
-            if push_match(
-                "assistant",
-                exec.source_kind,
-                exec.node.clone(),
-                Some(exec.execution_id.clone()),
-                exec.timestamp,
-                text,
-            ) {
-                return;
+            if let Some(hit) = find("assistant", exec.source_kind, exec.node.as_deref(),
+                Some(&exec.execution_id), exec.timestamp, text) {
+                return Ok(query.read(|index| current(index))?.then_some(hit));
             }
         }
     }
@@ -1481,41 +1479,17 @@ fn collect_run_matches(
     // Search Planner logs (`planner.jsonl` only; never `partition.jsonl`).
     if let Some(planning_root) = planning_root {
         for (planning_id, ts) in run_data.planning_ids.iter().rev() {
-            let texts = index.planner_texts(planning_root, planning_id, check_planner_disk);
+            let Some(texts) = query.read(|index| current(index).then(|| {
+                index.planner_texts(planning_root, planning_id, check_planner_disk)
+            }))? else { return Ok(None) };
             for text in texts.iter().rev() {
-                if push_match("assistant", "planner", None, None, *ts, text) {
-                    return;
+                if let Some(hit) = find("assistant", "planner", None, None, *ts, text) {
+                    return Ok(query.read(|index| current(index))?.then_some(hit));
                 }
             }
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_has_any_match(
-    index: &mut SearchIndex,
-    planning_root: Option<&Path>,
-    summary: &crate::store::ConversationSummary,
-    run_data: &RunSearchData,
-    query_lower: &str,
-    query_is_caseless: bool,
-    role_filter: RoleFilter,
-    check_planner_disk: bool,
-) -> bool {
-    let mut hits = Vec::new();
-    collect_run_matches(
-        index,
-        planning_root,
-        summary,
-        run_data,
-        query_lower,
-        query_is_caseless,
-        role_filter,
-        check_planner_disk,
-        1,
-        &mut hits,
-    );
-    !hits.is_empty()
+    Ok(None)
 }
 
 fn extract_planner_assistant_texts_from_path(path: &Path) -> Vec<String> {
@@ -1827,24 +1801,9 @@ fn extract_assistant_message_text(message: &serde_json::Value) -> String {
 }
 
 fn append_non_thinking_delta(delta: &str, in_thinking: &mut bool, out: &mut String) {
-    let mut remaining = delta;
-    while !remaining.is_empty() {
-        if *in_thinking {
-            if let Some((idx, tag_len)) = find_first_tag(remaining, &["</think>", "</thought>"]) {
-                *in_thinking = false;
-                remaining = &remaining[idx + tag_len..];
-            } else {
-                break;
-            }
-        } else if let Some((idx, tag_len)) = find_first_tag(remaining, &["<think>", "<thought>"]) {
-            out.push_str(&remaining[..idx]);
-            *in_thinking = true;
-            remaining = &remaining[idx + tag_len..];
-        } else {
-            out.push_str(remaining);
-            break;
-        }
-    }
+    crate::compact_transcript::visit_inline_text(delta, in_thinking, |part, thinking| {
+        if !thinking { out.push_str(part); }
+    });
 }
 
 fn strip_inline_thinking_tags(text: &str) -> String {
@@ -1855,18 +1814,6 @@ fn strip_inline_thinking_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     append_non_thinking_delta(text, &mut in_thinking, &mut out);
     out
-}
-
-fn find_first_tag(text: &str, tags: &[&str]) -> Option<(usize, usize)> {
-    let mut best: Option<(usize, usize)> = None;
-    for tag in tags {
-        if let Some(idx) = text.find(tag) {
-            if best.is_none_or(|(best_idx, _)| idx < best_idx) {
-                best = Some((idx, tag.len()));
-            }
-        }
-    }
-    best
 }
 
 /// Remove attached file XML payloads, managed attachment path mentions, and

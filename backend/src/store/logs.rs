@@ -5,6 +5,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
 const CHUNK_BYTES: usize = 32 * 1024;
+const LOG_TAIL: &str = "SELECT offset,bytes FROM execution_logs
+    WHERE execution_id=?1 AND run_id=?2 ORDER BY offset DESC LIMIT 1";
 
 fn floor_boundary(text: &str, mut offset: usize) -> usize {
     offset = offset.min(text.len());
@@ -55,11 +57,7 @@ pub(super) fn append_chunks(
         return Ok(());
     }
     let last = {
-        let mut stmt = db
-            .prepare_cached(
-                "SELECT offset,bytes FROM execution_logs WHERE execution_id=?1 AND run_id=?2 ORDER BY offset DESC LIMIT 1",
-            )
-            .map_err(|e| e.to_string())?;
+        let mut stmt = db.prepare_cached(LOG_TAIL).map_err(|e| e.to_string())?;
         stmt.query_row(params![id, run], |row| {
             Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
         })
@@ -111,31 +109,43 @@ pub(super) fn apply_output(
         .as_ref()
         .map(|c| c.repository.as_str())
         .unwrap_or_default();
-    let Some(execution) = state
+    let Some((position, execution)) = state
         .executions
         .iter_mut()
         .chain(state.mergers.iter_mut())
-        .find(|e| e.id == id)
+        .enumerate()
+        .find(|(_, e)| e.id == id)
     else {
         return false;
     };
+    let previous_pid = execution.pid;
+    let first_bytes = execution.output_bytes == 0 && bytes != 0;
     let metrics_changed = {
         let mut streams = store.metric_streams.borrow_mut();
         let offset = bytes - text.len();
         if offset == 0 { streams.insert(id.to_owned(), MetricStream::default()); }
         if let Some(stream) = streams.get_mut(id).filter(|s| s.bytes == offset) {
-            let changed = stream.push(text) && stream.live(execution);
+            let previous = stream.push(text).then(|| stream.live(execution)).flatten();
+            if let Some(old) = &previous {
+                let applied = state.run_metrics.as_mut().zip(state.metric_context_order.as_mut())
+                    .and_then(|(totals, stamps)| totals.advance_execution(stamps, position, execution, old));
+                if applied.is_none() { state.metric_context_order = None; }
+            }
             append_preview(execution, text, bytes);
             // An arbitrary partial record cannot grow the live cursor forever.
             if stream.partial.len() > 128 * 1024 { streams.remove(id); }
-            changed
+            previous.is_some()
         } else {
             streams.remove(id);
             let changed = accumulate_live_metrics(execution, text);
+            if changed { state.metric_context_order = None; }
             append_preview(execution, text, bytes);
             changed
         }
     };
+    if metrics_changed || previous_pid != execution.pid || first_bytes {
+        store.invalidate_checkpoint_hint();
+    }
     observe(CommittedEvent::Output {
         run: &state.run_id,
         execution,
@@ -145,11 +155,8 @@ pub(super) fn apply_output(
     metrics_changed
 }
 
-fn execution_log_end(db: &Connection, run: &str, id: &str) -> Result<usize, String> {
-    // Append-only chunks have increasing offsets. The primary key lets SQLite
-    // seek to the last chunk instead of scanning the log for MAX(offset+bytes).
-    let last = db.query_row(
-        "SELECT offset,bytes FROM execution_logs WHERE execution_id=?1 AND run_id=?2 ORDER BY offset DESC LIMIT 1",
+fn execution_log_end(stmt: &mut rusqlite::Statement<'_>, run: &str, id: &str) -> Result<usize, String> {
+    let last = stmt.query_row(
         params![id, run], |row| Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?)),
     ).optional().map_err(|error| error.to_string())?;
     let Some((offset, bytes)) = last else {
@@ -210,35 +217,20 @@ fn read_log_range(
 
 impl Store {
     pub fn log_bytes(&self, run: &str, id: &str) -> Result<usize, String> {
-        execution_log_end(&self.connection, run, id)
+        let mut stmt = self.connection.prepare_cached(LOG_TAIL).map_err(|e| e.to_string())?;
+        execution_log_end(&mut stmt, run, id)
     }
 
-    pub(super) fn all_log_bytes(&self, run: &str) -> Result<HashMap<String, usize>, String> {
-        let mut stmt = self
-            .connection
-            .prepare_cached(
-                "SELECT execution_id, MAX(offset), bytes FROM execution_logs WHERE run_id=?1 GROUP BY execution_id",
-            )
-            .map_err(|error| error.to_string())?;
-        let rows = stmt
-            .query_map([run], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, usize>(1)?,
-                    row.get::<_, usize>(2)?,
-                ))
-            })
-            .map_err(|error| error.to_string())?;
-        let mut totals = HashMap::new();
-        for row in rows {
-            let (id, offset, bytes) = row.map_err(|error| error.to_string())?;
-            let end = offset
-                .checked_add(bytes)
-                .filter(|end| i64::try_from(*end).is_ok())
-                .ok_or_else(|| "Corrupt execution log byte range".to_string())?;
-            totals.insert(id, end);
+    // Replay already knows every execution ID. Reuse one indexed tail seek per
+    // attempt in the replay transaction, without visiting all historical chunks.
+    pub(super) fn restore_log_bytes(&self, state: &mut Snapshot) -> Result<(), String> {
+        let mut stmt = self.connection.prepare_cached(LOG_TAIL).map_err(|e| e.to_string())?;
+        for execution in state.executions.iter_mut().chain(&mut state.mergers) {
+            let end = execution_log_end(&mut stmt, &state.run_id, &execution.id)?;
+            execution.output_bytes = execution.output_bytes.max(end);
+            execution.output = String::new();
         }
-        Ok(totals)
+        Ok(())
     }
 
     pub(super) fn append_logs(
@@ -261,8 +253,10 @@ impl Store {
             texts.entry(execution_id).or_default().push_str(&text);
         }
         let mut offsets = HashMap::with_capacity(texts.len());
+        let mut trace = super::WriteTrace::start();
         {
             let _write_guard = store_write_guard()?;
+            trace.acquired();
             self.ensure_not_deleted(&state.run_id)?;
             let tx = self
                 .connection
@@ -279,6 +273,7 @@ impl Store {
             }
             tx.commit().map_err(|e| e.to_string())?;
         }
+        trace.finish("logs", count);
         // Neither cursors nor the live projection advance before COMMIT, and
         // derived projection/file-change/metrics work never holds STORE_WRITE_LOCK.
         let mut metrics_changed = false;
@@ -289,8 +284,8 @@ impl Store {
         }
         // Live output folds usage into the running attempt's metrics, so the
         // session totals must reflect it before the terminal event arrives.
-        if metrics_changed {
-            state.run_metrics = Some(state.compute_run_metrics());
+        if metrics_changed && state.metric_context_order.is_none() {
+            state.rebuild_run_metrics();
         }
         self.execution_offsets.borrow_mut().extend(offsets);
         self.note_appended(state, count, false);
@@ -335,7 +330,7 @@ impl Store {
             .connection
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
-        let total = execution_log_end(&tx, run, id)?;
+        let total = self.log_bytes(run, id)?;
         if offset > total {
             return Err("Invalid output offset".into());
         }
@@ -378,7 +373,7 @@ impl Store {
             .connection
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
-        let total = execution_log_end(&tx, run, id)?;
+        let total = self.log_bytes(run, id)?;
         let end = before.min(total);
         if end == 0 {
             return Ok(LogPage {

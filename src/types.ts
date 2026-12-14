@@ -141,6 +141,8 @@ export interface ReplyCheckpoint {
 export interface GraphEvent { opening_timestamp?: number; lineage?: { parent: string; ordinal: number; entry_id: string }[]; sequence: number; timestamp: number; type: string; node?: string; nodes?: string[]; heads?: string[]; from?: string; to?: string; accepted?: boolean; count?: number; limit?: number; error?: string; execution?: Pick<Execution, "id" | "node">; instruction?: string; images?: ImageAttachment[]; target?: string; execution_id?: string; execution_ids?: string[]; requested_node?: string; actual_node?: string; reason?: string; queued?: boolean; message_sequences?: number[]; from_execution_id?: string; from_event_sequence?: number; from_output_offset?: number; old_instruction?: string; from_message_timestamp?: number; from_occurrence?: number; first_turn?: boolean; fresh_restart?: boolean; selected_version?: number; human?: boolean; planning_id?: string; request_id?: string; status?: string; planning?: PlanningSummary; plan_type?: string }
 export interface Publication { repository: string; heads: string[]; status: "publishing" | "merging" | "completed" | "failed"; head: string | null; error: string | null; startedAt: number; completedAt: number | null }
 export interface TokenUsage {
+  /** Included in totals, but not in the foreground cache hit rate. */
+  warming?: { requests: number; inputTokens: number; cacheRead: number; consumedTokens: number; totalTokens: number; costUsd: number | null };
   input: number;
   output: number;
   cacheRead: number;
@@ -382,7 +384,7 @@ export type PlannerAgentEvent =
   | { type: "agent_end" | "agent_settled" }
   | { type: "message_start" | "message_end"; piNReceivedAt?: number; timestamp?: number | string;
       message?: { role: string; content?: unknown; [key: string]: unknown } }
-  | { type: "message_update"; assistantMessageEvent?: PlannerAssistantUpdate }
+  | { type: "message_update"; assistantMessageEvent?: PlannerAssistantUpdate; piNTiming?: import('./services/turnTiming').TurnTiming }
   | { type: "tool_execution_start" | "tool_execution_end"; toolCallId?: string; toolName: string;
       args?: Record<string, unknown>; argsTruncated?: boolean; durationMs?: number; isError?: boolean;
       result?: { content?: { type: string; text?: string }[]; isError?: boolean;
@@ -419,7 +421,7 @@ export interface TranscriptNoticeInfo {
   missedTokens?: number;
   /** Extra USD cost paid due to the miss (cache_miss). */
   missedCost?: number;
-  /** Whole minutes idle since the previous request when >= cache TTL (cache_miss). */
+  /** Request interval in minutes, only when the declared cache lifetime was reached. */
   idleMinutes?: number;
   /** True when the model/provider changed since the previous request (cache_miss). */
   modelChanged?: boolean;
@@ -440,6 +442,7 @@ export interface TranscriptNoticeInfo {
 }
 
 export interface TranscriptItem {
+  piNTiming?: import('./services/turnTiming').TurnTiming;
   id: string;
   type: "text" | "thinking" | "tool_call" | "compaction" | "notice" | "system" | "divider" | "activity_summary";
   role?: "user" | "assistant" | "system";

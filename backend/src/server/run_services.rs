@@ -46,6 +46,71 @@ fn known_context(service: &Arc<Service>) -> Option<Arc<RunRegistry>> {
     registry.upgrade()
 }
 
+/// Only the pipe owner supplies Run and session identity. The refresh may
+/// arrive while the RPC shell is parked, after its original driver exited.
+pub(crate) fn record_cache_warming(
+    root: &Path, run: &str, session: &str, entries: &[serde_json::Value],
+) -> Result<(), String> {
+    let registry = directory().lock().map_err(|e| e.to_string())?.roots.get(root).and_then(Weak::upgrade);
+    let Some(registry) = registry else { return Ok(()) };
+    let Some(app) = registry.app.upgrade() else { return Ok(()) };
+    let store = app.writer()?;
+    if !store.record_warm_usage(run, session, entries)? { return Ok(()) }
+    drop(store);
+    registry.history.invalidate(Some(run));
+    // A cold constructor can have replayed the old ledger without publishing
+    // its owner yet. Wait for that Run only, after commit and without holding
+    // any SQLite or registry lock. Release the gate before taking Runtime.
+    let owner = match registry.owner(run)? {
+        Some(owner) => Some(owner),
+        None => {
+            let gate = registry.reservation(run)?;
+            let _guard = gate.lock().map_err(|e| e.to_string())?;
+            registry.owner(run)?
+        }
+    };
+    if let Some(owner) = owner {
+        let mut runtime = owner.runtime.lock().map_err(|e| e.to_string())?;
+        if runtime.state.run_id == run {
+            runtime.refresh_warm_usage()?;
+            return Ok(());
+        }
+    }
+    crate::committed::notify_snapshot_changed(run, "");
+    Ok(())
+}
+
+#[test]
+fn warming_during_cold_construction_reaches_the_published_owner() {
+    use super::service_responsiveness_tests::{primary, stored_run};
+    let temp = tempfile::tempdir().unwrap();
+    let service = primary(temp.path());
+    stored_run(&service, "cold");
+    let registry = known_context(&service).unwrap();
+    // Pause service_for_run between replay and publication with its ID reserved.
+    let gate = registry.reservation("cold").unwrap();
+    let guard = gate.lock().unwrap();
+    let runtime = service.runtime.lock().unwrap().open_run("cold").unwrap();
+    let child = Arc::new(Service {
+        runtime: Mutex::new(runtime), driving: AtomicBool::new(false),
+        drive_signal: (Mutex::new(0), Condvar::new()), planning: AtomicBool::new(false),
+        extension: service.extension.clone(),
+    });
+    let root = registry.root.clone();
+    let write = std::thread::spawn(move || record_cache_warming(&root, "cold", "session", &[
+        serde_json::json!({"type":"usage", "kind":"cache_warm", "id":"late", "usage":{"input":7}}),
+    ]));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !write.is_finished() && Arc::strong_count(&gate) == 1 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    attach(&child, &mut child.runtime.lock().unwrap(), &registry, None).unwrap();
+    drop(guard);
+    write.join().unwrap().unwrap();
+    assert_eq!(child.runtime.lock().unwrap().state.warm_usage["session"].input, 7);
+}
+
 pub(super) fn known_service_root(service: &Arc<Service>) -> Option<PathBuf> {
     known_context(service).map(|r| r.root.clone())
 }

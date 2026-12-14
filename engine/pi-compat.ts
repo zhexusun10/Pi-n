@@ -12,7 +12,8 @@ export {
 export type { ExtensionAPI, BashOperations } from '../pi/packages/coding-agent/src/index.ts';
 
 export { obj, str } from '../pi/packages/schema/src/index.ts';
-import { contentText } from '../pi/packages/ai/src/index.ts';
+import { contentText, getPromptCacheTtlMs } from '../pi/packages/ai/src/index.ts';
+import { writeRawStdout } from '../pi/packages/coding-agent/src/core/output-guard.ts';
 import { ModelRuntime, createPiNModelRuntime } from './pi-provider-compat.ts';
 export { ModelRuntime, getModelThinkingCapabilities } from './pi-provider-compat.ts';
 
@@ -227,6 +228,47 @@ export type { InlineExtension } from '../pi/packages/coding-agent/src/index.ts';
 export const composerCommandsExtension: InlineExtension = {
   name: 'pi-n-composer-commands',
   factory: pi => {
+    // Reconcile old/missed cache refreshes once per loaded conversation, not
+    // on every prompt. A fork contains its parent's entries, not its charges.
+    let reconciled: string | undefined;
+    pi.on('agent_start', (_event, ctx) => {
+      if (ctx.mode !== 'rpc') return;
+      const session = ctx.sessionManager;
+      const header = session.getHeader();
+      if (!header || header.id === reconciled) return;
+      const { piNRunId: run, piNInheritedEntries } = header as typeof header & { piNRunId?: string; piNInheritedEntries?: number };
+      if (!run || (process.env.PI_N_ACTIVE_RUN_ID && run !== process.env.PI_N_ACTIVE_RUN_ID)) return;
+      // Older forks have no trustworthy boundary. Never attribute the parent's
+      // refreshes to them. Live entries still go through entry_appended.
+      const start = header.parentSession ? piNInheritedEntries : 0;
+      if (start === undefined || !Number.isSafeInteger(start) || start < 0) return;
+      reconciled = header.id;
+      const entries: unknown[] = [];
+      const flush = () => {
+        writeRawStdout(`${JSON.stringify({ type: 'pi_n_warm_replay', run, session: header.id, entries })}\n`);
+        entries.length = 0;
+      };
+      const history = session.getEntries();
+      for (let i = start; i < history.length; i++) {
+        const entry = history[i];
+        if (entry.type !== 'usage' || entry.kind !== 'cache_warm') continue;
+        const { id, type, kind, usage } = entry;
+        entries.push({ id, type, kind, usage });
+        if (entries.length === 64) flush();
+      }
+      if (entries.length) flush();
+    });
+    if (process.env.PI_N_RUNTIME_TRACE === '1') {
+      let active = false, first = false;
+      const mark = (phase: string) => writeRawStdout(`${JSON.stringify({ type: 'pi_n_trace', phase })}\n`);
+      pi.on('agent_start', () => { active = true; first = false; });
+      pi.on('before_provider_request', () => { if (active) mark('provider_request'); });
+      pi.on('after_provider_response', () => { if (active) mark('provider_headers'); });
+      pi.on('provider_stream_event', () => {
+        if (active && !first) { first = true; mark('provider_stream'); }
+      });
+      pi.on('agent_settled', () => { active = false; });
+    }
     pi.on('session_start', (_event, ctx) => {
       if (ctx.mode !== 'rpc') return;
       // Pi's RPC custom() otherwise returns undefined silently. Arbitrary TUI
@@ -475,6 +517,17 @@ export function installQueueIdentity() {
             /^(?:TCPServerWrap|PipeServerWrap|UDPWrap|FSEventWrap|StatWatcher)$/.test(name));
         } catch { /* no reliable inventory: keep this host */ }
         return listener({ ...event, piNAllowLru } as typeof event);
+      }
+      if (event.type === 'message_end' && event.message?.role === 'assistant') {
+        // Add only to the outbound display event. Never rewrite Pi's messages
+        // or model payload. Unknown TTLs must remain unknown on replay.
+        const m = event.message;
+        const model = this.modelRuntime.getPhysicalModel(m.provider, m.responseModel ?? m.model);
+        const ttl = model && getPromptCacheTtlMs(model, undefined);
+        const read = model?.cost?.cacheRead;
+        if (ttl || read) return listener({ ...event, message: { ...m,
+          ...(ttl ? { piNCacheTtlMs: ttl } : {}), ...(read ? { piNCacheReadPerMillion: read } : {}),
+        } } as typeof event);
       }
       if ((event.type === 'message_start' || event.type === 'message_end') && event.message?.role === 'user') {
         const requestId = identities.get(event.message);
@@ -822,6 +875,7 @@ SessionManager.forkFrom = function (source, cwd, directory, options) {
   const target = SessionManager.create(cwd, directory, options);
   const header = target.getHeader()!;
   header.parentSession = resolvePiPath(source);
+  Object.assign(header, { piNInheritedEntries: original.getEntryCount() });
   const path = target.getSessionFile()!;
   mkdirSync(target.getSessionDir(), { recursive: true });
   const fd = openSync(path, 'wx');

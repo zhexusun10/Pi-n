@@ -92,7 +92,7 @@ export const TranscriptRow = memo(function TranscriptRow({ item, expanded, cards
   }
   return <div className="chat-message-row assistant">
     <div className="chat-bubble-assistant chat-message-assistant">
-      <StreamingAssistantBubble content={item.content || ""} isStreaming={item.status === "running"} />
+      <StreamingAssistantBubble content={item.content || ""} isStreaming={item.status === "running"} timing={item.piNTiming} />
       {item.reply ? <ReplyActions reply={item.reply} /> : item.finalResponseCopy && item.content?.trim() && (
         <ReplyActions reply={{ text: item.content.trim() }} />
       )}

@@ -1,13 +1,126 @@
-.modal-backdrop.scoped-models-backdrop { z-index: 1500; }
+.modal-backdrop.scoped-models-backdrop { z-index: 1500; padding-inline: 16px; }
 .role-model-settings > .scoped-models-button { justify-self: start; margin-top: 8px; }
-.modal.scoped-models-modal { width: min(680px, calc(100vw - 32px)); max-height: min(720px, calc(100dvh - var(--desktop-titlebar-inset, 0px) - 48px)); display: flex; flex-direction: column; gap: 12px; padding: 22px; }
-.modal.scoped-models-modal > header, .modal.scoped-models-modal > footer { display: flex; align-items: center; gap: 12px; }
-.modal.scoped-models-modal > header { justify-content: space-between; margin-bottom: 0; }
-.scoped-models-modal h2, .scoped-models-modal p { margin: 0; }
-.scoped-models-modal p { color: var(--text-secondary); font-size: 12px; }
-.modal.scoped-models-modal > footer { justify-content: flex-end; gap: 10px; margin-top: 0; }
-.scoped-models-modal footer > button { height: 36px; line-height: 1.2; }
+
+.modal.scoped-models-modal {
+  width: 600px;
+  max-height: min(720px, calc(100dvh - var(--desktop-titlebar-inset, 0px) - 60px));
+  display: flex;
+  flex-direction: column;
+  padding: 18px 22px;
+}
+.modal.scoped-models-modal > header {
+  gap: 8px;
+  margin: 0 -5px 0 0;
+  padding: 0;
+  border: 0;
+}
+.scoped-models-modal h2 { margin-right: auto; font-size: 16px; outline: none; }
 .scoped-models-modal button:not(:disabled):hover { filter: none; }
+.scoped-cache-toggle {
+  gap: 6px;
+  padding: 0 10px;
+  min-height: 30px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  border-radius: 9px;
+}
+.scoped-cache-toggle:hover:not(:disabled) { background: var(--bg-surface-hover); color: var(--text-primary); }
+.scoped-models-modal .scoped-cache-toggle[aria-expanded=true] { background: var(--brand-subtle); color: var(--brand-default); }
+.scoped-models-modal p { color: var(--text-secondary); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.scoped-models-modal .scoped-model-hint { margin: 2px 0 14px; }
+.scoped-models-modal [role=alert] { color: var(--status-danger-strong); }
+
+.scoped-model-list {
+  overflow-y: auto;
+  min-height: 60px;
+  max-height: 420px;
+  overscroll-behavior: contain;
+  margin-inline: -10px;
+}
+.scoped-model-list > p { padding: 10px; }
+.scoped-model-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 10px;
+  border-radius: var(--radius-compact);
+}
+.scoped-model-row:hover { background: var(--bg-surface); }
+.scoped-model-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+  padding-block: 10px;
+  cursor: pointer;
+}
+.scoped-model-choice > span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.scoped-model-choice strong { font-size: 13.5px; font-weight: 600; line-height: 19px; }
+.scoped-model-choice small { font-size: 12px; line-height: 17px; color: var(--text-secondary); }
+.scoped-model-choice input {
+  appearance: none;
+  display: grid;
+  place-content: center;
+  margin: 0;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  border: 1px solid var(--border-hover);
+  border-radius: 5px;
+  background: var(--bg-canvas);
+  cursor: pointer;
+}
+.scoped-model-choice input:checked { background: var(--brand-default); border-color: var(--brand-default); }
+.scoped-model-choice input:checked::after {
+  content: "";
+  width: 5px;
+  height: 9px;
+  border: solid var(--text-inverse);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.scoped-model-choice input:focus-visible, .scoped-cache-options input:focus-visible + span {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.scoped-cache-status { color: var(--text-secondary); font-size: 12px; }
+.scoped-cache-options {
+  display: flex;
+  flex: none;
+  background: var(--bg-surface-hover);
+  padding: 3px;
+  border-radius: 10px;
+}
+.scoped-cache-options label { position: relative; }
+.scoped-cache-options input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.scoped-cache-options span {
+  display: block;
+  min-width: 48px;
+  padding-inline: 9px;
+  border-radius: 7px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 26px;
+  color: var(--text-secondary);
+}
+.scoped-cache-options label:hover span { color: var(--text-primary); }
+.scoped-cache-options input:checked + span {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgb(var(--shadow-rgb) / 0.12);
+}
+.scoped-cache-options input:disabled + span, .scoped-model-choice input:disabled { opacity: 0.55; }
+
+.modal.scoped-models-modal > footer {
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 16px;
+  border-top: var(--border-width) solid var(--border-default);
+}
+.scoped-models-modal footer > small { margin-right: auto; font-size: 12px; color: var(--text-secondary); }
+.scoped-models-modal footer > button { height: 36px; line-height: 1.2; }
 .scoped-models-modal .settings-cancel-btn {
   border: 0;
   border-radius: var(--radius-compact);
@@ -22,8 +135,16 @@
   color: var(--text-primary);
 }
 .scoped-models-modal footer > .primary { padding: 9px 20px; }
-.scoped-model-list { overflow-y: auto; min-height: 80px; max-height: 420px; overscroll-behavior: contain; }
-.scoped-model-row { display: flex; align-items: center; gap: 12px; padding: 8px; border-bottom: var(--border-width) solid var(--border-subtle, #E7E7E7); cursor: pointer; }
-.scoped-model-row span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
-.scoped-model-row small { color: var(--text-secondary); }
-.scoped-models-modal [role=alert] { color: var(--status-danger-strong, #b91c1c); }
+
+@media (max-width: 500px) {
+  .modal.scoped-models-modal { padding: 14px 16px; }
+  .scoped-model-row { flex-wrap: wrap; row-gap: 0; }
+  .scoped-model-choice { flex-basis: 100%; }
+  .scoped-cache-options, .scoped-cache-status { margin: 0 0 10px 29px; }
+  .scoped-models-modal footer > small { display: none; }
+}
+@media (forced-colors: active) {
+  .scoped-model-choice input { appearance: auto; }
+  .scoped-model-choice input:checked::after { content: none; }
+  .scoped-cache-options input:checked + span { outline: 1px solid Highlight; }
+}

@@ -816,6 +816,80 @@ fn search_excludes_withdrawn_planner_steers_abandoned_planner_edits_and_survives
 }
 
 #[test]
+fn search_refreshes_only_changed_heads_and_removes_older_deleted_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("events.sqlite");
+    let store = Store::open(&db).unwrap();
+    let mut index = SearchIndex::open(&db).unwrap();
+    let create = |id: &str| {
+        let mut state = Snapshot { run_id: id.into(), ..Default::default() };
+        store.append(&mut state, EventKind::Created {
+            graph: Graph { original_goal: id.into(), ..Default::default() },
+            config: test_config("/repo"), planning_id: None, planning: None,
+        }).unwrap();
+        state
+    };
+    let mut a = create("a");
+    create("b");
+    assert!(index.sync_db_version().unwrap());
+    let b = index.run_data("b").unwrap().unwrap();
+    let first = index.heads;
+    store.append(&mut a, EventKind::Output { execution_id: "live".into(), text: "chunk".into() }).unwrap();
+    assert!(index.sync_db_version().unwrap());
+    assert_eq!(index.heads, first);
+    store.append(&mut a, EventKind::ConversationRenamed { title: "new".into() }).unwrap();
+    assert!(index.sync_db_version().unwrap());
+    assert_eq!(index.max_seq_by_run["a"], a.events.last().unwrap().sequence);
+    assert!(Arc::ptr_eq(&b, &index.run_data("b").unwrap().unwrap()));
+    // Repairing an event in place does not change MAX(sequence) or COUNT(*).
+    let external = Connection::open(&db).unwrap();
+    let pinned_revision = index.run_revision("b");
+    assert_eq!(crate::store::conversation_summaries(&db).unwrap().conversations[0].title, "b");
+    external.execute("UPDATE events SET payload=json_set(payload,'$.graph.originalGoal','repaired') WHERE run_id='b'", []).unwrap();
+    assert!(index.sync_db_version().unwrap());
+    assert_ne!(index.run_revision("b"), pinned_revision, "a concurrent matcher must retire its old text");
+    assert_eq!(index.run_data("b").unwrap().unwrap().user_messages[0].text, "repaired");
+    assert_eq!(crate::store::conversation_summaries(&db).unwrap().conversations[0].title, "repaired");
+    crate::store::forget_catalog(&db);
+    let newest = index.heads.unwrap().sequence;
+    store.delete_run("b").unwrap();
+    assert!(index.sync_db_version().unwrap());
+    assert_eq!(index.heads.unwrap().sequence, newest);
+    assert!(index.run_data("b").unwrap().is_none());
+    assert!(!index.runs.contains_key("b"));
+    assert!(!index.sync_db_version().unwrap());
+}
+
+#[test]
+fn search_foreground_readers_release_the_index_while_holding_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = root.join("events.sqlite");
+    let store = Store::open(&db).unwrap();
+    let mut state = Snapshot { run_id: "shared".into(), ..Default::default() };
+    store.append(&mut state, EventKind::Created {
+        graph: Graph { original_goal: "search needle".into(), ..Default::default() },
+        config: test_config("/repo"), planning_id: None, planning: None,
+    }).unwrap();
+    let index = search_index_for(&db).unwrap();
+    let mut reader = SearchRead::new(&index);
+    reader.read(SearchIndex::sync_db_version).unwrap().unwrap();
+    let pinned = reader.read(|i| i.run_data("shared")).unwrap().unwrap().unwrap();
+    assert!(index.try_lock().is_ok(), "text matching must not pin SQLite");
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| search_workspace_root(root, "/repo", "needle", RoleFilter::User, 1));
+        assert_eq!(other.join().unwrap().unwrap().matches.len(), 1);
+    });
+    assert_eq!(index.lock().unwrap().cache_hits, 1);
+    store.delete_run("shared").unwrap();
+    reader.read(SearchIndex::sync_db_version).unwrap().unwrap();
+    assert!(reader.read(|i| i.run_data("shared")).unwrap().unwrap().is_none());
+    assert_eq!(pinned.user_messages[0].text, "search needle");
+    forget_search_index(&db);
+    crate::store::forget_catalog(&db);
+}
+
+#[test]
 fn search_refreshes_logs_after_an_unrelated_query_observes_the_database_change() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

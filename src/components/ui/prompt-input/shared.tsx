@@ -63,6 +63,7 @@ export function visionImageMimeType(file: File): string | null {
 }
 
 export interface PromptBoxSubmitOptions {
+  sentAt?: number;
   requestId?: string;
   extensionDraftId?: string;
   files?: File[];

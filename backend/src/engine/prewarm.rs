@@ -265,6 +265,14 @@ impl<K: Clone + Eq + Send + 'static, W: Worker> Pool<K, W> {
         }
     }
 
+    /// Cheap negative lookup before computing a potentially expensive key.
+    /// A positive result is only a hint; take_if still checks the full key.
+    pub(super) fn has_candidate(&self, matches: impl FnOnce(&K) -> bool) -> bool {
+        self.shared.state.lock().is_ok_and(|state| {
+            state.ready.as_ref().is_some_and(|ready| matches(&ready.key))
+        })
+    }
+
     /// An unfinished preparation is a miss, never a wait on initialization.
     pub fn take_if(&self, key: &K, accept: impl FnOnce(&W) -> bool) -> Option<W> {
         let mut state = self.shared.state.lock().ok()?;
@@ -708,10 +716,14 @@ mod tests {
         });
         entering.recv_timeout(Duration::from_secs(5)).unwrap();
         pool.request(1, |_| panic!("duplicate preparation"));
+        assert!(!pool.has_candidate(|_| true));
         assert!(pool.take_if(&1, |_| true).is_none());
         release.send(()).unwrap();
         assert!(pool.wait_idle(Duration::from_secs(5)));
+        assert!(pool.has_candidate(|key| *key == 1));
+        assert!(!pool.has_candidate(|key| *key == 2));
         let worker = pool.take_if(&1, |_| true).unwrap();
+        assert!(!pool.has_candidate(|_| true));
         assert_eq!(worker.0, 1);
         worker.retire();
         assert_eq!(retired.load(Ordering::SeqCst), 1);

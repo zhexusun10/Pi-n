@@ -141,8 +141,16 @@ fn capture(
     deadline: Instant,
 ) -> Option<Capture> {
     // Git applies the effective ignore rules, including rules above the scope.
-    let names = list_paths(root, &["-t", "--cached"], deadline)?;
-    let ignored = list_paths(root, &["--ignored"], deadline)?;
+    let (names, ignored) = std::thread::scope(|scope| {
+        let ignored = std::thread::Builder::new()
+            .spawn_scoped(scope, || list_paths(root, &["--ignored"], deadline));
+        let names = list_paths(root, &["-t", "--cached"], deadline);
+        let ignored = match ignored {
+            Ok(worker) => worker.join().ok().flatten(),
+            Err(_) => list_paths(root, &["--ignored"], deadline),
+        };
+        Some((names?, ignored?))
+    })?;
     let mut candidates = BTreeMap::<&str, bool>::new();
     for entry in names.split_terminator('\0') {
         if Instant::now() >= deadline {
@@ -172,6 +180,54 @@ fn capture(
     Some(capture)
 }
 
+// Reserve a whole file's allowance before handing out each path in sorted
+// order. Unused bytes go straight back to the pool. Near the limit the caller
+// samples the remaining suffix serially with the exact leftover budget.
+fn prefetch_samples(
+    root: &Path,
+    paths: &[(&str, bool)],
+    deadline: Instant,
+    budget: &mut usize,
+) -> Option<Vec<Option<super::OperationFileSnapshot>>> {
+    let lanes = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let limit = MAX_FILE_BYTES as usize;
+    if paths.len() < 128 || lanes < 2 || *budget < 2 * limit {
+        return Some(Vec::new());
+    }
+    let queue = std::sync::Mutex::new((paths.iter().enumerate(), *budget));
+    let read = || {
+        let mut results = Vec::new();
+        while Instant::now() < deadline {
+            let (index, &(path, unsupported)) = {
+                let mut next = queue.lock().unwrap();
+                if next.1 < limit { break; }
+                let Some(item) = next.0.next() else { break };
+                next.1 -= limit;
+                item
+            };
+            let mut remaining = limit;
+            let sample = if unsupported { None } else {
+                operations::probe_with_limit(root, path, &mut remaining, MAX_FILE_BYTES)
+            };
+            queue.lock().unwrap().1 += remaining;
+            results.push((index, sample));
+        }
+        results
+    };
+    let mut results = std::thread::scope(|scope| {
+        let workers: Vec<_> = (1..lanes).filter_map(|_| {
+            std::thread::Builder::new().spawn_scoped(scope, read).ok()
+        }).collect();
+        let mut results = read();
+        for worker in workers { results.extend(worker.join().ok()?); }
+        Some(results)
+    })?;
+    if Instant::now() >= deadline { return None; }
+    *budget = queue.into_inner().ok()?.1;
+    results.sort_unstable_by_key(|(index, _)| *index);
+    Some(results.into_iter().map(|(_, sample)| sample).collect())
+}
+
 fn sample_candidates(
     objects: &git2::Repository,
     root: &Path,
@@ -183,7 +239,10 @@ fn sample_candidates(
     let mut coverage = Coverage::default();
     let mut index = git2::Index::new().ok()?;
     let odb = objects.odb().ok()?;
-    for (position, (path, unsupported)) in candidates.into_iter().enumerate() {
+    let paths: Vec<_> = candidates.into_iter().take(file_limit.saturating_add(1)).collect();
+    let samples = prefetch_samples(root, &paths[..paths.len().min(file_limit)], deadline, &mut budget)?;
+    let mut samples = samples.into_iter();
+    for (position, (path, unsupported)) in paths.into_iter().enumerate() {
         if Instant::now() >= deadline {
             return None;
         }
@@ -191,7 +250,9 @@ fn sample_candidates(
             coverage.first_unobserved = Some(path.to_owned());
             break;
         }
-        let sample = if unsupported {
+        let sample = if let Some(prefetched) = samples.next() {
+            prefetched
+        } else if unsupported {
             None
         } else {
             operations::probe_with_limit(root, path, &mut budget, MAX_FILE_BYTES)
@@ -586,6 +647,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["new.txt"]
         );
+    }
+
+    #[test]
+    fn direct_snapshot_parallel_prefix_preserves_sorted_budget_and_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let paths: Vec<_> = (0..135).map(|i| format!("{i:03}.txt")).collect();
+        let candidates = paths.iter().enumerate().map(|(i, name)| {
+            let bytes = match i {
+                0 | 1 => MAX_FILE_BYTES as usize,
+                3 => 8,
+                _ => 1,
+            };
+            fs::write(root.join(name), vec![b'x'; bytes]).unwrap();
+            (name.as_str(), i == 2)
+        }).collect();
+        let objects = snapshot_objects().unwrap();
+        let snapshot = sample_candidates(&objects, root, candidates,
+            Instant::now() + Duration::from_secs(10), 130, 2 * MAX_FILE_BYTES as usize + 2).unwrap();
+        for (i, path) in paths.iter().enumerate() {
+            assert_eq!(snapshot.coverage.covers(path), matches!(i, 0 | 1 | 4 | 5), "{path}");
+        }
+        assert_eq!(snapshot.coverage.first_unobserved.as_deref(), Some("130.txt"));
     }
 
     #[test]

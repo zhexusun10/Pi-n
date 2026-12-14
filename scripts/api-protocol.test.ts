@@ -39,6 +39,31 @@ test('snapshot deltas preserve unchanged identities, deletions, event order and 
   assert.throws(() => validateSnapshot({ runId: 'missing-graph' }));
 });
 
+test('snapshot deltas patch only matching live execution and merger rows', () => {
+  const row = { id: 'live', status: 'running', outputBytes: 2, pid: null, metrics: null };
+  const base = validateSnapshot({ ...emptySnapshot, runId: 'sparse',
+    executions: [{ ...row, id: 'done', status: 'completed' }, row], mergers: [{ ...row, id: 'merge' }] });
+  const update = { merger: false, index: 1, id: 'live', outputBytes: 5, pid: 123 };
+  const patch: SnapshotDelta = { baseVersion: 'a', version: 'b', set: {}, removed: [], events: [], afterSequence: 0,
+    executionUpdates: [update, { ...update, merger: true, id: 'merge', index: 0, outputBytes: 8 }] };
+  const store = new RunSnapshotStore(base);
+  store.finishPoll(store.beginPoll(base.runId)!, { version: 'a', snapshot: base, activity: [] });
+  const ticket = store.beginPoll(base.runId)!;
+  const next = applySnapshotDelta(ticket.base!.snapshot, 'a', 'b', patch);
+  store.finishPoll(ticket, { version: 'b', snapshot: next, delta: patch, activity: [] });
+  assert.equal(store.getView().executions, next.executions);
+  assert.equal(store.getView().mergers, next.mergers);
+  assert.equal(next.executions[0], base.executions[0]);
+  assert.equal(next.executions[1].pid, 123);
+  assert.equal(next.mergers![0].outputBytes, 8);
+  assert.equal(base.executions[1].outputBytes, 2);
+  for (const executionUpdates of [[update, update], [{ ...update, id: 'other' }], [{ ...update, index: 3 }],
+    [{ ...update, outputBytes: 1 }], [{ ...update, index: 0, id: 'done' }]]) {
+    assert.throws(() => applySnapshotDelta(base, 'a', 'b', { ...patch, executionUpdates }));
+  }
+  assert.throws(() => applySnapshotDelta(base, 'a', 'b', { ...patch, set: { executions: [] } }));
+});
+
 function createPoll(runId: string) {
   const store = new RunSnapshotStore(emptySnapshot);
   return async () => {
@@ -78,6 +103,7 @@ test('snapshot polling applies patches and requests a full projection for an inv
     assert.equal((await poll()).snapshot?.phase, 'completed');
     assert.equal(bodies[4].version, 'epoch:2');
     assert.equal(bodies[1].delta, true);
+    assert.equal(bodies[1].executionUpdates, true);
     assert.equal(bodies[3].version, null);
     assert.equal(bodies[3].delta, false);
   } finally { globalThis.fetch = original; }

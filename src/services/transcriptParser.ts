@@ -85,6 +85,15 @@ export function parseTranscriptChunkLines(
   let localId = 0;
   const rowId = (type: string) => `${type}_${state.source}_${lineOffset}_${localId++}`;
   let noticeTracker: NoticeTrackerState = (state.noticeTracker ??= {});
+  const markFirstText = (timing: TranscriptItem['piNTiming']) => {
+    for (let i = state.assistantStartIndex; i < currentItems.length; i++) {
+      const row = currentItems[i];
+      if (row.type === 'text' && row.role === 'assistant' && !row.rawOutput && row.content?.trim()) {
+        row.piNTiming = timing;
+        break;
+      }
+    }
+  };
 
   // An interrupt-and-send can start another turn in the *same* process
   // without a tool_execution_end. Only settle rows parsed up to this boundary,
@@ -587,6 +596,7 @@ export function parseTranscriptChunkLines(
               }
             }
           }
+          if (event.piNTiming) markFirstText(event.piNTiming);
           continue;
         }
 
@@ -605,6 +615,7 @@ export function parseTranscriptChunkLines(
             timestamp: Date.now(),
           });
         }
+        if (event.piNTiming) currentItems[currentItems.length - 1].piNTiming = event.piNTiming;
         continue;
       }
 
@@ -702,6 +713,7 @@ export function parseTranscriptChunkLines(
               });
             }
           }
+          if (event.piNTiming && fullText) markFirstText(event.piNTiming);
           markAssistantReply(currentItems, state.assistantStartIndex, message, fullText, {
             executionId: options.executionId, receivedAt: event.piNReceivedAt ?? event.timestamp,
           });

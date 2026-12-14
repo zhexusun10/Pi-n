@@ -481,7 +481,7 @@ impl Store {
 
     pub(crate) fn completed_workspace_publications(&self) -> Result<Vec<(String, i64)>, String> {
         let mut statement = self.connection.prepare("SELECT e.run_id, e.sequence FROM events e
-            WHERE e.sequence IN (SELECT MAX(sequence) FROM events GROUP BY run_id)
+            WHERE e.sequence IN (SELECT last_sequence FROM run_heads)
               AND e.kind='publication_completed'
               AND NOT EXISTS(SELECT 1 FROM workspace_cleanup_done d WHERE d.run_id=e.run_id AND d.sequence=e.sequence)")
             .map_err(|error| error.to_string())?;

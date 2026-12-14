@@ -163,6 +163,32 @@ test("failed polls retain their base and pushes, cap retries, and ignore superse
   assert.equal(store.status("retry").retryAt, now + 750, "successful reads reset the retry series");
 });
 
+test("oversized viewed snapshots keep only their versioned durable delta base until navigation", () => {
+  const runId = "large";
+  const store = new RunSnapshotStore({ ...emptySnapshot, runId });
+  const snapshot: Snapshot = { ...emptySnapshot, runId, phase: "running",
+    events: [{ sequence: 1, timestamp: 1, type: "node_messaged", instruction: "x".repeat(16 * 1024 * 1024) }] };
+  store.finishPoll(store.beginPoll(runId)!, { version: "one", snapshot, activity: [] });
+  const durable = store.latest(runId)!;
+  store.updateView(view => ({ ...view, title: "preview" }));
+  const ticket = store.beginPoll(runId)!;
+  assert.ok(ticket.base?.snapshot === durable);
+  assert.notEqual(ticket.base?.snapshot, store.getView());
+  assert.equal(ticket.base?.version, "one");
+  assert.ok(ticket.base!.bytes > 16 * 1024 * 1024);
+  store.finishPoll(ticket, { version: "two", snapshot: { ...durable, title: "updated" }, activity: [],
+    delta: { baseVersion: "one", version: "two", afterSequence: 1, set: { title: "updated" }, removed: [], events: [] } });
+  const next = store.beginPoll(runId)!;
+  assert.equal(next.base?.version, "two");
+  assert.equal(next.base?.snapshot.title, "updated");
+  assert.ok(next.base!.bytes > ticket.base!.bytes);
+  assert.equal(store.beginPoll("")?.base, undefined);
+  store.finishPoll(next, { version: "two", snapshot: null, activity: [] }, runId);
+  assert.equal(store.beginPoll(runId)?.base, undefined, "held views release the poll cursor");
+  store.updateView(emptySnapshot);
+  assert.equal(store.latest(runId), undefined, "oversized bases are not retained after leaving");
+});
+
 test("a held Planner view is never the delta base and a push during its read stays pending", () => {
   const durable = { ...emptySnapshot, runId: "planner", title: "durable" };
   const store = new RunSnapshotStore(durable);

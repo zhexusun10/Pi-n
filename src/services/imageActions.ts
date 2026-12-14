@@ -1,9 +1,6 @@
 import { getTauriInvoke, isMacosPlatform, isMacosTauriDesktop, isTauriDesktop } from "./apiBase";
-import {
-  getCachedOriginalImageUrl,
-  getRegisteredImageBlob,
-  loadOriginalImageUrl,
-} from "./originalImagePreview";
+import { getRegisteredImageBlob, readOriginalImage } from "./originalImagePreview";
+import { runtimeService } from "./runtime";
 
 export interface ImageActionTarget {
   src: string;
@@ -107,28 +104,13 @@ function decodeDataUrlToBlob(dataUrl: string): Blob | null {
   return new Blob([decodeURIComponent(payload)], { type: mime });
 }
 
-async function resolveTargetSrc(target: ImageActionTarget): Promise<string> {
-  if (target.originalPath || target.sessionOriginalKey) {
-    const cached = getCachedOriginalImageUrl({
-      originalPath: target.originalPath,
-      runId: target.runId,
-      sessionOriginalKey: target.sessionOriginalKey,
-    });
-    if (cached) return cached;
-    const loaded = await loadOriginalImageUrl({
-      originalPath: target.originalPath,
-      runId: target.runId,
-      sessionOriginalKey: target.sessionOriginalKey,
-    }).catch(() => null);
-    if (loaded) return loaded;
-  }
-  return target.src;
-}
-
-async function resolveImageBlob(src: string): Promise<Blob> {
+async function resolveImageBlob(target: ImageActionTarget): Promise<Blob> {
+  const { src } = target;
   const registered = getRegisteredImageBlob(src);
-  if (registered) {
-    return registered;
+  if (registered) return registered;
+  if (target.originalPath || target.sessionOriginalKey) {
+    const original = await readOriginalImage(target, runtimeService.getAttachmentImage);
+    if (original) return original;
   }
   const decodedData = decodeDataUrlToBlob(src);
   if (decodedData) {
@@ -146,8 +128,7 @@ async function resolveDesktopPayload(target: ImageActionTarget): Promise<{
   filename: string;
   blob: Blob;
 }> {
-  const effectiveSrc = await resolveTargetSrc(target);
-  const blob = await resolveImageBlob(effectiveSrc);
+  const blob = await resolveImageBlob(target);
   const dataBase64 = arrayBufferToBase64(await blob.arrayBuffer());
   const filename = suggestImageFilename({
     workspacePath: target.workspacePath,
@@ -216,8 +197,7 @@ export async function openImageInNewWindow(target: ImageActionTarget): Promise<v
     }
   }
   if (typeof window === "undefined") return;
-  const effectiveSrc = await resolveTargetSrc(target);
-  const blob = await resolveImageBlob(effectiveSrc);
+  const blob = await resolveImageBlob(target);
   const objectUrl = URL.createObjectURL(blob);
   const opened = window.open(objectUrl, "_blank", "noopener,noreferrer");
   if (!opened) {
@@ -263,8 +243,7 @@ export async function copyImageToClipboard(target: ImageActionTarget): Promise<b
     return false;
   }
   const pngPromise = (async () => {
-    const effectiveSrc = await resolveTargetSrc(target);
-    const blob = await resolveImageBlob(effectiveSrc);
+    const blob = await resolveImageBlob(target);
     return blobToPngBlob(blob);
   })();
   // Prevent an unhandled rejection if ClipboardItem throws synchronously.

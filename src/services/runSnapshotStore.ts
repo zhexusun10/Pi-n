@@ -35,6 +35,12 @@ function projectionBytes(snapshot: Snapshot, base?: Base, delta?: SnapshotPollRe
   for (const key of new Set([...Object.keys(delta.set), ...delta.removed])) {
     if (Object.hasOwn(prior, key)) bytes -= utf8Bytes(JSON.stringify({ [key]: prior[key] }));
   }
+  for (const patch of delta.executionUpdates ?? []) {
+    const before = (patch.merger ? base.snapshot.mergers : base.snapshot.executions)![patch.index];
+    const { outputBytes, pid, metrics } = patch;
+    bytes += fields({ outputBytes, pid }) - fields({ outputBytes: before.outputBytes, pid: before.pid });
+    if (metrics !== undefined) bytes += fields({ metrics }) - fields({ metrics: before.metrics });
+  }
   if (delta.events.length) bytes += utf8Bytes(JSON.stringify(delta.events)) - 2 + (base.snapshot.events.length ? 1 : 0);
   return Math.max(0, bytes);
 }
@@ -52,7 +58,9 @@ export class RunSnapshotStore {
   readonly indicators = new RunIndicators();
   private clock = 0;
   private view: Snapshot;
-  private viewedDurable?: Snapshot;
+  // Keep the viewed durable base even when it exceeds the shared LRU budget.
+  // Never derive a version or a base from the displayed Planner draft.
+  private viewedDurable?: Base;
 
   constructor(initial: Snapshot) {
     this.view = initial;
@@ -71,7 +79,10 @@ export class RunSnapshotStore {
     return shard.sequence >= 0 ? shard.sequence : shard.summarySequence;
   }
   capture = () => this.clock;
-  latest = (id: string) => this.projections.get(id)?.snapshot ?? (this.viewedDurable?.runId === id ? this.viewedDurable : undefined);
+  private durable(id: string) {
+    return this.projections.get(id) ?? (this.viewedDurable?.snapshot.runId === id ? this.viewedDurable : undefined);
+  }
+  latest = (id: string) => this.durable(id)?.snapshot;
   isDeleted = (id: string) => this.deleted.has(id);
   getView = () => this.view;
   getActivity = () => this.shards.get(this.view.runId)?.activity ?? noActivity;
@@ -88,17 +99,19 @@ export class RunSnapshotStore {
     if (this.isDeleted(next.runId)) return;
     const value = this.view.runId === next.runId ? shareProjection(this.view, next) : next;
     if (value === this.view) return;
-    if (value.runId !== this.view.runId) this.viewedDurable = this.projections.get(value.runId)?.snapshot;
+    if (value.runId !== this.view.runId) this.viewedDurable = this.durable(value.runId);
     this.view = value;
     this.indicators.clearRunUnread(value.runId);
     this.viewListeners.forEach(listener => listener());
   };
-  private display(snapshot: Snapshot, { view, holdDraft }: CommitOptions) {
-    if (view === "background" || (view !== "select" && this.view.runId !== snapshot.runId)) return;
+  private display(base: Base, { view, holdDraft }: CommitOptions) {
+    const { snapshot } = base;
+    if (view !== "select" && this.view.runId !== snapshot.runId) return;
+    this.viewedDurable = base;
+    if (view === "background") return;
     this.updateView(holdDraft && this.view.runId === snapshot.runId ? {
       ...snapshot, graph: { ...this.view.graph, originalGoal: this.view.graph.originalGoal || snapshot.graph.originalGoal }, plan: this.view.plan,
     } : snapshot);
-    this.viewedDurable = snapshot;
   }
   private publish(snapshot: Snapshot, options: CommitOptions, poll?: { ticket: PollTicket; result: SnapshotPollResponse }) {
     if (this.isDeleted(snapshot.runId)) return false;
@@ -113,10 +126,10 @@ export class RunSnapshotStore {
     shard.writer = runHasWriter(snapshot);
     shard.suspended = false;
     shard.retryAt = shard.failedPolls = 0;
-    this.projections.set(snapshot.runId, { snapshot, version: poll?.result.version ?? null,
-      bytes: projectionBytes(snapshot, poll?.ticket.base, poll?.result.delta) });
-    if (this.view.runId === snapshot.runId) this.viewedDurable = snapshot;
-    this.display(snapshot, options);
+    const base = { snapshot, version: poll?.result.version ?? null,
+      bytes: projectionBytes(snapshot, poll?.ticket.base, poll?.result.delta) };
+    this.projections.set(snapshot.runId, base);
+    this.display(base, options);
     this.indicators.observe(snapshot, this.view.runId === snapshot.runId);
     this.commitListeners.forEach(listener => listener(snapshot));
     return true;
@@ -131,10 +144,10 @@ export class RunSnapshotStore {
   selectRead(snapshot: Snapshot, since: number, belongs: (snapshot: Snapshot) => boolean) {
     if (!belongs(snapshot) || this.isDeleted(snapshot.runId)) return null;
     if (this.commit(snapshot, { since, view: "select" })) return snapshot;
-    const latest = this.latest(snapshot.runId);
-    if (!latest || !belongs(latest)) return null;
+    const latest = this.durable(snapshot.runId);
+    if (!latest || !belongs(latest.snapshot)) return null;
     this.display(latest, { view: "select" });
-    return latest;
+    return latest.snapshot;
   }
   private invalidate(id: string) {
     const shard = this.shard(id);
@@ -190,7 +203,7 @@ export class RunSnapshotStore {
     if (shard.suspended || now < shard.retryAt) return null;
     const token = shard.ticket = Symbol();
     // The unscoped endpoint can change Runs; never borrow a named Run's base.
-    const base = id && shard.version ? this.projections.get(id) : undefined;
+    const base = id && shard.version ? this.durable(id) : undefined;
     return { id, token, since: this.clock, pending: shard.pending, version: shard.version,
       base: base?.version === shard.version ? base : undefined };
   }

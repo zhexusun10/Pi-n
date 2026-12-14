@@ -20,6 +20,7 @@ import {
 } from "./shared";
 
 interface UsePromptAttachmentsParams {
+  runId?: string;
   drafts: ComposerDrafts;
   draftKey: string;
   draftAttachments: readonly ComposerDraftAttachment[];
@@ -37,6 +38,7 @@ interface UsePromptAttachmentsParams {
 }
 
 export function usePromptAttachments({
+  runId,
   drafts,
   draftKey,
   draftAttachments,
@@ -87,7 +89,8 @@ export function usePromptAttachments({
     for (const image of restoredImages) {
       previewItems.push({
         src: `data:${image.mimeType};base64,${image.data}`,
-        originalPath: resolveOriginalImagePath(image),
+        runId,
+        originalPath: resolveOriginalImagePath(image, runId),
         sessionOriginalKey: imageAttachmentFingerprint(image),
         alt: image.name || t("上传附件预览"),
         name: image.name,
@@ -101,7 +104,7 @@ export function usePromptAttachments({
       previewIndexByAttachmentId: indexById,
       restoredImageStartIndex: restoredStart,
     };
-  }, [draftAttachments, restoredImages]);
+  }, [draftAttachments, restoredImages, runId]);
 
   const processIncomingFiles = useCallback((incomingFiles: readonly File[], options?: { skippedDirectories?: number }) => {
     const targetDrafts = drafts;

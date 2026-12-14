@@ -93,7 +93,7 @@ export const GraphWorkbench: React.FC<GraphWorkbenchProps> = React.memo(function
   }, [sourceState.events, sourceMessages]);
   const state = useMemo(() => events === sourceState.events ? sourceState : { ...sourceState, events }, [events, sourceState]);
   const index = useMemo(() => indexExecutionEvents(state.events), [state.events]);
-  useMemo(() => { indexOriginalImagePathsFromEvents(state.events); }, [state.events]);
+  useMemo(() => { indexOriginalImagePathsFromEvents(state.events, state.runId); }, [state.events, state.runId]);
   const messages: MessageActions = {
     editingMessage: props.editingMessage, onEditMessage: props.onEditMessage, onCancelEditMessage: props.onCancelEditMessage,
     editPrefillText: props.editPrefillText, onEditPrefillTextChange: props.onEditPrefillTextChange,

@@ -8,6 +8,7 @@ import { ModelRuntime } from '../pi/packages/coding-agent/src/core/model-runtime
 import { stripJsonComments } from '../pi/packages/coding-agent/src/utils/json.ts';
 import { resolveAgentDir } from './agent-dir.mjs';
 import { overlayRuntimeOptions } from './model-config-overlay.mjs';
+import { promptCachePolicy } from './model-visibility.mjs';
 
 export { ModelRuntime };
 
@@ -36,6 +37,14 @@ function withContextFloor<T extends AnyModel | undefined>(model: T): T {
 export async function createPiNModelRuntime(options: Parameters<typeof ModelRuntime.create>[0] = {}) {
   const runtime = await createRuntime(await overlayRuntimeOptions(options, resolveAgentDir(), parseModels,
     async (path: string) => !(await ModelConfig.load(path)).getError()));
+
+  // Apply only at request time, after Pi has selected a physical model.
+  // Retention, the session key itself and all authentication remain Pi-owned.
+  const cachePolicy = promptCachePolicy();
+  // Home temporarily guards the prototype against inference until promotion.
+  // Resolve it on each call, never pin the draft guard (or bypass a live one).
+  runtime.streamSimple = (model, context, options) =>
+    ModelRuntime.prototype.streamSimple.call(runtime, cachePolicy(model), context, options);
 
   // Apply the floor on read, after Pi merges built-ins, remote refreshes, local
   // overrides and extensions. Never mutate shared models or credential stores.

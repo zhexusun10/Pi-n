@@ -1096,6 +1096,7 @@ fn assert_settled_service_handoff(role: PiRole) {
         child.stderr.take().unwrap(),
         Arc::clone(&parked),
         true,
+        None,
     );
     let (_input_tx, input_receiver) = mpsc::channel::<Result<(), std::io::Error>>();
     let (rpc_tx, _rpc_rx) = mpsc::channel::<String>();
@@ -1279,7 +1280,7 @@ fn stale_resource_generation_rotates_parked_serial_agent_while_preserving_backgr
         drop(stdin);
     });
     let parked = Arc::new(AtomicBool::new(true));
-    let out_rx = process_output_channels(stdout, stderr, parked.clone(), true);
+    let out_rx = process_output_channels(stdout, stderr, parked.clone(), true, None);
 
     let config: Config = serde_json::from_value(serde_json::json!({
         "repository": temp.path().to_string_lossy(),

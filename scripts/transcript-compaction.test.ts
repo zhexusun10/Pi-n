@@ -9,6 +9,8 @@ import { TranscriptNoticeCard } from "../src/components/TranscriptNoticeCard.tsx
 import { parseTranscriptChunkLines, type ParseTranscriptChunkState } from "../src/services/transcriptParser.ts";
 import { visibleTranscriptRows } from "../src/services/transcriptLayout.ts";
 import { translate } from "../src/i18n/index.ts";
+import { dispatchTiming, markTextPaint, timingPercentiles } from "../src/services/turnTiming.ts";
+import { createPlannerTurn } from "../src/features/planner/domain/plannerTurn.ts";
 import { summarizeActivityGroup } from "../src/services/activitySummary.ts";
 import {
   applyPlannerAssistantMessageEnd,
@@ -41,6 +43,51 @@ const parse = (events: unknown[], state = freshState()) =>
     state,
     { showUserTurns: false, skipFirstUser: false },
   );
+
+test('turn timing survives Direct settlement and live Planner, ignores replay and does not log content', t => {
+  assert.deepEqual(timingPercentiles([100, 4, 3, 2, 1]), { samples: 5, p50: 3, p95: 100 });
+  const marker = { turn: '12345678-1234-1234-1234-123456789abc', run: 'private-run', stage: 'process' as const,
+    mode: 'direct' as const, launchAt: Date.now(), launchMs: 0, textMs: 0 };
+  const event = { type: 'message_update' as const, piNTiming: marker,
+    assistantMessageEvent: { type: 'text_delta' as const, delta: 'private text' } };
+  const end = { type: 'message_end', piNTiming: marker, message: { role: 'assistant', content: [{ type: 'text', text: 'private text' }] } };
+  assert.deepEqual(parse([end]).currentItems[0].piNTiming, marker);
+  assert.deepEqual(parse([event, end]).currentItems[0].piNTiming, marker);
+  const planner = createPlannerTurn()({ type: 'planner', event }, true);
+  assert.deepEqual(planner.stream!(initialPlannerStream).items[0].piNTiming, marker);
+  const thinking = { ...event, piNTiming: undefined, assistantMessageEvent: { ...event.assistantMessageEvent, delta: '<think>hidden' } };
+  const visible = { ...event, assistantMessageEvent: { ...event.assistantMessageEvent, delta: '</think>visible' } };
+  const direct = parse([thinking, visible]).currentItems;
+  assert.equal(direct[0].piNTiming, undefined);
+  assert.deepEqual(direct[1].piNTiming, marker);
+  const consume = createPlannerTurn();
+  const reasoning = consume({ type: 'planner', event: thinking }, true).stream!(initialPlannerStream);
+  const answer = consume({ type: 'planner', event: visible }, true).stream!(reasoning);
+  assert.equal(answer.items[0].piNTiming, undefined);
+  assert.deepEqual(answer.items[1].piNTiming, marker);
+  const frames: FrameRequestCallback[] = [];
+  const info = t.mock.method(console, 'info', () => {});
+  Object.assign(globalThis, { document: { hidden: false }, requestAnimationFrame: (frame: FrameRequestCallback) => frames.push(frame) });
+  try {
+    const node = { isConnected: true, textContent: 'private text' } as HTMLElement;
+    dispatchTiming('direct')(marker.run);
+    marker.launchAt = Date.now();
+    markTextPaint({ ...marker, launchAt: 1 }, node);
+    markTextPaint({ ...marker, run: 'other' }, node);
+    assert.equal(frames.length, 0);
+    markTextPaint(marker, node);
+    markTextPaint(marker, node);
+    while (frames.length) frames.shift()!(performance.now());
+    markTextPaint(marker, node);
+    assert.equal(info.mock.callCount(), 1);
+    const report = JSON.stringify(info.mock.calls[0].arguments);
+    assert.match(report, /paintEstimateMs/);
+    assert.doesNotMatch(report, /private/);
+  } finally {
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
+  }
+});
 
 test("compaction_start marks the parse state and renders no chat rows", () => {
   const state = freshState();
@@ -394,6 +441,22 @@ test("cache miss, reasoning drop (deduped), and collapsed cache warming notices 
   }));
   assert.match(expandedNoticeHtml, /transcript-notice-body/);
   assert.match(expandedNoticeHtml, /prefix_mismatch/);
+});
+
+test("prompt misses compare served models and use the prefix writer's declared retention only", () => {
+  const miss = (ttl?: number, responseModel = 'served') => {
+    const base = { role: 'assistant', provider: 'custom', model: 'alias', responseModel: 'served', content: [] };
+    const one = applyPlannerAssistantMessageEnd(initialPlannerStream, { ...base, timestamp: 1000,
+      piNCacheTtlMs: ttl, usage: { input: 1000, cacheRead: 30000 } });
+    const two = applyPlannerAssistantMessageEnd(one, { ...base, timestamp: 601000, responseModel,
+      piNCacheTtlMs: 300000, usage: { input: 33000, cacheRead: 0 } });
+    return two.items.find(row => row.notice?.kind === 'cache_miss')!.notice!;
+  };
+  assert.equal(miss().idleMinutes, undefined);
+  assert.equal(miss(3600000).idleMinutes, undefined);
+  assert.equal(miss(300000).idleMinutes, 10);
+  assert.equal(miss(300000).modelChanged, undefined);
+  assert.equal(miss(undefined, 'other').modelChanged, true);
 });
 
 test("live Planner stream collects reasoning drop, cache miss, and cache warm notices without creating errors", () => {

@@ -488,7 +488,7 @@ pub(crate) fn shadow_retention_for_repository(
         if id == excluded {
             continue;
         }
-        let state: Snapshot = store.load(&id)?;
+        let state = store.load_for_retention(&id)?;
         if let Some(target_repo) = repository {
             let run_repo = state
                 .config
@@ -1233,6 +1233,8 @@ pub(crate) fn prune_retained_shadow_views_with_guard(
         return Ok(0);
     }
     let mut removed = 0usize;
+    let mut retained_views = BTreeSet::new();
+    let mut retained_at = None;
     for path in candidates {
         if should_abort() {
             break;
@@ -1244,10 +1246,16 @@ pub(crate) fn prune_retained_shadow_views_with_guard(
         if should_abort() {
             break;
         }
-        // Resolve retention under the exclusive shadow lock after verifying
-        // no Graph/Planner worker is active so a Run that started or paused
-        // during the sweep never loses its views against a stale snapshot.
-        let (_, retained_views) = shadow_retention_for_repository(store, "", None)?;
+        // The union is identical for all shadow roots. Revalidate under EACH
+        // exclusive lock, including after a replay that spans multiple reads.
+        // A concurrent event makes this pass inconclusive: defer rather than
+        // pruning with stale evidence or repeatedly loading the entire history.
+        let stamp = store.head_stamp()?;
+        if retained_at != Some(stamp) {
+            (_, retained_views) = shadow_retention_for_repository(store, "", None)?;
+            if should_abort() || store.head_stamp()? != stamp { break; }
+            retained_at = Some(stamp);
+        }
         removed += crate::workspace::prune_shadow_agent_views_locked(&path, &retained_views);
     }
     Ok(removed)

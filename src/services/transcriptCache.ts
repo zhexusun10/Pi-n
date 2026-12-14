@@ -2,6 +2,7 @@ import { BoundedLruCache, utf8Bytes } from "../lib/BoundedLruCache";
 import { normalizeTranscriptProjection, renderTranscriptWindow, type TranscriptProjectionMode, type TranscriptWindow } from "./transcriptWindow";
 import { invalidateTranscriptParseCache } from "./transcriptParseCache";
 import { invalidateFileChangeSummaryCache } from "./fileChanges";
+import { invalidateOriginalImages } from "./originalImagePreview";
 
 export type CachedTranscript = {
   text: string;
@@ -113,6 +114,7 @@ function clearCache(kind: CacheKind, runId?: string): void {
 export function invalidateTranscriptCaches(runId?: string): void {
   invalidateTranscriptParseCache(runId);
   invalidateFileChangeSummaryCache(runId);
+  invalidateOriginalImages(runId);
   clearCache("execution", runId);
   clearCache("planning", runId);
 }

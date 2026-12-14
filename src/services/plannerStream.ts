@@ -224,6 +224,7 @@ export function applyPlannerTextDelta(
   thinkChunk: string,
   textChunk: string,
   thinkingActive: boolean,
+  timing?: TranscriptItem['piNTiming'],
 ): PlannerStreamState {
   let items = prev.items;
   if (thinkChunk) {
@@ -234,6 +235,7 @@ export function applyPlannerTextDelta(
   }
   if (textChunk) {
     items = appendItemDelta(items, "text", textChunk, true);
+    if (timing) items[items.length - 1] = { ...items[items.length - 1], piNTiming: timing };
   }
   return {
     ...prev,

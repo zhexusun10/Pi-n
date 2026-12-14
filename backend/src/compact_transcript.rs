@@ -46,6 +46,22 @@ impl TranscriptProjection {
     }
 }
 
+/// Some providers encode reasoning in ordinary text deltas. Keep search and
+/// first-visible-text timing aligned with the transcript's inline tag parser.
+pub(crate) fn visit_inline_text(mut text: &str, thinking: &mut bool, mut visit: impl FnMut(&str, bool)) {
+    while !text.is_empty() {
+        let tags = if *thinking { ["</think>", "</thought>"] } else { ["<think>", "<thought>"] };
+        let next = tags.into_iter().filter_map(|tag| text.find(tag).map(|at| (at, tag.len()))).min();
+        let Some((at, len)) = next else {
+            visit(text, *thinking);
+            break;
+        };
+        visit(&text[..at], *thinking);
+        *thinking = !*thinking;
+        text = &text[at + len..];
+    }
+}
+
 fn floor_char_boundary(text: &str, mut index: usize) -> usize {
     index = index.min(text.len());
     while index > 0 && !text.is_char_boundary(index) {
@@ -467,6 +483,9 @@ fn compact_assistant_message(
         "isError",
         "provider",
         "model",
+        "responseModel",
+        "piNCacheTtlMs",
+        "piNCacheReadPerMillion",
         "timestamp",
         "durationMs",
     ] {
@@ -1004,9 +1023,12 @@ fn compact_json_line(
     match kind {
         "tool_execution_update" => CompactLineResult::Drop,
         "message_update" => {
-            let Some((val, update_kind)) = compact_message_update(obj, projection, raw_range) else {
+            let Some((mut val, update_kind)) = compact_message_update(obj, projection, raw_range) else {
                 return CompactLineResult::Drop;
             };
+            if let Some(timing) = obj.remove("piNTiming") {
+                val["piNTiming"] = timing;
+            }
             match serde_json::to_string(&val) {
                 Ok(serialized) => CompactLineResult::AssistantUpdate(PendingUpdateLine {
                     kind: update_kind,
@@ -1158,6 +1180,9 @@ fn compact_json_line(
                     // start timestamp, which also identifies the branch checkpoint.
                     if let Some(time) = obj.get("piNReceivedAt").or_else(|| obj.get("timestamp")) {
                         out.insert("timestamp".into(), time.clone());
+                    }
+                    if let Some(timing) = obj.get("piNTiming") {
+                        out.insert("piNTiming".into(), timing.clone());
                     }
                     if summary.has_raw_range {
                         out.insert(
@@ -1953,8 +1978,10 @@ mod tests {
             .unwrap(),
             serde_json::to_string(&json!({
                 "type": "message_end",
+                "piNTiming": { "textMs": 17 },
                 "message": {
-                    "role": "assistant",
+                    "role": "assistant", "model": "alias", "responseModel": "served-model",
+                    "piNCacheTtlMs": 3600000, "piNCacheReadPerMillion": 0.25,
                     "content": [
                         { "type": "thinking", "thinking": "Step by step" },
                         { "type": "text", "text": "Hello world!" }
@@ -1977,6 +2004,11 @@ mod tests {
         assert!(!settled_summary.contains("thinking_start"));
         assert!(!settled_summary.contains("thinking_end"));
         assert!(settled_summary.contains("Hello world!"));
+        let end: Value = serde_json::from_str(settled_summary.lines().last().unwrap()).unwrap();
+        assert_eq!(end["piNTiming"]["textMs"], 17);
+        assert_eq!(end["message"]["responseModel"], "served-model");
+        assert_eq!(end["message"]["piNCacheTtlMs"], 3600000);
+        assert_eq!(end["message"]["piNCacheReadPerMillion"], 0.25);
 
         // Interrupted turn without message_end retains its streamed deltas.
         let interrupted = [

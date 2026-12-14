@@ -25,7 +25,7 @@ export function createRunQueries(request: Read) {
     },
     async snapshotIfChanged(version: string | null, signal?: AbortSignal, runId?: string, base?: Snapshot) {
       const read = (version: string | null, delta: boolean) => request<SnapshotPollResponse>('snapshot_if_changed',
-        { version, delta, ...(runId ? { runId } : {}) } satisfies SnapshotPollRequest, signal);
+        { version, delta, ...(delta ? { executionUpdates: true } : {}), ...(runId ? { runId } : {}) } satisfies SnapshotPollRequest, signal);
       let result = await read(version, !!base && !!version && base.runId === runId);
       if (!result || typeof result.version !== 'string') throw new Error('Invalid snapshot poll response');
       if (result.delta) {

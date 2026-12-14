@@ -345,13 +345,15 @@ test("Markdown tables keep neutral headers, alignment, measurements and the read
         return range.getClientRects().length;
       });
       return {
-        localOverflow: wrapper.scrollWidth > wrapper.clientWidth && wrapper.parentElement.scrollWidth === wrapper.clientWidth,
+        localOverflow: wrapper.scrollWidth > wrapper.clientWidth && wrapper.parentElement.scrollWidth === wrapper.offsetWidth,
+        radius: getComputedStyle(wrapper).borderRadius,
         table: [getComputedStyle(table).display, getComputedStyle(table).fontSize, getComputedStyle(data[2]).fontVariantNumeric],
         alignment: [...table.rows].map(row => [...row.cells].map(cell => getComputedStyle(cell).textAlign)),
         lines, pathWidth: data[0].offsetWidth, explanationWidth: data[6].offsetWidth,
       };
     });
     assert.ok(layout.localOverflow, "wide data must not widen the transcript");
+    assert.equal(layout.radius, "11px");
     assert.deepEqual(layout.table, ["table", "13px", "tabular-nums"]);
     const alignment = ["left", "center", "right", "right", "right", "right", "left"];
     assert.deepEqual(layout.alignment, [alignment, alignment]);
@@ -377,7 +379,7 @@ test("Markdown tables keep neutral headers, alignment, measurements and the read
     await page.waitForFunction(() => document.querySelector(".markdown-table-scroll").scrollLeft > 100);
     await page.evaluate(() => { document.querySelector("#root").style.width = "800px"; });
     await page.waitForFunction(() => !document.querySelector(".markdown-table-scroll").hasAttribute("tabindex"));
-    assert.deepEqual(await region.evaluate(el => [el.scrollWidth, el.clientWidth, el.querySelector("table").offsetWidth]), [800, 800, 800]);
+    assert.deepEqual(await region.evaluate(el => [el.offsetWidth, el.scrollWidth, el.clientWidth, el.querySelector("table").offsetWidth]), [800, 798, 798, 798]);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

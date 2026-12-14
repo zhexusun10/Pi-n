@@ -9,6 +9,7 @@ import type { QueuedMessageSelection } from "../../services/composerDrafts";
 import { plannerSteerOwner } from "../../services/plannerSteers";
 import { ApiRequestError } from "../../services/apiClient";
 import { runtimeService } from "../../services/runtime";
+import { dispatchTiming } from "../../services/turnTiming";
 import type { ChatMessage, FileAttachment, ImageAttachment, Snapshot } from "../../types";
 import type { PlannerSession } from "../planner/usePlannerSession";
 import type { ConversationSession } from "./useConversationSession";
@@ -27,8 +28,9 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
 
   const handleSendMessage = (
     val: string,
-    options?: { mode?: "followUp" | "steer"; interrupt?: boolean; requestId?: string; displayText?: string; rawText?: string; files?: Array<File | FileAttachment>; images?: ImageAttachment[] }
+    options?: { sentAt?: number; mode?: "followUp" | "steer"; interrupt?: boolean; requestId?: string; displayText?: string; rawText?: string; files?: Array<File | FileAttachment>; images?: ImageAttachment[] }
   ): boolean | Promise<boolean> => {
+    const sentAt = options?.sentAt ?? performance.now();
     const text = val.trim();
     if (!text) return false;
     if (repositoryBlocked) {
@@ -121,10 +123,17 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
         }
         const fields = { runId: state.runId, node: resolvedNode, instruction: text,
           images: options?.images, requestId: message.steerRequestId };
+        const bindTiming = startsWork && action === 'intervene'
+          ? dispatchTiming(routeType === 'serial' ? 'direct' : 'node', sentAt) : undefined;
         const receipt = action !== "intervene" && executionId
           ? await runtimeService.control(options?.interrupt && action === "steer" ? "interrupt_steer" : action,
               { ...fields, executionId })
           : await runtimeService.control("intervene", fields);
+        if (bindTiming) {
+          const next = [...receipt.executions].reverse().find(item => item.node === resolvedNode);
+          if (next && !state.executions.some(item => item.id === next.id)) bindTiming(receipt.runId, next.id);
+          else if (routeType === 'serial') bindTiming(receipt.runId);
+        }
         noteRunMessage(receipt.runId, receipt.config?.repository || state.config?.repository || config.repository);
         if (!acceptConversationSnapshot(receipt, state.runId, generation)) {
           // The old composer may clear its accepted draft, but only the new

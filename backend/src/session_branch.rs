@@ -254,6 +254,9 @@ pub fn fork_session(
     header["id"] = json!(target_id);
     header["cwd"] = json!(session_cwd(target_cwd)?);
     header["parentSession"] = json!(crate::native::host_path(&source));
+    // Reserve space for the exact inherited count. A missing boundary would
+    // also suppress reconciliation of the new session's own future refreshes.
+    header["piNInheritedEntries"] = json!(u64::MAX);
     fs::create_dir_all(target_dir).map_err(|error| error.to_string())?;
     let target = target_dir.join(format!("pi_n_{target_id}.jsonl"));
     if target.exists() {
@@ -266,8 +269,26 @@ pub fn fork_session(
             .create_new(true)
             .open(&temporary)
             .map_err(|error| error.to_string())?;
-        writeln!(file, "{header}").map_err(|error| error.to_string())?;
-        std::io::copy(&mut reader, &mut file).map_err(|error| error.to_string())?;
+        use std::io::{BufRead, Seek};
+        let header_len = header.to_string().len();
+        file.seek(std::io::SeekFrom::Start(header_len as u64 + 1)).map_err(|e| e.to_string())?;
+        // The source was checked for a complete final line in session_file.
+        // Count records while copying; never buffer a whole image-bearing line.
+        let mut inherited = 0u64;
+        loop {
+            let chunk = reader.fill_buf().map_err(|e| e.to_string())?;
+            if chunk.is_empty() { break; }
+            inherited += chunk.iter().filter(|&&byte| byte == b'\n').count() as u64;
+            file.write_all(chunk).map_err(|e| e.to_string())?;
+            let len = chunk.len();
+            reader.consume(len);
+        }
+        header["piNInheritedEntries"] = json!(inherited);
+        let mut bytes = serde_json::to_vec(&header).map_err(|e| e.to_string())?;
+        bytes.resize(header_len, b' ');
+        bytes.push(b'\n');
+        file.rewind().map_err(|e| e.to_string())?;
+        file.write_all(&bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
         drop(file);
         fs::rename(&temporary, &target).map_err(|error| error.to_string())
@@ -1281,10 +1302,12 @@ mod tests {
         }
         let id = Uuid::new_v4().to_string();
         let next = Uuid::new_v4().to_string();
-        let body = "{\"type\":\"message\",\"id\":\"turn\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"OWNER HISTORY\"}}\n";
+        let body = format!("{}\n{}\n",
+            json!({"type":"message","id":"turn","parentId":null,"message":{"role":"user","content":"OWNER HISTORY".repeat(1024)}}),
+            json!({"type":"usage","kind":"cache_warm","id":"charge","parentId":"turn"}));
         let bytes = format!(
             "{}\n{body}",
-            json!({"type":"session", "version":3, "id":id, "cwd":old})
+            json!({"type":"session", "version":3, "id":id, "cwd":old, "piNInheritedEntries":1})
         );
         let path = source.join(format!("test_{id}.jsonl"));
         fs::write(&path, &bytes).unwrap();
@@ -1306,6 +1329,7 @@ mod tests {
             header["parentSession"],
             json!(crate::native::host_path(&path))
         );
+        assert_eq!(header["piNInheritedEntries"], 2, "a transfer must reset the reconciliation boundary");
         assert_eq!(preserved, body);
         assert_eq!(fs::read_to_string(path).unwrap(), bytes);
         assert!(fork_session(

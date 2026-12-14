@@ -53,8 +53,20 @@ impl Store {
         let count = kinds.len();
         let mut changes = Vec::with_capacity(count);
         let mut offsets = HashMap::new();
+        // Keep the common single-event JSON encode out of the global writer
+        // section. Don't stage an entire batch of potentially large payloads.
+        let mut prepared = match kinds.as_slice() {
+            [EventKind::ConversationBranched { .. }] => None, // ordinal assigned in transaction
+            [kind] => Some(serde_json::to_string(kind).map_err(|e| e.to_string())?),
+            _ => None,
+        };
+        let mut insert = self.connection.prepare_cached(
+            "INSERT INTO events(run_id,timestamp,payload,planning_id,nested_planning_id,kind,execution_id) VALUES(?1,?2,?3,?4,?5,?6,?7)"
+        ).map_err(|e| e.to_string())?;
+        let mut trace = WriteTrace::start();
         {
             let _guard = store_write_guard()?;
+            trace.acquired();
             self.ensure_not_deleted(&state.run_id)?;
             let tx = self
                 .connection
@@ -94,10 +106,12 @@ impl Store {
                     });
                     continue;
                 }
-                let payload = serde_json::to_string(&kind).map_err(|e| e.to_string())?;
+                let payload = match prepared.take() {
+                    Some(payload) => payload,
+                    None => serde_json::to_string(&kind).map_err(|e| e.to_string())?,
+                };
                 let (direct, nested) = created_planning_ids(&kind);
-                tx.execute(
-                    "INSERT INTO events(run_id,timestamp,payload,planning_id,nested_planning_id,kind,execution_id) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                insert.execute(
                     params![state.run_id, timestamp, payload, direct, nested, event_kind_name(&kind), event_execution_id(&kind)],
                 ).map_err(|e| e.to_string())?;
                 changes.push(PendingChange {
@@ -118,6 +132,8 @@ impl Store {
             }
             tx.commit().map_err(|e| e.to_string())?;
         }
+        trace.finish("events", count);
+        drop(insert);
         // No projection or cache mutation precedes the durable commit, and
         // derived projection/file-change/metrics work never holds STORE_WRITE_LOCK.
         if let Some(producer) = &self.producer {
@@ -162,7 +178,7 @@ impl Store {
             }
         }
         // Output-only batches returned above.
-        state.run_metrics = Some(state.compute_run_metrics());
+        state.rebuild_run_metrics();
         if terminal {
             self.appended_since_checkpoint.set(0);
             self.save_checkpoint(state, true);

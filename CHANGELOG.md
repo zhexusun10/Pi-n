@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in runtime diagnostics now report database write and checkpoint timings, search and history cache usage, and snapshot response sizes and encoding time.
+- Global model visibility now shows the visible model count and keeps per-model cache controls under **Cache key settings**. OpenAI-compatible Chat Completions and Responses endpoints default to Pi’s behavior; only explicit overrides appear in the collapsed list.
+- Opt-in runtime tracing now connects provider timing, first text and the estimated first paint in Direct and Compile, with rolling P50/P95 by launch type.
+
+### Fixed
+
+- Opening a database with an earlier conversation index now upgrades it in place. Repairing, removing or restoring a past event invalidates affected checkpoints and workspace metadata, even when the latest event number stays the same.
+- First-text diagnostics now wait for visible answers when a provider streams reasoning inside `<think>` or `<thought>` tags.
+- Cache refreshes arriving while a conversation opens now reach its live totals. Transferred sessions reconcile their own refreshes without charging inherited ones again.
+- Unreadable model-picker preferences no longer interrupt compatible model requests.
+- Identical thumbnails in different conversations now keep separate original image paths. Opening history cannot claim an unsent draft’s original image for preview or download.
+- Session and Run totals now include Pi’s background prompt-cache refreshes without counting them as chat turns or inflating the foreground cache hit rate. Session details itemize refresh costs when reported.
+- Cache miss notices now compare the served model and use its declared cache lifetime when known, rather than assuming a five-minute expiry.
+
+### Changed
+
+- Long sessions update live token totals incrementally and skip redundant checkpoints for byte-only output. Concurrent searches can match cached messages without blocking each other.
+- During streaming, compatible clients receive just the changed execution rows. Switching between recent conversations reuses a bounded history cache.
+- The sidebar and search now use a transactional conversation index. Background workspace cleanup reuses retention information across repositories when history is unchanged.
+- Large conversations keep receiving incremental updates even when the current snapshot exceeds the shared cache budget. Background prompt-cache refreshes no longer invalidate unrelated history polls.
+- Reopening long conversations now checks log lengths from the last block of each execution. Workspace metadata lookups join one record per conversation instead of one per event.
+- Original image caches now bound retained bytes as well as image counts. Open previews keep their image until closed or switched, even if the cache evicts it.
+- Direct starts preparing earlier. Large Git workspaces sample file contents concurrently within the existing limits, and resuming long sessions avoids an unnecessary full-history hash on prewarm misses.
+- Markdown tables, blockquotes, and stacked image cards now use the same 11px rounded corners as code blocks.
+
 ## [2.5.0] - 2026-12-14
 
 ### Added

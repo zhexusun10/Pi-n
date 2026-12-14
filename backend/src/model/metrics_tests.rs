@@ -436,6 +436,37 @@ fn session_usage_accumulates_across_a_resumed_session() {
 }
 
 #[test]
+fn cache_refreshes_are_itemized_once_without_changing_context_or_fork_usage() {
+    let mut state = Snapshot {
+        executions: vec![
+            session_execution("first", "a", 100, 10, (900, 900)),
+            session_execution("second", "a", 200, 20, (2500, 2500)),
+            session_execution("fork", "b", 300, 30, (700, 700)),
+        ],
+        planning: Some(session_planning_turn("p", "planner", 10, 1)),
+        ..Snapshot::default()
+    };
+    let before = state.compute_run_metrics();
+    for id in ["planner", "a", "unrelated"] {
+        state.warm_usage.insert(id.into(), TokenUsage {
+            input: 1, output: 1, cache_read: 20, total_tokens: 22, consumed_tokens: 2,
+            warming: Some(CacheWarming { requests: 1, input_tokens: 21, cache_read: 20,
+                total_tokens: 22, consumed_tokens: 2, cost_usd: Some(0.01) }),
+            ..TokenUsage::default()
+        });
+    }
+    let after = state.compute_run_metrics();
+    assert_eq!(after.total_usage.total_tokens, before.total_usage.total_tokens + 44);
+    assert_eq!(after.planning_usage.warming.unwrap().requests, 1);
+    assert_eq!(after.execution_usage.warming.unwrap().requests, 1);
+    assert_eq!(after.total_usage.warming.unwrap().cost_usd, Some(0.02));
+    assert_eq!(after.assistant_messages, before.assistant_messages);
+    assert_eq!(after.session_context, before.session_context);
+    assert_eq!(after.session_usage["b"], before.session_usage["b"]);
+    assert!(!after.session_usage.contains_key("unrelated"));
+}
+
+#[test]
 fn session_context_keeps_the_newer_turn_after_a_compaction() {
     let mut state = Snapshot::default();
     let mut first = session_execution("first", "session-a", 100, 10, (40_000, 40_000));

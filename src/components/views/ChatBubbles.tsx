@@ -7,9 +7,11 @@ import type { ChatMessageVersion, ImageAttachment, FileAttachment } from "../../
 import { MarkdownRenderer } from "../MarkdownRenderer";
 import { MessageTime } from "../MessageTime";
 import { useSmoothStreamText } from "../../hooks/useSmoothStreamText";
+import { markTextPaint, type TurnTiming } from "../../services/turnTiming";
 import { parseMessageAttachmentsAndText, AttachmentCard } from "../../utils/attachmentUtils";
 import { ImagePreviewModal, type PreviewImageItem } from "../modals/ImagePreviewModal";
 import { ImageContextMenu } from "../ui/ImageContextMenu";
+import { useWorkspaceImageRunId } from "../WorkspaceImages";
 import type { ContextMenuAnchor } from "../ui/context-menu";
 import {
   imageAttachmentFingerprint,
@@ -67,8 +69,8 @@ function revokeEditableImageUrls(items: readonly EditableImageItem[]): void {
   }
 }
 
-export const StreamingAssistantBubble: React.FC<{ content: string; isStreaming: boolean }> = React.memo(
-  ({ content, isStreaming }) => {
+export const StreamingAssistantBubble: React.FC<{ content: string; isStreaming: boolean; timing?: TurnTiming }> = React.memo(
+  ({ content, isStreaming, timing }) => {
     const smoothText = useSmoothStreamText(content, isStreaming);
     const stillTyping = isStreaming || smoothText.length < content.length;
     const bubbleRef = useRef<HTMLDivElement>(null);
@@ -80,6 +82,7 @@ export const StreamingAssistantBubble: React.FC<{ content: string; isStreaming: 
       const textChanged = smoothText !== previousTextRef.current;
       previousTextRef.current = smoothText;
       if (!smoothText && !isStreaming) return;
+      if (timing && smoothText && bubbleRef.current) markTextPaint(timing, bubbleRef.current);
       // A mounted bubble can keep revealing queued text after message_end.
       // Treat those actual changes as output, but not the initial mount of an
       // old row when the user scrolls through virtualized history.
@@ -90,7 +93,7 @@ export const StreamingAssistantBubble: React.FC<{ content: string; isStreaming: 
           notifyTranscriptContentGrowth(bubbleRef.current);
         }
       }
-    }, [smoothText, isStreaming]);
+    }, [smoothText, isStreaming, timing]);
     return <div ref={bubbleRef} style={{ display: "contents" }}>
       <MarkdownRenderer content={smoothText} isStreaming={stillTyping} />
     </div>;
@@ -215,27 +218,30 @@ export function EditableUserBubble({
   const isTruncated = effectiveLimit < readText.length;
   const displayedText = isTruncated ? readText.slice(0, effectiveLimit) + "…" : readText;
 
+  const runId = useWorkspaceImageRunId();
   const staticPreviewImages = useMemo<PreviewImageItem[]>(() =>
     allImages.map((img, idx) => ({
       src: img.data.startsWith("data:") ? img.data : `data:${img.mimeType || "image/png"};base64,${img.data}`,
-      originalPath: resolveOriginalImagePath(img),
+      runId,
+      originalPath: resolveOriginalImagePath(img, runId),
       sessionOriginalKey: imageAttachmentFingerprint(img),
       alt: img.name || t("图片 {0}", idx + 1),
       name: img.name,
     })),
-    [allImages]
+    [allImages, runId]
   );
 
   const previewImages = useMemo<PreviewImageItem[]>(() => {
     if (!editing) return staticPreviewImages;
     return editImages.map((item) => ({
       src: item.src,
+      runId,
       originalPath: item.kind === "existing" ? item.originalPath : undefined,
       sessionOriginalKey: item.kind === "existing" ? item.sessionOriginalKey : undefined,
       alt: item.alt,
       name: item.name,
     }));
-  }, [editing, editImages, staticPreviewImages]);
+  }, [editing, editImages, staticPreviewImages, runId]);
 
   editImagesRef.current = editImages;
 
@@ -293,7 +299,7 @@ export function EditableUserBubble({
           kind: "existing",
           image: img,
           src: img.data.startsWith("data:") ? img.data : `data:${img.mimeType || "image/png"};base64,${img.data}`,
-          originalPath: resolveOriginalImagePath(img),
+          originalPath: resolveOriginalImagePath(img, runId),
           sessionOriginalKey: imageAttachmentFingerprint(img),
           alt: img.name || t("图片 {0}", idx + 1),
           name: img.name,
@@ -483,15 +489,14 @@ export function EditableUserBubble({
         if (totalImageBase64Bytes > MAX_TOTAL_INLINE_IMAGE_BASE64_BYTES) {
           throw new Error(t("图片总大小超过单次请求限制，请减少图片数量后重试。"));
         }
-        if (prepared.compressed) {
-          rememberSessionOriginalImage(prepared, item.file);
-        }
-        nextImages.push({
+        const image: ImageAttachment = {
           type: "image",
           mimeType: prepared.mimeType,
           data: prepared.data,
           name: item.name,
-        });
+        };
+        if (prepared.compressed) rememberSessionOriginalImage(image, item.file, runId);
+        nextImages.push(image);
       }
       // Editing the visible request keeps the same Hook files. Removing the
       // Hook prefix explicitly turns this back into an ordinary message.

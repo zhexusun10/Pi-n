@@ -4,9 +4,11 @@ import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { t } from "../../i18n";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import {
-  getCachedOriginalImageUrl,
-  loadOriginalImageUrl,
+  readOriginalImage,
+  registerImageBlobUrl,
+  unregisterImageBlobUrl,
 } from "../../services/originalImagePreview";
+import { runtimeService } from "../../services/runtime";
 import { ImageContextMenu } from "../ui/ImageContextMenu";
 import type { ContextMenuAnchor } from "../ui/context-menu";
 
@@ -45,10 +47,7 @@ export function ImagePreviewModal({
   const originalPath = current?.originalPath;
   const runId = current?.runId;
   const sessionOriginalKey = current?.sessionOriginalKey;
-  const targetKey = current ? `${originalPath ?? ""}::${sessionOriginalKey ?? ""}::${current.src}` : "";
-  const cachedOriginalSrc = current
-    ? getCachedOriginalImageUrl({ originalPath, runId, sessionOriginalKey })
-    : null;
+  const targetKey = current ? `${runId ?? ""}::${originalPath ?? ""}::${sessionOriginalKey ?? ""}::${current.src}` : "";
   const [resolvedOriginal, setResolvedOriginal] = useState<{ key: string; url: string } | null>(null);
   const [failedOriginalKey, setFailedOriginalKey] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuAnchor | null>(null);
@@ -59,24 +58,27 @@ export function ImagePreviewModal({
   }, [open, index]);
 
   useEffect(() => {
-    if (!open || !current || (!originalPath && !sessionOriginalKey)) return;
-    if (cachedOriginalSrc) return;
+    if (!open || (!originalPath && !sessionOriginalKey)) return;
     let cancelled = false;
-    void loadOriginalImageUrl({ originalPath, runId, sessionOriginalKey })
-      .then((url) => {
-        if (!cancelled && url) {
-          setResolvedOriginal({ key: targetKey, url });
-        }
+    let url: string | undefined;
+    void readOriginalImage({ originalPath, runId, sessionOriginalKey }, runtimeService.getAttachmentImage)
+      .then(blob => {
+        if (cancelled || !blob) return;
+        url = registerImageBlobUrl(URL.createObjectURL(blob), blob);
+        setResolvedOriginal({ key: targetKey, url });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
+      if (!url) return;
+      unregisterImageBlobUrl(url);
+      URL.revokeObjectURL(url);
+      setResolvedOriginal(null);
     };
-  }, [open, current, originalPath, runId, sessionOriginalKey, cachedOriginalSrc, targetKey]);
+  }, [open, originalPath, runId, sessionOriginalKey, targetKey]);
 
-  const upgradedSrc = failedOriginalKey === targetKey
-    ? null
-    : (cachedOriginalSrc ?? (resolvedOriginal?.key === targetKey ? resolvedOriginal.url : null));
+  const upgradedSrc = failedOriginalKey !== targetKey && resolvedOriginal?.key === targetKey
+    ? resolvedOriginal.url : null;
   const displayedSrc = upgradedSrc ?? current?.src ?? "";
 
   const dialogRef = useDialogFocus<HTMLDivElement>({

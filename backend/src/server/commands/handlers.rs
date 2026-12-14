@@ -45,7 +45,7 @@ pub(super) fn poll_snapshot(Request { service, body }: Request<'_>) -> ApiResult
         });
     }
     if poll.delta && metadata {
-        if let Some(delta) = runtime.output_delta(requested, &version).map_err(ApiError::internal)? {
+        if let Some(delta) = runtime.output_delta(requested, &version, poll.execution_updates == Some(true)).map_err(ApiError::internal)? {
             drop(runtime);
             trace_poll(acquired, "output");
             return value(SnapshotPollResponse {

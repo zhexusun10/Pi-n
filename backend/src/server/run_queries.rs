@@ -1,44 +1,122 @@
 //! A named historical snapshot is a query, not a request to start a scheduler.
 use super::*;
 use crate::api_contract::{SnapshotPollRequest, SnapshotPollResponse};
-use crate::store::Store;
+use crate::store::{HistoryRevision, Store};
 use serde_json::Value;
 
-// Navigation, Changes prefetch and transcript pages often read the same Run.
-// Share just the most recent settled projection per data-directory lease. No
-// SQLite handle, live Runtime or transcript text is retained by this cache.
+#[derive(Clone)]
+struct Projection {
+    state: Arc<Snapshot>,
+    revision: HistoryRevision,
+}
+
+// Only use values from the replay transaction. A later commit must never
+// version an earlier projection, even if its last event sequence is unchanged.
+fn replay(reader: &Store, id: &str) -> ApiResult<(Projection, usize)> {
+    let replay = reader.load_weighted(id).map_err(ApiError::internal)?
+        .ok_or_else(ApiError::run_not_found)?;
+    let state = Arc::new(replay.state);
+    let revision = HistoryRevision {
+        sequence: state.events.last().ok_or_else(ApiError::run_not_found)?.sequence,
+        warm_requests: state.warm_usage.values().filter_map(|usage| usage.warming.as_ref())
+            .map(|warming| warming.requests).sum(),
+        repairs: replay.repairs,
+    };
+    Ok((Projection { state, revision }, replay.bytes))
+}
+
+fn history_revision(reader: &Store, id: &str) -> ApiResult<HistoryRevision> {
+    reader.run_history_revision(id).map_err(ApiError::internal)?.ok_or_else(ApiError::run_not_found)
+}
+
+// Navigation, Changes prefetch and transcript pages share settled projections
+// per data-directory lease. The replay weight is an estimate, not an RSS cap.
+const HISTORY_SLOTS: usize = 6;
+const HISTORY_BYTES: usize = 32 * 1024 * 1024;
+
 #[derive(Default)]
-pub(super) struct HistoryCache(Mutex<Option<Arc<HistorySlot>>>);
+pub(super) struct HistoryCache(Mutex<Vec<(Arc<HistorySlot>, usize)>>);
 
 struct HistorySlot {
     id: String,
-    state: Mutex<Option<Arc<Snapshot>>>,
+    state: Mutex<Option<Projection>>,
 }
 
 impl HistoryCache {
     pub(super) fn invalidate(&self, id: Option<&str>) {
-        let mut last = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if last.as_ref().is_some_and(|slot| id.is_none_or(|id| slot.id == id)) {
-            let retired = last.take();
-            drop(last);
+        let mut slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        // Retire the projection outside the directory lock, including on clear.
+        if let Some(id) = id {
+            let retired = slots.iter().position(|(slot, _)| slot.id == id)
+                .map(|index| slots.remove(index));
+            drop(slots);
+            drop(retired);
+        } else {
+            let retired = std::mem::take(&mut *slots);
+            drop(slots);
             drop(retired);
         }
     }
 
     fn slot(&self, id: &str) -> Arc<HistorySlot> {
-        let mut last = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(slot) = last.as_ref().filter(|slot| slot.id == id) {
-            return slot.clone();
-        }
-        let slot = Arc::new(HistorySlot {
-            id: id.to_owned(),
-            state: Mutex::new(None),
-        });
-        let retired = last.replace(slot.clone());
-        drop(last);
+        let mut slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let entry = slots.iter().position(|(slot, _)| slot.id == id)
+            .map(|i| slots.remove(i))
+            .unwrap_or_else(|| (Arc::new(HistorySlot { id: id.to_owned(), state: Mutex::new(None) }), 0));
+        let slot = entry.0.clone();
+        slots.push(entry);
+        let retired = (slots.len() > HISTORY_SLOTS).then(|| slots.remove(0));
+        drop(slots);
         drop(retired);
         slot
     }
+
+    fn trace_read(&self, hit: bool) {
+        if !crate::trace_enabled() { return; }
+        let slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let entries = slots.len();
+        let bytes = slots.iter().map(|(_, weight)| weight).sum::<usize>();
+        drop(slots);
+        eprintln!("[Pi^n] [HistoryCache] hit={hit} slots={entries} cache_bytes={bytes}");
+    }
+
+    // Called under the per-Run lock. The directory never acquires a slot lock
+    // and never resurrects a reader invalidated or evicted during replay.
+    fn charge(&self, slot: &Arc<HistorySlot>, bytes: usize) {
+        let mut slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(i) = slots.iter().position(|(s, _)| Arc::ptr_eq(s, slot)) else { return };
+        slots.remove(i);
+        if bytes > HISTORY_BYTES { return; }
+        let mut retired = Vec::new();
+        let mut total = bytes + slots.iter().map(|(_, weight)| weight).sum::<usize>();
+        while total > HISTORY_BYTES {
+            let (old, weight) = slots.remove(0);
+            total -= weight;
+            retired.push(old);
+        }
+        slots.push((slot.clone(), bytes));
+        drop(slots);
+        drop(retired);
+    }
+}
+
+#[test]
+fn historical_queries_enforce_weight_and_never_reinsert_invalidated_slots() {
+    let cache = HistoryCache::default();
+    let first = cache.slot("first");
+    cache.charge(&first, HISTORY_BYTES);
+    let second = cache.slot("second");
+    cache.charge(&second, 1);
+    assert!(!Arc::ptr_eq(&first, &cache.slot("first")));
+    let huge = cache.slot("huge");
+    cache.charge(&huge, HISTORY_BYTES + 1);
+    assert!(!Arc::ptr_eq(&huge, &cache.slot("huge")));
+    assert!(Arc::ptr_eq(&second, &cache.slot("second")));
+    cache.invalidate(Some("second"));
+    cache.charge(&second, 1);
+    assert!(!Arc::ptr_eq(&second, &cache.slot("second")));
+    cache.invalidate(None);
+    assert!(cache.0.lock().unwrap().is_empty());
 }
 
 fn needs_owner(state: &Snapshot) -> bool {
@@ -60,25 +138,36 @@ pub(super) fn projection(
     reader: &Store,
     id: &str,
 ) -> ApiResult<Arc<Snapshot>> {
+    Ok(versioned_projection(service, reader, id)?.state)
+}
+
+fn versioned_projection(service: &Arc<Service>, reader: &Store, id: &str) -> ApiResult<Projection> {
     let Some(cache) = history_cache(service) else {
-        return load(reader, id).map(Arc::new);
+        return replay(reader, id).map(|(projection, _)| projection);
     };
     let slot = cache.slot(id);
     // Only same-Run readers wait for replay. Check visibility and sequence
     // even on a hit; a rename or deletion invalidates all read paths at once.
     let mut cached = slot.state.lock()?;
-    if let Some(state) = cached.as_ref() {
-        let sequence = revision(reader, id)?;
-        if state.events.last().is_some_and(|e| e.sequence == sequence) {
-            return Ok(state.clone());
+    if let Some(hit) = cached.as_ref() {
+        if hit.revision == history_revision(reader, id)? {
+            let projection = hit.clone();
+            drop(cached);
+            cache.trace_read(true);
+            return Ok(projection);
         }
         *cached = None;
     }
-    let state = Arc::new(load(reader, id)?);
-    if !needs_owner(&state) {
-        *cached = Some(state.clone());
+    let (projection, bytes) = replay(reader, id)?;
+    if !needs_owner(&projection.state) {
+        cache.charge(&slot, bytes);
+        *cached = Some(projection.clone());
+    } else {
+        cache.charge(&slot, 0);
     }
-    Ok(state)
+    drop(cached);
+    cache.trace_read(false);
+    Ok(projection)
 }
 
 /// A cold request may be routed to the primary only to borrow its data root.
@@ -113,7 +202,8 @@ pub(super) fn cold_snapshot(
     let reader = Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
     // Use a separate namespace from Runtime's epoch/revision. Never relabel a
     // live delta base or acknowledge a later write with an earlier projection.
-    let version = |seq: i64| format!("history:{}:{seq}", api_transport::instance());
+    let version = |r: HistoryRevision| format!("history:{}:{}:{}:{}",
+        api_transport::instance(), r.repairs, r.warm_requests, r.sequence);
     let reply = |version, snapshot| {
         serde_json::to_value(SnapshotPollResponse {
             version,
@@ -129,12 +219,12 @@ pub(super) fn cold_snapshot(
         let poll: SnapshotPollRequest =
             serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
         if let Some(requested) = poll.version.filter(|v| v.starts_with("history:")) {
-            if requested == version(revision(&reader, id)?) {
+            if requested == version(history_revision(&reader, id)?) {
                 return reply(requested, None);
             }
         }
     }
-    let state = projection(primary, &reader, id)?;
+    let Projection { state, revision } = versioned_projection(primary, &reader, id)?;
     // An orphaned writer must still go through serialized crash recovery. Its
     // output can advance without changing the business-event watermark.
     if needs_owner(&state) {
@@ -146,8 +236,7 @@ pub(super) fn cold_snapshot(
         serde_json::to_value(&*state).map_err(ApiError::internal)?
     };
     if polling {
-        let sequence = state.events.last().ok_or_else(ApiError::run_not_found)?.sequence;
-        reply(version(sequence), Some(snapshot))
+        reply(version(revision), Some(snapshot))
     } else {
         Ok(Some(snapshot))
     }

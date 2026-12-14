@@ -127,6 +127,7 @@ fn launch(
         child.stderr.take().unwrap(),
         parked.clone(),
         true,
+        Some(cache_usage::Owner::new(crate::workspace::data_root(), &slot.session, &slot.session)),
     );
     let (sender, input_receiver) = mpsc::channel();
     let (tx, rx) = mpsc::channel::<String>();

@@ -8,7 +8,7 @@ use super::{
 
 pub fn apply(state: &mut Snapshot, event: &Event) {
     if apply_without_metrics(state, event) {
-        state.run_metrics = Some(state.compute_run_metrics());
+        state.rebuild_run_metrics();
     }
 }
 
@@ -16,6 +16,7 @@ pub fn apply(state: &mut Snapshot, event: &Event) {
 /// Returns `true` when `state.run_metrics` may have changed and should be
 /// recomputed once at the end of a batch or replay.
 pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
+    state.metric_context_order = None;
     if let Some(planning) = event.planning_summary() {
         state.record_planning_turn(planning);
     }

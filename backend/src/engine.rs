@@ -28,8 +28,11 @@ use std::{
 pub mod composer;
 #[cfg(not(feature = "fixture"))]
 pub(crate) mod home;
+mod cache_usage;
+pub(crate) use cache_usage::register_cache_usage;
 mod context_stats;
 mod host;
+mod timing;
 pub(crate) mod mailbox;
 mod file_evidence;
 pub(crate) mod feedback_input;
@@ -452,8 +455,14 @@ fn claim_warm_node(
     session_dir: &Path,
     session_id: &str,
 ) -> Option<WarmNode> {
+    // An empty/different slot cannot match. Don't read and hash a multi-MiB
+    // history just to discover a miss. A candidate still needs full validation.
+    let pool = WARM_NODE.get()?;
+    if !pool.has_candidate(|(key, _)| key.2 == session_id) {
+        return None;
+    }
     let key = node_key(config, cwd, session_dir, session_id).ok()?;
-    WARM_NODE.get()?.take_if(&key, |worker| {
+    pool.take_if(&key, |worker| {
         process_control::assign_to_current_owner(&worker.tree).is_ok()
     })
 }
@@ -1372,7 +1381,8 @@ fn run_pi_with_timeout(
         }
     }
     #[cfg(not(feature = "fixture"))]
-    let warm_node = (request.role == PiRole::NodeAgent
+    let warm_node = (resuming_existing_session
+        && request.role == PiRole::NodeAgent
         && !host::requires_fresh_binding(&request)
         && request.extension.is_none()
         && request.tools.is_none()
@@ -1495,9 +1505,12 @@ fn run_pi_with_timeout(
         "{}\n",
         serde_json::json!({"type":"pi_n_process_started", "pid":child.as_mut().id(), "sessionId":request.session_id, "cwd":request.cwd, "prewarmed":prewarmed, "prewarmStage":prewarm_stage, "prewarmReadyMs":prewarm_ready_ms, "taskBindingMs":task_binding_ms, "launchPreparationMs":launch_preparation_ms, "timestamp":crate::model::now()})
     ));
+    let usage_owner = cache_usage::Owner::for_request(&request);
     #[cfg(not(feature = "fixture"))]
     for line in warm_startup_output {
-        on_output(line);
+        if !usage_owner.as_ref().is_some_and(|owner| owner.observe(&line)) {
+            on_output(line);
+        }
     }
     let mut stdin = child.as_mut().stdin.take().ok_or("Pi stdin unavailable")?;
     let (input_sender, input_receiver) = mpsc::channel::<Result<(), std::io::Error>>();
@@ -1587,16 +1600,17 @@ fn run_pi_with_timeout(
             forwarder,
             Arc::clone(&parked),
             keep_draining,
+            usage_owner,
         )
     } else {
         let stderr = child.as_mut().stderr.take().ok_or("Pi stderr unavailable")?;
-        process_output_channels(stdout, stderr, Arc::clone(&parked), keep_draining)
+        process_output_channels(stdout, stderr, Arc::clone(&parked), keep_draining, usage_owner)
     };
     #[cfg(feature = "fixture")]
     let receiver = {
         let _ = prewarmed_stderr;
         let stderr = child.as_mut().stderr.take().ok_or("Pi stderr unavailable")?;
-        process_output_channels(stdout, stderr, Arc::clone(&parked), keep_draining)
+        process_output_channels(stdout, stderr, Arc::clone(&parked), keep_draining, usage_owner)
     };
     let host = host::AgentHost {
         child, tree: process_tree, managed, source_role,
@@ -1621,6 +1635,7 @@ fn process_output_channels(
     stderr: impl Read + Send + 'static,
     parked: Arc<AtomicBool>,
     keep_draining: bool,
+    usage_owner: Option<cache_usage::Owner>,
 ) -> host::Pipe {
     let (sender, receiver) = host::pipe();
     let error_sender = sender.clone();
@@ -1629,7 +1644,7 @@ fn process_output_channels(
         let mut reader = BufReader::new(stdout);
         for line in reader.by_ref().lines() {
             let text = line.unwrap_or_else(|error| error.to_string());
-            if stdout_parked.load(Ordering::Acquire) {
+            if usage_owner.as_ref().is_some_and(|owner| owner.observe(&text)) || stdout_parked.load(Ordering::Acquire) {
                 continue;
             }
             if sender.send((false, text)).is_err() {
@@ -1666,6 +1681,7 @@ fn process_output_channels_with_forwarder(
     stderr: prewarm::StderrForwarder,
     parked: Arc<AtomicBool>,
     keep_draining: bool,
+    usage_owner: Option<cache_usage::Owner>,
 ) -> host::Pipe {
     let (sender, receiver) = host::pipe();
     stderr.attach_live(sender.clone(), Arc::clone(&parked));
@@ -1673,7 +1689,7 @@ fn process_output_channels_with_forwarder(
         let mut reader = BufReader::new(stdout);
         for line in reader.by_ref().lines() {
             let text = line.unwrap_or_else(|error| error.to_string());
-            if parked.load(Ordering::Acquire) {
+            if usage_owner.as_ref().is_some_and(|owner| owner.observe(&text)) || parked.load(Ordering::Acquire) {
                 continue;
             }
             if sender.send((false, text)).is_err() {
@@ -1738,6 +1754,8 @@ fn run_turn(
     binding: &mut host::TurnBinding,
     on_output: &mut impl FnMut(String),
 ) -> Result<TurnOutcome, String> {
+    let trace = crate::runtime::trace_enabled();
+    let mut timing = trace.then(|| timing::Timing::new(request, binding));
     let channels = &mut host.channels;
     let process_tree = &host.tree;
     let child = host.child.as_mut();
@@ -1758,9 +1776,7 @@ fn run_turn(
     let mut timed_out = false;
     let mut turn = host::TurnState::default();
     let mut allow_lru = false;
-    let trace = crate::runtime::trace_enabled();
     let mut first_delta = None;
-    let mut first_text_delta = None;
     let mut first_output_ms = None;
     let mut file_evidence = (rpc_agent && is_source_native_agent(request))
         .then(|| file_evidence::EvidenceBridge::new(request.cwd.to_owned()));
@@ -1836,6 +1852,12 @@ fn run_turn(
                     }
                 }
                 if let Some(current) = event.as_ref() {
+                    if current["type"] == "pi_n_trace" {
+                        if let (Some(clock), Some(phase)) = (&mut timing, current["phase"].as_str()) {
+                            clock.provider(phase);
+                        }
+                        continue;
+                    }
                     if file_evidence::handle_request(file_evidence.as_mut(), current, channels.rpc_sender.as_ref()) {
                         continue;
                     }
@@ -1863,16 +1885,9 @@ fn run_turn(
                                 == Some(Value::Bool(true));
                             turn.settle();
                         }
-                        "message_update" if trace && first_text_delta.is_none() => {
-                            let text = event["assistantMessageEvent"]["type"] == "text_delta";
-                            if (first_delta.is_none() || text)
-                                && output_buffer::delta(event).is_some_and(|s| !s.trim().is_empty())
-                            {
-                                let elapsed = binding.launch_started.elapsed().as_millis();
-                                first_delta.get_or_insert(elapsed);
-                                if text {
-                                    first_text_delta = Some(elapsed);
-                                }
+                        "message_update" if trace && first_delta.is_none() => {
+                            if output_buffer::delta(event).is_some_and(|s| !s.trim().is_empty()) {
+                                first_delta = Some(binding.launch_started.elapsed().as_millis());
                             }
                         }
                         "extension_ui_request" | "extension_error" if rpc_agent => {
@@ -2044,6 +2059,9 @@ fn run_turn(
                     if !tool_output.project(event) {
                         continue;
                     }
+                    if let Some(clock) = &mut timing {
+                        clock.observe(event);
+                    }
                 }
                 if let Some(object) = event.as_mut().and_then(Value::as_object_mut) {
                     object.insert("piNReceivedAt".into(), crate::model::now().into());
@@ -2085,8 +2103,9 @@ fn run_turn(
     // Includes timeout/EOF paths without a final message: never lose the last
     // buffered thinking/text suffix, even if the child did not settle.
     output_buffer.flush(&mut *on_output)?;
-    if trace {
-        eprintln!("[Pi^n] [Turn] role={} first_model_delta_ms={first_delta:?} first_text_delta_ms={first_text_delta:?} pipe_peak_bytes={}", request.role.name(), channels.receiver.peak_bytes());
+    if let Some(clock) = timing {
+        let first_text_delta = clock.first_text_ms;
+        eprintln!("[Pi^n] [Turn] role={} first_model_delta_ms={first_delta:?} first_text_delta_ms={first_text_delta:?} pipe_peak_bytes={} pid={} stage={}", request.role.name(), channels.receiver.peak_bytes(), child.id(), binding.stage);
     }
     Ok(TurnOutcome {
         final_text,

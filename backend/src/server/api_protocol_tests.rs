@@ -225,6 +225,63 @@ fn browser_poll_output_cursor_matches_full_metadata_and_expires_on_business_even
 }
 
 #[test]
+fn browser_poll_sparse_output_coalesces_rows_and_keeps_general_base_exact() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = service(temp.path());
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        runtime.state.run_id = Uuid::new_v4().to_string();
+        for i in 0..100 {
+            runtime.state.executions.push(poll_execution(&format!("old-{i}"), "task", "completed"));
+        }
+        runtime.state.nodes.insert("task".into(), Default::default());
+        runtime.emit(EventKind::Started {
+            execution: poll_execution("live", "task", "running"),
+            message_sequences: None, fresh_restart: false,
+        }).unwrap();
+        runtime.emit(EventKind::MergerStarted { execution: poll_execution("merge", "merger", "running") }).unwrap();
+    }
+    let poll = |version: &serde_json::Value, sparse| dispatch(&service, "snapshot_if_changed",
+        json!({"detail":"metadata", "delta":true, "executionUpdates":sparse, "version":version})).unwrap();
+    let first = poll(&json!(null), true);
+    let emit = |id: &str, text: &str| service.runtime.lock().unwrap().emit(EventKind::Output {
+        execution_id: id.into(), text: text.into(),
+    }).unwrap();
+    emit("live", "{\"type\":\"tool_execution_start\"}\n");
+    emit("merge", "merge text");
+    emit("live", "second");
+    let sparse = poll(&first["version"], true);
+    let patches = sparse["delta"]["executionUpdates"].as_array().unwrap();
+    assert_eq!(patches.len(), 2);
+    assert_eq!(patches[0]["index"], 100);
+    assert_eq!(patches[0]["id"], "live");
+    assert!(patches[0]["metrics"].is_object());
+    assert_eq!(patches[1]["merger"], true);
+    assert_eq!(patches[1]["outputBytes"], 10);
+    assert!(sparse["delta"]["set"]["executions"].is_null());
+    assert!(sparse.to_string().len() * 5 < first.to_string().len());
+    let mut expected = first["snapshot"].clone();
+    for patch in patches {
+        let key = if patch["merger"] == true { "mergers" } else { "executions" };
+        let row = &mut expected[key][patch["index"].as_u64().unwrap() as usize];
+        for key in ["pid", "metrics", "outputBytes"] {
+            if let Some(value) = patch.get(key) { row[key] = value.clone(); }
+        }
+    }
+    expected["runMetrics"] = sparse["delta"]["set"]["runMetrics"].clone();
+    assert_eq!(expected, snapshot_metadata(&service.runtime.lock().unwrap().state).unwrap());
+    emit("merge", "!");
+    let legacy = poll(&sparse["version"], false);
+    assert_eq!(legacy["delta"]["set"]["mergers"][0]["outputBytes"], 11);
+    assert!(legacy["delta"].get("executionUpdates").is_none());
+    service.runtime.lock().unwrap().emit(EventKind::ConversationRenamed { title: "changed".into() }).unwrap();
+    let general = poll(&legacy["version"], true);
+    assert_eq!(general["delta"]["set"]["title"], "changed");
+    assert!(general["delta"]["set"].get("executions").is_none());
+    assert!(general["delta"]["set"].get("mergers").is_none());
+}
+
+#[test]
 fn browser_poll_late_output_recomputes_run_and_node_recovery_hints() {
     let temp = tempfile::tempdir().unwrap();
     let service = service(temp.path());

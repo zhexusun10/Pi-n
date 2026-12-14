@@ -33,6 +33,10 @@ React view -> feature action -> typed request -> command registry -> live Run ow
 
 The sidebar stores a lightweight summary for every visible Run. Incremental replay state is disposable: only recent or live entries qualify, with a hard count and cumulative reduced-input budget. Re-evaluate unchanged entries too. The byte weight is a proxy for replay cost, not a heap-size guarantee.
 
+`run_heads` is a rebuildable index of the first and last event sequence and event count per Run. Schema admission backfills it for existing databases. SQLite triggers keep it in the event transaction; never populate it from the best-effort `run_metadata` table. Search reads the changed suffix and its watermark on the same WAL snapshot. Deletion, repair and out-of-order inserts invalidate that suffix. The same transaction retires affected checkpoints and workspace metadata because their sequence alone cannot detect changes to the covered history. Log-only commits still require independent transcript freshness checks. A periodic shadow sweep may reuse its retention union only after checking the watermark under each repository's exclusive lock.
+
+Settled history readers share an LRU of at most six projections per directory, with a 32 MiB estimated replay budget. They check the event and warming revisions on hits. Do not hold the LRU lock across replay or wait for a per-Run slot under that lock.
+
 ## Concurrency and deletion
 
 - One data-directory lease and application context are shared by child runtimes. The registry indexes weak service owners; only the primary pins a small hot queue. The process directory holds weak references, never a strong path back to an owner.
@@ -49,11 +53,38 @@ The sidebar stores a lightweight summary for every visible Run. Incremental repl
 - `RunLifecycle` reserves the next driver or seals Hook evidence at the owner boundary, including after a committed failure. A failed seal update freezes its status and log boundary in `outbox_pending_seals` so later provisional evidence cannot overwrite it. The watcher retries seal, receiver and ACK failures in Run order with persisted backoff. Decode each message's bytes independently, not while collecting the SQLite batch. An `outbox_faults` row with a null deadline quarantines an undecodable delivery until history is deleted; it does not block other turns. The receiver cursor and queue remain one transaction.
 - Set `PI_N_RUNTIME_TRACE=1` to compare `[Dispatch]` and `[WorkerCommit]` lock timings with `sidecar_us` and `[Replay]` duration. Timings are observational, not scheduling inputs.
 
+## Streaming, storage and search performance
+
+Live output advances foreground counters only for contiguous committed log prefixes. Session context is ordered by timestamp, then by the original Planner / execution / merger fold order, not by arrival. A new session, missing cursor, decreasing counter, changed duration, business event or refresh ledger change uses the full fold. The ordering index is derived and never enters the wire format or a checkpoint.
+
+A writer can skip a periodic checkpoint at the same business sequence when only output lengths changed. Replay restores those lengths from log tails in the same SQLite read transaction. First output, PID changes and metric changes retire that hint. Terminal writes still checkpoint; a failed checkpoint never marks a sequence clean.
+
+Foreground searches release the shared index between cache lookups and match immutable text outside its mutex. Cold extraction of an individual log still uses the shared reader. A search checks the Run's revision again before fetching another log or returning a hit if a concurrent reader noticed a change.
+
+With `PI_N_RUNTIME_TRACE=1`, compare these metadata-only diagnostics:
+
+- `[StoreWrite]`: writer `wait_us` and time in the write section (`write_us`, including SQL and commit). `count` is input events for event/log batches or affected rows for metadata/checkpoints.
+- `[Checkpoint]`: serialized `bytes`, projection/encode/checksum `build_us`, or `skipped=bytes_only`.
+- `[Search]`: foreground `hits` / `lookups` across Run, execution and Planner caches, index `wait_us`, and `search_us` after catalog filtering. `[HistoryCache]` reports a hit flag per lookup. Both `cache_bytes` values are estimated retained weights, not process RSS.
+- `[SnapshotWire]`: JSON envelope size in bytes and `encode_us` before HTTP transmission, including unchanged, busy and error responses.
+
+Run the provider-free probe with tracing **off**: `cargo test --manifest-path backend/Cargo.toml --lib store::performance::streaming_baseline -- --ignored --nocapture`. It compares the same 32 streamed records with forced full folds and incremental updates, asserts equal totals, and times 128-event batches including a checkpoint on in-memory SQLite. Compare medians and P95 from 20 post-warmup samples on the same machine and build profile. This is not disk latency or time to first token. Deterministic regression checks run separately with `cargo test --manifest-path backend/Cargo.toml --lib store::performance::`.
+
+## Local latency and prompt cache diagnostics
+
+Start the backend with `PI_N_RUNTIME_TRACE=1`. `[Timing]` records are correlated by a random turn ID. Provider offsets start at engine launch and refer to Pi’s request hook, response headers and first provider stream event. A process-local model pseudonym, prompt size and cached tokens are reported when the text-bearing response finishes. No prompt, file content, provider URL or credential is included in these timings.
+
+The browser console’s `[TTFT]` record for the same turn uses milliseconds **from submit** (or approval for a Graph node). `domMs` follows the first nonempty Markdown commit. `paintEstimateMs` uses two animation frames, not a hardware presentation timestamp. It excludes background tabs and stale history. P50/P95 cover the last 100 observed turns per role and launch stage in the current page. Browser and backend must share a local clock. A tool-only turn without text has no paint sample.
+
+Build the local backend and run `node --test scripts/prewarm-http.test.mjs` for a loopback-only model. Set `PI_N_PROBE_SCALE=1` for synthetic 16 MiB history, 3,000 tracked files and (on Windows) two Compile nodes. `PI_N_PROBE_UI=1` additionally measures browser submission through a real Markdown commit and two animation frames with Playwright. Prefix and key checks do not measure cloud cache hits. Every node keeps its own Pi session and cache identity. The model picker’s Auto option leaves upstream compatibility settings untouched, including overrides in `models.json`.
+
+Only Pi initiates cache warming. The output reader observes `usage/cache_warm` even while parked. SQLite deduplicates by Run, session and Pi entry ID. On resume the adapter reconciles persisted entries, excluding inherited history. Background tokens count in totals, not in the foreground cache-read fraction, context size or assistant turn count.
+
 ## Snapshot protocol
 
 A wire version is opaque and scoped to a Run and backend lifetime. An event sequence orders durable content; the client revision fences simultaneous reads at equal sequence. A displayed Planner preview is **never** a delta base. Cold history has a separate version namespace and does not create a scheduler merely to read a settled projection.
 
-The output cursor patches byte counts and metrics only for running attempts on a matching base. Preserve that version for general deltas by layering the latest changed fields over the shared projection. Business changes and late logs for settled attempts retire the cursor: even a single byte can invalidate a recovery hint. General deltas verify the event prefix because later Planner summaries can change prior display fields. Send a full projection when the base, identity or prefix no longer matches. The client checks immutable event prefixes, graphs and node maps by their own identities and validates each appended event suffix, falling back to a full read on an invalid patch.
+Clients opt into `executionUpdates` on delta polls. The output cursor coalesces byte counts, PID and metrics for running attempts on a matching base. Validate both the collection index and execution ID, and reject duplicate or regressing updates. Older clients still receive full replacement arrays. Preserve that version for general deltas by layering the latest changed fields over the shared projection. Business changes and late logs for settled attempts retire the cursor: even a single byte can invalidate a recovery hint. General deltas verify the event prefix because later Planner summaries can change prior display fields. Send a full projection when the base, identity or prefix no longer matches. The client checks immutable event prefixes, graphs and node maps by their own identities and validates each appended event suffix, falling back to a full read on an invalid patch.
 
 SSE producers merge hints by Run and output identity before serialization. Preserve the highest byte watermark and any terminal flag. Overflow closes the affected streams so reconnection reconciles durable revisions rather than silently losing completion. Output pages and polls remain authoritative.
 
@@ -64,6 +95,7 @@ node --test --test-name-pattern='architecture boundaries' scripts/repo-contracts
 node scripts/node-ts.mjs --test --test-name-pattern='sidebar and snapshot agree' scripts/node-working.test.ts
 node scripts/node-ts.mjs --test --test-name-pattern='snapshot deltas' scripts/api-protocol.test.ts
 cargo test --manifest-path backend/Cargo.toml --lib sidebar_cache_
+cargo test --manifest-path backend/Cargo.toml --lib -- run_heads_ search_refreshes_ historical_queries_ periodic_gc_and_run_deletion_
 cargo test --manifest-path backend/Cargo.toml --lib workspace_deletion_
 cargo test --manifest-path backend/Cargo.toml --lib ambient_outbox_
 cargo test --manifest-path backend/Cargo.toml --lib shared_settings_writer_

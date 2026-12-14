@@ -132,11 +132,6 @@ fn graph_ids_roundtrip_through_events_and_checkpoints() {
     for use_checkpoint in [false, true] {
         if use_checkpoint {
             let sequence = state.events.last().unwrap().sequence;
-            db.execute(
-                "INSERT INTO checkpoints(run_id,sequence,payload) VALUES(?1,?2,?3)",
-                params![state.run_id, sequence, checkpoint.to_string()],
-            )
-            .unwrap();
             let mut covered_event: serde_json::Value = db
                 .query_row(
                     "SELECT payload FROM events WHERE run_id=?1 AND sequence=?2",
@@ -149,6 +144,13 @@ fn graph_ids_roundtrip_through_events_and_checkpoints() {
             db.execute(
                 "UPDATE events SET payload=?1 WHERE run_id=?2 AND sequence=?3",
                 params![covered_event.to_string(), state.run_id, sequence],
+            )
+            .unwrap();
+            // Install the distinguishable projection after preparing the history:
+            // an event repair intentionally invalidates an existing checkpoint.
+            db.execute(
+                "INSERT INTO checkpoints(run_id,sequence,payload) VALUES(?1,?2,?3)",
+                params![state.run_id, sequence, checkpoint.to_string()],
             )
             .unwrap();
         }

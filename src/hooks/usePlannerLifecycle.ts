@@ -12,6 +12,8 @@ import { useStableCallback } from "./useStableCallback";
 import { deduceRouteType } from "../services/executionRoute";
 import { providerAuth } from "../services/providerAuth";
 import { runtimeService } from "../services/runtime";
+import { dispatchTiming } from "../services/turnTiming";
+import { indexOriginalImagePath } from "../services/originalImagePreview";
 import { requestBrowserNotificationPermission } from "../services/completionNotifications";
 import { completionNotificationsEnabled } from "../services/displayPreferences";
 import { stripManagedAttachmentMentions, truncateRunLabel } from "../utils/attachmentPath";
@@ -20,6 +22,7 @@ import { snapshotBelongsToWorkspace } from "../services/workspaceConversations";
 import { canContinuePlanner, isPlannerStop } from "../services/planningRecovery";
 
 type PlannerStartOptions = {
+  sentAt?: number;
   preserveLandingDraft?: boolean;
   onRunStarted?: () => void;
   requestId?: string;
@@ -78,6 +81,7 @@ export function usePlannerLifecycle({
     if (!isBootstrapReady) return reject(t("正在加载后端设置，请稍后重试；若加载失败，请在侧边栏重试。"));
     if (isPlanning && !allowWhilePlanning) return reject(t("另一个对话仍在规划中；请等待规划完成后再提交新对话，旧会话不会被中断。"));
 
+    const sentAt = options?.sentAt ?? performance.now();
     const planningGeneration = foregroundGeneration.current;
     const revisionId = forceFresh ? undefined : revisionRunId ||
       (routeType === "graph" && state.graph.nodes.length && state.runId ? state.runId : undefined);
@@ -161,6 +165,8 @@ export function usePlannerLifecycle({
           preview: snapshots.updateView, setRoute: setRouteType, updateStream: setPlannerStream, queueStream: queuePlannerStream,
           confirm(runId, repository) {
             confirmed = true;
+            bindTiming(runId);
+            if (provisionalId) options?.images?.forEach(image => indexOriginalImagePath(image, runId));
             options?.onRunStarted?.();
             if (!continuePlanningId && (!isContinuing || !editedMessage)) noteRunMessage(runId, targetRepo, isContinuing);
             if (provisionalId) replaceProvisionalRunId(provisionalId, runId, targetGoal, repository || targetRepo);
@@ -196,6 +202,7 @@ export function usePlannerLifecycle({
             void planningRecovery.finish(scope, summary, id);
           },
         }, revisionId);
+        const bindTiming = dispatchTiming(effectiveMode === 'serial' ? 'direct' : 'planner', sentAt);
         const snapshot = await runtimeService.planGoalStream(targetGoal, turnConfig, onEvent, effectiveMode, controller.signal,
           options?.images, revisionId, continuePlanningId, extensionId);
         if (!current() || snapshots.isDeleted(snapshot.runId)) return;

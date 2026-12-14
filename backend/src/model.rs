@@ -15,7 +15,7 @@ pub(crate) use metrics::{
 };
 pub use metrics::{
     append_live_output, parse_context_from_tail, parse_execution_metrics, ExecutionMetrics,
-    PlanningRoleMetrics, RunMetrics, SessionContext, TokenUsage,
+    CacheWarming, PlanningRoleMetrics, RunMetrics, SessionContext, TokenUsage,
 };
 pub use reducer::{apply, apply_without_metrics};
 
@@ -1408,6 +1408,14 @@ pub struct Snapshot {
     pub result_execution: Option<ResultExecution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_metrics: Option<RunMetrics>,
+    /// A separate ledger survives checkpoint replacement and never enters a fork.
+    #[serde(skip)]
+    pub warm_usage: BTreeMap<String, TokenUsage>,
+    /// Derived alongside Run metrics. (timestamp, reducer order) breaks ties
+    /// between simultaneous turns. Missing after deserialization until rebuilt.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub metric_context_order: Option<BTreeMap<String, (u64, usize)>>,
 }
 
 impl Snapshot {

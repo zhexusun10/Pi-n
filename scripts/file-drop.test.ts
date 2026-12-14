@@ -22,7 +22,13 @@ import {
 } from '../src/services/imageActions.ts';
 import {
   getRegisteredImageBlob,
+  imageAttachmentFingerprint,
+  indexOriginalImagePathsFromEvents,
+  invalidateOriginalImages,
+  readOriginalImage,
   registerImageBlobUrl,
+  rememberSessionOriginalImage,
+  resolveOriginalImagePath,
   unregisterImageBlobUrl,
 } from '../src/services/originalImagePreview.ts';
 
@@ -501,6 +507,117 @@ test('prepareVisionImageAttachment prefers WebP when supported, preserves compac
     if (prevDocument === undefined) delete host.document;
     else host.document = prevDocument;
   }
+});
+
+// Model source sizes without allocating hundreds of MiB in the test process.
+const sizedImage = (mib: number): Blob => Object.defineProperty(new Blob(['png']), 'size', { value: mib * 1024 * 1024 });
+
+test('original image caches evict by bytes and recency without retiring a mounted preview', async t => {
+  t.after(() => invalidateOriginalImages());
+  const read = async () => sizedImage(32);
+  const get = (path: string) => readOriginalImage({ originalPath: path }, read);
+  const a = await get('a'), b = await get('b');
+  const url = registerImageBlobUrl('blob:test/pinned', b!);
+  t.after(() => unregisterImageBlobUrl(url));
+  await get('c');
+  assert.equal(await get('a'), a);
+  await get('d');
+  assert.equal(await get('a'), a);
+  assert.notEqual(await get('b'), b);
+  assert.equal(getRegisteredImageBlob(url), b);
+  const large = () => readOriginalImage({ originalPath: 'huge' }, async () => sizedImage(97));
+  assert.notEqual(await large(), await large(), 'oversized originals are usable but not cached');
+
+  const image = { type: 'image' as const, mimeType: 'image/png', data: 'first' };
+  const key = rememberSessionOriginalImage(image, sizedImage(60));
+  const other = { ...image, data: 'other' };
+  const second = rememberSessionOriginalImage(other, sizedImage(60));
+  const session = (sessionOriginalKey: string) => readOriginalImage({ sessionOriginalKey }, read);
+  assert.equal(await session(key), null);
+  assert.equal((await session(second))?.size, 60 * 1024 * 1024);
+  indexOriginalImagePathsFromEvents([{ type: 'node_messaged', sequence: 1, timestamp: 1, images: [other] }], 'run');
+  invalidateOriginalImages('run');
+  assert.equal(await session(second), null);
+});
+
+test('a managed original path takes precedence over a matching compressed preview from another Run', async t => {
+  t.after(() => invalidateOriginalImages());
+  const preview = { type: 'image' as const, mimeType: 'image/png', data: 'same-preview' };
+  const sessionOriginalKey = rememberSessionOriginalImage(preview, new Blob(['first original']));
+  indexOriginalImagePathsFromEvents([{ type: 'node_messaged', sequence: 1, timestamp: 1, images: [preview] }], 'first');
+  const managed = new Blob(['second original']);
+  const target = { sessionOriginalKey, originalPath: '/root/attachment-inputs/second/id/file.png' };
+  assert.equal(await readOriginalImage(target, async () => managed), managed);
+  assert.equal(await readOriginalImage(target, async () => { throw new Error('expected cache hit'); }), managed);
+  const attached = { ...preview, originalPath: target.originalPath };
+  indexOriginalImagePathsFromEvents([{ type: 'node_messaged', sequence: 2, timestamp: 2, images: [attached] }], 'second');
+  assert.equal(resolveOriginalImagePath(preview, 'first'), undefined);
+  assert.equal(resolveOriginalImagePath(preview, 'second'), target.originalPath);
+  assert.equal(await readOriginalImage({ sessionOriginalKey, runId: 'second' }, async () => managed), null);
+  assert.equal(await readOriginalImage({ sessionOriginalKey }, async () => managed), null);
+  const session = async (runId: string) => (await readOriginalImage({ sessionOriginalKey, runId }, async () => managed))?.text();
+  assert.equal(await session('first'), 'first original');
+  rememberSessionOriginalImage(preview, new Blob(['another source']), 'third');
+  assert.equal(await session('first'), 'first original');
+  assert.equal(await session('third'), 'another source');
+  invalidateOriginalImages('third');
+  assert.equal(await session('third'), undefined);
+  assert.equal(await session('first'), 'first original');
+});
+
+test('matching previews in different Runs retain independent managed paths, including before a draft is sent', t => {
+  t.after(() => invalidateOriginalImages());
+  const preview = { type: 'image' as const, mimeType: 'image/png', data: 'same-preview' };
+  const index = (path: string, run?: string) => indexOriginalImagePathsFromEvents([
+    { type: 'node_messaged', sequence: 1, timestamp: 1, images: [{ ...preview, originalPath: path }] },
+  ], run);
+  index('/first.png', 'first');
+  index('/second.png', 'second');
+  index('/draft.png');
+  assert.equal(resolveOriginalImagePath(preview, 'unrelated'), undefined);
+  assert.equal(resolveOriginalImagePath(preview, 'first'), '/first.png');
+  assert.equal(resolveOriginalImagePath(preview, 'second'), '/second.png');
+  assert.equal(resolveOriginalImagePath(preview), '/draft.png');
+  index('/draft.png', 'confirmed');
+  assert.equal(resolveOriginalImagePath(preview), undefined);
+  invalidateOriginalImages('second');
+  assert.equal(resolveOriginalImagePath(preview, 'second'), undefined);
+  assert.equal(resolveOriginalImagePath(preview, 'first'), '/first.png');
+  assert.equal(resolveOriginalImagePath(preview, 'confirmed'), '/draft.png');
+});
+
+test('replaying another conversation cannot claim an unsent original by thumbnail', async t => {
+  t.after(() => invalidateOriginalImages());
+  const image = { type: 'image' as const, mimeType: 'image/png', data: 'same-preview' };
+  const original = new Blob(['private draft']);
+  const sessionOriginalKey = rememberSessionOriginalImage(image, original);
+  indexOriginalImagePathsFromEvents([{ type: 'node_messaged', sequence: 1, timestamp: 1, images: [{ ...image }] }], 'unrelated');
+  const read = (runId?: string) => readOriginalImage({ sessionOriginalKey, runId }, async () => original);
+  assert.equal(await read('unrelated'), null);
+  assert.equal(await read(), original);
+});
+
+test('original image deletion fences in-flight loads and leaves other Runs cached', async t => {
+  t.after(() => invalidateOriginalImages());
+  const image = { type: 'image' as const, mimeType: 'image/png', data: 'small', originalPath: '/pre-run/image' };
+  indexOriginalImagePathsFromEvents([{ type: 'node_messaged', sequence: 1, timestamp: 1, images: [image] }], 'run');
+  const target = { originalPath: image.originalPath, sessionOriginalKey: imageAttachmentFingerprint(image) };
+  const other = { originalPath: '/other', runId: 'other' };
+  const read = async () => new Blob(['image']);
+  const retained = await readOriginalImage(other, read);
+  let calls = 0;
+  const pending = () => readOriginalImage(target, async () => { calls++; return read(); });
+  const first = pending(), second = pending();
+  assert.equal(calls, 1);
+  invalidateOriginalImages('run');
+  const fresh = pending();
+  assert.equal(await first, null);
+  assert.equal(await second, null);
+  assert.ok(await fresh);
+  assert.equal(await pending(), await fresh);
+  assert.equal(calls, 2);
+  assert.equal(resolveOriginalImagePath({ ...image, originalPath: undefined }, 'run'), undefined);
+  assert.equal(await readOriginalImage(other, read), retained);
 });
 
 test('imageActions suggests clean filenames and delegates download/save-as/open to Tauri desktop commands', async () => {

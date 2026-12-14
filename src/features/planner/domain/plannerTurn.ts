@@ -72,7 +72,7 @@ export function createPlannerTurn() {
           case "text_delta": {
             const split = splitThinkingTagDelta(update.delta || "", inTag);
             inTag = split.inTag;
-            return { stream: prev => applyPlannerTextDelta(prev, split.thinkChunk, split.textChunk, split.inTag) };
+            return { stream: prev => applyPlannerTextDelta(prev, split.thinkChunk, split.textChunk, split.inTag, event.piNTiming) };
           }
         }
         break;

@@ -363,6 +363,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       handleDrop,
       handleRemoveAttachment,
     } = usePromptAttachments({
+      runId,
       drafts,
       draftKey: key,
       draftAttachments,
@@ -402,6 +403,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     };
 
     const handleSubmitAction = async (fromPointer = false, interrupt = false) => {
+      const sentAt = performance.now();
       const trimmed = currentText.trim();
       if (disabled || isBusy || isPreparing || isVerifyingModel || submittingRef.current) return;
       if (!trimmed && !hasAttachment) {
@@ -529,6 +531,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
           if (wasExpandedBeforeSubmit) changeExpanded(false);
           const extensionDraftId = !runId && !node ? submitDrafts.extensionDraftIds.get(extensionKey) : undefined;
           const accepted = await onSubmit(combinedPrompt, {
+            sentAt,
             requestId, extensionDraftId,
             files: externalFiles,
             images: combinedImages,

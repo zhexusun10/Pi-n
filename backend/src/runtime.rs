@@ -421,8 +421,17 @@ impl Runtime {
         state.executions.iter_mut().chain(&mut state.mergers)
     }
 
+    pub(crate) fn refresh_warm_usage(&mut self) -> Result<(), String> {
+        self.projection.state.warm_usage = self.store.warm_usage(&self.state.run_id)?;
+        self.refresh_run_metrics();
+        *self.output_cursor.get_mut() = None;
+        self.touch_browser();
+        Ok(())
+    }
+
     pub(crate) fn refresh_run_metrics(&mut self) {
-        self.projection.state.run_metrics = Some(self.state.compute_run_metrics());
+        self.projection.state.rebuild_run_metrics();
+        self.store.invalidate_checkpoint_hint();
     }
 
     pub(crate) fn open_run_in(app: Arc<AppContext>, run_id: &str) -> Result<Self, String> {
@@ -518,13 +527,13 @@ impl Runtime {
             .map(|(_, value)| value.clone())
     }
 
-    pub(crate) fn output_delta(&mut self, requested: &str, version: &str) -> Result<Option<crate::api_contract::SnapshotDelta>, String> {
+    pub(crate) fn output_delta(&mut self, requested: &str, version: &str, sparse: bool) -> Result<Option<crate::api_contract::SnapshotDelta>, String> {
         let Some(cursor) = self.output_cursor.get_mut() else { return Ok(None) };
         let Some((base_version, base)) = &mut self.browser_base else { return Ok(None) };
         if base_version != requested {
             return Ok(None);
         }
-        let delta = cursor.delta(&self.projection.state, requested, version)?;
+        let delta = cursor.delta(&self.projection.state, requested, version, sparse)?;
         if let Some(patch) = &delta {
             Arc::make_mut(base).advance(patch);
             version.clone_into(base_version);

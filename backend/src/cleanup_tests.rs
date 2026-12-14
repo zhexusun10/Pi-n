@@ -1500,11 +1500,17 @@ fn periodic_gc_and_run_deletion_prune_completed_run_agent_views_while_keeping_ac
     );
     assert!(completed_view.is_dir());
 
-    // Normal GC sweep reclaims completed Run's view while keeping active Run's view
-    // and shadow HEAD view.
+    // A second retained shadow must reuse the exact same retention evidence,
+    // not load every Run a second time under a different repository lock.
+    let other = shadow_dir.join("other_0000000000000000.git");
+    fs::create_dir_all(other.join("agent-views")).unwrap();
+    let runs = reader.runs().unwrap().len();
+    let replays = || crate::store::ACCESS_COUNTS.with_borrow(|counts| counts.replays);
+    let before = replays();
     let removed =
         crate::cleanup::prune_retained_shadow_views_with_guard(&root, &reader, || false)
             .unwrap();
+    assert_eq!(replays() - before, runs);
     assert_eq!(removed, 1);
     assert!(!completed_view.exists());
     assert!(active_view.is_dir());
@@ -1529,7 +1535,7 @@ fn periodic_gc_and_run_deletion_prune_completed_run_agent_views_while_keeping_ac
             shadow_text,
             "fetch",
             "-q",
-            created_shadow_after.to_str().unwrap(),
+            &crate::workspace::git_file_url(&created_shadow_after).unwrap(),
             &format!("{inflight_head}:refs/pi-n/runs/{}/node-a", Uuid::new_v4()),
             &format!("{newest_head}:refs/heads/inflight-head"),
         ],

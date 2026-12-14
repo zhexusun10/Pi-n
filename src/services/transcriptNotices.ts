@@ -1,7 +1,5 @@
 import type { TranscriptItem, TranscriptNoticeInfo } from "../types";
 
-/** Mirrors Pi's prompt-cache TTL (5 minutes) and cache-miss thresholds. */
-export const CACHE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MISS_NOISE_FLOOR_TOKENS = 1024;
 const CACHE_MISS_NOTICE_MIN_TOKENS = 20_000;
 const CACHE_MISS_NOTICE_MIN_COST = 0.1;
@@ -30,6 +28,8 @@ export interface NoticePreviousRequest {
   modelKey: string;
   timestamp: number;
   reportedCache: boolean;
+  /** Only the declared lifetime of the request that wrote the prefix. */
+  ttlMs?: number;
 }
 
 /** Plain JSON-serializable state so transcriptParseCache's structuredClone works seamlessly. */
@@ -137,7 +137,8 @@ export function collectAssistantMessageNotices(
     const cacheWrite = finiteNonNegative(usage.cacheWrite);
     const promptTokens = input + cacheRead + cacheWrite;
     const provider = typeof message.provider === "string" ? message.provider : "";
-    const model = typeof message.model === "string" ? message.model : "";
+    const served = message.responseModel ?? message.model;
+    const model = typeof served === "string" ? served : "";
     const modelKey = provider || model ? `${provider}/${model}` : "";
     const ts = parseTimestampMs(message.timestamp);
     const prev = tracker.prevRequest;
@@ -156,12 +157,12 @@ export function collectAssistantMessageNotices(
           : 0;
         const readPerToken = cacheRead > 0 && costObj
           ? finiteNonNegative(costObj.cacheRead) / cacheRead
-          : 0;
+          : finiteNonNegative(message.piNCacheReadPerMillion) / 1_000_000;
         const missedCost = missedTokens * Math.max(0, paidPerToken - readPerToken);
         if (missedTokens >= CACHE_MISS_NOTICE_MIN_TOKENS || missedCost >= CACHE_MISS_NOTICE_MIN_COST) {
           const idleMs = ts > 0 && prev.timestamp > 0 ? Math.max(0, ts - prev.timestamp) : 0;
-          const idleMinutes = idleMs >= CACHE_TTL_MS ? Math.round(idleMs / 60_000) : undefined;
           const modelChanged = Boolean(modelKey && prev.modelKey && modelKey !== prev.modelKey);
+          const idleMinutes = !modelChanged && prev.ttlMs && idleMs >= prev.ttlMs ? Math.round(idleMs / 6000) / 10 : undefined;
           notices.push({
             kind: "cache_miss",
             missedTokens,
@@ -177,8 +178,9 @@ export function collectAssistantMessageNotices(
       tracker.prevRequest = {
         promptTokens,
         modelKey: modelKey || prev?.modelKey || "",
-        timestamp: ts || prev?.timestamp || 0,
+        timestamp: ts,
         reportedCache: Boolean(prev?.reportedCache) || (cacheRead + cacheWrite > 0),
+        ttlMs: finiteNonNegative(message.piNCacheTtlMs) || undefined,
       };
     }
   }
@@ -208,6 +210,7 @@ export function collectCacheWarmNotice(
       modelKey: provider || model ? `${provider}/${model}` : "",
       timestamp: parseTimestampMs(entry.timestamp),
       reportedCache: true,
+      ttlMs: tracker.prevRequest?.modelKey === `${provider}/${model}` ? tracker.prevRequest.ttlMs : undefined,
     };
   }
   const warmingCost = usage.cost && typeof usage.cost === "object" ? finiteNonNegative(usage.cost.total) : 0;

@@ -9,9 +9,13 @@ use std::{
 };
 
 mod append;
+#[cfg(test)]
+mod performance;
 mod cleanup;
 mod conversations;
+pub(crate) mod heads;
 mod logs;
+mod cache_warming;
 pub(crate) mod outbox;
 #[cfg(test)]
 pub(crate) use conversations::forget_catalog;
@@ -247,12 +251,52 @@ pub(crate) struct RunMetadataRow {
     pub undelivered_result: bool,
 }
 
+// Timings never change scheduling or serialize SQL parameters. Log after
+// releasing the process-wide writer, even when stderr is a slow pipe.
+struct WriteTrace {
+    started: Option<std::time::Instant>,
+    wait: std::time::Duration,
+}
+
+impl WriteTrace {
+    fn start() -> Self {
+        Self { started: crate::trace_enabled().then(std::time::Instant::now), wait: Default::default() }
+    }
+
+    fn acquired(&mut self) {
+        if let Some(t) = self.started { self.wait = t.elapsed(); }
+    }
+
+    fn finish(self, kind: &str, count: usize) {
+        if let Some(t) = self.started {
+            eprintln!("[Pi^n] [StoreWrite] kind={kind} count={count} wait_us={} write_us={}",
+                self.wait.as_micros(), t.elapsed().saturating_sub(self.wait).as_micros());
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HistoryRevision {
+    pub sequence: i64,
+    pub warm_requests: usize,
+    pub repairs: i64,
+}
+
+pub(crate) struct ReplayedRun {
+    pub state: Snapshot,
+    pub bytes: usize,
+    pub repairs: i64,
+}
+
 pub struct Store {
     connection: Connection,
     pub(crate) producer: Option<Box<dyn outbox::Producer>>,
     // Output batches count toward projection checkpoint cadence without ever
     // creating rows in the business event log.
     appended_since_checkpoint: Cell<usize>,
+    // Global AUTOINCREMENT event sequence of this writer's last successful
+    // checkpoint, cleared when non-recoverable live metadata changes.
+    checkpointed_sequence: Cell<Option<i64>>,
     execution_offsets: RefCell<HashMap<String, usize>>,
     metric_streams: RefCell<HashMap<String, crate::model::MetricStream>>,
 }
@@ -285,6 +329,10 @@ impl Store {
                 bytes INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(execution_id, offset)
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS idx_exec_logs_run ON execution_logs(run_id);
+            CREATE TABLE IF NOT EXISTS cache_warm_usage (
+                run_id TEXT NOT NULL, session_id TEXT NOT NULL, entry_id TEXT NOT NULL,
+                usage TEXT NOT NULL, PRIMARY KEY(run_id, session_id, entry_id)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL, planning_id TEXT, nested_planning_id TEXT, kind TEXT NOT NULL, execution_id TEXT);
             CREATE INDEX IF NOT EXISTS events_run ON events(run_id, sequence);
             CREATE INDEX IF NOT EXISTS events_hook_inputs ON events(run_id)
@@ -329,13 +377,15 @@ impl Store {
             CREATE INDEX IF NOT EXISTS events_execution ON events(execution_id,kind);
             CREATE INDEX IF NOT EXISTS events_branch_parent ON events(json_extract(payload,'$.lineage[#-1].parent'))
               WHERE kind='conversation_branched';
-            PRAGMA user_version=1;
-            COMMIT;")
+            PRAGMA user_version=1;")
             .map_err(|error| error.to_string())?;
+        heads::initialize(&connection).map_err(|error| error.to_string())?;
+        connection.execute_batch("COMMIT;").map_err(|error| error.to_string())?;
         Ok(Self {
             connection,
             producer: None,
             appended_since_checkpoint: Cell::new(0),
+            checkpointed_sequence: Cell::new(None),
             execution_offsets: RefCell::new(HashMap::new()),
             metric_streams: Default::default(),
         })
@@ -369,6 +419,7 @@ impl Store {
             connection,
             producer: None,
             appended_since_checkpoint: Cell::new(0),
+            checkpointed_sequence: Cell::new(None),
             execution_offsets: RefCell::new(HashMap::new()),
             metric_streams: Default::default(),
         })
@@ -403,11 +454,22 @@ impl Store {
         self.append_events(state, kinds)
     }
 
-    /// Output writes also trigger checkpoints, retaining live pid/byte metadata.
+    pub(crate) fn invalidate_checkpoint_hint(&self) {
+        self.checkpointed_sequence.set(None);
+    }
+
+    /// Log tails restore byte counts in the replay transaction. After the
+    /// first checkpoint, byte-only updates need no new projection or WAL write.
     fn note_appended(&self, state: &Snapshot, count: usize, update_metadata: bool) {
         let pending = self.appended_since_checkpoint.get() + count;
         if pending >= CHECKPOINT_INTERVAL {
             self.appended_since_checkpoint.set(0);
+            if !update_metadata && state.events.last().is_some_and(|last| {
+                self.checkpointed_sequence.get() == Some(last.sequence)
+            }) {
+                if crate::trace_enabled() { eprintln!("[Pi^n] [Checkpoint] skipped=bytes_only"); }
+                return;
+            }
             self.save_checkpoint(state, update_metadata);
         } else {
             self.appended_since_checkpoint.set(pending);
@@ -449,18 +511,19 @@ impl Store {
     }
 
     fn upsert_run_metadata(&self, state: &Snapshot) {
-        let Some((last_sequence, repository, plan_type, phase, undelivered)) =
-            Self::run_metadata_fields(state)
-        else {
-            return;
-        };
-        let Ok(_guard) = store_write_guard() else {
-            return;
-        };
-        if self.run_was_deleted(&state.run_id).unwrap_or(true) {
-            return;
-        }
-        let _ = self.connection.execute(
+        let Some(fields) = Self::run_metadata_fields(state) else { return };
+        let mut trace = WriteTrace::start();
+        let Ok(guard) = store_write_guard() else { return };
+        trace.acquired();
+        if self.run_was_deleted(&state.run_id).unwrap_or(true) { return; }
+        let written = self.write_metadata(&state.run_id, fields).unwrap_or(0);
+        drop(guard);
+        trace.finish("metadata", written);
+    }
+
+    fn write_metadata(&self, run: &str, fields: (i64, &str, Option<&str>, &str, i64)) -> rusqlite::Result<usize> {
+        let (last_sequence, repository, plan_type, phase, undelivered) = fields;
+        self.connection.prepare_cached(
             "INSERT INTO run_metadata(run_id, last_sequence, repository, plan_type, phase, undelivered_result)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(run_id) DO UPDATE SET
@@ -470,15 +533,7 @@ impl Store {
                 phase=excluded.phase,
                 undelivered_result=excluded.undelivered_result
              WHERE excluded.last_sequence >= run_metadata.last_sequence",
-            params![
-                state.run_id,
-                last_sequence,
-                repository,
-                plan_type,
-                phase,
-                undelivered
-            ],
-        );
+        )?.execute(params![run, last_sequence, repository, plan_type, phase, undelivered])
     }
 
     // Checkpoints are optional accelerators. A failed write must not report a
@@ -487,6 +542,7 @@ impl Store {
         let Some(last) = state.events.last() else {
             return;
         };
+        let started = crate::trace_enabled().then(std::time::Instant::now);
         // Build and serialize the checkpoint once outside STORE_WRITE_LOCK.
         let projection = crate::snapshot_view::checkpoint_projection(state);
         let Ok(mut bytes) = serde_json::to_vec(&projection) else {
@@ -507,51 +563,29 @@ impl Store {
         let metadata = update_metadata
             .then(|| Self::run_metadata_fields(state))
             .flatten();
-        let Ok(_guard) = store_write_guard() else {
-            return;
-        };
-        if self.run_was_deleted(&state.run_id).unwrap_or(true) {
-            return;
+        if let Some(t) = started {
+            eprintln!("[Pi^n] [Checkpoint] bytes={} build_us={}", payload.len(), t.elapsed().as_micros());
         }
-        if let Some((last_sequence, repository, plan_type, phase, undelivered)) = metadata {
-            if let Ok(tx) = self.connection.unchecked_transaction() {
-                let cp = tx.execute(
-                    "INSERT INTO checkpoints(run_id, sequence, payload) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(run_id) DO UPDATE SET sequence=excluded.sequence, payload=excluded.payload
-                     WHERE excluded.sequence >= checkpoints.sequence",
-                    params![state.run_id, last.sequence, payload],
-                );
-                let md = tx.execute(
-                    "INSERT INTO run_metadata(run_id, last_sequence, repository, plan_type, phase, undelivered_result)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(run_id) DO UPDATE SET
-                        last_sequence=excluded.last_sequence,
-                        repository=excluded.repository,
-                        plan_type=excluded.plan_type,
-                        phase=excluded.phase,
-                        undelivered_result=excluded.undelivered_result
-                     WHERE excluded.last_sequence >= run_metadata.last_sequence",
-                    params![
-                        state.run_id,
-                        last_sequence,
-                        repository,
-                        plan_type,
-                        phase,
-                        undelivered
-                    ],
-                );
-                if cp.is_ok() && md.is_ok() {
-                    let _ = tx.commit();
-                }
-            }
-        } else {
-            let _ = self.connection.execute(
+        let mut trace = WriteTrace::start();
+        let Ok(guard) = store_write_guard() else { return };
+        trace.acquired();
+        if self.run_was_deleted(&state.run_id).unwrap_or(true) { return; }
+        let saved = (|| -> rusqlite::Result<usize> {
+            let tx = self.connection.unchecked_transaction()?;
+            let rows = tx.prepare_cached(
                 "INSERT INTO checkpoints(run_id, sequence, payload) VALUES (?1, ?2, ?3)
                  ON CONFLICT(run_id) DO UPDATE SET sequence=excluded.sequence, payload=excluded.payload
                  WHERE excluded.sequence >= checkpoints.sequence",
-                params![state.run_id, last.sequence, payload],
-            );
-        }
+            )?.execute(params![state.run_id, last.sequence, payload])?;
+            if let Some(fields) = metadata {
+                self.write_metadata(&state.run_id, fields)?;
+            }
+            tx.commit()?;
+            Ok(rows)
+        })().unwrap_or(0);
+        drop(guard);
+        trace.finish("checkpoint", saved);
+        self.checkpointed_sequence.set((saved > 0).then_some(last.sequence));
     }
 
     /// Selection is explicit, including an empty workspace.
@@ -581,11 +615,8 @@ impl Store {
 
     pub fn run_was_deleted(&self, run_id: &str) -> Result<bool, String> {
         self.connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM deleted_runs WHERE run_id=?1)",
-                [run_id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM deleted_runs WHERE run_id=?1)")
+            .and_then(|mut stmt| stmt.query_row([run_id], |row| row.get(0)))
             .map_err(|e| e.to_string())
     }
 
@@ -685,7 +716,7 @@ impl Store {
     pub fn runs(&self) -> Result<Vec<String>, String> {
         let mut statement = self
             .connection
-            .prepare("SELECT run_id FROM events GROUP BY run_id ORDER BY MAX(sequence) DESC")
+            .prepare("SELECT run_id FROM run_heads ORDER BY last_sequence DESC")
             .map_err(|error| error.to_string())?;
         let runs = statement
             .query_map([], |row| row.get(0))
@@ -801,12 +832,11 @@ impl Store {
             let mut stmt = self
                 .connection
                 .prepare_cached(
-                    "SELECT e.run_id, MAX(e.sequence), m.last_sequence, m.repository, m.plan_type, m.phase, m.undelivered_result
-                     FROM events e
+                    "SELECT e.run_id, e.last_sequence, m.last_sequence, m.repository, m.plan_type, m.phase, m.undelivered_result
+                     FROM run_heads e
                      LEFT JOIN run_metadata m ON m.run_id = e.run_id
                      WHERE e.run_id NOT IN (SELECT run_id FROM deleted_runs)
-                     GROUP BY e.run_id
-                     ORDER BY MAX(e.sequence) DESC",
+                     ORDER BY e.last_sequence DESC",
                 )
                 .map_err(|error| error.to_string())?;
             let rows = stmt
@@ -900,26 +930,65 @@ impl Store {
         ).optional().map_err(|error| error.to_string())
     }
 
+    /// An in-place repair can keep the last sequence, and a warm request
+    /// appends only to the ledger. Check all three on the same WAL snapshot.
+    pub(crate) fn run_history_revision(&self, run_id: &str) -> Result<Option<HistoryRevision>, String> {
+        self.connection.query_row(
+            "SELECT sequence, (SELECT COUNT(*) FROM cache_warm_usage WHERE run_id=?1),
+                    (SELECT repairs FROM run_head_epoch WHERE id=1)
+             FROM events WHERE run_id=?1
+             AND NOT EXISTS (SELECT 1 FROM deleted_runs WHERE run_id=?1)
+             ORDER BY sequence DESC LIMIT 1",
+            [run_id],
+            |row| Ok(HistoryRevision {
+                sequence: row.get(0)?, warm_requests: row.get(1)?, repairs: row.get(2)?,
+            }),
+        ).optional().map_err(|error| error.to_string())
+    }
+
     pub fn load(&self, run_id: &str) -> Result<Snapshot, String> {
         self.load_optional(run_id)?.ok_or_else(|| "Run not found".to_owned())
     }
 
     /// Distinguish absence on the same WAL snapshot from a failed read.
     pub(crate) fn load_optional(&self, run_id: &str) -> Result<Option<Snapshot>, String> {
+        Ok(self.load_weighted(run_id)?.map(|replay| replay.state))
+    }
+
+    pub(crate) fn load_weighted(&self, run_id: &str) -> Result<Option<ReplayedRun>, String> {
+        self.replay(run_id, true)
+    }
+
+    pub(crate) fn head_stamp(&self) -> Result<heads::HeadStamp, String> {
+        heads::head_stamp(&self.connection)
+    }
+
+    /// Retention consumes only business history and projected heads, never
+    /// log lengths, accounting or the derived planning and metrics maps.
+    pub(crate) fn load_for_retention(&self, run_id: &str) -> Result<Snapshot, String> {
+        self.replay(run_id, false)?.map(|replay| replay.state).ok_or_else(|| "Run not found".into())
+    }
+
+    fn replay(&self, run_id: &str, restore_details: bool) -> Result<Option<ReplayedRun>, String> {
+        let mut replay_bytes = std::mem::size_of::<Snapshot>();
         #[cfg(test)]
         ACCESS_COUNTS.with_borrow_mut(|counts| counts.replays += 1);
         let started = crate::trace_enabled().then(std::time::Instant::now);
-        let (mut state, log_totals, checkpoint) = {
-            // Keep `contains_run`, checkpoint lookup, event replay, and log
+        let (mut state, checkpoint, repairs) = {
+            // Keep visibility, repair generation, checkpoint lookup, event replay, and log
             // totals on one WAL read snapshot so concurrent writers or deletes
             // cannot produce a torn or half-deleted projection.
             let _tx = self
                 .connection
                 .unchecked_transaction()
                 .map_err(|error| error.to_string())?;
-            if !self.contains_run(run_id)? || self.run_was_deleted(run_id)? {
-                return Ok(None);
-            }
+            let repairs = self.connection.query_row(
+                "SELECT (SELECT repairs FROM run_head_epoch WHERE id=1)
+                 WHERE EXISTS (SELECT 1 FROM events WHERE run_id=?1)
+                   AND NOT EXISTS (SELECT 1 FROM deleted_runs WHERE run_id=?1)",
+                [run_id], |row| row.get::<_, i64>(0),
+            ).optional().map_err(|e| e.to_string())?;
+            let Some(repairs) = repairs else { return Ok(None) };
             let (sequence, mut state) = self.load_valid_checkpoint(run_id).unwrap_or_else(|| {
                 (
                     0,
@@ -948,6 +1017,9 @@ impl Store {
                 let timestamp = row.get::<_, u64>(1).map_err(|e| e.to_string())?;
                 let payload = row.get_ref(2).map_err(|e| e.to_string())?
                     .as_str().map_err(|e| e.to_string())?;
+                // Proxy for retained heap: payload plus a second copy for
+                // reducer-owned fields. No serialization pass on cold reads.
+                replay_bytes = replay_bytes.saturating_add(payload.len().saturating_mul(2));
                 let kind = serde_json::from_str(payload).map_err(|error| error.to_string())?;
                 let event = Event {
                     sequence: event_sequence,
@@ -960,23 +1032,23 @@ impl Store {
                     state.events.push(event);
                 }
             }
-            let log_totals = self.all_log_bytes(run_id)?;
-            (state, log_totals, sequence)
-        };
-        state.rebuild_planning_turns();
-        state.backfill_consumed_tokens();
-        for execution in state.executions.iter_mut().chain(state.mergers.iter_mut()) {
-            if let Some(&bytes) = log_totals.get(&execution.id) {
-                execution.output_bytes = execution.output_bytes.max(bytes);
+            if restore_details {
+                state.warm_usage = self.warm_usage(run_id)?;
+                self.restore_log_bytes(&mut state)?;
             }
-            execution.output = String::new();
+            (state, sequence, repairs)
+        };
+        if restore_details {
+            state.rebuild_planning_turns();
+            state.backfill_consumed_tokens();
+            state.rebuild_run_metrics();
         }
-        state.run_metrics = Some(state.compute_run_metrics());
+        replay_bytes = replay_bytes.saturating_add(state.events.capacity().saturating_mul(std::mem::size_of::<Event>()));
         if let Some(started) = started {
             eprintln!("[Pi^n] [Replay] run={run_id} events={} checkpoint={checkpoint} replay_us={}",
                 state.events.len(), started.elapsed().as_micros());
         }
-        Ok(Some(state))
+        Ok(Some(ReplayedRun { state, bytes: replay_bytes, repairs }))
     }
 
     pub fn delete_run(&self, run_id: &str) -> Result<(), String> {
@@ -1053,7 +1125,13 @@ impl Store {
                     .map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM event_outbox WHERE run_id=?1", [run_id])
                     .map_err(|e| e.to_string())?;
+                // The tombstone advanced the epoch. Avoid maintaining every
+                // intermediate head while deleting a whole Run.
+                tx.execute("DELETE FROM run_heads WHERE run_id=?1", [run_id])
+                    .map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM events WHERE run_id=?1", [run_id])
+                    .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM cache_warm_usage WHERE run_id=?1", [run_id])
                     .map_err(|e| e.to_string())?;
                 tx.execute("DELETE FROM execution_logs WHERE run_id=?1", [run_id])
                     .map_err(|e| e.to_string())?;
@@ -1127,7 +1205,11 @@ impl Store {
                 .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM event_outbox", [])
                 .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM run_heads", [])
+                .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM events", [])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM cache_warm_usage", [])
                 .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM execution_logs", [])
                 .map_err(|e| e.to_string())?;
@@ -1249,6 +1331,108 @@ mod load_snapshot_tests {
     }
 
     #[test]
+    fn history_repairs_refresh_checkpointed_state_and_workspace_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("events.sqlite");
+        let store = Store::open(&path).unwrap();
+        let mut state = Snapshot { run_id: "repaired".into(), ..Default::default() };
+        let config = serde_json::from_value(serde_json::json!({
+            "repository": "before", "model": "test/model"
+        })).unwrap();
+        store.append(&mut state, EventKind::Created {
+            graph: Graph::default(), config, planning_id: None, planning: None,
+        }).unwrap();
+        store.append(&mut state, EventKind::Paused { paused: true }).unwrap();
+        store.append(&mut state, EventKind::Routed { plan_type: "serial".into(), images: None }).unwrap();
+        store.save_checkpoint(&state, true);
+        assert!(store.load_valid_checkpoint("repaired").is_some());
+
+        let external = Connection::open(path).unwrap();
+        external.execute("UPDATE events SET payload=json_set(payload,'$.config.repository','after')
+                          WHERE kind='created'", []).unwrap();
+        let updated = store.load("repaired").unwrap();
+        assert_eq!(updated.config.as_ref().unwrap().repository, "after");
+        assert_eq!(store.run_metadata_entries().unwrap()[0].repository, "after");
+
+        // Remove and then restore a non-tail event without changing the last sequence.
+        store.save_checkpoint(&updated, true);
+        external.execute_batch("CREATE TEMP TABLE saved AS SELECT * FROM events WHERE kind='paused';
+                                DELETE FROM events WHERE kind='paused';").unwrap();
+        let removed = store.load("repaired").unwrap();
+        assert!(!removed.paused);
+        assert_eq!(store.run_metadata_entries().unwrap()[0].phase, "completed");
+        store.save_checkpoint(&removed, true);
+        let stamp = store.head_stamp().unwrap();
+        external.execute("INSERT INTO events SELECT * FROM saved", []).unwrap();
+        assert_ne!(store.head_stamp().unwrap(), stamp);
+        assert!(store.load("repaired").unwrap().paused);
+        assert_eq!(store.run_metadata_entries().unwrap()[0].phase, "paused");
+    }
+
+    #[test]
+    fn history_metadata_orders_latest_events_and_recovers_missing_or_stale_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("events.sqlite")).unwrap();
+        for id in ["stale", "missing", "fresh", "deleted"] {
+            let mut state = Snapshot { run_id: id.into(), ..Default::default() };
+            let config: Config = serde_json::from_value(serde_json::json!({
+                "repository": id, "model": "test/model"
+            })).unwrap();
+            store.append(&mut state, EventKind::Created {
+                graph: Graph::default(), config, planning_id: None, planning: None,
+            }).unwrap();
+        }
+        let mut state = store.load("stale").unwrap();
+        store.append(&mut state, EventKind::Paused { paused: true }).unwrap();
+        store.connection.execute_batch(
+            "UPDATE run_metadata SET last_sequence=1, repository='wrong' WHERE run_id='stale';
+             DELETE FROM run_metadata WHERE run_id='missing';
+             INSERT INTO deleted_runs VALUES('deleted');"
+        ).unwrap();
+        let entries = store.run_metadata_entries().unwrap();
+        assert_eq!(entries.iter().map(|e| e.run_id.as_str()).collect::<Vec<_>>(),
+            ["stale", "fresh", "missing"]);
+        assert!(entries.iter().all(|e| e.repository == e.run_id));
+        assert_eq!(entries[0].phase, state.phase);
+    }
+
+    #[test]
+    fn history_log_tails_restore_execution_and_merger_bytes_without_losing_evidence() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("events.sqlite")).unwrap();
+        let mut state = Snapshot { run_id: "run".into(), ..Default::default() };
+        let config = serde_json::from_value(serde_json::json!({
+            "repository": "repo", "model": "test/model"
+        })).unwrap();
+        store.append(&mut state, EventKind::Created {
+            graph: Graph { nodes: vec![crate::model::Node { id: "task".into(), task: "work".into() }],
+                ..Default::default() }, config, planning_id: None, planning: None,
+        }).unwrap();
+        let execution = |id: &str, bytes: usize| serde_json::from_value(serde_json::json!({
+            "id": id, "node": "task", "revision": 1, "attempt": 1, "sessionId": "s",
+            "startedAt": 1, "worktree": "", "before": "", "status": "running", "outputBytes": bytes
+        })).unwrap();
+        store.append(&mut state, EventKind::Started {
+            execution: execution("exec", 0), message_sequences: None, fresh_restart: false,
+        }).unwrap();
+        for (id, bytes) in [("merge", 0), ("missing", 42)] {
+            store.append(&mut state, EventKind::MergerStarted { execution: execution(id, bytes) }).unwrap();
+        }
+        store.save_checkpoint(&state, false);
+        let text = "长日志".repeat(10_000);
+        logs::append_chunks(&store.connection, "run", "exec", 0, &text).unwrap();
+        logs::append_chunks(&store.connection, "run", "merge", 0, "abc").unwrap();
+        logs::append_chunks(&store.connection, "other", "missing", 0, &text).unwrap();
+        let loaded = store.load("run").unwrap();
+        assert_eq!(loaded.executions[0].output_bytes, text.len());
+        assert_eq!(loaded.mergers[0].output_bytes, 3);
+        assert_eq!(loaded.mergers[1].output_bytes, 42);
+        assert!(loaded.executions[0].output.is_empty());
+        store.connection.execute("UPDATE execution_logs SET offset=?1 WHERE execution_id='merge'", [i64::MAX]).unwrap();
+        assert!(store.load("run").unwrap_err().contains("Corrupt execution log byte range"));
+    }
+
+    #[test]
     fn load_rejects_deleted_run_and_preserves_consistent_checkpoint_and_logs() {
         let temp = tempfile::tempdir().unwrap();
         let db = temp.path().join("events.sqlite");
@@ -1278,12 +1462,22 @@ mod load_snapshot_tests {
                 },
             )
             .unwrap();
-        let loaded = reader.load("run-snap").unwrap();
+        let refresh = [serde_json::json!({"type":"usage", "kind":"cache_warm", "id":"item-1",
+            "usage":{"input":10,"output":1,"cacheRead":99,"totalTokens":110,"cost":{"total":0.02}}})];
+        assert!(store.record_warm_usage("run-snap", "a", &refresh).unwrap());
+        assert!(!store.record_warm_usage("run-snap", "a", &refresh).unwrap());
+        assert!(store.record_warm_usage("run-snap", "b", &refresh).unwrap());
+        let loaded = Store::open_reader(&db).unwrap().load("run-snap").unwrap();
+        assert_eq!(loaded.warm_usage.len(), 2);
+        assert_eq!(loaded.warm_usage["a"].consumed_tokens, 11);
+        assert_eq!(loaded.warm_usage["a"].warming.as_ref().unwrap().requests, 1);
         assert_eq!(loaded.run_id, "run-snap");
         assert_eq!(loaded.events.len(), 1);
         let candidates = ["missing", "run-snap"];
         assert_eq!(reader.visible_run_ids(&candidates).unwrap(), HashSet::from(["run-snap".into()]));
         store.delete_run("run-snap").unwrap();
+        assert!(!store.record_warm_usage("run-snap", "a", &refresh).unwrap());
+        assert!(reader.warm_usage("run-snap").unwrap().is_empty());
         assert!(reader.load("run-snap").is_err());
         assert!(reader.visible_run_ids(&candidates).unwrap().is_empty());
     }

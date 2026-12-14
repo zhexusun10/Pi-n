@@ -30,9 +30,14 @@ export function formatCacheHitRate(usage?: TokenUsage | null): string {
   if (!usage || ![usage.input, usage.cacheRead, usage.cacheWrite]
     .every(value => Number.isSafeInteger(value) && value >= 0)) return "—";
 
-  const totalInput = usage.input + usage.cacheRead + usage.cacheWrite;
-  if (!Number.isSafeInteger(totalInput)) return "—";
-  return `${totalInput > 0 ? Math.round(usage.cacheRead / totalInput * 100) : 0}%`;
+  const all = usage.input + usage.cacheRead + usage.cacheWrite;
+  const warmInput = usage.warming?.inputTokens ?? 0;
+  const warmReads = usage.warming?.cacheRead ?? 0;
+  const totalInput = all - warmInput;
+  const reads = usage.cacheRead - warmReads;
+  if (![all, warmInput, warmReads].every(Number.isSafeInteger) || warmReads < 0 || warmReads > warmInput ||
+      reads < 0 || reads > totalInput) return "—";
+  return `${totalInput > 0 ? Math.round(reads / totalInput * 100) : 0}%`;
 }
 
 /**
