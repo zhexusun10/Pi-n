@@ -108,6 +108,7 @@ pub(super) fn observe_planner_steer_value(
             let ids: BTreeSet<String> = texts
                 .iter()
                 .filter_map(|text| {
+                    let text = crate::session_branch::without_image_dimension_hints(text);
                     let (_, tail) = text.rsplit_once("\n\n<pi-n-steer-id>")?;
                     let id = tail.strip_suffix("</pi-n-steer-id>")?;
                     Uuid::parse_str(id).ok().map(|_| id.to_string())
@@ -381,6 +382,7 @@ pub(super) fn edit_planner(
     run_id: String,
     old_text: String,
     instruction: String,
+    has_images: bool,
     selected_version: Option<usize>,
     message_timestamp: Option<u64>,
     service: &Arc<Service>,
@@ -408,7 +410,8 @@ pub(super) fn edit_planner(
             "Wait for publication before editing the Planner",
         ));
     }
-    if instruction.trim().is_empty() || old_text.trim().is_empty() {
+    // The replacement planning request sends and validates the actual images.
+    if instruction.trim().is_empty() && !has_images {
         return Err("Enter a Planner message".into());
     }
     let repository = PathBuf::from(&state.config.as_ref().ok_or("Missing config")?.repository);

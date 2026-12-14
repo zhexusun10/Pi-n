@@ -32,7 +32,7 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
   ): boolean | Promise<boolean> => {
     const sentAt = options?.sentAt ?? performance.now();
     const text = val.trim();
-    if (!text) return false;
+    if (!text && !options?.images?.length) return false;
     if (repositoryBlocked) {
       setError(repositoryStatus?.error || t("正在确认项目绑定，请稍后重试。"));
       return false;
@@ -294,7 +294,7 @@ export function useMessageActions(state: Snapshot, operations: RunOperations, pl
     }
     const baseGoal = state.graph.originalGoal || goal;
     const fallbackMode = routeType === "graph" || state.planType === "graph" ? "graph" : undefined;
-    return startPlanGoal(baseGoal ? t("{0}\n\n补充规划要求：\n{1}", baseGoal, text) : text, options, fallbackMode).accepted;
+    return startPlanGoal(baseGoal && text ? t("{0}\n\n补充规划要求：\n{1}", baseGoal, text) : text, options, fallbackMode).accepted;
   };
 
   const { handleEditMessageSubmit, handleSwitchMessageVersion, retryPlannerReplacement } = useConversationEdits({

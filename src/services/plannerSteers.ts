@@ -49,7 +49,7 @@ function abandonedPlannerSteerIds(events: readonly GraphEvent[]): Set<string> {
       continue;
     }
     const target = edit.old_instruction?.trim();
-    if (!target) continue;
+    if (target === undefined) continue;
     let startIndex = -1;
     let matchedPlanningId: string | undefined;
     for (let i = editIndex - 1; i >= 0; i -= 1) {

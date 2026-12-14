@@ -775,11 +775,17 @@ test("macOS sidebar clears traffic lights, preserves typing focus and restores i
     const toggle = page.locator(".sidebar-toggle-btn");
     const bar = page.locator(".desktop-titlebar.is-macos");
     const railWidth = () => page.locator(".sidebar").evaluate(el => el.getBoundingClientRect().width);
+    const toggleCenter = () => toggle.evaluate(el => {
+      const { y, height } = el.getBoundingClientRect();
+      return y + height / 2;
+    });
     await input.fill("Keep this draft");
+    assert.equal(await toggleCenter(), 17 + 31, "the logo row stays 31pt below the traffic light centers");
     assert.equal(await toggle.getAttribute("aria-keyshortcuts"), "Control+Meta+S");
     await page.keyboard.press("Control+Meta+s");
     await page.locator(".sidebar.is-collapsed").waitFor();
     assert.equal(await railWidth(), 82, "leave 12pt on each side of the 58pt traffic light group");
+    assert.equal(await toggleCenter(), 17 + 31, "collapsing the sidebar keeps the toggle at the same height");
     assert.equal((await page.locator(".landing-page-grid").boundingBox()).x, 82);
     assert.equal(await input.evaluate(el => el === document.activeElement), true);
     await page.evaluate(() => window.__TEST_WINDOW__.setFullscreen(true));
@@ -807,6 +813,14 @@ test("macOS sidebar clears traffic lights, preserves typing focus and restores i
         matchingCorner: chrome.borderTopLeftRadius === divider.borderTopLeftRadius };
     });
     assert.deepEqual(strip, { height: "26px", continuous: true, matchingCorner: true });
+    const edge = await page.locator(".initial-query-scroll").evaluate(scroll => {
+      const fade = getComputedStyle(scroll.parentElement, "::after");
+      return {
+        insidePadding: parseFloat(fade.height) > 0 && parseFloat(fade.height) < parseFloat(getComputedStyle(scroll).paddingTop),
+        blur: fade.backdropFilter, gradient: fade.maskImage.includes("linear-gradient"), pointerEvents: fade.pointerEvents,
+      };
+    });
+    assert.deepEqual(edge, { insidePadding: true, blur: "blur(2px)", gradient: true, pointerEvents: "none" });
     await conversation.focus();
     await page.keyboard.press("Control+Meta+s");
     assert.equal(await toggle.evaluate(button => button === document.activeElement), true, "focus leaves the hidden list");
@@ -815,9 +829,7 @@ test("macOS sidebar clears traffic lights, preserves typing focus and restores i
 });
 
 test("macOS Tauri renders a transparent overlay titlebar over full-bleed background, Windows renders a bordered strip, both collapse in fullscreen, and modals stay below the safe area", async () => {
-  const shellGap = 6;
-  const trafficLightDiameter = 14;
-  const macTitlebarHeight = trafficLightDiameter + 2 * shellGap;
+  const macTitlebarHeight = 26;
   const mac = await setupContext({
     tauriMode: true,
     platformOverride: {

@@ -77,7 +77,7 @@ export function usePlannerLifecycle({
       return { accepted: false, completion: Promise.resolve(false) };
     };
     const targetGoal = (inputGoal ?? (landingGoal || goal)).trim();
-    if (!targetGoal) return reject();
+    if (!continuePlanningId && !targetGoal && !options?.images?.length) return reject();
     if (!isBootstrapReady) return reject(t("正在加载后端设置，请稍后重试；若加载失败，请在侧边栏重试。"));
     if (isPlanning && !allowWhilePlanning) return reject(t("另一个对话仍在规划中；请等待规划完成后再提交新对话，旧会话不会被中断。"));
 
@@ -134,7 +134,7 @@ export function usePlannerLifecycle({
       setPlannerStream(previous => ({ ...previous, runId: revisionId || previous.runId, stage: "planning", isContinuation: true,
         plannerMessageStart: continuePlanningId ? 0 : 1, startedAt: Date.now(),
         items: continuePlanningId ? [] : [{ id: message.id, type: "text", role: "user",
-          content: options?.displayText || targetGoal, timestamp: Date.now(), animateAppear: !editedMessage }],
+          content: options?.displayText ?? targetGoal, images: message.images, timestamp: Date.now(), animateAppear: !editedMessage }],
         plannerThinking: "", plannerThinkingActive: false, plannerText: "" }));
     }
     setEditingMessage(null);
@@ -246,7 +246,7 @@ export function usePlannerLifecycle({
   const continuePlanner = useStableCallback(() => {
     const previous = failedPlanning ?? state.planning;
     if (!canContinuePlanner(previous, state.runId)) return false;
-    return startPlanGoal(previous.goal || state.graph.originalGoal || goal, undefined, "graph", state.runId, false, undefined, false, previous.planningId).accepted;
+    return startPlanGoal(previous.goal ?? (state.graph.originalGoal || goal), undefined, "graph", state.runId, false, undefined, false, previous.planningId).accepted;
   });
   const handlePlanGoal = (...args: Parameters<typeof startPlanGoal>): Promise<boolean> => startPlanGoal(...args).completion;
   return { startPlanGoal, handlePlanGoal, continuePlanner };

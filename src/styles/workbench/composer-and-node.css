@@ -324,6 +324,22 @@
   min-height: 0;
 }
 
+/* Only scrolling messages cross this edge. At rest it covers less than the
+   18px top padding, and never touches node headers or the scrollbar. */
+.has-desktop-titlebar .is-tauri-macos .initial-query-view:has(> .initial-query-scroll:first-child)::after {
+  content: "";
+  position: absolute;
+  inset: 0 var(--scrollbar-size) auto;
+  height: 14px;
+  z-index: 10;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--bg-surface), transparent);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  -webkit-mask-image: linear-gradient(to bottom, black, transparent);
+  mask-image: linear-gradient(to bottom, black, transparent);
+}
+
 /* Paint a 6px thumb inside the existing 10px track. */
 .conversation-pane [data-edge-scrollbar]::-webkit-scrollbar-thumb {
   border-inline-width: 2px;

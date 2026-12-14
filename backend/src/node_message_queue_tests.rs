@@ -798,6 +798,55 @@ fn node_message_queue_blocked_input_does_not_retry_failed_dependencies() {
 }
 
 #[test]
+fn image_only_direct_opening_does_not_require_a_graph_task_description() {
+    let (_temp, _source, mut runtime) = setup(true, single());
+    let mut graph = single();
+    graph.original_goal.clear();
+    graph.nodes[0].task.clear();
+    assert!(compile(&graph, true).is_err());
+    let config = runtime.state.config.clone().unwrap();
+    let planning = PlanningSummary {
+        plan_type: Some("serial".into()),
+        ..Default::default()
+    };
+    runtime
+        .create_with_planning(graph, config, None, Some(planning))
+        .unwrap();
+    let images = vec![image("opening")];
+    runtime
+        .set_route_with_images("serial", Some(images.clone()))
+        .unwrap();
+    assert!(runtime.state.plan.is_some());
+    runtime.approve().unwrap();
+    let job = runtime.jobs().unwrap().remove(0);
+    assert_eq!(job.task, "");
+    assert_eq!(job.images, Some(images));
+}
+
+#[test]
+fn image_only_followup_keeps_empty_text_and_delivers_images_once() {
+    let (_temp, _source, mut runtime) = existing_input_runtime("serial");
+    let first = runtime.jobs().unwrap().remove(0);
+    consume_input(&mut runtime, &first);
+    runtime
+        .finish(&first.execution, Ok((String::new(), "done".into())))
+        .unwrap();
+    assert!(runtime
+        .intervene_with_images("task", " ", Some(vec![]))
+        .is_err());
+    let images = vec![image("one"), image("two")];
+    runtime
+        .intervene_with_images("task", "", Some(images.clone()))
+        .unwrap();
+    assert_eq!(runtime.state.nodes["task"].pending_messages.len(), 1);
+    let job = runtime.jobs().unwrap().remove(0);
+    assert_eq!(job.task, "");
+    assert_eq!(job.images, Some(images));
+    assert!(!job.continuation);
+    assert!(runtime.state.nodes["task"].pending_messages.is_empty());
+}
+
+#[test]
 fn node_message_queue_batches_fifo_text_images_and_identical_turns() {
     for route in ["serial", "graph"] {
         let (_temp, _source, mut runtime) = setup(true, single());

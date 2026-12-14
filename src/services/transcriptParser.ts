@@ -1,7 +1,7 @@
 import type { ImageAttachment, TranscriptItem } from "../types";
 import { utf8Bytes } from "../lib/BoundedLruCache";
 import { extensionErrorText } from "./extensionErrors";
-import { matchRequestedUserTurn, plannerContentSteerId, plannerContentText, stripPiImageDimensionHints, stripPlannerContext } from "./plannerText";
+import { matchRequestedUserTurn, plannerContentSteerId, plannerContentText, stripPlannerContext } from "./plannerText";
 import { closeThinkingItems, finalizeThinkingItems, finishThinkingTags, updateThinkingItems, visitThinkingTagDelta, type ThinkingTagState } from "./thinkingTranscript";
 import { createCompactionTranscriptItem, extractCompactionInfo } from "./compactionEvent";
 import {
@@ -16,7 +16,7 @@ import { toolOutputPreview, truncateToolArgs } from "./toolOutput";
 import { findToolCallIndex, laterToolPhase, toolNameUpdate, type ToolCallPhase } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
 import { settleInterruptedItems } from "./transcriptSettle";
-import { backfillAssistantText, markAssistantReply } from "./transcriptUpdates";
+import { backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 
 function imageContent(content: unknown): ImageAttachment[] | undefined {
   if (!Array.isArray(content)) return undefined;
@@ -84,15 +84,6 @@ export function parseTranscriptChunkLines(
   let localId = 0;
   const rowId = (type: string) => `${type}_${state.source}_${lineOffset}_${localId++}`;
   let noticeTracker: NoticeTrackerState = (state.noticeTracker ??= {});
-  const markFirstText = (timing: TranscriptItem['piNTiming']) => {
-    for (let i = state.assistantStartIndex; i < currentItems.length; i++) {
-      const row = currentItems[i];
-      if (row.type === 'text' && row.role === 'assistant' && !row.rawOutput && row.content?.trim()) {
-        currentItems[i] = { ...row, piNTiming: timing };
-        break;
-      }
-    }
-  };
 
   const appendAssistantPart = (part: string, thinking: boolean, ended: boolean) => {
     const last = currentItems.length > state.assistantStartIndex ? currentItems.at(-1) : undefined;
@@ -337,7 +328,7 @@ export function parseTranscriptChunkLines(
         return;
       }
       const steerId = plannerContentSteerId(message.content);
-      const rawText = stripPiImageDimensionHints(stripPlannerContext(plannerContentText(message.content))).trim();
+      const rawText = stripPlannerContext(plannerContentText(message.content)).trim();
       if (entryId && currentItems.some(item => item.id === `session_user_${entryId}`)) return;
       const images = imageContent(message.content);
       const text = matchRequestedUserTurn(rawText, options.userTurnTexts);
@@ -463,7 +454,7 @@ export function parseTranscriptChunkLines(
         }
         const content = event.message.content;
         const steerId = plannerContentSteerId(content);
-        const rawDisplay = stripPiImageDimensionHints(stripPlannerContext(plannerContentText(content))).trim();
+        const rawDisplay = stripPlannerContext(plannerContentText(content)).trim();
         if (event.type === "message_end") {
           if (state.pendingUserStart || (messageId && state.userMessageStarts.has(messageId))) {
             state.pendingUserStart = false;
@@ -483,11 +474,12 @@ export function parseTranscriptChunkLines(
         state.seenFirstUser = true;
         if (first && options.skipFirstUser) continue;
         const effectiveOffset = typeof event.piNByteOffset === "number" ? event.piNByteOffset : lineOffset;
-        if (display.trim() || matchedById) currentItems.push({
+        const images = imageContent(content);
+        if (display.trim() || images || matchedById) currentItems.push({
           id: piNRequestId ? `steer_${piNRequestId}` : steerId ? `msg-${steerId}` : messageId ? `user_${messageId}` : rowId("user"),
           type: "text", role: "user", content: display, userTurnOffset: effectiveOffset, steerRequestId: piNRequestId,
           piMessageTimestamp: typeof event.message.timestamp === "number" ? event.message.timestamp : undefined,
-          images: imageContent(content), timestamp: parseTimestampMs(event.message.timestamp) || parseTimestampMs(event.timestamp),
+          images, timestamp: parseTimestampMs(event.message.timestamp) || parseTimestampMs(event.timestamp),
         });
         continue;
       }
@@ -541,7 +533,7 @@ export function parseTranscriptChunkLines(
 
       if (event.type === "message_update" && thinkingEvent?.type === "text_delta") {
         visitThinkingTagDelta(thinkingEvent.delta || "", state, appendAssistantPart);
-        if (event.piNTiming) markFirstText(event.piNTiming);
+        markFirstText(currentItems, state.assistantStartIndex, event.piNTiming);
         continue;
       }
 
@@ -610,7 +602,7 @@ export function parseTranscriptChunkLines(
           // deduplicating actual assistant messages with identical text.
           const { text } = backfillAssistantText(currentItems, state.assistantStartIndex, fullText, rowId);
           retireFinalResponseCopy(text);
-          if (event.piNTiming && text) markFirstText(event.piNTiming);
+          markFirstText(currentItems, state.assistantStartIndex, event.piNTiming);
           markAssistantReply(currentItems, state.assistantStartIndex, message, text, {
             executionId: options.executionId, receivedAt: event.piNReceivedAt ?? event.timestamp,
           });

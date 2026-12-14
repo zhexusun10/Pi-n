@@ -105,6 +105,21 @@ fn checkpoint_import_replays_only_the_selected_path_and_resumes_independently() 
 }
 
 #[test]
+fn image_only_fork_rebuilds_its_direct_plan_without_a_planning_summary() {
+    let (_temp, mut runtime, path) = source();
+    runtime.state.graph.original_goal.clear();
+    let records = fs::read_to_string(&path).unwrap().replace("Opening", "");
+    fs::write(path, records).unwrap();
+    let fork = import(&runtime, None).unwrap();
+    let mut child = runtime.open_run(&fork.run_id).unwrap();
+    assert!(child.state.plan.is_some());
+    child.intervene("task", "Next").unwrap();
+    let job = child.jobs().unwrap().remove(0);
+    assert_eq!(job.task, "Next");
+    assert!(job.images.is_none());
+}
+
+#[test]
 fn sidebar_repeats_create_siblings_until_the_fork_has_progress() {
     let (_temp, runtime, _) = source();
     let fork = import(&runtime, None).unwrap();

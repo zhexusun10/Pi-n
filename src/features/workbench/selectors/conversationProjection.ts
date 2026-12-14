@@ -36,9 +36,10 @@ function recordedTurns({ state, index }: ProjectionInput, node: string, kind: Ki
     if (!active) return false;
     if (event.type === "node_messaged") return event.node === node && (serial || inGraph) && active(event);
     if (event.target !== node) return false;
-    if (event.type === "invalidated") return event.human && (serial ? !!event.instruction : inGraph) && active(event);
+    const hasContent = !!event.instruction || !!event.images?.length;
+    if (event.type === "invalidated") return event.human && (serial ? hasContent : inGraph) && active(event);
     if (event.type !== "conversation_edited" || event.first_turn) return false;
-    return (ids ? event.nodes?.includes(node) && ids.has(event.from_execution_id ?? "") : !!event.instruction) && active(event);
+    return (ids ? event.nodes?.includes(node) && ids.has(event.from_execution_id ?? "") : hasContent) && active(event);
   });
   // Exact receipts take precedence over text/ordinal matching. Claim from a
   // private copy so this selector never consumes the caller's optimistic rows.
@@ -98,14 +99,15 @@ export function projectSerialTurns(input: ProjectionInput, node: GraphNode | und
   const { state, index, effectiveMessages, rolledBackSteerKeys } = input;
   const goal: ChatMessage = { id: "msg-initial-goal", role: "user", text: state.graph.originalGoal, images: index.serialImages };
   let messages = effectiveMessages.filter(message => message.conversationKind !== "merger");
-  if (!messages.length && goal.text) messages.push({ ...goal, parentId: null });
+  const initialEdit = node && index.firstTurnEdits.get(node.id);
+  const hasGoal = goal.text || goal.images?.length || initialEdit?.images?.length;
+  if (!messages.length && hasGoal) messages.push({ ...goal, parentId: null });
   // The route can be known before the server creates the Direct node.
   if (!node) return messages.map((userMessage, i) => ({
     id: userMessage.id, userMessage, isInitial: i === 0, executions: [], steerMessages: [],
   }));
   messages = activeLocalNodeMessages(messages, state, node.id, true);
-  const initialEdit = index.firstTurnEdits.get(node.id);
-  if (initialEdit && messages[0] && !messages[0].node && messages[0].text !== node.task) {
+  if ((initialEdit || (!goal.text && goal.images?.length)) && messages[0] && !messages[0].node && messages[0].text !== node.task) {
     messages[0] = { ...messages[0], text: node.task };
   }
   const { recorded, matched } = recordedTurns(input, node.id, "serial", messages);
@@ -114,7 +116,7 @@ export function projectSerialTurns(input: ProjectionInput, node: GraphNode | und
     messages = messages.filter(message => !replaced.has(message.id));
   }
   // After reload the first available local message may be a follow-up.
-  if ((!messages.length || messages[0].node === node.id) && goal.text) messages.unshift(goal);
+  if ((!messages.length || messages[0].node === node.id) && hasGoal) messages.unshift(goal);
   if (!messages.length) return [];
   let [opening, ...rest] = messages;
   if (initialEdit && !opening.versions) {

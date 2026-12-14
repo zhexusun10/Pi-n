@@ -129,7 +129,7 @@ export function plannerConversationEdits(events: ReadonlyArray<PlannerEvent>): P
       || item.type === "planner_review_started" || item.type === "planner_turn_aborted"
       || item.type === "planning_failed");
     let abandonedPlanningIds: string[] | undefined;
-    if (!event.first_turn && event.from_message_timestamp === undefined && event.old_instruction) {
+    if (!event.first_turn && event.from_message_timestamp === undefined && event.old_instruction !== undefined) {
       const target = event.old_instruction.trim();
       let startIndex = -1;
       for (let i = index - 1; i >= 0; i -= 1) {
@@ -230,7 +230,7 @@ export function activePlannerOutput(
   edits: PlannerEdit[],
   options: { firstPlanningId?: string; planningIds?: readonly string[] } = {},
 ): string {
-  if (!edits.some(edit => edit.old_instruction || edit.firstTurn)) return output;
+  if (!edits.some(edit => edit.old_instruction !== undefined || edit.firstTurn)) return output;
   const lines = output.split("\n");
   const removed = new Array<boolean>(lines.length).fill(false);
   const segments = plannerSourceSegments(lines);
@@ -239,7 +239,7 @@ export function activePlannerOutput(
   const positions = new Map(options.planningIds?.map((id, index) => [id, index]));
   const end = lines.length - Number(lines.at(-1) === "");
   for (const edit of edits) {
-    if (!edit.old_instruction && !edit.firstTurn) continue;
+    if (edit.old_instruction === undefined && !edit.firstTurn) continue;
     const replacementPosition = edit.nextPlanningId ? positions.get(edit.nextPlanningId) : undefined;
     // The replacement can be outside the loaded window. Its place in history
     // still protects any loaded revision that follows it.
@@ -255,7 +255,7 @@ export function activePlannerOutput(
     }
     const old = edit.old_instruction ?? "";
     const candidates = rows.filter(row => row.line < resume);
-    const textual = candidates.filter(row => row.text === old || row.text.endsWith(`\n${old}`));
+    const textual = candidates.filter(row => row.text === old || (old && row.text.endsWith(`\n${old}`)));
     const timestamp = edit.fromMessageTimestamp;
     // An equal-text row with a different timestamp is a different turn. Use
     // text alone for older log rows that do not carry the recorded identity.

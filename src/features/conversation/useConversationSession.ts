@@ -82,18 +82,23 @@ export function useConversationSession(state: Snapshot, operations: RunOperation
   const initialGoal = knownGoal || fallbackLabel;
   const effectiveMessages = useMemo<ChatMessage[]>(() => {
     if (sessionEntries.length > 0) return sessionEntries;
-    if (initialGoal) {
+    // A restored image-only Planner opening lives in the durable transcript.
+    // Reserve its slot so neither the sidebar title nor a later follow-up becomes the header.
+    const imageOnly = state.planType === "graph" && !state.graph.originalGoal && state.events.some(event =>
+      (event.type === "planner_conversation_edited" && event.first_turn && event.instruction === "") ||
+      (["created", "planning_started", "planning_failed"].includes(event.type) && event.planning?.goal === ""));
+    if (initialGoal || imageOnly) {
       return [
         {
           id: "msg-initial-goal",
           parentId: null,
           role: "user",
-          text: initialGoal,
+          text: imageOnly ? "" : initialGoal,
         },
       ];
     }
     return [];
-  }, [sessionEntries, initialGoal]);
+  }, [sessionEntries, initialGoal, state.planType, state.graph.originalGoal, state.events]);
 
   // 开始编辑消息
   const handleStartEditMessage = useCallback((msg: ChatMessage) => {

@@ -2085,6 +2085,10 @@ pub struct ImageAttachment {
     pub original_path: Option<String>,
 }
 
+pub(crate) fn has_message_content(text: &str, images: Option<&[ImageAttachment]>) -> bool {
+    !text.trim().is_empty() || images.is_some_and(|items| !items.is_empty())
+}
+
 impl ImageAttachment {
     /// Serialize only the fields expected by Pi RPC / upstream vision providers,
     /// stripping internal preview references such as `originalPath`.

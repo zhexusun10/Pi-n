@@ -293,6 +293,8 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
   // A restored opening prompt may only have a run creation record, not a local message.
   const inherited = React.useContext(ConversationBranches)?.inherited;
   const firstEvent = state.events[0];
+  const header = plannerMessages[0];
+  const hasPlannerHeader = Boolean(header?.text || header?.images?.length || header?.files?.length);
   const plannerEditTime = React.useMemo(() => plannerEdits.length
     ? openingEditTime(state.events, "planner_conversation_edited") : undefined, [plannerEdits, state.events]);
   const openingTime = inherited?.opening_timestamp ?? firstEvent?.planning?.createdAt ??
@@ -439,7 +441,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
           </div>
         ) : (
           <>
-            {plannerMessages.length > 0 && (
+            {hasPlannerHeader && (
               <div
                 key={plannerMessages[0].id}
                 className={`chat-message-row ${plannerMessages[0].role}`}
@@ -480,7 +482,7 @@ export const MainConversationView: React.FC<MainConversationViewProps> = ({
                   runId={transcriptRunId}
                   planningIds={savedPlannerIds}
                   showUserTurns={savedPlannerShowsUserTurns}
-                  skipFirstUser={plannerMessages.length > 0 && skipFirstPersistedTurn}
+                  skipFirstUser={hasPlannerHeader && skipFirstPersistedTurn}
                   running={plannerActivityRunning}
                   livePlanningId={livePlanningId}
                   dividerSources={reviewPlannerIds}

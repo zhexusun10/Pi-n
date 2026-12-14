@@ -14,7 +14,7 @@ import {
 import { settleInterruptedItems } from "./transcriptSettle";
 import { upsertToolCall, toolNameUpdate } from "./toolCallUpdates";
 import { settledFileActivity } from "./fileChangeActivity";
-import { appendItemDelta, backfillAssistantText, markAssistantReply } from "./transcriptUpdates";
+import { appendItemDelta, backfillAssistantText, markAssistantReply, markFirstText } from "./transcriptUpdates";
 import { extensionErrorText } from "./extensionErrors";
 
 export interface PlannerStreamState {
@@ -248,6 +248,7 @@ export function applyPlannerAssistantMessageEnd(
   prev: PlannerStreamState,
   message: any,
   receivedAt?: number | string,
+  timing?: TranscriptItem['piNTiming'],
 ): PlannerStreamState {
   const failureStopReason = message?.stopReason;
   const failureMessage = message?.errorMessage;
@@ -255,6 +256,7 @@ export function applyPlannerAssistantMessageEnd(
   let items = finalizeThinkingItems(prev.items, content, prev.plannerMessageStart);
   const replyText = content.filter((part: any) => part?.type === "text").map((part: any) => part.text ?? "").join("");
   const { text, added } = backfillAssistantText(items, prev.plannerMessageStart, replyText);
+  markFirstText(items, prev.plannerMessageStart, timing);
   markAssistantReply(items, prev.plannerMessageStart, message, text, { receivedAt });
   content.forEach((part: any, contentIndex: number) => {
     if (part?.type === "toolCall") {

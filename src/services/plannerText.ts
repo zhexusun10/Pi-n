@@ -25,7 +25,7 @@ export function matchRequestedUserTurn(display: string, requested?: readonly str
 }
 
 export function plannerSteerId(text: string): string | undefined {
-  return text.match(steerMarker)?.[1];
+  return stripPiImageDimensionHints(text).match(steerMarker)?.[1];
 }
 
 function plannerTextParts(content: unknown): string[] {
@@ -42,7 +42,7 @@ export function plannerContentSteerId(content: unknown): string | undefined {
 }
 
 export function plannerContentText(content: unknown): string {
-  return plannerTextParts(content).map(text => text.replace(steerMarker, "")).join("\n");
+  return plannerTextParts(content).map(text => stripPiImageDimensionHints(text).replace(steerMarker, "")).join("\n");
 }
 
 export function stripPlannerContext(text: string): string {

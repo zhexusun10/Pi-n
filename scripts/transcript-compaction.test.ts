@@ -50,9 +50,11 @@ test('turn timing survives Direct settlement and live Planner, ignores replay an
     mode: 'direct' as const, launchAt: Date.now(), launchMs: 0, textMs: 0 };
   const event = { type: 'message_update' as const, piNTiming: marker,
     assistantMessageEvent: { type: 'text_delta' as const, delta: 'private text' } };
-  const end = { type: 'message_end', piNTiming: marker, message: { role: 'assistant', content: [{ type: 'text', text: 'private text' }] } };
+  const end = { type: 'message_end' as const, piNTiming: marker, message: { role: 'assistant', content: [{ type: 'text', text: 'private text' }] } };
   assert.deepEqual(parse([end]).currentItems[0].piNTiming, marker);
   assert.deepEqual(parse([event, end]).currentItems[0].piNTiming, marker);
+  const terminal = createPlannerTurn()({ type: 'planner', event: end }, true);
+  assert.deepEqual(terminal.stream!(initialPlannerStream).items[0].piNTiming, marker);
   const planner = createPlannerTurn()({ type: 'planner', event }, true);
   assert.deepEqual(planner.stream!(initialPlannerStream).items[0].piNTiming, marker);
   const thinking = { ...event, piNTiming: undefined, assistantMessageEvent: { ...event.assistantMessageEvent, delta: '<think>hidden' } };

@@ -40,9 +40,9 @@ export function indexTranscriptSteers(index: ExecutionEventIndex, turns: Convers
     for (const message of messages) {
       const { steerRequestId: requestId, images, files, inlineSteerOrdinal = 0 } = message;
       const text = nodeInstructionText(message.text);
-      if (text) data.inlineUserTurnTexts.push(text);
+      if (text || images?.length) data.inlineUserTurnTexts.push(text);
       if (requestId) data.inlineUserTurnRequestIds.push(requestId);
-      if (requestId || (text && (images?.length || files?.length))) {
+      if (requestId || images?.length || (text && files?.length)) {
         data.inlineSteerAttachments.push({ requestId, text, images, files, inlineSteerOrdinal });
       }
       const key = inlineSteerKey(message);

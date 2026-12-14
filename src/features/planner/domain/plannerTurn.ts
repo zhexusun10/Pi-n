@@ -97,7 +97,8 @@ export function createPlannerTurn() {
       }
       case "message_end":
         if (event.message?.role === "assistant") {
-          return afterText(prev => applyPlannerAssistantMessageEnd(prev, event.message, event.piNReceivedAt ?? event.timestamp), event.message.content);
+          return afterText(prev => applyPlannerAssistantMessageEnd(prev, event.message, event.piNReceivedAt ?? event.timestamp,
+            event.piNTiming), event.message.content);
         }
         break;
       case "tool_execution_start": {

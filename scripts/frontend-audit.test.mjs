@@ -129,13 +129,45 @@ test("inline message edits deduplicate click/Enter and preserve a rejected draft
       document.querySelector("textarea").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     assert.equal(await page.evaluate(() => window.audit.calls), 1);
-    assert.equal(await page.locator("textarea").isDisabled(), true);
+    await page.getByText("Edited message", { exact: true }).waitFor();
+    assert.equal(await page.locator("textarea").count(), 0);
     await page.evaluate(() => window.audit.resolve(false));
-    await page.waitForFunction(() => !document.querySelector("textarea").disabled);
+    await page.locator("textarea:enabled").waitFor();
     assert.equal(await page.locator("textarea").inputValue(), "Edited message");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+for (const [name, draft] of [["bubble", "你好"], ["bubbleWithImage", "更新说明\n" + "请检查自动换行。".repeat(8)]]) {
+  test(`${name}: inline resend keeps the editor, submitted preview and accepted bubble aligned`, { timeout: 30_000 }, async () => {
+    const { context, page, errors } = await fixture(name, undefined, "no-preference");
+    try {
+      const editor = page.locator(".chat-bubble-edit-textarea");
+      await editor.fill(draft);
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        const image = document.querySelector(".chat-user-img");
+        if (image) await image.decode();
+        window.audit.thumbnail = image;
+      });
+      const layout = () => page.evaluate(() => {
+        const bounds = selector => document.querySelector(selector)?.getBoundingClientRect().toJSON();
+        return [bounds(".chat-bubble-user"), bounds(".chat-user-image-thumb"), bounds(".chat-message-row.user"),
+          window.audit.thumbnail === document.querySelector(".chat-user-img")];
+      });
+      const before = await layout();
+      assert.equal(await editor.evaluate(el => el.scrollHeight === el.clientHeight), true);
+      if (name === "bubble") await page.locator(".chat-bubble-action-btn.send").click();
+      else await editor.press("Enter");
+      await editor.waitFor({ state: "detached" });
+      assert.deepEqual(await layout(), before);
+      await page.evaluate(() => window.audit.resolve(true));
+      await page.locator(".chat-message-edit-btn").waitFor({ state: "attached" });
+      assert.deepEqual(await layout(), before);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
 
 test("unchanged inline edit can rewind by checkmark or Enter but an empty draft cannot", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await fixture("unchangedBubble");

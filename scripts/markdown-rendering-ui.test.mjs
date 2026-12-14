@@ -239,6 +239,43 @@ test("Markdown retries a failed workspace image after its reference is removed a
   } finally { await context.close(); }
 });
 
+test("Markdown image stack cards keep their individual aspect ratios when flipped and resized", async () => {
+  const { context, page, errors } = await fixture("markdownCopy");
+  try {
+    await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      const images = [[80, 40], [40, 80], [40, 40]].map(([width, height]) => {
+        canvas.width = width;
+        canvas.height = height;
+        return `![${width}x${height}](${canvas.toDataURL()})`;
+      });
+      window.audit.setMarkdown(images.join("\n\n"));
+    });
+    const stack = page.locator(".markdown-image-stack");
+    await stack.waitFor();
+    await stack.locator("img").evaluateAll(images => Promise.all(images.map(img => img.decode())));
+    const checkCards = async () => {
+      const cards = await stack.locator(".markdown-image-stack-card").evaluateAll(nodes => nodes.map(card => ({
+        width: card.offsetWidth, height: card.offsetHeight,
+        stageWidth: card.parentElement.clientWidth, stageHeight: card.parentElement.clientHeight,
+      })));
+      assert.equal(cards.length, 3);
+      for (const [i, ratio] of [2, 0.5, 1].entries()) {
+        const { width, height, stageWidth, stageHeight } = cards[i];
+        assert.ok(Math.abs(width - height * ratio) <= 1, `card ${i}: ${width}x${height}`);
+        assert.ok(width > 0 && width <= stageWidth && height <= stageHeight && height <= 460);
+      }
+    };
+    await checkCards();
+    await stack.press("ArrowRight");
+    assert.equal(await stack.getAttribute("data-active-index"), "1");
+    await checkCards();
+    await page.setViewportSize({ width: 440, height: 800 });
+    await checkCards();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("Markdown stacks more than two consecutive images and flips through them on hover", { timeout: 30_000 }, async () => {
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
   const { context, page, errors } = await fixture("markdownCopy", async (route, command, body) => {
@@ -281,7 +318,9 @@ test("Markdown stacks more than two consecutive images and flips through them on
     assert.equal(await stack.getAttribute("data-active-index"), "0");
 
     // Click the peeking right-wing card to flip forward.
-    await stack.locator('.markdown-image-stack-card[data-slot="1"]').click({ position: { x: 10, y: 10 }, force: true });
+    const wing = stack.locator('.markdown-image-stack-card[data-slot="1"]');
+    const bounds = await wing.boundingBox();
+    await wing.click({ position: { x: bounds.width - 12, y: 60 } });
     assert.equal(await stack.getAttribute("data-active-index"), "1");
 
     // Jump via pagination dot and flip with keyboard arrow.

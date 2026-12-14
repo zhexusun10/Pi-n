@@ -113,6 +113,35 @@ test("an unchanged message retries from its original turn even when later turns 
   assert.deepEqual(effects, ["run", "repository", "snapshot", "messages", "cancel", "resume"]);
 });
 
+test("switching an opening back to its image-only version replaces the cached edit and index", async t => {
+  const images: ImageAttachment[] = [{ type: "image", mimeType: "image/png", data: "AAAA" }];
+  const original = { id: "v1", text: "", executionId: "first", images, timestamp: 1 };
+  const edited = { ...message, versions: [original, { id: "v2", text: message.text, timestamp: 2 }], currentVersionIndex: 1 };
+  const prior = { ...state, executions: [{ id: "first", node: "task", status: "completed" } as Execution] };
+  const receipt = { ...prior, events: [{ sequence: 3, timestamp: 3, type: "conversation_edited", target: "task",
+    first_turn: true, instruction: "", images, selected_version: 0 }] };
+  t.mock.method(runtimeService, "editNode", async () => receipt);
+  let entries: Options["sessionEntries"] = [edited];
+  const { actions } = fixture({ state: prior, sessionEntries: entries,
+    setSessionEntries: next => { entries = typeof next === "function" ? next(entries) : next; } });
+  assert.equal(await actions.handleEditMessageSubmit({ ...edited, images }, "", 0), true);
+  assert.equal(entries[0].text, "");
+  assert.deepEqual(entries[0].images, images);
+  assert.equal(entries[0].currentVersionIndex, 0);
+});
+
+test("an image-only edit sends empty text but removing the last image rejects an empty edit", async t => {
+  const receipt = { ...state, executions: [{ id: "first", node: "task", status: "completed" } as Execution] };
+  const images: ImageAttachment[] = [{ type: "image", mimeType: "image/png", data: "AAAA" }];
+  const edit = t.mock.method(runtimeService, "editNode", async () => receipt);
+  const { actions } = fixture({ state: receipt });
+  assert.equal(await actions.handleEditMessageSubmit({ ...message, images }, " ", undefined, []), false);
+  assert.equal(await actions.handleEditMessageSubmit(message, " ", undefined, images), true);
+  assert.equal(edit.mock.callCount(), 1);
+  assert.equal(edit.mock.calls[0].arguments[0].instruction, "");
+  assert.deepEqual(edit.mock.calls[0].arguments[0].images, images);
+});
+
 test("unchanged text retries with original, added or removed images", async () => {
   const existingImage: ImageAttachment = { type: "image", mimeType: "image/png", data: "AAAA", name: "old.png" };
   const pastedImage: ImageAttachment = { type: "image", mimeType: "image/png", data: "BBBB", name: "pasted.png" };

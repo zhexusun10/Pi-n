@@ -14,6 +14,7 @@ import { cachedPlanningOutput } from "../../../services/transcriptCache";
 import {
   firstPlannerUserIsSteer,
   plannerHistoryMessageSources,
+  plannerUserTurnKey,
   plannerUserTurns,
   skipsFirstPersistedTurn,
   withoutLiveFirstTurn,
@@ -178,14 +179,15 @@ export function usePlannerConversationState({
     // in this calculation, never in a child render that can run twice.
     const remaining = new Map<string, number>();
     if (replaysUserTurns) for (const text of skipFirstPersistedTurn ? persistedTurnHistory.slice(1) : persistedTurnHistory) {
-      remaining.set(text, (remaining.get(text) ?? 0) + 1);
+      const key = plannerUserTurnKey(text);
+      remaining.set(key, (remaining.get(key) ?? 0) + 1);
     }
     return plannerMessages.slice(1).filter(message => {
       if (message.plannerSteerId || (message.node && message.node !== "planner")) return false;
       if (replaysUserTurns && plannerMessageSources.has(message.id)) return false;
       if (renderLivePlanner && plannerStream.items?.some((item: TranscriptItem) =>
         item.role === "user" && item.id === message.id)) return false;
-      const text = message.text.trim();
+      const text = plannerUserTurnKey(message.text);
       const count = remaining.get(text) ?? 0;
       if (!count) return true;
       remaining.set(text, count - 1);

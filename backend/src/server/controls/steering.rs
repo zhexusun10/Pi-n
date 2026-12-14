@@ -120,7 +120,7 @@ impl ControlRequest {
         } = &self;
         if instruction
             .as_deref()
-            .is_none_or(|text| text.trim().is_empty())
+            .is_none_or(|text| !crate::model::has_message_content(text, self.images.as_deref()))
         {
             return Err("Enter a message before interrupting".into());
         }
@@ -199,7 +199,7 @@ impl ControlRequest {
         } = self;
         let planner_run = run_id.as_deref().ok_or("Missing Run identity")?;
         let instruction = instruction.ok_or("Enter a planning message")?;
-        if instruction.trim().is_empty() {
+        if !crate::model::has_message_content(&instruction, images.as_deref()) {
             return Err("Enter a planning message".into());
         }
         // An omitted list and an explicitly empty one are the same request;
@@ -439,7 +439,7 @@ impl ControlRequest {
         } = self;
         let node = node.ok_or("Select a node to steer")?;
         let instruction = instruction.ok_or("Enter a steering message")?;
-        if instruction.trim().is_empty() {
+        if !crate::model::has_message_content(&instruction, images.as_deref()) {
             return Err("Enter a steering message".into());
         }
         let execution_id = execution_id.ok_or("Missing execution identity")?;

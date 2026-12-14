@@ -320,7 +320,7 @@ fn same_live_session_reaches_direct_and_planner_first_requests() {
                 bash["function"]["parameters"]["properties"]["timeout"]["description"]
                     .as_str()
                     .unwrap()
-                    .contains("default 180s"),
+                    .contains("default 120s"),
                 "{bash}"
             );
             assert!(body["messages"].to_string().contains("HOME PLANNER POLICY"));

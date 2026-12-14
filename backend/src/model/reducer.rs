@@ -192,7 +192,9 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             state.planning = planning.clone();
             // The committed topology replaces the provisional draft.
             state.preview_graph = None;
-            state.plan = crate::compiler::compile(graph, true).ok();
+            state.plan = crate::compiler::compile_for_creation(
+                graph, planning.as_ref().and_then(|p| p.plan_type.as_deref()),
+            ).ok();
             state.nodes = graph
                 .nodes
                 .iter()
@@ -209,6 +211,10 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             state.plan_type = Some(plan_type.clone());
             if plan_type == "serial" {
                 if let Some(imgs) = images.as_ref().filter(|imgs| !imgs.is_empty()) {
+                    // Imported Direct branches have no Planner summary at Created.
+                    if state.plan.is_none() {
+                        state.plan = crate::compiler::compile_for_creation(&state.graph, Some(plan_type)).ok();
+                    }
                     if let Some(node) = state.nodes.get_mut("task") {
                         node.instruction_images = Some(imgs.clone());
                     }
@@ -903,7 +909,8 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
                 state.private_batch.clear();
                 state.private_pipeline.clear();
             }
-            if *human && !instruction.is_empty() {
+            let human_message = *human && super::has_message_content(instruction, images.as_deref());
+            if human_message {
                 let node = state.nodes.get_mut(target).unwrap();
                 node.pending_messages.push(PendingNodeMessage {
                     sequence: event.sequence,
@@ -988,7 +995,7 @@ pub fn apply_without_metrics(state: &mut Snapshot, event: &Event) -> bool {
             if let Some(input) = workspace {
                 target_node.head = Some(input.head.clone());
             }
-            if *human && !instruction.is_empty() {
+            if human_message {
                 // A user follow-up continues from the target's current result.
                 // A shared-workspace follow-up already edits the terminal result,
                 // so completed descendants remain valid and are not rescheduled.

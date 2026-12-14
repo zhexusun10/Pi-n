@@ -196,7 +196,7 @@ export function useSteerPresentation({ state, sourceEvents, index, allExecutions
       : [...state.executions].reverse().find(item => item.node === targetNode && item.status === "running");
     const text = nodeInstructionText(val);
     let marker: LiveSteerMarker | undefined;
-    if (execution && text) {
+    if (execution && (text || options?.images?.length)) {
       const key = inlineSteerKey({ id: "", role: "user", text, delivery: "steered", executionId: execution.id, steerRequestId: requestId })!;
       const window = windows[execution.id];
       const afterOffset = window?.end ?? execution.outputBytes ?? 0;

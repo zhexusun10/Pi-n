@@ -72,8 +72,10 @@ impl Timing {
             if event["type"] == "message_start" || event["type"] == "message_end" {
                 visible = event["type"] == "message_end"
                     && event["message"]["role"] == "assistant"
-                    && !self.inline_text.pending_visible().is_empty()
-                    && InlineText::visible_message(&event["message"]).is_none_or(|text| !text.trim().is_empty());
+                    && InlineText::visible_message(&event["message"]).map_or_else(
+                        || !self.inline_text.pending_visible().is_empty(),
+                        |text| !text.trim().is_empty(),
+                    );
                 self.inline_text = InlineText::default();
             } else if let Some(delta) = output_buffer::delta(event) {
                 if event["assistantMessageEvent"]["type"] == "thinking_delta" {
@@ -149,6 +151,20 @@ fn timing_waits_for_visible_text_after_inline_reasoning() {
     assert!(marker["thinkingMs"].is_u64());
     assert!(marker["textMs"].is_u64());
     assert!(observe("more answer").is_null());
+}
+
+#[test]
+fn timing_records_visible_text_delivered_only_at_message_end() {
+    let mut clock = Timing {
+        start: Instant::now(), values: json!({}), inline_text: InlineText::default(),
+        first_text_ms: None, reported: false,
+    };
+    let mut end = json!({"type":"message_end", "message":{"role":"assistant", "content":[{"type":"text", "text":"<think>hidden</think>"}]}});
+    clock.observe(&mut end);
+    assert!(end["piNTiming"].is_null());
+    end["message"]["content"][0]["text"] = "<think>hidden</think>answer".into();
+    clock.observe(&mut end);
+    assert!(end["piNTiming"]["textMs"].is_u64());
 }
 
 #[test]

@@ -49,6 +49,37 @@ test('Direct and node projections share message claims and transcript identity w
   assert.deepEqual(projectSerialTurns({ ...input, effectiveMessages: [local, optimistic] }, node, state.executions), turns);
 });
 
+test('Direct replay keeps image-only openings and follow-ups without using the sidebar label', () => {
+  const node = { id: 'task', task: '' };
+  const image = { type: 'image' as const, mimeType: 'image/png', data: 'AAAA' };
+  const second = { ...image, data: 'BBBB' };
+  const state: Snapshot = { ...emptySnapshot, runId: 'run', graph: { originalGoal: '', nodes: [node], edges: [] }, events: [
+    { sequence: 1, timestamp: 1, type: 'routed', plan_type: 'serial', images: [image] },
+    { sequence: 2, timestamp: 2, type: 'invalidated', target: node.id, human: true, instruction: '', images: [second] },
+  ] };
+  const fallback: ChatMessage = { id: 'msg-initial-goal', role: 'user', text: 'Run title' };
+  for (const effectiveMessages of [[], [fallback]]) {
+    const turns = projectSerialTurns({ state, index: indexExecutionEvents(state.events), effectiveMessages,
+      rolledBackSteerKeys: new Set() }, node, []);
+    assert.deepEqual(turns.map(({ userMessage }) => [userMessage.text, userMessage.images]), [['', [image]], ['', [second]]]);
+  }
+});
+
+test('Direct keeps the routed image-only version when an edited opening is reloaded', () => {
+  const node = { id: 'task', task: 'replacement' };
+  const image = { type: 'image' as const, mimeType: 'image/png', data: 'AAAA' };
+  const state: Snapshot = { ...emptySnapshot, runId: 'run', graph: { originalGoal: node.task, nodes: [node], edges: [] }, events: [
+    { sequence: 1, timestamp: 1, type: 'routed', plan_type: 'serial', images: [image] },
+    { sequence: 2, timestamp: 2, type: 'started', execution: { node: node.id, id: 'first' } },
+    { sequence: 3, timestamp: 3, type: 'conversation_edited', target: node.id, first_turn: true,
+      from_event_sequence: 2, from_execution_id: 'first', old_instruction: '', instruction: node.task },
+  ] };
+  const [turn] = projectSerialTurns({ state, index: indexExecutionEvents(state.events), effectiveMessages: [],
+    rolledBackSteerKeys: new Set() }, node, []);
+  assert.equal(turn.userMessage.images, undefined);
+  assert.deepEqual(turn.userMessage.versions?.map(v => [v.text, v.images]), [['', [image]], [node.task, undefined]]);
+});
+
 test('replaying a Direct opening retry never restores removed or replaced images', () => {
   const node = { id: 'task', task: 'same' };
   const image = { type: 'image' as const, mimeType: 'image/png', data: 'AAAA' };

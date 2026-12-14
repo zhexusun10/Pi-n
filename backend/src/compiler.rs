@@ -880,6 +880,17 @@ pub fn compile_with_context(
 }
 
 pub fn compile(graph: &Graph, _final_check: bool) -> Result<Plan, Vec<Diagnostic>> {
+    compile_for_creation(graph, None)
+}
+
+pub(crate) fn compile_for_creation(
+    graph: &Graph,
+    plan_type: Option<&str>,
+) -> Result<Plan, Vec<Diagnostic>> {
+    // Direct validates text or images at admission. Its images arrive in the
+    // Routed event after Created; ordinary graph tasks still require text.
+    let direct = plan_type == Some("serial")
+        && matches!(graph.nodes.as_slice(), [node] if node.id == "task");
     let mut errors = Vec::new();
     let mut add = |code: &str, message: String| {
         errors.push(Diagnostic {
@@ -903,7 +914,7 @@ pub fn compile(graph: &Graph, _final_check: bool) -> Result<Plan, Vec<Diagnostic
                 node.id
             ));
         }
-        if node.task.trim().is_empty() {
+        if !direct && node.task.trim().is_empty() {
             add(
                 "E203",
                 format!(

@@ -342,7 +342,7 @@ h3 {
 /* Keep the AppKit controls on white even when the sidebar is collapsed.
    macos_window.m: two 12pt margins, one 14pt light and two 22pt pitches. */
 .app-shell.is-tauri-macos {
-  --window-radius: var(--radius-compact);
+  --window-radius: 12px;
   font-family: -apple-system, "PingFang SC", sans-serif;
 }
 

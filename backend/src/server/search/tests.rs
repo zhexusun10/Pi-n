@@ -1095,6 +1095,15 @@ fn search_refreshes_final_planner_output_after_a_user_only_query() {
 
 #[test]
 fn search_handles_followup_planner_edit_review_exclusion_and_pagination_order() {
+    check_planner_edit_search("被替换的第二轮追问");
+}
+
+#[test]
+fn search_excludes_abandoned_image_only_planner_followup() {
+    check_planner_edit_search("");
+}
+
+fn check_planner_edit_search(old_prompt: &str) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let db = root.join("events.sqlite");
@@ -1144,7 +1153,7 @@ fn search_handles_followup_planner_edit_review_exclusion_and_pagination_order() 
                 planning_id: pid2_old.clone(),
                 planning: PlanningSummary {
                     planning_id: pid2_old.clone(),
-                    goal: Some("被替换的第二轮追问".into()),
+                    goal: Some(old_prompt.into()),
                     ..Default::default()
                 },
                 invalidated: vec![],
@@ -1156,7 +1165,7 @@ fn search_handles_followup_planner_edit_review_exclusion_and_pagination_order() 
         .append(
             &mut s1,
             EventKind::PlannerConversationEdited {
-                old_instruction: "被替换的第二轮追问".into(),
+                old_instruction: old_prompt.into(),
                 instruction: "新的第二轮追问".into(),
                 first_turn: false,
                 selected_version: None,

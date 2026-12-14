@@ -469,22 +469,25 @@ test("actual App reopening Planner history does not move cached follow-ups past 
   } finally { stream.onPlanStream = undefined; releasePrevious?.(); await context.close(); }
 });
 
-test("actual App renders an edited Planner goal once even when replay contains it", { timeout: 45_000 }, async () => {
+for (const imageOnly of [false, true]) test(`actual App renders an edited Planner ${imageOnly ? "image-only " : ""}goal once even when replay contains it`, { timeout: 45_000 }, async () => {
   // An opening edit moves the goal row to the replacement revision. Its full
   // saved replay must still skip the goal already shown in the header.
   const config = { repository: "/mock/goal-dup", model: "test/model", thinkingLevel: "medium", maxParallel: 2, maxFeedback: 3, autoApprove: true };
   const empty = { runId: "", config: null, graph: { originalGoal: "", nodes: [], edges: [] }, nodes: {},
     plan: null, executions: [], events: [], approved: false, paused: false, phase: "draft", base: "", feedbackCounts: {} };
+  const goal = imageOnly ? "" : "Only goal";
   const saved = { ...empty, runId: "goal-dup-run", config, planType: "graph", phase: "awaiting_approval", planningId: "goal-plan",
-    graph: { originalGoal: "Only goal", nodes: [], edges: [] },
+    title: "Sidebar label", graph: { originalGoal: goal, nodes: [], edges: [] },
     events: [
       { type: "created", sequence: 1, planning_id: "old-goal", timestamp: 1 },
       { type: "planner_conversation_edited", sequence: 2, timestamp: 2, first_turn: true,
-        old_instruction: "Old goal", instruction: "Only goal", from_message_timestamp: 1 },
+        old_instruction: "Old goal", instruction: goal, from_message_timestamp: 1 },
       { type: "graph_revised", sequence: 3, planning_id: "goal-plan", timestamp: 3 },
     ] };
-  const output = line({ type: "message_start", message: { role: "user", content: [{ type: "text", text: "Only goal" }] } })
-    + line({ type: "message_end", message: { role: "user", content: [{ type: "text", text: "Only goal" }] } })
+  const content = imageOnly ? [{ type: "image", mimeType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }] : [{ type: "text", text: goal }];
+  const output = line({ type: "message_start", message: { role: "user", content } })
+    + line({ type: "message_end", message: { role: "user", content } })
     + assistant("Only answer");
   const { context, page, errors } = await newPage(route => {
     const command = new URL(route.request().url()).pathname.slice(5), body = route.request().postDataJSON();
@@ -516,8 +519,10 @@ test("actual App renders an edited Planner goal once even when replay contains i
     await page.getByText("Only answer", { exact: true }).first().waitFor();
     await page.waitForTimeout(500);
     assert.equal(await page.getByText("Old answer", { exact: true }).count(), 0);
-    assert.equal(await page.locator('.chat-bubble-user', { hasText: "Only goal" }).count(), 1,
-      "the goal renders once as the conversation header, not again in the saved replay");
+    assert.equal(await page.locator('.chat-bubble-user', { hasText: "Sidebar label" }).count(), 0);
+    assert.equal(await page.locator(imageOnly ? '.chat-user-image-thumb' : '.chat-bubble-user').count(), 1,
+      "the opening renders once, from the header or the saved transcript");
+    if (!imageOnly) assert.equal(await page.locator('.chat-bubble-user').textContent(), goal);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

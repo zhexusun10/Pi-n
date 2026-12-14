@@ -514,8 +514,6 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       if (fileMentions.length > 0) {
         const prefix = fileMentions.join(" ");
         combinedPrompt = trimmed ? `${prefix} ${trimmed}` : prefix;
-      } else if (!combinedPrompt && (restoredImages.length > 0 || structuredImages.length > 0)) {
-        combinedPrompt = t("请查看附图。");
       }
       const displayText = combinedPrompt;
       const combinedImages = restoredImages.length || structuredImages.length

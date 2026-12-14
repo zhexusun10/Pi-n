@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-14
+
 ### Added
 
 - Opt-in runtime diagnostics now report database write and checkpoint timings, search and history cache usage, and snapshot response sizes and encoding time.
@@ -15,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Each card in a Markdown image stack now follows its image’s original aspect ratio instead of using a fixed 16:10 frame.
+- The sidebar Settings button now has 8px of space above and below it.
+- Resending an edited message keeps the text and image previews in place while waiting for confirmation.
+- Sending or editing an image-only message no longer adds a request to inspect the images. Direct preserves these messages across version switches and branches. Planner history and search no longer repeat them or show abandoned replies after an edit.
+- Resizing an image no longer breaks Planner message delivery tracking or editing. Private tracking IDs stay out of model input.
+- First-text diagnostics now also cover replies whose first visible text arrives in the final provider event.
 - Dragging a workspace or conversation now leaves equal room for its shadow on both sides of the sidebar.
 - Hover controls below assistant replies sit slightly farther from the text while staying clear of the session bar.
 - Markdown task lists now show checkboxes in place of bullets, keeping wrapped text aligned with regular list items.
@@ -29,10 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Pi^n now initializes the Bash timeout to 120 seconds instead of 180. Existing `/timeout` choices are preserved.
+- Workspace names and paths sit 2px closer together in sidebar cards.
 - Scrollbar thumbs now use their former hover color as soon as they appear and change color only while pressed.
 - Sidebar context menus and conversation previews now use white backgrounds. Royal Blue is no longer a pin option; existing Royal Blue pins and the remembered quick-pin color switch to Blue.
 - Text, icons and sidebar selections now use the same neutral grays across accent themes. Workspace and conversation cards use a lighter gray on hover and a darker gray when selected, without visible borders. Message bubbles, primary actions and status indicators retain their colors.
-- On macOS, the collapsed sidebar clears the native window controls and returns to its compact width in fullscreen. The workbench extends behind the drag strip, and Control–Command–S toggles the sidebar without interrupting typing.
+- On macOS, the window controls have more space above them, and the sidebar logo and toggle sit closer to them. Messages soften as they scroll under the transparent titlebar, and the execution graph header takes up less space. The sidebar’s inner corners use a 12px radius. The collapsed sidebar clears the native controls and narrows in fullscreen. Control–Command–S toggles it without interrupting typing.
 - Both READMEs now show the Windows desktop UI at a consistent 16:9 window size, with rounded corners, a PowerShell terminal, a copyable TypeScript test, regression and benchmark tables, and side-by-side SQL and TypeScript changes. The new Pi^n context screenshots replay the original GPT-6 Luna `Hi` session.
 - The white sidebar now meets the workspace at an inward-curving divider, with less space below Settings. Home backgrounds fill only the area to its right. The three-color grid uses thinner 0.8px lines, and the welcome text aligns with the Direct / Compile switch. The workbench and docked terminal extend to the window edges, separated by a straight horizontal line.
 - Long sessions update live token totals incrementally and skip redundant checkpoints for byte-only output. Concurrent searches can match cached messages without blocking each other.
@@ -2148,7 +2158,10 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.4.1...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/zhexusun10/pi-n/compare/v2.5.0...v2.6.0
+[2.5.0]: https://github.com/zhexusun10/pi-n/compare/v2.4.2...v2.5.0
+[2.4.2]: https://github.com/zhexusun10/pi-n/compare/v2.4.1...v2.4.2
 [2.4.1]: https://github.com/zhexusun10/pi-n/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/zhexusun10/pi-n/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/zhexusun10/pi-n/compare/v2.2.0...v2.3.0

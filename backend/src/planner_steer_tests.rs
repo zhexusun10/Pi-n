@@ -107,7 +107,7 @@ fn planner_steer_tracks_rpc_and_consumption_by_identity_across_replay() {
         &service,
         &run_id,
         &planning_id,
-        &user(format!("same instruction{}", planner_steer_marker(&second))),
+        &user(format!("same instruction{}\n\n[Image: original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]", planner_steer_marker(&second))),
     );
     // A late RPC response must not regress a consumed turn back to queued.
     observe_planner_steer_line(&service, &run_id, &planning_id, &response(&second));

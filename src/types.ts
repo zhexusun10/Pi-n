@@ -382,6 +382,7 @@ export type PlannerAgentEvent =
   | { type: "extension_error"; extensionPath?: unknown; event?: unknown; error?: unknown }
   | { type: "agent_end" | "agent_settled" }
   | { type: "message_start" | "message_end"; piNReceivedAt?: number; timestamp?: number | string;
+      piNTiming?: import('./services/turnTiming').TurnTiming;
       message?: { role: string; content?: unknown; [key: string]: unknown } }
   | { type: "message_update"; assistantMessageEvent?: PlannerAssistantUpdate; piNTiming?: import('./services/turnTiming').TurnTiming }
   | { type: "tool_execution_start" | "tool_execution_end"; toolCallId?: string; toolName: string;

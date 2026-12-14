@@ -2,7 +2,9 @@
  * Only the reserved trailing UUID envelope is removed; source user text and
  * image blocks remain unchanged. An extension that removes the envelope early
  * simply prevents Pi^n from claiming consumption. */
-const marker = /\n\n<pi-n-steer-id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}<\/pi-n-steer-id>$/;
+// Pi may append coordinate hints when it delivers a queued image. Preserve
+// those hints for the model, and never strip a marker inside arbitrary prose.
+const marker = /\n\n<pi-n-steer-id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}<\/pi-n-steer-id>(?=(?:(?:\r?\n){1,2}\[Image: original \d+x\d+, displayed at \d+x\d+\.(?: Multiply coordinates by [\d.]+ to map to original image\.)?\])*$)/;
 
 export function stripPlannerSteerMarker(text: string): string {
   return text.replace(marker, "");

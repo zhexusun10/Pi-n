@@ -830,6 +830,7 @@ struct PlannerEditRecord {
     sequence: i64,
     old_instruction: String,
     first_turn: bool,
+    from_message_timestamp: Option<u64>,
 }
 
 struct PlanningGoalRecord {
@@ -837,6 +838,7 @@ struct PlanningGoalRecord {
     planning_id: String,
     goal: String,
     timestamp: u64,
+    created_at: Option<u64>,
 }
 
 struct PlanningOrderEntry {
@@ -929,19 +931,16 @@ fn load_run_search_data(
                     initial_planning_id = Some(planning.planning_id.clone());
                 }
                 record_planning_id(&planning.planning_id, sequence, timestamp);
-                let turn_goal = planning
-                    .goal
-                    .as_deref()
-                    .filter(|text| !text.trim().is_empty())
-                    .unwrap_or(goal.as_str());
-                if seen_planning_goals.insert(planning.planning_id.clone())
-                    && !turn_goal.trim().is_empty()
-                {
+                // An image-only turn has no searchable text, but its place in
+                // the sequence still determines which replies survive an edit.
+                let turn_goal = planning.goal.as_deref().unwrap_or(goal);
+                if seen_planning_goals.insert(planning.planning_id.clone()) {
                     planning_goals.push(PlanningGoalRecord {
                         sequence,
                         planning_id: planning.planning_id.clone(),
                         goal: turn_goal.to_string(),
                         timestamp,
+                        created_at: planning.created_at,
                     });
                 }
             }
@@ -971,35 +970,22 @@ fn load_run_search_data(
                 review_planning_ids.insert(planning.planning_id.clone());
                 record_planning_id(&planning.planning_id, sequence, timestamp);
             }
-            EventKind::GraphRevised {
-                planning_id,
-                planning,
-                ..
-            } => {
-                record_planning_id(planning_id, sequence, timestamp);
-                record_planning_id(&planning.planning_id, sequence, timestamp);
-                if let Some(goal) = planning.goal.as_deref() {
-                    if seen_planning_goals.insert(planning.planning_id.clone()) && !goal.trim().is_empty() {
-                        planning_goals.push(PlanningGoalRecord {
-                            sequence,
-                            planning_id: planning.planning_id.clone(),
-                            goal: goal.to_string(),
-                            timestamp,
-                        });
-                    }
-                }
-            }
-            EventKind::PlannerTurnAborted { planning }
+            EventKind::GraphRevised { planning, .. }
+            | EventKind::PlannerTurnAborted { planning }
             | EventKind::PlanningFailed { planning }
             | EventKind::PlannerWorkspaceSelected { planning } => {
+                if let EventKind::GraphRevised { planning_id, .. } = &kind {
+                    record_planning_id(planning_id, sequence, timestamp);
+                }
                 record_planning_id(&planning.planning_id, sequence, timestamp);
                 if let Some(goal) = planning.goal.as_deref() {
-                    if seen_planning_goals.insert(planning.planning_id.clone()) && !goal.trim().is_empty() {
+                    if seen_planning_goals.insert(planning.planning_id.clone()) {
                         planning_goals.push(PlanningGoalRecord {
                             sequence,
                             planning_id: planning.planning_id.clone(),
                             goal: goal.to_string(),
                             timestamp,
+                            created_at: planning.created_at,
                         });
                     }
                 }
@@ -1033,12 +1019,14 @@ fn load_run_search_data(
                 old_instruction,
                 instruction,
                 first_turn,
+                from_message_timestamp,
                 ..
             } => {
                 planner_edits.push(PlannerEditRecord {
                     sequence,
                     old_instruction: old_instruction.clone(),
                     first_turn: *first_turn,
+                    from_message_timestamp: *from_message_timestamp,
                 });
                 if !first_turn {
                     candidates.push(RawUserCandidate {
@@ -1193,13 +1181,19 @@ fn load_run_search_data(
             continue;
         }
         let target_clean = clean_user_message(&pedit.old_instruction);
-        if target_clean.is_empty() {
-            continue;
-        }
+        let matches = |text: &str, created_at: Option<u64>| {
+            if !target_clean.is_empty() {
+                return clean_user_message(text) == target_clean;
+            }
+            // Never claim a different file-only prompt just because stripping
+            // its managed path also produces an empty string.
+            (text.is_empty() || text == pedit.old_instruction)
+                && !created_at.zip(pedit.from_message_timestamp).is_some_and(|(start, at)| start > at)
+        };
         let goal_start = planning_goals
             .iter()
             .rev()
-            .find(|g| g.sequence < pedit.sequence && clean_user_message(&g.goal) == target_clean)
+            .find(|g| g.sequence < pedit.sequence && matches(&g.goal, g.created_at))
             .map(|g| g.sequence);
         let steer_start = candidates
             .iter()
@@ -1207,7 +1201,7 @@ fn load_run_search_data(
             .find(|c| {
                 c.is_planner
                     && c.sequence < pedit.sequence
-                    && clean_user_message(&c.text) == target_clean
+                    && matches(&c.text, c.timestamp)
             })
             .map(|c| c.sequence);
         let start = match (goal_start, steer_start) {

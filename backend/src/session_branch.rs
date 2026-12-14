@@ -357,7 +357,7 @@ fn without_planner_steer_marker(text: &str) -> &str {
     }
 }
 
-fn without_image_dimension_hints(mut text: &str) -> &str {
+pub(crate) fn without_image_dimension_hints(mut text: &str) -> &str {
     loop {
         let Some((prefix, hint)) = text.rsplit_once("[Image: original ") else {
             return text;
@@ -377,19 +377,14 @@ fn without_image_dimension_hints(mut text: &str) -> &str {
                     && h.bytes().all(|b| b.is_ascii_digit())
             })
         };
-        let valid_rest = rest
-            .strip_suffix('.')
-            .map(is_dims)
-            .or_else(|| {
-                rest.strip_suffix(" to map to original image.")
-                    .and_then(|value| value.split_once(". Multiply coordinates by "))
-                    .map(|(dims, scale)| {
-                        is_dims(dims)
-                            && !scale.is_empty()
-                            && scale.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-                    })
-            })
-            .unwrap_or(false);
+        let valid_rest = rest.strip_suffix('.').is_some_and(is_dims)
+            || rest.strip_suffix(" to map to original image.")
+                .and_then(|value| value.split_once(". Multiply coordinates by "))
+                .is_some_and(|(dims, scale)| {
+                    is_dims(dims)
+                        && !scale.is_empty()
+                        && scale.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                });
         if !is_dims(orig) || !valid_rest {
             return text;
         }
@@ -647,12 +642,13 @@ fn prepare_user_branch(
     for entry in values.iter().skip(1) {
         let content = user_text(entry);
         let matches_text = content.as_deref().is_some_and(|text| {
-            let text = if planner {
-                without_planner_steer_marker(text)
-            } else {
-                text
-            };
+            // Pi appends resize hints after the private steer marker.
             let normalized = without_image_dimension_hints(text);
+            let normalized = if planner {
+                without_planner_steer_marker(normalized)
+            } else {
+                normalized
+            };
             let direct = text == old_text
                 || normalized == old_text
                 || (planner
@@ -996,6 +992,15 @@ mod tests {
     }
 
     #[test]
+    fn image_only_turn_matches_after_pi_appends_resize_hints() {
+        let hint = "[Image: original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]";
+        let text = format!("\n\n{hint}\n{hint}");
+        assert_eq!(without_image_dimension_hints(&text), "");
+        let output = json!({"type":"message_start", "message":{"role":"user", "content":text}});
+        assert_eq!(unique_output_user_turn_offset(&output.to_string(), ""), Some(0));
+    }
+
+    #[test]
     fn planner_steer_marker_does_not_break_editing_the_recorded_turn() {
         let temp = tempfile::tempdir().unwrap();
         let id = Uuid::new_v4().to_string();
@@ -1005,7 +1010,7 @@ mod tests {
             json!({"type":"session", "id":id, "cwd":temp.path()}),
             json!({"type":"message", "id":"goal", "parentId":null, "message":{"role":"user","content":"goal"}}),
             json!({"type":"message", "id":"steer", "parentId":"goal", "message":{"role":"user",
-                "content":format!("inspect\n\n<pi-n-steer-id>{steer}</pi-n-steer-id>")}}),
+                "content":format!("inspect\n\n<pi-n-steer-id>{steer}</pi-n-steer-id>\n\n[Image: original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]")}}),
         ];
         fs::write(
             &path,

@@ -66,6 +66,20 @@ test("Planner user turns follow the transcript parser's start/end rules", () => 
   ].join("\n")), ["Original", "stopped steer"]);
 });
 
+test("image-only Planner turns reconcile with their header and saved revision", () => {
+  const image = { type: "image" as const, mimeType: "image/png", data: "AAAA" };
+  const line = (type: string) => JSON.stringify({ type, message: { role: "user", content: [image] } });
+  const turns = plannerUserTurns([line("message_start"), line("message_end")].join("\n"));
+  assert.deepEqual(turns, [""]);
+  assert.equal(skipsFirstPersistedTurn(turns, ""), true);
+  assert.equal(skipsFirstPersistedTurn(turns, undefined), false);
+  const entries: ChatMessage[] = [{ id: "goal", role: "user", text: "start" },
+    { id: "follow", role: "user", text: "", images: [image], timestamp: 200 }];
+  const revision: PlanningSummary = { planningId: "second", goal: "", createdAt: 210,
+    roles: {}, totalPlanningDuration: 0, modelDuration: 0 };
+  assert.equal(plannerHistoryMessageSources(entries, [revision], ["second"], new Set()).get("follow"), "second");
+});
+
 test("Planner user start/end matching resets at each revision boundary", () => {
   const marker = (id: string) => JSON.stringify({ type: "pi_n_planning_source", planningId: id, startOffset: 0 });
   const user = (type: string, text: string) => JSON.stringify({ type, message: { id: "reused", role: "user", content: [{ type: "text", text }] } });
@@ -207,6 +221,15 @@ test("Planner transport identity survives replay but is absent from model contex
   assert.equal(projected[0].content[1], image);
   assert.equal(projected[1], messages[1], "assistant output is never rewritten");
   assert.equal(plannerSteerId(text), id);
+  const hint = "[Image: original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]";
+  const suffix = `\n\n${hint}\n${hint}`;
+  const resized = [{ type: "text", text: text + suffix }, image];
+  assert.equal(plannerContentSteerId(resized), id);
+  assert.equal(stripPlannerContext(plannerContentText(resized)), "inspect 🚀");
+  assert.equal(plannerSteerContext([{ role: "user", content: resized }])[0].content[0].text,
+    text.slice(0, text.indexOf("\n\n<pi-n-steer-id>")) + suffix);
+  const literal = { role: "user", content: text + "\nmore text" };
+  assert.equal(plannerSteerContext([literal])[0], literal);
   const extended = [{ type: "text", text }, { type: "text", text: "extension note" }];
   assert.equal(plannerContentSteerId(extended), id, "a later extension text block does not hide the identity");
   assert.equal(stripPlannerContext(plannerContentText(extended)), "inspect 🚀\nextension note");

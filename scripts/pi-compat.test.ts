@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, relative, isAbsolute } from 'node:path';
 import { Agent } from '../pi/packages/agent/src/index.ts';
 import { InMemoryCredentialStore } from '../pi/packages/ai/src/auth/credential-store.ts';
+import { configureAgentDir } from '../engine/agent-dir.mjs';
 import { createPiNModelRuntime } from '../engine/pi-provider-compat.ts';
 import { loadExtensions } from '../pi/packages/coding-agent/src/core/extensions/loader.ts';
 import { DefaultResourceLoader } from '../pi/packages/coding-agent/src/core/resource-loader.ts';
@@ -629,11 +630,12 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
   assert.ok(standalone.extensions[0].commands.has('timeout'));
 
   const dir = mkdtempSync(join(tmpdir(), 'pi-n-simple-timeout-bridge-'));
-  const envKeys = ['PI_N_MODE', 'PI_N_AGENT_KIND', 'PI_N_EXECUTION_KIND', 'PI_TIMEOUT_SETTINGS'];
+  const envKeys = ['PI_N_MODE', 'PI_N_AGENT_KIND', 'PI_N_EXECUTION_KIND', 'PI_TIMEOUT_SETTINGS', 'PI_CODING_AGENT_DIR'];
   const previous = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
   try {
-    const settingsPath = join(dir, 'pi-timeout.json');
-    process.env.PI_TIMEOUT_SETTINGS = settingsPath;
+    process.env.PI_CODING_AGENT_DIR = dir;
+    delete process.env.PI_TIMEOUT_SETTINGS;
+    configureAgentDir();
 
     // Non-serial role: pi-n-workspace-policy owns `bash`, pi-simple-timeout bridges schema/default timeout & /timeout live updates.
     process.env.PI_N_MODE = 'node';
@@ -662,8 +664,9 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
     assert.ok(timeoutExt.commands.has('timeout'), '/timeout command stays registered');
     assert.match(
       (policyExt.tools.get('bash')!.definition.parameters as any).properties.timeout.description,
-      /default 180s/,
+      /default 120s/,
     );
+    assert.equal(bridge.getPolicy()?.getDefaultTimeoutSeconds(), 120);
 
     // Live /timeout update refreshes pi-n-workspace-policy's bash schema and applies default timeout + prefix.
     const timeoutCmd = timeoutExt.commands.get('timeout')!;
@@ -694,6 +697,7 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
 
     // Serial role: pi-n-workspace-policy does not register bash, so pi-simple-timeout registers bash directly.
     process.env.PI_N_AGENT_KIND = 'serial';
+    configureAgentDir();
     const serialBridge = createBashTimeoutBridge();
     const serialLoader = new DefaultResourceLoader({
       cwd: dir,
@@ -711,7 +715,9 @@ test('bundled pi-simple-timeout cooperates with pi-n-workspace-policy without ba
     const serialLoaded = serialLoader.getExtensions();
     assert.deepEqual(serialLoaded.errors, []);
     assert.equal(serialLoaded.extensions.find(ext => ext.path.includes(workspacePolicyName))!.tools.has('bash'), false);
-    assert.equal(serialLoaded.extensions.find(ext => ext.path.includes(simpleTimeoutName))!.tools.has('bash'), true);
+    const serialBash = serialLoaded.extensions.find(ext => ext.path.includes(simpleTimeoutName))!.tools.get('bash')!;
+    assert.match((serialBash.definition.parameters as any).properties.timeout.description, /no default timeout/,
+      'restarting Pi^n preserves /timeout off');
   } finally {
     for (const key of envKeys) {
       if (previous[key] === undefined) delete process.env[key];

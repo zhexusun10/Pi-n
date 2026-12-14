@@ -19,7 +19,7 @@ Manage bundled extensions in **Settings → Global Pi extensions**. Four are ena
 
 - **`pi-trim`** *(always enabled)*: trims Pi's redundant system-prompt boilerplate while preserving tool schemas, `<rules>`, and your instructions.
 - **`pi-continuity`**: automatically recovers interrupted streams, output-length truncations, cooldowns, and dangling tool-call tails without injecting synthetic "Continue" prompts.
-- **`pi-simple-timeout`**: adds a configurable default timeout (180s by default; live-adjustable via `/timeout`) to `bash` commands so stalled processes do not hang a run.
+- **`pi-simple-timeout`**: Pi^n starts `bash` commands with a 120s default timeout. Change it with `/timeout` or restore the Pi^n setting with `/timeout 120s`. Existing settings are preserved.
 - **`pi-better-web-search`**: provides `web_search` and URL fetching via Parallel, Octen, Keenable, Exa, Perplexity, or DeepSeek. Parallel and Octen use dedicated schemas without cross-provider fallback; Parallel takes priority if both are configured. In Settings → Extensions, choose **Configure** on the pi-better-web-search row to manage local API keys and choose one preferred provider for search and fetch. Choosing Perplexity leaves fetch on automatic. The Keenable row includes an opt-in for its free public endpoint. Queries and URLs sent to that endpoint may be public.
 - **`pi-n-fast`** starts off. Click **Add** to enable [speed commands](#pi-slash-commands) per session. To request Fast by default, choose **Configure → Global**. Neither option changes your standalone Pi settings.
 

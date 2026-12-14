@@ -279,7 +279,7 @@ impl Runtime {
         {
             return Err("Select a completed node to message".into());
         }
-        if instruction.trim().is_empty() {
+        if !has_message_content(instruction, images.as_deref()) {
             return Err("Enter a message for the node".into());
         }
         self.emit(EventKind::NodeMessaged {
@@ -307,7 +307,7 @@ impl Runtime {
         if !self.state.approved {
             return Err("Approve the graph before updating a node".into());
         }
-        if instruction.trim().is_empty() {
+        if !has_message_content(instruction, images.as_deref()) {
             return Err("Enter an instruction for the node".into());
         }
         self.emit(EventKind::NodeMessaged {
@@ -340,7 +340,7 @@ impl Runtime {
         images: Option<Vec<ImageAttachment>>,
         request_id: Option<String>,
     ) -> Result<(), String> {
-        if instruction.trim().is_empty() {
+        if !has_message_content(instruction, images.as_deref()) {
             return Err("Enter an instruction for the node".into());
         }
         if self.queue_waiting_node_message(node, instruction, images.clone(), request_id.clone())? {
@@ -421,7 +421,7 @@ impl Runtime {
         selected_version: Option<usize>,
         user_turn_offset: Option<usize>,
     ) -> Result<(), String> {
-        if instruction.trim().is_empty() {
+        if !has_message_content(instruction, images.as_deref()) {
             return Err("Enter a replacement message".into());
         }
         // Completed conversations edit in the source directory: branch the Pi
@@ -769,8 +769,9 @@ impl Runtime {
                 EventKind::Invalidated {
                     target,
                     instruction,
+                    images,
                     ..
-                } => target == node && !instruction.is_empty(),
+                } => target == node && has_message_content(instruction, images.as_deref()),
                 EventKind::ConversationEdited { target, .. } => target == node,
                 EventKind::FeedbackContinuationQueued { node: target, .. } => target == node,
                 _ => false,

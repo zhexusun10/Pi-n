@@ -169,13 +169,9 @@ export function EditableUserBubble({
   currentVersionIndex?: number;
   onSwitchVersion?: (targetIndex: number) => void;
 }) {
-  const bubbleRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
   const compositionEndedAtRef = useRef(0);
-  // Selecting the caret is only an entry behavior. Re-applying it whenever
-  // `draft` changes would jump the caret to the end on every keystroke.
-  const editingRef = useRef(false);
   const [copied, setCopied] = useState(false);
   // The confirmation outlives its 1.5s timer by one fade: `.copied` is what
   // keeps this hover-only button visible, so dropping the checkmark with it
@@ -204,7 +200,7 @@ export function EditableUserBubble({
   // in its editor: a poll or a failed resume must never roll back durable turns.
   const previewingEdit = editing && submitting;
   const showEditor = editing && !submitting;
-  const readText = previewingEdit ? draft.trim() || t("请查看附图。") : cleanText;
+  const readText = previewingEdit ? draft.trim() : cleanText;
   const previewEnd = useMemo(() => computeUserBubblePreviewEnd(readText), [readText]);
   const isCollapsible = previewEnd < readText.length;
 
@@ -287,7 +283,7 @@ export function EditableUserBubble({
     setCopyHold(false);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editing) {
       setCopied(false);
       setCopyHold(false);
@@ -318,25 +314,12 @@ export function EditableUserBubble({
   const showCopied = copied || copyHold;
 
   useLayoutEffect(() => {
-    if (!showEditor) {
-      editingRef.current = false;
-      return;
-    }
     const textarea = textareaRef.current;
-    if (textarea) {
-      textarea.style.height = "auto";
-      const scrollH = textarea.scrollHeight;
-      if (scrollH > 0) {
-        textarea.style.height = `${scrollH}px`;
-      }
-      if (!editingRef.current) {
-        textarea.focus();
-        const end = textarea.value.length;
-        textarea.setSelectionRange(end, end);
-      }
-    }
-    editingRef.current = true;
-  }, [showEditor, draft]);
+    if (!showEditor || !textarea) return;
+    textarea.focus();
+    const end = textarea.value.length;
+    textarea.setSelectionRange(end, end);
+  }, [showEditor]);
 
   // Confirming the original message retries from the same conversation turn.
   const hasContent = draft.trim().length > 0 || editImages.length > 0;
@@ -450,10 +433,9 @@ export function EditableUserBubble({
   };
 
   const submit = async () => {
-    const trimmed = draft.trim();
+    const value = draft.trim();
     const currentEditImages = editImagesRef.current;
-    const value = trimmed || (currentEditImages.length > 0 ? t("请查看附图。") : "");
-    if (!value || disabled || submittingRef.current) return;
+    if ((!value && !currentEditImages.length) || disabled || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setPasteError("");
@@ -551,22 +533,24 @@ export function EditableUserBubble({
           {previewImages.length > 0 && (
             <div className="chat-user-images-preview">
               {previewImages.map((img, idx) => (
-                showEditor ? (
-                  <div key={editImages[idx]?.id ?? idx} className="chat-user-image-item">
-                    <button
-                      type="button"
-                      className="chat-user-image-thumb"
-                      onClick={() => setPreviewIndex(idx)}
-                      aria-label={t("预览图片")}
-                    >
-                      {img.src ? (
-                        <img
-                          src={img.src}
-                          alt={img.alt}
-                          className="chat-user-img"
-                        />
-                      ) : null}
-                    </button>
+                <div key={idx} className="chat-user-image-item">
+                  <button
+                    type="button"
+                    className="chat-user-image-thumb"
+                    onClick={() => setPreviewIndex(idx)}
+                    onContextMenu={showEditor ? undefined : (event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setImageMenu({
+                        anchor: { x: event.clientX, y: event.clientY, trigger: event.currentTarget },
+                        index: idx,
+                      });
+                    }}
+                    aria-label={t("预览图片")}
+                  >
+                    {img.src && <img src={img.src} alt={img.alt} className="chat-user-img" />}
+                  </button>
+                  {showEditor && (
                     <button
                       type="button"
                       className="chat-user-image-remove-btn"
@@ -580,44 +564,19 @@ export function EditableUserBubble({
                     >
                       <X size={10} />
                     </button>
-                  </div>
-                ) : (
-                  <button
-                    key={idx}
-                    type="button"
-                    className="chat-user-image-thumb"
-                    onClick={() => setPreviewIndex(idx)}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setImageMenu({
-                        anchor: { x: event.clientX, y: event.clientY, trigger: event.currentTarget },
-                        index: idx,
-                      });
-                    }}
-                    aria-label={t("预览图片")}
-                  >
-                    <img
-                      src={img.src}
-                      alt={img.alt}
-                      className="chat-user-img"
-                    />
-                  </button>
-                )
+                  )}
+                </div>
               ))}
             </div>
           )}
 
           {/* 用户气泡：有文字内容或正在编辑时呈现 */}
-          {(cleanText || editing) ? (
-            <div
-              ref={bubbleRef}
-              className={`chat-bubble-user${showEditor ? " editing" : ""}`}
-            >
+          {(readText || showEditor) ? (
+            <div className={`chat-bubble-user${showEditor ? " editing" : ""}`}>
               {showEditor ? (
                 <div className="chat-bubble-edit-grid">
                   <span className="chat-bubble-edit-mirror" aria-hidden="true">
-                    {draft ? (draft.endsWith("\n") ? `${draft} ` : draft) : " "}
+                    {draft.endsWith("\n") ? `${draft} ` : draft}
                   </span>
                   <textarea
                     ref={textareaRef}

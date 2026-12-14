@@ -45,7 +45,8 @@ export function plannerUserTurns(output: string): string[] {
         if (messageId) started.add(messageId);
       }
       const text = stripPlannerContext(plannerContentText(content)).trim();
-      if (text) turns.push(text);
+      if (text || (Array.isArray(content) && content.some(part => part?.type === "image" &&
+        typeof part.mimeType === "string" && typeof part.data === "string"))) turns.push(text);
     } catch {
       // Incomplete JSONL lines are still being written by the Planner.
     }
@@ -94,7 +95,8 @@ export function plannerHistoryMessageSources(
     const next = messages.slice(index + 1).find(item => item.role === "user" && !item.plannerSteerId && item.timestamp != null);
     const candidates = turns.filter(turn => eligible.has(turn.planningId) && !reviewIds.has(turn.planningId) &&
       !claimed.has(turn.planningId) && turn.createdAt != null && turn.createdAt >= message.timestamp! &&
-      (next?.timestamp == null || turn.createdAt < next.timestamp) && !!turn.goal &&
+      (next?.timestamp == null || turn.createdAt < next.timestamp) && turn.goal != null &&
+      (turn.goal || message.images?.length) &&
       plannerUserTurnKey(turn.goal) === plannerUserTurnKey(message.text));
     if (candidates.length !== 1) continue;
     sources.set(message.id, candidates[0].planningId);
@@ -107,6 +109,6 @@ export function plannerHistoryMessageSources(
  * conversation header rendered above it. A partial window whose first row is
  * a later steer must stay visible; hiding it would drop the user's message. */
 export function skipsFirstPersistedTurn(turns: readonly string[], firstTurnText?: string): boolean {
-  if (!turns.length || !firstTurnText) return false;
+  if (!turns.length || firstTurnText === undefined) return false;
   return plannerUserTurnKey(turns[0]) === plannerUserTurnKey(firstTurnText);
 }

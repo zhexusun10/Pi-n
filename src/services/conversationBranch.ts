@@ -84,7 +84,7 @@ export function localMessagesAfterEdit(
     laterIds.has(message.id) || Boolean(message.steerRequestId && !priorRequests.has(message.steerRequestId));
   const isActiveReplacement = (message: ChatMessage) =>
     edit.target === node &&
-    Boolean(edit.instruction) &&
+    Boolean(edit.instruction || edit.images?.length) &&
     stripNodePrefix(message.text) === stripNodePrefix(edit.instruction ?? "") &&
     (sourceIds.has(message.id) || Boolean(message.steerRequestId && sourceRequests.has(message.steerRequestId)));
   const matchesAbandonedEvent = (message: ChatMessage) =>
@@ -92,7 +92,7 @@ export function localMessagesAfterEdit(
     (abandonedIds.has(message.id) || Boolean(message.steerRequestId && abandonedRequests.has(message.steerRequestId)));
   // An edited copy keeps its display ID after retiring its transport identity.
   // Follow the durable edit chain to distinguish equal text in different turns.
-  const boundary = edit.target === node && edit.old_instruction
+  const boundary = edit.target === node && edit.old_instruction !== undefined
     ? messages.findIndex(message => stripNodePrefix(message.text) === edit.old_instruction &&
       (!sourceIds.size || sourceIds.has(message.id) ||
         (message.steerRequestId && sourceRequests.has(message.steerRequestId))))
@@ -273,8 +273,9 @@ export function sessionEntriesAfterNodeEdit(options: {
       continue;
     }
     if (!entry.node) {
-      if (latestEdit.first_turn && latestEdit.instruction && index === 0) {
-        next.push({ ...entry, text: latestEdit.instruction });
+      if (latestEdit.first_turn && latestEdit.instruction !== undefined && index === 0 && !targetMsg.node) {
+        next.push({ ...(updatedMsg ?? entry), text: latestEdit.instruction, images: latestEdit.images,
+          timestamp: latestEdit.timestamp });
       } else {
         next.push(entry);
       }
@@ -480,7 +481,9 @@ export function versionsForEdit(state: Snapshot, edit: GraphEvent, index = index
     if (parent?.type === "conversation_edited") cursor = parent;
     else {
       versions.unshift({ id: `v${parent?.sequence ?? cursor.sequence}-before`, text: cursor.old_instruction ?? "",
-        images: parent?.images, timestamp: parent?.timestamp ?? cursor.timestamp, executionId: cursor.from_execution_id });
+        // The original opening points at Started, but its images live on Routed.
+        images: parent?.images ?? (cursor.first_turn ? index.serialImages : undefined),
+        timestamp: parent?.timestamp ?? cursor.timestamp, executionId: cursor.from_execution_id });
       break;
     }
   }

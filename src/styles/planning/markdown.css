@@ -20,18 +20,23 @@
   outline-offset: 2px;
 }
 
+/* Overlap the cards in one cell so flipping never changes the deck's footprint. */
 .markdown-image-stack-stage {
   position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 10;
-  min-height: 260px;
-  max-height: 460px;
+  display: grid;
+  place-items: center;
+  width: fit-content;
+  margin-inline: auto;
+  min-width: min(100%, 140px);
+  min-height: 110px;
   isolation: isolate;
 }
 
 .markdown-image-stack-card {
-  position: absolute;
-  inset: 0;
+  grid-area: 1 / 1;
+  --card-ratio: 1.6; /* Placeholder until the image loads. */
+  width: min(100cqw, calc(460px * var(--card-ratio)));
+  aspect-ratio: var(--card-ratio);
   border-radius: var(--radius-compact);
   background: var(--bg-canvas, #FFFFFF);
   border: var(--border-width) solid rgba(15, 23, 42, 0.1);
@@ -350,7 +355,6 @@
   .markdown-image-stack-stage {
     --stack-rest-x: 10px;
     --stack-fan-x: 24px;
-    min-height: 200px;
   }
 }
 

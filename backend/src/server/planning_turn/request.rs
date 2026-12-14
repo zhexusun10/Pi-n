@@ -116,7 +116,8 @@ pub(in crate::server) fn plan_goal_internal_with_preview(
     mut on_route: impl FnMut(&Route),
     mut on_planner_line: impl FnMut(&str),
 ) -> PlanningResult {
-    if goal.trim().is_empty() {
+    // A continuation resumes the validated retained turn, not a new prompt.
+    if continue_planning_id.is_none() && !crate::model::has_message_content(&goal, images.as_deref()) {
         return Err(("Enter a goal".into(), None));
     }
     let resolved_mode =

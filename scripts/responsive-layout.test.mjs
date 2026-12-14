@@ -165,7 +165,7 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     const card = page.locator(".project-workspace-item").first();
     const title = card.locator(".proj-name-row strong");
     assert.equal(await card.evaluate(el => el.querySelector(".proj-path-text").getBoundingClientRect().top
-      - el.querySelector(".proj-name-row").getBoundingClientRect().bottom), 2, "workspace title and path have a 2px gap");
+      - el.querySelector(".proj-name-row").getBoundingClientRect().bottom), 0, "workspace rows have no extra gap");
     await title.evaluate(element => {
       element.textContent = "RSI-Agent";
       // Exercise a taller font as well as the platform's default font metrics.
@@ -198,8 +198,13 @@ test(`desktop workbench adapts to available width and short windows (${reducedMo
     const titleLayout = await card.evaluate(element => {
       const title = element.querySelector(".proj-name-row strong");
       const path = element.querySelector(".proj-path-text");
+      // Measure the text, not the extra padding that protects title descenders.
+      const text = document.createRange();
+      text.selectNodeContents(title);
+      const titleBottom = text.getBoundingClientRect().bottom;
+      text.selectNodeContents(path);
       return { truncated: title.scrollWidth > title.clientWidth && getComputedStyle(title).textOverflow === "ellipsis",
-        separated: title.getBoundingClientRect().bottom <= path.getBoundingClientRect().top,
+        separated: titleBottom <= text.getBoundingClientRect().top,
         withinCard: path.getBoundingClientRect().bottom <= element.getBoundingClientRect().bottom };
     });
     assert.deepEqual(titleLayout, { truncated: true, separated: true, withinCard: true },

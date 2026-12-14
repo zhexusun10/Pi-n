@@ -279,7 +279,7 @@ impl ControlRequest {
             .instruction
             .as_deref()
             .ok_or("Enter a message for the merger")?;
-        if instruction.trim().is_empty() {
+        if !crate::model::has_message_content(instruction, self.images.as_deref()) {
             return Err("Enter a message for the merger".into());
         }
         if service.planning.load(Ordering::SeqCst) {

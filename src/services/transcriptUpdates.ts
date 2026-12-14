@@ -63,6 +63,18 @@ export function backfillAssistantText(
   return { text, added: text.slice(captured.length) };
 }
 
+/** A provider can deliver the first visible answer only in its terminal frame. */
+export function markFirstText(items: TranscriptItem[], start: number, timing: TranscriptItem['piNTiming']) {
+  if (!timing) return;
+  for (let i = start; i < items.length; i++) {
+    const row = items[i];
+    if (row.type === 'text' && row.role === 'assistant' && !row.rawOutput && row.content?.trim()) {
+      if (!row.piNTiming) items[i] = { ...row, piNTiming: timing };
+      break;
+    }
+  }
+}
+
 /** Attach Pi's text-only reply to its last visible block, never to a tool
  * preamble. The parser owns `items`; live React callers pass a private copy. */
 export function markAssistantReply(

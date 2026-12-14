@@ -119,8 +119,12 @@ impl Runtime {
                 }
                 Some(_) => with_instruction(),
                 None if mode == InputPlan::Continue => String::new(),
+                None if state.human_instruction
+                    && has_message_content(&state.instruction, Some(&images)) =>
+                {
+                    state.instruction.clone()
+                }
                 None if state.instruction.is_empty() => node.task.clone(),
-                None if state.human_instruction => state.instruction.clone(),
                 None => format!("{}\n{}", node.task, state.instruction),
             },
         };

@@ -39,7 +39,8 @@
   /* The traffic lights return immediately when leaving fullscreen, before
      the normal sidebar width transition has time to finish. */
   min-width: var(--sidebar-rail-width);
-  padding-top: calc(var(--desktop-titlebar-inset) + 28px);
+  /* Keep the 26px toggle centered 31px below the traffic lights (y = 17pt). */
+  padding-top: calc(var(--desktop-titlebar-inset) + 9px);
 }
 
 /* ---------- Content sizing ---------- */
@@ -554,7 +555,6 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
-  margin-bottom: 2px;
 }
 
 .proj-name-row strong {

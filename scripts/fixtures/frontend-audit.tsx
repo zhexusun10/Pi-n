@@ -81,15 +81,23 @@ function EditorFixture() {
   audit.open = () => setOpen(true);
   return <EditorModal isOpen={open} onClose={() => setOpen(false)} initialGraph={graph} busy={false} active={false} onSave={() => {}} onError={() => {}} />;
 }
-function BubbleFixture() {
+function BubbleFixture({ withImage = false }: { withImage?: boolean }) {
   const [draft, setDraft] = useState("Edited message");
+  const [sent, setSent] = useState<string>();
+  const images = withImage ? [{ type: "image" as const, mimeType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }] : undefined;
   audit.calls = audit.calls ?? 0;
-  return <EditableUserBubble text="Initial message" editing draft={draft} onDraftChange={setDraft}
-    onCancel={() => { audit.cancels = (audit.cancels ?? 0) + 1; }}
-    onSend={() => {
-      audit.calls += 1;
-      return new Promise<boolean>(resolve => { audit.resolve = resolve; });
-    }} />;
+  return <div className="chat-message-row user" style={{ maxWidth: 540 }}>
+    <EditableUserBubble text={sent ?? "Initial message"} images={images} timestamp={1} editing={sent === undefined}
+      draft={draft} onDraftChange={setDraft} onEdit={() => setSent(undefined)}
+      onCancel={() => { audit.cancels = (audit.cancels ?? 0) + 1; }}
+      onSend={async value => {
+        audit.calls += 1;
+        const accepted = await new Promise<boolean>(resolve => { audit.resolve = resolve; });
+        if (accepted) setSent(value);
+        return accepted;
+      }} />
+  </div>;
 }
 function NodeTaskFixture() {
   const [task, setTask] = useState("Original objective");
@@ -618,7 +626,7 @@ function TimeTookFixture() {
 
 const cases: Record<string, React.ComponentType> = {
   settings: SettingsFixture, editor: EditorFixture, bubble: BubbleFixture, unchangedBubble: UnchangedBubbleFixture,
-  nodeTask: NodeTaskFixture,
+  bubbleWithImage: () => <BubbleFixture withImage />, nodeTask: NodeTaskFixture,
   prompt: PromptFixture, compactPrompt: () => <PromptFixture compact uncontrolled />,
   landingPrompt: ModePromptFixture, compactModePrompt: () => <ModePromptFixture compact />,
   interruptPrompt: InterruptPromptFixture, transcript: TranscriptFixture, plannerTranscript: PlannerTranscriptFixture,

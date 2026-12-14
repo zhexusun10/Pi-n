@@ -1133,7 +1133,7 @@ impl Runtime {
             self.feedback_enabled(config.feedback_enabled)?
         };
         Self::validate_feedback_additions(&graph, None, config.feedback_enabled)?;
-        compile(&graph, true)
+        crate::compiler::compile_for_creation(&graph, planning.as_ref().and_then(|p| p.plan_type.as_deref()))
             .map_err(|errors| serde_json::to_string(&errors).unwrap_or_default())?;
         #[cfg(feature = "fixture")]
         if !known_engine(&config.engine) {

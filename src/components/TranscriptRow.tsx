@@ -68,7 +68,7 @@ export const TranscriptRow = memo(function TranscriptRow({ item, expanded, cards
     <span className={`system-pill${item.isError && item.role === "assistant" ? " conversation-error-message" : ""}`}>{item.content}</span>
   </div>;
   if (item.role === "user") {
-    const displayedText = (item.steerRequestId && steerAttachments?.text) ? steerAttachments.text : (item.content || "");
+    const displayedText = item.steerRequestId && steerAttachments?.text !== undefined ? steerAttachments.text : (item.content || "");
     const resolvedImages = mergeImageMetadata(item.images, steerAttachments?.images);
     return <AnimatedUserTurn id={item.steerRequestId ? `msg-${item.steerRequestId}` : item.id} animateAppear={item.animateAppear}
     className="chat-message-row user planner-user-turn"><EditableUserBubble text={displayedText} timestamp={item.timestamp}

@@ -328,6 +328,7 @@ static COMMANDS: &[Command] = &[
             r.arg("runId")?,
             r.arg("oldText")?,
             r.arg("instruction")?,
+            r.arg::<Option<bool>>("hasImages")?.unwrap_or(false),
             r.arg("versionIndex")?,
             r.arg("messageTimestamp")?,
             r.service,

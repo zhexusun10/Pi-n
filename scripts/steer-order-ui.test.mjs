@@ -370,9 +370,15 @@ for (const mode of ["serial", "graph"]) {
       await input.press("Alt+s");
       await expect.poll(() => page.evaluate(() => window.steerAudit.submissions.length)).toBe(1);
       assert.deepEqual(await page.evaluate(() => window.steerAudit.submissions[0]), {
-        text: "Please inspect the attached images.", images: [image], interrupt: true,
+        text: "", images: [image], interrupt: true,
       });
       await expect(page.locator(".prompt-box-preview-img")).toHaveCount(0);
+      const thumbnail = page.locator("img.chat-user-img");
+      await expect(thumbnail).toHaveCount(1);
+      await page.evaluate(() => window.steerAudit.consume("", window.steerAudit.snapshot().events.at(-1).request_id));
+      await page.getByText("OUTPUT AFTER STEER", { exact: true }).waitFor();
+      await expect(thumbnail).toHaveCount(1);
+      await expect(page.locator(".chat-message-row.user", { has: thumbnail }).locator(".chat-bubble-user")).toHaveCount(0);
       assert.equal(requests, 1);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }

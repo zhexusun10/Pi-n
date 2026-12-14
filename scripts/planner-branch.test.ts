@@ -68,6 +68,16 @@ test('Planner branch hides only abandoned turns while retaining earlier context 
   assert.doesNotMatch(visible, /abandoned|obsolete/);
 });
 
+test('editing an image-only Planner turn cuts the abandoned reply at its exact timestamp', () => {
+  const image = (timestamp: number) => JSON.stringify({ type: 'message_start', message: { role: 'user', timestamp,
+    content: [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }] } });
+  const log = [source('a'), image(10), 'keep', source('b'), image(20), 'abandoned', source('c'), user('edited'), 'new reply'].join('\n');
+  const visible = activePlannerOutput(log, [{ old_instruction: '', fromMessageTimestamp: 20, nextPlanningId: 'c' }]);
+  assert.match(visible, /keep/);
+  assert.match(visible, /new reply/);
+  assert.doesNotMatch(visible, /abandoned/);
+});
+
 test('Planner branch matches Pi follow-ups with a dynamic status prefix', () => {
   const log = [source('a'), user('first'), user('Current graph node status:\n- task: completed\n\nlater'), 'old reply'].join('\n') + '\n';
   assert.doesNotMatch(activePlannerOutput(log, [{ old_instruction: 'later' }]), /old reply/);

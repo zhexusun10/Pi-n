@@ -92,6 +92,7 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
   onPointerCancelActive,
 }) => {
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const [aspectRatio, setAspectRatio] = useState<number>();
 
   const setImgNode = useCallback((node: HTMLImageElement | null) => {
     imgRef.current = node;
@@ -120,8 +121,9 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
   else if (isBrowse) zIndex = absRel === 1 ? 8 : absRel === 2 ? 6 : 1;
   else zIndex = rel === 1 ? 8 : rel === 2 ? 6 : rel === 3 ? 4 : 1;
 
-  const dragStyle: React.CSSProperties = {
+  const dragStyle: React.CSSProperties & { "--card-ratio"?: number } = {
     zIndex,
+    "--card-ratio": aspectRatio,
     ...(isActive && isDragging ? {
       transform: `translate3d(${dragOffsetX}px, -4px, 0) rotate(${Math.max(-10, Math.min(10, dragOffsetX * 0.045))}deg) scale(1.015)`,
       transition: "none",
@@ -158,6 +160,9 @@ const StackCard: React.FC<StackCardProps> = React.memo(({
         ) : (
           <img
             ref={setImgNode}
+            onLoad={({ currentTarget: img }) => {
+              if (img.naturalWidth && img.naturalHeight) setAspectRatio(img.naturalWidth / img.naturalHeight);
+            }}
             src={image.src}
             alt={image.alt}
             title={image.title}

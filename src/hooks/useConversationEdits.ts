@@ -118,7 +118,10 @@ export function useConversationEdits({
       return false;
     };
     const cleanText = newText.trim();
-    if (!cleanText) return false;
+    const nextImages = editedImages !== undefined
+      ? (editedImages.length > 0 ? editedImages : undefined)
+      : targetMsg.images;
+    if (!cleanText && !nextImages?.length) return false;
     if (repositoryBlocked) {
       setError(repositoryError || t("正在确认项目绑定，请稍后重试。"));
       return false;
@@ -137,9 +140,6 @@ export function useConversationEdits({
 
     const parsedExisting = parseMessageAttachmentsAndText(targetMsg.text, targetMsg.files, targetMsg.images);
     const cleanExisting = stripNodePrefix(parsedExisting.cleanText);
-    const nextImages = editedImages !== undefined
-      ? (editedImages.length > 0 ? editedImages : undefined)
-      : targetMsg.images;
 
     const attachmentPrefix = extractLeadingAttachmentPrefix(targetMsg.text);
     const oldBackendText = prependAttachmentPrefix(attachmentPrefix, cleanExisting);
@@ -166,7 +166,7 @@ export function useConversationEdits({
         return false;
       }
       const selectedText = stripNodePrefix(selectedVersionData.text);
-      if (!selectedText) return false;
+      if (!selectedText && !selectedVersionData.images?.length) return false;
 
       if (isMergerMessage) {
         const mergerTargetNode = targetMsg.node && (targetMsg.node === "merger" || targetMsg.node.startsWith("merge:"))
@@ -235,7 +235,7 @@ export function useConversationEdits({
         if (!selectedNodeName) {
           if (routeType !== "graph" || !state.runId) throw new Error(t("当前没有可回退的 Planner 会话。"));
           const snap = await runtimeService.editPlanner({ runId: state.runId,
-            oldText: selectedText, instruction: selectedText, versionIndex: selectedVersion });
+            oldText: selectedText, instruction: selectedText, hasImages: !!selectedVersionData.images?.length, versionIndex: selectedVersion });
           if (!acceptReceipt(snap)) return false;
           return replacePlannerTurn(selectedText, { images: selectedVersionData.images }, selectedMessage, () => {
             if (isInitialGoal) {
@@ -294,7 +294,7 @@ export function useConversationEdits({
       try {
         if (!await requireEditRepository()) return false;
         const snap = await runtimeService.editPlanner({
-          runId: state.runId, oldText: oldBackendText, instruction: backendGoal,
+          runId: state.runId, oldText: oldBackendText, instruction: backendGoal, hasImages: !!nextImages?.length,
         });
         if (!acceptReceipt(snap)) return false;
         const updated = editedOpening(snap);
@@ -324,7 +324,7 @@ export function useConversationEdits({
       try {
         if (!await requireEditRepository()) return false;
         const snap = await runtimeService.editPlanner({
-          runId: state.runId, oldText: oldBackendText, instruction: backendGoal,
+          runId: state.runId, oldText: oldBackendText, instruction: backendGoal, hasImages: !!nextImages?.length,
           messageTimestamp: targetMsg.piMessageTimestamp,
         });
         if (!acceptReceipt(snap)) return false;
@@ -492,7 +492,7 @@ export function useConversationEdits({
       try {
         if (!await requireEditRepository()) return false;
         const snap = await runtimeService.editPlanner({ runId: state.runId,
-          oldText: oldBackendText, instruction: backendGoal });
+          oldText: oldBackendText, instruction: backendGoal, hasImages: !!nextImages?.length });
         if (!acceptReceipt(snap)) return false;
         return replacePlannerTurn(backendGoal, { displayText: backendGoal, files: parsedExisting.attachments, images: nextImages }, updatedMsg,
           () => setSessionEntries([...previousEntries, updatedMsg]));
