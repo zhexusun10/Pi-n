@@ -204,30 +204,31 @@ h3 {
 /* Cut the two inner corners out of the content, not the white sidebar.
    The native window clips the outer edges, including in maximized mode. */
 .landing-background,
-.main,
-.app-shell::after {
+.main {
   grid-area: 1 / 2;
   border-radius: var(--window-radius) 0 0 var(--window-radius);
 }
 
-/* Only draw the curved divider, not a second frame around the workspace. */
-.app-shell::after {
+/* Share the resize handle's stacking context so it paints over the divider. */
+.sidebar:not(.is-collapsed)::after {
   content: "";
+  position: absolute;
+  inset: 0 auto 0 100%;
+  border-radius: var(--window-radius) 0 0 var(--window-radius);
   box-sizing: border-box;
   width: var(--window-radius);
   border: 1px solid var(--border-default);
   border-right: 0;
+  /* Follow the workspace corners without casting a shadow into the content. */
+  box-shadow: var(--shell-card-shadow);
+  clip-path: inset(0 0 0 -8px);
   pointer-events: none;
-  z-index: 31;
+  z-index: 0;
 }
 
 /* There is no inner seam when the workspace fills the window. */
 .app-shell:has(> .sidebar.is-collapsed) {
   --window-radius: 0px;
-}
-
-.app-shell:has(> .sidebar.is-collapsed)::after {
-  display: none;
 }
 
 /* Desktop titlebar strip (macOS transparent overlay & Windows borderless):

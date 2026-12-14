@@ -886,7 +886,7 @@ test("sidebar cards have rounder corners and sent bubbles match the conversation
     }
     assert.equal(await bubble.evaluate(el => el.offsetHeight), 46, "single-line messages retain the sidebar logo alignment");
     const sidebarFrame = await page.locator(".sidebar").evaluate(element => {
-      const divider = getComputedStyle(element.closest(".app-shell"), "::after");
+      const divider = getComputedStyle(element, "::after");
       const bounds = element.getBoundingClientRect();
       const footer = element.querySelector(".sidebar-bottom").getBoundingClientRect();
       return [divider.borderRadius, divider.width, bounds.bottom - footer.bottom];
