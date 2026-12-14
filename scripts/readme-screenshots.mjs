@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { createServer } from 'vite';
 import { connectOrLaunchBrowser } from './fixtures/ui-browser.mjs';
-import { createWindowsContext, windowsFrameOptions } from './fixtures/readme-windows.mjs';
+import { createWindowsCapture, createWindowsContext } from './fixtures/readme-windows.mjs';
 
 const home = String.raw`C:\Users\Alex`;
 const repository = `${home}\\Projects\\pulse-cloud`;
@@ -1551,14 +1551,12 @@ try {
     page.on('pageerror', error => errors.push(String(error)));
 
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`, { waitUntil: 'domcontentloaded' });
-    const windowFrame = await windowsFrameOptions(page);
-    const capture = async (name, { target = page, clip } = {}) => {
+    const captureFrame = await createWindowsCapture(page);
+    const capture = async (name, options) => {
       await page.mouse.move(10, 10);
       await page.evaluate(() => document.fonts.ready);
       const path = `assets/readme-${name}${zh ? '-zh' : ''}.png`;
-      const options = target === page && !clip ? windowFrame : { clip };
-      const png = await target.screenshot({ animations: 'disabled', ...options });
-      screenshots.set(path, png);
+      screenshots.set(path, await captureFrame(options));
       console.log(`Captured ${path}`);
     };
     const captureComposer = async name => {
@@ -1792,13 +1790,8 @@ try {
     assert.ok(await description.evaluate(el => el.scrollHeight <= el.clientHeight), 'show the entire OpenAPI example');
     await page.mouse.move(10, 10);
     assert.ok(await hook.locator('button[type="submit"]').isEnabled());
-    const { x, y, width, height } = await hook.boundingBox();
-    const padding = 30;
-    const collapsedFooter = await collapseCards.boundingBox();
-    assert.ok(collapsedFooter.y + collapsedFooter.height < y - padding, 'keep transcript text out of the dialog crop');
-    await capture('ambient-hook', {
-      clip: { x: x - padding, y: y - padding, width: width + 2 * padding, height: height + 2 * padding },
-    });
+    // Capture just the dialog, without its backdrop or a second shadow.
+    await capture('ambient-hook', { target: hook });
     await page.keyboard.press('Escape');
     await hook.waitFor({ state: 'hidden' });
     assert.deepEqual(errors, []);

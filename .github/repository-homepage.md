@@ -57,6 +57,8 @@ The English and Simplified Chinese screenshots use the Windows desktop UI, inclu
 
 Run `node scripts/readme-screenshots.mjs` from the repository root after installing dependencies. Windows uses installed Microsoft Edge by default. On other hosts, install Playwright Chromium (`npx playwright install chromium`) or select a browser with `PI_N_BROWSER_CHANNEL`. Use a font with Simplified Chinese coverage. The script mocks Tauri and the API; no backend, real project or credentials are needed. Review `assets/readme-*.png` in both languages and keep the README captions aligned.
 
+Both capture scripts use `scripts/fixtures/readme-windows.mjs`. Playwright cannot capture the native desktop compositor, so the helper places a recorded light Mica color sample behind the transparent Windows titlebar and slightly enhances its saturation. It does not capture the desktop at runtime. A thin outline and shadow sit in transparent padding around each image. Full windows retain the original 2592 × 1458 content at 1.5× scale inside a 2688 × 1512 PNG. Detail crops have their own edges and no titlebar.
+
 To re-capture the two Pi^n context screenshots, run `node scripts/readme-token-usage.mjs <recording.json>` with local metadata containing the original `dataPath` and `runId`. This opens `events.sqlite` read-only, checks the published GPT-6 Luna `Hi` measurement and replays the recorded output through the same Windows UI. Do not commit the metadata, database or logs. This is not a new measurement and does not replace the original Codex screenshot.
 
 Maintainer checks belong in development documentation or issue tracking, not the product README.

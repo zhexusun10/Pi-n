@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refreshed the English and Chinese README screenshots with a sampled Windows Mica tint, a thin outline and a soft shadow to keep the window edges visible against GitHub’s background.
+
 ## [2.6.0] - 2026-12-14
 
 ### Added

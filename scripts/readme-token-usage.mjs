@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'vite';
 import { fixtureExecutionPage, fixtureFileChanges, fixtureSummaries } from './fixtures/current-api.mjs';
 import { connectOrLaunchBrowser } from './fixtures/ui-browser.mjs';
-import { createWindowsContext, windowsFrameOptions } from './fixtures/readme-windows.mjs';
+import { createWindowsCapture, createWindowsContext } from './fixtures/readme-windows.mjs';
 
 function loadRecording({ dataPath, runId }) {
   const db = new DatabaseSync(join(dataPath, 'events.sqlite'), { readOnly: true });
@@ -83,7 +83,7 @@ async function capture(browser, origin, snapshot, lang) {
     page.on('pageerror', error => errors.push(error.message));
     await page.clock.setFixedTime(new Date(execution.completedAt + 45_000));
     await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 90_000 });
-    const frame = await windowsFrameOptions(page);
+    const captureFrame = await createWindowsCapture(page);
     await page.locator(`[data-run-id="${runId}"]`).click();
     await page.getByText('Hi! What can I help you with?', { exact: true }).first().waitFor();
     await page.getByTestId('activity-summary-row').waitFor();
@@ -104,7 +104,7 @@ async function capture(browser, origin, snapshot, lang) {
     assert.ok(await page.getByTestId('composer-model-selector').filter({ hasText: 'GPT-6 Luna' }).isVisible());
     assert.ok(!(await page.locator('body').innerText()).includes(repository), 'Do not publish the local path');
     assert.deepEqual(errors, []);
-    return await page.screenshot({ ...frame, animations: 'disabled' });
+    return await captureFrame();
   } finally {
     await context.close();
   }
