@@ -580,8 +580,8 @@ export function parseTranscriptChunkLines(
         if (message?.role === "toolResult" && pendingTools.has(message.toolCallId)) {
           pushSessionMessage(message, undefined, undefined, rawRange);
         }
-        if (message?.role === "assistant" &&
-            (message.stopReason === "error" || message.stopReason === "aborted") && message.errorMessage) {
+        // Interrupt-and-send aborts the previous reply in this same stream.
+        if (message?.role === "assistant" && message.stopReason === "error" && message.errorMessage) {
           currentItems.push({
             id: rowId("system"),
             type: "system", role: "assistant", content: message.errorMessage, isError: true,

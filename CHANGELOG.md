@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Interrupting a reply to send a queued message no longer displays the cancelled reply as an error in Planner or node conversations.
 - Hiding Compile mode now hides the homepage subtitle without moving the slogan.
 
 ### Changed

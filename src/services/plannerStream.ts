@@ -272,7 +272,7 @@ export function applyPlannerAssistantMessageEnd(
   });
   if (failureStopReason === "error" || failureStopReason === "aborted") {
     items = settleInterruptedItems(items);
-    if (failureMessage) items = appendErrorItem(items, failureMessage);
+    if (failureStopReason === "error" && failureMessage) items = appendErrorItem(items, failureMessage);
   }
   const noticeTracker: NoticeTrackerState = { ...prev.noticeTracker };
   const notices = collectAssistantMessageNotices(noticeTracker, message);

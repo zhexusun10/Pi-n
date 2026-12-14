@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { VirtualizedTranscript } from "../src/components/VirtualizedTranscript.tsx";
 import { settleInterruptedItems } from "../src/services/transcriptSettle.ts";
-import { applyPlannerToolExecutionStart, applyPlannerUserMessageStart, initialPlannerStream } from "../src/services/plannerStream.ts";
+import { applyPlannerAssistantMessageEnd, applyPlannerToolExecutionStart, applyPlannerUserMessageStart, initialPlannerStream } from "../src/services/plannerStream.ts";
 import type { TranscriptItem } from "../src/types.ts";
 
 const line = (event: unknown) => JSON.stringify(event) + "\n";
@@ -65,6 +65,20 @@ test("a follow-up in the same live execution settles only the preceding unfinish
     assert.equal((html.match(/tool-status success/g) || []).length, 1);
     assert.equal((html.match(/tool-status running/g) || []).length, 1);
     assert.match(html, /tool-call-card terminal interrupted/);
+  }
+});
+
+test("interrupt-and-send settles cancelled replies without hiding genuine errors", () => {
+  for (const stopReason of ["aborted", "error"]) {
+    const message = { role: "assistant", stopReason, errorMessage: "This operation was aborted", content: [] };
+    const html = render([...interruptedTool, { type: "message_end", message }], false);
+    assert.match(html, /tool-status interrupted/);
+    assert.equal(html.includes(message.errorMessage), stopReason === "error");
+
+    const running = applyPlannerToolExecutionStart(initialPlannerStream, { toolCallId: "old", toolName: "bash" });
+    const planner = applyPlannerAssistantMessageEnd(running, message);
+    assert.equal(planner.tools[0].status, "interrupted");
+    assert.equal(planner.items.some(item => item.isError && item.content === message.errorMessage), stopReason === "error");
   }
 });
 
