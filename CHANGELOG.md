@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.2] - 2026-12-14
+
 ### Changed
 
 - Hover icons for copying, editing and branching from messages are now 13px instead of 14px, with unchanged click targets.
@@ -2194,7 +2196,8 @@ Baseline release. The changelog is restarted from the current codebase at v1.1.0
   - **Configurable**: Can be toggled on/off in Settings (`postTaskReview`, enabled by default).
   - **Loop engineering**: When combined with Auto Approve, creates a robust, closed-loop engineering cycle that autonomously plans, executes, verifies, and iterates until the Planner concludes.
 
-[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.6.1...HEAD
+[Unreleased]: https://github.com/zhexusun10/pi-n/compare/v2.6.2...HEAD
+[2.6.2]: https://github.com/zhexusun10/pi-n/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/zhexusun10/pi-n/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/zhexusun10/pi-n/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/zhexusun10/pi-n/compare/v2.4.2...v2.5.0
