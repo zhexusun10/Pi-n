@@ -3,7 +3,7 @@ import { t } from "../../i18n";
 import { readStorageString, STORAGE_KEYS, writeStorageString } from "../../services/appStorage";
 
 const MIN_WIDTH = 240;
-const COLLAPSE_AT = 56;
+const COLLAPSE_AT = 80;
 
 function readWidth() {
   const width = Number(readStorageString(STORAGE_KEYS.sidebarWidth));
