@@ -206,7 +206,7 @@ function FilteredTranscriptFixture() {
     type: "message_start", message: { role: "user", content: [{ type: "text", text }] },
   }) + "\n").join("");
   return <div className="initial-query-scroll" style={{ height: 400, overflowY: "auto" }}>
-    <VirtualizedTranscript output={output} inline settled showUserTurns userTurnTexts={filters} />
+    <VirtualizedTranscript output={output} inline compact settled showUserTurns userTurnTexts={filters} />
   </div>;
 }
 

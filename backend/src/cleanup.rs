@@ -14,6 +14,8 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) mod detached;
+mod retention;
+pub(crate) use retention::RetentionIndex;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -481,36 +483,23 @@ pub(crate) fn shadow_retention_for_repository(
     excluded: &str,
     repository: Option<&Path>,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-    let target_shadow = repository.and_then(|repo| crate::workspace::shadow_repo_dir(repo).ok());
-    let mut protected = BTreeSet::new();
-    let mut retained_views = BTreeSet::new();
-    for id in store.runs()? {
-        if id == excluded {
-            continue;
-        }
-        let state = store.load_for_retention(&id)?;
-        if let Some(target_repo) = repository {
-            let run_repo = state
-                .config
-                .as_ref()
-                .map(|c| Path::new(&c.repository))
-                .filter(|p| !p.as_os_str().is_empty());
-            let same_repo = match run_repo {
-                Some(run_repo) => {
-                    crate::path_identity::same_path(run_repo, target_repo)
-                        || target_shadow.as_ref().is_some_and(|expected| {
-                            crate::workspace::shadow_repo_dir(run_repo)
-                                .ok()
-                                .is_some_and(|actual| actual == *expected)
-                        })
-                }
-                None => false,
-            };
-            if !same_repo {
-                continue;
-            }
-        }
-        let keep_all_views = state.phase != "completed" || has_undelivered_private_results(&state);
+    store.retention.collect(store, excluded, repository)
+}
+
+// Cache only the evidence, not a Snapshot or a resolved filesystem identity.
+struct RunRetention {
+    repository: PathBuf,
+    protected: BTreeSet<String>,
+    retained_views: BTreeSet<String>,
+}
+
+impl RunRetention {
+    fn from_snapshot(state: &Snapshot, mut protected: BTreeSet<String>) -> Self {
+        let repository = state.config.as_ref().map(|c| PathBuf::from(&c.repository)).unwrap_or_default();
+        let keep_all_views = state.phase != "completed" || has_undelivered_private_results(state);
+        // Checkpoint-covered heads follow the same lifetime policy as the
+        // suffix. In particular, a completed Run still protects its commits.
+        let mut retained_views = if keep_all_views { protected.clone() } else { BTreeSet::new() };
         let mut add = |head: &str| {
             if !head.is_empty() {
                 protected.insert(head.to_string());
@@ -584,9 +573,10 @@ pub(crate) fn shadow_retention_for_repository(
                 }
             }
         }
+        Self { repository, protected, retained_views }
     }
-    Ok((protected, retained_views))
 }
+
 fn latest_batch_result_is_current(state: &Snapshot) -> bool {
     if state.plan_type.as_deref() == Some("serial") {
         return true;
@@ -1252,8 +1242,9 @@ pub(crate) fn prune_retained_shadow_views_with_guard(
         // pruning with stale evidence or repeatedly loading the entire history.
         let stamp = store.head_stamp()?;
         if retained_at != Some(stamp) {
-            (_, retained_views) = shadow_retention_for_repository(store, "", None)?;
+            let result = shadow_retention_for_repository(store, "", None);
             if should_abort() || store.head_stamp()? != stamp { break; }
+            (_, retained_views) = result?;
             retained_at = Some(stamp);
         }
         removed += crate::workspace::prune_shadow_agent_views_locked(&path, &retained_views);

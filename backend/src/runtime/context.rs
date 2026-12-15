@@ -1,5 +1,5 @@
 //! One application context per admitted data directory. Run projections share
-//! the lease and settings writer, but never share a SQLite connection.
+//! the lease, settings writer and idle readers, never an active SQLite connection.
 use super::{Config, RuntimeLock, Store};
 use std::{
     collections::HashMap,
@@ -12,14 +12,18 @@ use std::{
 pub(crate) struct AppContext {
     pub(super) root: PathBuf,
     pub(crate) settings: SettingsStore,
+    pub(crate) readers: crate::store::ReaderPool,
     bindings: Mutex<HashMap<String, Weak<RwLock<()>>>>,
+    retention: Option<(u128, Arc<crate::cleanup::RetentionIndex>)>,
     _lease: Arc<RuntimeLock>,
 }
 
 impl AppContext {
-    pub(super) fn new(root: &Path, lease: Arc<RuntimeLock>) -> Self {
+    pub(super) fn new(root: &Path, lease: Arc<RuntimeLock>, primary: &Store) -> Self {
         Self {
             root: root.into(),
+            readers: crate::store::ReaderPool::new(root.join("events.sqlite")),
+            retention: database_id(root).map(|id| (id, primary.retention.clone())),
             settings: SettingsStore {
                 root: root.into(),
                 writer: Mutex::new(()),
@@ -47,8 +51,27 @@ impl AppContext {
     }
 
     pub(crate) fn writer(&self) -> Result<Store, String> {
-        Store::open_writer(&self.root.join("events.sqlite"))
+        Store::open_writer(&self.root.join("events.sqlite")).map(|store| self.share_retention(store))
     }
+
+    pub(crate) fn retention_reader(&self) -> Result<Store, String> {
+        Store::open_reader(&self.root.join("events.sqlite")).map(|store| self.share_retention(store))
+    }
+
+    // Replaced databases can have identical heads. Unknown file identities
+    // keep their own connection-local cache, never another file's evidence.
+    fn share_retention(&self, mut store: Store) -> Store {
+        if let Some((id, index)) = &self.retention {
+            if database_id(&self.root) == Some(*id) {
+                store.retention = index.clone();
+            }
+        }
+        store
+    }
+}
+
+fn database_id(root: &Path) -> Option<u128> {
+    crate::store::db_file_id(&root.join("events.sqlite"))
 }
 
 /// Global UI preferences live alongside defaults, never in historical Run configs.

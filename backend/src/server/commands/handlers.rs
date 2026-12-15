@@ -126,8 +126,7 @@ pub(super) fn read_history(r: Request<'_>) -> ApiResult<Value> {
     }
     if r.metadata() && r.body["view"] == "sidebar" {
         let root = service_data_root(r.service).map_err(ApiError::internal)?;
-        let store = crate::store::Store::open_reader(&root.join("events.sqlite"))
-            .map_err(ApiError::internal)?;
+        let store = history_reader(&root).map_err(ApiError::internal)?;
         return value(
             store
                 .conversation_preview(&id)
@@ -254,8 +253,7 @@ pub(super) fn launch_result(Request { body, service }: Request<'_>) -> ApiResult
 pub(super) fn conversation_revisions(Request { body, service }: Request<'_>) -> ApiResult<Value> {
     let ids: Vec<String> = argument(&body, "runIds")?;
     let root = service_data_root(service).map_err(ApiError::internal)?;
-    let reader = crate::store::Store::open_reader(&root.join("events.sqlite"))
-        .map_err(ApiError::internal)?;
+    let reader = history_reader(&root).map_err(ApiError::internal)?;
     value(
         reader
             .conversation_revisions(&ids)
@@ -280,8 +278,7 @@ pub(super) fn planning_snapshot(Request { body, service }: Request<'_>) -> ApiRe
     let state = match in_memory {
         Some(state) => state,
         None => {
-            let reader = crate::store::Store::open_reader(&root.join("events.sqlite"))
-                .map_err(ApiError::internal)?;
+            let reader = history_reader(&root).map_err(ApiError::internal)?;
             let run_id = reader
                 .run_for_planning_id(&id)
                 .map_err(ApiError::internal)?

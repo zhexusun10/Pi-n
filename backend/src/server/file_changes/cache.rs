@@ -28,7 +28,7 @@ pub(super) struct Scope {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum RunRevision {
     Live((uuid::Uuid, u64)),
-    Historical(i64),
+    Historical { generation: uuid::Uuid, sequence: i64, repairs: i64 },
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -148,12 +148,12 @@ mod tests {
         };
         let start = Instant::now();
         let builds = Cell::new(0);
-        let read = |at, revision| {
+        let read = |at, revision, repairs| {
             get_or_build_at(
                 &scope,
                 || at,
                 || Version {
-                    run: RunRevision::Historical(1),
+                    run: RunRevision::Historical { generation: uuid::Uuid::nil(), sequence: 1, repairs },
                     evidence: (0, 0, revision),
                 },
                 |_| {
@@ -166,10 +166,12 @@ mod tests {
             )
             .unwrap()
         };
-        let first = read(start, 0);
-        assert!(Arc::ptr_eq(&first, &read(start, 0)));
-        assert!(!Arc::ptr_eq(&first, &read(start, 1)));
-        read(start + FRESH_FOR, 1);
-        assert_eq!(builds.get(), 3);
+        let first = read(start, 0, 0);
+        assert!(Arc::ptr_eq(&first, &read(start, 0, 0)));
+        let repaired = read(start, 0, 1);
+        assert!(!Arc::ptr_eq(&first, &repaired));
+        assert!(!Arc::ptr_eq(&repaired, &read(start, 1, 1)));
+        read(start + FRESH_FOR, 1, 1);
+        assert_eq!(builds.get(), 4);
     }
 }

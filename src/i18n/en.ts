@@ -128,7 +128,7 @@ export const en: Record<string, string> = {
   "已更新当前会话配置；正在执行的调用保持不变，后续调用使用新配置。": "Updated this conversation's settings. Running calls stay unchanged; subsequent calls use the new selection.",
   "此 Pi 指令需要活动会话，请先开始对话。": "This Pi command requires an active session. Start a conversation first.",
   "Pi 指令请求超时，请确认执行结果后再重试。": "Pi command request timed out. Verify its result before retrying.",
-  "用 /goal 执行任务并自动复查完成情况确保完成。Compile 模式下仅 Planner 可用。": "Use /goal to run a task and automatically recheck the result to make sure it’s complete. In Compile, only the Planner can use it.",
+  "用 /goal 执行任务并自动复查完成情况确保完成。": "Use /goal to run a task and automatically recheck the result to make sure it’s complete.",
   "执行任务并在结束前复查：/goal <任务>": "Run a task and recheck it before finishing: /goal <task>",
   "Compile 模式下请在 Planner 主对话中使用 /goal。": "In Compile, use /goal in the main Planner conversation.",
   "请等待当前任务结束后再使用 /goal。": "Wait for the current task to finish before using /goal.",

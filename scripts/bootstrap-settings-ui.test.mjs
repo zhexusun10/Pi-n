@@ -134,6 +134,21 @@ function planningPage(body, planningId) {
 const recoveryBootstrap = snapshot => ({ ...bootstrap, snapshot: empty, runs: [snapshot.runId],
   conversations: [{ runId: snapshot.runId, repository, title: snapshot.graph.originalGoal, phase: snapshot.phase, hasActiveExecutions: false }] });
 
+test("Settings sidebar keeps the selected section until manual scrolling resumes", async () => {
+  const { context, page } = await app(async () => false);
+  try {
+    await openSettings(page);
+    const active = page.locator('.settings-nav [aria-current="location"]');
+    await page.locator('.settings-nav').getByRole('button', { name: 'Updates' }).click();
+    const pane = page.locator('.settings-sections');
+    await pane.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
+    assert.equal(await active.innerText(), 'Updates');
+    await pane.hover();
+    await page.mouse.wheel(0, -10000);
+    await until(async () => await active.innerText() === 'Provider');
+  } finally { await context.close(); }
+});
+
 test("Harness navigation opens the persisted MCP Code Mode switch", async () => {
   let enabled = true;
   const { context, page } = await app(async (route, command, body) => {

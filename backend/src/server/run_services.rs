@@ -3,7 +3,7 @@
 use super::{transcript, ApiError, ApiResult, ErrorCode, Service};
 use crate::{
     runtime::{AppContext, Runtime},
-    store::Store,
+    store::Reader,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -113,6 +113,17 @@ fn warming_during_cold_construction_reaches_the_published_owner() {
 
 pub(super) fn known_service_root(service: &Arc<Service>) -> Option<PathBuf> {
     known_context(service).map(|r| r.root.clone())
+}
+
+/// A history read must never wait on the Runtime just to reach its reader
+/// pool. Unregistered callers (e.g. isolated tests) use an uncached handle.
+pub(super) fn history_reader(root: &Path) -> Result<Reader, String> {
+    let registry = directory().lock().map_err(|e| e.to_string())?.roots.get(root).and_then(Weak::upgrade);
+    if let Some(app) = registry.and_then(|r| r.app.upgrade()) {
+        app.readers.checkout()
+    } else {
+        Reader::standalone(&root.join("events.sqlite"))
+    }
 }
 
 pub(super) fn history_cache(
@@ -425,7 +436,7 @@ pub(super) fn hot_child_service(
         .map_err(ApiError::internal)?
         .filter(|child| !Arc::ptr_eq(child, primary))
     {
-        if !Store::open_reader(&registry.root.join("events.sqlite"))
+        if !history_reader(&registry.root)
             .and_then(|r| r.contains_run(run_id))
             .map_err(ApiError::internal)?
         {
@@ -450,7 +461,7 @@ pub(super) fn service_for_run(
             Err(ApiError::run_not_found())
         };
     }
-    let reader = Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+    let reader = history_reader(root).map_err(ApiError::internal)?;
     let exists = || reader.contains_run(run_id).map_err(ApiError::internal);
     let deleted = || reader.run_was_deleted(run_id).map_err(ApiError::internal);
     let existing_owner = || -> ApiResult<Option<Arc<Service>>> {

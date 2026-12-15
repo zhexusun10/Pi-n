@@ -449,34 +449,72 @@ fn metadata_event(event: &Event, include_planning_goal: bool) -> Value {
     }
 }
 
-/// Durable projection only: history stays in events, transcripts in execution_logs.
+/// Borrow the durable projection directly. Only nodes can contain attachment
+/// blobs; the store can substitute their encoded representation independently.
+pub(crate) struct Checkpoint<'a, N> {
+    pub state: &'a Snapshot,
+    pub nodes: N,
+}
+
+struct Attempts<'a>(&'a [Execution]);
+
+impl Serialize for Attempts<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(execution_metadata))
+    }
+}
+
+impl<N: Serialize> Serialize for Checkpoint<'_, N> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let state = self.state;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("formatVersion", &1)?;
+        map.serialize_entry("privateBatch", &state.private_batch)?;
+        map.serialize_entry("privatePipeline", &state.private_pipeline)?;
+        map.serialize_entry("isolatedWorkspaces", &state.isolated_workspaces)?;
+        map.serialize_entry("batchHandoff", &state.batch_handoff)?;
+        map.serialize_entry("runId", &state.run_id)?;
+        map.serialize_entry("title", &state.title)?;
+        map.serialize_entry("planType", &state.plan_type)?;
+        map.serialize_entry("planningId", &state.planning_id)?;
+        map.serialize_entry("planning", &state.planning)?;
+        map.serialize_entry("graph", &state.graph)?;
+        map.serialize_entry("config", &state.config)?;
+        map.serialize_entry("modelConfig", &state.model_config)?;
+        map.serialize_entry("plan", &state.plan)?;
+        map.serialize_entry("nodes", &self.nodes)?;
+        map.serialize_entry("executions", &Attempts(&state.executions))?;
+        map.serialize_entry("mergers", &Attempts(&state.mergers))?;
+        map.serialize_entry("supersededExecutionIds", &state.superseded_execution_ids)?;
+        map.serialize_entry("publication", &state.publication)?;
+        map.serialize_entry("events", &[] as &[Event])?;
+        map.serialize_entry("approved", &state.approved)?;
+        map.serialize_entry("paused", &state.paused)?;
+        map.serialize_entry("stopRequested", &state.stop_requested)?;
+        map.serialize_entry("executionStopRequests", &state.execution_stop_requests)?;
+        map.serialize_entry("canResume", &state.recovery_hints().0)?;
+        map.serialize_entry("phase", &state.phase)?;
+        map.serialize_entry("base", &state.base)?;
+        map.serialize_entry("latestSourceBase", &state.latest_source_base)?;
+        map.serialize_entry("publishedHead", &state.published_head)?;
+        map.serialize_entry("publishedHeads", &state.published_heads)?;
+        map.serialize_entry("feedbackCounts", &state.feedback_counts)?;
+        map.serialize_entry("pendingFeedback", &state.pending_feedback)?;
+        map.serialize_entry("reviewGraph", &state.review_graph)?;
+        map.serialize_entry("previewGraph", &state.preview_graph)?;
+        map.serialize_entry("environmentPolicy", &state.environment_policy)?;
+        map.serialize_entry("environmentBaseline", &state.environment_baseline)?;
+        map.serialize_entry("publishedResult", &state.published_result)?;
+        map.serialize_entry("resultExecution", &state.result_execution)?;
+        map.serialize_entry("runMetrics", &state.run_metrics)?;
+        map.end()
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn checkpoint_projection(state: &Snapshot) -> Value {
-    json!({
-        "formatVersion": 1,
-        "privateBatch": state.private_batch,
-        "privatePipeline": state.private_pipeline,
-        "isolatedWorkspaces": state.isolated_workspaces,
-        "batchHandoff": state.batch_handoff,
-        "runId": state.run_id, "title": state.title, "planType": state.plan_type,
-        "planningId": state.planning_id, "planning": state.planning,
-        "graph": state.graph, "config": state.config, "modelConfig": state.model_config,
-        "plan": state.plan, "nodes": state.nodes,
-        "executions": state.executions.iter().map(execution_metadata).collect::<Vec<_>>(),
-        "mergers": state.mergers.iter().map(execution_metadata).collect::<Vec<_>>(),
-        "supersededExecutionIds": state.superseded_execution_ids,
-        "publication": state.publication, "events": [], "approved": state.approved,
-        "paused": state.paused, "stopRequested": state.stop_requested,
-        "executionStopRequests": state.execution_stop_requests,
-        "canResume": state.recovery_hints().0, "phase": state.phase, "base": state.base,
-        "publishedHead": state.published_head,
-        "publishedHeads": state.published_heads, "feedbackCounts": state.feedback_counts,
-        "pendingFeedback": state.pending_feedback, "reviewGraph": state.review_graph,
-        "previewGraph": state.preview_graph,
-        "environmentPolicy": state.environment_policy,
-        "environmentBaseline": state.environment_baseline, "publishedResult": state.published_result,
-        "resultExecution": state.result_execution,
-        "runMetrics": state.run_metrics
-    })
+    serde_json::to_value(Checkpoint { state, nodes: &state.nodes }).unwrap()
 }
 
 #[derive(Serialize, TS)]

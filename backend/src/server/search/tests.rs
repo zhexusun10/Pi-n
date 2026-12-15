@@ -102,7 +102,9 @@ fn warmup_yields_between_logs_in_one_run() {
     let root = temp.path();
     let db = root.join("events.sqlite");
     let _store = Store::open(&db).unwrap();
-    let mut index = SearchIndex::open(&db).unwrap();
+    let index = Mutex::new(SearchIndex::open(&db).unwrap());
+    let mut query = SearchRead::new(&index);
+    let run = loading::Run { id: "run", revision: None };
     let data = RunSearchData {
         user_messages: vec![],
         executions: ["first", "second"]
@@ -111,6 +113,7 @@ fn warmup_yields_between_logs_in_one_run() {
                 source_kind: "node",
                 node: None,
                 end_offset: None,
+                recorded_bytes: 0,
                 timestamp: None,
             })
             .into(),
@@ -122,9 +125,10 @@ fn warmup_yields_between_logs_in_one_run() {
     }
     for (allowed, executions, planners) in [(1, 1, 0), (3, 2, 1), (4, 2, 2)] {
         let mut remaining = 0..allowed;
-        warm_run_logs(&mut index, "run", &data, Some(root), true, || {
+        warm_run_logs(&mut query, run, &data, Some(root), true, || {
             remaining.next().is_none()
-        });
+        }).unwrap();
+        let index = index.lock().unwrap();
         assert_eq!(
             (index.executions.len(), index.planners.len()),
             (executions, planners)
@@ -384,7 +388,7 @@ fn search_log_lines_join_chunks_and_respect_utf8_edit_boundaries() {
     }
     let lines = |end| {
         let mut lines = Vec::new();
-        visit_execution_lines(&db, "r", "e", end, |line| lines.push(line.to_owned()));
+        visit_execution_lines(&db, "r", "e", end, |line| lines.push(line.to_owned())).unwrap();
         lines
     };
     assert_eq!(lines(None), ["首行", "跨块", "尾部"]);
@@ -981,7 +985,9 @@ fn search_refreshes_only_changed_heads_and_removes_older_deleted_runs() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("events.sqlite");
     let store = Store::open(&db).unwrap();
-    let mut index = SearchIndex::open(&db).unwrap();
+    let index = Mutex::new(SearchIndex::open(&db).unwrap());
+    let mut reader = SearchRead::new(&index);
+    let sync = || index.lock().unwrap().sync_db_version().unwrap();
     let create = |id: &str| {
         let mut state = Snapshot { run_id: id.into(), ..Default::default() };
         store.append(&mut state, EventKind::Created {
@@ -992,33 +998,33 @@ fn search_refreshes_only_changed_heads_and_removes_older_deleted_runs() {
     };
     let mut a = create("a");
     create("b");
-    assert!(index.sync_db_version().unwrap());
-    let b = index.run_data("b").unwrap().unwrap();
-    let first = index.heads;
+    assert!(sync());
+    let (pin, b) = reader.run_data("b").unwrap().unwrap();
+    let first = index.lock().unwrap().heads;
     store.append(&mut a, EventKind::Output { execution_id: "live".into(), text: "chunk".into() }).unwrap();
-    assert!(index.sync_db_version().unwrap());
-    assert_eq!(index.heads, first);
+    assert!(sync());
+    assert_eq!(index.lock().unwrap().heads, first);
     store.append(&mut a, EventKind::ConversationRenamed { title: "new".into() }).unwrap();
-    assert!(index.sync_db_version().unwrap());
-    assert_eq!(index.max_seq_by_run["a"], a.events.last().unwrap().sequence);
-    assert!(Arc::ptr_eq(&b, &index.run_data("b").unwrap().unwrap()));
+    assert!(sync());
+    assert_eq!(index.lock().unwrap().max_seq_by_run["a"], a.events.last().unwrap().sequence);
+    assert!(Arc::ptr_eq(&b, &reader.run_data("b").unwrap().unwrap().1));
     // Repairing an event in place does not change MAX(sequence) or COUNT(*).
     let external = Connection::open(&db).unwrap();
-    let pinned_revision = index.run_revision("b");
+    assert!(pin.current(&index.lock().unwrap()));
     assert_eq!(crate::store::conversation_summaries(&db).unwrap().conversations[0].title, "b");
     external.execute("UPDATE events SET payload=json_set(payload,'$.graph.originalGoal','repaired') WHERE run_id='b'", []).unwrap();
-    assert!(index.sync_db_version().unwrap());
-    assert_ne!(index.run_revision("b"), pinned_revision, "a concurrent matcher must retire its old text");
-    assert_eq!(index.run_data("b").unwrap().unwrap().user_messages[0].text, "repaired");
+    assert!(sync());
+    assert!(!pin.current(&index.lock().unwrap()), "a concurrent matcher must retire its old text");
+    assert_eq!(reader.run_data("b").unwrap().unwrap().1.user_messages[0].text, "repaired");
     assert_eq!(crate::store::conversation_summaries(&db).unwrap().conversations[0].title, "repaired");
     crate::store::forget_catalog(&db);
-    let newest = index.heads.unwrap().sequence;
+    let newest = index.lock().unwrap().heads.unwrap().sequence;
     store.delete_run("b").unwrap();
-    assert!(index.sync_db_version().unwrap());
-    assert_eq!(index.heads.unwrap().sequence, newest);
-    assert!(index.run_data("b").unwrap().is_none());
-    assert!(!index.runs.contains_key("b"));
-    assert!(!index.sync_db_version().unwrap());
+    assert!(sync());
+    assert_eq!(index.lock().unwrap().heads.unwrap().sequence, newest);
+    assert!(reader.run_data("b").unwrap().is_none());
+    assert!(!index.lock().unwrap().runs.contains_key("b"));
+    assert!(!sync());
 }
 
 #[test]
@@ -1035,7 +1041,7 @@ fn search_foreground_readers_release_the_index_while_holding_text() {
     let index = search_index_for(&db).unwrap();
     let mut reader = SearchRead::new(&index);
     reader.read(SearchIndex::sync_db_version).unwrap().unwrap();
-    let pinned = reader.read(|i| i.run_data("shared")).unwrap().unwrap().unwrap();
+    let (_, pinned) = reader.run_data("shared").unwrap().unwrap();
     assert!(index.try_lock().is_ok(), "text matching must not pin SQLite");
     std::thread::scope(|scope| {
         let other = scope.spawn(|| search_workspace_root(root, "/repo", "needle", RoleFilter::User, 1));
@@ -1044,10 +1050,156 @@ fn search_foreground_readers_release_the_index_while_holding_text() {
     assert_eq!(index.lock().unwrap().cache_hits, 1);
     store.delete_run("shared").unwrap();
     reader.read(SearchIndex::sync_db_version).unwrap().unwrap();
-    assert!(reader.read(|i| i.run_data("shared")).unwrap().unwrap().is_none());
+    assert!(reader.run_data("shared").unwrap().is_none());
     assert_eq!(pinned.user_messages[0].text, "search needle");
     forget_search_index(&db);
     crate::store::forget_catalog(&db);
+}
+
+#[test]
+fn search_retries_failed_log_length_and_partial_reads_without_a_new_cache_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("events.sqlite");
+    let _store = Store::open(&db).unwrap();
+    let writer = Connection::open(&db).unwrap();
+    let reply = |text: &str| format!("{}\n", serde_json::json!({
+        "type":"message_end", "message":{"role":"assistant","content":[{"type":"text","text":text}]}
+    }));
+    let first = reply("first");
+    let second = reply("second");
+    writer.execute(
+        "INSERT INTO execution_logs(run_id,execution_id,offset,bytes,text) VALUES
+         ('r','e',0,?1,?2), ('r','e',?1,-1,CAST(?3 AS BLOB))",
+        params![first.len(), first, second],
+    ).unwrap();
+    let index = Mutex::new(SearchIndex::open(&db).unwrap());
+    index.lock().unwrap().sync_db_version().unwrap();
+    let mut reader = SearchRead::new(&index);
+    let target = ExecSearchTarget {
+        execution_id: "e".into(), source_kind: "node", node: None,
+        end_offset: None, recorded_bytes: 0, timestamp: None,
+    };
+    let mut read = || reader.execution_texts(loading::Run { id: "r", revision: None }, &target).unwrap();
+    // A bad tail length must not validate an empty cache entry.
+    assert!(read().is_empty());
+    assert!(index.lock().unwrap().executions.is_empty());
+    writer.execute("UPDATE execution_logs SET bytes=?1 WHERE offset>0", [second.len()]).unwrap();
+    // The first reply is readable, but the second row still isn't text.
+    assert!(read().is_empty());
+    assert!(index.lock().unwrap().executions.is_empty());
+    assert_eq!(index.lock().unwrap().cached_bytes, 0);
+    // Both rows decode, but a gap or a short final block must not be
+    // cached under the full byte watermark, either.
+    writer.execute("UPDATE execution_logs SET text=CAST(text AS TEXT), offset=offset+1 WHERE offset>0", []).unwrap();
+    assert!(read().is_empty());
+    assert!(index.lock().unwrap().executions.is_empty());
+    writer.execute("UPDATE execution_logs SET offset=offset-1, bytes=bytes+1 WHERE offset>0", []).unwrap();
+    assert!(read().is_empty());
+    assert!(index.lock().unwrap().executions.is_empty());
+    writer.execute("UPDATE execution_logs SET bytes=bytes-1 WHERE offset>0", []).unwrap();
+    assert_eq!(read().as_ref(), ["first", "second"]);
+    assert!(index.lock().unwrap().executions.contains_key("e"));
+    // A previously cached shorter transcript cannot satisfy a later terminal
+    // byte count or an edit that retained more bytes than are readable.
+    let run = loading::Run { id: "r", revision: None };
+    let missing = first.len() + second.len() + 1;
+    let mut target = target;
+    target.recorded_bytes = missing;
+    assert!(reader.execution_texts(run, &target).unwrap().is_empty());
+    target.end_offset = Some(missing);
+    assert!(reader.execution_texts(run, &target).unwrap().is_empty());
+    target.end_offset = Some(first.len());
+    assert_eq!(reader.execution_texts(run, &target).unwrap().as_ref(), ["first"]);
+}
+
+#[test]
+fn search_retries_unreadable_forks_without_hiding_other_conversations() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("events.sqlite");
+    let store = Store::open(&db).unwrap();
+    let mut state = Snapshot { run_id: "fork".into(), ..Default::default() };
+    let created = || EventKind::Created {
+        graph: Graph {
+            original_goal: "opening".into(),
+            nodes: vec![Node { id: "task".into(), task: "opening".into() }],
+            ..Default::default()
+        },
+        config: test_config("/repo"), planning_id: None, planning: None,
+    };
+    store.append(&mut state, created()).unwrap();
+    let line = r#"{"type":"message","message":{"role":"user","content":"follow-up"}}"#;
+    store.append(&mut state, EventKind::Started {
+        execution: test_execution("import", "task", 1, None),
+        message_sequences: None, fresh_restart: false,
+    }).unwrap();
+    store.append(&mut state, EventKind::Finished {
+        execution_id: "import".into(), head: String::new(), output: String::new(),
+        output_bytes: line.len(), metrics: None,
+    }).unwrap();
+    store.append(&mut state, EventKind::ConversationBranched {
+        execution_id: "import".into(),
+        lineage: vec![crate::model::BranchPoint {
+            parent: "parent".into(), ordinal: 1, entry_id: "point".into(),
+        }],
+        opening_timestamp: None, base_title: "fork".into(),
+    }).unwrap();
+    let mut other = Snapshot { run_id: "other".into(), ..Default::default() };
+    store.append(&mut other, created()).unwrap();
+    let writer = Connection::open(&db).unwrap();
+    let search = |text| search_workspace_root(temp.path(), "/repo", text, RoleFilter::User, 10).unwrap();
+    assert!(search("follow-up").matches.is_empty());
+    assert!(!search_index_for(&db).unwrap().lock().unwrap().runs.contains_key("fork"),
+        "a missing imported transcript must not be cached as an empty prefix");
+    writer.execute(
+        "INSERT INTO execution_logs(run_id,execution_id,offset,bytes,text)
+         VALUES('fork','import',0,?1,CAST(?2 AS BLOB))", params![line.len(), line],
+    ).unwrap();
+    assert!(search("opening").matches.iter().any(|hit| hit.run_id == "other"));
+    assert!(!search_index_for(&db).unwrap().lock().unwrap().runs.contains_key("fork"));
+    writer.execute("UPDATE execution_logs SET text=CAST(text AS TEXT)", []).unwrap();
+    assert_eq!(search("follow-up").matches[0].run_id, "fork");
+    writer.execute("UPDATE execution_logs SET text=replace(text,'follow-up','corrected')", []).unwrap();
+    assert!(search("follow-up").matches.is_empty());
+    assert_eq!(search("corrected").matches[0].run_id, "fork");
+    forget_search_index(&db);
+    crate::store::forget_catalog(&db);
+}
+
+#[test]
+fn search_retries_planner_refresh_after_read_failure() {
+    use std::io::{self, Read};
+    struct Fault;
+    impl Read for Fault {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("interrupted log read"))
+        }
+    }
+    let reply = br#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first"}]}}
+"#;
+    let len = reply.len() as u64;
+    let reader = reply.as_slice().chain(Fault);
+    assert!(extract_planner_assistant_texts(reader, len + 1).is_err());
+    assert_eq!(extract_planner_assistant_texts(reply.as_slice(), len + 1).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof);
+    let growing = reply.as_slice().chain(reply.as_slice());
+    assert_eq!(extract_planner_assistant_texts(growing, len).unwrap(), ["first"]);
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = root.join("events.sqlite");
+    let _store = Store::open(&db).unwrap();
+    let index = Mutex::new(SearchIndex::open(&db).unwrap());
+    index.lock().unwrap().sync_db_version().unwrap();
+    let mut reader = SearchRead::new(&index);
+    let run = loading::Run { id: "r", revision: None };
+    let log = root.join("plan").join("planner.jsonl");
+    fs::create_dir(root.join("plan")).unwrap();
+    fs::write(&log, reply).unwrap();
+    assert_eq!(reader.planner_texts(run, root, "plan", true).unwrap().as_ref(), ["first"]);
+    fs::remove_file(&log).unwrap();
+    assert!(reader.planner_texts(run, root, "plan", true).unwrap().is_empty());
+    fs::write(&log, [reply.as_slice(), reply.as_slice()].concat()).unwrap();
+    assert_eq!(reader.planner_texts(run, root, "plan", false).unwrap().as_ref(), ["first", "first"]);
 }
 
 #[test]
@@ -1126,6 +1278,12 @@ fn search_refreshes_logs_after_an_unrelated_query_observes_the_database_change()
             .len(),
         1
     );
+    // A log repair can leave the tail offset and the Run sequence unchanged.
+    let writer = Connection::open(&db).unwrap();
+    writer.execute("UPDATE execution_logs SET text=replace(text,'new reply','fixed log')", []).unwrap();
+    let search = |text| search_workspace_root(root, &repo, text, RoleFilter::Assistant, 10).unwrap();
+    assert!(search("new reply").matches.is_empty());
+    assert_eq!(search("fixed log").matches.len(), 1);
     forget_search_index(&db);
     crate::store::forget_catalog(&db);
 }

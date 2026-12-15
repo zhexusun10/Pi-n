@@ -250,7 +250,8 @@ mod tests {
             .commit_events(&mut state, batch(), |change| {
                 // Even the first callback sees the final durable sequence on another
                 // connection, but its borrowed execution has not yet been settled.
-                assert_eq!(reader.run_event_revision("run").unwrap(), Some(2));
+                let (sequence, _) = reader.run_event_revision("run").unwrap().unwrap();
+                assert_eq!(sequence, 2);
                 assert_eq!(reader.log_bytes("run", "exec").unwrap(), 3);
                 let (step, exec) = match change {
                     CommittedEvent::Projected { state, event, .. } => {

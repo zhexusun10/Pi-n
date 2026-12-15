@@ -15,7 +15,7 @@ export function ExtensionItem({ extension, disabled, onToggle, statusNote, error
   const bundledDescriptions: Record<string, string> = {
     'npm:pi-trim': t('精简冗余系统提示词，节省 Token 消耗，让模型更专注于你的任务。'),
     'npm:pi-continuity': t('自动从流式中断、网络波动或额度限制中无缝恢复，让长任务稳定跑完。'),
-    'npm:pi-goal-rail': t('用 /goal 执行任务并自动复查完成情况确保完成。Compile 模式下仅 Planner 可用。'),
+    'npm:pi-goal-rail': t('用 /goal 执行任务并自动复查完成情况确保完成。'),
     'npm:pi-simple-timeout': t('前台 Bash 默认 120 秒超时，支持后台任务。输出仅保留末尾 20 KiB 或 2,000 行，截断时提供完整日志路径。'),
     'npm:pi-better-web-search': t('搜索网页并抓取链接内容。'),
     [FAST_ID]: t('用 /fast 或 /ultra 加速响应，仅适用于支持相应档位的 OpenAI 模型。'),

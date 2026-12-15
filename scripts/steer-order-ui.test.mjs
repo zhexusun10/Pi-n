@@ -33,6 +33,29 @@ async function fixturePage(context) {
   return page;
 }
 
+for (const behavior of ["followUp", "steer"]) {
+  test(`Ctrl+Enter interrupts without changing ${behavior} for normal Enter`, async () => {
+    const context = await browser.newContext();
+    try {
+      await context.addInitScript(value => {
+        localStorage.setItem("pi_n_streaming_behavior_v1", value);
+        window.__TAURI_INTERNALS__ = { invoke: async () => location.origin };
+      }, behavior);
+      await context.route("**/api/*", route => route.fulfill({ json: { result: {} } }));
+      const page = await fixturePage(context);
+      await page.goto(`${origin}/__steer?mode=graph`);
+      const input = page.locator(".pane-bottom-chat textarea").first();
+      for (const key of ["Control+Enter", "Enter"]) {
+        await input.fill(key);
+        await input.press(key);
+        await expect(input).toHaveValue("");
+      }
+      assert.deepEqual(await page.evaluate(() => window.steerAudit.submissions.map(({ mode, interrupt }) => [mode, interrupt])),
+        [["steer", true], [behavior, false]]);
+    } finally { await context.close(); }
+  });
+}
+
 function withdrawSnapshot(events) {
   return {
     runId: "steer-run",
@@ -327,7 +350,7 @@ for (const mode of ["serial", "graph"]) {
       await input.dispatchEvent("keydown", { ...optionS, key: platform === "macOS" ? "ß" : "Process", keyCode: 229 });
       await expect(input).toHaveValue("");
       assert.deepEqual(await page.evaluate(() => window.steerAudit.submissions[0]), {
-        text: "draft\n\ninspect queued image", interrupt: true, images: [image],
+        text: "draft\n\ninspect queued image", mode: "steer", interrupt: true, images: [image],
       });
       await expect(page.locator(".prompt-box-preview-img")).toHaveCount(0);
     } finally { await context.close(); }
@@ -370,7 +393,7 @@ for (const mode of ["serial", "graph"]) {
       await input.press("Alt+s");
       await expect.poll(() => page.evaluate(() => window.steerAudit.submissions.length)).toBe(1);
       assert.deepEqual(await page.evaluate(() => window.steerAudit.submissions[0]), {
-        text: "", images: [image], interrupt: true,
+        text: "", images: [image], mode: "steer", interrupt: true,
       });
       await expect(page.locator(".prompt-box-preview-img")).toHaveCount(0);
       const thumbnail = page.locator("img.chat-user-img");

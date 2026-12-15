@@ -1,18 +1,19 @@
 //! A named historical snapshot is a query, not a request to start a scheduler.
 use super::*;
 use crate::api_contract::{SnapshotPollRequest, SnapshotPollResponse};
-use crate::store::{HistoryRevision, Store};
+use crate::store::{HistoryRevision, Reader, Store};
 use serde_json::Value;
 
 #[derive(Clone)]
 struct Projection {
+    generation: Uuid,
     state: Arc<Snapshot>,
     revision: HistoryRevision,
 }
 
 // Only use values from the replay transaction. A later commit must never
 // version an earlier projection, even if its last event sequence is unchanged.
-fn replay(reader: &Store, id: &str) -> ApiResult<(Projection, usize)> {
+fn replay(reader: &Reader, id: &str) -> ApiResult<(Projection, usize)> {
     let replay = reader.load_weighted(id).map_err(ApiError::internal)?
         .ok_or_else(ApiError::run_not_found)?;
     let state = Arc::new(replay.state);
@@ -22,7 +23,7 @@ fn replay(reader: &Store, id: &str) -> ApiResult<(Projection, usize)> {
             .map(|warming| warming.requests).sum(),
         repairs: replay.repairs,
     };
-    Ok((Projection { state, revision }, replay.bytes))
+    Ok((Projection { generation: reader.generation(), state, revision }, replay.bytes))
 }
 
 fn history_revision(reader: &Store, id: &str) -> ApiResult<HistoryRevision> {
@@ -129,19 +130,19 @@ pub(super) fn load(reader: &Store, id: &str) -> ApiResult<Snapshot> {
     reader.load_optional(id).map_err(ApiError::internal)?.ok_or_else(ApiError::run_not_found)
 }
 
-pub(super) fn revision(reader: &Store, id: &str) -> ApiResult<i64> {
+pub(super) fn revision(reader: &Store, id: &str) -> ApiResult<(i64, i64)> {
     reader.run_event_revision(id).map_err(ApiError::internal)?.ok_or_else(ApiError::run_not_found)
 }
 
 pub(super) fn projection(
     service: &Arc<Service>,
-    reader: &Store,
+    reader: &Reader,
     id: &str,
 ) -> ApiResult<Arc<Snapshot>> {
     Ok(versioned_projection(service, reader, id)?.state)
 }
 
-fn versioned_projection(service: &Arc<Service>, reader: &Store, id: &str) -> ApiResult<Projection> {
+fn versioned_projection(service: &Arc<Service>, reader: &Reader, id: &str) -> ApiResult<Projection> {
     let Some(cache) = history_cache(service) else {
         return replay(reader, id).map(|(projection, _)| projection);
     };
@@ -150,7 +151,7 @@ fn versioned_projection(service: &Arc<Service>, reader: &Store, id: &str) -> Api
     // even on a hit; a rename or deletion invalidates all read paths at once.
     let mut cached = slot.state.lock()?;
     if let Some(hit) = cached.as_ref() {
-        if hit.revision == history_revision(reader, id)? {
+        if hit.generation == reader.generation() && hit.revision == history_revision(reader, id)? {
             let projection = hit.clone();
             drop(cached);
             cache.trace_read(true);
@@ -199,11 +200,11 @@ pub(super) fn cold_snapshot(
     if indexed(&root, id).map_err(ApiError::internal)?.is_some() {
         return Ok(None);
     }
-    let reader = Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+    let reader = history_reader(&root).map_err(ApiError::internal)?;
     // Use a separate namespace from Runtime's epoch/revision. Never relabel a
     // live delta base or acknowledge a later write with an earlier projection.
     let version = |r: HistoryRevision| format!("history:{}:{}:{}:{}",
-        api_transport::instance(), r.repairs, r.warm_requests, r.sequence);
+        reader.generation(), r.repairs, r.warm_requests, r.sequence);
     let reply = |version, snapshot| {
         serde_json::to_value(SnapshotPollResponse {
             version,
@@ -224,7 +225,7 @@ pub(super) fn cold_snapshot(
             }
         }
     }
-    let Projection { state, revision } = versioned_projection(primary, &reader, id)?;
+    let Projection { state, revision, .. } = versioned_projection(primary, &reader, id)?;
     // An orphaned writer must still go through serialized crash recovery. Its
     // output can advance without changing the business-event watermark.
     if needs_owner(&state) {

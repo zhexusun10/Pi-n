@@ -231,6 +231,12 @@
   margin-top: 28px;
 }
 
+/* Consecutive messages share a turn. Keep the previous bubble's toolbar space. */
+[data-transcript-id][data-consecutive-user] > .chat-message-row.user.planner-user-turn,
+.chat-message-row.user + .chat-message-row.user.planner-follow-up {
+  margin-top: 0;
+}
+
 /* Result cards stay at the very end of the conversation. During a new Planner
    turn they collapse/fade out smoothly; when the new plan settles they expand
    back with the updated summary instead of popping or jumping above the turn. */

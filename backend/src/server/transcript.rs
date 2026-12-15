@@ -1,12 +1,12 @@
 //! Byte reads do not hold a Run's projection mutex while reading SQLite,
 //! parsing derived counters, or serializing the page.
 use super::*;
+use crate::store::Reader;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
-use std::path::Path;
 
 pub(super) struct ExecutionOutputRead {
-    root: PathBuf,
+    reader: Reader,
     run_id: String,
     execution_id: String,
     status: String,
@@ -24,28 +24,22 @@ pub(super) fn capture_execution_output(
 ) -> ApiResult<ExecutionOutputRead> {
     let run_id: String = argument(body, "runId")?;
     let execution_id: String = argument(body, "executionId")?;
-    let root = match service.runtime.try_lock() {
+    // Lease before taking the Run mutex. Keep the same database generation
+    // from authorization through page reads, without pinning a WAL snapshot.
+    let reader = history_reader(&service_data_root(service)?).map_err(ApiError::internal)?;
+    match service.runtime.try_lock() {
         Ok(runtime) if runtime.state.run_id == run_id => {
-            return execution_output_read_from_state(
-                runtime.root.clone(),
-                run_id,
-                execution_id,
-                &runtime.state,
-            );
+            return execution_output_read_from_state(reader, run_id, execution_id, &runtime.state);
         }
-        Ok(runtime) => runtime.root.clone(),
-        Err(std::sync::TryLockError::WouldBlock) => service_data_root(service)?,
+        Ok(_) | Err(std::sync::TryLockError::WouldBlock) => {}
         Err(error) => return Err(ApiError::internal(error)),
-    };
-    // Cold history and contended writers can both authorize the page from
-    // durable state without holding the projection mutex during SQLite I/O.
-    let store = crate::store::Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
-    let state = run_queries::projection(service, &store, &run_id)?;
-    execution_output_read_from_state(root, run_id, execution_id, &state)
+    }
+    let state = run_queries::projection(service, &reader, &run_id)?;
+    execution_output_read_from_state(reader, run_id, execution_id, &state)
 }
 
 fn execution_output_read_from_state(
-    root: PathBuf,
+    reader: Reader,
     run_id: String,
     execution_id: String,
     state: &Snapshot,
@@ -60,7 +54,7 @@ fn execution_output_read_from_state(
         .find(|execution| execution.id == execution_id)
         .ok_or_else(|| ApiError::missing("Execution not found in run"))?;
     Ok(ExecutionOutputRead {
-        root,
+        reader,
         run_id,
         execution_id,
         status: execution.status.clone(),
@@ -95,9 +89,11 @@ struct SteerOffsetCacheEntry {
     ranges: BTreeMap<String, Range<usize>>,
 }
 
+type SteerOffsetKey = (Uuid, i64, String, String);
+
 struct SteerOffsetCache {
-    entries: HashMap<(PathBuf, String, String), SteerOffsetCacheEntry>,
-    order: std::collections::VecDeque<(PathBuf, String, String)>,
+    entries: HashMap<SteerOffsetKey, SteerOffsetCacheEntry>,
+    order: std::collections::VecDeque<SteerOffsetKey>,
 }
 
 impl SteerOffsetCache {
@@ -111,8 +107,8 @@ impl SteerOffsetCache {
     fn invalidate(&mut self, run_id: Option<&str>) {
         match run_id {
             Some(target) => {
-                self.entries.retain(|(_, r, _), _| r != target);
-                self.order.retain(|(_, r, _)| r != target);
+                self.entries.retain(|(_, _, r, _), _| r != target);
+                self.order.retain(|(_, _, r, _)| r != target);
             }
             None => {
                 self.entries.clear();
@@ -134,17 +130,13 @@ pub(crate) fn invalidate_steer_offset_cache(run_id: Option<&str>) {
 }
 
 fn cached_steer_offsets(
-    store: &crate::store::Store,
-    root: &Path,
+    store: &Reader,
     run_id: &str,
     execution_id: &str,
     end: usize,
 ) -> Result<BTreeMap<String, usize>, String> {
-    let key = (
-        root.to_path_buf(),
-        run_id.to_string(),
-        execution_id.to_string(),
-    );
+    // Append-only growth preserves all prior offsets, in-place repair does not.
+    let key = (store.generation(), store.head_stamp()?.repairs, run_id.to_owned(), execution_id.to_owned());
     let (cached_end, mut ranges) = {
         let guard = steer_offset_cache().lock().map_err(|e| e.to_string())?;
         if let Some(entry) = guard.entries.get(&key) {
@@ -309,8 +301,7 @@ pub(super) fn read_execution_output(
     let projection = parse_requested_projection(body, settled);
     let summary_only =
         projection == Some(crate::compact_transcript::TranscriptProjection::Summary);
-    let path = read.root.join("events.sqlite");
-    let store = crate::store::Store::open_reader(&path)?;
+    let store = read.reader;
     store.ensure_not_deleted(&read.run_id)?;
     let total = store.log_bytes(&read.run_id, &read.execution_id)?;
     let end = body
@@ -521,7 +512,7 @@ pub(super) fn read_execution_output(
     }
     let (steer_offsets, steer_offsets_authoritative) = if read.has_steers {
         let offsets =
-            cached_steer_offsets(&store, &read.root, &read.run_id, &read.execution_id, end)?;
+            cached_steer_offsets(&store, &read.run_id, &read.execution_id, end)?;
         let authoritative = !settled || !offsets.is_empty();
         (Some(offsets), Some(authoritative))
     } else {

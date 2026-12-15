@@ -89,10 +89,56 @@ fn stored_execution_run(service: &Arc<Service>, run_id: &str, execution_id: &str
 }
 
 #[test]
+fn historical_queries_reuse_readers_across_routing_and_transcript_pages() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = primary(temp.path());
+    stored_execution_run(&service, "history", "work");
+    let reads = || crate::store::ACCESS_COUNTS.with_borrow(|c| c.readers);
+    let before = reads();
+    let body = serde_json::json!({"runId":"history", "executionId":"work", "limit":7});
+    let page = || {
+        let scoped = api_service(&service, "get_execution_output", &body)?;
+        dispatch(&scoped, "get_execution_output", body.clone())
+    };
+    assert_eq!(page().unwrap()["content"], "history");
+    assert_eq!(page().unwrap()["content"], "history");
+    assert_eq!(reads() - before, 1, "metadata and pages must reuse an idle reader");
+    service.runtime.lock().unwrap().store.delete_run("history").unwrap();
+    assert!(page().is_err(), "a pooled reader must observe deletion");
+}
+
+#[test]
+fn historical_queries_fence_equal_revisions_from_different_databases() {
+    use serde_json::{json, Value};
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let a = primary(first.path());
+    let b = primary(second.path());
+    for (service, title) in [(&a, "original"), (&b, "replacement")] {
+        stored_run(service, "same");
+        let runtime = service.runtime.lock().unwrap();
+        let mut state = runtime.store.load("same").unwrap();
+        runtime.store.append(&mut state, EventKind::ConversationRenamed { title: title.into() }).unwrap();
+    }
+    let poll = |service, version: &Value| run_queries::cold_snapshot(service, true,
+        &json!({"runId":"same", "version":version, "detail":"metadata"})).unwrap().unwrap();
+    let original = poll(&a, &Value::Null);
+    assert_eq!(original["snapshot"]["title"], "original");
+    // Simulate changing the file behind a cached slot without renaming a live WAL database.
+    let replacement = history_reader(second.path()).unwrap();
+    let refreshed = run_queries::projection(&a, &replacement, "same").unwrap();
+    assert_eq!(refreshed.title.as_deref(), Some("replacement"));
+    let next = poll(&b, &original["version"]);
+    assert_eq!(next["snapshot"]["title"], "replacement");
+    assert_ne!(next["version"], original["version"]);
+    assert!(poll(&b, &next["version"])["snapshot"].is_null());
+}
+
+#[test]
 fn historical_queries_reuse_recent_runs_and_evict_the_least_recent() {
     let temp = tempfile::tempdir().unwrap();
     let service = primary(temp.path());
-    let reader = crate::store::Store::open_reader(&temp.path().join("events.sqlite")).unwrap();
+    let reader = history_reader(temp.path()).unwrap();
     let read = |id| run_queries::projection(&service, &reader, id).unwrap();
     for id in ["a", "b", "c", "d", "e", "f", "g"] { stored_run(&service, id); }
     let a = read("a");
@@ -122,7 +168,7 @@ fn historical_queries_reconcile_ordered_revisions_without_opening_writers() {
     }).unwrap();
     runtime.store.append(&mut state, EventKind::Settled).unwrap();
     let latest = state.events.last().unwrap().sequence;
-    let first = runtime.store.run_event_revision("first").unwrap().unwrap();
+    let (first, _) = runtime.store.run_event_revision("first").unwrap().unwrap();
     let summary = crate::store::conversation_summaries(&path).unwrap().conversations;
     assert_eq!(summary.iter().find(|s| s.run_id == "second").unwrap().last_sequence, latest);
     crate::store::forget_catalog(&path);
@@ -137,7 +183,7 @@ fn historical_queries_reconcile_ordered_revisions_without_opening_writers() {
     let initial = poll(json!(null)).unwrap().unwrap();
     assert_eq!(initial["snapshot"]["runId"], "second");
     assert_eq!(initial["snapshot"]["phase"], "completed");
-    let reader = crate::store::Store::open_reader(&path).unwrap();
+    let reader = history_reader(temp.path()).unwrap();
     let projection = || run_queries::projection(&service, &reader, "second");
     let cached = projection().unwrap();
     assert!(Arc::ptr_eq(&cached, &projection().unwrap()));
@@ -173,11 +219,16 @@ fn historical_queries_repair_at_same_sequence_retires_poll_and_cached_projection
         &json!({"runId":"repaired", "version":version, "detail":"metadata"})).unwrap().unwrap();
     let before = poll(&Value::Null);
     assert_eq!(before["snapshot"]["graph"]["originalGoal"], "");
+    let reader = history_reader(temp.path()).unwrap();
+    let (sequence, repairs) = run_queries::revision(&reader, "repaired").unwrap();
     let external = rusqlite::Connection::open(&db).unwrap();
     external.execute("UPDATE events SET payload=json_set(payload,'$.graph.originalGoal','fixed')
                       WHERE run_id='repaired'", []).unwrap();
     let refreshed = poll(&before["version"]);
     assert_eq!(refreshed["snapshot"]["graph"]["originalGoal"], "fixed");
+    let (after, next_repairs) = run_queries::revision(&reader, "repaired").unwrap();
+    assert_eq!(sequence, after);
+    assert!(next_repairs > repairs);
     assert_ne!(refreshed["version"], before["version"]);
     assert!(poll(&refreshed["version"])["snapshot"].is_null());
 }

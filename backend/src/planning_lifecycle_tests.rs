@@ -453,14 +453,38 @@ fn restart_recovers_current_planning_and_leaves_legacy_files_untouched() {
         .unwrap();
         assert_eq!(json["runId"], id);
         let events = state.events.len();
-        // A second restart still reconciles the failure with the store, but
-        // must not need to publish another summary.pending -> summary.json.
+        // An identical failure needs neither a writer nor a replay or sidecar rewrite.
         fs::create_dir(directory.join("summary.pending")).unwrap();
+        let counts = || crate::store::ACCESS_COUNTS.with_borrow(|c| (c.writers, c.replays));
+        let before = counts();
         recover_plannings(&primary).unwrap();
+        assert_eq!(counts(), before);
         assert_eq!(history(id.clone(), &primary).unwrap().events.len(), events);
         assert!(service_for_run(&primary, &Uuid::new_v4().to_string(), false).is_err());
         invalidate_service_cache(temp.path(), None);
     }
+}
+
+#[test]
+fn restart_recovers_changed_failure_before_skipping_identical_retries() {
+    let temp = tempfile::tempdir().unwrap();
+    let primary = service(temp.path());
+    let id = Uuid::new_v4().to_string();
+    let (directory, mut failure) = attempt(temp.path(), &id, false, false);
+    failure.status = Some("failed".into());
+    failure.error = Some("original failure".into());
+    write_planning_summary(&directory, &failure).unwrap();
+    recover_plannings(&primary).unwrap();
+    let original = history(id.clone(), &primary).unwrap();
+    assert_eq!(original.planning.as_ref(), Some(&failure));
+
+    failure.error = Some("updated diagnostics".into());
+    write_planning_summary(&directory, &failure).unwrap();
+    recover_plannings(&primary).unwrap();
+    recover_plannings(&primary).unwrap();
+    let updated = history(id, &primary).unwrap();
+    assert_eq!(updated.planning.as_ref(), Some(&failure));
+    assert_eq!(updated.events.len(), original.events.len() + 1);
 }
 
 #[test]

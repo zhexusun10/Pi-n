@@ -609,17 +609,23 @@ fn find_executable_in_path(candidate: &str) -> Option<PathBuf> {
 pub fn resolve_default_shell() -> (String, Vec<String>, String) {
     #[cfg(target_os = "windows")]
     {
+        let powershell_args = vec![
+            "-NoLogo".to_string(),
+            "-NoExit".to_string(),
+            "-Command".to_string(),
+            include_str!("terminal-tab.ps1").to_string(),
+        ];
         if let Some(pwsh) = find_executable_in_path("pwsh.exe") {
             return (
                 pwsh.to_string_lossy().to_string(),
-                vec!["-NoLogo".to_string()],
+                powershell_args,
                 "pwsh".to_string(),
             );
         }
         if let Some(powershell) = find_executable_in_path("powershell.exe") {
             return (
                 powershell.to_string_lossy().to_string(),
-                vec!["-NoLogo".to_string()],
+                powershell_args,
                 "PowerShell".to_string(),
             );
         }

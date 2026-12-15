@@ -8,8 +8,8 @@ import { observeElementResize } from "../services/sharedResizeObserver";
 import { hasActiveCardsTransitionAnchor, isAboveActiveCardsTransitionTrigger, syncCardsTransitionAnchorScroll } from "./ActivitySummaryRow";
 import { CONVERSATION_BOTTOM_THRESHOLD, distanceFromBottom, gestureAnchorTop, type TranscriptRestoreAnchor } from "../services/conversationScroll";
 
-const MeasuredListRow = memo(function MeasuredListRow({ id, measureElement, rowElements, children }: {
-  id: string; measureElement: (id: string, element: HTMLElement, entry?: ResizeObserverEntry) => void;
+const MeasuredListRow = memo(function MeasuredListRow({ id, consecutiveUser, measureElement, rowElements, children }: {
+  id: string; consecutiveUser: boolean; measureElement: (id: string, element: HTMLElement, entry?: ResizeObserverEntry) => void;
   rowElements: React.MutableRefObject<Map<string, HTMLElement>>; children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -23,7 +23,7 @@ const MeasuredListRow = memo(function MeasuredListRow({ id, measureElement, rowE
       if (rowElements.current.get(id) === element) rowElements.current.delete(id);
     };
   }, [id, measureElement, rowElements]);
-  return <div ref={ref} data-transcript-id={id} style={{ display: "flow-root", minWidth: 0, maxWidth: "100%" }}>{children}</div>;
+  return <div ref={ref} data-transcript-id={id} data-consecutive-user={consecutiveUser || undefined} style={{ display: "flow-root", minWidth: 0, maxWidth: "100%" }}>{children}</div>;
 });
 
 function rowHeightKind(id: string): string {
@@ -41,7 +41,7 @@ function rowHeightKind(id: string): string {
 /** Window document-flow rows using the *shared parent's* viewport, not a private scroll area.
  * The conversation remains responsible for following output and revealing expanded cards.
  */
-export function VirtualizedList<T extends { id: string; type?: string }>({ items, renderRow, gap = 0, overscan = 16, transitionPhase = "idle", sourceStarts = [], rowHeights, restoreAnchor, onRestoreScroll, onDeferredReveal }: {
+export function VirtualizedList<T extends { id: string; type?: string; role?: string }>({ items, renderRow, gap = 0, overscan = 16, transitionPhase = "idle", sourceStarts = [], rowHeights, restoreAnchor, onRestoreScroll, onDeferredReveal }: {
   items: T[]; renderRow: (item: T, index: number, allowTransition?: boolean) => React.ReactNode; gap?: number;
   overscan?: number;
   transitionPhase?: "idle" | "collapsing" | "expanding";
@@ -1247,7 +1247,12 @@ export function VirtualizedList<T extends { id: string; type?: string }>({ items
       // Notices have no collapsed row to match. Their transition still uses the
       // shared viewport height budget, just like the mounted summary rows.
       const allowTransition = transitionPhase === "idle" || item.type === "notice" || (transitionInitialIdsRef.current?.has(item.id) ?? false);
-      return <MeasuredListRow key={item.id} id={item.id} measureElement={measureElement} rowElements={rowElements}>{renderRow(item, range.start + index, allowTransition)}</MeasuredListRow>;
+      // The preceding turn may be outside the mounted window.
+      const rowIndex = range.start + index;
+      const consecutiveUser = item.role === "user" && items[rowIndex - 1]?.role === "user";
+      return <MeasuredListRow key={item.id} id={item.id} consecutiveUser={consecutiveUser} measureElement={measureElement} rowElements={rowElements}>
+        {renderRow(item, rowIndex, allowTransition)}
+      </MeasuredListRow>;
     })}
   </div>;
 }

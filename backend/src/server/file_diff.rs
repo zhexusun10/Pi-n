@@ -318,6 +318,13 @@ fn extract_transcript_diff_for_target(
     }
 }
 
+fn transcript_reader(context: &FileDiffContext) -> Option<crate::store::Reader> {
+    if !context.store_root.join("events.sqlite").is_file() {
+        return None;
+    }
+    super::history_reader(&context.store_root).ok()
+}
+
 fn resolve_transcript_diff(
     context: &FileDiffContext,
     scope: Option<&[String]>,
@@ -325,11 +332,7 @@ fn resolve_transcript_diff(
     path: &str,
     old_path: Option<&str>,
 ) -> Option<ParsedFileDiff> {
-    let db_path = context.store_root.join("events.sqlite");
-    let reader = db_path
-        .is_file()
-        .then(|| crate::store::Store::open_reader(&db_path).ok())
-        .flatten();
+    let reader = transcript_reader(context);
 
     let try_target = |target: &str| -> Option<ParsedFileDiff> {
         if let Some(ids) = scope {
@@ -341,7 +344,7 @@ fn resolve_transcript_diff(
             selected.sort_by_key(|exec| exec.started_at);
             return extract_transcript_diff_for_target(
                 context,
-                reader.as_ref(),
+                reader.as_deref(),
                 &selected,
                 false,
                 target,
@@ -365,7 +368,7 @@ fn resolve_transcript_diff(
                 .collect();
             if let Some(diff) = extract_transcript_diff_for_target(
                 context,
-                reader.as_ref(),
+                reader.as_deref(),
                 &owned,
                 include_planner,
                 target,
@@ -375,7 +378,7 @@ fn resolve_transcript_diff(
             }
         }
 
-        extract_transcript_diff_for_target(context, reader.as_ref(), &active, true, target, false)
+        extract_transcript_diff_for_target(context, reader.as_deref(), &active, true, target, false)
     };
 
     try_target(path).or_else(|| {
@@ -489,13 +492,10 @@ fn recorded_direct_diff(
         .filter(|exec| exec.status != "running" && exec.before.is_empty())
         .map(|exec| exec.id.as_str());
     let mut saved = direct_preview::lookup(&context.store_root, &context.run_id, settled_ids, path);
-    let db_path = context.store_root.join("events.sqlite");
     let needs_log = executions
         .iter()
         .any(|exec| matches!(saved.get(&exec.id), None | Some(SavedPreview::Missing)));
-    let reader = (db_path.is_file() && needs_log)
-        .then(|| crate::store::Store::open_reader(&db_path).ok())
-        .flatten();
+    let reader = needs_log.then(|| transcript_reader(context)).flatten();
     let mut previews = PreviewAccumulator::default();
     let mut all_unchanged = !executions.is_empty();
     for exec in executions {
@@ -523,7 +523,7 @@ fn recorded_direct_diff(
                     }
                 }
                 extract_transcript_diff_for_target(
-                    context, reader.as_ref(), &[*exec], false, target, exec.status == "running",
+                    context, reader.as_deref(), &[*exec], false, target, exec.status == "running",
                 )
             };
             for_target(path).or_else(|| old_path.filter(|old| *old != path).and_then(for_target))
@@ -795,7 +795,7 @@ pub(super) fn get_file_diff(
         match active_context {
             Some(context) => context,
             None => {
-                let store = crate::store::Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+                let store = super::history_reader(&root).map_err(ApiError::internal)?;
                 let state = super::run_queries::projection(service, &store, &requested_run_id)?;
                 build_diff_context(&state, root)
             }

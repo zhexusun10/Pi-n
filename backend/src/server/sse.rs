@@ -27,7 +27,8 @@ enum RuntimeSignal {
 }
 
 const MAX_SSE_SUBSCRIBERS: usize = 8;
-type SseSubscriber = (u64, std::sync::mpsc::SyncSender<Vec<u8>>, Arc<AtomicBool>);
+type SharedFrame = Arc<[u8]>;
+type SseSubscriber = (u64, std::sync::mpsc::SyncSender<SharedFrame>, Arc<AtomicBool>);
 static ACTIVE_SSE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
 static NEXT_SSE_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
 static SSE_SUBSCRIBERS: OnceLock<Mutex<Vec<SseSubscriber>>> = OnceLock::new();
@@ -231,14 +232,21 @@ pub(super) fn notify_hook_runs_changed() {
 }
 
 fn broadcast_sse_bytes(bytes: &[u8]) {
+    // Copy once before locking, even when several tabs are behind on reads.
+    let frame = SharedFrame::from(bytes);
     let Ok(mut subscribers) = sse_subscribers().lock() else {
         return;
     };
+    fan_out(&mut subscribers, &frame);
+    ACTIVE_SSE_CLIENTS.store(subscribers.len(), Ordering::SeqCst);
+}
+
+fn fan_out(subscribers: &mut Vec<SseSubscriber>, frame: &SharedFrame) {
     subscribers.retain(|(_, tx, closed)| {
         if closed.load(Ordering::Acquire) {
             return false;
         }
-        match tx.try_send(bytes.to_vec()) {
+        match tx.try_send(Arc::clone(frame)) {
             Ok(()) => true,
             // A full queue already missed this frame, which may be the only terminal
             // notification for a Run. Drop the subscriber and mark it closed so the
@@ -250,7 +258,44 @@ fn broadcast_sse_bytes(bytes: &[u8]) {
             }
         }
     });
-    ACTIVE_SSE_CLIENTS.store(subscribers.len(), Ordering::SeqCst);
+}
+
+#[test]
+fn sse_fan_out_shares_frames_and_only_disconnects_lagging_subscribers() {
+    let (first, a) = std::sync::mpsc::sync_channel(1);
+    let (second, b) = std::sync::mpsc::sync_channel(1);
+    let lagging = Arc::new(AtomicBool::new(false));
+    let mut clients = vec![(1, first, Arc::clone(&lagging)), (2, second, Default::default())];
+    let batch = SharedFrame::from(vec![b'x'; 20_000]);
+    fan_out(&mut clients, &batch);
+    assert!(Arc::ptr_eq(&b.try_recv().unwrap(), &batch));
+    let terminal = SharedFrame::from(&b"done"[..]);
+    fan_out(&mut clients, &terminal);
+    assert!(lagging.load(Ordering::Acquire));
+    assert_eq!(clients.len(), 1);
+    assert!(Arc::ptr_eq(&a.try_recv().unwrap(), &batch));
+    assert!(Arc::ptr_eq(&b.try_recv().unwrap(), &terminal));
+}
+
+#[test]
+fn sse_shared_frame_cursors_are_independent_and_release_finished_frames() {
+    let frame = SharedFrame::from(vec![b'x'; 20_000]);
+    let client = || {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tx.send(Arc::clone(&frame)).unwrap();
+        SseStreamReceiver { rx, current: SharedFrame::default(), pos: 0, subscriber_id: None, closed: None }
+    };
+    let (mut slow, mut fast) = (client(), client());
+    let mut prefix = [0; 13];
+    slow.read_exact(&mut prefix).unwrap();
+    let mut bytes = Vec::new();
+    fast.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes.as_slice(), frame.as_ref());
+    assert_eq!(Arc::strong_count(&frame), 2);
+    bytes.clear();
+    slow.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes.as_slice(), &frame[prefix.len()..]);
+    assert_eq!(Arc::strong_count(&frame), 1);
 }
 
 pub(crate) fn notify_snapshot_changed(run_id: &str, version: &str) {
@@ -289,21 +334,21 @@ pub(super) fn subscribe_runtime_events() -> SseStreamReceiver {
         }
     });
     let id = NEXT_SSE_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<SharedFrame>(256);
     let closed = Arc::new(AtomicBool::new(signal_inbox().is_none()));
-    let _ = tx.try_send(b": connected\n\n".to_vec());
+    let _ = tx.try_send(SharedFrame::from(&b": connected\n\n"[..]));
     if let Ok(mut subscribers) = sse_subscribers().lock() {
         while subscribers.len() >= MAX_SSE_SUBSCRIBERS {
             let (_, oldest_tx, oldest_closed) = subscribers.remove(0);
             oldest_closed.store(true, Ordering::Release);
-            let _ = oldest_tx.try_send(Vec::new());
+            let _ = oldest_tx.try_send(SharedFrame::default());
         }
         subscribers.push((id, tx, Arc::clone(&closed)));
         ACTIVE_SSE_CLIENTS.store(subscribers.len(), Ordering::SeqCst);
     }
     SseStreamReceiver {
         rx,
-        current: Vec::new(),
+        current: SharedFrame::default(),
         pos: 0,
         subscriber_id: Some(id),
         closed: Some(closed),
@@ -314,21 +359,23 @@ pub(super) fn close_all_sse_subscribers() {
     if let Ok(mut subscribers) = sse_subscribers().lock() {
         for (_, tx, closed) in subscribers.drain(..) {
             closed.store(true, Ordering::Release);
-            let _ = tx.try_send(Vec::new());
+            let _ = tx.try_send(SharedFrame::default());
         }
         ACTIVE_SSE_CLIENTS.store(0, Ordering::SeqCst);
     }
 }
 
-pub(super) struct SseStreamReceiver {
-    pub(super) rx: std::sync::mpsc::Receiver<Vec<u8>>,
-    pub(super) current: Vec<u8>,
+// Runtime broadcasts share immutable frames. Single-consumer Planner streams
+// keep moving their Vec directly through the channel without an extra copy.
+pub(super) struct SseStreamReceiver<F = SharedFrame> {
+    pub(super) rx: std::sync::mpsc::Receiver<F>,
+    pub(super) current: F,
     pub(super) pos: usize,
     pub(super) subscriber_id: Option<u64>,
     pub(super) closed: Option<Arc<AtomicBool>>,
 }
 
-impl Drop for SseStreamReceiver {
+impl<F> Drop for SseStreamReceiver<F> {
     fn drop(&mut self) {
         if let Some(id) = self.subscriber_id {
             if let Ok(mut subscribers) = sse_subscribers().lock() {
@@ -339,53 +386,30 @@ impl Drop for SseStreamReceiver {
     }
 }
 
-impl Read for SseStreamReceiver {
+impl<F: AsRef<[u8]> + From<Vec<u8>> + Default> Read for SseStreamReceiver<F> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self
-            .closed
-            .as_ref()
-            .is_some_and(|closed| closed.load(Ordering::Acquire))
-        {
+        let closed = || self.closed.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire));
+        if buf.is_empty() || closed() {
             return Ok(0);
         }
-        if self.pos < self.current.len() {
-            let n = (self.current.len() - self.pos).min(buf.len());
-            buf[..n].copy_from_slice(&self.current[self.pos..self.pos + n]);
-            self.pos += n;
-            return Ok(n);
+        if self.current.as_ref().is_empty() {
+            self.current = match self.rx.recv_timeout(Duration::from_secs(15)) {
+                Ok(bytes) => bytes,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => b": keep-alive\n\n".to_vec().into(),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(0),
+            };
+            if closed() || self.current.as_ref().is_empty() {
+                return Ok(0);
+            }
         }
-        let next = match self.rx.recv_timeout(std::time::Duration::from_secs(15)) {
-            Ok(bytes) => {
-                if bytes.is_empty()
-                    || self
-                        .closed
-                        .as_ref()
-                        .is_some_and(|closed| closed.load(Ordering::Acquire))
-                {
-                    return Ok(0);
-                }
-                bytes
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if self
-                    .closed
-                    .as_ref()
-                    .is_some_and(|closed| closed.load(Ordering::Acquire))
-                {
-                    return Ok(0);
-                }
-                b": keep-alive\n\n".to_vec()
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(0),
-        };
-        let n = next.len().min(buf.len());
-        buf[..n].copy_from_slice(&next[..n]);
-        if n < next.len() {
-            self.current = next;
-            self.pos = n;
-        } else {
-            self.current.clear();
+        let remaining = &self.current.as_ref()[self.pos..];
+        let n = remaining.len().min(buf.len());
+        buf[..n].copy_from_slice(&remaining[..n]);
+        if n == remaining.len() {
+            self.current = F::default();
             self.pos = 0;
+        } else {
+            self.pos += n;
         }
         Ok(n)
     }
@@ -397,7 +421,7 @@ impl Read for SseStreamReceiver {
 /// The caller has already validated the request Host and Origin.
 pub(super) fn respond_sse(
     request: tiny_http::Request,
-    mut stream: SseStreamReceiver,
+    mut stream: impl Read,
     origin: Option<&str>,
     advertise_events: bool,
 ) -> std::io::Result<()> {

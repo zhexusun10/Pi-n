@@ -279,8 +279,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const navIndicatorRef = useRef<HTMLSpanElement>(null);
   const navIndicatorReadyRef = useRef(false);
   const navButtonsRef = useRef<Partial<Record<SettingsSectionId, HTMLButtonElement | null>>>({});
-  const programmaticScrollRef = useRef(false);
-  const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const navSelectionPinnedRef = useRef(false);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     () => (focusUpdate ? "update-settings-title" : "provider-settings-title"),
   );
@@ -296,28 +295,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
 
   useEffect(() => () => {
     if (copiedPathTimerRef.current) clearTimeout(copiedPathTimerRef.current);
-    if (scrollSettleTimerRef.current) clearTimeout(scrollSettleTimerRef.current);
   }, []);
 
-  const releaseProgrammaticScroll = useCallback(() => {
-    programmaticScrollRef.current = false;
-    if (scrollSettleTimerRef.current) {
-      clearTimeout(scrollSettleTimerRef.current);
-      scrollSettleTimerRef.current = null;
-    }
-  }, []);
-
-  const scheduleProgrammaticScrollRelease = useCallback((delayMs = 140) => {
-    if (scrollSettleTimerRef.current) clearTimeout(scrollSettleTimerRef.current);
-    scrollSettleTimerRef.current = setTimeout(() => {
-      scrollSettleTimerRef.current = null;
-      programmaticScrollRef.current = false;
-    }, delayMs);
+  const releaseNavSelection = useCallback(() => {
+    navSelectionPinnedRef.current = false;
   }, []);
 
   const syncActiveSectionFromScroll = useCallback(() => {
     const scroller = sectionsRef.current;
-    if (!scroller || programmaticScrollRef.current) return;
+    if (!scroller || navSelectionPinnedRef.current) return;
     const sections = Array.from(
       scroller.querySelectorAll<HTMLElement>(":scope > section[aria-labelledby]"),
     );
@@ -350,37 +336,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     if (!scroller) return;
     let rafId = 0;
     const onScroll = () => {
-      if (programmaticScrollRef.current) {
-        scheduleProgrammaticScrollRelease(140);
-        return;
-      }
-      if (rafId) return;
+      if (navSelectionPinnedRef.current || rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
         syncActiveSectionFromScroll();
       });
     };
-    const onScrollEnd = () => {
-      if (programmaticScrollRef.current) releaseProgrammaticScroll();
-    };
-    const onManualInteraction = () => {
-      if (programmaticScrollRef.current) releaseProgrammaticScroll();
-    };
+    const interactions = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    scroller.addEventListener("scrollend", onScrollEnd, { passive: true });
-    scroller.addEventListener("wheel", onManualInteraction, { passive: true });
-    scroller.addEventListener("pointerdown", onManualInteraction, { passive: true });
-    scroller.addEventListener("touchstart", onManualInteraction, { passive: true });
+    for (const event of interactions) scroller.addEventListener(event, releaseNavSelection, { passive: true });
     return () => {
       scroller.removeEventListener("scroll", onScroll);
-      scroller.removeEventListener("scrollend", onScrollEnd);
-      scroller.removeEventListener("wheel", onManualInteraction);
-      scroller.removeEventListener("pointerdown", onManualInteraction);
-      scroller.removeEventListener("touchstart", onManualInteraction);
+      for (const event of interactions) scroller.removeEventListener(event, releaseNavSelection);
       if (rafId) cancelAnimationFrame(rafId);
-      releaseProgrammaticScroll();
+      releaseNavSelection();
     };
-  }, [isOpen, releaseProgrammaticScroll, scheduleProgrammaticScrollRelease, syncActiveSectionFromScroll]);
+  }, [isOpen, releaseNavSelection, syncActiveSectionFromScroll]);
 
   const positionNavIndicator = useCallback((sectionId: SettingsSectionId, immediate: boolean) => {
     const pill = navIndicatorRef.current;
@@ -428,19 +399,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     const targetRect = target.getBoundingClientRect();
     const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const nextTop = Math.min(maxScroll, Math.max(0, scroller.scrollTop + (targetRect.top - scrollerRect.top) - 18));
-    if (Math.abs(scroller.scrollTop - nextTop) < 1) {
-      releaseProgrammaticScroll();
-      return;
-    }
-    if (reduceMotion) {
-      releaseProgrammaticScroll();
-      scroller.scrollTo({ top: nextTop, behavior: "auto" });
-      return;
-    }
-    programmaticScrollRef.current = true;
-    scheduleProgrammaticScrollRelease(320);
-    scroller.scrollTo({ top: nextTop, behavior: "smooth" });
-  }, [reduceMotion, releaseProgrammaticScroll, scheduleProgrammaticScrollRelease]);
+    // Short sections can share the bottom scroll position. Keep the explicit
+    // choice until the user takes over the content pane.
+    navSelectionPinnedRef.current = true;
+    scroller.scrollTo({ top: nextTop, behavior: reduceMotion ? "instant" : "smooth" });
+  }, [reduceMotion]);
 
   const dialogRef = useDialogFocus<HTMLElement>({
     open: isOpen,
@@ -502,10 +465,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       setPendingLanguage(null);
       setCopiedPath(false);
       navIndicatorReadyRef.current = false;
-      releaseProgrammaticScroll();
+      releaseNavSelection();
       setActiveSection(focusUpdate ? "update-settings-title" : "provider-settings-title");
     }
-  }, [isPresent, config, focusUpdate, releaseProgrammaticScroll]);
+  }, [isPresent, config, focusUpdate, releaseNavSelection]);
 
   const defaultCodeDisplayName = (language: CustomCodeLanguage) => {
     if (language === "glsl") return "shader.glsl";

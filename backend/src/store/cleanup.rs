@@ -354,6 +354,20 @@ impl Store {
         self.shadow_repo_referenced_by(excluded, &expected)
     }
 
+    /// Only business heads affect retention. Never use best-effort metadata to
+    /// decide whether a cached Run still protects its workspace.
+    pub(crate) fn retention_heads(&self, after: Option<i64>) -> Result<Vec<(String, i64)>, String> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT run_id,last_sequence FROM run_heads
+             WHERE last_sequence >= ?1 AND run_id NOT IN (SELECT run_id FROM deleted_runs)
+             ORDER BY last_sequence DESC",
+        ).map_err(|e| e.to_string())?;
+        let first = after.map_or(i64::MIN, |sequence| sequence.saturating_add(1));
+        let rows = query.query_map([first], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
     /// Offline variant of the same source-database lifetime predicate, used by
     /// `--cleanup-workspaces` GC without a current Run.
     #[cfg(test)]
@@ -408,7 +422,7 @@ impl Store {
         if retained || !later_output {
             return Ok(retained);
         }
-        let state = self.load(&entry.run_id)?;
+        let (state, _) = self.load_for_retention(&entry.run_id)?;
         Ok(crate::cleanup::has_undelivered_private_results(&state))
     }
 

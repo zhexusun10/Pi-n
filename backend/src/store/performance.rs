@@ -78,6 +78,62 @@ fn mixed_live_batch_rebuilds_once_when_a_session_first_activates_a_charge() {
 }
 
 #[test]
+fn legacy_checkpoint_recovers_the_last_adaptive_diff_base_before_the_suffix() {
+    let mut store = Store::open(Path::new(":memory:")).unwrap();
+    let mut state = Snapshot { run_id: "adaptive".into(), ..Default::default() };
+    store.append_batch(&mut state, vec![
+        EventKind::Approved { base: String::new() },
+        EventKind::SourceSnapshotted { head: "first".into() },
+        EventKind::ManualGraphRevised {
+            graph: Default::default(), invalidated: vec![], source_head: Some("latest".into()),
+        },
+        EventKind::Prepared { execution_id: "old".into(), head: "unrelated".into() },
+    ]).unwrap();
+    let mut legacy = crate::snapshot_view::checkpoint_projection(&state);
+    legacy.as_object_mut().unwrap().remove("latestSourceBase");
+    let digest = git2::Oid::hash_object(git2::ObjectType::Blob, legacy.to_string().as_bytes()).unwrap();
+    legacy["checksum"] = serde_json::json!(digest.to_string());
+    store.connection.execute("INSERT OR REPLACE INTO checkpoints VALUES('adaptive',?1,?2)",
+        params![state.events.last().unwrap().sequence, legacy.to_string()]).unwrap();
+    assert!(store.load_valid_checkpoint("adaptive").is_some());
+    assert_eq!(store.load("adaptive").unwrap().latest_source_base, "latest");
+    assert_eq!(store.load_for_retention("adaptive").unwrap().0.latest_source_base, "latest");
+    store.append(&mut state, EventKind::SourceSnapshotted { head: "later".into() }).unwrap();
+    assert_eq!(store.load("adaptive").unwrap().latest_source_base, "later");
+}
+
+#[test]
+fn retention_keeps_covered_and_later_heads_but_releases_only_completed_views() {
+    let mut store = Store::open(Path::new(":memory:")).unwrap();
+    let mut live = Snapshot { run_id: "graph".into(), ..Default::default() };
+    store.append_batch(&mut live, vec![
+        EventKind::Approved { base: "base".into() },
+        EventKind::Prepared { execution_id: "old".into(), head: "prepared".into() },
+        EventKind::ManualGraphRevised {
+            graph: Default::default(), invalidated: vec![], source_head: Some("revision".into()),
+        },
+        EventKind::GraphRevised {
+            graph: None, planning_id: "turn".into(), planning: Default::default(),
+            invalidated: vec![], source_head: None,
+        },
+        EventKind::PublicationCompleted { head: "published".into() },
+    ]).unwrap();
+    store.save_checkpoint(&live, false);
+    let (state, covered) = store.load_for_retention("graph").unwrap();
+    assert_eq!(state.latest_source_base, live.latest_source_base);
+    assert!(state.events.is_empty());
+    assert_eq!(covered, BTreeSet::from(["base".into(), "prepared".into(), "revision".into(), "published".into()]));
+    store.append(&mut live, EventKind::Approved { base: "next".into() }).unwrap();
+    let collect = || crate::cleanup::shadow_retention_for_repository(&store, "", None).unwrap();
+    let mut expected = covered;
+    expected.insert("next".into());
+    assert_eq!(collect(), (expected.clone(), expected.clone()));
+    store.append(&mut live, EventKind::PublicationCompleted { head: "done".into() }).unwrap();
+    expected.insert("done".into());
+    assert_eq!(collect(), (expected, BTreeSet::new()));
+}
+
+#[test]
 fn checkpoints_skip_only_recoverable_bytes_and_retry_after_failure() {
     let mut store = Store::open(Path::new(":memory:")).unwrap();
     let mut state = Snapshot {

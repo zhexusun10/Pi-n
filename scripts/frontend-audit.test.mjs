@@ -4,6 +4,25 @@ import { registerFrontendAudit } from "./fixtures/frontend-audit-ui.mjs";
 
 const { fixture } = registerFrontendAudit(import.meta.url);
 
+test("consecutive user bubbles share the toolbar gap without starting a new turn", async () => {
+  const { context, page, errors } = await fixture("filteredTranscript");
+  try {
+    const rows = page.locator(".chat-message-row.user");
+    await rows.nth(2).waitFor();
+    await rows.first().locator(".chat-bubble-user").hover();
+    const metrics = await rows.evaluateAll(elements => elements.map(row => ({
+      top: row.querySelector(".chat-bubble-user").getBoundingClientRect().top,
+      toolsBottom: row.querySelector(".chat-bubble-tools").getBoundingClientRect().bottom,
+      margin: getComputedStyle(row).marginTop,
+    })));
+    assert.equal(metrics[0].margin, "30px");
+    for (let i = 1; i < metrics.length; i++) {
+      assert.ok(Math.abs(metrics[i].top - metrics[i - 1].toolsBottom) <= 1, "the next bubble starts just below the toolbar");
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("changing an unrestricted transcript filter to an empty filter hides all user turns", { timeout: 30_000 }, async () => {
   const { context, page, errors } = await fixture("filteredTranscript");
   try {

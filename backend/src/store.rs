@@ -3,12 +3,15 @@ use crate::model::{now, Event, EventKind, Snapshot};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
     sync::{Mutex, MutexGuard, OnceLock},
 };
 
 mod append;
+mod checkpoint;
+mod readers;
+pub(crate) use readers::{db_file_id, Reader, ReaderPool};
 #[cfg(test)]
 mod performance;
 mod cleanup;
@@ -48,6 +51,8 @@ pub(crate) struct AccessCounts {
     pub initializations: usize,
     pub writers: usize,
     pub replays: usize,
+    pub readers: usize,
+    pub image_reads: usize,
 }
 
 #[cfg(test)]
@@ -304,6 +309,7 @@ pub(crate) struct ReplayedRun {
 
 pub struct Store {
     connection: Connection,
+    pub(crate) retention: std::sync::Arc<crate::cleanup::RetentionIndex>,
     pub(crate) producer: Option<Box<dyn outbox::Producer>>,
     // Output batches count toward projection checkpoint cadence without ever
     // creating rows in the business event log.
@@ -401,6 +407,7 @@ impl Store {
         connection.execute_batch("COMMIT;").map_err(|error| error.to_string())?;
         Ok(Self {
             connection,
+            retention: Default::default(),
             producer: None,
             appended_since_checkpoint: Cell::new(0),
             checkpointed_sequence: Cell::new(None),
@@ -412,6 +419,8 @@ impl Store {
     /// Independent read-only connection for cold log projection. No schema
     /// setup, write transaction, or Runtime mutex is needed for these reads.
     pub(crate) fn open_reader(path: &Path) -> Result<Self, String> {
+        #[cfg(test)]
+        ACCESS_COUNTS.with_borrow_mut(|counts| counts.readers += 1);
         Self::open_existing(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
     }
 
@@ -435,6 +444,7 @@ impl Store {
         validate_database(&connection)?;
         Ok(Self {
             connection,
+            retention: Default::default(),
             producer: None,
             appended_since_checkpoint: Cell::new(0),
             checkpointed_sequence: Cell::new(None),
@@ -562,23 +572,7 @@ impl Store {
         };
         let started = crate::trace_enabled().then(std::time::Instant::now);
         // Build and serialize the checkpoint once outside STORE_WRITE_LOCK.
-        let mut projection = crate::snapshot_view::checkpoint_projection(state);
-        let Ok(blobs) = images::Blobs::extract(&mut projection) else { return };
-        let Ok(mut bytes) = serde_json::to_vec(&projection) else {
-            return;
-        };
-        let Ok(checksum) = git2::Oid::hash_object(git2::ObjectType::Blob, &bytes) else {
-            return;
-        };
-        if bytes.last() != Some(&b'}') {
-            return;
-        }
-        bytes.pop();
-        let suffix = format!(",\"checksum\":\"{checksum}\"}}");
-        bytes.extend_from_slice(suffix.as_bytes());
-        let Ok(payload) = String::from_utf8(bytes) else {
-            return;
-        };
+        let Some((payload, blobs)) = checkpoint::encode(state) else { return };
         let metadata = update_metadata
             .then(|| Self::run_metadata_fields(state))
             .flatten();
@@ -613,11 +607,8 @@ impl Store {
     /// Selection is explicit, including an empty workspace.
     pub fn selected_run(&self) -> Result<Option<String>, String> {
         self.connection
-            .query_row(
-                "SELECT run_id FROM workspace_selection WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT run_id FROM workspace_selection WHERE id=1")
+            .and_then(|mut stmt| stmt.query_row([], |row| row.get(0)))
             .map_err(|error| error.to_string())
     }
 
@@ -687,11 +678,8 @@ impl Store {
 
     pub fn contains_run(&self, run_id: &str) -> Result<bool, String> {
         self.connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE run_id=?1)",
-                [run_id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM events WHERE run_id=?1)")
+            .and_then(|mut stmt| stmt.query_row([run_id], |row| row.get(0)))
             .map_err(|error| error.to_string())
     }
 
@@ -753,8 +741,8 @@ impl Store {
     }
 
     fn read_checkpoint(&self, run_id: &str, hydrate_images: bool) -> Option<(i64, Snapshot)> {
-        // Decode in place and release the row before allocating checksum bytes.
-        let (sequence, mut value) = {
+        // Release the SQLite row before verifying or restoring attachment data.
+        let (sequence, payload) = {
             let mut stmt = self.connection.prepare_cached(
                 "SELECT c.sequence, c.payload FROM checkpoints c
                  WHERE c.run_id=?1 AND EXISTS(
@@ -763,21 +751,9 @@ impl Store {
             ).ok()?;
             let mut rows = stmt.query([run_id]).ok()?;
             let row = rows.next().ok()??;
-            let payload = row.get_ref(1).ok()?.as_str().ok()?;
-            (row.get::<_, i64>(0).ok()?, serde_json::from_str::<serde_json::Value>(payload).ok()?)
+            (row.get::<_, i64>(0).ok()?, row.get::<_, String>(1).ok()?)
         };
-        if value["formatVersion"] != 1 {
-            return None;
-        }
-        let checksum = value.as_object_mut()?.remove("checksum")?;
-        let bytes = serde_json::to_vec(&value).ok()?;
-        let expected = git2::Oid::hash_object(git2::ObjectType::Blob, &bytes).ok()?;
-        if checksum.as_str() != Some(expected.to_string().as_str()) {
-            return None;
-        }
-        images::restore(&mut value, hydrate_images.then_some((&self.connection, run_id))).ok()?;
-        serde_json::from_value::<Snapshot>(value)
-            .ok()
+        checkpoint::decode(payload, hydrate_images.then_some((&self.connection, run_id)))
             .filter(|state| {
                 state.run_id == run_id
                     // Old ambiguous budget keys cannot be split reliably. Replay
@@ -938,31 +914,30 @@ impl Store {
         Ok(false)
     }
 
-    /// Indexed history stamp used to authorize and version read-side caches.
-    pub(crate) fn run_event_revision(&self, run_id: &str) -> Result<Option<i64>, String> {
-        self.connection.query_row(
-            "SELECT sequence FROM events WHERE run_id=?1
+    /// Read the visible sequence and repair counter together. Changes pages
+    /// need both, but not the cost of counting the cache-warming ledger.
+    pub(crate) fn run_event_revision(&self, run_id: &str) -> Result<Option<(i64, i64)>, String> {
+        self.connection.prepare_cached(
+            "SELECT sequence, (SELECT repairs FROM run_head_epoch WHERE id=1)
+             FROM events WHERE run_id=?1
              AND NOT EXISTS (SELECT 1 FROM deleted_runs WHERE run_id=?1)
              ORDER BY sequence DESC LIMIT 1",
-            [run_id],
-            |row| row.get(0),
-        ).optional().map_err(|error| error.to_string())
+        ).and_then(|mut stmt| stmt.query_row([run_id], |row| Ok((row.get(0)?, row.get(1)?))))
+            .optional().map_err(|error| error.to_string())
     }
 
     /// An in-place repair can keep the last sequence, and a warm request
     /// appends only to the ledger. Check all three on the same WAL snapshot.
     pub(crate) fn run_history_revision(&self, run_id: &str) -> Result<Option<HistoryRevision>, String> {
-        self.connection.query_row(
+        self.connection.prepare_cached(
             "SELECT sequence, (SELECT COUNT(*) FROM cache_warm_usage WHERE run_id=?1),
                     (SELECT repairs FROM run_head_epoch WHERE id=1)
              FROM events WHERE run_id=?1
              AND NOT EXISTS (SELECT 1 FROM deleted_runs WHERE run_id=?1)
              ORDER BY sequence DESC LIMIT 1",
-            [run_id],
-            |row| Ok(HistoryRevision {
-                sequence: row.get(0)?, warm_requests: row.get(1)?, repairs: row.get(2)?,
-            }),
-        ).optional().map_err(|error| error.to_string())
+        ).and_then(|mut stmt| stmt.query_row([run_id], |row| Ok(HistoryRevision {
+            sequence: row.get(0)?, warm_requests: row.get(1)?, repairs: row.get(2)?,
+        }))).optional().map_err(|error| error.to_string())
     }
 
     pub fn load(&self, run_id: &str) -> Result<Snapshot, String> {
@@ -975,20 +950,27 @@ impl Store {
     }
 
     pub(crate) fn load_weighted(&self, run_id: &str) -> Result<Option<ReplayedRun>, String> {
-        self.replay(run_id, true)
+        self.replay(run_id, None)
     }
 
     pub(crate) fn head_stamp(&self) -> Result<heads::HeadStamp, String> {
         heads::head_stamp(&self.connection)
     }
 
-    /// Retention consumes only business history and projected heads, never
-    /// log lengths, accounting or the derived planning and metrics maps.
-    pub(crate) fn load_for_retention(&self, run_id: &str) -> Result<Snapshot, String> {
-        self.replay(run_id, false)?.map(|replay| replay.state).ok_or_else(|| "Run not found".into())
+    /// GC needs projected state plus historical head and feedback evidence,
+    /// not the complete event list, attachment bodies, logs or accounting.
+    pub(crate) fn load_for_retention(&self, run_id: &str) -> Result<(Snapshot, BTreeSet<String>), String> {
+        let mut heads = BTreeSet::new();
+        let replay = self.replay(run_id, Some(&mut heads))?.ok_or("Run not found")?;
+        Ok((replay.state, heads))
     }
 
-    fn replay(&self, run_id: &str, restore_details: bool) -> Result<Option<ReplayedRun>, String> {
+    fn replay(
+        &self,
+        run_id: &str,
+        mut covered_heads: Option<&mut BTreeSet<String>>,
+    ) -> Result<Option<ReplayedRun>, String> {
+        let restore_details = covered_heads.is_none();
         let mut replay_bytes = std::mem::size_of::<Snapshot>();
         #[cfg(test)]
         ACCESS_COUNTS.with_borrow_mut(|counts| counts.replays += 1);
@@ -1008,7 +990,12 @@ impl Store {
                 [run_id], |row| row.get::<_, i64>(0),
             ).optional().map_err(|e| e.to_string())?;
             let Some(repairs) = repairs else { return Ok(None) };
-            let (sequence, mut state) = self.load_valid_checkpoint(run_id).unwrap_or_else(|| {
+            let checkpoint = if restore_details {
+                self.load_valid_checkpoint(run_id)
+            } else {
+                self.read_checkpoint(run_id, false)
+            };
+            let (sequence, mut state) = checkpoint.unwrap_or_else(|| {
                 (
                     0,
                     Snapshot {
@@ -1017,28 +1004,63 @@ impl Store {
                     },
                 )
             });
+            // Early v1 checkpoints omitted latestSourceBase. Recover it from
+            // the already ordered prefix, without applying old transitions or
+            // mistaking a prepared/published result for a source snapshot.
+            let recover_source = sequence > 0 && state.latest_source_base.is_empty();
             state.events.clear();
             for execution in state.executions.iter_mut().chain(state.mergers.iter_mut()) {
                 execution.output.clear();
             }
-            let mut statement = self
-                .connection
-                .prepare_cached(
-                    "SELECT sequence, timestamp, payload FROM events WHERE run_id=?1 ORDER BY sequence",
-                )
-                .map_err(|error| error.to_string())?;
-            // Even a checkpointed Run needs its historical events. Decode the
-            // borrowed SQLite text before advancing instead of copying every
-            // payload (some include the entire user input and attachments).
-            let mut rows = statement.query([run_id]).map_err(|e| e.to_string())?;
+            // Only the suffix needs reducing. GC also needs heads from prior
+            // revisions and resolved senders even when covered by a checkpoint.
+            // RecoveryQueued also checks earlier passive NodeMessaged records
+            // to distinguish queued messages from active follow-ups.
+            let sql = if restore_details {
+                "SELECT sequence, timestamp, payload FROM events WHERE run_id=?1 ORDER BY sequence"
+            } else {
+                // Never deserialize an entire checkpointed graph just for its
+                // Git reference. A missing *required* head must fail the scan;
+                // only revisions can legitimately omit their source head.
+                "SELECT sequence, timestamp,
+                    CASE WHEN sequence>?2 OR kind IN ('feedback_resolved','node_messaged') THEN payload END,
+                    CASE WHEN sequence>?2 THEN NULL
+                         WHEN kind='approved' THEN json_extract(payload,'$.base')
+                         WHEN kind IN ('graph_revised','manual_graph_revised')
+                              THEN COALESCE(json_extract(payload,'$.source_head'),'')
+                         ELSE json_extract(payload,'$.head') END,
+                    kind IN ('approved','source_snapshotted','graph_revised','manual_graph_revised')
+                 FROM events WHERE run_id=?1 AND (sequence>?2 OR kind IN (
+                    'approved','source_snapshotted','publication_completed','prepared','workspace_resolved',
+                    'graph_revised','manual_graph_revised','feedback_resolved','node_messaged'))
+                 ORDER BY sequence"
+            };
+            let mut statement = self.connection.prepare_cached(sql).map_err(|e| e.to_string())?;
+            let mut rows = if restore_details {
+                statement.query([run_id])
+            } else {
+                statement.query(params![run_id, sequence])
+            }.map_err(|e| e.to_string())?;
             while let Some(row) = rows.next().map_err(|e| e.to_string())? {
                 let event_sequence = row.get::<_, i64>(0).map_err(|e| e.to_string())?;
                 let timestamp = row.get::<_, u64>(1).map_err(|e| e.to_string())?;
-                let payload = row.get_ref(2).map_err(|e| e.to_string())?
-                    .as_str().map_err(|e| e.to_string())?;
+                let raw = row.get_ref(2).map_err(|e| e.to_string())?;
+                if let Some(heads) = covered_heads.as_deref_mut() {
+                    if raw == rusqlite::types::ValueRef::Null {
+                        let head: String = row.get(3).map_err(|e| e.to_string())?;
+                        if !head.is_empty() {
+                            if recover_source && row.get::<_, bool>(4).map_err(|e| e.to_string())? {
+                                state.latest_source_base.clone_from(&head);
+                            }
+                            heads.insert(head);
+                        }
+                        continue;
+                    }
+                }
+                let payload = raw.as_str().map_err(|e| e.to_string())?;
                 // Proxy for retained heap: payload plus a second copy for
                 // reducer-owned fields. No serialization pass on cold reads.
-                let (kind, bytes) = images::decode(payload, Some((&self.connection, run_id)))?;
+                let (kind, bytes) = images::decode(payload, restore_details.then_some((&self.connection, run_id)))?;
                 replay_bytes = replay_bytes.saturating_add(bytes.saturating_mul(2));
                 let event = Event {
                     sequence: event_sequence,
@@ -1047,12 +1069,30 @@ impl Store {
                 };
                 if event_sequence > sequence {
                     crate::model::project_event(&mut state, &event);
+                } else if recover_source && restore_details {
+                    let source = match &event.kind {
+                        EventKind::Approved { base } => Some(base),
+                        EventKind::SourceSnapshotted { head } => Some(head),
+                        EventKind::GraphRevised { source_head, .. }
+                        | EventKind::ManualGraphRevised { source_head, .. } => source_head.as_ref(),
+                        _ => None,
+                    };
+                    if let Some(head) = source.filter(|s| !s.is_empty()) {
+                        state.latest_source_base.clone_from(head);
+                    }
                 }
                 // Recovery needs the full business prefix, but a checkpoint
                 // must not turn an earlier inline log into a business event.
-                if !matches!(event.kind, EventKind::Output { .. }) {
-                    state.events.push(event);
-                }
+                let retain = if restore_details {
+                    !matches!(event.kind, EventKind::Output { .. })
+                } else {
+                    matches!(event.kind, EventKind::Approved { .. } | EventKind::SourceSnapshotted { .. }
+                        | EventKind::PublicationCompleted { .. } | EventKind::Prepared { .. }
+                        | EventKind::WorkspaceResolved { .. } | EventKind::GraphRevised { source_head: Some(_), .. }
+                        | EventKind::ManualGraphRevised { source_head: Some(_), .. }
+                        | EventKind::FeedbackResolved { .. } | EventKind::NodeMessaged { queued: true, .. })
+                };
+                if retain { state.events.push(event); }
             }
             if restore_details {
                 state.warm_usage = self.warm_usage(run_id)?;
@@ -1398,12 +1438,12 @@ mod load_snapshot_tests {
         assert_eq!(loaded.planning_turns, state.planning_turns);
         assert_eq!(loaded.run_metrics, state.run_metrics);
         assert_eq!(loaded.run_metrics.unwrap().planning_duration_seconds, 5.0);
-        let retained = store.load_for_retention("turns").unwrap();
+        let (retained, heads) = store.load_for_retention("turns").unwrap();
+        assert!(heads.is_empty());
         assert!(retained.planning_turns.is_empty());
         assert_eq!(retained.planning, loaded.planning);
-        for events in [&loaded.events, &retained.events] {
-            assert_eq!(serde_json::to_value(events).unwrap(), serde_json::to_value(&state.events).unwrap());
-        }
+        assert_eq!(serde_json::to_value(&loaded.events).unwrap(), serde_json::to_value(&state.events).unwrap());
+        assert!(retained.events.is_empty(), "GC should not retain Planner progress history");
     }
 
     #[test]

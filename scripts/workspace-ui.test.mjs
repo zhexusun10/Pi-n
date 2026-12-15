@@ -9,7 +9,12 @@ let browser;
 let origin;
 
 before(async () => {
-  server = await createServer({ cacheDir: "node_modules/.vite-workspace-ui", server: { host: "127.0.0.1", port: 0, strictPort: false, open: false, hmr: false, watch: null } });
+  server = await createServer({
+    cacheDir: "node_modules/.vite-workspace-ui",
+    // The fixture serves only the app. Don't scan every HTML file in the Pi submodule on a cold start.
+    optimizeDeps: { entries: ["index.html"] },
+    server: { host: "127.0.0.1", port: 0, strictPort: false, open: false, hmr: false, watch: null },
+  });
   await server.listen();
   origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   browser = await connectOrLaunchBrowser();
@@ -66,7 +71,7 @@ async function sampleHomeComposerToggle(page, expanded, collapsedHeight) {
   }), { expanded, collapsedHeight });
 }
 
-test("new workspace refreshes Git locally on add, re-open, and manual refresh", { timeout: 30_000 }, async () => {
+test("new workspace refreshes Git locally and throttles upstream fetches on switch", { timeout: 30_000 }, async () => {
   const alpha = { path: "/mock/alpha", name: "Alpha" };
   const beta = { path: "/mock/beta", name: "Beta" };
   const config = { repository: alpha.path, model: "test/model" };
@@ -74,7 +79,8 @@ test("new workspace refreshes Git locally on add, re-open, and manual refresh", 
   const context = await browser.newContext({ viewport: { width: 1280, height: 768 }, locale: "en-US", reducedMotion: "reduce" });
   let betaBranch = null;
   const remoteOps = [];
-  const status = branch => branch === null ? null : { branch, commit: "1234abcd", upstream: null, ahead: null, behind: null };
+  const status = branch => branch === null ? null : { branch, commit: "1234abcd",
+    upstream: branch.startsWith("tracked") ? `origin/${branch}` : null, ahead: null, behind: null };
   try {
     await context.addInitScript(({ alpha, config }) => {
       localStorage.setItem("pi_n_language_v1", "en");
@@ -95,14 +101,17 @@ test("new workspace refreshes Git locally on add, re-open, and manual refresh", 
         case "list_files": result = { files: [] }; break;
         case "list_skills": result = { skills: [] }; break;
         case "provider_auth": result = { providers: [], models: [] }; break;
-        case "sync_workspace_branch": remoteOps.push(body.operation); break;
+        case "sync_workspace_branch":
+          remoteOps.push(body.operation);
+          result = { ...status(body.branch), behind: body.branch === "tracked-other" ? 4 : 3 };
+          break;
       }
       await route.fulfill({ json: { result } });
     });
     const page = await context.newPage();
     page.setDefaultTimeout(8_000);
     await page.clock.install();
-    await page.goto(origin);
+    await page.goto(origin, { timeout: 20_000 });
     const card = page.locator(".project-workspace-item.active");
     const add = page.getByRole("button", { name: "Add or open a local Git repository" });
     const branchChip = name => card.locator(".proj-branch-name").getByText(name, { exact: true });
@@ -157,7 +166,38 @@ test("new workspace refreshes Git locally on add, re-open, and manual refresh", 
     betaBranch = "refreshed";
     await readAfter(() => menu.getByRole("menuitem", { name: "Refresh Git status" }).click());
     await branchChip("refreshed").waitFor({ timeout: 5_000 });
-    assert.deepEqual(remoteOps, [], "local reads never fetch or pull");
+    assert.deepEqual(remoteOps, [], "branches without upstreams never fetch or pull");
+
+    await page.keyboard.press("Escape");
+    const switchTo = async name => {
+      await page.locator(".project-workspace-item", { hasText: name }).click();
+      await card.getByText(name, { exact: true }).waitFor();
+      await page.clock.runFor(20);
+    };
+    betaBranch = "tracked";
+    await switchTo("Alpha");
+    await switchTo("Beta");
+    const incoming = card.locator(".proj-branch", { hasText: "3↓" });
+    await incoming.waitFor();
+    assert.deepEqual(remoteOps, ["fetch"]);
+    await switchTo("Alpha");
+    await Promise.all([nextBetaStatus(), switchTo("Beta")]);
+    await incoming.waitFor({ state: "hidden" });
+    await switchTo("Alpha");
+    assert.deepEqual(remoteOps, ["fetch"], "quick switches only read local refs");
+    betaBranch = "tracked-other";
+    await switchTo("Beta");
+    await card.locator(".proj-branch", { hasText: "4↓" }).waitFor();
+    await switchTo("Alpha");
+    betaBranch = "tracked";
+    await Promise.all([nextBetaStatus(), switchTo("Beta")]);
+    await branchChip("tracked").waitFor();
+    await switchTo("Alpha");
+    assert.deepEqual(remoteOps, ["fetch", "fetch"], "each upstream keeps its own freshness window");
+    await page.clock.fastForward(300_001);
+    await switchTo("Beta");
+    await incoming.waitFor();
+    assert.deepEqual(remoteOps, ["fetch", "fetch", "fetch"], "expired status fetches again without pulling");
   } finally {
     await context.close();
   }

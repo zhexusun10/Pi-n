@@ -78,6 +78,14 @@ pub(super) fn recover_plannings(service: &Arc<Service>) -> Result<(), String> {
             if !is_valid_planning_id(run_id) || primary.store.run_was_deleted(run_id)? {
                 continue;
             }
+            // Failure writes the sidecar before the event. Only an exact durable
+            // match lets us skip the request file and Run recovery on restart.
+            if summary.status.as_deref() == Some("failed")
+                && primary.store.terminal_planning_summary(run_id, &summary.planning_id)
+                    .is_ok_and(|committed| committed.as_ref() == Some(&summary))
+            {
+                continue;
+            }
         }
         let recorded = primary.store.run_for_planning_id(&summary.planning_id)?;
         let request = fs::read(directory.join("request.json"))
@@ -254,7 +262,7 @@ pub(super) fn get_planning(planning_id: String, service: &Arc<Service>) -> ApiRe
         return Err("Planner summary belongs to another attempt".into());
     }
     if let Some(run_id) = summary.run_id.as_deref() {
-        let reader = crate::store::Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+        let reader = history_reader(&root).map_err(ApiError::internal)?;
         if reader.run_was_deleted(run_id).map_err(ApiError::internal)? {
             return Err(ApiError::missing(format!("Planning summary not found: {planning_id}")));
         }
@@ -706,7 +714,7 @@ pub(super) fn list_plannings(
     // background cleanup worker finishes. Filter against tombstones after
     // scanning so a concurrently committed deletion never reappears.
     if !summaries.is_empty() {
-        let reader = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
+        let reader = history_reader(&root)?;
         let mut deleted_cache = std::collections::HashMap::<String, bool>::new();
         let mut visible = Vec::with_capacity(summaries.len());
         for summary in summaries {

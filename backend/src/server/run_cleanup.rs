@@ -121,8 +121,7 @@ pub(super) fn delete_workspace(repository: String, service: &Arc<Service>) -> Ap
         "Workspace bindings are changing; retry removal"
     ))?;
     let root = service_data_root(service).map_err(ApiError::internal)?;
-    let path = root.join("events.sqlite");
-    let reader = crate::store::Store::open_reader(&path).map_err(ApiError::internal)?;
+    let reader = app.readers.checkout().map_err(ApiError::internal)?;
     let mut ids = reader.runs_for_repository(&repository).map_err(ApiError::internal)?;
     ids.sort();
     if ids.is_empty() { return Ok(ids); }
@@ -226,7 +225,7 @@ pub(super) fn retry_cleanup_tasks_with_gc(
     let root = service_data_root(service)?;
     // Deleted Run IDs cannot be reused; detached receipts can only remove their
     // unique retired paths. Neither needs to hold a live Run's mutex during I/O.
-    let store = crate::store::Store::open_writer(&root.join("events.sqlite"))?;
+    let store = app_context(service)?.writer()?;
     let tasks = store.pending_cleanups()?;
     let mut cleaned_deleted = false;
     for task in tasks {

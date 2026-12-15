@@ -672,7 +672,7 @@ fn durable_snapshot_metadata(
     service: &Arc<Service>,
 ) -> ApiResult<serde_json::Value> {
     let root = service_data_root(service).map_err(ApiError::internal)?;
-    let store = crate::store::Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+    let store = history_reader(&root).map_err(ApiError::internal)?;
     let state = run_queries::projection(service, &store, run_id)?;
     snapshot_metadata(&state).map_err(ApiError::internal)
 }
@@ -696,7 +696,7 @@ fn history(run_id: String, service: &Arc<Service>) -> ApiResult<Snapshot> {
     // used to block settings, snapshot polling and other foreground requests
     // until the 15-second browser deadline expired.
     let root = service_data_root(service).map_err(ApiError::internal)?;
-    let store = crate::store::Store::open_reader(&root.join("events.sqlite")).map_err(ApiError::internal)?;
+    let store = history_reader(&root).map_err(ApiError::internal)?;
     run_queries::load(&store, &run_id)
 }
 
@@ -719,7 +719,7 @@ fn load_run(run_id: String, service: &Arc<Service>) -> ApiResult<Snapshot> {
         (snapshot, runtime.root.clone(), fence)
     };
     if let Some(fence) = fence {
-        if let Ok(reader) = crate::store::Store::open_reader(&root.join("events.sqlite")) {
+        if let Ok(reader) = history_reader(&root) {
             crate::file_changes::warm_scoped_changes(&snapshot, &reader, Some(&root), None, &fence);
         }
     }
@@ -744,7 +744,7 @@ fn reclaim_source_snapshot(service: &Arc<Service>, repository: &std::path::Path)
             let runtime = service.runtime.lock().map_err(|error| error.to_string())?;
             if !runtime.is_serial() && runtime.state.phase == "completed" {
                 Some((
-                    runtime.root.clone(),
+                    runtime.app.clone(),
                     runtime.state.run_id.clone(),
                     runtime.state.published_head.is_some(),
                 ))
@@ -752,10 +752,10 @@ fn reclaim_source_snapshot(service: &Arc<Service>, repository: &std::path::Path)
                 None
             }
         };
-        let Some((root, run_id, has_published_head)) = candidate else {
+        let Some((app, run_id, has_published_head)) = candidate else {
             return Ok(());
         };
-        let reader = crate::store::Store::open_reader(&root.join("events.sqlite"))?;
+        let reader = app.retention_reader()?;
         if reader.shadow_repo_needed_by_other_run(&run_id, repository)? {
             return Ok(());
         }
@@ -940,7 +940,7 @@ fn active_planning_service(primary: &Arc<Service>) -> ApiResult<Arc<Service>> {
 
 fn latest_service(primary: &Arc<Service>) -> ApiResult<Arc<Service>> {
     let root = service_data_root(primary).map_err(ApiError::internal)?;
-    let latest = crate::store::Store::open_reader(&root.join("events.sqlite"))
+    let latest = history_reader(&root)
         .and_then(|reader| reader.selected_run()).map_err(ApiError::internal)?;
     if let Some(id) = latest {
         service_for_run(primary, &id, false)

@@ -78,7 +78,7 @@ function Fixture() {
       return result.messages;
     }}
     onSendMessage={(text, options) => {
-      submissions.current.push({ text, interrupt: options?.interrupt, images: options?.images });
+      submissions.current.push({ text, mode: options?.mode, interrupt: options?.interrupt, images: options?.images });
       const ordinal = messages.filter(message => message.text === text).length;
       setMessages(previous => [...previous, { id: `msg-${options?.requestId ?? ordinal}`, role: "user", text, node: "task", runId: "steer-run",
         delivery: "steered", executionId: "exec", steerRequestId: options?.requestId, steerOrdinal: ordinal, inlineSteerOrdinal: ordinal,

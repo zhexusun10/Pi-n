@@ -353,7 +353,7 @@ impl Runtime {
         } else {
             Snapshot::default()
         };
-        Self::from_projection(Arc::new(AppContext::new(root, lock)), store, state)
+        Self::from_projection(Arc::new(AppContext::new(root, lock, &store)), store, state)
     }
 
     fn from_projection(app: Arc<AppContext>, store: Store, state: Snapshot) -> Result<Self, String> {
@@ -748,33 +748,25 @@ impl Runtime {
     fn append_committed(&mut self, events: Vec<EventKind>, baselines: Option<&mut crate::file_changes::DeferredBaselines>) -> Result<(), String> {
         let events = self.state.with_delivery_evidence(events);
         let mut has_non_output = false;
-        let mut targets: std::collections::BTreeMap<String, (usize, bool)> =
-            std::collections::BTreeMap::new();
+        let mut targets = BTreeMap::<String, (usize, bool)>::new();
         for kind in &events {
-            match kind {
-                EventKind::Output { execution_id, .. } => {
-                    let before = self.execution_bytes(execution_id);
-                    targets
-                        .entry(execution_id.clone())
-                        .or_insert((before, false));
-                }
+            let (execution_id, settled) = match kind {
+                EventKind::Output { execution_id, .. } => (execution_id, false),
                 EventKind::Finished { execution_id, .. }
-                | EventKind::Failed {
-                    execution_id: Some(execution_id),
-                    ..
-                }
+                | EventKind::Failed { execution_id: Some(execution_id), .. }
                 | EventKind::MergerFinished { execution_id, .. }
-                | EventKind::MergerFailed { execution_id, .. } => {
-                    has_non_output = true;
-                    let before = self.execution_bytes(execution_id);
-                    targets
-                        .entry(execution_id.clone())
-                        .or_insert((before, false))
-                        .1 = true;
-                }
+                | EventKind::MergerFailed { execution_id, .. } => (execution_id, true),
                 _ => {
                     has_non_output = true;
+                    continue;
                 }
+            };
+            has_non_output |= settled;
+            // A burst needs one pre-commit scan and one owned ID per execution.
+            if let Some((_, terminal)) = targets.get_mut(execution_id) {
+                *terminal |= settled;
+            } else {
+                targets.insert(execution_id.clone(), (self.execution_bytes(execution_id), settled));
             }
         }
         let prior = self.state.events.len();

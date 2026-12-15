@@ -9,13 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.7.1] - 2026-12-15
 
+### Added
+
+- Press Ctrl+Enter in the composer to interrupt the current agent and send your draft immediately. Enter still uses your Queue or Steer preference.
+
 ### Changed
 
 - Updated `pi-simple-timeout` to 0.4.3. In Direct and Planner, background Bash commands that finish within 500 ms return their result directly without another agent turn. Longer jobs deliver results after the current tool batch or wake an idle agent.
 - The plugin now limits foreground and background Bash previews to the last 20 KiB or 2,000 lines and provides the full log path when truncated. Removed the separate Bash output switch in Harness settings. Disabling the plugin restores Pi’s native output limits.
+- Consecutive user messages now sit closer together, with room for the copy and edit buttons on hover.
+- Opening a workspace now fetches the current branch’s upstream in the background so the sidebar can show incoming commits without pulling them. Each branch and upstream keeps its own five-minute fetch window, even when you switch between branches in the same workspace.
+- In the embedded Windows PowerShell terminal, Tab now accepts an inline prediction at the end of the line and otherwise uses normal completion. Custom Tab bindings are preserved.
+- Long conversations now save checkpoints with fewer temporary allocations. History and transcript reads reuse idle database connections, and a slow search no longer holds the shared index while reading a transcript. Workspace cleanup skips loading image bodies from the attachment store.
+- Workspace cleanup reuses unchanged conversations’ Git retention data instead of replaying their history on every pass. Multiple open windows now share the same buffered live-update data.
+- Startup skips replaying Planner failures already recorded in history. Streaming output batches no longer scan execution history for every chunk.
 
 ### Fixed
 
+- Markdown tables keep their column widths when streaming finishes, preventing long cells from shifting earlier rows.
+- Settings keeps the clicked sidebar item highlighted until you resume navigating the content pane. Removed the Planner-only note from the `/goal` description.
+- Retrying a completed operation no longer runs it twice if the client clock is ahead when the cache fills up or the system clock moves back after a receipt expires.
+- Conversation search retries incomplete transcripts, including imported conversations with missing log tails. In-place repairs now invalidate cached search text and message offsets even when the byte count stays the same.
+- File changes for older conversations now recover the original comparison point from history when a saved checkpoint omitted it. Historical file lists refresh after event repairs even if the last event number stays the same.
+- Replacing the history database no longer reuses a previous conversation snapshot, file list or message offsets just because the IDs and revisions match.
 - Background notifications stay within 20 KiB even when output contains many XML characters. Structured Bash results now report truncation when only the line limit is exceeded.
 
 ## [2.7.0] - 2026-12-15

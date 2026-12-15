@@ -112,6 +112,36 @@ fn events_and_checkpoints_share_bytes_without_changing_replay_or_image_metadata(
 }
 
 #[test]
+fn retention_replays_both_sides_of_a_checkpoint_without_hydrating_blobs() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let mut live = state("retention");
+    store.append(&mut live, routed("prefix")).unwrap();
+    store.append(&mut live, EventKind::SourceSnapshotted { head: "before".into() }).unwrap();
+    store.append(&mut live, EventKind::FeedbackResolved {
+        execution_id: "sender".into(), disposition: "applied".into(),
+    }).unwrap();
+    store.save_checkpoint(&live, false);
+    store.append(&mut live, routed("suffix")).unwrap();
+    store.append(&mut live, EventKind::SourceSnapshotted { head: "after".into() }).unwrap();
+    let reads = || crate::store::ACCESS_COUNTS.with_borrow(|counts| counts.image_reads);
+    let before = reads();
+    let (retained, covered) = store.load_for_retention("retention").unwrap();
+    assert_eq!(reads(), before);
+    assert_eq!(covered, std::collections::BTreeSet::from(["before".into()]));
+    assert_eq!(retained.resolved_feedback_sender_ids(), live.resolved_feedback_sender_ids());
+    let heads: Vec<_> = retained.events.iter().filter_map(|e| match &e.kind {
+        EventKind::SourceSnapshotted { head } => Some(head.as_str()), _ => None,
+    }).collect();
+    assert_eq!(heads, ["after"]);
+    let images = retained.nodes["task"].instruction_images.as_ref().unwrap();
+    assert_eq!(images[0].name.as_deref(), Some("suffix"));
+    assert!(images[0].data.is_empty());
+    let restored = store.load("retention").unwrap();
+    assert!(reads() > before);
+    assert_eq!(restored.nodes["task"].instruction_images, Some(vec![image("suffix")]));
+}
+
+#[test]
 fn image_writes_roll_back_and_corruption_never_borrows_another_runs_data() {
     let store = Store::open(Path::new(":memory:")).unwrap();
     let mut a = state("a");

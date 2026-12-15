@@ -6,7 +6,6 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
@@ -142,15 +141,8 @@ struct Catalog {
 type CatalogSlot = (Option<u128>, Arc<Mutex<Catalog>>);
 static CATALOGS: OnceLock<Mutex<HashMap<PathBuf, CatalogSlot>>> = OnceLock::new();
 
-fn db_file_id(path: &Path) -> Option<u128> {
-    let meta = fs::metadata(path).ok()?;
-    crate::workspace_metadata::file_identity(path, &meta)
-        .ok()
-        .map(|(id, _)| id)
-}
-
 pub fn conversation_summaries(path: &Path) -> Result<ConversationCatalog, String> {
-    let current_id = db_file_id(path);
+    let current_id = super::db_file_id(path);
     let catalog = {
         let mut catalogs = CATALOGS
             .get_or_init(Default::default)

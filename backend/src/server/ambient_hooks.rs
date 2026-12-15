@@ -568,7 +568,7 @@ pub(super) fn runs(body: &Value, service: &Arc<Service>) -> Result<Value, String
     if !events.is_file() {
         return Ok(json!([]));
     }
-    let reader = crate::store::Store::open_reader(&events)?;
+    let reader = history_reader(&root)?;
     // Authoring is display metadata only. Never grant a writer the access of a
     // delivery target or mistake the selected Compile for its Direct writer.
     let mut rows = rows;

@@ -884,14 +884,13 @@ test("Markdown tables keep neutral headers, alignment, measurements and the read
       await page.locator(`.markdown-content${streaming ? ".streaming" : ":not(.streaming)"} tbody tr:nth-child(2)`).waitFor();
       assert.deepEqual(await region.evaluate(el => [el.scrollLeft, el === document.activeElement,
         el.querySelector("tbody tr") === window.audit.firstRow, window.getSelection().toString()]), [100, true, true, "通过"]);
-      if (streaming) assert.equal(await region.locator("table").evaluate(table => getComputedStyle(table).tableLayout), "fixed");
+      assert.equal(await region.locator("table").evaluate(table => getComputedStyle(table).tableLayout), "fixed");
     }
-    assert.equal(await region.locator("table").evaluate(el => getComputedStyle(el).tableLayout), "auto",
-      "completion must restore native sizing without waiting for a resize");
     await page.keyboard.press("ArrowRight");
     await page.waitForFunction(() => document.querySelector(".markdown-table-scroll").scrollLeft > 100);
     await page.evaluate(() => { document.querySelector("#root").style.width = "800px"; });
     await page.waitForFunction(() => !document.querySelector(".markdown-table-scroll").hasAttribute("tabindex"));
+    assert.equal(await region.locator("table").evaluate(el => getComputedStyle(el).tableLayout), "auto");
     assert.deepEqual(await region.evaluate(el => [el.offsetWidth, el.scrollWidth, el.clientWidth, el.querySelector("table").offsetWidth]), [800, 798, 798, 798]);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
@@ -909,9 +908,15 @@ test("long streaming table updates keep earlier columns and append rows in order
     const table = page.locator("table");
     const widths = table => [...table.rows[0].cells].map(cell => cell.offsetWidth);
     const before = await table.evaluate(widths);
-    await page.evaluate(md => window.audit.setMarkdown(md + "增说明内容".repeat(20) + " |\n| 第二项 | 剩余 | 0% | 0 ms | 等待 |", true), initial);
+    const completed = initial + "增说明内容".repeat(20) + " |\n| 第二项 | 剩余 | 0% | 0 ms | 等待 |";
+    await page.evaluate(md => window.audit.setMarkdown(md, true), completed);
     await table.locator("tbody tr:nth-child(102)").waitFor();
     assert.deepEqual(await table.evaluate(widths), before);
+    const height = await table.evaluate(el => el.offsetHeight);
+    await page.evaluate(md => window.audit.setMarkdown(md, false), completed);
+    await page.locator(".markdown-content:not(.streaming) table").waitFor();
+    assert.deepEqual(await table.evaluate(widths), before);
+    assert.equal(await table.evaluate(el => el.offsetHeight), height);
     assert.equal(await table.locator("tr").last().locator("td").first().textContent(), "第二项");
     assert.equal(await table.locator("tbody tr:nth-child(101) td").last().textContent(), "新" + "增说明内容".repeat(20));
     assert.deepEqual(errors, []);

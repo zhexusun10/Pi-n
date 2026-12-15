@@ -719,6 +719,11 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       // is open. Its final Enter may arrive just after compositionend.
       if (e.nativeEvent.isComposing || e.keyCode === 229 ||
           (e.key === "Enter" && Date.now() - compositionEndedAtRef.current < 50)) return;
+      if (e.key === "Enter" && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        if (!e.repeat && (hasText || hasAttachment)) void handleSubmitAction(false, true);
+        return;
+      }
       if (showSuggestions) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -919,7 +924,7 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
             onPaste={handlePaste}
             placeholder={placeholder}
             aria-label={placeholder || t("消息输入框")}
-            aria-keyshortcuts={onWithdraw ? "Alt+Q Alt+S" : "Alt+S"}
+            aria-keyshortcuts={onWithdraw ? "Alt+Q Alt+S Control+Enter" : "Alt+S Control+Enter"}
             disabled={disabled || isBusy || isPreparing || isSubmitting}
             className="prompt-box-textarea"
           />

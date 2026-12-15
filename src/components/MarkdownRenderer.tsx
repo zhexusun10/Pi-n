@@ -15,7 +15,7 @@ import type { ImageActionTarget } from "../services/imageActions";
 
 // Measure native table widths once, after the first row arrives. A late long
 // cell then wraps locally instead of redistributing every previously read row.
-// A pane resize or the end of the stream restores native sizing.
+// Keep these widths through completion; only a pane resize needs a new layout.
 function releaseColumns(table: HTMLTableElement) {
   if (!table.hasAttribute("data-live-columns")) return;
   table.removeAttribute("data-live-columns");
@@ -33,7 +33,7 @@ function syncBlockOverflow(container: HTMLElement, streaming: boolean): void {
     const table = scroller.firstElementChild;
     if (table instanceof HTMLTableElement && table.tHead && table.rows.length > 1) {
       const width = scroller.clientWidth;
-      if (!streaming || table.dataset.liveColumns !== String(width)) {
+      if (table.dataset.liveColumns !== String(width)) {
         releaseColumns(table);
         // A lone `|` produces an empty body row. Its equal-width columns can
         // squeeze the actual first row into vertical strips in a narrow pane.

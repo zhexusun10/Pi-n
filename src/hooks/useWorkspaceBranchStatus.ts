@@ -21,6 +21,8 @@ export interface WorkspaceBranchState {
 // instead of unmounting it until the next poll answers.
 const lastStatus = new Map<string, GitBranchStatus>();
 const POLL_INTERVAL_MS = 2_000;
+const FETCH_TTL_MS = 5 * 60_000;
+type RefreshTrigger = "open" | "restore";
 
 function sameStatus(a: GitBranchStatus | null, b: GitBranchStatus | null): boolean {
   return a === b || (!!a && !!b && a.branch === b.branch && a.commit === b.commit &&
@@ -55,7 +57,9 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
   const action = useRef<AbortController | null>(null);
   const revision = useRef(0);
 
-  const sync = useCallback(async (operation: BranchSyncOperation, background = false) => {
+  // Switching branches must not evict another branch's still-fresh fetch.
+  const fetchExpiry = useRef(new Map<string, number>());
+  const sync = useCallback(async (operation: BranchSyncOperation, background?: RefreshTrigger) => {
     if (!repository || action.current) return null;
     setError("");
     const controller = new AbortController();
@@ -72,10 +76,21 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
         setStatus(target);
       }
       if (!target?.branch || !target.upstream) return operation === "refresh" ? { status: target } : null;
+      const key = JSON.stringify([repository, target.branch, target.upstream]);
+      if (background === "open" && (fetchExpiry.current.get(key) ?? 0) > performance.now()) {
+        return { status: target };
+      }
       const next = await runtimeService.syncWorkspaceBranch(
         repository, target.branch, target.upstream, operation === "refresh" ? "fetch" : "pull", controller.signal,
       );
       if (controller.signal.aborted) return null;
+      if (operation === "refresh" && next?.branch === target.branch && next.upstream === target.upstream) {
+        const now = performance.now();
+        for (const [saved, expires] of fetchExpiry.current) {
+          if (expires <= now) fetchExpiry.current.delete(saved);
+        }
+        fetchExpiry.current.set(key, now + FETCH_TTL_MS);
+      }
       setStatus(next);
       return { status: next };
     } catch (cause) {
@@ -91,25 +106,25 @@ export function useWorkspaceBranchStatus(repository: string | null): WorkspaceBr
     }
   }, [repository, status, setStatus]);
 
-  // Consume one refresh on the first visible poll after launch or restore.
-  // Workspace switches, normal focus events and timer ticks stay local-only.
-  const refreshPending = useRef(true);
-  const refreshOnOpen = useStableCallback(() => sync("refresh", true));
+  // Only the first visible poll per workspace activation or restore may fetch.
+  const refreshOnOpen = useStableCallback((trigger: RefreshTrigger) => sync("refresh", trigger));
   useEffect(() => {
     setBusy(null);
     setError("");
     if (!repository) return;
     const controller = new AbortController();
+    let refreshPending: RefreshTrigger | null = "open";
     const onVisibilityChange = () => {
-      if (!document.hidden && !action.current) refreshPending.current = true;
+      if (!document.hidden && !action.current) refreshPending = "restore";
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     const polling = startVisibilityPolling(async () => {
       const since = revision.current;
       if (action.current) return POLL_INTERVAL_MS;
-      if (refreshPending.current) {
-        refreshPending.current = false;
-        await refreshOnOpen();
+      if (refreshPending) {
+        const trigger = refreshPending;
+        refreshPending = null;
+        await refreshOnOpen(trigger);
         return POLL_INTERVAL_MS;
       }
       try {

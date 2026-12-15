@@ -9,7 +9,7 @@ use serde_json::Value;
 mod tests;
 
 const INLINE_LIMIT: usize = 4096;
-const REF: &str = "piNImageBlob";
+pub(super) const REF: &str = "piNImageBlob";
 
 fn digest(data: &str) -> Result<String, String> {
     git2::Oid::hash_object(git2::ObjectType::Blob, data.as_bytes())
@@ -144,6 +144,8 @@ pub(super) fn restore(
             *slot = Value::String(String::new());
             return Ok(());
         };
+        #[cfg(test)]
+        super::ACCESS_COUNTS.with_borrow_mut(|counts| counts.image_reads += 1);
         let data: String = db
             .prepare_cached("SELECT data FROM event_images WHERE run_id=?1 AND digest=?2")
             .and_then(|mut q| q.query_row(params![run, key], |row| row.get(0)))

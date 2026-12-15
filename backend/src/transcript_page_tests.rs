@@ -38,6 +38,9 @@ fn planner_tail_pages_preserve_long_jsonl_records_and_unicode_across_boundaries(
         planning: AtomicBool::new(false),
         extension: temp.path().join("unused"),
     });
+    register_primary(&service).unwrap();
+    let opens = || crate::store::ACCESS_COUNTS.with_borrow(|counts| counts.readers);
+    let before_pages = opens();
     for limit in [None, Some(512 * 1024), Some(1024 * 1024), Some(u64::MAX)] {
         let mut before = text.len() as u64;
         let mut restored = String::new();
@@ -114,6 +117,7 @@ fn planner_tail_pages_preserve_long_jsonl_records_and_unicode_across_boundaries(
     )
     .unwrap();
     assert!(larger["content"].as_str().unwrap().len() > initial["content"].as_str().unwrap().len());
+    assert_eq!(opens() - before_pages, 1, "Planner pages should reuse the history reader");
 }
 
 #[test]
@@ -551,6 +555,7 @@ fn execution_steer_offsets_survive_chunk_boundaries_and_partial_tail_reads() {
         planning: AtomicBool::new(false),
         extension: PathBuf::new(),
     });
+    register_primary(&service).unwrap();
     let body = serde_json::json!({
         "runId": "steer-offset-run",
         "executionId": "exec-1",
@@ -583,6 +588,15 @@ fn execution_steer_offsets_survive_chunk_boundaries_and_partial_tail_reads() {
     assert_eq!(cached["steerOffsets"], cold["steerOffsets"]);
     let expanded = get_execution_output(&body, &service).unwrap();
     assert_eq!(expanded["steerOffsets"], page["steerOffsets"]);
+
+    // An in-place repair can move a delivered marker without changing the
+    // tail watermark or replacing the database file.
+    let db = rusqlite::Connection::open(temp.path().join("events.sqlite")).unwrap();
+    db.execute("UPDATE execution_logs SET text=replace(text,?1,?2) WHERE execution_id='exec-1'",
+        [req2, req_unread]).unwrap();
+    let repaired = get_execution_output(&body, &service).unwrap();
+    assert!(repaired["steerOffsets"].get(req2).is_none());
+    assert_eq!(repaired["steerOffsets"][req_unread], serde_json::json!(steer2_offset));
 }
 
 #[test]
@@ -757,6 +771,7 @@ fn steer_offsets_handle_multibyte_utf8_split_oversized_images_and_quoted_tool_pa
         planning: AtomicBool::new(false),
         extension: PathBuf::new(),
     });
+    register_primary(&service).unwrap();
     let body = serde_json::json!({
         "runId":"steer-utf8-img-run", "executionId":"exec-1", "tail":true, "limit":16_384
     });

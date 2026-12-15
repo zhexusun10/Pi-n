@@ -156,7 +156,7 @@ The numbered branch opens as a new **Direct** conversation in the same project d
 
 ### Steers and attachments
 
-In **Settings → UI → Messages while running**, choose **Steer** (default) to send before the next model call or **Queue** to wait for the current final reply. Switching modes affects new messages only. Each message keeps its own attachments. You can still interrupt and send immediately in either mode.
+In **Settings → UI → Messages while running**, choose **Steer** (default) to send before the next model call or **Queue** to wait for the current final reply. Switching modes affects new messages only. Each message keeps its own attachments. Press **Ctrl + Enter** in the message input to interrupt the current agent and send your draft immediately in either mode. This does not change how **Enter** sends subsequent messages.
 
 Accepted text clears from the input; a rejected send keeps the draft. Planner steers appear in a separate pending area and join the conversation when taken, usually after the current tool-call batch; they do not interrupt tools. A steer proven unaccepted returns to the input. A recorded steer keeps its pending place even if queued, taken, failed or uncertain. Inspect the conversation before retrying an uncertain steer: Pi^n will not resend it automatically. Tool cards distinguish calls being generated from calls running.
 

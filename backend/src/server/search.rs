@@ -4,6 +4,7 @@
 use super::*;
 use crate::api_contract::{ConversationSearchMatch, ConversationSearchResponse};
 use crate::compact_transcript::InlineText;
+use crate::store::db_file_id;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -21,16 +22,9 @@ const SNIPPET_AFTER_CHARS: usize = 84;
 const SNIPPET_MATCH_MAX_CHARS: usize = 160;
 const MAX_LOG_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
-fn db_file_id(path: &Path) -> Option<u128> {
-    let meta = fs::metadata(path).ok()?;
-    crate::workspace_metadata::file_identity(path, &meta)
-        .ok()
-        .map(|(id, _)| id)
-}
-
 struct CachedRunEntry {
     max_sequence: i64,
-    data: Option<Arc<RunSearchData>>,
+    data: Arc<RunSearchData>,
     bytes: usize,
     last_used: u64,
 }
@@ -54,7 +48,12 @@ struct CachedPlannerTexts {
     last_used: u64,
 }
 
+mod loading;
+
 struct SearchIndex {
+    path: PathBuf,
+    identity: Option<u128>,
+    loads: loading::Loads,
     connection: Connection,
     data_version: Option<i64>,
     heads: Option<crate::store::heads::HeadStamp>,
@@ -72,10 +71,11 @@ impl SearchIndex {
     fn open(db_path: &Path) -> Result<Self, String> {
         let connection = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| e.to_string())?;
-        connection
-            .busy_timeout(std::time::Duration::from_secs(2))
-            .map_err(|e| e.to_string())?;
+        connection.busy_timeout(std::time::Duration::from_secs(2)).map_err(|e| e.to_string())?;
         Ok(Self {
+            path: db_path.into(),
+            identity: db_file_id(db_path),
+            loads: Default::default(),
             connection,
             data_version: None,
             heads: None,
@@ -143,12 +143,9 @@ impl SearchIndex {
         for id in stale_runs {
             if let Some(removed) = self.runs.remove(&id) {
                 self.cached_bytes = self.cached_bytes.saturating_sub(removed.bytes);
-                if let Some(data) = removed.data.as_deref() {
-                    for (planning_id, _) in &data.planning_ids {
-                        if let Some(removed_planner) = self.planners.remove(planning_id) {
-                            self.cached_bytes =
-                                self.cached_bytes.saturating_sub(removed_planner.bytes);
-                        }
+                for (planning_id, _) in &removed.data.planning_ids {
+                    if let Some(removed_planner) = self.planners.remove(planning_id) {
+                        self.cached_bytes = self.cached_bytes.saturating_sub(removed_planner.bytes);
                     }
                 }
             }
@@ -156,7 +153,7 @@ impl SearchIndex {
         let stale_execs: Vec<String> = self
             .executions
             .iter()
-            .filter(|(_, entry)| !max_seqs.contains_key(&entry.run_id))
+            .filter(|(_, entry)| repaired || !max_seqs.contains_key(&entry.run_id))
             .map(|(id, _)| id.clone())
             .collect();
         for id in stale_execs {
@@ -174,33 +171,19 @@ impl SearchIndex {
         Some((*self.max_seq_by_run.get(run_id)?, self.heads?.repairs))
     }
 
-    fn run_data(&mut self, run_id: &str) -> Result<Option<Arc<RunSearchData>>, String> {
-        let Some(&max_seq) = self.max_seq_by_run.get(run_id) else {
-            return Ok(None);
-        };
+    fn cache_run(&mut self, run_id: &str, max_seq: i64, data: Arc<RunSearchData>, bytes: usize) {
         let tick = self.next_tick();
-        if let Some(entry) = self.runs.get_mut(run_id) {
-            if entry.max_sequence == max_seq {
-                self.cache_hits = self.cache_hits.wrapping_add(1);
-                entry.last_used = tick;
-                return Ok(entry.data.clone());
-            }
-        }
-        let data = load_run_search_data(&self.connection, run_id)?.map(Arc::new);
-        let bytes = data.as_ref().map_or(0, |data| data.approx_bytes())
-            + run_id.len()
-            + std::mem::size_of::<CachedRunEntry>();
         if bytes > self.cache_budget {
             if let Some(previous) = self.runs.remove(run_id) {
                 self.cached_bytes = self.cached_bytes.saturating_sub(previous.bytes);
             }
-            return Ok(data);
+            return;
         }
         if let Some(prev) = self.runs.insert(
             run_id.to_string(),
             CachedRunEntry {
                 max_sequence: max_seq,
-                data: data.clone(),
+                data,
                 bytes,
                 last_used: tick,
             },
@@ -209,76 +192,27 @@ impl SearchIndex {
         }
         self.cached_bytes = self.cached_bytes.saturating_add(bytes);
         self.evict_if_needed();
-        Ok(data)
     }
 
-    fn execution_texts(
-        &mut self,
-        run_id: &str,
-        execution_id: &str,
-        end_offset: Option<usize>,
-    ) -> Arc<[String]> {
+    fn execution_hit(&mut self, id: &str, version: Option<i64>) -> Arc<[String]> {
         let tick = self.next_tick();
-        // A different workspace, user-only query or interrupted warmup may
-        // already have observed this DB version without checking this log.
-        // Freshness belongs to each entry, not the most recent query.
-        let fast_hit = self.executions.get(execution_id).is_some_and(|entry| {
-            entry.run_id == run_id
-                && entry.end_offset == end_offset
-                && entry.data_version == self.data_version
-        });
-        if fast_hit {
-            self.cache_hits = self.cache_hits.wrapping_add(1);
-            if let Some(entry) = self.executions.get_mut(execution_id) {
-                entry.last_used = tick;
-            }
-            return self
-                .executions
-                .get(execution_id)
-                .map(|entry| Arc::clone(&entry.texts))
-                .unwrap_or_default();
-        }
+        self.cache_hits = self.cache_hits.wrapping_add(1);
+        let entry = self.executions.get_mut(id).unwrap();
+        entry.last_used = tick;
+        entry.data_version = version;
+        entry.texts.clone()
+    }
 
-        let log_bytes = query_execution_log_bytes(&self.connection, run_id, execution_id);
-        let cache_hit = self.executions.get(execution_id).is_some_and(|entry| {
-            entry.run_id == run_id
-                && entry.end_offset == end_offset
-                && entry.log_bytes == log_bytes
-        });
-        if cache_hit {
-            self.cache_hits = self.cache_hits.wrapping_add(1);
-            if let Some(entry) = self.executions.get_mut(execution_id) {
-                entry.last_used = tick;
-                entry.data_version = self.data_version;
-            }
-            return self
-                .executions
-                .get(execution_id)
-                .map(|entry| Arc::clone(&entry.texts))
-                .unwrap_or_default();
-        }
-
-        let texts: Vec<String> = if log_bytes == 0 {
-            Vec::new()
-        } else {
-            extract_execution_assistant_texts(&self.connection, run_id, execution_id, end_offset)
-                .into_iter()
-                .map(|t| normalize_whitespace(&t))
-                .filter(|t| !t.is_empty())
-                .collect()
-        };
-        let bytes = texts.iter().map(String::capacity).sum::<usize>()
-            + texts.len() * std::mem::size_of::<String>()
-            + execution_id.len()
-            + run_id.len()
-            + std::mem::size_of::<CachedExecutionTexts>();
-        let texts: Arc<[String]> = texts.into();
-        let result = Arc::clone(&texts);
+    fn cache_execution(
+        &mut self, run_id: &str, execution_id: &str, end_offset: Option<usize>,
+        log_bytes: usize, texts: Arc<[String]>, bytes: usize,
+    ) {
+        let tick = self.next_tick();
         if bytes > self.cache_budget {
             if let Some(previous) = self.executions.remove(execution_id) {
                 self.cached_bytes = self.cached_bytes.saturating_sub(previous.bytes);
             }
-            return result;
+            return;
         }
         if let Some(prev) = self.executions.insert(
             execution_id.to_string(),
@@ -296,82 +230,27 @@ impl SearchIndex {
         }
         self.cached_bytes = self.cached_bytes.saturating_add(bytes);
         self.evict_if_needed();
-        result
     }
 
-    fn planner_texts(
-        &mut self,
-        planning_root: &Path,
-        planning_id: &str,
-        check_disk: bool,
-    ) -> Arc<[String]> {
+    fn planner_hit(&mut self, id: &str, version: Option<i64>) -> Arc<[String]> {
         let tick = self.next_tick();
-        if !check_disk
-            && self.planners.get(planning_id).is_some_and(|entry| {
-                entry.data_version == self.data_version
-            })
-        {
-            self.cache_hits = self.cache_hits.wrapping_add(1);
-            if let Some(entry) = self.planners.get_mut(planning_id) {
-                entry.last_used = tick;
-            }
-            return self
-                .planners
-                .get(planning_id)
-                .map(|entry| Arc::clone(&entry.texts))
-                .unwrap_or_default();
-        }
+        self.cache_hits = self.cache_hits.wrapping_add(1);
+        let entry = self.planners.get_mut(id).unwrap();
+        entry.last_used = tick;
+        entry.data_version = version;
+        entry.texts.clone()
+    }
 
-        if !is_valid_planning_id(planning_id) {
-            return Arc::default();
-        }
-        let candidate = planning_root.join(planning_id).join("planner.jsonl");
-        let Ok(Some(path)) = crate::path_safety::real_child_path(planning_root, &candidate, true)
-        else {
-            return Arc::default();
-        };
-        let Ok(meta) = fs::metadata(&path) else {
-            return Arc::default();
-        };
-        let len = meta.len();
-        let modified = meta.modified().ok();
-        let cache_hit = self
-            .planners
-            .get(planning_id)
-            .is_some_and(|entry| entry.len == len && entry.modified == modified);
-        if cache_hit {
-            self.cache_hits = self.cache_hits.wrapping_add(1);
-            if let Some(entry) = self.planners.get_mut(planning_id) {
-                entry.last_used = tick;
-                entry.data_version = self.data_version;
-            }
-            return self
-                .planners
-                .get(planning_id)
-                .map(|entry| Arc::clone(&entry.texts))
-                .unwrap_or_default();
-        }
-
-        let texts: Vec<String> = if len == 0 || len > MAX_LOG_FILE_BYTES {
-            Vec::new()
-        } else {
-            extract_planner_assistant_texts_from_path(&path)
-                .into_iter()
-                .map(|t| normalize_whitespace(&t))
-                .filter(|t| !t.is_empty())
-                .collect()
-        };
-        let bytes = texts.iter().map(String::capacity).sum::<usize>()
-            + texts.len() * std::mem::size_of::<String>()
-            + planning_id.len()
-            + std::mem::size_of::<CachedPlannerTexts>();
-        let texts: Arc<[String]> = texts.into();
-        let result = Arc::clone(&texts);
+    fn cache_planner(
+        &mut self, planning_id: &str, len: u64, modified: Option<SystemTime>,
+        texts: Arc<[String]>, bytes: usize,
+    ) {
+        let tick = self.next_tick();
         if bytes > self.cache_budget {
             if let Some(previous) = self.planners.remove(planning_id) {
                 self.cached_bytes = self.cached_bytes.saturating_sub(previous.bytes);
             }
-            return result;
+            return;
         }
         if let Some(prev) = self.planners.insert(
             planning_id.to_string(),
@@ -388,7 +267,6 @@ impl SearchIndex {
         }
         self.cached_bytes = self.cached_bytes.saturating_add(bytes);
         self.evict_if_needed();
-        result
     }
 
     fn evict_if_needed(&mut self) {
@@ -478,20 +356,18 @@ fn search_index_for(db_path: &Path) -> Result<Arc<Mutex<SearchIndex>>, String> {
     search_index_entry_for(db_path).map(|(index, _)| index)
 }
 
-fn query_execution_log_bytes(connection: &Connection, run_id: &str, execution_id: &str) -> usize {
-    let Ok(mut stmt) = connection.prepare_cached(
+fn query_execution_log_bytes(connection: &Connection, run_id: &str, execution_id: &str) -> Option<usize> {
+    let mut stmt = connection.prepare_cached(
         "SELECT offset, bytes FROM execution_logs WHERE execution_id = ?1 AND run_id = ?2 ORDER BY offset DESC LIMIT 1",
-    ) else {
-        return 0;
-    };
-    stmt.query_row(params![execution_id, run_id], |row| {
+    ).ok()?;
+    let tail = stmt.query_row(params![execution_id, run_id], |row| {
         Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
-    })
-    .optional()
-    .ok()
-    .flatten()
-    .and_then(|(offset, bytes)| offset.checked_add(bytes))
-    .unwrap_or(0)
+    }).optional().ok()?;
+    match tail {
+        Some((_, 0)) => None, // The writer never persists empty chunks.
+        Some((offset, bytes)) => offset.checked_add(bytes).filter(|n| i64::try_from(*n).is_ok()),
+        None => Some(0),
+    }
 }
 
 #[cfg(test)]
@@ -619,56 +495,47 @@ fn warm_workspace_index(root: &Path, repository: &str) -> Result<(), String> {
     }
     let (index_arc, waiting) = search_index_entry_for(&db_path)?;
     let query_waiting = || waiting.load(Ordering::Acquire) > 0;
-    let db_changed = {
-        if query_waiting() {
-            return Ok(());
-        }
-        let mut index = index_arc.lock().map_err(|e| e.to_string())?;
-        index.sync_db_version()?
-    };
+    if query_waiting() { return Ok(()); }
+    let mut query = SearchRead::new(&index_arc);
+    let db_changed = query.read(SearchIndex::sync_db_version)??;
     let planning_root = root.join("planning").canonicalize().ok();
     for summary in &workspace_runs {
         if query_waiting() {
             break;
         }
-        let mut index = index_arc.lock().map_err(|e| e.to_string())?;
-        let Some(run_data) = index.run_data(&summary.run_id)? else {
-            continue;
-        };
+        let Some((run, run_data)) = query.run_data(&summary.run_id)? else { continue };
         let check_disk = db_changed || summary.has_live_writers();
-        warm_run_logs(&mut index, &summary.run_id, &run_data, planning_root.as_deref(), check_disk, query_waiting);
+        warm_run_logs(&mut query, run, &run_data, planning_root.as_deref(), check_disk, query_waiting)?;
     }
     Ok(())
 }
 
 fn warm_run_logs(
-    index: &mut SearchIndex,
-    run_id: &str,
+    query: &mut SearchRead<'_>,
+    run: loading::Run<'_>,
     data: &RunSearchData,
     planning_root: Option<&Path>,
     check_disk: bool,
     mut query_waiting: impl FnMut() -> bool,
-) {
+) -> Result<(), String> {
     for exec in &data.executions {
-        if query_waiting() {
-            return;
-        }
-        index.execution_texts(run_id, &exec.execution_id, exec.end_offset);
+        if query_waiting() { return Ok(()); }
+        query.execution_texts(run, exec)?;
     }
     if let Some(root) = planning_root {
         for (planning_id, _) in &data.planning_ids {
-            if query_waiting() {
-                return;
-            }
-            index.planner_texts(root, planning_id, check_disk);
+            if query_waiting() { return Ok(()); }
+            query.planner_texts(run, root, planning_id, check_disk)?;
         }
     }
+    Ok(())
 }
 
-/// A foreground query borrows the shared SQLite connection for one cache
-/// operation at a time. Only immutable Arcs escape into the matching loop.
+/// Foreground and warming requests share the same versioned cache, not
+/// their long-running SQLite queries, file reads or text extraction.
 struct SearchRead<'a> {
     index: &'a Mutex<SearchIndex>,
+    database: Option<crate::store::Reader>,
     started: Option<std::time::Instant>,
     wait: std::time::Duration,
     lookups: u64,
@@ -678,7 +545,7 @@ struct SearchRead<'a> {
 
 impl<'a> SearchRead<'a> {
     fn new(index: &'a Mutex<SearchIndex>) -> Self {
-        Self { index, started: crate::trace_enabled().then(std::time::Instant::now),
+        Self { index, database: None, started: crate::trace_enabled().then(std::time::Instant::now),
             wait: Default::default(), lookups: 0, hits: 0, bytes: 0 }
     }
 
@@ -779,6 +646,7 @@ struct ExecSearchTarget {
     source_kind: &'static str,
     node: Option<String>,
     end_offset: Option<usize>,
+    recorded_bytes: usize,
     timestamp: Option<u64>,
 }
 
@@ -1033,7 +901,11 @@ fn load_run_search_data(
                 first_prompt_ts = opening_timestamp.or(first_prompt_ts);
                 // Imported follow-ups live only in the fork's immutable Pi transcript.
                 // Ordinary worker prompts must never become searchable human input.
-                visit_execution_lines(connection, run_id, execution_id, None, |line| {
+                // A lost final block leaves no gap between the remaining rows.
+                // The atomic import's Finished event records the exact extent.
+                let end = state.executions.iter().find(|exec| exec.id == *execution_id)
+                    .map(|exec| exec.output_bytes).filter(|bytes| *bytes != 0);
+                if visit_execution_lines(connection, run_id, execution_id, end, |line| {
                     if !line.contains("\"user\"") { return; }
                     let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else { return };
                     let Some(text) = crate::session_branch::user_text(&entry) else { return };
@@ -1042,7 +914,9 @@ fn load_run_search_data(
                         request_id: None, timestamp: entry["message"]["timestamp"].as_u64(),
                         is_planner: false, is_edit: false,
                     });
-                });
+                }).is_err() {
+                    return Ok(None);
+                }
             }
             EventKind::Started {
                 execution,
@@ -1348,6 +1222,7 @@ fn load_run_search_data(
             source_kind,
             node,
             end_offset,
+            recorded_bytes: exec.output_bytes,
             timestamp: exec.completed_at.or(Some(exec.started_at)),
         });
     }
@@ -1365,6 +1240,7 @@ fn load_run_search_data(
             source_kind: "merger",
             node: Some(merger.node.clone()),
             end_offset,
+            recorded_bytes: merger.output_bytes,
             timestamp: merger.completed_at.or(Some(merger.started_at)),
         });
     }
@@ -1407,13 +1283,8 @@ fn first_run_match(
     check_planner_disk: bool,
 ) -> Result<Option<ConversationSearchMatch>, String> {
     let run = &summary.run_id;
-    let (data, revision) = query.read(|index| {
-        (index.run_data(run), index.run_revision(run))
-    })?;
-    let Some(run_data) = data? else { return Ok(None) };
-    // Another reader may observe an edit or deletion between two lookups.
-    // Never repopulate that index using the old conversation's log ranges.
-    let current = |index: &SearchIndex| index.run_revision(run) == revision;
+    let Some((pin, run_data)) = query.run_data(run)? else { return Ok(None) };
+    let current = |index: &SearchIndex| pin.current(index);
     let find = |role: &str, source_kind: &str, node: Option<&str>, execution_id: Option<&str>,
                 timestamp: Option<u64>, normalized_text: &str| {
         let (snippet_before, snippet_match, snippet_after) =
@@ -1446,9 +1317,7 @@ fn first_run_match(
 
     // Each log is pinned only while matching its text, outside the index lock.
     for exec in &run_data.executions {
-        let Some(texts) = query.read(|index| current(index).then(|| {
-            index.execution_texts(run, &exec.execution_id, exec.end_offset)
-        }))? else { return Ok(None) };
+        let texts = query.execution_texts(pin, exec)?;
         for text in texts.iter().rev() {
             if let Some(hit) = find("assistant", exec.source_kind, exec.node.as_deref(),
                 Some(&exec.execution_id), exec.timestamp, text) {
@@ -1460,9 +1329,7 @@ fn first_run_match(
     // Search Planner logs (`planner.jsonl` only; never `partition.jsonl`).
     if let Some(planning_root) = planning_root {
         for (planning_id, ts) in run_data.planning_ids.iter().rev() {
-            let Some(texts) = query.read(|index| current(index).then(|| {
-                index.planner_texts(planning_root, planning_id, check_planner_disk)
-            }))? else { return Ok(None) };
+            let texts = query.planner_texts(pin, planning_root, planning_id, check_planner_disk)?;
             for text in texts.iter().rev() {
                 if let Some(hit) = find("assistant", "planner", None, None, *ts, text) {
                     return Ok(query.read(|index| current(index))?.then_some(hit));
@@ -1473,19 +1340,19 @@ fn first_run_match(
     Ok(None)
 }
 
-fn extract_planner_assistant_texts_from_path(path: &Path) -> Vec<String> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
+fn extract_planner_assistant_texts(reader: impl Read, bytes: u64) -> std::io::Result<Vec<String>> {
+    // Index exactly the observed prefix, even if the Planner appends while
+    // we read. An early EOF cannot validate the original file length.
+    let mut reader = BufReader::new(reader.take(bytes));
     let mut extractor = AssistantTextExtractor::default();
-    let mut reader = BufReader::new(file);
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        let Ok(read) = reader.read_until(b'\n', &mut buf) else {
-            break;
-        };
+        let read = reader.read_until(b'\n', &mut buf)?;
         if read == 0 {
+            if reader.get_ref().limit() != 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
             break;
         }
         while matches!(buf.last(), Some(b'\n' | b'\r')) {
@@ -1497,7 +1364,7 @@ fn extract_planner_assistant_texts_from_path(path: &Path) -> Vec<String> {
             buf = Vec::new();
         }
     }
-    extractor.finish()
+    Ok(extractor.finish())
 }
 
 fn extract_execution_assistant_texts(
@@ -1505,10 +1372,10 @@ fn extract_execution_assistant_texts(
     run_id: &str,
     execution_id: &str,
     end_offset: Option<usize>,
-) -> Vec<String> {
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut extractor = AssistantTextExtractor::default();
-    visit_execution_lines(connection, run_id, execution_id, end_offset, |line| extractor.push_line(line));
-    extractor.finish()
+    visit_execution_lines(connection, run_id, execution_id, end_offset, |line| extractor.push_line(line))?;
+    Ok(extractor.finish())
 }
 
 fn visit_execution_lines(
@@ -1517,26 +1384,29 @@ fn visit_execution_lines(
     execution_id: &str,
     end_offset: Option<usize>,
     mut visit: impl FnMut(&str),
-) {
-    let Ok(mut statement) = connection.prepare_cached(
-        "SELECT offset, text FROM execution_logs WHERE execution_id = ?1 AND run_id = ?2 ORDER BY offset ASC",
-    ) else { return };
-    let Ok(mut rows) = statement.query(params![execution_id, run_id]) else { return };
-
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut statement = connection.prepare_cached(
+        "SELECT offset, bytes, text FROM execution_logs WHERE execution_id = ?1 AND run_id = ?2 ORDER BY offset ASC",
+    )?;
+    let mut rows = statement.query(params![execution_id, run_id])?;
     let mut pending_line = String::new();
-
-    while let Ok(Some(row)) = rows.next() {
-        let Ok(offset) = row.get::<_, usize>(0) else {
+    let mut expected = 0;
+    while end_offset.is_none_or(|limit| expected < limit) {
+        let Some(row) = rows.next()? else {
+            if end_offset.is_some() {
+                return Err("Execution log ended before its recorded prefix".into());
+            }
             break;
         };
-        if let Some(limit) = end_offset {
-            if offset >= limit {
-                break;
-            }
+        let offset = row.get::<_, usize>(0)?;
+        let bytes = row.get::<_, usize>(1)?;
+        // Don't splice a missing block into a JSON line or cache a partial
+        // reply under the tail's byte count. Offsets are UTF-8 byte offsets.
+        let chunk = row.get_ref(2)?.as_str()?;
+        if offset != expected || bytes == 0 || chunk.len() != bytes {
+            return Err("Inconsistent execution log byte range".into());
         }
-        // Complete lines can be visited directly in SQLite's current row.
-        let Ok(value) = row.get_ref(1) else { break };
-        let Ok(chunk) = value.as_str() else { break };
+        expected = offset.checked_add(bytes).ok_or("Execution log offset overflow")?;
         let slice = match end_offset {
             Some(limit) if offset.saturating_add(chunk.len()) > limit => {
                 let mut take = limit - offset;
@@ -1570,6 +1440,7 @@ fn visit_execution_lines(
     if !pending_line.is_empty() {
         visit(&pending_line);
     }
+    Ok(())
 }
 
 /// Stateful streaming extractor for agent plain-text replies from Pi JSONL

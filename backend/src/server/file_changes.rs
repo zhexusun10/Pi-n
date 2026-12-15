@@ -63,13 +63,15 @@ pub(super) fn get_file_changes(
     let scope = Scope { root, run, executions };
     let reader = live_version
         .is_none()
-        .then(|| Store::open_reader(&scope.root.join("events.sqlite")))
+        .then(|| super::history_reader(&scope.root))
         .transpose().map_err(ApiError::internal)?;
     let version = match live_version {
         Some(version) => version,
-        None => RunRevision::Historical(
-            super::run_queries::revision(reader.as_ref().expect("history reader"), &scope.run)?,
-        ),
+        None => {
+            let reader = reader.as_ref().expect("history reader");
+            let (sequence, repairs) = super::run_queries::revision(reader, &scope.run)?;
+            RunRevision::Historical { generation: reader.generation(), sequence, repairs }
+        }
     };
     let projection = cache::get_or_build(
         &scope,
@@ -94,7 +96,7 @@ pub(super) fn get_file_changes(
             };
             let reader = match &reader {
                 Some(reader) => reader,
-                None => &Store::open_reader(&scope.root.join("events.sqlite")).map_err(ApiError::internal)?,
+                None => &super::history_reader(&scope.root).map_err(ApiError::internal)?,
             };
             Ok(build_projection(&scope, state, &fence, reader))
         },

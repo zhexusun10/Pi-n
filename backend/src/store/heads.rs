@@ -82,6 +82,19 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
          WHEN EXISTS (SELECT 1 FROM run_heads WHERE run_id=OLD.run_id) BEGIN
             UPDATE run_head_epoch SET epoch=epoch+1, repairs=repairs+1;
          END;
+         -- A repaired transcript may have exactly the old byte length. Normal
+         -- writers only extend a short UTF-8 tail or insert a fresh block;
+         -- neither operation should invalidate unrelated Run projections.
+         CREATE TRIGGER IF NOT EXISTS log_repair AFTER UPDATE ON execution_logs
+         WHEN NEW.run_id != OLD.run_id OR NEW.execution_id != OLD.execution_id
+           OR NEW.offset != OLD.offset OR NEW.bytes <= OLD.bytes
+           OR substr(CAST(NEW.text AS BLOB),1,OLD.bytes) != CAST(OLD.text AS BLOB) BEGIN
+            UPDATE run_head_epoch SET epoch=epoch+1, repairs=repairs+1;
+         END;
+         CREATE TRIGGER IF NOT EXISTS log_delete AFTER DELETE ON execution_logs
+         WHEN EXISTS (SELECT 1 FROM run_heads WHERE run_id=OLD.run_id) BEGIN
+            UPDATE run_head_epoch SET epoch=epoch+1, repairs=repairs+1;
+         END;
          CREATE TRIGGER IF NOT EXISTS head_repair AFTER UPDATE ON events BEGIN
             DELETE FROM checkpoints WHERE (run_id=OLD.run_id AND sequence>=OLD.sequence)
                                        OR (run_id=NEW.run_id AND sequence>=NEW.sequence);
@@ -107,7 +120,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
 
 /// Ordinary appends advance SQLite's AUTOINCREMENT sequence. Deletions,
 /// visibility changes and repairs also invalidate incremental readers even if
-/// they didn't touch the newest Run. Log and accounting writes affect neither.
+/// they didn't touch the newest Run. Log appends and accounting writes affect neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HeadStamp {
     pub sequence: i64,
@@ -117,10 +130,11 @@ pub(crate) struct HeadStamp {
 }
 
 pub(crate) fn head_stamp(db: &Connection) -> Result<HeadStamp, String> {
-    db.query_row(
+    db.prepare_cached(
         "SELECT (SELECT COALESCE(MAX(last_sequence),0) FROM run_heads), epoch, repairs FROM run_head_epoch WHERE id=1",
-        [], |row| Ok(HeadStamp { sequence: row.get(0)?, epoch: row.get(1)?, repairs: row.get(2)? }),
-    ).map_err(|e| e.to_string())
+    ).and_then(|mut query| query.query_row([], |row| Ok(HeadStamp {
+        sequence: row.get(0)?, epoch: row.get(1)?, repairs: row.get(2)?,
+    }))).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -154,6 +168,24 @@ mod tests {
         let stamp = recovered.head_stamp().unwrap();
         drop(recovered);
         assert_eq!(Store::open(&path).unwrap().head_stamp().unwrap(), stamp);
+    }
+
+    #[test]
+    fn log_repairs_retire_readers_but_utf8_tail_growth_and_run_deletion_do_not() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let db = &store.connection;
+        db.execute_batch("INSERT INTO events(run_id,timestamp,payload,kind) VALUES('r',1,'{}','paused');").unwrap();
+        let initial = store.head_stamp().unwrap();
+        super::super::logs::append_chunks(db, "r", "e", 0, "你").unwrap();
+        super::super::logs::append_chunks(db, "r", "e", 3, "好").unwrap();
+        assert_eq!(store.head_stamp().unwrap(), initial);
+        db.execute("UPDATE execution_logs SET text='世界'", []).unwrap();
+        assert_eq!(store.head_stamp().unwrap().repairs, initial.repairs + 1);
+        db.execute("DELETE FROM execution_logs", []).unwrap();
+        assert_eq!(store.head_stamp().unwrap().repairs, initial.repairs + 2);
+        super::super::logs::append_chunks(db, "r", "e", 0, "again").unwrap();
+        store.delete_run("r").unwrap();
+        assert_eq!(store.head_stamp().unwrap().repairs, initial.repairs + 2);
     }
 
     #[test]
