@@ -303,7 +303,7 @@ test("Esc keeps slash suggestions closed while typing until a fresh slash", asyn
   } finally { await page.close(); }
 });
 
-test("pasted and quoted slashes stay literal without probing commands; a fresh typed slash opts in", async () => {
+test("explicit /goal tasks survive paste and draft restoration; other pasted and quoted slashes stay literal", async () => {
   const context = await browser.newContext();
   const page = await context.newPage();
   const probes = [];
@@ -329,11 +329,10 @@ test("pasted and quoted slashes stay literal without probing commands; a fresh t
       el.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", data, bubbles: true }));
     }, text);
     const expected = [];
-    for (const text of ["/goal", "/goal explain this", "/model", "/skill:demo", "/fast on", "/goal\nExplain this"]) {
+    for (const text of ["/goal", "/model", "/skill:demo", "/fast on", "/goal\nExplain this"]) {
       await paste(text);
       await expect(input).toHaveValue(text);
       await expect(menu).toHaveCount(0);
-      if (text === "/goal") await input.pressSequentially(" what does it do?");
       expected.push({ prompt: await input.inputValue(), literalSlash: true });
       await input.press("Enter");
       await expect(input).toHaveValue("");
@@ -347,19 +346,45 @@ test("pasted and quoted slashes stay literal without probing commands; a fresh t
     }
     assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls, expected);
     assert.deepEqual(probes, []);
+    const sendGoal = async prompt => {
+      await expect(input).toHaveValue(prompt);
+      await input.press("Enter");
+      await expect(input).toHaveValue("");
+      expected.push({ prompt });
+      assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls, expected);
+    };
     await input.pressSequentially("/go");
     await page.getByText("/goal", { exact: true }).click();
-    await paste("verify it");
-    await input.press("Enter");
-    await expect(input).toHaveValue("");
-    assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls.at(-1), { prompt: "/goal verify it" });
+    await expect(input).toHaveValue("/goal ");
+    // The controlled draft outlives the composer's original slash keystroke.
+    const toggle = page.getByRole("button", { name: "Toggle composer" });
+    await toggle.click();
+    await expect(input).toHaveCount(0);
+    await toggle.click();
+    await expect(input).toHaveValue("/goal ");
+    await input.press("End");
+    await paste("你来执行第一阶段");
+    await sendGoal("/goal 你来执行第一阶段");
+    await paste("/goal verify it");
+    await sendGoal("/goal verify it");
     await input.pressSequentially("/go");
     await expect(menu).toBeVisible();
     await input.selectText();
     await paste("/goal replaced");
-    await input.press("Enter");
-    await expect(input).toHaveValue("");
-    assert.deepEqual(JSON.parse(await page.locator("output").textContent()).calls.at(-1), { prompt: "/goal replaced", literalSlash: true });
+    await sendGoal("/goal replaced");
+    await input.pressSequentially("/goal");
+    await expect(menu.getByText("/goal", { exact: true })).toBeVisible();
+    await input.press("Tab");
+    await expect(input).toHaveValue("/goal ");
+    await page.keyboard.insertText("执行第一阶段");
+    await sendGoal("/goal 执行第一阶段");
+    // Pasted goals must still pass command validation, never queue as prose.
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__commands?run=1&working=1&intent=1`);
+    await paste("/goal wait for idle");
+    await page.locator(".prompt-box-send-btn").click();
+    await expect(page.locator('.prompt-command-popover[role="alert"]')).toContainText("/goal");
+    await expect(input).toHaveValue("/goal wait for idle");
+    await expect(page.locator("output")).toContainText('"calls":[]');
   } finally { await context.close(); }
 });
 

@@ -272,11 +272,11 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
     const extensionKey = ComposerDrafts.extensionKey(key, planMode);
     const textRef = useRef(currentText);
     textRef.current = currentText;
-    // A slash must originate from typing at offset zero. Pasting, dropping,
-    // restoring or trimming prose must not grant it command privileges.
+    // Only typed slashes open suggestions or enable other commands. A complete
+    // /goal task survives paste, undo and remounts even when keystroke state doesn't.
     const [typedSlashKey, setTypedSlashKey] = useState<string | null>(null);
-    // A controlled draft can keep its text while the project/catalog changes.
-    const commandText = typedSlashKey === (draftKey ?? "") ? currentText : "";
+    const typedSlash = typedSlashKey === (draftKey ?? "");
+    const commandText = typedSlash ? currentText : "";
     useLayoutEffect(() => {
       if (!draftText.startsWith("/")) setTypedSlashKey(null);
     }, [draftText]);
@@ -483,7 +483,9 @@ export const PromptBox = React.forwardRef<HTMLTextAreaElement, PromptBoxProps>(
       const submittedAttachments = [...draftAttachments];
       const submitDrafts = drafts;
       const submitKey = key;
-      const slash = parseSlashCommand(commandText);
+      const parsed = parseSlashCommand(currentText);
+      const goalTask = parsed?.name === "goal" && !!parsed.args;
+      const slash = typedSlash || goalTask ? parsed : null;
       if (slash && !slash.name.startsWith("skill:")) {
         setCommandError("");
         commands.clearNotice();

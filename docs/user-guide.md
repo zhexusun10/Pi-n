@@ -199,6 +199,8 @@ Changing the conversation's Node model or reasoning level applies to its future 
 
 ### Pi slash commands
 
+Start a message with `/goal` followed by a space and a task. The composer also recognizes `/goal <task>` in pasted or restored drafts. To discuss `/goal` without starting it, put it in backticks or start with other text.
+
 Type `/model` or `/thinking` to open suggestions, enter `/model provider/model` or `/thinking high` directly, or use the inline model selector on the composer. In the Compile home input this changes Planner; in Direct it changes Node. In a node input it changes only that node, leaving other nodes unchanged. Settings always edits the whole conversation's role profiles, even while viewing an individual node; node commands remain node-specific. Changes take effect on subsequent calls, without restarting a running call. Changing the conversation's Node defaults also updates roles configured to inherit those defaults; explicitly selected role models stay unchanged.
 
 In the inline selector, the thinking-level submenu checks the active level for the current model and the last remembered level for other models. An inactive model without a remembered choice shows no checkmark.
